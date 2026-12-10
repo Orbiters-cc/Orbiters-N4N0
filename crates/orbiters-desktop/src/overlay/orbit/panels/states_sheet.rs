@@ -21,6 +21,8 @@ const NEXT_HIT: usize = usize::MAX - 62;
 const ROW_HIT_BASE: usize = usize::MAX - 60;
 const APPLY_HIT_BASE: usize = usize::MAX - 54;
 const DEFAULT_HIT_BASE: usize = usize::MAX - 48;
+/// Sentinel hit index for the "Keep sitting / laying state across avatar switch" toggle card.
+pub const KEEP_POSE_HIT: usize = usize::MAX - 40;
 
 /// Top bar pagination controls (matching `flows::the_saved_looks_page_opens_and_answers_every_row_in_both_looks`).
 const PREV_RECT: Rect = Rect { min: Pos2 { x: 808.0, y: 24.0 }, max: Pos2 { x: 864.0, y: 80.0 } };
@@ -75,6 +77,9 @@ fn can_next(menu: &Menu) -> bool {
 pub fn menu_hit(menu: &Menu, p: Pos2) -> Option<usize> {
     if !on_states(menu) {
         return None;
+    }
+    if FOOTER_RECT.contains(p) {
+        return Some(KEEP_POSE_HIT);
     }
     if menu.states.is_empty() {
         if menu.states_ready && EMPTY_SAVE_RECT.contains(p) {
@@ -147,6 +152,7 @@ pub fn draw(
     p: &Painter,
     menu: &Menu,
     locomotion: Option<&(String, bool)>,
+    keep_pose: bool,
     hover: Option<usize>,
     pressed: Option<usize>,
 ) {
@@ -163,7 +169,14 @@ pub fn draw(
         draw_rows(p, menu, hover, pressed);
     }
 
-    draw_locomotion_bar(p, menu, locomotion);
+    draw_keep_pose_bar(
+        p,
+        menu,
+        locomotion,
+        keep_pose,
+        hover == Some(KEEP_POSE_HIT),
+        pressed == Some(KEEP_POSE_HIT),
+    );
 }
 
 fn draw_header(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<usize>) {
@@ -355,11 +368,55 @@ fn draw_rows(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<usi
     }
 }
 
-fn draw_locomotion_bar(p: &Painter, menu: &Menu, locomotion: Option<&(String, bool)>) {
+fn draw_keep_pose_bar(
+    p: &Painter,
+    menu: &Menu,
+    locomotion: Option<&(String, bool)>,
+    keep_pose: bool,
+    hovered: bool,
+    pressed: bool,
+) {
     let rect = FOOTER_RECT;
     let radius = look::radius(look::ROW_RADIUS);
-    p.tile_filled(rect, radius, look::tile());
-    p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(18)), egui::StrokeKind::Inside);
+    let fill = if pressed {
+        look::tile_down()
+    } else if hovered {
+        look::tile_hover()
+    } else {
+        look::tile()
+    };
+    p.tile_filled(rect, radius, fill);
+    p.tile_stroke(
+        rect.shrink(0.5),
+        radius,
+        Stroke::new(if hovered { 1.5 } else { 1.0 }, if hovered { look::accent() } else { Color32::from_white_alpha(20) }),
+        egui::StrokeKind::Inside,
+    );
+
+    // Pill toggle switch at the right edge of the card.
+    let switch = Rect::from_min_size(pos2(rect.right() - 22.0 - 54.0, rect.center().y - 15.0), vec2(54.0, 30.0));
+    let track_fill = if keep_pose {
+        look::solid(look::accent(), look::tone(hovered, pressed))
+    } else if pressed {
+        look::tile_down()
+    } else if hovered {
+        Color32::from_white_alpha(72)
+    } else {
+        Color32::from_white_alpha(46)
+    };
+    p.rect_filled(switch, switch.height() / 2.0, track_fill);
+    let knob_x = if keep_pose { switch.right() - 15.0 } else { switch.left() + 15.0 };
+    p.circle_filled(pos2(knob_x, switch.center().y), 11.0, Color32::WHITE);
+
+    let text_room = (switch.left() - 20.0 - (rect.left() + 22.0)).max(200.0);
+    let label_font = look::font(17.5, weight::SEMIBOLD);
+    p.text(
+        pos2(rect.left() + 22.0, rect.top() + 26.0),
+        Align2::LEFT_CENTER,
+        fit(p, tr("Keep sitting / laying state across avatar switch"), &label_font, text_room),
+        label_font,
+        look::label(),
+    );
 
     let (line, found) = match locomotion {
         Some((s, found)) => (s.as_str(), *found),
@@ -367,15 +424,14 @@ fn draw_locomotion_bar(p: &Painter, menu: &Menu, locomotion: Option<&(String, bo
         None => (tr("VRChat's avatar is not known yet"), false),
     };
     let dot_color = if found { look::accent() } else { look::muted() };
-    text(p, pos2(rect.left() + 22.0, rect.top() + 26.0), Align2::LEFT_CENTER, tr("Pose across avatars"), 17.0, weight::SEMIBOLD, look::label());
     p.circle_filled(pos2(rect.left() + 27.0, rect.top() + 54.0), 4.5, dot_color);
-    let font = look::font(15.0, weight::MEDIUM);
+    let sub_font = look::font(14.5, weight::MEDIUM);
     let color = if found { look::label() } else { look::muted() };
     p.text(
         pos2(rect.left() + 42.0, rect.top() + 54.0),
         Align2::LEFT_CENTER,
-        fit(p, line, &font, rect.width() - 64.0),
-        font,
+        fit(p, line, &sub_font, text_room - 20.0),
+        sub_font,
         color,
     );
 }

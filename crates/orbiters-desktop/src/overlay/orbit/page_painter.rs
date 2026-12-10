@@ -385,7 +385,7 @@ impl Engine {
                 Scene::Native => panels::paint_sheet(p, request.sheet, &request.facts, hover, request.pressed),
                 Scene::Menu { menu, skin, retro, hide_keyboard, field_focused, pictures } => {
                     if panels::states_sheet::on_states(menu) {
-                        panels::states_sheet::draw(p, menu, request.facts.states_locomotion.as_ref(), hover, request.pressed);
+                        panels::states_sheet::draw(p, menu, request.facts.states_locomotion.as_ref(), request.facts.keep_pose, hover, request.pressed);
                     } else {
                         let picture = |id: &str| pictures.get(id).copied();
                         let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };

@@ -406,6 +406,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1210-overlay-input") {
         return orbit::b1210_overlay_input_shots(&out);
     }
+    if only.as_deref() == Some("b1210-avatar-state") {
+        return orbit::b1210_avatar_state_shots(&out);
+    }
 
     let sessions = controller::list_sessions(&settings.sessions_dir);
     let trail = sessions.first().and_then(|s| controller::session_trail(&s.dir).ok()).unwrap_or_else(spiral);
@@ -3144,6 +3147,64 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         home: None,
         library: None,
     });
+    // Batch 1210: Avatar state desktop empty state and saved states with "Keep sitting / laying state across avatar switch".
+    {
+        let mut empty = home.clone();
+        empty.settings.n4n0.set_keep_pose(true);
+        empty.n4n0.states.states.clear();
+        empty.n4n0.states.avatars = vec![crate::state::AvatarView {
+            id: "avtr_sample_fox".into(),
+            name: Some("FoxGirl".into()),
+            worn: true,
+            states: vec![],
+        }];
+        empty.n4n0.states.avatar_id = Some("avtr_sample_fox".into());
+        empty.n4n0.states.avatar_name = Some("FoxGirl".into());
+        empty.n4n0.states.locomotion = Some(crate::state::LocomotionView {
+            system_id: "gogoloco_1_8_6".into(),
+            system_name: "GoGo Loco 1.8.6".into(),
+            unwritable: vec![],
+            has_float: true,
+            secondary_systems: vec![],
+        });
+        scenarios.push(Scenario {
+            name: "avatar-state-empty",
+            page: Page::Home,
+            snapshot: empty,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::States, samples: false }),
+            library: None,
+        });
+        let mut saved = home.clone();
+        saved.settings.n4n0.set_keep_pose(true);
+        saved.n4n0.states.locomotion = Some(crate::state::LocomotionView {
+            system_id: "gogoloco_1_8_6".into(),
+            system_name: "GoGo Loco 1.8.6".into(),
+            unwritable: vec![],
+            has_float: true,
+            secondary_systems: vec![],
+        });
+        scenarios.push(Scenario {
+            name: "avatar-state-saved",
+            page: Page::Home,
+            snapshot: saved,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::States, samples: true }),
+            library: None,
+        });
+    }
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
 

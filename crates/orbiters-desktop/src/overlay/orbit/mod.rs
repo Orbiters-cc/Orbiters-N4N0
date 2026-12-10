@@ -1047,6 +1047,8 @@ pub struct Panels {
     length_held: Option<(orbiters_core::settings::Photo3dLength, Instant)>,
     /// The assistant switched on Ask N4N0's corner, and when: shown at once, until the settings say the same.
     assistant_held: Option<(bool, Instant)>,
+    /// "Keep sitting / laying state across avatar switch" switched on Avatar state, until the settings say the same.
+    keep_pose_held: Option<(bool, Instant)>,
     /// A smoothing slider held, where it is seen; saved when let go.
     smoothing_held: Option<(panels::Smoothed, u16)>,
     /// The FPS booster's sheet: its Details page, its one question, and the stop a press is held on.
@@ -1342,6 +1344,7 @@ impl Panels {
             hue_held: None,
             length_held: None,
             assistant_held: None,
+            keep_pose_held: None,
             smoothing_held: None,
             booster_details: false,
             booster_asking: false,
@@ -3036,12 +3039,17 @@ impl Panels {
                 }
             }
         }
+        if self.keep_pose_held.is_some_and(|(on, at)| on == snap.settings.n4n0.keep_pose() || at.elapsed() >= ASSISTANT_HELD_FOR) {
+            self.keep_pose_held = None;
+        }
         let facts_at = Instant::now();
         let facts = self.facts_of(snap);
         super::record_phase(4, facts_at.elapsed());
         if facts != self.facts {
             if facts.sheet == Some(Sheet::Menu)
-                && (facts.history != self.facts.history || facts.states_locomotion != self.facts.states_locomotion)
+                && (facts.history != self.facts.history
+                    || facts.states_locomotion != self.facts.states_locomotion
+                    || facts.keep_pose != self.facts.keep_pose)
             {
                 self.stage.host.dirty = true;
             }
@@ -3316,6 +3324,7 @@ impl Panels {
                 }
                 None => None,
             },
+            keep_pose: self.keep_pose_now(snap),
             can_copy_playing: !layout::target_state(menu, Target::CopyPlaying).hidden,
             // Where a card can be dropped at all: Drop link then does it in one press, copied or not.
             can_drop_playing: menu.can_drop,
@@ -3714,6 +3723,8 @@ impl Panels {
                     let h = self.takeover.as_ref().and_then(|p| p.hover)?;
                     if h == panels::history_sheet::ON_MENU {
                         Some(Action::VideoHistory)
+                    } else if h == panels::states_sheet::KEEP_POSE_HIT {
+                        Some(Action::KeepPoseToggle)
                     } else {
                         panels::history_sheet::recent_index(h).map(Action::HistoryCopy)
                     }
@@ -3808,6 +3819,13 @@ impl Panels {
                 crate::usage::press(&usage_name(&Action::VideoHistory));
                 out.clicked = true;
                 self.act(Action::VideoHistory, snap, &mut out);
+                return out;
+            }
+            // "Keep sitting / laying state across avatar switch" on the Avatar state sheet.
+            Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::states_sheet::KEEP_POSE_HIT) => {
+                crate::usage::press(&usage_name(&Action::KeepPoseToggle));
+                out.clicked = true;
+                self.act(Action::KeepPoseToggle, snap, &mut out);
                 return out;
             }
             // Recently watched video suggestion on empty YouTube search: one press plays (copies link).
@@ -4770,6 +4788,10 @@ impl Panels {
                 let host = &mut self.stage.host;
                 let effects = host.press(Target::Back);
                 host.effects(effects, snap, &self.backend);
+            }
+            Action::KeepPoseToggle => {
+                let next = !self.keep_pose_now(snap);
+                self.switch_keep_pose(next);
             }
             // YouTube's History (REQUEST19 2): its page from YouTube's; pressed there again, back to YouTube.
             Action::VideoHistory if self.facts.sheet == Some(Sheet::VideoHistory) => self.go_back(snap, out),
@@ -5922,9 +5944,10 @@ impl Panels {
                     let recent_rows = &self.facts.history.rows;
                     let recent_copied = self.facts.history.copied;
                     let states_loco = self.facts.states_locomotion.as_ref();
+                    let keep_pose = self.facts.keep_pose;
                     stage.canvas.paint(time, |p| {
                         if panels::states_sheet::on_states(&host.menu) {
-                            panels::states_sheet::draw(p, &host.menu, states_loco, hover, pressed);
+                            panels::states_sheet::draw(p, &host.menu, states_loco, keep_pose, hover, pressed);
                         } else {
                             if retro {
                                 menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
@@ -6870,6 +6893,24 @@ impl Panels {
             self.facts.talk = panels::TalkNow::AssistantOff;
         }
         self.backend.n4n0(N4n0Command::Assistant { on });
+        for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+            panel.dirty = true;
+        }
+    }
+
+    /// "Keep sitting / laying state across avatar switch" on or off: as just switched here, else as the settings say.
+    fn keep_pose_now(&self, snap: &Snapshot) -> bool {
+        self.keep_pose_held
+            .filter(|(on, at)| *on != snap.settings.n4n0.keep_pose() && at.elapsed() < ASSISTANT_HELD_FOR)
+            .map_or(snap.settings.n4n0.keep_pose(), |(on, _)| on)
+    }
+
+    /// Flips `n4n0.carry_pose` in settings, immediately updating the Avatar state sheet and syncing with Settings.
+    fn switch_keep_pose(&mut self, on: bool) {
+        self.keep_pose_held = Some((on, Instant::now()));
+        self.facts.keep_pose = on;
+        self.stage.host.dirty = true;
+        self.backend.patch_settings(serde_json::json!({ "n4n0": { "carry_pose": on } }));
         for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
             panel.dirty = true;
         }

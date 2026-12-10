@@ -466,6 +466,8 @@ pub enum Action {
     WebPage,
     /// The page over the camera opened again (it was slow or failed).
     WebRetry,
+    /// Toggles keeping sitting / laying locomotion state across avatar switches (synced with `n4n0.carry_pose`).
+    KeepPoseToggle,
     /// A page of N4N0's menu on the sheet.
     Page(Target),
     /// Everything, on the sheet.
@@ -1223,6 +1225,8 @@ pub struct Facts {
     pub can_states: bool,
     /// Locomotion system status shown in the footer of the overlay's Avatar state sheet (`(text, detected)`).
     pub states_locomotion: Option<(String, bool)>,
+    /// Whether "Keep sitting / laying state across avatar switch" (`n4n0.carry_pose`) is on.
+    pub keep_pose: bool,
     pub can_light: bool,
     /// In VR, a close on the sheet and the wing.
     pub vr_close: bool,
@@ -4018,6 +4022,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::VideoDrop(_) if facts.drop_why != DropWhy::Can => (tr("Drop in world").into(), facts.drop_why.says().into()),
         Action::VideoDrop(_) => (tr("Drop in world").into(), tr("Puts a card with the link in front of you, for anyone to grab.").into()),
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
+        Action::KeepPoseToggle => (
+            tr("Keep sitting / laying state across avatar switch").into(),
+            if facts.keep_pose {
+                tr("On: keeps your sitting or laying pose when you switch avatars.").into()
+            } else {
+                tr("Off: press to keep your sitting or laying pose when you switch avatars.").into()
+            },
+        ),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
         Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),

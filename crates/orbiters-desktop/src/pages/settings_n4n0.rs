@@ -123,7 +123,7 @@ pub fn pose_carry_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings)
         let mut carry = draft.n4n0.keep_pose();
         widgets::field(
             ui,
-            tr("Keep my pose"),
+            tr("Keep sitting / laying state across avatar switch"),
             Some(tr("Carries your pose and height over VRChat OSC when you switch avatars, without needing N4N0 on the avatar. Exact on the same locomotion system, and matched to the closest pose and height across GoGo Loco, WetCat and Nirvash.")),
             48.0,
             |ui| {

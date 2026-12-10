@@ -222,7 +222,9 @@ fn row_acts(cx: &Cx, state: &State, project: &Project, a: &Avatar) -> Vec<(Strin
     ];
     if !world && super::vrchat_picture::can_edit_avatar_menu(cx, state, &a.id) {
         acts.push((tr("Edit thumbnail…").into(), icons::PENCIL_SIMPLE, RowAct::EditThumbnail));
-    } else if world && super::vrchat_picture::can_change(cx, state, &a.id) {
+    }
+    // A picture file straight to VRChat stays offered for avatars too: it needs neither Unity nor the Toolkit.
+    if super::vrchat_picture::can_change(cx, state, &a.id) {
         acts.push((tr("Change the picture on VRChat…").into(), icons::UPLOAD_SIMPLE, RowAct::ChangePicture));
     }
     if !world && project.registered && !state.running() {

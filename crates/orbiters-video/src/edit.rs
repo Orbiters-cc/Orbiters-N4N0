@@ -1111,7 +1111,9 @@ mod tests {
         const BITS: u32 = 12;
 
         fn frame_pixels(w: u32, h: u32, tag: u32) -> Vec<u8> {
-            // BGRA. Top 60 %: the number, most significant bit left. Below: x and y ramps (for crops).
+            // BGRA. Top 60 %: the number, most significant bit left. Below: red climbs 6 levels a column and green 6 a
+            // row, both starting again every 42 pixels: steep enough to place a crop to the pixel (a ramp across the
+            // whole width rose one level every 5 columns and could not tell 432 from 436).
             let mut px = vec![0u8; (w * h * 4) as usize];
             for y in 0..h {
                 for x in 0..w {
@@ -1122,8 +1124,8 @@ mod tests {
                         let v = if on { 235 } else { 16 };
                         px[i..i + 4].copy_from_slice(&[v, v, v, 255]);
                     } else {
-                        let r = (x * 255 / (w - 1).max(1)) as u8;
-                        let g = (y * 255 / (h - 1).max(1)) as u8;
+                        let r = (x * 6 % 252) as u8;
+                        let g = (y * 6 % 252) as u8;
                         px[i..i + 4].copy_from_slice(&[64, g, r, 255]);
                     }
                 }
@@ -1624,8 +1626,8 @@ mod tests {
 
         /// Each of the ten framing guides on an even and an uneven size: the copy has the guide's exact size and shows
         /// the guide's exact region (read from the ramps below the bars).
+        /// Read from steep patterns: with a shallow ramp this test once blamed the crop for 4 px it could not see.
         #[test]
-        #[ignore = "open: the GPU video processor starts a crop up to 15 px left of the guide (rounded to 16) and squeezes it; run alone"]
         fn every_guide_crops_the_region_the_guide_shows() {
             let mut wrong = Vec::new();
             let keep_dir = std::env::var_os("ORBITERS_EDIT_VERIFY_OUT").map(PathBuf::from);
@@ -1648,15 +1650,16 @@ mod tests {
                     eprintln!("{guide:?} on {w}x{h}: want {want:?}, decoded {ow}x{oh}");
                     assert!(*ow >= want.width && *oh >= want.height, "{guide:?}: decoded {ow}x{oh}");
                     // Compared with the source as the same decoder shows it (encoding shifts colours a little, so
-                    // absolute values say nothing about position): the red ramp of a row finds the horizontal
-                    // offset, the green ramp of a column the vertical one. Both must be the guide's, to the pixel.
+                    // absolute values say nothing about position): the red pattern of a row finds the horizontal
+                    // offset, the green pattern of a column the vertical one, each searched within 20 pixels of the
+                    // guide (the patterns repeat every 42). Both must be the guide's, to the pixel.
                     let (sw, _, s) = &source;
                     let red = |buf: &[u8], stride: u32, x: u32, y: u32| buf[((y * stride + x) * 4) as usize] as i64;
                     let green = |buf: &[u8], stride: u32, x: u32, y: u32| buf[((y * stride + x) * 4 + 1) as usize] as i64;
                     let ramp_top = h * 6 / 10 + 2;
                     let src_y = (h * 8 / 10).clamp(want.y.max(ramp_top), want.y + want.height - 3);
                     let out_y = src_y - want.y;
-                    let best_x = (0..=w - want.width)
+                    let best_x = (want.x.saturating_sub(20)..=(want.x + 20).min(w - want.width))
                         .min_by_key(|&dx| (0..want.width).map(|x| (red(s, *sw, dx + x, src_y) - red(rgba, *ow, x, out_y)).abs()).sum::<i64>())
                         .unwrap();
                     if best_x != want.x {
@@ -1664,7 +1667,7 @@ mod tests {
                     }
                     let rows: Vec<u32> = (want.y.max(ramp_top)..want.y + want.height - 2).collect();
                     let col = want.width / 2;
-                    let best_y = (0..=h - want.height)
+                    let best_y = (want.y.saturating_sub(20)..=(want.y + 20).min(h - want.height))
                         .filter(|&dy| rows.iter().all(|&y| y - want.y + dy >= ramp_top))
                         .min_by_key(|&dy| rows.iter().map(|&y| (green(s, *sw, want.x + col, y - want.y + dy) - green(rgba, *ow, col, y - want.y)).abs()).sum::<i64>())
                         .unwrap();

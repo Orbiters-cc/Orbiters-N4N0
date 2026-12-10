@@ -10,7 +10,7 @@ use super::{unix_ms, Controller, Shared};
 use crate::parts::social_notice::{AutoInviteStatus, GroupPhotoCard, InviteAction, SocialNoticeCommand, WantToPlayAction, WantToPlayCard};
 use crate::state::Snapshot;
 use orbiters_core::groups::is_group_id;
-use orbiters_core::launcher::{Action, Friend, InstanceAccess, Invite, InviteKind, Place, Source, Whereabouts};
+use orbiters_core::launcher::{Action, Friend, GroupAnnouncement, InstanceAccess, Invite, InviteKind, Notice, Place, Source, Whereabouts};
 use orbiters_core::launcher_feed;
 use orbiters_core::locks::*;
 use orbiters_i18n::{mark, tr};
@@ -123,10 +123,29 @@ pub(crate) fn should_auto_invite(session: &AutoInviteSession, req: &Invite, now_
     !session.handled_requests.contains(&req.id)
 }
 
+/// Whether `session` still auto-answers for `group_id` on `account_id` at `now_ms` (not stopped, not over).
+pub(crate) fn auto_invite_still(session: &AutoInviteSession, group_id: &str, account_id: &str, now_ms: u64) -> bool {
+    session.group_id == group_id && session.account_id == account_id && now_ms < session.until_ms
+}
+
 /// Whether a "Want to play with you" notification from a sender may show & play its sound at `now_s`.
 /// Refreshes from the same sender are suppressed for 24 hours (`WANT_TO_PLAY_NOTIFY_COOLDOWN_SECS`).
 pub(crate) fn should_notify_want_to_play(last_notified: Option<i64>, now_s: i64) -> bool {
     last_notified.is_none_or(|at| now_s - at >= WANT_TO_PLAY_NOTIFY_COOLDOWN_SECS)
+}
+
+/// How recent a group's post must be to be the one a just-arrived announcement is about (seconds).
+const MARKED_POST_SECS: i64 = 15 * 60;
+
+/// The newest group photo post among `posts` made in the last [`MARKED_POST_SECS`] by someone else than `me_id`.
+pub(crate) fn marked_post<'a>(posts: &'a [orbiters_core::groups::Post], now_s: i64, me_id: &str) -> Option<&'a orbiters_core::groups::Post> {
+    posts
+        .iter()
+        .filter(|p| orbiters_core::groups::parse_group_photo_marker(&p.text).is_some() && p.author_id != me_id)
+        .filter_map(|p| Some((p, launcher_feed::seconds(p.created_at.as_deref()?)?)))
+        .filter(|(_, at)| (now_s - at).abs() <= MARKED_POST_SECS)
+        .max_by_key(|(_, at)| *at)
+        .map(|(p, _)| p)
 }
 
 fn notified_path() -> PathBuf {
@@ -171,9 +190,13 @@ impl Controller {
         let now_ms = unix_ms();
         let now_sec = (now_ms / 1000) as i64;
 
-        let mut fresh_photo: Option<GroupPhotoCard> = None;
+        let mut fresh_photo: Option<GroupAnnouncement> = None;
+        // Announcements whose notification did not carry the marker: VRChat may send only part of the post's words, so
+        // the group's newest posts are read once to learn whether it was a group photo.
+        let mut to_check: Vec<GroupAnnouncement> = Vec::new();
         let mut auto_requests: Vec<(String, String, String, String)> = Vec::new();
         let mut expired_auto = false;
+        let in_world = super::social::own_instance(snap).is_some();
 
         {
             let mut rt = self.social_notice.locked();
@@ -192,7 +215,7 @@ impl Controller {
                     // On first snapshot for an account, silence old catch-up announcements while still allowing
                     // any fresh one from the last few minutes to surface.
                     for ann in &snap.launcher.group_announcements {
-                        if !ann.group_photo || (ann.received_at > 0 && now_sec - ann.received_at > FRESH_ANNOUNCEMENT_SECS) {
+                        if ann.received_at > 0 && now_sec - ann.received_at > FRESH_ANNOUNCEMENT_SECS {
                             rt.seen_announcements.insert(ann.id.clone());
                         }
                     }
@@ -204,42 +227,27 @@ impl Controller {
                         continue;
                     }
                     rt.seen_announcements.insert(ann.id.clone());
-                    if !ann.group_photo {
-                        continue;
-                    }
                     if !ann.author_id.is_empty() && ann.author_id == me_id {
                         continue;
                     }
+                    if !ann.group_photo {
+                        if is_group_id(&ann.group_id) && !to_check.iter().any(|a| a.group_id == ann.group_id) {
+                            to_check.push(ann.clone());
+                        }
+                        continue;
+                    }
                     if fresh_photo.is_none() {
-                        let id = rt.alloc_id();
-                        let author_name = if !ann.author_name.is_empty() {
-                            ann.author_name.clone()
-                        } else {
-                            snap.launcher.friend(&ann.author_id).map(|f| f.name.clone()).unwrap_or_default()
-                        };
-                        fresh_photo = Some(GroupPhotoCard {
-                            id,
-                            notification_id: ann.id.clone(),
-                            group_id: ann.group_id.clone(),
-                            group_name: ann.group_name.clone(),
-                            group_icon: ann.group_icon.clone(),
-                            title: ann.title.clone(),
-                            message: ann.message.clone(),
-                            author_id: ann.author_id.clone(),
-                            author_name,
-                            until_ms: now_ms + GROUP_PHOTO_MS,
-                            for_ms: GROUP_PHOTO_MS,
-                            action: InviteAction::Idle,
-                        });
+                        fresh_photo = Some(ann.clone());
                     }
                 }
 
-                // Check active author auto-invite session.
+                // Check active author auto-invite session. A request is taken only while the poster is in an instance to
+                // invite to: one that comes while they travel waits for the next look instead of being lost.
                 if let Some(session) = rt.auto_invite.as_mut() {
                     if session.until_ms <= now_ms {
                         rt.auto_invite = None;
                         expired_auto = true;
-                    } else if session.account_id == me_id {
+                    } else if session.account_id == me_id && in_world {
                         for inv in &snap.launcher.invites {
                             if should_auto_invite(session, inv, now_ms) {
                                 session.handled_requests.insert(inv.id.clone());
@@ -262,20 +270,17 @@ impl Controller {
             });
         }
 
-        if let Some(card) = fresh_photo {
-            let card_id = card.id;
-            let need_group = is_group_id(&card.group_id) && (card.group_name.is_empty() || card.group_icon.is_empty());
-            let group_id = card.group_id.clone();
-            self.update(|s| {
-                s.social_notice.group_photo = Some(card);
-            });
-            self.notify_sound(Cue::GroupPhoto, None);
-            if need_group {
-                if let Some(ctl) = self.shared() {
-                    let _ = std::thread::Builder::new().name("group-photo-meta".into()).spawn(move || {
-                        ctl.hydrate_group_photo_card(card_id, &group_id);
-                    });
-                }
+        if let Some(ann) = fresh_photo {
+            self.show_group_photo(ann, snap);
+        }
+
+        if let (Some(me_id), false) = (account.clone(), to_check.is_empty()) {
+            if let Some(ctl) = self.shared() {
+                let _ = std::thread::Builder::new().name("group-photo-posts".into()).spawn(move || {
+                    for ann in to_check {
+                        ctl.confirm_group_photo_from_posts(ann, &me_id);
+                    }
+                });
             }
         }
 
@@ -286,6 +291,67 @@ impl Controller {
                 });
             }
         }
+    }
+
+    /// Puts up the group photo card for `ann` (its marker already stripped) and plays its sound.
+    fn show_group_photo(&self, ann: GroupAnnouncement, snap: &Snapshot) {
+        let now_ms = unix_ms();
+        let id = self.social_notice.locked().alloc_id();
+        let author_name = if !ann.author_name.is_empty() {
+            ann.author_name.clone()
+        } else {
+            snap.launcher.friend(&ann.author_id).map(|f| f.name.clone()).unwrap_or_default()
+        };
+        let card = GroupPhotoCard {
+            id,
+            notification_id: ann.id.clone(),
+            group_id: ann.group_id.clone(),
+            group_name: ann.group_name.clone(),
+            group_icon: ann.group_icon.clone(),
+            title: ann.title.clone(),
+            message: ann.message.clone(),
+            author_id: ann.author_id.clone(),
+            author_name,
+            until_ms: now_ms + GROUP_PHOTO_MS,
+            for_ms: GROUP_PHOTO_MS,
+            action: InviteAction::Idle,
+        };
+        let need_group = is_group_id(&card.group_id) && (card.group_name.is_empty() || card.group_icon.is_empty());
+        let group_id = card.group_id.clone();
+        self.update(|s| {
+            s.social_notice.group_photo = Some(card);
+        });
+        self.notify_sound(Cue::GroupPhoto, None);
+        if need_group {
+            if let Some(ctl) = self.shared() {
+                let _ = std::thread::Builder::new().name("group-photo-meta".into()).spawn(move || {
+                    ctl.hydrate_group_photo_card(id, &group_id);
+                });
+            }
+        }
+    }
+
+    /// An announcement whose notification did not show the marker: the group's newest posts say whether it was a group
+    /// photo (a post made in the last minutes whose words end with it). Shown as one when so.
+    fn confirm_group_photo_from_posts(&self, ann: GroupAnnouncement, me_id: &str) {
+        let Some(session) = self.vrchat_session().filter(|s| s.by.user == me_id) else { return };
+        let Ok(posts) = session.client.locked().group_posts(&ann.group_id, 0) else { return };
+        let Some(post) = marked_post(&posts.items, now_s(), me_id) else { return };
+        if self.social_notice.locked().account.as_deref() != Some(me_id) {
+            return;
+        }
+        let mut shown = ann;
+        shown.group_photo = true;
+        shown.title = post.title.clone();
+        shown.message = orbiters_core::groups::parse_group_photo_marker(&post.text).unwrap_or_default();
+        if !post.author_id.is_empty() {
+            if post.author_id != shown.author_id {
+                shown.author_name.clear();
+            }
+            shown.author_id = post.author_id.clone();
+        }
+        let snap = self.view();
+        self.show_group_photo(shown, &snap);
     }
 
     /// Fills in missing group name or icon on a newly received [`GroupPhotoCard`] via `GET /groups/{g}`.
@@ -337,14 +403,23 @@ impl Controller {
 
     /// Auto-answers one `requestInvite` from `from_id` if and only if they are a member of `group_id`.
     fn run_auto_invite(&self, group_id: &str, account_id: &str, notif_id: &str, from_id: &str) {
-        let snap = self.view();
-        let Some(location) = super::social::own_instance(&snap) else { return };
-        let Some(session) = self.vrchat_session().filter(|s| s.by.user == account_id) else { return };
+        let retry_later = || {
+            if let Some(s) = self.social_notice.locked().auto_invite.as_mut() {
+                s.handled_requests.remove(notif_id);
+            }
+        };
+        let Some(session) = self.vrchat_session().filter(|s| s.by.user == account_id) else { return retry_later() };
         // Strictly members of that group only.
         let is_member = matches!(session.client.locked().group_member(group_id, from_id), Ok(Some(_)));
         if !is_member {
             return;
         }
+        // Read again just before it goes: Stop, the end of the 15 minutes or another post may have come meanwhile, and the
+        // poster may have moved (the invite is to where they are now, never to where they were).
+        if !self.social_notice.locked().auto_invite.as_ref().is_some_and(|s| auto_invite_still(s, group_id, account_id, unix_ms())) {
+            return;
+        }
+        let Some(location) = super::social::own_instance(&self.view()) else { return retry_later() };
         if session.client.locked().invite(from_id, &location, None).is_err() {
             return;
         }
@@ -530,20 +605,17 @@ impl Controller {
             _ => None,
         };
 
+        // The launcher's own routes, as Join on a friend's profile: owner's rule 1 (VRChat not running: it starts IN the
+        // place) and rule 2 (in game: a public place is joined directly, any other goes as an invite to oneself).
         let send_place = |place: &Place| -> InviteAction {
-            // Owner Rule 2: in game, join public directly via vrchat://launch; any other instance goes as a self-invite.
-            if let Some(mode) = running_mode {
-                if place.access == InstanceAccess::Public {
-                    let _ = self.launcher_do(Action::As {
-                        account: me_id.clone(),
-                        action: Box::new(Action::JoinRunning { mode, destination: place.clone() }),
-                    });
-                    return InviteAction::Joined { label: tr(JOINING_WORLD).into() };
-                }
-            }
-            match session.client.locked().invite_self(&place.world_id, &place.instance_id) {
-                Ok(()) => InviteAction::Joined { label: tr(INVITE_SENT_SELF).into() },
-                Err(e) => InviteAction::Failed { reason: format!("{e}") },
+            let action = match running_mode {
+                Some(mode) => Action::JoinRunning { mode, destination: place.clone() },
+                None => Action::Play { mode: snap.settings.launch.last_mode, destination: Some(place.clone()) },
+            };
+            match self.launcher_do(Action::As { account: me_id.clone(), action: Box::new(action) }) {
+                Some(Notice::Error(reason)) | Some(Notice::Failed { text: reason, .. }) => InviteAction::Failed { reason },
+                _ if running_mode.is_some() && place.access != InstanceAccess::Public => InviteAction::Joined { label: tr(INVITE_SENT_SELF).into() },
+                _ => InviteAction::Joined { label: tr(JOINING_WORLD).into() },
             }
         };
 
@@ -730,5 +802,46 @@ mod tests {
         assert!(!should_notify_want_to_play(Some(t0), t0 + 3600));
         assert!(!should_notify_want_to_play(Some(t0), t0 + WANT_TO_PLAY_NOTIFY_COOLDOWN_SECS - 1));
         assert!(should_notify_want_to_play(Some(t0), t0 + WANT_TO_PLAY_NOTIFY_COOLDOWN_SECS));
+    }
+
+    #[test]
+    fn an_unmarked_notification_is_a_group_photo_when_the_groups_fresh_post_ends_with_the_marker() {
+        let now = 1_800_000_000i64;
+        let at = |secs_ago: i64| {
+            Some(time::OffsetDateTime::from_unix_timestamp(now - secs_ago).unwrap().format(&time::format_description::well_known::Rfc3339).unwrap())
+        };
+        let post = |id: &str, text: &str, author: &str, ago: i64| orbiters_core::groups::Post {
+            id: id.into(),
+            title: "Group shot".into(),
+            text: text.into(),
+            author_id: author.into(),
+            created_at: at(ago),
+            ..Default::default()
+        };
+        let posts = vec![
+            post("old", "Old one [Group photo]", HOST, 3_600),
+            post("plain", "Just news", HOST, 30),
+            post("mine", "Mine [Group photo]", ME, 20),
+            post("new", "Meet at the plaza! [Group photo]", HOST, 60),
+        ];
+        assert_eq!(marked_post(&posts, now, ME).map(|p| p.id.as_str()), Some("new"), "the fresh marked post of someone else");
+        assert!(marked_post(&posts[..3], now, ME).is_none(), "an old marked post, a plain one or one's own are not it");
+    }
+
+    #[test]
+    fn auto_invite_stops_at_stop_at_the_end_and_for_another_group() {
+        let session = AutoInviteSession {
+            group_id: GRP.into(),
+            group_name: "Orbiters Crew".into(),
+            account_id: ME.into(),
+            started_at_s: 1_000,
+            until_ms: 1_000_000 + AUTO_INVITE_MS,
+            handled_requests: HashSet::new(),
+            sent_count: 0,
+        };
+        assert!(auto_invite_still(&session, GRP, ME, 1_000_000));
+        assert!(!auto_invite_still(&session, GRP, ME, session.until_ms), "over after 15 minutes");
+        assert!(!auto_invite_still(&session, "grp_00000000-0000-4000-8000-0000000000bb", ME, 1_000_000), "another group's post");
+        assert!(!auto_invite_still(&session, GRP, OTHER, 1_000_000), "another account");
     }
 }

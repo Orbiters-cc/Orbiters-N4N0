@@ -179,14 +179,14 @@ pub fn cell_tooltip(hm: &PresenceHeatmap, overlap: bool, day: u8, hour: u8) -> S
     let pct = grid.share_at(day, hour);
     if overlap {
         if pct > 0 {
-            orbiters_i18n::tr!("{day} · {from}–{to} · Both online {pct}% of observed time", day = d, from = from, to = to, pct = pct)
+            orbiters_i18n::tr!("{day} · {from}–{to} · Both in VRChat {pct}% of the recorded time", day = d, from = from, to = to, pct = pct)
         } else {
-            orbiters_i18n::tr!("{day} · {from}–{to} · 0% common presence (observed)", day = d, from = from, to = to)
+            orbiters_i18n::tr!("{day} · {from}–{to} · Never both in VRChat while recorded", day = d, from = from, to = to)
         }
     } else if pct > 0 {
-        orbiters_i18n::tr!("{day} · {from}–{to} · Online {pct}% of observed time", day = d, from = from, to = to, pct = pct)
+        orbiters_i18n::tr!("{day} · {from}–{to} · In VRChat {pct}% of the recorded time", day = d, from = from, to = to, pct = pct)
     } else {
-        orbiters_i18n::tr!("{day} · {from}–{to} · Offline (0% of observed time)", day = d, from = from, to = to)
+        orbiters_i18n::tr!("{day} · {from}–{to} · Not in VRChat while recorded", day = d, from = from, to = to)
     }
 }
 
@@ -729,7 +729,7 @@ mod tests {
                 assert!(!unk_tip.contains("No data recorded"), "{lang:?}: unknown tooltip must translate, got {unk_tip:?}");
 
                 let pos_tip = cell_tooltip(&sample, false, 5, 22);
-                assert!(!pos_tip.contains("of observed time"), "{lang:?}: positive tooltip must translate, got {pos_tip:?}");
+                assert!(!pos_tip.contains("of the recorded time"), "{lang:?}: positive tooltip must translate, got {pos_tip:?}");
             });
         }
     }

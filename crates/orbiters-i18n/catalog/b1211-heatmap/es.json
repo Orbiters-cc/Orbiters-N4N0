@@ -14,7 +14,7 @@
   "Last 30 days": "Últimos 30 días",
   "Last 6 months": "Últimos 6 meses",
   "Last 7 days": "Últimos 7 días",
-  "Last year": "Último año",
+  "Last year": "Últimos 12 meses",
   "Most active: {day}": "Más activo: {day}",
   "Most active: {day} · Peak {range}": "Más activo: {day} · Pico {range}",
   "No activity yet": "Sin actividad aún",
@@ -34,9 +34,9 @@
   "period short\u00047d": "7 d",
   "{count} session": "{count} sesión",
   "{count} sessions": "{count} sesiones",
-  "{day} · {from}–{to} · 0% common presence (observed)": "{day} · {from}–{to} · 0% de presencia común (observado)",
-  "{day} · {from}–{to} · Both online {pct}% of observed time": "{day} · {from}–{to} · Ambos en línea el {pct}% del tiempo observado",
+  "{day} · {from}–{to} · Never both in VRChat while recorded": "{day} · {from}–{to} · Nunca ambos en VRChat en el tiempo registrado",
+  "{day} · {from}–{to} · Both in VRChat {pct}% of the recorded time": "{day} · {from}–{to} · Ambos en VRChat el {pct}% del tiempo registrado",
   "{day} · {from}–{to} · No data recorded for this hour": "{day} · {from}–{to} · Sin datos registrados en esta hora",
-  "{day} · {from}–{to} · Offline (0% of observed time)": "{day} · {from}–{to} · Desconectado (0% del tiempo observado)",
-  "{day} · {from}–{to} · Online {pct}% of observed time": "{day} · {from}–{to} · En línea el {pct}% del tiempo observado"
+  "{day} · {from}–{to} · Not in VRChat while recorded": "{day} · {from}–{to} · Nunca en VRChat en el tiempo registrado",
+  "{day} · {from}–{to} · In VRChat {pct}% of the recorded time": "{day} · {from}–{to} · En VRChat el {pct}% del tiempo registrado"
 }

@@ -14,7 +14,7 @@
   "Last 30 days": "Últimos 30 dias",
   "Last 6 months": "Últimos 6 meses",
   "Last 7 days": "Últimos 7 dias",
-  "Last year": "Último ano",
+  "Last year": "Últimos 12 meses",
   "Most active: {day}": "Mais ativo: {day}",
   "Most active: {day} · Peak {range}": "Mais ativo: {day} · Pico {range}",
   "No activity yet": "Sem atividade ainda",
@@ -26,7 +26,7 @@
   "Play VRChat with Orbiters running to measure common presence.": "Jogue VRChat com o Orbiters aberto para medir a presença em comum.",
   "Point at a cell for details": "Aponte para uma célula para ver detalhes",
   "Switch the activity heatmap time range.": "Alterar o período do mapa de atividade.",
-  "You were in VRChat for {pct}% of their playtime": "Você esteve no VRChat durante {pct}% do tempo de jogo",
+  "You were in VRChat for {pct}% of their playtime": "Você esteve no VRChat durante {pct}% do tempo de jogo dessa pessoa",
   "period short\u00041y": "1 a",
   "period short\u000430d": "30 d",
   "period short\u00043m": "3 m",
@@ -34,9 +34,9 @@
   "period short\u00047d": "7 d",
   "{count} session": "{count} sessão",
   "{count} sessions": "{count} sessões",
-  "{day} · {from}–{to} · 0% common presence (observed)": "{day} · {from}–{to} · 0% de presença em comum (observado)",
-  "{day} · {from}–{to} · Both online {pct}% of observed time": "{day} · {from}–{to} · Ambos online {pct}% do tempo observado",
+  "{day} · {from}–{to} · Never both in VRChat while recorded": "{day} · {from}–{to} · Nunca os dois no VRChat no tempo registrado",
+  "{day} · {from}–{to} · Both in VRChat {pct}% of the recorded time": "{day} · {from}–{to} · Ambos no VRChat {pct}% do tempo registrado",
   "{day} · {from}–{to} · No data recorded for this hour": "{day} · {from}–{to} · Sem dados registrados nesta hora",
-  "{day} · {from}–{to} · Offline (0% of observed time)": "{day} · {from}–{to} · Offline (0% do tempo observado)",
-  "{day} · {from}–{to} · Online {pct}% of observed time": "{day} · {from}–{to} · Online {pct}% do tempo observado"
+  "{day} · {from}–{to} · Not in VRChat while recorded": "{day} · {from}–{to} · Nunca no VRChat no tempo registrado",
+  "{day} · {from}–{to} · In VRChat {pct}% of the recorded time": "{day} · {from}–{to} · No VRChat {pct}% do tempo registrado"
 }

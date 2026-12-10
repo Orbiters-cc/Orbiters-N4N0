@@ -26,7 +26,7 @@
   "Play VRChat with Orbiters running to measure common presence.": "同時オンラインを計測するには、Orbiters を起動した状態で VRChat をプレイしてください。",
   "Point at a cell for details": "マスに合わせると詳細を表示",
   "Switch the activity heatmap time range.": "アクティビティの集計期間を切り替えます。",
-  "You were in VRChat for {pct}% of their playtime": "相手のプレイ時間のうち {pct}% あなたが VRChat にいました",
+  "You were in VRChat for {pct}% of their playtime": "相手のプレイ時間の {pct}% は、あなたも VRChat にいました",
   "period short\u00041y": "1年",
   "period short\u000430d": "30日",
   "period short\u00043m": "3か月",
@@ -34,9 +34,9 @@
   "period short\u00047d": "7日",
   "{count} session": "{count} 回のセッション",
   "{count} sessions": "{count} 回のセッション",
-  "{day} · {from}–{to} · 0% common presence (observed)": "{day} · {from}–{to} · 同時オンライン 0%（観測済み）",
-  "{day} · {from}–{to} · Both online {pct}% of observed time": "{day} · {from}–{to} · 観測時間の {pct}% 同時オンライン",
+  "{day} · {from}–{to} · Never both in VRChat while recorded": "{day} · {from}–{to} · 記録された時間に二人同時の VRChat はなし",
+  "{day} · {from}–{to} · Both in VRChat {pct}% of the recorded time": "{day} · {from}–{to} · 記録された時間の {pct}% は二人とも VRChat にいました",
   "{day} · {from}–{to} · No data recorded for this hour": "{day} · {from}–{to} · この時間帯の観測データなし",
-  "{day} · {from}–{to} · Offline (0% of observed time)": "{day} · {from}–{to} · オフライン（観測時間の 0%）",
-  "{day} · {from}–{to} · Online {pct}% of observed time": "{day} · {from}–{to} · 観測時間の {pct}% オンライン"
+  "{day} · {from}–{to} · Not in VRChat while recorded": "{day} · {from}–{to} · 記録された時間に VRChat にはいませんでした",
+  "{day} · {from}–{to} · In VRChat {pct}% of the recorded time": "{day} · {from}–{to} · 記録された時間の {pct}% は VRChat にいました"
 }

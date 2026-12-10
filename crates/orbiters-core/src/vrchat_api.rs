@@ -13,9 +13,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 mod avatars;
+mod builds;
 mod favorites;
 mod groups;
 mod social;
+pub use builds::{windows_build, BuildDownload, OwnBuild, BUILD_MAX};
 pub use favorites::{WorldFavorite, WORLD_GROUP_MOST};
 pub use groups::{art_body, EVENTS_PAGE as GROUP_EVENTS_PAGE, file_md5 as group_file_md5, post_create_body, role_create_body, role_update_body, Failure as GroupFailure, Refusal as GroupRefusal, FileDetail as GroupFile, GroupInstance, Inventory as GroupInventory, Members, Posts, PAGE as GROUP_PAGE, UPLOAD_MAX as GROUP_UPLOAD_MAX};
 pub use social::{boop_body, choose_slot, invite_body, own_profile_body, own_status_body, MessageKind, SavedMessage, Slot, SLOTS as MESSAGE_SLOTS};
@@ -1053,6 +1055,10 @@ const PAGE: usize = 100;
 
 trait Transport: Send + Sync {
     fn send(&self, request: Request) -> Result<Response>;
+    /// A large file at `url` written into `to` as it comes, with no cookie and no redirect (an own avatar's build).
+    fn download(&self, _url: &str, _to: &mut dyn std::io::Write, _max: u64, _progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
+        Err(Error::Unavailable)
+    }
 }
 struct Http(ureq::Agent);
 impl Transport for Http {
@@ -1111,8 +1117,14 @@ impl Transport for Http {
         .map_err(|_| Error::Unavailable)?;
         Self::answer(response)
     }
+    fn download(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
+        self.download_to(url, to, max, progress)
+    }
 }
 impl Http {
+    fn download_to(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
+        builds::http_download(&self.0, url, to, max, progress)
+    }
     fn answer(response: ureq::http::Response<ureq::Body>) -> Result<Response> {
         let status = response.status().as_u16();
         let cookies = response.headers().get_all("set-cookie").iter().filter_map(|h| h.to_str().ok().map(str::to_owned)).collect();
@@ -2921,7 +2933,7 @@ pub(crate) mod tests {
             Ok(self.answers.lock().unwrap().pop_front().expect("unexpected HTTP request"))
         }
     }
-    fn response(status: u16, body: &str, cookies: &[&str]) -> Response {
+    pub(super) fn response(status: u16, body: &str, cookies: &[&str]) -> Response {
         Response { status, body: body.as_bytes().to_vec(), cookies: cookies.iter().map(|s| s.to_string()).collect(), retry_after: None, location: None }
     }
     fn mock(answers: Vec<Response>) -> (Client, Arc<Mutex<Vec<Request>>>) {
@@ -4774,6 +4786,10 @@ fn loopback_client_inner(gate: Arc<Gate>, base: String, store: Option<PathBuf>) 
         fn send(&self, mut r: Request) -> Result<Response> {
             r.url = r.url.replace(BASE, &self.1);
             self.0.send(r)
+        }
+        // VRChat's storage is the same fake.
+        fn download(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
+            self.0.download_to(&url.replace("https://files.vrchat.cloud", &self.1), to, max, progress)
         }
     }
     let agent = ureq::Agent::config_builder()

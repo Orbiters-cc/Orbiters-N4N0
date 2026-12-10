@@ -150,6 +150,19 @@ fn main() -> anyhow::Result<()> {
             hours(&ext.friend_observed, now - 90 * 86_400, now),
             hours(&ext.owner_intervals, 0, now),
         );
+        let others = [
+            ("VRCX", open_ro(&root.join("VRCX").join("VRCX.sqlite3")).map(|db| ph::read_vrcx_presence(&db, Some(&account), &prefix, id, now, false))),
+            ("VRCNext", open_ro(&root.join("VRCNext").join("VRCNData.db")).map(|db| ph::read_vrcnext_presence(&db, id, now, false))),
+        ];
+        for (name, ext) in others {
+            if let Some(ext) = ext {
+                println!(
+                    "  {name} alone: friend online last 90 d {:.2} h of {:.1} h observed",
+                    hours(&ext.friend_intervals, now - 90 * 86_400, now),
+                    hours(&ext.friend_observed, now - 90 * 86_400, now),
+                );
+            }
+        }
         println!("  id-check {letter} {}", &orbiters_core::vrchat_accounts::friend_hash(id)[..12]);
     }
     println!("DONE");

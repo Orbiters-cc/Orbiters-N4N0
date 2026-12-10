@@ -522,6 +522,49 @@ pub(crate) fn vrcnext_account(dir: &Path) -> Option<String> {
     })
 }
 
+/// Resolves the VRCNext SQLite database belonging to `account` with ownership proof
+/// (upstream `Services/Tools/Database.cs`: primary account uses `VRCNData.db`, secondary accounts use
+/// `{userId}_VRCNData.db`). Never opens `VRCNData.db` for an unknown or secondary account.
+pub fn vrcnext_db_for_account(dir: &Path, account: &str) -> Option<PathBuf> {
+    if !is_user_id(account) {
+        return None;
+    }
+    let secondary = dir.join(format!("{account}_VRCNData.db"));
+    let primary = dir.join("VRCNData.db");
+
+    let bytes = std::fs::read(dir.join("settings.json")).ok();
+    let settings: Option<serde_json::Value> = bytes
+        .as_deref()
+        .map(|b| b.strip_prefix(&[0xEF_u8, 0xBB, 0xBF][..]).unwrap_or(b))
+        .and_then(|b| serde_json::from_slice(b).ok());
+
+    if let Some(accounts) = settings.as_ref().and_then(|s| s.get("Accounts")).and_then(serde_json::Value::as_array) {
+        if let Some(entry) = accounts
+            .iter()
+            .find(|a| a.get("UserId").and_then(serde_json::Value::as_str) == Some(account))
+        {
+            match entry.get("IsPrimary").and_then(serde_json::Value::as_bool) {
+                Some(true) => return primary.is_file().then_some(primary),
+                Some(false) => return secondary.is_file().then_some(secondary),
+                None => {
+                    if secondary.is_file() {
+                        return Some(secondary);
+                    }
+                    let active_id = settings.as_ref().and_then(|s| s.get("ActiveAccountId")).and_then(serde_json::Value::as_str);
+                    let entry_id = entry.get("AccountId").and_then(serde_json::Value::as_str);
+                    if accounts.len() == 1 && active_id.is_some() && active_id == entry_id && primary.is_file() {
+                        return Some(primary);
+                    }
+                    return None;
+                }
+            }
+        }
+    }
+
+    // Without settings.json confirming `account` as primary, only an explicitly account-named DB proves ownership.
+    secondary.is_file().then_some(secondary)
+}
+
 /// VRCNext keeps one profile folder per account it signed in with.
 fn vrcnext_accounts(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir.join("Caches").join("Profiles"))

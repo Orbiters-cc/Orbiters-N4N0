@@ -1811,6 +1811,13 @@ impl Controller {
         self.vrchat_session()
     }
 
+    /// The live VRChat roster on this computer: on a Mac, Home's authenticated fresh engine player
+    /// (verified against process birth by `MacMachine::roster`); on Windows/Linux, `snap.vrchat.runs`.
+    pub(super) fn launcher_roster(&self, snap: &crate::state::Snapshot) -> Vec<crate::state::VrchatRunShown> {
+        let machine = self.launcher.locked().machine.clone();
+        machine.roster().unwrap_or_else(|| snap.vrchat.runs.clone())
+    }
+
     /// The client, only when the list on show is this very account's: a press on a row read for another account (the
     /// sign-in changed, its new list is still being read) never sends from the new one.
     /// `expected` is the account the press was made on ([`Action::As`]); a press that names none sends nothing.

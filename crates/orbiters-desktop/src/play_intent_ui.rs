@@ -226,7 +226,7 @@ pub fn desktop_button(
     // When active, reserve a compact subtle Stop `×` circle at the right end of `rect` so stopping is also
     // discoverable with a single left-click (in addition to right-click context menu on the pill itself).
     let stop_size = (rect.height() - 6.0).clamp(24.0, 30.0);
-    let (pill_rect, stop_rect) = if active && rect.width() >= 196.0 {
+    let (pill_rect, stop_rect) = if active && rect.width() >= STOP_CHIP_MIN_W {
         let gap = 6.0;
         let stop = Rect::from_center_size(pos2(rect.right() - stop_size * 0.5, rect.center().y), vec2(stop_size, stop_size));
         let pill = Rect::from_min_max(rect.min, pos2(stop.left() - gap, rect.bottom()));
@@ -299,10 +299,19 @@ pub fn desktop_button(
     action
 }
 
+/// The narrowest active button that still holds its Stop chip beside the pill.
+const STOP_CHIP_MIN_W: f32 = 196.0;
+
 /// Desired width of the desktop pill button (including room for the optional Stop chip when active).
 pub fn desktop_button_width(ui: &Ui, active: bool) -> f32 {
-    let w = widgets::text_size(ui, &Txt::new(tr(LABEL), 12.5).weight(weight::SEMIBOLD)).x + 48.0;
-    if active { w + 34.0 } else { w }
+    sized_width(widgets::text_size(ui, &Txt::new(tr(LABEL), 12.5).weight(weight::SEMIBOLD)).x, active)
+}
+
+/// From the label's width: an active button is never too narrow for its Stop chip, whatever the language (a short
+/// Japanese label lost the chip, 2026-12-10).
+fn sized_width(label_w: f32, active: bool) -> f32 {
+    let w = label_w + 48.0;
+    if active { (w + 34.0).max(STOP_CHIP_MIN_W) } else { w }
 }
 
 /// Paints the blooming/glowing ring around a circular avatar in the "Want to play with you" grid.
@@ -362,6 +371,16 @@ pub fn avatar_tint(brightness: f32) -> Color32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_active_button_holds_its_stop_chip_even_with_a_short_label() {
+        for label_w in [40.0, 80.0, 120.0, 200.0] {
+            let w = super::sized_width(label_w, true);
+            assert!(w >= super::STOP_CHIP_MIN_W, "{label_w}: {w}");
+            assert!(w >= label_w + 48.0 + 34.0);
+        }
+        assert_eq!(super::sized_width(80.0, false), 128.0, "off: the label alone");
+    }
+
     use super::*;
 
     #[test]

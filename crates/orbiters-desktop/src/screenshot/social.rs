@@ -231,6 +231,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             }
         }
         let mut play_intents = crate::parts::social::PlayIntents::default();
+        // The friend's activity under their actions (heatmap merge): the modal shows both features whole.
+        let heatmap_desktop = (name == "launcher-social-play-modal")
+            .then(|| orbiters_core::presence_history::sample_heatmap(&friend.id, orbiters_core::presence_history::Period::Days90, NOW));
         if matches!(
             name,
             "launcher-social-play-off"
@@ -301,7 +304,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 for_ms: 1_200_000,
             });
         }
-        snapshot.social.set(Status { reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history, orbiters, unread, play_intents });
+        snapshot.social.set(Status { reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history, orbiters, unread, heatmap_desktop, heatmap_overlay: None, play_intents });
         *snapshot.launcher = data;
         scenarios.push(Scenario {
             name,

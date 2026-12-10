@@ -513,6 +513,10 @@ pub struct OrbitSettings {
     pub display: MenuDisplay,
     /// Panels around the Action Menu's wheel.
     pub wheel: bool,
+    /// In VR: show the ring around the left hand's Action Menu wheel (on by default).
+    pub wheel_left: bool,
+    /// In VR: show the ring around the right hand's Action Menu wheel (on by default).
+    pub wheel_right: bool,
     /// Panels around the Quick Menu.
     pub quick_menu: bool,
     /// Tiles around VRChat's camera panel, in a headset: found on VRChat's window while its camera is open.
@@ -624,6 +628,21 @@ impl OrbitSettings {
         self.wheel
     }
 
+    /// Which hands' VR rings around VRChat's Action Menu wheel are enabled `[left, right]`.
+    pub fn wheel_hands(&self) -> [bool; 2] {
+        [self.wheel && self.wheel_left, self.wheel && self.wheel_right]
+    }
+
+    /// Whether the VR ring around VRChat's Action Menu wheel is wanted on `hand` (`0` = left, `1` = right).
+    pub fn wheel_on_hand(&self, hand: usize) -> bool {
+        self.wheel_hands().get(hand).copied().unwrap_or(false)
+    }
+
+    /// Whether the VR ring around VRChat's Action Menu wheel is wanted on at least one hand.
+    pub fn around_wheel_in_vr(&self) -> bool {
+        self.wheel && (self.wheel_left || self.wheel_right)
+    }
+
     /// The Quick Menu's panels are wanted.
     pub fn around_quick_menu(&self) -> bool {
         self.quick_menu
@@ -632,6 +651,11 @@ impl OrbitSettings {
     /// Any of the panels are wanted.
     pub fn any(&self) -> bool {
         self.around_wheel() || self.around_quick_menu()
+    }
+
+    /// Any of the panels are wanted in VR (accounting for per-hand ring toggles).
+    pub fn any_in_vr(&self) -> bool {
+        self.around_wheel_in_vr() || self.around_quick_menu()
     }
 
     /// The accent as first set: not one anybody picked.
@@ -664,7 +688,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
+        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
     }
 }
 
@@ -1723,6 +1747,41 @@ mod tests {
         assert!(!OrbitSettings::default().camera_grab_reposition && !enabled.orbit.camera_grab_reposition && !saved.orbit.camera_grab_reposition);
         let grab: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_grab_reposition": true } })).unwrap();
         assert!(grab.orbit.camera_grab_reposition);
+    }
+
+    #[test]
+    fn vr_hand_rings_default_on_and_decide_each_hand() {
+        let d = OrbitSettings::default();
+        assert!(d.wheel_left && d.wheel_right);
+        assert_eq!(d.wheel_hands(), [true, true]);
+        assert!(d.wheel_on_hand(0) && d.wheel_on_hand(1) && !d.wheel_on_hand(2));
+        assert!(d.around_wheel_in_vr() && d.any_in_vr());
+
+        // Saved settings from before the per-hand switches existed keep both hands on.
+        let saved: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "wheel": true } })).unwrap();
+        assert_eq!(saved.orbit.wheel_hands(), [true, true]);
+
+        // Left off, right on.
+        let right_only = OrbitSettings { wheel_left: false, ..d };
+        assert_eq!(right_only.wheel_hands(), [false, true]);
+        assert!(!right_only.wheel_on_hand(0) && right_only.wheel_on_hand(1));
+        assert!(right_only.around_wheel_in_vr());
+
+        // Right off, left on.
+        let left_only = OrbitSettings { wheel_right: false, ..d };
+        assert_eq!(left_only.wheel_hands(), [true, false]);
+        assert!(left_only.wheel_on_hand(0) && !left_only.wheel_on_hand(1));
+        assert!(left_only.around_wheel_in_vr());
+
+        // Both hands off is allowed; with Quick Menu off too, nothing is wanted in VR.
+        let both_off = OrbitSettings { wheel_left: false, wheel_right: false, quick_menu: false, ..d };
+        assert_eq!(both_off.wheel_hands(), [false, false]);
+        assert!(!both_off.around_wheel_in_vr() && !both_off.any_in_vr());
+
+        // Master wheel switch off disables both hands even if their switches are on.
+        let master_off = OrbitSettings { wheel: false, wheel_left: true, wheel_right: true, quick_menu: false, ..d };
+        assert_eq!(master_off.wheel_hands(), [false, false]);
+        assert!(!master_off.around_wheel_in_vr() && !master_off.any_in_vr());
     }
 
     /// Enzo's saved settings: `levels` became milliseconds, and each smooths exactly as it did (strength × 120 ms).

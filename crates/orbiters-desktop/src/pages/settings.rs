@@ -2214,6 +2214,16 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     widgets::field(ui, tr("Around the Action Menu's wheel"), Some(tr(registry::AROUND_WHEEL)), 48.0, |ui| {
         apply |= widgets::toggle(ui, "orbit-wheel", &mut orbit.wheel);
     });
+    if here.vr_overlay && orbit.wheel {
+        widgets::separator(ui);
+        widgets::field(ui, tr("Left hand ring"), Some(tr(registry::WHEEL_LEFT)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "orbit-wheel-left", &mut orbit.wheel_left);
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Right hand ring"), Some(tr(registry::WHEEL_RIGHT)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "orbit-wheel-right", &mut orbit.wheel_right);
+        });
+    }
     if orbiters_core::here::camera_frames() {
         orbit_camera(ui, snap, orbit, &mut apply);
     }

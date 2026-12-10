@@ -11,5 +11,12 @@
   "camera tiles 3D picture QR manual record": "tuiles caméra photo 3D QR manuel enregistrer",
   "No sendable pictures yet": "Aucune image envoyable pour l'instant",
   "VRChat invites only take flat PNG, JPEG or WebP photos — 3D captures cannot be sent.": "Les invitations VRChat n'acceptent que des photos plates PNG, JPEG ou WebP — les captures 3D ne peuvent pas être envoyées.",
-  "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "Aucune photo envoyable ici pour l'instant — les invitations VRChat n'acceptent que des images plates PNG, JPEG ou WebP."
+  "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "Aucune photo envoyable ici pour l'instant — les invitations VRChat n'acceptent que des images plates PNG, JPEG ou WebP.",
+  "Left hand ring": "Anneau main gauche",
+  "Right hand ring": "Anneau main droite",
+  "In VR, show the ring of tools around your left hand's Action Menu. Off, the left hand never creates or opens a ring.": "En VR, affiche l'anneau d'outils autour du menu d'action de votre main gauche. Désactivé, la main gauche ne crée ni n'ouvre jamais d'anneau.",
+  "In VR, show the ring of tools around your right hand's Action Menu. Off, the right hand never creates or opens a ring.": "En VR, affiche l'anneau d'outils autour du menu d'action de votre main droite. Désactivé, la main droite ne crée ni n'ouvre jamais d'anneau.",
+  "Shown when Around the Action Menu's wheel is on": "Affiché lorsque Autour de la roue du menu d'action est activé",
+  "Action Menu wheel ring radial overlay left hand": "Menu d'action roue anneau radial overlay main gauche",
+  "Action Menu wheel ring radial overlay right hand": "Menu d'action roue anneau radial overlay main droite"
 }

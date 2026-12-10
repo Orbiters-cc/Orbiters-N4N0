@@ -11,5 +11,12 @@
   "camera tiles 3D picture QR manual record": "mosaicos cámara foto 3D QR manual grabar",
   "No sendable pictures yet": "Aún no hay fotos que se puedan enviar",
   "VRChat invites only take flat PNG, JPEG or WebP photos — 3D captures cannot be sent.": "Las invitaciones de VRChat solo aceptan fotos planas PNG, JPEG o WebP; no se pueden enviar capturas 3D.",
-  "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "Aún no hay fotos enviables aquí: las invitaciones de VRChat solo aceptan imágenes planas PNG, JPEG o WebP."
+  "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "Aún no hay fotos enviables aquí: las invitaciones de VRChat solo aceptan imágenes planas PNG, JPEG o WebP.",
+  "Left hand ring": "Anillo en la mano izquierda",
+  "Right hand ring": "Anillo en la mano derecha",
+  "In VR, show the ring of tools around your left hand's Action Menu. Off, the left hand never creates or opens a ring.": "En RV, muestra el anillo de herramientas alrededor del Menú de acción de tu mano izquierda. Desactivado, la mano izquierda nunca crea ni abre un anillo.",
+  "In VR, show the ring of tools around your right hand's Action Menu. Off, the right hand never creates or opens a ring.": "En RV, muestra el anillo de herramientas alrededor del Menú de acción de tu mano derecha. Desactivado, la mano derecha nunca crea ni abre un anillo.",
+  "Shown when Around the Action Menu's wheel is on": "Se muestra cuando Alrededor de la rueda del Menú de acción está activado",
+  "Action Menu wheel ring radial overlay left hand": "Menú de acción rueda anillo radial superposición mano izquierda",
+  "Action Menu wheel ring radial overlay right hand": "Menú de acción rueda anillo radial superposición mano derecha"
 }

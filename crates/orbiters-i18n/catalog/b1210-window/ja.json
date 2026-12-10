@@ -11,5 +11,12 @@
   "camera tiles 3D picture QR manual record": "カメラ タイル 3D写真 QR 手動 録画",
   "No sendable pictures yet": "送信できる写真がありません",
   "VRChat invites only take flat PNG, JPEG or WebP photos — 3D captures cannot be sent.": "VRChatの招待に添付できるのは平面のPNG・JPEG・WebP写真のみです（3Dキャプチャは送信できません）。",
-  "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "送信できる写真がまだありません。VRChatの招待には平面のPNG・JPEG・WebP画像のみ添付できます。"
+  "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "送信できる写真がまだありません。VRChatの招待には平面のPNG・JPEG・WebP画像のみ添付できます。",
+  "Left hand ring": "左手のリング",
+  "Right hand ring": "右手のリング",
+  "In VR, show the ring of tools around your left hand's Action Menu. Off, the left hand never creates or opens a ring.": "VRで左手のアクションメニューの周りにツールリングを表示します。オフにすると、左手ではリングが作成も表示もされません。",
+  "In VR, show the ring of tools around your right hand's Action Menu. Off, the right hand never creates or opens a ring.": "VRで右手のアクションメニューの周りにツールリングを表示します。オフにすると、右手ではリングが作成も表示もされません。",
+  "Shown when Around the Action Menu's wheel is on": "アクションメニューのホイールの周りがオンのときに表示されます",
+  "Action Menu wheel ring radial overlay left hand": "アクションメニュー ホイール リング ラジアル オーバーレイ 左手",
+  "Action Menu wheel ring radial overlay right hand": "アクションメニュー ホイール リング ラジアル オーバーレイ 右手"
 }

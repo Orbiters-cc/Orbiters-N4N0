@@ -425,6 +425,12 @@ pub static ENTRIES: &[Entry] = &[
     e("voice.windows-mics", Voice, mark("Microphones"), mark("Microphones"), mark("Speak: the one that moves is the one hearing you. Press one to make it Windows' default."), mark("default mic input level Windows")).gate(Gate::Windows).whole().controls(&["mic-tile"]),
     // Overlay & VR.
     e("vr.wheel", Vr, CARD_AROUND, mark("Around the Action Menu's wheel"), AROUND_WHEEL, mark("Action Menu wheel ring radial overlay")).gate(Gate::Around).controls(&["orbit-wheel"]),
+    e("vr.wheel-left", Vr, CARD_AROUND, mark("Left hand ring"), WHEEL_LEFT, mark("Action Menu wheel ring radial overlay left hand"))
+        .gate(Gate::Headset)
+        .needs("vr.wheel", |s| (!s.settings.orbit.wheel).then_some(mark("Shown when Around the Action Menu's wheel is on"))).controls(&["orbit-wheel-left"]),
+    e("vr.wheel-right", Vr, CARD_AROUND, mark("Right hand ring"), WHEEL_RIGHT, mark("Action Menu wheel ring radial overlay right hand"))
+        .gate(Gate::Headset)
+        .needs("vr.wheel", |s| (!s.settings.orbit.wheel).then_some(mark("Shown when Around the Action Menu's wheel is on"))).controls(&["orbit-wheel-right"]),
     e("vr.camera", Vr, CARD_AROUND, mark("Around the camera"), mark("3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel."), mark("camera tiles 3D picture QR manual record")).gate(Gate::CameraTiles).controls(&["orbit-camera"]),
     e("vr.camera-line-up", Vr, CARD_AROUND, mark("Lined up with VRChat's camera"), mark("Line the camera's tools up with VRChat's camera in VR, or go back to what Orbiters measured, for the avatar you wear."), mark("align calibrate offset camera tools corners reset avatar"))
         .gate(Gate::CameraTilesInVr)
@@ -579,6 +585,8 @@ pub const AROUND_WHEEL: &str = if cfg!(target_os = "macos") {
 } else {
     mark("Orbiters around VRChat's own wheel, with it, whatever N4N0's menu does: opened with R in desktop mode, or by holding the menu button in VR.")
 };
+pub const WHEEL_LEFT: &str = mark("In VR, show the ring of tools around your left hand's Action Menu. Off, the left hand never creates or opens a ring.");
+pub const WHEEL_RIGHT: &str = mark("In VR, show the ring of tools around your right hand's Action Menu. Off, the right hand never creates or opens a ring.");
 pub const WHEEL_PICK: &str = mark("VRChat holds the mouse while its wheel is open, and a click presses its own slice. A tool lit past the wheel's edge opens with one notch of the scroll wheel, or when you rest on it; back inside the edge, nothing does.");
 pub const WHEEL_HOLD: &str = mark("How long VRChat's menu button is held for its Action Menu (the wheel) rather than its Quick Menu. VRChat publishes no figure: if the wheel's tiles show when VRChat opened its Quick Menu, raise it; the other way round, lower it.");
 pub const WHEEL_REST: &str = mark("A ring round the pointer closes meanwhile. Any movement starts it again.");

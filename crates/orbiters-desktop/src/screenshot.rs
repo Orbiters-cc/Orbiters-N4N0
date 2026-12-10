@@ -3087,6 +3087,27 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     // Batch 1208: the Footprint card's switches and the Live card's graphs.
     usage_live::append(&mut scenarios);
+    // Batch 1210: Settings › Overlay & VR › Around VRChat's menus with per-hand ring switches.
+    {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        snapshot.settings.orbit.wheel = true;
+        snapshot.settings.orbit.wheel_left = true;
+        snapshot.settings.orbit.wheel_right = true;
+        scenarios.push(Scenario {
+            name: "settings-vr-rings",
+            page: Page::Settings,
+            snapshot,
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
 
@@ -3327,6 +3348,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1201 C round 8: Settings' Sounds card.
             if sc.name == "settings-sounds-c8" {
                 app.open_settings("voice.sounds", t);
+            }
+            if sc.name == "settings-vr-rings" {
+                app.open_settings("vr.wheel-left", t);
             }
             // The Capture tab's scenes: Photos & captures, its capture element open where the tab showed it (REQUEST21 5).
             if let Some(part) = capture_part(sc.name) {

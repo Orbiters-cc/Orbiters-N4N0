@@ -351,6 +351,7 @@ impl Rig {
     fn turn(&mut self, open: bool) {
         let turn = Instant::now();
         pump();
+        let pumped = turn.elapsed();
         let (origin, client) = client_of(self.window);
         (self.origin, self.client) = (origin, client);
         let around = open.then_some(Around::QuickMenu);
@@ -358,6 +359,7 @@ impl Rig {
         (self.panels.takeover_place, self.panels.back_place) = zones::sheet_places(client, self.snap.settings.orbit.page_size(true));
         self.panels.hint_place = zones::place(Zone::SheetHint, client);
         self.panels.set_open(around, places, &self.snap);
+        let set_open = turn.elapsed();
         if self.panels.is_empty() {
             self.windows.hide_all();
             if let Some(gpu) = self.windows.gpu_sheet.as_mut() {
@@ -370,6 +372,7 @@ impl Rig {
         }
         self.panels.follow(&self.snap, 0);
         self.panels.menu_turn(&self.snap);
+        let menu = turn.elapsed();
         let cursor = self.point_at.unwrap_or_else(cursor_at);
         let on = hit(&self.panels, pos2(cursor.0 as f32, cursor.1 as f32) - origin.to_vec2());
         self.panels.hover(on);
@@ -381,7 +384,15 @@ impl Rig {
         let dt = self.last.elapsed().as_secs_f32();
         self.last = Instant::now();
         self.panels.step_springs(dt);
+        let springs = turn.elapsed();
         let (_, presented) = self.windows.show(&mut self.panels, &self.snap, origin, around);
+        let shown = turn.elapsed();
+        // A turn that blocks: which part of it, in ms from the turn's start (a sheet stood part-way up for seconds, batch 1211).
+        if shown > Duration::from_millis(150) {
+            let ms = |d: Duration| (d.as_secs_f64() * 1e5).round() / 100.0;
+            self.out.ev("slow_turn", serde_json::json!({"pump": ms(pumped), "set_open": ms(set_open), "menu": ms(menu), "springs": ms(springs), "show": ms(shown),
+                "dt": dt, "presented": presented.map(ms), "state": self.settle_state()}));
+        }
         if let Some(paint) = presented {
             self.presents.push((self.out.t(), paint.as_secs_f64() * 1000.0));
         }

@@ -155,3 +155,5 @@ crates/orbiters-home
 crates/orbiters-desktop/src/sandbox_reach.rs
 # The flight recorder (batch 1207): JSON lines of poses and decisions for diagnosis; nothing in it is shown to a person.
 crates/orbiters-desktop/src/flight.rs
+# Avatar thumbnail photoshoot screenshot fixtures (batch 1211): sample names and synthetic images for renders.
+crates/orbiters-desktop/src/pages/projects/photoshoot/fixtures.rs

@@ -700,7 +700,7 @@ impl VideoViewer {
                 ui.painter().rect_filled(modal, radius, theme::surface());
 
                 // Split horizontally: video stage + transport on the left, details & Trim/Crop inspector on the right.
-                let side_w = (modal.width() * 0.32).clamp(310.0, 368.0);
+                let side_w = (modal.width() * 0.33).clamp(320.0, 384.0);
                 let left_rect = Rect::from_min_max(modal.min + vec2(16.0, 16.0), pos2(modal.right() - side_w - 16.0, modal.bottom() - 16.0));
                 let right_rect = Rect::from_min_max(pos2(modal.right() - side_w, modal.top() + 16.0), modal.max - vec2(16.0, 16.0));
 
@@ -1073,9 +1073,18 @@ impl VideoViewer {
 
         ui.add_space(4.0);
 
+        let show_edit_footer = self.edit_open && can_play;
+        let footer_h = if show_edit_footer {
+            if self.export_job.running() { 64.0 } else { 48.0 }
+        } else {
+            0.0
+        };
+        let scroll_h = (ui.available_height() - footer_h).max(80.0);
+
         // Single scrollable inspector body so long titles, translations, chips, trim/crop, and delete confirm stay reachable at 1040x700.
         egui::ScrollArea::vertical()
             .id_salt("video-viewer-inspector-scroll")
+            .max_height(scroll_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let w = ui.available_width();
@@ -1237,15 +1246,15 @@ impl VideoViewer {
 
                 // Inline Trim & Crop editor section.
                 if self.edit_open && can_play {
-                    ui.add_space(12.0);
+                    ui.add_space(8.0);
                     widgets::separator(ui);
-                    ui.add_space(10.0);
-                    self.show_edit_panel(ui, cx.snap.settings.video.quality, outcome);
+                    ui.add_space(8.0);
+                    self.show_edit_panel(ui, outcome);
                 }
 
                 // Status / feedback note at bottom of inspector (wrapping cleanly for long messages).
                 if let Some((is_err, msg)) = self.status_note.clone() {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     let tint = if is_err { theme::DANGER } else { theme::OK };
                     egui::Frame::NONE
                         .fill(theme::alpha(tint, 0.14))
@@ -1267,10 +1276,17 @@ impl VideoViewer {
                     }
                 }
             });
+
+        // Pinned Save copy / Reset / Cancel footer while editing, so primary actions are never clipped at 1040x700 or in long translations.
+        if show_edit_footer {
+            ui.add_space(6.0);
+            widgets::separator(ui);
+            ui.add_space(8.0);
+            self.show_edit_footer(ui, cx.snap.settings.video.quality);
+        }
     }
 
-    fn show_edit_panel(&mut self, ui: &mut Ui, quality: VideoQuality, _outcome: &mut ViewerOutcome) {
-        let ctx = ui.ctx().clone();
+    fn show_edit_panel(&mut self, ui: &mut Ui, _outcome: &mut ViewerOutcome) {
         let w = ui.available_width();
         let dur = self.state.duration_s.max(0.1);
         let min_span = 0.04_f64.min(dur * 0.5);
@@ -1280,7 +1296,7 @@ impl VideoViewer {
         // Trim header + exact sub-second endpoints + clear Set start / Set end buttons at playhead.
         let (tr_h, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
         widgets::text(ui.painter(), pos2(tr_h.left(), tr_h.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Trim"), 13.0).weight(weight::SEMIBOLD).color(theme::fg()));
-        ui.add_space(4.0);
+        ui.add_space(3.0);
 
         let trim_summary = tr!(
             "Start {start} · End {end} ({length})",
@@ -1293,7 +1309,7 @@ impl VideoViewer {
         let (sr, _) = ui.allocate_exact_size(vec2(w, g.size().y.max(18.0)), Sense::hover());
         ui.painter().galley(sr.min, g, theme::fg_2());
 
-        ui.add_space(6.0);
+        ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             if Button::new(tr("Set start")).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
@@ -1304,10 +1320,10 @@ impl VideoViewer {
             }
         });
 
-        ui.add_space(12.0);
+        ui.add_space(10.0);
         let (cr, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
         widgets::text(ui.painter(), pos2(cr.left(), cr.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Crop & framing"), 13.0).weight(weight::SEMIBOLD).color(theme::fg()));
-        ui.add_space(6.0);
+        ui.add_space(5.0);
 
         // Original + Social media group (matching camera framing picker grouping).
         let (sh, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
@@ -1326,7 +1342,7 @@ impl VideoViewer {
             }
         });
 
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         let (fh, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
         widgets::text(ui.painter(), pos2(fh.left(), fh.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Broadcast and film"), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
         ui.add_space(4.0);
@@ -1343,12 +1359,9 @@ impl VideoViewer {
             }
         });
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         let has_crop = compute_edit_crop(self.state.width.max(16), self.state.height.max(16), self.guide, None).is_some();
-        let has_trim = self.trim_start_s > 0.01 || self.trim_end_s + 0.01 < dur;
-        let can_export = (has_crop || has_trim) && !self.export_job.running();
-
         let mode_hint = if has_crop {
             tr("Saves a new cropped video and keeps the original. Re-encoding may slightly reduce quality.")
         } else {
@@ -1358,8 +1371,15 @@ impl VideoViewer {
         let hint_g = ui.painter().layout_job(hint_job);
         let (hr, _) = ui.allocate_exact_size(vec2(w, hint_g.size().y.max(18.0)), Sense::hover());
         ui.painter().galley(hr.min, hint_g, theme::fg_3());
+    }
 
-        ui.add_space(8.0);
+    fn show_edit_footer(&mut self, ui: &mut Ui, quality: VideoQuality) {
+        let ctx = ui.ctx().clone();
+        let w = ui.available_width();
+        let dur = self.state.duration_s.max(0.1);
+        let has_crop = compute_edit_crop(self.state.width.max(16), self.state.height.max(16), self.guide, None).is_some();
+        let has_trim = self.trim_start_s > 0.01 || self.trim_end_s + 0.01 < dur;
+        let can_export = (has_crop || has_trim) && !self.export_job.running();
 
         if self.export_job.running() {
             let frac = (self.export_progress.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0);

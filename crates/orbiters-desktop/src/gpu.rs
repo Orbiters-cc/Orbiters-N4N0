@@ -149,6 +149,14 @@ fn both_kinds(adapters: &[wgpu::Adapter]) -> bool {
 /// commit and 112 MB more graphics memory than before it opened (`--gpu-bench tour`, release build, RTX 4080).
 pub const WINDOW_MEMORY: wgpu::MemoryHints = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(8 << 20) };
 
+/// The DX12 swap chain kind for the window on Windows: DirectComposition (`DxgiFromVisual`) by default to avoid
+/// Windows 11 DWM / hardware MPO flip-model z-order glitches on HWND swap chains, while honoring
+/// `WGPU_DX12_PRESENTATION_SYSTEM` (e.g. `hwnd`) as an explicit override.
+#[cfg(windows)]
+fn dx12_presentation_system(from_env: Option<wgpu::Dx12SwapchainKind>) -> wgpu::Dx12SwapchainKind {
+    from_env.unwrap_or(wgpu::Dx12SwapchainKind::DxgiFromVisual)
+}
+
 /// The window's GPU setup, on the kind of GPU `gpu` asks for (see the module).
 pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
     let mut setup = WgpuSetupCreateNew::without_display_handle();
@@ -160,6 +168,11 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         } else {
             wgpu::Backends::VULKAN | wgpu::Backends::GL
         };
+    }
+    #[cfg(windows)]
+    {
+        setup.instance_descriptor.backend_options.dx12.presentation_system =
+            dx12_presentation_system(wgpu::Dx12SwapchainKind::from_env());
     }
     let kind = match gpu {
         WindowGpu::IntegratedGpu => wgpu::DeviceType::IntegratedGpu,
@@ -370,5 +383,30 @@ mod tests {
         assert_eq!(state.available_adapters[0].get_info(), state.adapter.get_info());
         let adapter = super::Adapter::of(&state.adapter, &state.available_adapters);
         assert_eq!(adapter.choice, both, "Settings' choice of GPU as before");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_presents_through_direct_composition_by_default_with_env_override() {
+        assert_eq!(super::dx12_presentation_system(None), wgpu::Dx12SwapchainKind::DxgiFromVisual);
+        assert_eq!(
+            super::dx12_presentation_system(Some(wgpu::Dx12SwapchainKind::DxgiFromHwnd)),
+            wgpu::Dx12SwapchainKind::DxgiFromHwnd
+        );
+        assert_eq!(
+            super::dx12_presentation_system(Some(wgpu::Dx12SwapchainKind::DxgiFromVisual)),
+            wgpu::Dx12SwapchainKind::DxgiFromVisual
+        );
+        if wgpu::Dx12SwapchainKind::from_env().is_none() {
+            for gpu in [WindowGpu::GraphicsCard, WindowGpu::IntegratedGpu] {
+                let config = super::options(gpu);
+                let WgpuSetup::CreateNew(setup) = &config.wgpu_setup else { unreachable!() };
+                assert_eq!(
+                    setup.instance_descriptor.backend_options.dx12.presentation_system,
+                    wgpu::Dx12SwapchainKind::DxgiFromVisual,
+                    "DirectComposition default for {gpu:?}"
+                );
+            }
+        }
     }
 }

@@ -574,6 +574,7 @@ fn run_connected_session(
         bundle: target.player.as_ref().map(|p| p.bundle.to_string_lossy().into_owned()).unwrap_or_default(),
         object_id: target.player.as_ref().map(|p| p.object_id.clone()).unwrap_or_default(),
         project_path: if target.player.is_some() { target.project.to_string_lossy().into_owned() } else { String::new() },
+        cached_swatches: kept_card_pictures(&target),
     };
     if let Err(e) = write_json_frame(&mut stream, FrameType::OpenAvatar, &endpoint.token, &open_payload) {
         temp.keep_log = true;
@@ -1196,6 +1197,16 @@ fn terminate_child(child: &mut Option<Child>, wait_gracefully: bool) {
     }
     let _ = c.kill();
     let _ = c.wait();
+}
+
+/// The pose pictures N4N0 keeps for `target` (the studio's card cache): the renderer leaves them out.
+fn kept_card_pictures(target: &AvatarTarget) -> Vec<super::protocol::SwatchRefDto> {
+    let id = super::swatches::avatar_cache_id(&target.project, &target.blueprint_id, &target.scene, &target.path, &target.name);
+    super::swatches::SwatchDiskCache::new(super::swatches::default_cache_dir())
+        .kept_poses(&target.project, &id)
+        .into_iter()
+        .map(|key| super::protocol::SwatchRefDto { kind: "pose".into(), key }) // i18n: not shown (protocol key)
+        .collect()
 }
 
 #[cfg(test)]

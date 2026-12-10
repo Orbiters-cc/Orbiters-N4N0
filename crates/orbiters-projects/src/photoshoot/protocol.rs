@@ -516,6 +516,17 @@ pub struct OpenAvatarPayload {
     pub object_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub project_path: String,
+    /// Card pictures N4N0 keeps for this avatar already: the renderer does not render or send them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cached_swatches: Vec<SwatchRefDto>,
+}
+
+/// One card picture, by its kind (`pose`, `light`, `background`) and its key as a Swatch frame names it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SwatchRefDto {
+    pub kind: String,
+    pub key: String,
 }
 
 /// Files the studio player leaves for N4N0 to put in place (it writes only into its own cache): each `from` copied to

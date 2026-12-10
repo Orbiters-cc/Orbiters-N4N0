@@ -524,6 +524,15 @@ impl Painter {
         let capture = !capture_data.is_empty();
         let mut vsync_sec = 0.0;
 
+        // Orbiters - N4N0: skip GPU upload, surface acquire and Present when the window cannot be seen
+        // (occluded or minimized on Windows). Pending texture deltas stay in `textures_delta` for the next visible frame.
+        if !capture
+            && viewport_id == ViewportId::ROOT
+            && self.config.should_present.as_ref().is_some_and(|f| !f())
+        {
+            return vsync_sec;
+        }
+
         // If the previous frame produced `CurrentSurfaceTexture::Lost`, the action match
         // below set `needs_recreate`. Recreate the surface now, before re-borrowing
         // `self.render_state` / `self.surfaces` for the rest of the paint.

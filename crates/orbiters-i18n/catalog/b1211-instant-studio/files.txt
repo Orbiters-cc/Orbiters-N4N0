@@ -1,0 +1,6 @@
+# Batch 1211, the instant studio: avatar thumbnails from the avatar's build, shown by N4N0's studio player (an add-on).
+crates/orbiters-desktop/src/studio_player.rs
+crates/orbiters-desktop/src/pages/projects/photoshoot/route.rs
+crates/orbiters-projects/src/photoshoot/builds.rs
+crates/orbiters-projects/src/photoshoot/player.rs
+crates/orbiters-core/src/vrchat_api/builds.rs

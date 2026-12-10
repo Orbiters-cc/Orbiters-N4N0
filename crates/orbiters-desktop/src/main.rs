@@ -95,6 +95,7 @@ mod shared_view_ui;
 mod avatar_gun_picker;
 mod parts;
 mod public_avatars;
+mod studio_player;
 mod shared_marks;
 mod avatar_gun_ui;
 mod wake_offer;

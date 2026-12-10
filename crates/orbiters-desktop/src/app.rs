@@ -1388,7 +1388,14 @@ impl eframe::App for App {
         });
         #[cfg(not(any(windows, target_os = "macos")))]
         let shown = None;
-        crate::win_cover::set_shown(ctx, shown.unwrap_or_else(|| ctx.input(|i| i.viewport().visible()) != Some(false)));
+        let window_shown = shown.unwrap_or_else(|| ctx.input(|i| i.viewport().visible()) != Some(false));
+        crate::win_cover::set_shown(ctx, window_shown);
+        // The instant studio's player costs nothing while VRChat is played or the window is away (studio_player.rs).
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        crate::studio_player::conditions(crate::studio_player::Conditions {
+            window_shown: window_shown && !minimized,
+            vrchat_busy: self.ctl.view().vrchat.runs_here() && !focused,
+        });
         pages::watch::follow_window_as(ctx, shown);
         self.follow_rest(ctx);
         if self.ctl.should_close() {

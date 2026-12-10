@@ -5,6 +5,7 @@
 
 mod canvas;
 pub(super) mod fixtures;
+mod route;
 mod style_pane;
 
 use self::canvas::{CanvasState, show_stage_and_framing};
@@ -41,6 +42,11 @@ const POSE_EXTENSIONS: [&str; 2] = ["anim", "fbx"];
 /// What the Toolkit takes a background from.
 const BACKGROUND_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
 
+/// Which avatar the studio would open, for readying its build ahead.
+pub(super) fn studio_target(project: &Project, avatar: &Avatar) -> AvatarTarget {
+    route::target(project, avatar)
+}
+
 /// Owned by `projects::State`; holds the open photoshoot modal session (if any).
 #[derive(Default)]
 pub(super) struct Photoshoot {
@@ -54,18 +60,8 @@ impl Photoshoot {
 
     pub(super) fn open(&mut self, ctx: &egui::Context, project: Project, avatar: Avatar, origin: Rect) {
         self.close_now();
-        let target = AvatarTarget {
-            project: project.path.clone(),
-            project_name: project.name.clone(),
-            blueprint_id: avatar.id.clone(),
-            scene: avatar.scene.clone(),
-            path: avatar.path.clone(),
-            name: avatar.name.clone(),
-        };
-        let wake = ctx.clone();
-        let worker = PhotoshootWorker::start(target, move || wake.request_repaint());
-        let mut s = PhotoshootSession::new_live(project, avatar, origin, worker);
-        s.phase = WorkerPhase::StartingBatch { stage: StartupStage::StartingUnity };
+        let mut s = PhotoshootSession::new_live(project, avatar, origin);
+        s.choose_route(ctx);
         self.session = Some(s);
     }
 
@@ -136,10 +132,43 @@ pub(super) struct PhotoshootSession {
     first_import: bool,
     /// The install ran but the newest Toolkit published is still too old: said instead of the install button.
     install_unavailable: Option<String>,
+
+    /// How the studio reaches the avatar ([`route`]).
+    pub(super) route: Route,
+    /// Which build the picture comes from: label, what it says on hover, whether the project changed since.
+    pub(super) build_label: Option<(String, String, bool)>,
+    /// Looking whether Unity opened the project (the person asked to open it).
+    editor_look: Job<bool>,
+    editor_looked: Option<Instant>,
+    /// The signed-in VRChat account uploaded this avatar (its version on VRChat may be used).
+    own_avatar: bool,
+}
+
+/// What the person asked of the no-build card, done where the page's state is at hand.
+pub(super) enum RouteAsk {
+    OpenUnity,
+    FromVrchat,
+    BackgroundUnity,
+}
+
+/// Where the studio stands in reaching the avatar.
+pub(super) enum Route {
+    /// Finding how (folders read, a build readied).
+    Choosing(Job<route::Choice>),
+    /// The studio player is being downloaded.
+    Installing,
+    /// Nothing to show from: the person chooses. With what was found and could not be used.
+    NoBuild { why: Option<String> },
+    /// Unity is opening the project; the studio uses it once it is open.
+    WaitingForEditor,
+    /// The version uploaded to VRChat is being downloaded.
+    Downloading(Job<Result<(), String>>),
+    /// A worker runs (or ran).
+    Started,
 }
 
 impl PhotoshootSession {
-    fn new_live(project: Project, avatar: Avatar, origin: Rect, worker: PhotoshootWorker) -> Self {
+    fn new_live(project: Project, avatar: Avatar, origin: Rect) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let n = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
@@ -147,7 +176,7 @@ impl PhotoshootSession {
             avatar,
             morph: Morph::new(Id::unique(("photoshoot-modal", n)), origin, 14.0),
             fixture: false,
-            worker: Some(worker),
+            worker: None,
             phase: WorkerPhase::Idle,
             opened_at: Instant::now(),
             log_path: None,
@@ -181,6 +210,11 @@ impl PhotoshootSession {
             pending_close_after_keep: false,
             first_import: false,
             install_unavailable: None,
+            route: Route::Started,
+            build_label: None,
+            editor_look: Job::default(),
+            editor_looked: None,
+            own_avatar: false,
         }
     }
 
@@ -224,6 +258,11 @@ impl PhotoshootSession {
             pending_close_after_keep: false,
             first_import: false,
             install_unavailable: None,
+            route: Route::Started,
+            build_label: None,
+            editor_look: Job::default(),
+            editor_looked: None,
+            own_avatar: false,
         };
         // Settle the morph immediately in fixtures so screenshots capture the full open studio cleanly.
         let _ = &mut s.morph;
@@ -256,6 +295,7 @@ impl PhotoshootSession {
         }
     }
 
+    /// "Try again": how to reach the avatar is decided again (a build made meanwhile, Unity opened meanwhile).
     fn restart_worker(&mut self, ctx: &egui::Context) {
         if self.fixture {
             return;
@@ -263,23 +303,68 @@ impl PhotoshootSession {
         if let Some(w) = self.worker.take() {
             w.request_close();
         }
-        let target = AvatarTarget {
-            project: self.project.path.clone(),
-            project_name: self.project.name.clone(),
-            blueprint_id: self.avatar.id.clone(),
-            scene: self.avatar.scene.clone(),
-            path: self.avatar.path.clone(),
-            name: self.avatar.name.clone(),
-        };
-        let wake = ctx.clone();
-        self.worker = Some(PhotoshootWorker::start(target, move || wake.request_repaint()));
-        self.phase = WorkerPhase::StartingBatch { stage: StartupStage::StartingUnity };
+        self.choose_route(ctx);
+    }
+
+    /// Decides how the studio reaches the avatar, in the background ([`route::choose`]).
+    fn choose_route(&mut self, ctx: &egui::Context) {
+        let (project, avatar) = (self.project.clone(), self.avatar.clone());
+        self.route = Route::Choosing(Job::spawn(ctx, move || route::choose(&project, &avatar)));
+        self.phase = WorkerPhase::Idle;
         self.opened_at = Instant::now();
         self.catalog = None;
         self.preview = None;
         self.swatches.clear();
         self.banner = None;
         self.first_import = false;
+        self.build_label = None;
+    }
+
+    /// Starts the worker for `target`: the open editor, the studio player, or Unity in the background when asked.
+    fn start_worker(&mut self, ctx: &egui::Context, target: AvatarTarget) {
+        if let Some(w) = self.worker.take() {
+            w.request_close();
+        }
+        let player = target.player.is_some();
+        let wake = ctx.clone();
+        self.worker = Some(PhotoshootWorker::start(target, move || wake.request_repaint()));
+        self.phase = if player { WorkerPhase::StartingBatch { stage: StartupStage::Connecting } } else { WorkerPhase::StartingBatch { stage: StartupStage::StartingUnity } };
+        self.route = Route::Started;
+        self.catalog = None;
+        self.preview = None;
+        self.swatches.clear();
+        self.banner = None;
+        self.first_import = false;
+    }
+
+    /// What was decided ([`route::Choice`]) is done.
+    fn follow(&mut self, ctx: &egui::Context, choice: route::Choice) {
+        match choice {
+            route::Choice::Editor => {
+                self.build_label = None;
+                self.start_worker(ctx, route::target(&self.project, &self.avatar));
+            }
+            route::Choice::Player { route: way, build } => {
+                self.build_label = Some(route::build_line(&build));
+                let mut target = route::target(&self.project, &self.avatar);
+                target.player = Some(way);
+                self.start_worker(ctx, target);
+            }
+            route::Choice::Install => {
+                let wake = ctx.clone();
+                crate::studio_player::start_install(move || wake.request_repaint());
+                self.route = Route::Installing;
+            }
+            route::Choice::NoBuild { why } => self.route = Route::NoBuild { why },
+        }
+    }
+
+    /// "Open Unity in the background (slow)", asked for by the person.
+    fn start_background_unity(&mut self, ctx: &egui::Context) {
+        self.build_label = None;
+        let mut target = route::target(&self.project, &self.avatar);
+        target.background_unity = true;
+        self.start_worker(ctx, target);
     }
 
     /// Unity went away (crash, lost link, closed): nothing it was asked for will answer, so a capture in progress or a
@@ -332,6 +417,13 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let mut close_done = false;
     let mut open_folder: Option<PathBuf> = None;
 
+    let mut route_ask: Option<RouteAsk> = None;
+    if let Some(id) = state.photoshoot.session.as_ref().map(|s| s.avatar.id.clone()) {
+        let owned = state.is_owned(&id);
+        if let Some(s) = state.photoshoot.session.as_mut() {
+            s.own_avatar = owned;
+        }
+    }
     if let Some(s) = state.photoshoot.session.as_mut() {
         poll_session(&ctx, cx, s, &mut upload_request);
     }
@@ -400,6 +492,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                         &mut go_sign_in,
                         &mut upload_request,
                         &mut open_folder,
+                        &mut route_ask,
                     );
                 }
             });
@@ -420,6 +513,39 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         vrchat_picture::upload_file(cx, state, avatar_id, path);
     }
 
+    match route_ask {
+        Some(RouteAsk::OpenUnity) => {
+            if let Some(project) = state.photoshoot.session.as_ref().map(|s| s.project.clone()) {
+                state.open_unity(&ctx, &project, true);
+                if let Some(s) = state.photoshoot.session.as_mut() {
+                    s.route = Route::WaitingForEditor;
+                    s.editor_looked = Some(Instant::now());
+                }
+            }
+        }
+        Some(RouteAsk::FromVrchat) => {
+            if let Some(s) = state.photoshoot.session.as_mut() {
+                let backend = cx.ctl.clone();
+                let scope = crate::controller::vrchat_data::Scope::of(cx.snap);
+                let id = s.avatar.id.clone();
+                s.route = Route::Downloading(Job::spawn(&ctx, move || {
+                    use crate::controller::vrchat_data::{Request, Response};
+                    match backend.vrchat_data(scope, Request::OwnAvatarBuild { id }) {
+                        Ok(Response::AvatarBuild { .. }) => Ok(()),
+                        Ok(_) => Err(tr("VRChat did not send this avatar's build.").into()),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }));
+            }
+        }
+        Some(RouteAsk::BackgroundUnity) => {
+            if let Some(s) = state.photoshoot.session.as_mut() {
+                s.start_background_unity(&ctx);
+            }
+        }
+        None => {}
+    }
+
     if let Some(folder) = open_folder {
         let _ = orbiters_projects::reveal(&folder);
     }
@@ -432,12 +558,55 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 }
 
+/// Moves the studio on as how it reaches the avatar is decided, installed, downloaded, or Unity opens.
+fn poll_route(ctx: &egui::Context, s: &mut PhotoshootSession) {
+    match &mut s.route {
+        Route::Choosing(job) => {
+            if let Some(choice) = job.take() {
+                s.follow(ctx, choice);
+            } else if job.died() {
+                s.route = Route::NoBuild { why: None };
+            }
+        }
+        Route::Installing => match crate::studio_player::install_status() {
+            crate::studio_player::Install::Ready => s.choose_route(ctx),
+            crate::studio_player::Install::Failed(why) => s.route = Route::NoBuild { why: Some(why) },
+            _ => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+        },
+        Route::Downloading(job) => {
+            if let Some(done) = job.take() {
+                match done {
+                    Ok(()) => s.choose_route(ctx),
+                    Err(why) => s.route = Route::NoBuild { why: Some(why) },
+                }
+            }
+        }
+        Route::WaitingForEditor => {
+            if let Some(open) = s.editor_look.take() {
+                if open {
+                    s.follow(ctx, route::Choice::Editor);
+                    return;
+                }
+            }
+            if !s.editor_look.running() && s.editor_looked.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2)) {
+                s.editor_looked = Some(Instant::now());
+                let project = s.project.clone();
+                s.editor_look = Job::spawn(ctx, move || route::editor_open(&project));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        Route::NoBuild { .. } | Route::Started => {}
+    }
+}
+
 fn poll_session(
     ctx: &egui::Context,
     cx: &Cx,
     s: &mut PhotoshootSession,
     upload_request: &mut Option<(String, PathBuf)>,
 ) {
+    poll_route(ctx, s);
+
     // Drain worker updates
     let updates: Vec<WorkerUpdate> = s.worker.as_ref().map(|w| w.drain()).unwrap_or_default();
     for u in updates {
@@ -499,7 +668,10 @@ fn poll_session(
                     s.morph.close();
                 }
             }
-            WorkerUpdate::Captured { meta, png, image } => {
+            WorkerUpdate::Captured { mut meta, png, image } => {
+                if s.build_label.is_some() {
+                    meta.warning = meta.warning.map(|w| route::player_words(&w));
+                }
                 s.capturing = false;
                 s.saved_state = s.state.clone();
                 s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));
@@ -539,11 +711,14 @@ fn poll_session(
                     s.banner = Some((Tone::Ok, msg));
                 }
             }
-            WorkerUpdate::Error(err) => {
+            WorkerUpdate::Error(mut err) => {
+                if s.build_label.is_some() {
+                    err.message = route::player_words(&err.message);
+                }
                 s.capturing = false;
                 s.capture_for_vrchat = false;
                 s.in_flight_render = false;
-                if err.code == "avatar_not_found" {
+                if err.code == "avatar_not_found" || err.code == "bundle_refused" {
                     s.phase = WorkerPhase::Failed { message: err.message };
                 } else {
                     s.banner = Some((Tone::Danger, err.message));
@@ -637,6 +812,7 @@ fn draw_modal_contents(
     go_sign_in: &mut bool,
     upload_request: &mut Option<(String, PathBuf)>,
     open_folder: &mut Option<PathBuf>,
+    route_ask: &mut Option<RouteAsk>,
 ) {
     let header_h = 60.0;
     let footer_h = 64.0;
@@ -670,22 +846,32 @@ fn draw_modal_contents(
         // Attached/batch subtle pill when ready
         if let WorkerPhase::Ready { mode } = s.phase {
             // A state, not a button: where the pictures are rendered, with what that means on hover.
+            let mut dot = theme::OK;
             let (badge, why) = match mode {
                 WorkerMode::Attached => (
-                    tr("Using your open Unity"),
-                    tr("The pictures are rendered by the Unity editor you have open on this project. Your scene and selection are left as they are."),
+                    tr("Using your open Unity").to_string(),
+                    tr("The pictures are rendered by the Unity editor you have open on this project. Your scene and selection are left as they are.").to_string(),
                 ),
                 WorkerMode::Batch => (
-                    tr("Unity running in the background"),
-                    tr("Unity runs hidden on this project while the studio is open and quits when you close it. Close the studio before opening the project in Unity."),
+                    tr("Unity running in the background").to_string(),
+                    tr("Unity runs hidden on this project while the studio is open and quits when you close it. Close the studio before opening the project in Unity.").to_string(),
                 ),
+                WorkerMode::Player => match &s.build_label {
+                    Some((label, more, changed)) => {
+                        if *changed {
+                            dot = theme::WARN;
+                        }
+                        (label.clone(), more.clone())
+                    }
+                    None => (tr("From the avatar's last build").to_string(), String::new()),
+                },
             };
             let bt = Txt::new(badge, 11.0).color(theme::fg_2());
             let bw = widgets::text_size(ui, &bt).x + 34.0;
             if right_edge - bw > tx + 180.0 {
                 let br = Rect::from_min_size(pos2(right_edge - bw, header_r.center().y - 11.0), vec2(bw, 22.0));
                 p.rect_filled(br, theme::radius(11.0), theme::white(0.06));
-                p.circle_filled(pos2(br.left() + 12.0, br.center().y), 3.5, theme::OK);
+                p.circle_filled(pos2(br.left() + 12.0, br.center().y), 3.5, dot);
                 widgets::text(&p, pos2(br.left() + 22.0, br.center().y), Align2::LEFT_CENTER, &bt);
                 let _ = ui.interact(br, Id::unique("ps-unity-state"), Sense::hover()).on_hover_text(why);
                 right_edge = br.left() - 12.0;
@@ -841,6 +1027,8 @@ fn draw_modal_contents(
                 let _ = w.send(WorkerCommand::RemoveBackground(AssetPathPayload { asset_path: ap }));
             }
         }
+    } else if !matches!(s.route, Route::Started) {
+        draw_route_body(ui, ctx, s, body_r, route_ask);
     } else {
         draw_non_ready_body(ui, ctx, s, body_r, open_folder);
     }
@@ -865,7 +1053,11 @@ fn draw_non_ready_body(
     let inner = card.shrink2(vec2(26.0, 24.0));
     let mut cu = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("ps-status-card"));
 
+    let via_player = s.build_label.is_some();
     match s.phase.clone() {
+        WorkerPhase::StartingBatch { .. } | WorkerPhase::Connecting { .. } | WorkerPhase::LoadingAvatar { .. } if via_player => {
+            draw_calm_card(&mut cu, inner.width(), &tr!("Getting {avatar} ready…", avatar = s.avatar.name));
+        }
         WorkerPhase::StartingBatch { stage } => {
             draw_loading_card(&mut cu, inner.width(), stage.label(), stage.progress(), s.opened_at.elapsed().as_secs(), false, s.first_import);
         }
@@ -970,6 +1162,99 @@ fn draw_non_ready_body(
     }
 }
 
+/// A quiet wait: a spinner and one line, nothing counting.
+fn draw_calm_card(ui: &mut Ui, w: f32, label: &str) {
+    let (top, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+    feedback::spinner(ui.painter(), pos2(top.left() + 14.0, top.center().y), 10.0, 2.2, theme::accent());
+    widgets::text(ui.painter(), pos2(top.left() + 36.0, top.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.5).color(theme::fg_2()));
+}
+
+/// The studio's way to the avatar while it is not started: deciding, downloading, waiting for Unity, or what the person
+/// may do when the avatar has no build.
+fn draw_route_body(ui: &mut Ui, ctx: &egui::Context, s: &mut PhotoshootSession, body_r: Rect, route_ask: &mut Option<RouteAsk>) {
+    let no_build = matches!(s.route, Route::NoBuild { .. });
+    let card_w = 580.0_f32.min(body_r.width() - 24.0);
+    let card_h = if no_build { 400.0_f32 } else { 150.0 }.min(body_r.height() - 24.0);
+    let card = Rect::from_center_size(body_r.center(), vec2(card_w, card_h));
+    widgets::frame(ui.painter(), card, 18.0, theme::surface());
+    let inner = card.shrink2(vec2(26.0, 24.0));
+    let mut cu = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("ps-route-card"));
+    let w = inner.width();
+    match &s.route {
+        Route::Choosing(_) | Route::Started => draw_calm_card(&mut cu, w, &tr!("Getting {avatar} ready…", avatar = s.avatar.name)),
+        Route::Installing => {
+            draw_calm_card(&mut cu, w, tr("Downloading the studio (only the first time)…"));
+            cu.add_space(8.0);
+            if let crate::studio_player::Install::Downloading { read, total, started } = crate::studio_player::install_status() {
+                let fraction = if total > 0 { read as f32 / total as f32 } else { 0.0 };
+                widgets::progress(&mut cu, Id::new("ps-studio-download"), fraction, 6.0);
+                cu.add_space(8.0);
+                let rate = read as f64 / started.elapsed().as_secs_f64().max(0.5);
+                let left = if read > 0 && rate > 1.0 { ((total.saturating_sub(read)) as f64 / rate).ceil() as u64 } else { 0 };
+                let line = if left > 0 {
+                    tr!("{done} of {total} MB · about {seconds} s left", done = read / 1_000_000, total = total / 1_000_000, seconds = left)
+                } else {
+                    tr!("{done} of {total} MB", done = read / 1_000_000, total = total / 1_000_000)
+                };
+                widgets::text(cu.painter(), cu.cursor().min + vec2(0.0, 8.0), Align2::LEFT_CENTER, &Txt::new(line, 11.5).mono().color(theme::fg_4()));
+            }
+        }
+        Route::Downloading(_) => {
+            draw_calm_card(&mut cu, w, &tr!("Downloading {avatar} from VRChat…", avatar = s.avatar.name));
+            cu.add_space(6.0);
+            draw_wrapped(&mut cu, w, tr("The Windows version you uploaded, with your VRChat account. Nothing is uploaded."), theme::fg_3());
+        }
+        Route::WaitingForEditor => {
+            draw_calm_card(&mut cu, w, tr("Waiting for Unity to open the project…"));
+            cu.add_space(6.0);
+            draw_wrapped(&mut cu, w, tr("The studio uses it as soon as it is open."), theme::fg_3());
+        }
+        Route::NoBuild { why } => {
+            let why = why.clone();
+            draw_icon_heading(&mut cu, icons::CUBE, theme::accent(), tr("Build this avatar once in Unity"));
+            let body = if crate::studio_player::SUPPORTED {
+                tr("The studio shows your avatar from its last build, without opening Unity. This avatar has none yet: in Unity, open the VRChat SDK panel and choose Build & Test, or upload it. Then come back here.")
+            } else {
+                tr("On this computer the studio uses Unity: open the project in Unity and the studio uses it, or start Unity in the background.")
+            };
+            draw_wrapped(&mut cu, w, body, theme::fg_2());
+            if let Some(why) = why {
+                cu.add_space(6.0);
+                draw_wrapped(&mut cu, w, &why, theme::WARN);
+            }
+            cu.add_space(14.0);
+            let row = |cu: &mut Ui, button: Button| -> bool {
+                let (r, _) = cu.allocate_exact_size(vec2(w, 38.0), Sense::hover());
+                let bw = button.desired_width(cu).min(w);
+                widgets::activated(&button.show_at(cu, Rect::from_min_size(r.min, vec2(bw, 38.0))))
+            };
+            if row(&mut cu, Button::new(tr("Open the project in Unity")).icon(icons::PLAY).variant(Variant::Primary).size(Size::Md).id_salt("ps-route-open")) && !s.fixture {
+                *route_ask = Some(RouteAsk::OpenUnity);
+            }
+            draw_wrapped(&mut cu, w, tr("The studio uses it as soon as it is open."), theme::fg_4());
+            cu.add_space(8.0);
+            if crate::studio_player::SUPPORTED && s.own_avatar && !s.avatar.id.is_empty() {
+                if row(&mut cu, Button::new(tr("Use the version on VRChat")).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Secondary).size(Size::Md).id_salt("ps-route-vrchat")) && !s.fixture {
+                    *route_ask = Some(RouteAsk::FromVrchat);
+                }
+                draw_wrapped(&mut cu, w, tr("Downloads the Windows version you uploaded to VRChat, with your account. Changes made since the upload are not shown."), theme::fg_4());
+                cu.add_space(8.0);
+            }
+            let (r, _) = cu.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+            let again = Button::new(tr("Try again")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Ghost).size(Size::Md).id_salt("ps-route-again");
+            let aw = again.desired_width(&cu);
+            if widgets::activated(&again.show_at(&mut cu, Rect::from_min_size(r.min, vec2(aw, 36.0)))) && !s.fixture {
+                s.restart_worker(ctx);
+            }
+            let slow = Button::new(tr("Open Unity in the background (slow)")).variant(Variant::Ghost).size(Size::Md).id_salt("ps-route-slow");
+            let sw = slow.desired_width(&cu).min((w - aw - 8.0).max(80.0));
+            if widgets::activated(&slow.show_at(&mut cu, Rect::from_min_size(pos2(r.left() + aw + 8.0, r.top()), vec2(sw, 36.0)))) && !s.fixture {
+                *route_ask = Some(RouteAsk::BackgroundUnity);
+            }
+        }
+    }
+}
+
 fn draw_loading_card(ui: &mut Ui, w: f32, stage_label: &str, progress: f32, elapsed_secs: u64, attached: bool, first_import: bool) {
     let (top, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
     feedback::spinner(ui.painter(), pos2(top.left() + 14.0, top.center().y), 11.0, 2.4, theme::accent());
@@ -986,9 +1271,9 @@ fn draw_loading_card(ui: &mut Ui, w: f32, stage_label: &str, progress: f32, elap
     let desc = if first_import && !attached {
         tr("Unity is importing this project for the first time, hidden in the background. This can take several minutes for a large project; later starts take well under a minute.")
     } else if attached {
-        tr("Reusing your open Unity editor so your scene stays untouched and renders instantly.")
+        tr("Using your open Unity editor. Your scene stays as it is.")
     } else {
-        tr("Unity is opening your project in the background, so your avatar's shaders look exactly as they do in My Avatar. This takes about as long as opening the project in Unity; after that, changes show at once.")
+        tr("This takes about as long as opening the project in Unity.")
     };
     draw_wrapped(ui, w, desc, theme::fg_3());
 

@@ -1783,7 +1783,7 @@ fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Ac
         toggle_row(
             ui,
             tr("Group photo announcement"),
-            tr("Adds [Group photo] at the end so members with Orbiters N4N0 get a larger alert, a special sound, and an Invite me button."),
+            tr("Adds [Group photo] at the end so members with Orbiters - N4N0 get a larger alert, a special sound, and an Invite me button."),
             &mut c.draft.group_photo,
         );
         if c.draft.group_photo && !was_photo {

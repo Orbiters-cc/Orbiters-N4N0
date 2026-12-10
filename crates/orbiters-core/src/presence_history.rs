@@ -393,7 +393,21 @@ pub fn open_store(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     const SCHEMA: &str = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS presence_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, at INTEGER NOT NULL, online INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS idx_presence_user_at ON presence_events (user_id, at); CREATE INDEX IF NOT EXISTS idx_presence_at ON presence_events (at); CREATE TABLE IF NOT EXISTS presence_spans (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind INTEGER NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS idx_spans_user_kind_start ON presence_spans (user_id, kind, start_at); CREATE INDEX IF NOT EXISTS idx_spans_end ON presence_spans (end_at);"; // i18n: not shown (SQL)
-    conn.execute_batch(SCHEMA)?;
+    // Switching a fresh database into WAL mode can return SQLITE_BUSY without waiting on busy_timeout
+    // when two connections open the same brand-new file simultaneously; retry briefly on busy/locked.
+    let mut attempt = 0u32;
+    loop {
+        match conn.execute_batch(SCHEMA) {
+            Ok(()) => break,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) && attempt < 20 =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(15 * u64::from(attempt.min(5))));
+            }
+            Err(e) => return Err(e),
+        }
+    }
     Ok(conn)
 }
 

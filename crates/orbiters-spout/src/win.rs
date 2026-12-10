@@ -976,7 +976,7 @@ impl Receiver {
             CPUAccessFlags: 0,
             MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
         };
-        let full = self.texture(&full_desc, "change map").ok()?;
+        let full = self.texture(&full_desc, "change map").ok()?; // i18n: not shown (a texture named in an error detail)
         let mut view = None;
         unsafe { self.device.CreateShaderResourceView(&full, None, Some(&mut view)) }.ok()?;
         let small_size = ((w >> level).max(1), (h >> level).max(1));
@@ -992,7 +992,7 @@ impl Receiver {
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             MiscFlags: 0,
         };
-        let small = self.texture(&small_desc, "change map readback").ok()?;
+        let small = self.texture(&small_desc, "change map readback").ok()?; // i18n: not shown (a texture named in an error detail)
         Some(ChangeMap { full, view: view?, level, small, small_size, last: None, looked: None })
     }
 

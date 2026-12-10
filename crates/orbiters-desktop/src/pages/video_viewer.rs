@@ -1609,30 +1609,48 @@ mod tests {
     /// The viewer's card is a raised surface: the page under it never reads through its text.
     #[test]
     fn the_viewer_card_hides_the_page_behind_it() {
-        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(
-            crate::controller::Controller::new(orbiters_core::settings::Settings::default()),
-        ));
-        let snap = (*ctl.view()).clone();
-        let ctx = egui::Context::default();
-        orbiters_ui::install(&ctx);
-        let mut viewer = VideoViewer::staged(&ctx, sample_entry(), true, FramingGuide::Ratio9x16);
-        let mut toasts = orbiters_ui::toast::Toasts::default();
-        let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 700.0))), ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| {
-            let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-            let _ = viewer.show(ui, &mut cx);
-        });
-        // The card: the wide rectangle that is not the whole-window scrim.
-        let cards: Vec<_> = out
-            .shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::epaint::Shape::Rect(r) if r.rect.width() > 800.0 && r.rect.width() < 1030.0 && r.rect.height() > 400.0 => Some(r),
-                _ => None,
+        // Drawn on a thread with room to spare: the frame is deep, and a failed check must unwind cleanly here.
+        let fills = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(
+                    crate::controller::Controller::new(orbiters_core::settings::Settings::default()),
+                ));
+                let snap = (*ctl.view()).clone();
+                let ctx = egui::Context::default();
+                orbiters_ui::install(&ctx);
+                let mut viewer = VideoViewer::staged(&ctx, sample_entry(), true, FramingGuide::Ratio9x16);
+                let mut toasts = orbiters_ui::toast::Toasts::default();
+                // Once it has faded in: a new area is measured unseen on its first frame, then fades in.
+                let mut out = None;
+                for i in 0..12 {
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 700.0))),
+                        time: Some(i as f64 * 0.5),
+                        ..Default::default()
+                    };
+                    let mut o = ctx.run_ui(input, |ui| {
+                        let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                        let _ = viewer.show(ui, &mut cx);
+                    });
+                    o.textures_delta.clear();
+                    out = Some(o);
+                }
+                let out = out.unwrap();
+                // The card: the wide rectangle that is not the whole-window scrim.
+                out.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Rect(r) if r.rect.width() > 500.0 => Some((r.rect, r.fill)),
+                        _ => None,
+                    })
+                    .collect::<Vec<(Rect, Color32)>>()
             })
-            .collect();
-        assert!(!cards.is_empty(), "no card drawn");
-        assert!(cards.iter().any(|r| r.fill.a() == 255), "the card lets the page through: {:?}", cards.iter().map(|r| r.fill).collect::<Vec<_>>());
-        out.textures_delta.clear();
+            .unwrap()
+            .join()
+            .unwrap();
+        let cards: Vec<Color32> = fills.iter().filter(|(r, _)| r.width() > 800.0 && r.width() < 1030.0 && r.height() > 400.0).map(|(_, f)| *f).collect();
+        assert!(!cards.is_empty(), "no card drawn; wide rectangles: {fills:?}");
+        assert!(cards.iter().any(|f| f.a() == 255), "the card lets the page through: {cards:?}");
     }
 }

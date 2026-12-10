@@ -932,12 +932,12 @@ fn expanded_geom(f: &SocialFacts, offset: f32) -> ExpandedGeom {
     let friend_grid = r(PANE_X, top + 160.0, w, 140.0);
     let has_data = f.heatmap.as_ref().is_some_and(|h| !h.loading && h.session_count > 0);
     let has_overlap = f.heatmap.as_ref().is_some_and(|h| !h.loading && h.session_count > 0 && h.has_owner_data && !h.overlap.is_empty());
-    let overlap_readout = has_overlap.then(|| r(PANE_X, top + 406.0, w, 22.0));
-    let overlap_grid = has_overlap.then(|| r(PANE_X, top + 432.0, w, 140.0));
+    let overlap_readout = has_overlap.then(|| r(PANE_X, top + 410.0, w, 22.0));
+    let overlap_grid = has_overlap.then(|| r(PANE_X, top + 436.0, w, 140.0));
     let total_h = if !has_data {
         212.0
     } else if has_overlap {
-        634.0
+        638.0
     } else {
         446.0
     };
@@ -1549,7 +1549,7 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
     let footer_y = if let (Some(ov_readout), Some(ov_rect)) = (geom.overlap_readout, geom.overlap_grid) {
         draw_readout_and_legend(ov_readout, true);
         draw_grid(ov_rect, true);
-        top + 610.0
+        top + 614.0
     } else {
         top + 416.0
     };

@@ -928,15 +928,14 @@ fn reader_loop(
                         }
                         emit(&update_tx, &repaint, WorkerUpdate::Captured { meta, png, image })
                     }
-                    Err(_) => emit(
-                        &update_tx,
-                        &repaint,
+                    Err(e) => emit(&update_tx, &repaint, {
+                        orbiters_core::log_warn!("photoshoot: a capture could not be read ({len} bytes): {e:#}", len = frame.payload.len(), e = e); // i18n: not shown (a log's line)
                         WorkerUpdate::Error(ErrorPayload {
                             seq: 0,
                             code: "capture_unreadable".into(), // i18n: not shown (protocol key)
                             message: tr("Unity's picture could not be read. Try saving again.").into(),
-                        }),
-                    ),
+                        })
+                    }),
                 }
             }
             FrameType::StateUpdated => {

@@ -668,7 +668,7 @@ impl MouseViewFusion {
         let counts_opt = self.raw_counts_between(t_prev, t_curr, lag);
         let mouse_counts = counts_opt.unwrap_or([0.0, 0.0]);
         let sy = if self.cal.invert_y { 1.0 } else { -1.0 };
-        let mouse_delta = if self.is_suppressed(t_curr) || counts_opt.is_none() {
+        let raw_mouse_delta = if counts_opt.is_none() {
             [0.0, 0.0]
         } else {
             [
@@ -676,6 +676,7 @@ impl MouseViewFusion {
                 sy * mouse_counts[1] * self.deg_per_count_y().to_radians(),
             ]
         };
+        let mouse_delta = if self.is_suppressed(t_curr) { [0.0, 0.0] } else { raw_mouse_delta };
 
         let mut out = OpticalUpdate {
             mouse_delta,
@@ -689,20 +690,20 @@ impl MouseViewFusion {
             return out;
         }
 
-        let mouse_mag = mouse_delta[0].hypot(mouse_delta[1]);
+        let raw_mouse_mag = raw_mouse_delta[0].hypot(raw_mouse_delta[1]);
         let opt_mag = opt_delta[0].hypot(opt_delta[1]);
         let count_mag = mouse_counts[0].abs() + mouse_counts[1].abs();
 
-        // Secondary optical safety net: if mouse claims a clear turn (>2.9 deg) while optical is sure
-        // the world didn't rotate (<0.3 deg) across two consecutive frames, VRChat is ignoring the
-        // mouse (e.g. undetected UI/wheel/loading/seat). Suppress mouse briefly and smoothly undo.
-        if counts_opt.is_some() && mouse_mag > 0.05 && opt_mag < 0.005 {
+        // Secondary optical safety net: if mouse claims a clear turn (>1.43 deg/frame) while optical is sure
+        // the world didn't rotate (<0.23 deg/frame) across two consecutive frames, VRChat is ignoring the
+        // mouse (e.g. undetected UI/wheel/loading/seat). Suppress mouse briefly and unwind smoothly.
+        if counts_opt.is_some() && raw_mouse_mag > 0.025 && opt_mag < 0.004 {
             self.mismatch_streak += 1;
             if self.mismatch_streak >= 2 {
                 self.suppressed_until = Some(t_curr + 0.35);
                 out.suppressed = true;
             }
-        } else if opt_mag > 0.006 && (mouse_delta[0] * opt_delta[0] + mouse_delta[1] * opt_delta[1]) > 0.0 {
+        } else if opt_mag > 0.006 && (raw_mouse_delta[0] * opt_delta[0] + raw_mouse_delta[1] * opt_delta[1]) > 0.0 {
             self.mismatch_streak = 0;
             self.suppressed_until = None;
             out.suppressed = false;
@@ -751,9 +752,12 @@ impl MouseViewFusion {
         self.pending_corr[0] += out.error[0];
         self.pending_corr[1] += out.error[1];
         let mouse_delta_mag = out.mouse_delta[0].hypot(out.mouse_delta[1]);
-        if opt_mag > 0.001 || mouse_delta_mag > 0.001 {
+        if opt_mag > 0.001 || mouse_delta_mag > 0.001 || out.suppressed {
             self.pending_non_mouse = out.suppressed || self.last_mouse_t.is_none_or(|t| t_curr - lag_now - t > 0.15);
         }
+        // Record the reconciled target correction (`corr + pending_corr`) at `t_curr` so OCR anchoring
+        // via `pose_at_frame` never locks a line into a transient unblended pose while recovery unwinds.
+        self.record_corr(t_curr);
         out
     }
 
@@ -853,12 +857,13 @@ impl MouseViewFusion {
     }
 
     fn record_corr(&mut self, t: f64) {
-        if let Some(back) = self.corr_history.back_mut().filter(|(bt, _)| (*bt - t).abs() < 1e-7) {
-            back.1 = self.corr;
+        let target = [self.corr[0] + self.pending_corr[0], self.corr[1] + self.pending_corr[1]];
+        if let Some(back) = self.corr_history.back_mut().filter(|(bt, _)| t <= *bt + 1e-7) {
+            back.1 = target;
         } else {
-            self.corr_history.push_back((t, self.corr));
+            self.corr_history.push_back((t, target));
         }
-        while self.corr_history.front().is_some_and(|(ft, _)| t - ft > HISTORY_S) {
+        while self.corr_history.len() > 2 && self.corr_history.front().is_some_and(|(ft, _)| t - ft > HISTORY_S) {
             self.corr_history.pop_front();
         }
     }
@@ -907,13 +912,14 @@ impl MouseViewFusion {
     }
 
     fn sample_corr(&self, t: f64) -> [f32; 2] {
-        let Some(first) = self.corr_history.front() else { return self.corr };
-        let Some(last) = self.corr_history.back() else { return self.corr };
+        let target = [self.corr[0] + self.pending_corr[0], self.corr[1] + self.pending_corr[1]];
+        let Some(first) = self.corr_history.front() else { return target };
+        let Some(last) = self.corr_history.back() else { return target };
         if t <= first.0 {
             return first.1;
         }
         if t >= last.0 {
-            return self.corr;
+            return target;
         }
         let i = self.corr_history.partition_point(|(at, _)| *at <= t).max(1);
         let (a, b) = (self.corr_history[i - 1], self.corr_history[i]);
@@ -1303,6 +1309,22 @@ mod tests {
         }
         let x = lens.project(&f.current_pose().rows(), board).unwrap()[0];
         assert!((x - 480.0).abs() < 1.0, "board left offset at {x}");
+    }
+
+    #[test]
+    fn review_pose_at_frame_uses_reconciled_target_during_pending_recovery() {
+        let mut f = MouseViewFusion::new(
+            VrchatInputConfig { mouse_sensitivity: Some(1.0), invert_y: Some(false), fov_v_deg: Some(45.0) },
+            Some(CalibrationState { base_deg_per_count: 0.20, game_latency_s: 0.0, ..Default::default() }),
+        );
+        // Unconsumed mouse burst moves mouse_pose by -10 deg while optical confirms zero rotation.
+        f.push_mouse(1.00, 0, 0, GateState::OPEN);
+        f.push_mouse(1.02, 50, 0, GateState::OPEN);
+        f.on_optical(1.00, 1.02, [0.0, 0.0], true, None);
+        // Even before tick_blend finishes unwinding pending_corr, pose_at_frame (used by OCR anchoring)
+        // must report the reconciled pose (~0 deg), not the transient -10 deg offset.
+        let anchored = f.pose_at_frame(1.02, 1.02);
+        assert!(anchored.yaw.abs().to_degrees() < 0.2, "OCR anchor pose corrupted by pending_corr: {:.2} deg", anchored.yaw.to_degrees());
     }
 
     #[test]

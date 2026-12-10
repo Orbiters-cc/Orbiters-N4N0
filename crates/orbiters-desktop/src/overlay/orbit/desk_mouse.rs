@@ -359,13 +359,23 @@ impl RawMouse {
                     let handles = [stop_handle];
                     let mut msg = MSG::default();
                     // Process one message per wait so the stop event (index 0) always wins over continuous input.
-                    while MsgWaitForMultipleObjectsEx(Some(&handles), u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE).0 == 1 {
-                        if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                            if msg.message == WM_QUIT {
-                                break;
+                    loop {
+                        let wait = MsgWaitForMultipleObjectsEx(Some(&handles), u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE).0;
+                        if wait == 0 {
+                            break;
+                        }
+                        if wait == 1 {
+                            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                                if msg.message == WM_QUIT {
+                                    break;
+                                }
+                                let _ = TranslateMessage(&msg);
+                                DispatchMessageW(&msg);
                             }
-                            let _ = TranslateMessage(&msg);
-                            DispatchMessageW(&msg);
+                        } else if WaitForSingleObject(stop_handle, 0) == WAIT_OBJECT_0 {
+                            break;
+                        } else {
+                            std::thread::sleep(Duration::from_millis(1));
                         }
                     }
                     RAW_SINK.with(|s| s.replace(None));

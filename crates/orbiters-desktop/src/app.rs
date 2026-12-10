@@ -113,6 +113,10 @@ impl App {
         if let Some(name) = crate::window_rest::resume::take() {
             app.go_named(&name, 0.0);
         }
+        // A developer's timing of the thumbnail studio (pages/projects/photoshoot/dev_click.rs): its page first.
+        if std::env::var_os("ORBITERS_STUDIO_CLICK").is_some() {
+            app.go_named("Projects", 0.0); // i18n: not shown (a page's name inside the program)
+        }
         app
     }
 

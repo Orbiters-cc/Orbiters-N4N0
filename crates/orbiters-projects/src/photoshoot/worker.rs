@@ -1024,9 +1024,9 @@ impl StagePlaces {
                     crate::disk::create_dir_all(parent)?;
                 }
                 let part = to.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
-                std::fs::copy(from, &part)?;
-                std::fs::rename(&part, to).inspect_err(|_| {
-                    let _ = std::fs::remove_file(&part);
+                crate::disk::copy(from, &part)?;
+                crate::disk::replace(&part, to).inspect_err(|_| {
+                    let _ = crate::disk::remove_file(&part);
                 })
             })();
             if let Err(e) = written {

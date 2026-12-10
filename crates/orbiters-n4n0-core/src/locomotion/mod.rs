@@ -2902,3 +2902,6 @@ pub(crate) fn osc_as_bool(v: Option<&OscValue>) -> Option<bool> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_from_main;

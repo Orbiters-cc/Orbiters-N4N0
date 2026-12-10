@@ -5021,8 +5021,54 @@ impl Panels {
             Action::SocialWith(invite) => self.social.with_invite = invite,
             Action::SocialInstances(on) => {
                 self.social.instances = on;
+                if on {
+                    self.social.heatmap_expanded = false;
+                    self.social.heatmap_hover = None;
+                }
                 if let (true, Some(id)) = (on, self.social_person(snap)) {
                     self.backend.social(crate::controller::social::Command::History { person: id });
+                }
+            }
+            Action::SocialHeatmapToggle => {
+                self.social.heatmap_expanded = !self.social.heatmap_expanded;
+                self.social.heatmap_hover = None;
+                if self.social.heatmap_expanded {
+                    self.social.instances = false;
+                    if let Some(id) = self.social_person(snap) {
+                        let period = self.social.heatmap_period;
+                        if snap
+                            .social
+                            .heatmap(crate::ipc::PresenceSurface::Overlay)
+                            .is_none_or(|h| h.person != id || h.period != period)
+                        {
+                            self.backend.social(crate::controller::social::Command::Presence {
+                                surface: crate::ipc::PresenceSurface::Overlay,
+                                person: id,
+                                period,
+                            });
+                        }
+                    }
+                    self.social.scroll_on = panels::social_sheet::SocialList::Talk;
+                    self.social.talk_from_end = f32::MAX;
+                    (self.facts.gallery_scroll, self.gallery_to) = (0.0, 0.0);
+                    self.social_to_end = false;
+                } else {
+                    self.social_to_end = true;
+                }
+                self.dirty_takeover();
+            }
+            Action::SocialHeatmapPeriod(period) => {
+                if self.social.heatmap_period != period {
+                    self.social.heatmap_period = period;
+                    self.social.heatmap_hover = None;
+                    if let Some(id) = self.social_person(snap) {
+                        self.backend.social(crate::controller::social::Command::Presence {
+                            surface: crate::ipc::PresenceSurface::Overlay,
+                            person: id,
+                            period,
+                        });
+                    }
+                    self.dirty_takeover();
                 }
             }
             Action::SocialBoop | Action::SocialInvite | Action::SocialRequest => {
@@ -6293,6 +6339,8 @@ impl Panels {
     fn social_pick(&mut self, key: panels::SocialKey, snap: &Snapshot) {
         if self.social.open != key {
             self.social.instances = false;
+            self.social.heatmap_expanded = false;
+            self.social.heatmap_hover = None;
         }
         if std::mem::take(&mut self.social.finding) && self.social.typing {
             self.social.typing = false;
@@ -6308,9 +6356,32 @@ impl Panels {
             self.ask_open = true;
         }
         // Someone met who is no friend: nothing to send them, their instances at once.
-        if let Some(id) = self.social_person(snap).filter(|id| !snap.launcher.friends.iter().any(|f| f.id == *id)) {
-            self.social.instances = true;
-            self.backend.social(crate::controller::social::Command::History { person: id });
+        if let Some(id) = self.social_person(snap) {
+            if !snap.launcher.friends.iter().any(|f| f.id == id) {
+                self.social.instances = true;
+                self.backend.social(crate::controller::social::Command::ClosePresence {
+                    surface: crate::ipc::PresenceSurface::Overlay,
+                });
+                self.backend.social(crate::controller::social::Command::History { person: id });
+            } else {
+                // Request presence heatmap off the UI thread so the compressed strip under the head fills in immediately.
+                let period = self.social.heatmap_period;
+                if snap
+                    .social
+                    .heatmap(crate::ipc::PresenceSurface::Overlay)
+                    .is_none_or(|h| h.person != id || h.period != period)
+                {
+                    self.backend.social(crate::controller::social::Command::Presence {
+                        surface: crate::ipc::PresenceSurface::Overlay,
+                        person: id,
+                        period,
+                    });
+                }
+            }
+        } else {
+            self.backend.social(crate::controller::social::Command::ClosePresence {
+                surface: crate::ipc::PresenceSurface::Overlay,
+            });
         }
         self.social_to_end = true;
         self.social.dictating = None;
@@ -6508,8 +6579,15 @@ impl Panels {
 
     /// Social's two lists share the sheet's one scroll: the list under the pointer takes it, at rest, and the other keeps its place.
     fn social_follow_pointer(&mut self) {
-        use panels::social_sheet::{list_at, list_max, talk_max, SocialList};
-        let Some(p) = self.sheet_pointer.filter(|_| self.facts.sheet == Some(Sheet::Social)) else { return };
+        use panels::social_sheet::{heatmap_cell_at, list_at, list_max, talk_max, SocialList};
+        let on_social = self.facts.sheet == Some(Sheet::Social);
+        let hover = self.sheet_pointer.filter(|_| on_social).and_then(|p| heatmap_cell_at(&self.facts, p));
+        if hover != self.social.heatmap_hover {
+            self.social.heatmap_hover = hover;
+            self.facts.social.heatmap_hover = hover;
+            self.dirty_takeover();
+        }
+        let Some(p) = self.sheet_pointer.filter(|_| on_social) else { return };
         let to = list_at(p);
         if to == self.social.scroll_on || self.drag.is_some() || self.throw != 0.0 || (self.gallery_to - self.facts.gallery_scroll).abs() > 0.5 {
             return;

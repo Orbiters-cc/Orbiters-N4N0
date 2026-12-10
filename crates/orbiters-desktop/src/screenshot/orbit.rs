@@ -3258,6 +3258,71 @@ fn social_shots(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()> {
     }
     // The quick menu itself: its row over Now playing.
     qm_scene("orbit-qm-social", out, client, &on(SocialState::default()), None, None)?;
+    // Batch 1211: friend presence heatmap on the overlay's Social sheet (compressed strip, expanded with tooltip, scrolled to common presence, empty).
+    {
+        let mut hm_snap = snap.clone();
+        let now = orbiters_core::launcher_seen::now();
+        let sample = super::launcher::shown_heatmap(&person_id(0), || {
+            orbiters_core::presence_history::sample_heatmap(&person_id(0), orbiters_core::presence_history::Period::Days90, now)
+        });
+        {
+            let mut social = (*hm_snap.social).clone();
+            social.heatmap_overlay = Some(sample);
+            hm_snap.social.set(social);
+        }
+        let strip_facts = sheet(social_facts(&hm_snap, &SocialState { open: friend, ..Default::default() }, true, idle));
+        qm_scene("orbit-sheet-social-heatmap-strip", out, client, &strip_facts, None, Some(Sheet::Social))?;
+        let expanded_state = SocialState {
+            open: friend,
+            heatmap_expanded: true,
+            heatmap_hover: Some((false, 5, 21)),
+            scroll_on: panels::SocialList::Talk,
+            talk_from_end: f32::MAX,
+            ..Default::default()
+        };
+        let expanded_facts = Facts {
+            gallery_scroll: 0.0,
+            ..sheet(social_facts(&hm_snap, &expanded_state, true, idle))
+        };
+        qm_scene("orbit-sheet-social-heatmap-expanded", out, client, &expanded_facts, None, Some(Sheet::Social))?;
+        let overlap_state = SocialState {
+            open: friend,
+            heatmap_expanded: true,
+            heatmap_hover: Some((true, 6, 22)),
+            scroll_on: panels::SocialList::Talk,
+            ..Default::default()
+        };
+        let overlap_facts = Facts {
+            gallery_scroll: 260.0,
+            ..sheet(social_facts(&hm_snap, &overlap_state, true, idle))
+        };
+        qm_scene("orbit-sheet-social-heatmap-overlap", out, client, &overlap_facts, None, Some(Sheet::Social))?;
+
+        let mut empty_snap = snap.clone();
+        {
+            let mut social = (*empty_snap.social).clone();
+            let raw = orbiters_core::presence_history::PersonPresenceRaw {
+                friend_observed: vec![orbiters_core::presence_history::Interval::new(now - 3 * 86_400, now)],
+                earliest_known: Some(now - 3 * 86_400),
+                sources: orbiters_core::presence_history::Sources { n4n0: true, ..Default::default() },
+                ..Default::default()
+            };
+            social.heatmap_overlay = Some(orbiters_core::presence_history::aggregate_with_tz(
+                &person_id(0),
+                &raw,
+                orbiters_core::presence_history::Period::Days90,
+                now,
+                &|_| 0,
+            ));
+            empty_snap.social.set(social);
+        }
+        let empty_state = SocialState { open: friend, heatmap_expanded: true, scroll_on: panels::SocialList::Talk, ..Default::default() };
+        let empty_facts = Facts {
+            gallery_scroll: 0.0,
+            ..sheet(social_facts(&empty_snap, &empty_state, true, idle))
+        };
+        qm_scene("orbit-sheet-social-heatmap-empty", out, client, &empty_facts, None, Some(Sheet::Social))?;
+    }
     Ok(())
 }
 
@@ -4294,13 +4359,20 @@ pub(super) fn b1211_social_shots(out: &Path) -> anyhow::Result<()> {
         PlayIntent { vrchat_id: person_id(3), set_at: now - 31 * 86_400 },
     ];
 
-    for (name, sent, play_hover, phase) in [
-        ("overlay-social-play-off", vec![], Some(0usize), 5u8),
-        ("overlay-social-play-lit", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 300 }], None, 7u8),
-        ("overlay-social-play-fading", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 22 * 86_400 }], None, 11u8),
+    // The friend's activity (heatmap merge, 2026-12-10): the button sits with the friend's actions, the activity strip
+    // below it; the expanded variants come after the three states, never before them.
+    let sample = orbiters_core::presence_history::sample_heatmap(&friend_id, orbiters_core::presence_history::Period::Days90, now);
+    for (name, sent, play_hover, phase, expanded) in [
+        ("overlay-social-play-off", vec![], Some(0usize), 5u8, false),
+        ("overlay-social-play-lit", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 300 }], None, 7u8, false),
+        ("overlay-social-play-fading", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 22 * 86_400 }], None, 11u8, false),
+        ("overlay-social-play-off-activity", vec![], None, 5u8, true),
+        ("overlay-social-play-lit-activity", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 300 }], None, 7u8, true),
+        ("overlay-social-play-fading-activity", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 22 * 86_400 }], None, 11u8, true),
     ] {
         let mut snap = base_snap.clone();
         let mut social_status = (*snap.social).clone();
+        social_status.heatmap_overlay = Some(sample.clone());
         social_status.play_intents = PlayIntents {
             open: true,
             received: received.clone(),
@@ -4310,8 +4382,16 @@ pub(super) fn b1211_social_shots(out: &Path) -> anyhow::Result<()> {
             error: None,
         };
         snap.social.set(social_status);
-        let state = SocialState { open: friend_key, ..Default::default() };
+        // Expanded as the app opens it: the activity's top in view (`Action::SocialHeatmapToggle`).
+        let state = if expanded {
+            SocialState { open: friend_key, heatmap_expanded: true, scroll_on: panels::SocialList::Talk, talk_from_end: f32::MAX, ..Default::default() }
+        } else {
+            SocialState { open: friend_key, ..Default::default() }
+        };
         let mut f = Facts { sheet: Some(Sheet::Social), sheet_title: "Social".into(), ..social_facts(&snap, &state, true, &idle) };
+        if expanded {
+            f.gallery_scroll = 0.0;
+        }
         f.social.play_phase = phase;
         f.social.play_hover = play_hover;
         qm_scene(name, out, hd, &f, None, Some(Sheet::Social))?;

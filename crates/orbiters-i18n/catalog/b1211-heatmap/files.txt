@@ -1,0 +1,3 @@
+# Batch 1211: friend presence heatmap and common presence (desktop user modal and overlay Social sheet).
+crates/orbiters-core/src/presence_history.rs
+crates/orbiters-desktop/src/presence_heatmap_ui.rs

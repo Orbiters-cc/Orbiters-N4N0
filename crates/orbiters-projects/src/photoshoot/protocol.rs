@@ -529,6 +529,15 @@ pub struct SwatchRefDto {
     pub key: String,
 }
 
+/// `null` read as the default: a Toolkit's editor sends `"staged": null` (Newtonsoft writes an unset object so).
+fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 /// Files the studio player leaves for N4N0 to put in place (it writes only into its own cache): each `from` copied to
 /// its `to`, then each of `remove` deleted.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -788,7 +797,7 @@ pub struct CapturedMetaPayload {
     pub arrangement_saved: bool,
     #[serde(default)]
     pub warning: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub staged: StagedFiles,
 }
 
@@ -799,7 +808,7 @@ pub struct StateUpdatedPayload {
     pub state: StateDto,
     #[serde(default)]
     pub placement_per_frame: Option<[f32; 2]>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub staged: StagedFiles,
 }
 
@@ -902,5 +911,18 @@ mod tests {
         let mut c = b.clone();
         c.zoom = 5.0; // Zoom derived from preset does not count as different arrangement.
         assert!(same_arrangement(&b, &c));
+    }
+}
+
+#[cfg(test)]
+mod staged_null_tests {
+    use super::*;
+
+    #[test]
+    fn an_editors_capture_and_kept_arrangement_with_staged_null_are_read() {
+        let meta: CapturedMetaPayload = serde_json::from_str(r#"{"seq":3,"kind":"thumbnail","width":1200,"height":900,"localPath":null,"arrangementSaved":false,"warning":null,"staged":null}"#).unwrap();
+        assert_eq!((meta.seq, meta.staged), (3, StagedFiles::default()));
+        let upd: StateUpdatedPayload = serde_json::from_str(&format!(r#"{{"seq":4,"state":{},"placementPerFrame":null,"staged":null}}"#, serde_json::to_string(&StateDto::default()).unwrap())).unwrap();
+        assert_eq!(upd.staged, StagedFiles::default());
     }
 }

@@ -43,6 +43,28 @@ pub const fn is_supported() -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum RecordSource {
     Spout(String),
+    Window(String),
+}
+
+/// Which picture source a recording is asked to capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VideoTarget {
+    /// VRChat's Stream Camera via Spout.
+    #[default]
+    SpoutCamera,
+    /// VRChat's own desktop window via Windows Graphics Capture (single window client area only).
+    /// `hwnd` is `None` in production (looks up the visible `UnityWndClass` window owned by `vrchat_pid`),
+    /// or `Some(raw_hwnd)` in tests (still verified to belong to `vrchat_pid`).
+    DesktopWindow { hwnd: Option<isize> },
+}
+
+/// Progress update emitted during recording.
+#[derive(Clone, Copy, Debug)]
+pub struct RecordProgress<'a> {
+    pub path: &'a Path,
+    pub source: &'a str,
+    pub seconds: u64,
+    pub audio_system_fallback: bool,
 }
 
 /// Why a recording ended.
@@ -63,7 +85,7 @@ pub struct RecordConfig {
     pub vrchat_pid: u32,
     pub spout_sender: String,
     pub mic_id: Option<String>,
-
+    pub target: VideoTarget,
 }
 
 /// Outcome of a finished video recording.
@@ -79,7 +101,39 @@ pub struct RecordResult {
     pub hardware_encoder: bool,
     pub audio_tracks: u32,
     pub audio_incomplete: bool,
+    pub audio_system_fallback: bool,
     pub stopped_reason: StopReason,
+}
+
+/// Computes the centered letterboxed/pillarboxed destination rectangle inside `(out_w, out_h)` that
+/// preserves the aspect ratio of `(src_w, src_h)` without stretching.
+pub fn letterbox_rect(src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> orbiters_core::video::CropRect {
+    use orbiters_core::video::CropRect;
+    if src_w == 0 || src_h == 0 || out_w == 0 || out_h == 0 {
+        return CropRect { x: 0, y: 0, width: out_w, height: out_h };
+    }
+    let lhs = u64::from(src_w) * u64::from(out_h);
+    let rhs = u64::from(src_h) * u64::from(out_w);
+    // Exact or near-exact aspect match: fill the entire output without 1-pixel borders.
+    if lhs == rhs {
+        return CropRect { x: 0, y: 0, width: out_w, height: out_h };
+    }
+    let (w, h) = if lhs > rhs {
+        // Source is wider than output -> letterbox top/bottom.
+        let h = ((u64::from(out_w) * u64::from(src_h) + u64::from(src_w) / 2) / u64::from(src_w)) as u32;
+        (out_w, h.clamp(2.min(out_h), out_h))
+    } else {
+        // Source is taller than output -> pillarbox left/right.
+        let w = ((u64::from(out_h) * u64::from(src_w) + u64::from(src_h) / 2) / u64::from(src_h)) as u32;
+        (w.clamp(2.min(out_w), out_w), out_h)
+    };
+    let (w, h) = (
+        if out_w.saturating_sub(w) <= 1 { out_w } else { w },
+        if out_h.saturating_sub(h) <= 1 { out_h } else { h },
+    );
+    let x = (out_w - w) / 2;
+    let y = (out_h - h) / 2;
+    CropRect { x, y, width: w, height: h }
 }
 
 /// Decoded metadata from probing an `.mp4` file.
@@ -190,7 +244,7 @@ impl RecordingControl {
 }
 
 /// Runs on the controller's joinable worker. Progress follows submitted video frames.
-pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(&Path, &str, u64)) -> anyhow::Result<RecordResult> {
+pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(RecordProgress<'_>)) -> anyhow::Result<RecordResult> {
     #[cfg(windows)]
     return capture::run_recording(config, control, progress);
     #[cfg(not(windows))]

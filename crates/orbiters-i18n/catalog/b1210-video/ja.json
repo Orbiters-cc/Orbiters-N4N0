@@ -60,5 +60,15 @@
   "Some requested audio was unavailable during this recording.": "選択した音声の一部を録音できませんでした。",
   "Video recording needs a single running VRChat game.": "録画するには、起動中の VRChat を 1 つだけにしてください。",
   "Unsupported video size or frame rate.": "この解像度またはフレームレートには対応していません。",
-  "The camera stream changed.": "カメラの映像ソースが変更されました。"
+  "The camera stream changed.": "カメラの映像ソースが変更されました。",
+  "VRChat's window was not found.": "VRChatのウィンドウが見つかりませんでした。",
+  "Open VRChat's camera first to record a video.": "動画を録画するには、先にVRChatのカメラを開いてください。",
+  "Switched VRChat's camera to Stream for this recording.": "録画のためVRChatのカメラをStreamモードに切り替えました。",
+  "Per-app audio isn't available on this Windows version: other apps' sound will be in the video.": "このWindowsのバージョンではアプリ別音声録音に対応していないため、他のアプリの音声も動画に入ります。",
+  "Recording · {time} · press to stop": "録画中 · {time} · 押して停止",
+  "Stop · {time}": "停止 · {time}",
+  "Records VRChat's window to your Videos folder.": "VRChatのウィンドウを動画フォルダに録画します。",
+  "Recording VRChat's window. Press to save.": "VRChatのウィンドウを録画中です。押すと保存します。",
+  "Record a quick MP4 video from VRChat's camera.": "VRChatのカメラから手軽にMP4動画を録画します。",
+  "Quick MP4 video recording from VRChat's camera or desktop window.": "VRChatのカメラまたはデスクトップウィンドウから手軽にMP4動画を録画します。"
 }

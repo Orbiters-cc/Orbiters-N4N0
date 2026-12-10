@@ -174,10 +174,12 @@ pub struct Controller {
     headset_off_since: Mutex<Option<Instant>>,
     /// Sessions waiting to be reconstructed, first first: 3D pictures taken while one ran, and a run a capture stopped.
     reconstruct_queue: Mutex<VecDeque<PathBuf>>,
-    /// VRChat's camera as it was before a recording opened it in Stream mode (put back when recording ends).
+    /// VRChat's camera as it was before any Orbiters feature switched it to Stream mode (put back only when the last owner releases).
     camera_before: Mutex<Option<CameraState>>,
-    /// Who needs VRChat's camera streaming now: a recording, the code scan, the camera's Translate tile ([`camera_translate::STREAM_OWNER`]).
-    camera_stream_owners: Mutex<[bool; 3]>,
+    /// Single shared owner set for VRChat's Stream Camera (`/usercamera/Mode = 2`, `/usercamera/Streaming = true`):
+    /// 0: 3D picture / capture (`STREAM_OWNER_CAPTURE`), 1: QR code (`STREAM_OWNER_QR`),
+    /// 2: Camera Translate (`camera_translate::STREAM_OWNER`), 3: Quick video (`video_rec::STREAM_OWNER`).
+    camera_stream_owners: Mutex<[bool; 4]>,
     video_rec: Mutex<video_rec::ActiveVideo>,
     /// The camera's Translate tile's session (batch 1206).
     camera_translate: Mutex<camera_translate::CameraTranslate>,
@@ -396,6 +398,20 @@ const OSC_QUIET: Duration = Duration::from_secs(60);
 struct CameraState {
     mode: i32,
     streaming: bool,
+}
+
+/// Owner slots in `Controller::camera_stream_owners`.
+pub(super) const STREAM_OWNER_CAPTURE: usize = 0;
+pub(super) const STREAM_OWNER_QR: usize = 1;
+pub(super) const STREAM_OWNER_VIDEO: usize = 3;
+
+/// Outcome of acquiring VRChat's Stream Camera through the shared owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CameraStreamLease {
+    /// True if the camera is open and this owner now holds a stream slot.
+    pub acquired: bool,
+    /// True if Orbiters had to switch VRChat's camera mode or Spout Stream on (as opposed to it already streaming).
+    pub switched: bool,
 }
 
 const CAMERA_MODE: &str = "/usercamera/Mode";
@@ -802,7 +818,7 @@ impl Controller {
             headset_off_since: Mutex::new(None),
             reconstruct_queue: Mutex::new(VecDeque::new()),
             camera_before: Mutex::new(None),
-            camera_stream_owners: Mutex::new([false; 3]),
+            camera_stream_owners: Mutex::new([false; 4]),
             video_rec: Mutex::new(video_rec::ActiveVideo::default()),
             camera_translate: Mutex::new(Default::default()),
             camera_translate_turn: Mutex::new(()),
@@ -1728,10 +1744,10 @@ impl Controller {
         let fetch_started = clock::now_ns();
         // A 3D picture always needs VRChat's camera streaming over Spout; a recording, as the setting says.
         let drive_camera = {
-            let mut owners=self.camera_stream_owners.locked();
-            let drive = !importing && settings.osc.enabled && spout && (settings.osc.drive_camera || self.burst.locked().recording || owners[1]);
-            // Reserve before querying: QR completion cannot restore the producer midway through this read.
-            if drive { owners[0]=true; }
+            let mut owners = self.camera_stream_owners.locked();
+            let drive = !importing && settings.osc.enabled && spout && (settings.osc.drive_camera || self.burst.locked().recording || owners[1..].iter().any(|on| *on));
+            // Reserve before querying: another owner finishing cannot restore the producer midway through this read.
+            if drive { owners[STREAM_OWNER_CAPTURE] = true; }
             drive
         };
         // N4N0's capture kit draws only while its record toggle is on (the app sets it, or N4N0 › Record in the Action
@@ -1930,32 +1946,51 @@ impl Controller {
     }
 
     fn acquire_camera_stream(self: &Shared, owner: usize, vrchat: &[(String, OscValue)]) -> bool {
+        self.acquire_camera_stream_status(owner, vrchat).acquired
+    }
+
+    pub(super) fn acquire_camera_stream_status(self: &Shared, owner: usize, vrchat: &[(String, OscValue)]) -> CameraStreamLease {
         // Several VRChats: only the target's camera may stream (they all name their sender VRCSender1).
         let shared_name = self.view().camera_open_said != Some(false) && self.quiet_other_streams();
         let mut owners = self.camera_stream_owners.locked();
-        let mut evidence=self.osc_values.locked();
-        if self.received_camera_closed(&evidence) || self.view().camera_open_said==Some(false) { owners[owner]=false; drop(evidence); drop(owners); self.unquiet_unless_streaming(); return false; }
+        let mut evidence = self.osc_values.locked();
+        if self.received_camera_closed(&evidence) || self.view().camera_open_said == Some(false) {
+            owners[owner] = false;
+            drop(evidence);
+            drop(owners);
+            self.unquiet_unless_streaming();
+            return CameraStreamLease { acquired: false, switched: false };
+        }
         owners[owner] = true;
-        let value = |path: &str| vrchat.iter().find(|(p, _)| p == path).map(|(_, v)| v.clone());
+        let value = |path: &str| {
+            vrchat
+                .iter()
+                .find(|(p, _)| p == path)
+                .map(|(_, v)| v.clone())
+                .or_else(|| evidence.latest.get(path).and_then(|(vs, _)| vs.first().cloned()))
+        };
         let mode = match value(CAMERA_MODE) {
             Some(OscValue::Int(m)) => m,
-            // The tile lives on the open camera: an unknown mode is never put back as 0, which closes it.
-            _ if owner == camera_translate::STREAM_OWNER => camera_translate::MODE_IF_UNKNOWN,
+            // Camera tiles live on an open camera: an unknown mode is never put back as 0, which closes it.
+            _ if owner == camera_translate::STREAM_OWNER || owner == STREAM_OWNER_VIDEO => camera_translate::MODE_IF_UNKNOWN,
             _ => 0,
         };
         let streaming = value(CAMERA_STREAMING).is_some_and(|v| v.truthy());
         if mode == STREAM_MODE && streaming && !shared_name {
-            return true;
+            return CameraStreamLease { acquired: true, switched: false };
         }
-        self.camera_before.locked().get_or_insert(CameraState { mode, streaming });
+        let mut before_guard = self.camera_before.locked();
+        let switched_by_us = before_guard.is_none();
+        before_guard.get_or_insert(CameraState { mode, streaming });
+        drop(before_guard);
         if streaming && shared_name {
             // The target streamed already, under the name the others just left: it announces its own picture again.
             let _ = self.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(false)]));
         }
         if mode != STREAM_MODE {
-            let now=clock::now_ns();
-            evidence.camera_command=Some((STREAM_MODE,now));
-            evidence.camera_commanded.insert(STREAM_MODE,now);
+            let now = clock::now_ns();
+            evidence.camera_command = Some((STREAM_MODE, now));
+            evidence.camera_commanded.insert(STREAM_MODE, now);
             let _ = self.with_osc(|o| o.send(CAMERA_MODE, vec![rosc::OscType::Int(STREAM_MODE)]));
         }
         drop(evidence);
@@ -1968,7 +2003,7 @@ impl Controller {
                 let _ = ctl.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(true)]));
             }
         });
-        true
+        CameraStreamLease { acquired: true, switched: switched_by_us }
     }
 
     /// Switches N4N0's capture kit's record and depth-frames toggles on (OSC), remembering how depth frames were.
@@ -2055,7 +2090,7 @@ impl Controller {
         }
     }
 
-    fn release_camera_stream(&self, owner: usize) {
+    pub(super) fn release_camera_stream(&self, owner: usize) {
         let mut owners = self.camera_stream_owners.locked();
         owners[owner] = false;
         if owners.iter().any(|on| *on) { return; }

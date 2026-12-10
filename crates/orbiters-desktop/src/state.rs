@@ -1025,7 +1025,7 @@ pub enum VideoRecState {
     Stopping,
 }
 
-/// Live status of quick video recording shown on the camera tools tile.
+/// Live status of quick video recording shown on the camera tools tile and desktop recording badge.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoRecStatus {
     pub session: u64,
@@ -1037,6 +1037,16 @@ pub struct VideoRecStatus {
     pub path: Option<PathBuf>,
     pub source: Option<String>,
     pub error: Option<String>,
+    /// True when recording VRChat's desktop window (no camera open), so desktop overlays exclude themselves from capture
+    /// and display the floating recording badge.
+    #[serde(default)]
+    pub window_mode: bool,
+    /// True when Orbiters switched VRChat's camera to Stream mode for this recording (and will restore it on stop).
+    #[serde(default)]
+    pub switched_stream: bool,
+    /// True when per-process WASAPI loopback was unsupported on this Windows version and system output loopback is used.
+    #[serde(default)]
+    pub audio_system_fallback: bool,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.

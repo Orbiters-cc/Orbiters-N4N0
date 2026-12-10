@@ -719,7 +719,9 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
             if s.preview.is_none() && !s.fixture {
                 let route = if s.build_label.is_some() { "studio player" } else { "Unity" }; // i18n: not shown (a log's line)
                 let cards = s.swatches.len();
-                orbiters_core::log_info!("studio: first picture of {name} {ms} ms after opening, through {route}; {cards} card pictures in", name = s.avatar.name, ms = s.opened_at.elapsed().as_millis()); // i18n: not shown (a log's line)
+                let ms = s.opened_at.elapsed().as_millis();
+                orbiters_core::log_info!("studio: first picture of {name} {ms} ms after opening, through {route}; {cards} card pictures in", name = s.avatar.name, ms = ms); // i18n: not shown (a log's line)
+                dev_click::note(&format!("studio: first picture of {} {ms} ms after opening, through {route}; {cards} card pictures in", s.avatar.name)); // i18n: not shown (a developer's line)
             }
             s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));
         }

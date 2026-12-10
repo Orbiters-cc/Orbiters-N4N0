@@ -14,6 +14,19 @@ use std::time::{Duration, Instant};
 
 const VARIABLE: &str = "ORBITERS_STUDIO_CLICK"; // i18n: not shown (a developer's variable)
 const COLD: &str = "ORBITERS_STUDIO_COLD"; // i18n: not shown (a developer's variable)
+/// Where the lines go too, with their time (the window's log keeps warnings only).
+const NOTES: &str = "ORBITERS_STUDIO_CLICK_LOG"; // i18n: not shown (a developer's variable)
+
+/// A line for the developer's file, when `ORBITERS_STUDIO_CLICK_LOG` names one.
+pub(super) fn note(line: &str) {
+    if let Some(file) = std::env::var_os(NOTES) {
+        use std::io::Write as _;
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+            let _ = writeln!(f, "{at} {line}");
+        }
+    }
+}
 
 static DONE: AtomicBool = AtomicBool::new(false);
 
@@ -50,6 +63,9 @@ pub(super) fn tick(ctx: &egui::Context, state: &mut State) {
         return;
     }
     let Some((project, avatar, after, since)) = target() else {
+        if std::env::var_os(VARIABLE).is_some() {
+            note("studio: the avatar of ORBITERS_STUDIO_CLICK was not found"); // i18n: not shown (a developer's line)
+        }
         DONE.store(true, Ordering::Relaxed);
         return;
     };
@@ -63,7 +79,7 @@ pub(super) fn tick(ctx: &egui::Context, state: &mut State) {
         return;
     }
     DONE.store(true, Ordering::Relaxed);
-    orbiters_core::log_info!("studio: click on {name} ({warm})", name = avatar.name, warm = if std::env::var_os(COLD).is_some() { "cold" } else { "readied" }); // i18n: not shown (a log's line)
+    note(&format!("studio: click on {} ({})", avatar.name, if std::env::var_os(COLD).is_some() { "cold" } else { "readied" })); // i18n: not shown (a developer's line)
     let origin = Rect::from_center_size(ctx.content_rect().center(), egui::vec2(64.0, 64.0));
     state.photoshoot.open(ctx, project.clone(), avatar.clone(), origin);
 }

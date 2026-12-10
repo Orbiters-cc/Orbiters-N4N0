@@ -273,6 +273,10 @@ pub(crate) fn record_relative_packet(
     dy: i32,
     gate: GateState,
 ) -> bool {
+    // A packet queued before the registration was dropped (VRChat left the front, or Follow mouse turns was turned off) moves nothing.
+    if !gate_ctx.wants_input() {
+        return false;
+    }
     counters.last_gate_bits.store(u32::from(gate.bits()), Ordering::Relaxed);
     counters.packets.fetch_add(1, Ordering::Relaxed);
     counters.log_seen.fetch_add(1, Ordering::Relaxed);
@@ -994,6 +998,28 @@ fn flight_loop(dir: PathBuf, rx: Receiver<FlightRec>) {
     }
 }
 
+/// Raw input is registered process-wide: tests that look at the registration take turns.
+#[cfg(test)]
+pub(crate) static RAW_REGISTRATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// This process's raw mouse registrations: the target window and the flags.
+#[cfg(test)]
+pub(crate) fn registered() -> Vec<(usize, u32)> {
+    let mut n = 0;
+    let size = std::mem::size_of::<RAWINPUTDEVICE>() as u32;
+    // SAFETY: plain queries into a buffer of the size Windows asked for.
+    unsafe {
+        assert_ne!(windows::Win32::UI::Input::GetRegisteredRawInputDevices(None, &mut n, size), u32::MAX);
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut devs = vec![RAWINPUTDEVICE::default(); n as usize];
+        let got = windows::Win32::UI::Input::GetRegisteredRawInputDevices(Some(devs.as_mut_ptr()), &mut n, size);
+        assert_ne!(got, u32::MAX);
+        devs.into_iter().take(got as usize).filter(|d| d.usUsagePage == 1 && d.usUsage == 2).map(|d| (d.hwndTarget.0 as usize, d.dwFlags.0)).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1182,19 +1208,7 @@ mod tests {
 
     #[test]
     fn review_raw_registration_is_removed_across_three_translation_sessions() {
-        fn registered() -> Vec<(usize, u32)> {
-            let mut n = 0;
-            let size = std::mem::size_of::<RAWINPUTDEVICE>() as u32;
-            unsafe {
-                assert_ne!(windows::Win32::UI::Input::GetRegisteredRawInputDevices(None, &mut n, size), u32::MAX);
-                if n == 0 { return Vec::new(); }
-                let mut devs = vec![RAWINPUTDEVICE::default(); n as usize];
-                let got = windows::Win32::UI::Input::GetRegisteredRawInputDevices(Some(devs.as_mut_ptr()), &mut n, size);
-                assert_ne!(got, u32::MAX);
-                devs.into_iter().take(got as usize).filter(|d| d.usUsagePage == 1 && d.usUsage == 2)
-                    .map(|d| (d.hwndTarget.0 as usize, d.dwFlags.0)).collect()
-            }
-        }
+        let _one = RAW_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
         // The isolated test process has no game window. All real input fails the foreground gate.
         assert!(registered().is_empty());
         let wait_for = |want: bool| {

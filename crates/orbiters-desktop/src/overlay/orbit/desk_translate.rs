@@ -780,6 +780,8 @@ pub struct Host {
     timing: PresentTally,
     /// Passive Windows Raw Input listener (`RIDEV_INPUTSINK`) alive while desktop translation runs.
     raw_mouse: Option<RawMouse>,
+    /// Whether [`Self::raw_mouse`] was asked for (Follow mouse turns on, this session): a listener that failed to start is not retried every turn.
+    mouse_wanted: bool,
     /// Cached VRChat registry preferences (`VRC_MOUSE_SENSITIVITY`, `VRC_INVERTED_MOUSE`, `FIELD_OF_VIEW`).
     vrc_config: VrchatInputConfig,
     vrc_config_checked: Option<Instant>,
@@ -789,6 +791,8 @@ pub struct Host {
     /// Flight recorder state check throttle (1 s).
     flight_checked: Option<Instant>,
     flight: Option<Arc<DeskFlight>>,
+    /// The mouse's counts (x, y, packets) of turns the flight recorder did not write yet.
+    flight_carry: (i32, i32, u32),
     /// Covers held back while the mouse and the frames disagree on the view.
     doubt: DoubtHold,
     /// When the mouse's ten seconds were last written to the log, and the host's turns held back by [`DoubtHold`] since.
@@ -935,7 +939,8 @@ impl Host {
         // another program wakes nothing of ours.
         // SAFETY: a plain query.
         let front = on.is_some_and(|o| unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } == o.window);
-        gate_ctx.want_input(front && whole && picture.is_none());
+        self.follow_mouse(snap.settings.translate.follow_mouse, &fusion, &gate_ctx, &counters);
+        gate_ctx.want_input(self.raw_mouse.is_some() && front && whole && picture.is_none());
         if gate_in.walking {
             fusion.locked().walked_at(t_now);
             self.labels.walked();
@@ -1008,12 +1013,19 @@ impl Host {
 
         // Measure and log all four latency components (capture, tracking, draw, present) + game lag.
         // Drain per-period raw-mouse counters on every turn while recording so counts never bleed across turns.
-        let drained = self.flight.as_ref().map(|_| counters.take());
+        // Turns not written (no translation showing) keep their counts for the next one written, so that a recording holds all the mouse moved.
+        let drained = self.flight.as_ref().map(|_| {
+            let (mx, my, packets, gate_bits) = counters.take();
+            let c = &mut self.flight_carry;
+            (c.0 + mx, c.1 + my, c.2 + packets, gate_bits)
+        });
+        self.flight_carry = drained.map_or((0, 0, 0), |(mx, my, packets, _)| (mx, my, packets));
         if !hide && !self.labels.shown.is_empty() {
             let lat = LatencyParts { capture_ms: opt_cap_ms, track_ms: opt_trk_ms, draw_ms, present_ms };
             self.timing.turn_parts(lat, lag_ms_now, speed_now, dpc_now, fov_deg);
             self.timing.note_every(Duration::from_secs(10));
             if let (Some(flight), Some((mx, my, packets, gate_bits))) = (&self.flight, drained) {
+                self.flight_carry = (0, 0, 0);
                 let gate_open = gate_bits == orbiters_translate::mouse_view::GateState::OPEN.bits();
                 let opt_pose = [optical_pose.yaw, optical_pose.pitch];
                 flight.push(FlightRec::Frame {
@@ -1174,9 +1186,24 @@ impl Host {
         if self.thread.is_none() {
             return;
         }
-        self.raw_mouse = RawMouse::start(fusion, gate_ctx, counters);
         let (shared, stop) = (self.shared.clone(), self.stop.clone());
         self.follower = std::thread::Builder::new().name("desk translate follow".into()).spawn(move || follow_run(&shared, &stop)).ok(); // i18n: not shown (a thread's name)
+    }
+
+    /// Follow mouse turns on: the mouse listener runs (registered only while [`GateContext::want_input`]). Off: no listener at all, so no registration,
+    /// no gate work and nothing learnt from the mouse; what it moved and had not yet been confirmed by the frames is dropped.
+    fn follow_mouse(&mut self, on: bool, fusion: &Arc<Mutex<MouseViewFusion>>, gate_ctx: &Arc<GateContext>, counters: &Arc<MouseCounters>) {
+        if on == self.mouse_wanted {
+            return;
+        }
+        self.mouse_wanted = on;
+        if on {
+            self.raw_mouse = RawMouse::start(fusion.clone(), gate_ctx.clone(), counters.clone());
+        } else {
+            gate_ctx.want_input(false);
+            self.raw_mouse = None;
+            fusion.locked().pause();
+        }
     }
 
     fn stop_thread(&mut self) {
@@ -1195,6 +1222,7 @@ impl Host {
             self.saved_cal_gen = gen;
         }
         self.raw_mouse = None;
+        self.mouse_wanted = false;
         self.flight = None;
         self.shared.locked().flight = None;
         self.stop.store(true, Ordering::Relaxed);
@@ -2943,6 +2971,54 @@ mod tests {
         }
     }
 
+    /// Follow mouse turns off: no listener and no registration even with VRChat in front, and a mouse packet still queued moves
+    /// nothing and teaches nothing. On again, the listener comes back; off again, its registration goes.
+    #[test]
+    fn follow_mouse_turns_off_registers_nothing_and_no_packet_moves_the_view() {
+        use super::super::desk_mouse::{record_relative_packet, registered, RAW_REGISTRATION};
+        use orbiters_translate::mouse_view::GateState;
+        let _one = RAW_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(TranslateSettings::default().follow_mouse, "on unless turned off");
+        let mut host = Host::default();
+        let fusion = Arc::new(Mutex::new(MouseViewFusion::new(Default::default(), None)));
+        let gate = Arc::new(GateContext::default());
+        let counters = Arc::new(MouseCounters::default());
+        gate.set_menus(false, false, false, true);
+        let still = |fu: &Arc<Mutex<MouseViewFusion>>| {
+            let f = fu.locked();
+            (f.current_pose(), f.calibration(), f.calibration_generation(), f.pending_correction())
+        };
+        let before = still(&fusion);
+        let wait_for = |want: bool| {
+            let start = Instant::now();
+            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        host.follow_mouse(false, &fusion, &gate, &counters);
+        // What `update` asks with VRChat in front, its view translated.
+        gate.want_input(host.raw_mouse.is_some());
+        assert!(host.raw_mouse.is_none() && !gate.wants_input());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(registered().is_empty(), "the mouse is listened to with Follow mouse turns off");
+        for i in 0..200 {
+            assert!(!record_relative_packet(&fusion, &gate, &counters, i as f64 * 0.002, 9, 3, GateState::OPEN));
+        }
+        assert_eq!(still(&fusion), before, "a mouse packet moved the view or taught the calibration");
+        assert_eq!(counters.take_log(), (0, 0, 0), "a packet reached the gate");
+
+        host.follow_mouse(true, &fusion, &gate, &counters);
+        gate.want_input(host.raw_mouse.is_some());
+        wait_for(true);
+        assert!(!registered().is_empty(), "on: listened to again");
+        host.follow_mouse(false, &fusion, &gate, &counters);
+        wait_for(false);
+        assert!(registered().is_empty() && host.raw_mouse.is_none() && !gate.wants_input(), "off again: the registration stays");
+        assert!(!record_relative_packet(&fusion, &gate, &counters, 1.0, 9, 3, GateState::OPEN));
+        assert_eq!(still(&fusion).0, before.0);
+    }
+
     /// Mouse-driven view prediction moves covers with zero delay, clips them cleanly at client
     /// edges instead of dropping them, and keeps their world anchor alive once rotated off-screen.
     #[test]
@@ -2967,6 +3043,7 @@ mod tests {
         let fusion = Mutex::new(MouseViewFusion::new(Default::default(), None));
         let gate_ctx = GateContext::default();
         let counters = MouseCounters::default();
+        gate_ctx.want_input(true);
         gate_ctx.set_menus(false, false, false, labels.has_visible_covers());
         let mut wakeups = 0u32;
         for i in 0..200 {
@@ -3627,6 +3704,8 @@ mod tests {
         snap.settings.translate.provider = TranslateProvider::ThisComputer;
         snap.settings.translate.target = Some(target);
         snap.settings.translate.keep_english = false;
+        // Follow mouse turns off: the frames alone.
+        snap.settings.translate.follow_mouse = std::env::var_os("ORBITERS_LIVE_NO_MOUSE").is_none();
         let backend: Ctl = Arc::new(LiveStub(Mutex::new(Arc::new(snap.clone()))));
         let mut host = Host::default();
         let began = Instant::now();

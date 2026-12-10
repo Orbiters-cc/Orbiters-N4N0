@@ -690,13 +690,13 @@ impl Floating {
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), group_photo.as_ref()) {
             crate::social_notice_ui::prime_art(&c.group_icon, None, cx.backend, cx.snap);
             let hover = outcome.prompt_at.and_then(|uv| crate::social_notice_ui::group_part_at_uv(c, uv));
-            let look = prompt::look_of((crate::social_notice_ui::group_look(c), hover, orbiters_i18n::language()));
+            let look = prompt::look_of((prompt::group_look(c), hover, orbiters_i18n::language()));
             p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::social_notice_ui::paint_group_photo_vr(painter, c, hover));
             p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), want_to_play.as_ref()) {
             crate::social_notice_ui::prime_art(&c.from_icon, Some(&c.from_id), cx.backend, cx.snap);
             let hover = outcome.prompt_at.and_then(|uv| crate::social_notice_ui::play_part_at_uv(c, uv));
-            let look = prompt::look_of((crate::social_notice_ui::play_look(c), hover, orbiters_i18n::language()));
+            let look = prompt::look_of((prompt::play_look(c), hover, orbiters_i18n::language()));
             p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::social_notice_ui::paint_want_to_play_vr(painter, c, hover));
             p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {

@@ -592,9 +592,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         beat(&mut meter, &backend, turn);
         camera_log.turn(turn.elapsed(), windows.painted != painted, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
         let pace = pacer.step(panels.animating() || sheet_presented.is_some(), pointer_moved, Instant::now());
-        let wait = pace.interval.saturating_sub(turn.elapsed());
+        let wait = turn_wait(pace).saturating_sub(turn.elapsed());
         timer.sleep(wait, pace.high_res);
     }
+}
+
+/// How long a turn with something showing lasts. While something moves, one picture a refresh of VRChat's screen ([`super::pacing::ScrollPacer`]);
+/// at rest, [`TURN`] as before the pacer: this loop also reads the number keys by their state alone (a tap shorter than a turn is lost), follows
+/// VRChat's camera panel and menus from the looks' answers, and moves the translations, none of which may slow down while nothing scrolls.
+fn turn_wait(pace: super::pacing::PaceDecision) -> Duration {
+    if pace.high_res { pace.interval } else { TURN }
 }
 
 /// A turn of the loop ended (its wait not counted): the self-check notes it, and sends its ten seconds when they are up.
@@ -753,10 +760,9 @@ fn set_all_overlays_excluded(
     translations: &super::desk_translate::Host,
     cards: &[Option<&PanelWindow>],
 ) {
-    for w in windows
-        .list
-        .values()
-        .chain(translations.windows())
+    windows.set_exclude_from_capture(exclude);
+    for w in translations
+        .windows()
         .chain([pointer.window(), corner.window.as_ref(), pill.window.as_ref(), video_badge.window.as_ref()].into_iter().flatten())
         .chain(cards.iter().copied().flatten())
     {
@@ -1372,6 +1378,11 @@ pub(crate) fn take_presses() -> Vec<(bool, isize)> {
 /// The mouse wheel's movement since last read, in Windows' units (120 a notch): from our windows' messages, or the pointer's hook.
 static WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// Whether a window of ours made now starts out of captures: a window video records ([`EXCLUDE_OVERLAYS`]).
+pub(super) fn exclude_overlays_now() -> bool {
+    EXCLUDE_OVERLAYS.with(|c| c.get())
+}
+
 /// Records mouse wheel deltas forwarded from the DirectComposition sheet window procedure.
 pub(super) fn record_wheel(delta: i32) {
     WHEEL.fetch_add(delta, std::sync::atomic::Ordering::Relaxed);
@@ -1642,10 +1653,12 @@ impl DesktopGpuSheet {
         Ok(Self { gpu, dcomp, renderer, window: None })
     }
 
+    #[cfg_attr(not(feature = "scroll-bench"), allow(dead_code))] // the scroll bench's GPU timer
     pub(super) fn device(&self) -> &ID3D11Device {
         &self.gpu.device
     }
 
+    #[cfg_attr(not(feature = "scroll-bench"), allow(dead_code))] // the scroll bench's GPU timer
     pub(super) fn context(&self) -> &ID3D11DeviceContext {
         &self.gpu.context
     }
@@ -1661,7 +1674,8 @@ impl DesktopGpuSheet {
     fn ensure_window(&mut self, width: u32, height: u32, clicks: bool) -> Result<(), String> {
         let needs_create = self.window.is_none();
         if needs_create {
-            let win = super::dcomp::DCompWindow::new(&self.dcomp, &self.gpu.device, width, height, clicks)?;
+            let mut win = super::dcomp::DCompWindow::new(&self.dcomp, &self.gpu.device, width, height, clicks)?;
+            win.shape_to_sheet();
             self.window = Some(win);
             self.renderer.invalidate_page();
             return Ok(());
@@ -1672,6 +1686,7 @@ impl DesktopGpuSheet {
             self.renderer.invalidate_page();
         }
         win.catch_mouse(clicks);
+        win.shape_to_sheet();
         Ok(())
     }
 
@@ -1735,10 +1750,13 @@ impl DesktopGpuSheet {
         Ok(drawn)
     }
 
+    /// The sheet closed (or VRChat's window went): its window and swap chain go (about 13 MB of video memory at 2560x1440) and the page's render
+    /// target; what egui handed over once (the pictures' textures, the fonts) stays, as the software painter keeps its copies.
     pub(super) fn hide_and_clear(&mut self) {
         if let Some(w) = self.window.as_mut() {
             w.hide();
         }
+        self.window = None;
         self.renderer.clear_caches();
     }
 
@@ -1772,6 +1790,16 @@ impl Windows {
         }
         if let Some(gpu) = self.gpu_sheet.as_mut() {
             gpu.hide_and_clear();
+        }
+    }
+
+    /// Every window of the panels out of captures or back in them, the sheet's DirectComposition window too.
+    fn set_exclude_from_capture(&self, exclude: bool) {
+        for w in self.list.values() {
+            w.set_exclude_from_capture(exclude);
+        }
+        if let Some(w) = self.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window) {
+            w.set_exclude_from_capture(exclude);
         }
     }
 
@@ -1844,7 +1872,7 @@ impl Windows {
             if let Some(gpu) = self.gpu_sheet.as_mut() {
                 gpu.hide_and_clear();
             }
-        } else if self.gpu_sheet.is_none() && !self.gpu_sheet_failed {
+        } else if self.gpu_sheet.is_none() && !self.gpu_sheet_failed && !super::gpu_sheet::switched_off() {
             match DesktopGpuSheet::new() {
                 Ok(gpu) => self.gpu_sheet = Some(gpu),
                 Err(e) => {
@@ -4737,5 +4765,146 @@ mod tests {
         if unsafe { GetWindowDisplayAffinity(w.hwnd, &mut aff) }.is_ok() {
             assert_eq!(aff, WDA_NONE.0, "must restore WDA_NONE after recording ends");
         }
+    }
+
+    /// A press at the sheet's cut corner goes to the game's window under it, as it did through a layered window's clear pixels, though the game's
+    /// window belongs to another thread (another process, in life): `HTTRANSPARENT` alone hands a press only to windows of the same thread.
+    #[test]
+    fn a_press_at_the_sheet_s_corner_reaches_a_window_of_another_thread_under_it() {
+        let _alone = windows_alone();
+        let Ok(mut gpu) = DesktopGpuSheet::new() else {
+            eprintln!("no DirectComposition here: the layered window shows the sheet");
+            return;
+        };
+        let size = [1408u32, 792];
+        let client = vec2(size[0] as f32, size[1] as f32);
+        let at = off_screen(client);
+        let (made, stop) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let game_thread = std::thread::spawn(move || {
+            let stand_in = StandIn::new(at, client);
+            made.0.send(stand_in.0 .0 as isize).unwrap();
+            while stop.1.try_recv().is_err() {
+                pump();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let game = HWND(made.1.recv().unwrap() as *mut _);
+        gpu.ensure_window(size[0], size[1], true).expect("the sheet's window");
+        let sheet = gpu.window().expect("made").hwnd();
+        gpu.window_mut().expect("made").place(at, 255);
+        let zoom = size[0] as f32 / 1024.0;
+        let (cx, cy) = (0i32, size[1] as i32 - 1);
+        assert!(super::super::panels::on_the_sheet(cx as f32 + 0.5, cy as f32 + 0.5, zoom) <= 0.0, "the corner pixel is outside the sheet");
+        let corner = POINT { x: at.x + cx, y: at.y + cy };
+        let middle = POINT { x: at.x + size[0] as i32 / 2, y: at.y + size[1] as i32 / 2 };
+        let (got_corner, got_middle) = (under(corner), under(middle));
+        // What the window did without its region, for the record (the test's output).
+        // SAFETY: a live window of this thread; no region is given.
+        unsafe { windows::Win32::Graphics::Gdi::SetWindowRgn(sheet, None, false) };
+        let unshaped = under(corner);
+        eprintln!("without a region the corner went to {}", if unshaped == game { "the game" } else if unshaped == sheet { "the sheet" } else { "another window" });
+        stop.0.send(()).unwrap();
+        game_thread.join().unwrap();
+        assert_eq!(got_middle, sheet, "the sheet's middle is the sheet's");
+        assert_eq!(got_corner, game, "a press at the sheet's cut corner stays with N4N0 instead of reaching VRChat");
+    }
+
+    /// The silhouette's runs cover exactly the pixels the sheet covers at all, in either look.
+    #[test]
+    fn the_sheet_s_region_is_its_silhouette() {
+        for retro in [false, true] {
+            super::super::panels::look::set_retro_for_test(retro);
+            for size in [[1408u32, 792], [1024, 576], [700, 394]] {
+                let spans = super::super::dcomp::sheet_spans(size);
+                let zoom = size[0] as f32 / 1024.0;
+                for y in (0..size[1] as i32).step_by(7).chain(size[1] as i32 - 30..size[1] as i32) {
+                    for x in (0..size[0] as i32).step_by(5).chain(0..30).chain(size[0] as i32 - 30..size[0] as i32) {
+                        let covered = super::super::panels::on_the_sheet(x as f32 + 0.5, y as f32 + 0.5, zoom) > 0.0;
+                        let inside = spans.iter().any(|(t, b, l, r)| y >= *t && y < *b && x >= *l && x < *r);
+                        assert_eq!(covered, inside, "retro {retro} {size:?}: pixel {x},{y}");
+                    }
+                }
+            }
+        }
+        super::super::panels::look::set_retro_for_test(false);
+    }
+
+    /// At rest the loop turns as often as before the pacer (keys, VRChat's camera and menus are read each turn); only moving goes by the screen's rate.
+    #[test]
+    fn at_rest_the_desktop_loop_turns_as_often_as_before() {
+        let mut pacer = super::super::pacing::ScrollPacer::new(60.0);
+        let now = Instant::now();
+        assert_eq!(turn_wait(pacer.step(false, false, now)), TURN, "still and the pointer still");
+        assert_eq!(turn_wait(pacer.step(false, true, now)), TURN, "the pointer moving");
+        let moving = turn_wait(pacer.step(true, false, now));
+        assert!(moving > Duration::from_millis(15) && moving < Duration::from_millis(17), "scrolling goes by a 60 Hz screen: {moving:?}");
+        assert_eq!(turn_wait(pacer.step(false, false, now + Duration::from_secs(1))), TURN, "settled again");
+    }
+
+    /// Opening and closing a sheet two hundred times leaves no window, handle or GDI object behind.
+    #[test]
+    fn a_sheet_opened_and_closed_two_hundred_times_leaves_nothing_behind() {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+        use windows::Win32::UI::WindowsAndMessaging::{GetGuiResources, GR_GDIOBJECTS, GR_USEROBJECTS};
+        let _alone = windows_alone();
+        let Ok(mut gpu) = DesktopGpuSheet::new() else { return };
+        let count = || {
+            let mut handles = 0u32;
+            // SAFETY: plain queries of this process.
+            unsafe {
+                let me = GetCurrentProcess();
+                let _ = GetProcessHandleCount(me, &mut handles);
+                (handles, GetGuiResources(me, GR_USEROBJECTS), GetGuiResources(me, GR_GDIOBJECTS))
+            }
+        };
+        let cycle = |gpu: &mut DesktopGpuSheet| {
+            gpu.ensure_window(1408, 792, true).expect("the sheet's window");
+            gpu.window_mut().expect("made").place(off_screen(vec2(1408.0, 792.0)), 255);
+            gpu.hide_and_clear();
+            pump();
+        };
+        for _ in 0..10 {
+            cycle(&mut gpu);
+        }
+        let before = count();
+        for _ in 0..200 {
+            cycle(&mut gpu);
+        }
+        let after = count();
+        assert!(gpu.window().is_none(), "the window stays while the sheet is closed");
+        assert!(after.0 <= before.0 + 8 && after.1 <= before.1 + 2 && after.2 <= before.2 + 2, "handles, windows, GDI objects grew: {before:?} -> {after:?}");
+    }
+
+    /// The sheet drawn through DirectComposition is one of ours like the others: a window video leaves it out while it records, from the
+    /// first frame of a window made meanwhile, and lets it back after (merge of the GPU sheet with window recording).
+    #[test]
+    fn the_sheet_s_composition_window_is_out_of_a_window_video_as_every_other() {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+        let _alone = windows_alone();
+        let affinity = |hwnd: HWND| {
+            let mut aff = 0u32;
+            // SAFETY: a plain query of a live window of this thread.
+            unsafe { GetWindowDisplayAffinity(hwnd, &mut aff) }.expect("its affinity");
+            aff
+        };
+        let Ok(mut gpu) = DesktopGpuSheet::new() else {
+            eprintln!("no DirectComposition here: the layered window, tested above, is what shows");
+            return;
+        };
+        gpu.ensure_window(64, 48, true).expect("the sheet's window");
+        let hwnd = gpu.window().expect("made").hwnd();
+        let windows = Windows { gpu_sheet: Some(gpu), ..Default::default() };
+        let (pointer, corner, pill, badge, translations) = (pointer::Pointer::default(), Corner::default(), Pill::default(), VideoBadge::default(), super::super::desk_translate::Host::default());
+        set_all_overlays_excluded(true, &windows, &pointer, &corner, &pill, &badge, &translations, &[]);
+        assert_eq!(affinity(hwnd), WDA_EXCLUDEFROMCAPTURE.0, "the sheet shows in the window video");
+        set_all_overlays_excluded(false, &windows, &pointer, &corner, &pill, &badge, &translations, &[]);
+        assert_eq!(affinity(hwnd), WDA_NONE.0, "the sheet stays out of captures after the recording");
+        drop(windows);
+        // One made while a recording runs.
+        EXCLUDE_OVERLAYS.with(|c| c.set(true));
+        let mut gpu = DesktopGpuSheet::new().expect("made once already");
+        gpu.ensure_window(64, 48, true).expect("the sheet's window");
+        EXCLUDE_OVERLAYS.with(|c| c.set(false));
+        assert_eq!(affinity(gpu.window().expect("made").hwnd()), WDA_EXCLUDEFROMCAPTURE.0, "a sheet opened during a window video shows in it");
     }
 }

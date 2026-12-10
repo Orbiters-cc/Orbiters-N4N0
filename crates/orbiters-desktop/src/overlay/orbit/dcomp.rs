@@ -23,11 +23,12 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, LoadCursorW,
-    RegisterClassW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HTCLIENT,
+    RegisterClassW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HTCLIENT,
     HTTRANSPARENT, IDC_ARROW, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEWHEEL, WM_NCHITTEST, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 
 // --------------------------------------------------------------------------------------------- minimal dcomp.dll COM wrappers
@@ -214,6 +215,24 @@ fn dcomp_class() -> windows::core::PCWSTR {
 
 // --------------------------------------------------------------------------------------------- DCompWindow
 
+/// The sheet's silhouette in a window of `size` pixels, as runs of rows `(top, bottom, left, right)` (bottom and right excluded): every pixel
+/// [`panels::on_the_sheet`] covers at all, the rows of the same span together.
+pub(crate) fn sheet_spans(size: [u32; 2]) -> Vec<(i32, i32, i32, i32)> {
+    let [w, h] = size;
+    let zoom = w.max(1) as f32 / 1024.0;
+    let mut out: Vec<(i32, i32, i32, i32)> = Vec::new();
+    for y in 0..h as i32 {
+        let covered = |x: i32| panels::on_the_sheet(x as f32 + 0.5, y as f32 + 0.5, zoom) > 0.0;
+        let Some(left) = (0..w as i32).find(|x| covered(*x)) else { continue };
+        let right = (left..w as i32).rev().find(|x| covered(*x)).map_or(left + 1, |x| x + 1);
+        match out.last_mut() {
+            Some(run) if run.1 == y && run.2 == left && run.3 == right => run.1 = y + 1,
+            _ => out.push((y, y + 1, left, right)),
+        }
+    }
+    out
+}
+
 /// A DirectComposition-backed topmost non-activating window for the scrolling sheet (`Zone::Takeover`).
 pub(crate) struct DCompWindow {
     hwnd: HWND,
@@ -226,6 +245,10 @@ pub(crate) struct DCompWindow {
     alpha: u8,
     catches: bool,
     has_frame: bool,
+    /// Kept out of screen and window captures (`WDA_EXCLUDEFROMCAPTURE`), as every other window of ours while a window video records.
+    excluded: std::cell::Cell<bool>,
+    /// What its window region was cut for: its size and the sheet's look (retro, corner radius). `None`: no region yet.
+    shaped: Option<([u32; 2], bool, u32)>,
 }
 
 impl DCompWindow {
@@ -294,6 +317,12 @@ impl DCompWindow {
             unsafe { let _ = DestroyWindow(hwnd); }
             return Err(e);
         }
+        // Made while a window video records: out of it from its first frame, as `PanelWindow::new` does.
+        let excluded = desktop::exclude_overlays_now();
+        if excluded {
+            // SAFETY: the window just made, on this thread.
+            let _ = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+        }
         Ok(Self {
             hwnd,
             _target: target,
@@ -305,7 +334,43 @@ impl DCompWindow {
             alpha: 255,
             catches: clicks,
             has_frame: false,
+            excluded: std::cell::Cell::new(excluded),
+            shaped: None,
         })
+    }
+
+    /// Cuts the window to the sheet's silhouette ([`panels::on_the_sheet`]) when its size or the look changed. A layered window let the mouse through
+    /// its clear pixels to whatever lay under it, VRChat included; a composition window has no pixels Windows can read, and `HTTRANSPARENT` passes a
+    /// press on only to windows of the same thread: outside its region a window is not there at all, for every process.
+    pub(crate) fn shape_to_sheet(&mut self) {
+        let key = (self.size, panels::look::retro(), panels::look::sheet_radius().to_bits());
+        if self.shaped == Some(key) {
+            return;
+        }
+        self.shaped = Some(key);
+        let spans = sheet_spans(self.size);
+        // SAFETY: regions made here; the one given to `SetWindowRgn` is the system's from then on, the others are deleted.
+        unsafe {
+            use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_OR};
+            let region = CreateRectRgn(0, 0, 0, 0);
+            for (top, bottom, left, right) in spans {
+                let row = CreateRectRgn(left, top, right, bottom);
+                CombineRgn(Some(region), Some(region), Some(row), RGN_OR);
+                let _ = DeleteObject(row.into());
+            }
+            SetWindowRgn(self.hwnd, Some(region), false);
+        }
+    }
+
+    /// Out of screen and window captures or back in them, as [`desktop::PanelWindow::set_exclude_from_capture`].
+    pub(crate) fn set_exclude_from_capture(&self, exclude: bool) {
+        if self.excluded.get() == exclude {
+            return;
+        }
+        let affinity = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        // SAFETY: a live window of this thread.
+        let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) };
+        self.excluded.set(exclude);
     }
 
     pub(crate) fn hwnd(&self) -> HWND {

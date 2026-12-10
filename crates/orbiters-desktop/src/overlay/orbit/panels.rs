@@ -101,6 +101,12 @@ pub mod look {
         });
     }
 
+    /// This test thread's look made retro or modern (the look is a test thread's own: [`chosen`]).
+    #[cfg(test)]
+    pub(crate) fn set_retro_for_test(retro: bool) {
+        choose([0x00, 0xda, 0x6d], retro, false);
+    }
+
     /// Whether the retro look is chosen.
     pub fn retro() -> bool {
         super::render_settings().map_or_else(|| chosen(|c| c.retro.load(Ordering::Relaxed)), |s| s.theme == orbiters_core::settings::MenuLook::Retro)

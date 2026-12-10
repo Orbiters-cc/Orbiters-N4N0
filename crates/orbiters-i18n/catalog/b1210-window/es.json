@@ -14,9 +14,10 @@
   "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "Aún no hay fotos enviables aquí: las invitaciones de VRChat solo aceptan imágenes planas PNG, JPEG o WebP.",
   "Left hand ring": "Anillo en la mano izquierda",
   "Right hand ring": "Anillo en la mano derecha",
-  "In VR, show the ring of tools around your left hand's Action Menu. Off, the left hand never creates or opens a ring.": "En RV, muestra el anillo de herramientas alrededor del Menú de acción de tu mano izquierda. Desactivado, la mano izquierda nunca crea ni abre un anillo.",
-  "In VR, show the ring of tools around your right hand's Action Menu. Off, the right hand never creates or opens a ring.": "En RV, muestra el anillo de herramientas alrededor del Menú de acción de tu mano derecha. Desactivado, la mano derecha nunca crea ni abre un anillo.",
-  "Shown when Around the Action Menu's wheel is on": "Se muestra cuando Alrededor de la rueda del Menú de acción está activado",
+  "N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "Las herramientas de N4N0 alrededor del menú de acción que abres con la mano izquierda en VR. Desactivado, el menú de acción de VRChat se abre como siempre, sin ellas.",
+  "N4N0's tools around the Action Menu you open with your right hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "Las herramientas de N4N0 alrededor del menú de acción que abres con la mano derecha en VR. Desactivado, el menú de acción de VRChat se abre como siempre, sin ellas.",
+  "Shown when Around the Action Menu's wheel is on": "Se muestra cuando Alrededor de la rueda del menú de acción está activado",
   "Action Menu wheel ring radial overlay left hand": "Menú de acción rueda anillo radial superposición mano izquierda",
-  "Action Menu wheel ring radial overlay right hand": "Menú de acción rueda anillo radial superposición mano derecha"
+  "Action Menu wheel ring radial overlay right hand": "Menú de acción rueda anillo radial superposición mano derecha",
+  "Start with Manual 3D pic beside VRChat's camera": "Empieza con Foto 3D manual junto a la cámara de VRChat"
 }

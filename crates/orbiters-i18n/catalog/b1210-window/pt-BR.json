@@ -14,9 +14,10 @@
   "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "Ainda não há fotos enviáveis aqui — os convites do VRChat só aceitam imagens planas PNG, JPEG ou WebP.",
   "Left hand ring": "Anel da mão esquerda",
   "Right hand ring": "Anel da mão direita",
-  "In VR, show the ring of tools around your left hand's Action Menu. Off, the left hand never creates or opens a ring.": "Em VR, mostra o anel de ferramentas ao redor do Menu de Ação da mão esquerda. Desativado, a mão esquerda nunca cria nem abre um anel.",
-  "In VR, show the ring of tools around your right hand's Action Menu. Off, the right hand never creates or opens a ring.": "Em VR, mostra o anel de ferramentas ao redor do Menu de Ação da mão direita. Desativado, a mão direita nunca cria nem abre um anel.",
-  "Shown when Around the Action Menu's wheel is on": "Exibido quando Ao redor da roda do Menu de Ação está ativado",
+  "N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "As ferramentas do N4N0 ao redor do Menu de Ação que você abre com a mão esquerda em VR. Desligado, o Menu de Ação do VRChat abre como sempre, sem elas.",
+  "N4N0's tools around the Action Menu you open with your right hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "As ferramentas do N4N0 ao redor do Menu de Ação que você abre com a mão direita em VR. Desligado, o Menu de Ação do VRChat abre como sempre, sem elas.",
+  "Shown when Around the Action Menu's wheel is on": "Aparece quando Ao redor da roda do Menu de Ação está ativado",
   "Action Menu wheel ring radial overlay left hand": "Menu de Ação roda anel radial sobreposição mão esquerda",
-  "Action Menu wheel ring radial overlay right hand": "Menu de Ação roda anel radial sobreposição mão direita"
+  "Action Menu wheel ring radial overlay right hand": "Menu de Ação roda anel radial sobreposição mão direita",
+  "Start with Manual 3D pic beside VRChat's camera": "Comece com Foto 3D manual ao lado da câmera do VRChat"
 }

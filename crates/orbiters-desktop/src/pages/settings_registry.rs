@@ -595,8 +595,8 @@ pub const AROUND_WHEEL: &str = if cfg!(target_os = "macos") {
 } else {
     mark("Orbiters around VRChat's own wheel, with it, whatever N4N0's menu does: opened with R in desktop mode, or by holding the menu button in VR.")
 };
-pub const WHEEL_LEFT: &str = mark("In VR, show the ring of tools around your left hand's Action Menu. Off, the left hand never creates or opens a ring.");
-pub const WHEEL_RIGHT: &str = mark("In VR, show the ring of tools around your right hand's Action Menu. Off, the right hand never creates or opens a ring.");
+pub const WHEEL_LEFT: &str = mark("N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.");
+pub const WHEEL_RIGHT: &str = mark("N4N0's tools around the Action Menu you open with your right hand in VR. Off, VRChat's Action Menu opens there as usual, without them.");
 pub const WHEEL_PICK: &str = mark("VRChat holds the mouse while its wheel is open, and a click presses its own slice. A tool lit past the wheel's edge opens with one notch of the scroll wheel, or when you rest on it; back inside the edge, nothing does.");
 pub const WHEEL_HOLD: &str = mark("How long VRChat's menu button is held for its Action Menu (the wheel) rather than its Quick Menu. VRChat publishes no figure: if the wheel's tiles show when VRChat opened its Quick Menu, raise it; the other way round, lower it.");
 pub const WHEEL_REST: &str = mark("A ring round the pointer closes meanwhile. Any movement starts it again.");

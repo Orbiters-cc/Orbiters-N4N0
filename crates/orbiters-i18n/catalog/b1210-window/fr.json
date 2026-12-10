@@ -14,9 +14,10 @@
   "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "Aucune photo envoyable ici pour l'instant — les invitations VRChat n'acceptent que des images plates PNG, JPEG ou WebP.",
   "Left hand ring": "Anneau main gauche",
   "Right hand ring": "Anneau main droite",
-  "In VR, show the ring of tools around your left hand's Action Menu. Off, the left hand never creates or opens a ring.": "En VR, affiche l'anneau d'outils autour du menu d'action de votre main gauche. Désactivé, la main gauche ne crée ni n'ouvre jamais d'anneau.",
-  "In VR, show the ring of tools around your right hand's Action Menu. Off, the right hand never creates or opens a ring.": "En VR, affiche l'anneau d'outils autour du menu d'action de votre main droite. Désactivé, la main droite ne crée ni n'ouvre jamais d'anneau.",
-  "Shown when Around the Action Menu's wheel is on": "Affiché lorsque Autour de la roue du menu d'action est activé",
+  "N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "Les outils de N4N0 autour du menu d’action que vous ouvrez de la main gauche en VR. Désactivé, le menu d’action de VRChat s’ouvre comme d’habitude, sans eux.",
+  "N4N0's tools around the Action Menu you open with your right hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "Les outils de N4N0 autour du menu d’action que vous ouvrez de la main droite en VR. Désactivé, le menu d’action de VRChat s’ouvre comme d’habitude, sans eux.",
+  "Shown when Around the Action Menu's wheel is on": "Affiché quand Autour de la roue du menu d’action est activé",
   "Action Menu wheel ring radial overlay left hand": "Menu d'action roue anneau radial overlay main gauche",
-  "Action Menu wheel ring radial overlay right hand": "Menu d'action roue anneau radial overlay main droite"
+  "Action Menu wheel ring radial overlay right hand": "Menu d'action roue anneau radial overlay main droite",
+  "Start with Manual 3D pic beside VRChat's camera": "Lancer avec 3D manuel près de la caméra de VRChat"
 }

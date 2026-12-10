@@ -1394,11 +1394,12 @@ fn video_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: &m
         });
         widgets::separator(ui);
         let fps_opts = [
+            SegOption::new(VideoFps::Source, tr("Source")),
             SegOption::new(VideoFps::Fps30, tr("30 fps")),
             SegOption::new(VideoFps::Fps60, tr("60 fps")),
         ];
-        let fps_w = widgets::segmented_width(ui, &fps_opts, true).max(160.0);
-        widgets::field(ui, tr("Frame rate"), Some(tr("Frames per second of recorded videos.")), fps_w, |ui| {
+        let fps_w = widgets::segmented_width(ui, &fps_opts, true).max(200.0);
+        widgets::field(ui, tr("Frame rate"), Some(tr("Frames per second of recorded videos. Source follows the camera or window rate, up to 120 fps.")), fps_w, |ui| {
             apply |= widgets::segmented(ui, "video-fps", &mut draft.video.fps, &fps_opts, true);
         });
         widgets::separator(ui);

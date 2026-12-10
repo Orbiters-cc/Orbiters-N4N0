@@ -86,11 +86,11 @@ impl FramingGuide {
             Self::Ratio9x16 => Some("9:16"),
             Self::Ratio191x1 => Some("1.91:1"),
             Self::Ratio16x9 => Some("16:9"),
-            Self::Film133 => Some("1.33"),
-            Self::Film166 => Some("1.66"),
-            Self::Film177 => Some("1.77"),
-            Self::Film185 => Some("1.85"),
-            Self::Film235 => Some("2.35"),
+            Self::Film133 => Some("1.33:1"),
+            Self::Film166 => Some("1.66:1"),
+            Self::Film177 => Some("1.77:1"),
+            Self::Film185 => Some("1.85:1"),
+            Self::Film235 => Some("2.35:1"),
         }
     }
 
@@ -167,21 +167,32 @@ pub enum VideoResolution {
     P720,
 }
 
+/// Maximum frame rate cap when [`VideoFps::Source`] records at the source's own delivery cadence.
+pub const MAX_SOURCE_FPS: u32 = 120;
+
 /// Target frame rate for recorded videos.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoFps {
+    /// Follow the camera stream or window's delivered frame cadence (variable frame rate, capped at 120 fps).
+    Source,
     Fps30,
     #[default]
     Fps60,
 }
 
 impl VideoFps {
+    /// Nominal stream timebase rate (for Media Foundation container metadata; `Source` writes actual per-frame timestamps).
     pub const fn as_u32(self) -> u32 {
         match self {
+            Self::Source => 60,
             Self::Fps30 => 30,
             Self::Fps60 => 60,
         }
+    }
+
+    pub const fn is_source(self) -> bool {
+        matches!(self, Self::Source)
     }
 }
 
@@ -275,14 +286,17 @@ pub fn target_bitrate_bps(out_w: u32, out_h: u32, fps: VideoFps, quality: VideoQ
     let base_1080p = match (quality, fps) {
         (VideoQuality::Compact, VideoFps::Fps30) => 4_000_000.0,
         (VideoQuality::Compact, VideoFps::Fps60) => 6_000_000.0,
+        (VideoQuality::Compact, VideoFps::Source) => 8_000_000.0,
         (VideoQuality::Balanced, VideoFps::Fps30) => 8_000_000.0,
         (VideoQuality::Balanced, VideoFps::Fps60) => 12_000_000.0,
+        (VideoQuality::Balanced, VideoFps::Source) => 16_000_000.0,
         (VideoQuality::High, VideoFps::Fps30) => 14_000_000.0,
         (VideoQuality::High, VideoFps::Fps60) => 20_000_000.0,
+        (VideoQuality::High, VideoFps::Source) => 26_000_000.0,
     };
     let area_ratio = (out_w as f64 * out_h as f64) / (1920.0 * 1080.0);
     let scaled = base_1080p * area_ratio.max(0.05).powf(0.85);
-    (scaled.round() as u32).clamp(1_500_000, 50_000_000)
+    (scaled.round() as u32).clamp(1_500_000, 60_000_000)
 }
 
 #[cfg(test)]

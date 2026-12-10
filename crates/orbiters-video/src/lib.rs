@@ -12,7 +12,9 @@
 //!
 //! On macOS and Linux, compiles cleanly as a stub (`is_supported() == false`).
 
+pub mod edit;
 pub mod mixer;
+pub mod player;
 
 #[cfg(windows)]
 pub mod capture;
@@ -131,8 +133,10 @@ pub fn letterbox_rect(src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> orbiter
         if out_w.saturating_sub(w) <= 1 { out_w } else { w },
         if out_h.saturating_sub(h) <= 1 { out_h } else { h },
     );
-    let x = (out_w - w) / 2;
-    let y = (out_h - h) / 2;
+    // NV12 samples chroma once per 2x2 pixels. Keep both bar boundaries on that grid.
+    let (w, h) = (w & !1, h & !1);
+    let x = ((out_w - w) / 2) & !1;
+    let y = ((out_h - h) / 2) & !1;
     CropRect { x, y, width: w, height: h }
 }
 
@@ -148,22 +152,61 @@ pub struct Mp4Info {
     pub bytes: u64,
 }
 
-/// Checks that `dir` has at least `min_bytes` of free space, returning a user-facing error if not.
+/// User-fixable pre-start condition (nothing was recorded or lost): reported as a helpful notice, never as
+/// "Could not save video" or an error-level log line.
+#[derive(Clone, Debug)]
+pub struct StartConditionError(pub String);
+
+impl std::fmt::Display for StartConditionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StartConditionError {}
+
+/// Whether `err` is a user-fixable pre-start condition rather than a recording/save failure.
+pub fn is_start_condition_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|c| c.is::<StartConditionError>())
+}
+
+/// The user stopped or cancelled recording before any frame was recorded (not an error).
+#[derive(Clone, Copy, Debug)]
+pub struct RecordingCancelledError;
+
+impl std::fmt::Display for RecordingCancelledError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("recording cancelled before first frame") // i18n: not shown
+    }
+}
+
+impl std::error::Error for RecordingCancelledError {}
+
+/// Whether `err` indicates the recording was cleanly cancelled by the user before writing any frame.
+pub fn is_cancelled_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|c| c.is::<RecordingCancelledError>())
+}
+
+/// Checks that `dir` (or its nearest existing ancestor if `dir` is not yet created) has at least `min_bytes` of free space.
 pub fn check_disk_space_at(dir: &Path, min_bytes: u64) -> anyhow::Result<u64> {
-    let free = orbiters_core::disk::free_space(dir).ok_or_else(|| {
+    let mut probe = dir;
+    while !probe.exists() {
+        let Some(parent) = probe.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            break;
+        };
+        probe = parent;
+    }
+    let free = orbiters_core::disk::free_space(probe).ok_or_else(|| {
         anyhow::anyhow!("{} ({})", tr("Could not check free disk space."), dir.display())
     })?;
     if free < min_bytes {
         let need_mb = (min_bytes >> 20).max(1);
         let have_mb = free >> 20;
-        anyhow::bail!(
-            "{}",
-            tr!(
-                "Not enough free disk space to record video ({have} MB free, at least {need} MB needed).",
-                have = have_mb,
-                need = need_mb
-            )
-        );
+        return Err(anyhow::Error::new(StartConditionError(tr!(
+            "Not enough free disk space to record video ({have} MB free, at least {need} MB needed).",
+            have = have_mb,
+            need = need_mb
+        ))));
     }
     Ok(free)
 }
@@ -174,6 +217,7 @@ pub fn check_disk_space(dir: &Path) -> anyhow::Result<u64> {
 }
 
 /// File stem shared by the working file and its published MP4.
+#[cfg(any(windows, test))]
 fn video_base(world_name: &str) -> String {
     let stamp = orbiters_core::now_local_for_names();
     if world_name.trim().is_empty() {
@@ -189,6 +233,7 @@ pub fn is_finished_video(path: &Path) -> bool {
         !path.file_name().unwrap_or_default().to_string_lossy().starts_with(".orbiters-recording-")
 }
 
+#[cfg(any(windows, test))]
 fn reserve_video(dir: &Path, base: &str) -> std::io::Result<PathBuf> {
     for number in 1u64.. {
         let name = if number == 1 { format!("{base}.mp4") } else { format!("{base} ({number}).mp4") };
@@ -244,12 +289,12 @@ impl RecordingControl {
 }
 
 /// Runs on the controller's joinable worker. Progress follows submitted video frames.
-pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(RecordProgress<'_>)) -> anyhow::Result<RecordResult> {
+pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(RecordProgress<'_>), warn_system_audio: impl FnOnce() + Send + 'static) -> anyhow::Result<RecordResult> {
     #[cfg(windows)]
-    return capture::run_recording(config, control, progress);
+    return capture::run_recording(config, control, progress, warn_system_audio);
     #[cfg(not(windows))]
     {
-        let _ = (config, control, progress);
+        let _ = (config, control, progress, warn_system_audio);
         anyhow::bail!("{}", tr("Quick video recording is only available on Windows for now."))
     }
 }
@@ -284,6 +329,11 @@ pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serializes heavy Media Foundation hardware-encoder round-trip tests so `--test-threads=6`
+    /// never exhausts consumer GPU NVENC concurrent session limits inside a single test process.
+    #[cfg(windows)]
+    static MF_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn only_a_recent_visible_indicator_permits_capture_and_stop_is_final() {
@@ -374,6 +424,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn synthetic_round_trip_produces_playable_mp4_with_video_and_audio() {
+        let _guard = MF_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use crate::encoder::{create_synthetic_bgra_texture, create_video_device, has_mp4_signature, EncoderConfig, MfEncoder};
         use crate::mixer::CHUNK_DURATION_100NS;
         use orbiters_core::video::CropRect;
@@ -439,6 +490,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn crop_to_guide_produces_vertical_9x16_video() {
+        let _guard = MF_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use crate::encoder::{EncoderConfig, MfEncoder};
         use orbiters_core::video::{output_dimensions, FramingGuide, VideoResolution};
 
@@ -482,6 +534,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn interrupted_fragmented_recording_remains_playable() {
+        let _guard = MF_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use crate::encoder::{has_mp4_signature, EncoderConfig, MfEncoder};
         use crate::mixer::CHUNK_DURATION_100NS;
         use orbiters_core::video::CropRect;
@@ -537,6 +590,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn dropping_encoder_finalizes_cleanly() {
+        let _guard = MF_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use crate::encoder::{EncoderConfig, MfEncoder};
         use orbiters_core::video::CropRect;
 
@@ -570,6 +624,203 @@ mod tests {
         }
         let info = probe_mp4(&path).expect("dropped encoder must produce playable mp4");
         assert!(info.video_frames >= 18);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn player_decodes_plays_seeks_steps_and_releases_file_on_drop() {
+        let _guard = MF_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        use crate::encoder::{EncoderConfig, MfEncoder};
+        use crate::mixer::CHUNK_DURATION_100NS;
+        use crate::player::{AudioSink, VideoPlayer};
+        use orbiters_core::video::CropRect;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        struct CountingSink(AtomicUsize);
+        impl AudioSink for CountingSink {
+            fn push(&self, samples: &[f32]) {
+                self.0.fetch_add(samples.len() / 2, Ordering::Relaxed);
+            }
+            fn clear(&self) {}
+            fn buffered_frames(&self) -> usize { 0 }
+            fn set_volume(&self, _: f32) {}
+            fn set_muted(&self, _: bool) {}
+            fn set_paused(&self, _: bool) {}
+        }
+
+        let dir = std::env::temp_dir().join(format!("orbiters-video-player-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.mp4");
+
+        let (w, h, fps, frames) = (320u32, 180u32, 30u32, 60u64); // 2.0 s
+        let mut enc = MfEncoder::open(
+            EncoderConfig {
+                path: path.clone(),
+                out_width: w,
+                out_height: h,
+                fps,
+                bitrate_bps: 1_500_000,
+                with_audio: true,
+                fragmented: true,
+            },
+            None,
+        )
+        .unwrap();
+        let frame_dur = 10_000_000 / fps as i64;
+        let crop = CropRect { x: 0, y: 0, width: w, height: h };
+        let mut audio_idx = 0u64;
+        for f in 0..frames {
+            let pts = f as i64 * frame_dur;
+            let bgra = make_synthetic_bgra(w, h, f as u32);
+            enc.write_rgba_frame(&bgra, w, h, (w * 4) as usize, true, crop, pts, frame_dur).unwrap();
+            while (audio_idx as i64) * CHUNK_DURATION_100NS <= pts {
+                let pcm = make_sine_pcm_chunk(audio_idx);
+                enc.write_audio_pcm(&pcm, audio_idx as i64 * CHUNK_DURATION_100NS, CHUNK_DURATION_100NS).unwrap();
+                audio_idx += 1;
+            }
+        }
+        enc.finalize().unwrap();
+
+        let sink = Arc::new(CountingSink(AtomicUsize::new(0)));
+        let repaints = Arc::new(AtomicUsize::new(0));
+        let rp = repaints.clone();
+        {
+            let player = VideoPlayer::open(
+                path.clone(),
+                false,
+                Some(sink.clone()),
+                Arc::new(move || { rp.fetch_add(1, Ordering::Relaxed); }),
+            )
+            .expect("open VideoPlayer");
+
+            let st = player.wait_ready(Duration::from_secs(5));
+            assert!(st.error.is_none(), "unexpected player error: {:?}", st.error);
+            assert_eq!((st.width, st.height), (w, h));
+            assert!(st.has_audio);
+            assert!(st.duration_s >= 1.5, "duration {:.2}s", st.duration_s);
+
+            let first = player.current_frame().expect("first frame decoded on open");
+            assert_eq!((first.width, first.height), (w, h));
+            assert_eq!(first.rgba.len(), (w * h * 4) as usize);
+
+            // Step forward one frame.
+            player.step_frame(1);
+            std::thread::sleep(Duration::from_millis(120));
+            let after_step = player.current_frame().unwrap();
+            assert!(after_step.serial > first.serial, "step_frame advances serial");
+
+            // Seek to 1.0 s.
+            player.seek(1.0);
+            std::thread::sleep(Duration::from_millis(180));
+            let after_seek = player.state();
+            assert!(after_seek.position_s >= 0.75, "seek moved position to {:.2}s", after_seek.position_s);
+
+            // Play briefly and verify audio flows to sink.
+            player.play();
+            std::thread::sleep(Duration::from_millis(260));
+            player.pause();
+            assert!(sink.0.load(Ordering::Relaxed) > 0, "audio frames must be delivered to AudioSink");
+            assert!(repaints.load(Ordering::Relaxed) > 0);
+        }
+
+        // Dropping VideoPlayer must release the OS file handle so rename/delete succeeds immediately.
+        std::fs::remove_file(&path).expect("file handle released cleanly on VideoPlayer drop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn export_trim_and_crop_produce_playable_new_files_without_touching_original() {
+        let _guard = MF_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        use crate::edit::{export_edited_video, VideoEditOptions};
+        use crate::encoder::{EncoderConfig, MfEncoder};
+        use crate::mixer::CHUNK_DURATION_100NS;
+        use orbiters_core::video::{CropRect, FramingGuide, VideoQuality};
+
+        let dir = std::env::temp_dir().join(format!("orbiters-video-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("source.mp4");
+
+        let (w, h, fps, frames) = (640u32, 360u32, 30u32, 60u64); // 2.0 s
+        let mut enc = MfEncoder::open(
+            EncoderConfig {
+                path: src.clone(),
+                out_width: w,
+                out_height: h,
+                fps,
+                bitrate_bps: 2_000_000,
+                with_audio: true,
+                fragmented: true,
+            },
+            None,
+        )
+        .unwrap();
+        let frame_dur = 10_000_000 / fps as i64;
+        let crop = CropRect { x: 0, y: 0, width: w, height: h };
+        let mut audio_idx = 0u64;
+        for f in 0..frames {
+            let pts = f as i64 * frame_dur;
+            let bgra = make_synthetic_bgra(w, h, f as u32);
+            enc.write_rgba_frame(&bgra, w, h, (w * 4) as usize, true, crop, pts, frame_dur).unwrap();
+            while (audio_idx as i64) * CHUNK_DURATION_100NS <= pts {
+                let pcm = make_sine_pcm_chunk(audio_idx);
+                enc.write_audio_pcm(&pcm, audio_idx as i64 * CHUNK_DURATION_100NS, CHUNK_DURATION_100NS).unwrap();
+                audio_idx += 1;
+            }
+        }
+        enc.finalize().unwrap();
+        let orig_bytes = std::fs::metadata(&src).unwrap().len();
+
+        // 1) Trim-only export (attempts lossless stream copy, falls back cleanly if needed).
+        let trimmed = export_edited_video(
+            &src,
+            VideoEditOptions {
+                start_s: 0.4,
+                end_s: Some(1.4),
+                guide: FramingGuide::None,
+                crop_norm: None,
+                prefer_stream_copy: true,
+                quality: VideoQuality::Balanced,
+                cancel: None,
+            },
+            |_| {},
+        )
+        .expect("trim export");
+        assert_ne!(trimmed.path, src);
+        assert!(trimmed.path.is_file());
+        let trim_info = probe_mp4(&trimmed.path).expect("probe trimmed");
+        assert_eq!((trim_info.width, trim_info.height), (w, h));
+        assert!(trim_info.video_frames >= 10, "trimmed frames: {}", trim_info.video_frames);
+
+        // 2) Trim + 9:16 crop export (re-encodes via MfEncoder into vertical even dimensions with audio).
+        let cropped = export_edited_video(
+            &src,
+            VideoEditOptions {
+                start_s: 0.2,
+                end_s: Some(1.2),
+                guide: FramingGuide::Ratio9x16,
+                crop_norm: None,
+                prefer_stream_copy: true,
+                quality: VideoQuality::Balanced,
+                cancel: None,
+            },
+            |_| {},
+        )
+        .expect("crop export");
+        assert!(!cropped.stream_copied);
+        assert!(cropped.height > cropped.width && cropped.width % 2 == 0 && cropped.height % 2 == 0);
+        let crop_info = probe_mp4(&cropped.path).expect("probe cropped");
+        assert_eq!((crop_info.width, crop_info.height), (cropped.width, cropped.height));
+        assert!(crop_info.video_frames >= 18, "cropped frames: {}", crop_info.video_frames);
+        assert!(crop_info.has_audio, "cropped export must preserve audio track");
+
+        // Original is untouched.
+        assert_eq!(std::fs::metadata(&src).unwrap().len(), orig_bytes);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

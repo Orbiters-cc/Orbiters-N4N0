@@ -189,15 +189,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
-        if badge_clicks.into_iter().any(|down| down) && snap.video_rec.window_mode && matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            clicks.play();
-            backend.stop_video();
+        if badge_clicks.into_iter().any(|down| down) {
+            if let Some((session, _, _)) = video_badge.displayed {
+                clicks.play();
+                backend.video_indicator(session, 0);
+            }
         }
         // Desktop window video recording excludes every Orbiters overlay window from capture via
         // SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE), restoring WDA_NONE as soon as recording ends.
-        let exclude_capture = !snap.video_rec.from_vr
-            && snap.video_rec.window_mode
-            && snap.video_rec.state != crate::state::VideoRecState::Idle;
+        let recording = matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording);
+        let exclude_capture = snap.video_rec.window_mode && recording;
         EXCLUDE_OVERLAYS.with(|c| c.set(exclude_capture));
         let found = game.find(&snap);
         // Exclusive full screen shows no other window: say so, and do nothing.
@@ -230,7 +231,6 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 translations.raise();
                 windows.raise_all();
                 pill.raise();
-                video_badge.raise();
                 notice.raise();
                 gun_card.raise();
                 capture_card.raise();
@@ -242,7 +242,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         // Keep the floating desktop recording badge visible & heartbeating for desktop window recordings
         // (both while VRChat is on screen and while minimized, hiding immediately if VRChat exits).
-        if exclude_capture && snap.vrchat.running && snap.vrchat.pid.is_some() {
+        if snap.video_rec.desktop_badge && recording && !exclusive && snap.vrchat.running && snap.vrchat.pid.is_some() {
             video_badge.show(&snap, shown_on.map(|w| (client_origin(w), client_size(w))));
         } else {
             video_badge.hide();
@@ -1510,8 +1510,9 @@ impl PanelWindow {
         }
         let affinity = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
         // SAFETY: live window owned by this thread; best-effort on older Windows versions.
-        let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) };
-        self.excluded.set(exclude);
+        if unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) }.is_ok() {
+            self.excluded.set(exclude);
+        }
     }
 
     /// Whether its painted pixels take the mouse from what is under them, from now on: with `false` every pixel of it lets the mouse through, as if it were not there.
@@ -1557,10 +1558,7 @@ impl PanelWindow {
                 }
             };
             let first_bitmap = SelectObject(dc, bitmap.into());
-            let excluded = EXCLUDE_OVERLAYS.with(|c| c.get());
-            if excluded {
-                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-            }
+            let excluded = EXCLUDE_OVERLAYS.with(|c| c.get()) && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
             let size = SIZE { cx: width as i32, cy: height as i32 };
             Ok(Self { hwnd, dc, bitmap, bits: bits.cast(), size, shown: false, at: POINT::default(), src: POINT::default(), visible_size: size, alpha: 0, stale: true, first_bitmap, catches: clicks, excluded: std::cell::Cell::new(excluded) })
         }
@@ -2373,12 +2371,6 @@ impl VideoBadge {
         self.window.as_ref().is_some_and(|w| w.id() == id)
     }
 
-    fn raise(&self) {
-        if let Some(window) = self.window.as_ref().filter(|w| w.shown) {
-            window.raise();
-        }
-    }
-
     fn hide(&mut self) {
         if let Some(window) = self.window.as_mut() {
             window.hide();
@@ -2388,9 +2380,12 @@ impl VideoBadge {
 
     fn presented_for(&self, snap: &Snapshot) -> bool {
         let s = &snap.video_rec;
-        self.window.as_ref().is_some_and(|w| w.presented())
-            && self.displayed == Some((s.session, s.mic, s.state))
-            && matches!(s.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
+        self.displayed == Some((s.session, s.mic, s.state)) && self.window.as_ref().is_some_and(|w| {
+            // IsWindowVisible also reports a fully covered/off-screen window. Check the actual Stop chip.
+            let stop = POINT { x: w.at.x + w.size.cx * 85 / 100, y: w.at.y + w.size.cy / 2 };
+            let timer = POINT { x: w.at.x + w.size.cx / 4, y: stop.y };
+            w.presented() && [stop, timer].into_iter().all(|p| unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(p) } == w.hwnd)
+        })
     }
 
     fn show(&mut self, snap: &Snapshot, game_rect: Option<(Pos2, Vec2)>) {
@@ -2464,6 +2459,10 @@ impl VideoBadge {
             window.place(at, 255);
         }
         if window.presented() {
+            if !stack::topmost(window.hwnd) {
+                let flags = SWP_NOACTIVATE | SWP_NOSIZE | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE;
+                let _ = unsafe { SetWindowPos(window.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+            }
             self.displayed = Some((s.session, s.mic, s.state));
         }
     }
@@ -4470,15 +4469,18 @@ mod tests {
     fn panel_window_excludes_itself_from_capture_and_restores_after() {
         use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
         let _alone = windows_alone();
-        let w = PanelWindow::new(16, 16, false).expect("panel window");
-        w.set_exclude_from_capture(true);
-        let mut aff = 0u32;
-        if unsafe { GetWindowDisplayAffinity(w.hwnd, &mut aff) }.is_ok() {
-            assert_eq!(aff, WDA_EXCLUDEFROMCAPTURE.0, "must exclude overlay from capture");
-        }
-        w.set_exclude_from_capture(false);
-        if unsafe { GetWindowDisplayAffinity(w.hwnd, &mut aff) }.is_ok() {
-            assert_eq!(aff, WDA_NONE.0, "must restore WDA_NONE after recording ends");
+        let existing = PanelWindow::new(16, 16, false).expect("panel window");
+        EXCLUDE_OVERLAYS.with(|c| c.set(true));
+        let new_window = PanelWindow::new(16, 16, false).expect("panel created during recording");
+        EXCLUDE_OVERLAYS.with(|c| c.set(false));
+        existing.set_exclude_from_capture(true);
+        for window in [&existing, &new_window] {
+            let mut affinity = 0;
+            unsafe { GetWindowDisplayAffinity(window.hwnd, &mut affinity) }.expect("read excluded affinity");
+            assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+            window.set_exclude_from_capture(false);
+            unsafe { GetWindowDisplayAffinity(window.hwnd, &mut affinity) }.expect("read restored affinity");
+            assert_eq!(affinity, WDA_NONE.0);
         }
     }
 

@@ -1749,8 +1749,8 @@ impl Panels {
     #[cfg(windows)]
     fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
         let status = &snap.video_rec;
-        if status.from_vr != from_vr || status.window_mode || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            if !status.window_mode {
+        if status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if !status.desktop_badge {
                 self.video_last_shown = None;
             }
             return;
@@ -1774,8 +1774,8 @@ impl Panels {
     #[cfg(windows)]
     fn video_badge_visibility(&mut self, snap: &Snapshot, shown: bool) {
         let status = &snap.video_rec;
-        if status.from_vr || !status.window_mode || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            if status.window_mode {
+        if status.from_vr || !status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if status.desktop_badge {
                 self.video_last_shown = None;
             }
             return;
@@ -4548,7 +4548,7 @@ impl Panels {
                 match snap.video_rec.state {
                     VideoRecState::Idle => {
                         self.camera_framing_open = false;
-                        self.backend.start_video(!self.facts.desktop);
+                        self.backend.start_video(!self.facts.desktop, self.facts.sheet == Some(Sheet::All));
                         self.camera_dirty();
                     }
                     VideoRecState::Starting | VideoRecState::Recording => {

@@ -218,7 +218,7 @@ pub enum ToService {
         pid: u32,
     },
     StartCapture { origin: RecordingOrigin },
-    StartVideo { from_vr: bool },
+    StartVideo { from_vr: bool, from_tools: bool },
     VideoIndicator { session: u64, shown_ns: u64 },
     StopVideo,
     CameraQr { active: bool },
@@ -1756,6 +1756,7 @@ pub(crate) mod tests {
             source: Some("VRCSender1".into()),
             error: None,
             window_mode: true,
+            desktop_badge: true,
             switched_stream: true,
             audio_system_fallback: true,
         };

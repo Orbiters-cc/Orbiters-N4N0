@@ -607,7 +607,7 @@ impl Service {
         match msg {
             ToService::Hello { .. } => {}
             ToService::StartCapture { origin } => ctl.request_capture_from(origin),
-            ToService::StartVideo { from_vr } => ctl.start_video_recording(from_vr),
+            ToService::StartVideo { from_vr, from_tools } => ctl.start_video_recording(from_vr, from_tools),
             ToService::VideoIndicator { session, shown_ns } => ctl.video_indicator(session, shown_ns),
             ToService::StopVideo => ctl.stop_video_recording(),
             ToService::CameraQr { active } => ctl.camera_qr(active),

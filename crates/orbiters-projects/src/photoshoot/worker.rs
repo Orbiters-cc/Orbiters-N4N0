@@ -246,14 +246,14 @@ struct TempFiles {
 impl TempFiles {
     fn cleanup(&mut self) {
         if let Some(p) = self.endpoint.take() {
-            let _ = std::fs::remove_file(p);
+            let _ = crate::disk::remove_file(p);
         }
         if let Some(p) = self.attach.take() {
-            let _ = std::fs::remove_file(p);
+            let _ = crate::disk::remove_file(p);
         }
         if !self.keep_log {
             if let Some(p) = self.log.take() {
-                let _ = std::fs::remove_file(p);
+                let _ = crate::disk::remove_file(p);
             }
         }
     }
@@ -297,10 +297,10 @@ fn run_worker(
 
     let session_id = uuid::Uuid::new_v4().to_string();
     let dir = session_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = crate::disk::create_dir_all(&dir);
 
     let endpoint_path = dir.join(format!("endpoint-{session_id}.json"));
-    let _ = std::fs::remove_file(&endpoint_path);
+    let _ = crate::disk::remove_file(&endpoint_path);
     temp.endpoint = Some(endpoint_path.clone());
 
     match action {
@@ -332,7 +332,7 @@ fn run_worker(
                 return;
             };
             let log_path = dir.join(format!("unity-{session_id}.log"));
-            let _ = std::fs::remove_file(&log_path);
+            let _ = crate::disk::remove_file(&log_path);
             temp.log = Some(log_path.clone());
             emit(&update_tx, &repaint, WorkerUpdate::LogPath(log_path.clone()));
 

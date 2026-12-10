@@ -3590,7 +3590,8 @@ mod tests {
     /// `ORBITERS_TRANSLATE_MODELS=<the models' folder>` (only read). `ORBITERS_LIVE_PID` is VRChat's process, `ORBITERS_LIVE_SECONDS` how long,
     /// `ORBITERS_LIVE_TARGET` the language translated into (`fr`). What the desktop's loop has and this has not: VRChat's menus seen in its frames
     /// (the watcher) and ours. Covers are therefore never hidden here for a menu: one sliding while a menu owns the cursor is seen, not hidden. The
-    /// watcher's "menu settled" is given 0.8 s after a closing Esc or R (their presses counted open/closed in turn).
+    /// watcher is stood in for as the desktop's loop starts it: Esc and R read as its `Keys` reads them, a menu counted open from its key until 0.8 s
+    /// after the key that closed it, and the gate told a menu is up meanwhile (`ORBITERS_LIVE_NO_WATCHER=1`: never told, the listener alone guards).
     #[test]
     #[ignore = "drives the real VRChat window: see its comment"]
     fn live_host_over_vrchat() {
@@ -3631,6 +3632,8 @@ mod tests {
         let began = Instant::now();
         let (mut wheel_open, mut qm_open, mut settle_at): (bool, bool, Option<Instant>) = (false, false, None);
         let mut last_said = Instant::now();
+        let watcher = std::env::var_os("ORBITERS_LIVE_NO_WATCHER").is_none();
+        let mut keys_down = [false; 2];
         while began.elapsed() < Duration::from_secs(seconds) {
             let mut client = windows::Win32::Foundation::RECT::default();
             let mut corner = POINT::default();
@@ -3639,15 +3642,23 @@ mod tests {
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(window, &mut client);
                 let _ = windows::Win32::Graphics::Gdi::ClientToScreen(window, &mut corner);
             }
-            // The watcher's settle, as the desktop's loop gives it: after the key that closed the menu.
-            if super::super::desk_mouse::take_menu_edge(0) {
-                qm_open = !qm_open;
-                settle_at = (!qm_open && !wheel_open).then(|| Instant::now() + Duration::from_millis(800));
+            // Esc and R as the desktop loop's `Keys::pressed` reads them; the watcher's settle after the key that closed the menu.
+            for (i, vk) in [0x1b_i32, 0x52].into_iter().enumerate() {
+                // SAFETY: a plain query.
+                let state = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) } as u16;
+                let down = state & 0x8000 != 0;
+                let pressed = (down && !keys_down[i]) || state & 1 != 0 || super::super::desk_mouse::take_menu_edge(i);
+                keys_down[i] = down;
+                if pressed {
+                    if i == 0 {
+                        qm_open = !qm_open;
+                    } else {
+                        wheel_open = !wheel_open;
+                    }
+                    settle_at = (!qm_open && !wheel_open).then(|| Instant::now() + Duration::from_millis(800));
+                }
             }
-            if super::super::desk_mouse::take_menu_edge(1) {
-                wheel_open = !wheel_open;
-                settle_at = (!qm_open && !wheel_open).then(|| Instant::now() + Duration::from_millis(800));
-            }
+            let watching = watcher && (qm_open || wheel_open || settle_at.is_some());
             let settled = settle_at.is_some_and(|at| Instant::now() >= at);
             if settled {
                 settle_at = None;
@@ -3658,7 +3669,7 @@ mod tests {
                 client: egui::vec2((client.right - client.left) as f32, (client.bottom - client.top) as f32),
                 pid,
             };
-            let gate = MenuGate { vrchat_menu_open: false, n4n0_menu_open: false, menu_settled: settled, walking: false };
+            let gate = MenuGate { vrchat_menu_open: watching, n4n0_menu_open: false, menu_settled: settled, walking: false };
             host.update(&snap, &backend, Some(on), false, None, gate);
             if last_said.elapsed() >= Duration::from_secs(5) {
                 last_said = Instant::now();

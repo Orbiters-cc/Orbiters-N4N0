@@ -10,9 +10,9 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Query, ID3D11Resource, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Query, ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
     D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_QUERY_DESC,
-    D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
@@ -487,7 +487,30 @@ struct Connection {
     staging: ID3D11Resource,
     probe_staging: ID3D11Resource,
     bytes_per_pixel: usize,
+    /// The recorder's whole-frame comparison, for a sender with no frame counter ([`ChangeMap`]).
+    change: Option<ChangeMap>,
 }
+
+/// The whole frame made small by the GPU (its mip chain, down to at most [`CHANGE_MAP_SIDE`] pixels across), compared
+/// between looks to tell a new frame from the last one when the sender keeps no frame counter (VRChat's). Each small
+/// pixel averages a block of the frame, so a change anywhere (a face talking in a corner, a hand) moves one of them,
+/// where a few single probe pixels miss what crosses none of them and the recording would hold the old picture.
+struct ChangeMap {
+    full: ID3D11Resource,
+    view: ID3D11ShaderResourceView,
+    level: u32,
+    small: ID3D11Resource,
+    small_size: (u32, u32),
+    last: Option<Vec<u8>>,
+    looked: Option<Instant>,
+}
+
+/// The change map's widest side, in pixels.
+const CHANGE_MAP_SIDE: u32 = 128;
+
+/// Looks at the whole frame at most this often (a copy of the full frame each time): new frames are timed to it, and
+/// recordings take at most 120 a second.
+const CHANGE_LOOK_EVERY: Duration = Duration::from_micros(4_000);
 
 impl Connection {
     /// Takes the sender's texture for a copy: `Ok(false)` when the sender held it past the timeout.
@@ -695,6 +718,7 @@ impl Receiver {
             staging,
             probe_staging,
             bytes_per_pixel: if formats::eight_bit_order(format).is_some() { 4 } else { 8 },
+            change: if self.video { self.change_map(w, h, format) } else { None },
         });
         if self.video {
             // Distributed sparse probe across the frame so uncounted senders (VRChat) detect picture changes
@@ -929,6 +953,93 @@ impl Receiver {
         &self.context
     }
 
+    /// A [`ChangeMap`] for a `w × h` frame in `format`; `None` when the frame is already small (the probe sees it
+    /// whole enough) or the GPU cannot make one (the probe decides then).
+    fn change_map(&self, w: u32, h: u32, format: u32) -> Option<ChangeMap> {
+        let mut level = 0u32;
+        while (w >> level).max(h >> level) > CHANGE_MAP_SIDE {
+            level += 1;
+        }
+        if level == 0 {
+            return None;
+        }
+        let fmt = DXGI_FORMAT(typed(format) as i32);
+        let full_desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: level + 1,
+            ArraySize: 1,
+            Format: fmt,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+        };
+        let full = self.texture(&full_desc, "change map").ok()?;
+        let mut view = None;
+        unsafe { self.device.CreateShaderResourceView(&full, None, Some(&mut view)) }.ok()?;
+        let small_size = ((w >> level).max(1), (h >> level).max(1));
+        let small_desc = D3D11_TEXTURE2D_DESC {
+            Width: small_size.0,
+            Height: small_size.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: fmt,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let small = self.texture(&small_desc, "change map readback").ok()?;
+        Some(ChangeMap { full, view: view?, level, small, small_size, last: None, looked: None })
+    }
+
+    /// Whether the sender's picture changed since the last look, judged on the whole frame ([`ChangeMap`]): `None`
+    /// without a change map. Looked at no more often than [`CHANGE_LOOK_EVERY`] (`Some(false)` in between).
+    fn whole_frame_changed(&mut self) -> Result<Option<bool>> {
+        let Some(conn) = self.conn.as_ref() else { return Ok(None) };
+        let Some(map) = conn.change.as_ref() else { return Ok(None) };
+        if map.looked.is_some_and(|t| t.elapsed() < CHANGE_LOOK_EVERY) {
+            return Ok(Some(false));
+        }
+        let (full, view, small, level, (sw, sh)) = (map.full.clone(), map.view.clone(), map.small.clone(), map.level, map.small_size);
+        let bpp = conn.bytes_per_pixel;
+        if !conn.lock()? {
+            return Ok(Some(false));
+        }
+        unsafe {
+            match conn.resolve {
+                Some(format) => {
+                    self.context.ResolveSubresource(&conn.snapshot, 0, &conn.shared, 0, format);
+                    self.context.CopySubresourceRegion(&full, 0, 0, 0, 0, &conn.snapshot, 0, None);
+                }
+                None => self.context.CopySubresourceRegion(&full, 0, 0, 0, 0, &conn.shared, 0, None),
+            }
+            self.context.Flush();
+        }
+        conn.unlock();
+        unsafe {
+            self.context.GenerateMips(&view);
+            self.context.CopySubresourceRegion(&small, 0, 0, 0, 0, &full, level, None);
+            self.context.Flush();
+        }
+        let mapped = self.map(&small)?;
+        let row = sw as usize * bpp;
+        let mut bytes = Vec::with_capacity(row * sh as usize);
+        for y in 0..sh as usize {
+            let start = unsafe { (mapped.pData as *const u8).add(y * mapped.RowPitch as usize) };
+            bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(start, row) });
+        }
+        unsafe { self.context.Unmap(&small, 0) };
+        let Some(map) = self.conn.as_mut().and_then(|c| c.change.as_mut()) else { return Ok(None) };
+        map.looked = Some(Instant::now());
+        let changed = map.last.as_ref() != Some(&bytes);
+        map.last = Some(bytes);
+        Ok(Some(changed))
+    }
+
     /// Copies the sender's latest shared texture into a GPU snapshot texture when a new frame arrived (determined by
     /// the sender's frame counter, or distributed probe pixels for uncounted senders like VRChat).
     /// Returns `Ok(Some((tex, info, fresh)))`: `fresh == true` means a newly delivered/changed frame was captured;
@@ -944,9 +1055,16 @@ impl Receiver {
             match tick {
                 Tick::New(_) => true,
                 Tick::Same => false,
-                Tick::Uncounted => self.probe_changed()?,
+                Tick::Uncounted => match self.whole_frame_changed()? {
+                    Some(changed) => changed,
+                    None => self.probe_changed()?,
+                },
             }
         };
+        if first && matches!(tick, Tick::Uncounted) {
+            // The first look at the whole frame sets what the next ones compare with.
+            let _ = self.whole_frame_changed()?;
+        }
         if fresh {
             if !self.take_snapshot()? {
                 return Ok(None);
@@ -1514,6 +1632,63 @@ mod tests {
         if !shown.contains('\u{fffd}') {
             assert_eq!(encode_name(&shown), stored);
         }
+    }
+
+    /// VRChat's sender keeps no frame counter. A recording at the game's own rate must still see a new frame when only
+    /// a small part of the picture changes (a face talking, a hand) away from every probe pixel; and the same picture
+    /// again is never new. Also prints what one whole-frame look costs at 1080p.
+    #[test]
+    fn without_a_counter_a_small_change_anywhere_is_a_new_frame() {
+        let name = format!("OrbitersSpoutSmallChange-{}", std::process::id());
+        let (w, h) = (640u32, 360u32);
+        let mut sender = Sender::new(&name, w, h).unwrap();
+        let mut receiver = Receiver::for_video().unwrap();
+        let mut frame = vec![90u8; (w * h * 4) as usize];
+        sender.send_rgba(&frame).unwrap();
+        receiver.connect(&name).unwrap();
+        receiver.conn.as_mut().unwrap().counter = None;
+        assert!(receiver.conn.as_ref().unwrap().change.is_some(), "a recorder's receiver compares the whole frame");
+        let look = |r: &mut Receiver| {
+            std::thread::sleep(Duration::from_millis(6));
+            r.grab_snapshot_fresh().unwrap().expect("a frame").2
+        };
+        assert!(look(&mut receiver), "the first frame");
+        // The first copy may land before the sender's write does: give it a few looks to settle.
+        assert!((0..4).any(|_| !look(&mut receiver)), "the same picture keeps coming back as new");
+        for _ in 0..5 {
+            assert!(!look(&mut receiver), "the same picture again");
+        }
+        // A 6x6 patch between the probe's pixels (they sit at x 80/240/400/560, y 45/135/225/315).
+        for y in 170..176u32 {
+            for x in 300..306u32 {
+                let i = ((y * w + x) * 4) as usize;
+                frame[i..i + 4].copy_from_slice(&[230, 40, 40, 255]);
+            }
+        }
+        sender.send_rgba(&frame).unwrap();
+        assert!((0..4).any(|_| look(&mut receiver)), "a change of 36 pixels away from the probe is a new frame");
+        assert!((0..4).any(|_| !look(&mut receiver)), "settles after the change");
+        for _ in 0..5 {
+            assert!(!look(&mut receiver), "and is not new again");
+        }
+
+        // Cost of one whole-frame look at 1080p.
+        let big = format!("OrbitersSpoutChangeCost-{}", std::process::id());
+        let mut sender = Sender::new(&big, 1920, 1080).unwrap();
+        sender.send_rgba(&vec![50u8; 1920 * 1080 * 4]).unwrap();
+        let mut receiver = Receiver::for_video().unwrap();
+        receiver.connect(&big).unwrap();
+        receiver.conn.as_mut().unwrap().counter = None;
+        let _ = receiver.grab_snapshot_fresh().unwrap();
+        let mut spent = Duration::ZERO;
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(5));
+            let t = Instant::now();
+            let _ = receiver.whole_frame_changed().unwrap();
+            spent += t.elapsed();
+        }
+        eprintln!("whole-frame look at 1920x1080: {:?} each", spent / 50);
+        assert!(spent / 50 < Duration::from_millis(4), "one look costs {:?}", spent / 50);
     }
 
     #[test]

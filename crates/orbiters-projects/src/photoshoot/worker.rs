@@ -12,9 +12,10 @@ use super::lifecycle::{
 use super::protocol::{
     decode_binary, encode_frame, read_frame, verify_proof, ApplyPresetPayload, AssetPathPayload, AttachRequest, ByePayload,
     CapturePayload, CapturedMetaPayload, CatalogPayload, EndpointInfo, ErrorPayload, FrameMetaPayload, FrameType,
-    HelloPayload, KeepArrangementPayload, WelcomePayload, OpenAvatarPayload, PathPayload, RenderPayload, ResetFramingPayload, SeqPayload,
-    StateUpdatedPayload, SwatchMetaPayload, PROOF_TYPE, VERSION,
+    HelloPayload, KeepArrangementPayload, LibraryChangePayload, ReloadLibraryPayload, StagedFiles, WelcomePayload, OpenAvatarPayload,
+    PathPayload, RenderPayload, ResetFramingPayload, SeqPayload, StateUpdatedPayload, SwatchMetaPayload, PROOF_TYPE, VERSION,
 };
+use super::player::PlayerConfig;
 use anyhow::{bail, Context};
 use orbiters_i18n::tr;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -44,6 +45,16 @@ pub struct AvatarTarget {
     pub scene: String,
     pub path: String,
     pub name: String,
+    /// Shown from a build by the studio player, not by Unity.
+    pub player: Option<PlayerRoute>,
+}
+
+/// The studio player's way into an avatar: which player, which build, the avatar's object in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayerRoute {
+    pub config: PlayerConfig,
+    pub bundle: PathBuf,
+    pub object_id: String,
 }
 
 /// Decoded RGBA8 pixels ready to upload to a UI texture.
@@ -67,6 +78,8 @@ pub enum WorkerCommand {
     RemoveBackground(AssetPathPayload),
     Capture(CapturePayload),
     KeepArrangement(KeepArrangementPayload),
+    /// The player reads its library again once N4N0 put its files in place.
+    ReloadLibrary(ReloadLibraryPayload),
     Close,
 }
 
@@ -88,6 +101,8 @@ pub enum WorkerUpdate {
 enum ReaderSignal {
     CatalogLoaded,
     Disconnected(String),
+    /// The player's library files were put in place: it reads them again.
+    LibraryChanged(ReloadLibraryPayload),
 }
 
 /// Handle to one live photoshoot worker session. Dropping it triggers a clean async shutdown.
@@ -271,6 +286,9 @@ fn run_worker(
     update_tx: Sender<WorkerUpdate>,
     repaint: Arc<dyn Fn() + Send + Sync>,
 ) {
+    if target.player.is_some() {
+        return run_player(target, cmd_rx, update_tx, repaint);
+    }
     let mut machine = WorkerMachine::default();
     let (mut probe, mut editor_program) = probe_project(&target);
     // A lock held by no editor is most often the hidden Unity of the studio just closed (another avatar of the same
@@ -449,6 +467,37 @@ fn run_worker(
     run_connected_session(endpoint, target, machine, child, temp, cmd_rx, update_tx, repaint);
 }
 
+/// The studio player's session: the player started (or the one readied before), then the same link as Unity's.
+fn run_player(
+    target: AvatarTarget,
+    cmd_rx: Receiver<WorkerCommand>,
+    update_tx: Sender<WorkerUpdate>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+) {
+    let Some(route) = target.player.clone() else { return };
+    let mut machine = WorkerMachine { phase: WorkerPhase::StartingBatch { stage: StartupStage::Connecting }, mode: Some(WorkerMode::Player) };
+    emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
+    let session = super::player::begin_session();
+    let endpoint = match super::player::ensure(&route.config) {
+        Ok(endpoint) => endpoint,
+        Err(e) => {
+            let _ = machine.step(WorkerEvent::TransportError(tr!("The studio could not start: {why}", why = e)));
+            emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
+            return;
+        }
+    };
+    if let Ok(WorkerCommand::Close) | Err(mpsc::TryRecvError::Disconnected) = cmd_rx.try_recv() {
+        let _ = machine.step(WorkerEvent::Stopped);
+        emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
+        return;
+    }
+    let _ = machine.step(WorkerEvent::EndpointReady(endpoint.clone()));
+    emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
+    let temp = TempFiles { endpoint: None, attach: None, log: None, keep_log: false };
+    run_connected_session(endpoint, target, machine, None, temp, cmd_rx, update_tx, repaint);
+    drop(session);
+}
+
 fn run_direct_endpoint(
     endpoint: EndpointInfo,
     target: AvatarTarget,
@@ -514,6 +563,9 @@ fn run_connected_session(
         scene: target.scene.clone(),
         path: target.path.clone(),
         name: target.name.clone(),
+        bundle: target.player.as_ref().map(|p| p.bundle.to_string_lossy().into_owned()).unwrap_or_default(),
+        object_id: target.player.as_ref().map(|p| p.object_id.clone()).unwrap_or_default(),
+        project_path: if target.player.is_some() { target.project.to_string_lossy().into_owned() } else { String::new() },
     };
     if let Err(e) = write_json_frame(&mut stream, FrameType::OpenAvatar, &endpoint.token, &open_payload) {
         temp.keep_log = true;
@@ -543,11 +595,15 @@ fn run_connected_session(
     let stopping_reader = Arc::clone(&stopping);
     let tx_reader = update_tx.clone();
     let repaint_reader = Arc::clone(&repaint);
+    // What the player leaves for N4N0 to put in place goes only where the editor itself would write.
+    let places = target.player.as_ref().map(|route| Arc::new(StagePlaces::of(&target.project, &route.config.cache)));
+    let chosen = Arc::new(std::sync::Mutex::new(Vec::<PathBuf>::new()));
+    let chosen_reader = Arc::clone(&chosen);
 
     let reader_handle = std::thread::Builder::new()
         .name("photoshoot-reader".into())
         .spawn(move || {
-            reader_loop(reader_stream, stopping_reader, tx_reader, repaint_reader, signal_tx);
+            reader_loop(reader_stream, stopping_reader, tx_reader, repaint_reader, signal_tx, places, chosen_reader);
         })
         .ok();
 
@@ -585,6 +641,9 @@ fn run_connected_session(
                         last_phase = machine.phase.clone();
                         emit(&update_tx, &repaint, WorkerUpdate::Phase(last_phase.clone()));
                     }
+                }
+                ReaderSignal::LibraryChanged(reload) => {
+                    let _ = write_json_frame(&mut stream, FrameType::ReloadLibrary, &endpoint.token, &reload);
                 }
                 ReaderSignal::Disconnected(why) => {
                     if let Some(ref mut c) = child {
@@ -679,6 +738,10 @@ fn run_connected_session(
             if matches!(cmd, WorkerCommand::Close) {
                 close_now = true;
                 break;
+            }
+            // A file the person chose may be copied from where it is.
+            if let WorkerCommand::AddBackground(p) | WorkerCommand::AddPose(p) = &cmd {
+                chosen.lock().unwrap_or_else(|e| e.into_inner()).push(PathBuf::from(&p.path));
             }
             if let Err(e) = send_command(&mut stream, &endpoint.token, cmd) {
                 temp.keep_log = true;
@@ -789,7 +852,25 @@ fn reader_loop(
     update_tx: Sender<WorkerUpdate>,
     repaint: Arc<dyn Fn() + Send + Sync>,
     signal_tx: Sender<ReaderSignal>,
+    places: Option<Arc<StagePlaces>>,
+    chosen: Arc<std::sync::Mutex<Vec<PathBuf>>>,
 ) {
+    // Puts the player's staged files in place; what could not be is said as an error.
+    let apply = |staged: &StagedFiles| -> Option<String> {
+        let places = places.as_ref()?;
+        if staged.is_empty() {
+            return None;
+        }
+        let chosen = chosen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        places.apply(staged, &chosen).err()
+    };
+    let tell = |message: String| {
+        emit(
+            &update_tx,
+            &repaint,
+            WorkerUpdate::Error(ErrorPayload { seq: 0, code: "staged_files".into() /* i18n: not shown (protocol key) */, message }),
+        )
+    };
     loop {
         let frame = match read_frame(&mut stream) {
             Ok(f) => f,
@@ -829,7 +910,15 @@ fn reader_loop(
             FrameType::Captured => {
                 // A capture that cannot be read must still end the wait in the studio (its Save button waits on it).
                 match decode_binary::<CapturedMetaPayload>(&frame.payload).and_then(|(meta, png)| Ok((meta, decode_image(&png)?, png))) {
-                    Ok((meta, image, png)) => emit(&update_tx, &repaint, WorkerUpdate::Captured { meta, png, image }),
+                    Ok((mut meta, image, png)) => {
+                        if let Some(why) = apply(&meta.staged) {
+                            // Not where it was said to be: the picture is not in the project.
+                            meta.local_path = None;
+                            meta.arrangement_saved = false;
+                            meta.warning = Some(why);
+                        }
+                        emit(&update_tx, &repaint, WorkerUpdate::Captured { meta, png, image })
+                    }
                     Err(_) => emit(
                         &update_tx,
                         &repaint,
@@ -843,7 +932,18 @@ fn reader_loop(
             }
             FrameType::StateUpdated => {
                 if let Ok(updated) = serde_json::from_slice::<StateUpdatedPayload>(&frame.payload) {
+                    if let Some(why) = apply(&updated.staged) {
+                        tell(why);
+                    }
                     emit(&update_tx, &repaint, WorkerUpdate::StateUpdated(updated));
+                }
+            }
+            FrameType::LibraryChange => {
+                if let Ok(change) = serde_json::from_slice::<LibraryChangePayload>(&frame.payload) {
+                    if let Some(why) = apply(&change.files) {
+                        tell(why);
+                    }
+                    let _ = signal_tx.send(ReaderSignal::LibraryChanged(ReloadLibraryPayload { kind: change.kind, select: change.select }));
                 }
             }
             FrameType::Error => {
@@ -860,6 +960,91 @@ fn reader_loop(
             _ => {}
         }
     }
+}
+
+/// Where the studio player's staged files may go, and come from: the project's thumbnail folder (pictures and the
+/// photoshoot arrangement, as the editor writes them) and the photoshoot library (poses and backgrounds the person adds),
+/// from the player's cache or a file the person chose.
+pub(crate) struct StagePlaces {
+    cache: PathBuf,
+    to: Vec<PathBuf>,
+}
+
+impl StagePlaces {
+    pub(crate) fn of(project: &Path, cache: &Path) -> Self {
+        let library = orbiters_home::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("Photoshoot");
+        Self::at(project, cache, &library)
+    }
+
+    pub(crate) fn at(project: &Path, cache: &Path, library: &Path) -> Self {
+        Self {
+            cache: plain(cache),
+            to: vec![
+                plain(&project.join("Assets").join("Orbiters").join("MyAvatar").join("Thumbnails")),
+                plain(&library.join("Poses")),
+                plain(&library.join("Backgrounds")),
+            ],
+        }
+    }
+
+    fn allowed_to(&self, path: &Path) -> bool {
+        let path = plain(path);
+        path.is_absolute() && !has_parent_steps(&path) && self.to.iter().any(|root| path.starts_with(root) && path != *root)
+    }
+
+    fn allowed_from(&self, path: &Path, chosen: &[PathBuf]) -> bool {
+        let path = plain(path);
+        path.is_absolute() && !has_parent_steps(&path) && (path.starts_with(&self.cache) || chosen.iter().any(|c| plain(c) == path))
+    }
+
+    /// Copies, then removes; stops at the first file that may not go where it is said to, and says which.
+    pub(crate) fn apply(&self, staged: &StagedFiles, chosen: &[PathBuf]) -> Result<(), String> {
+        for copy in &staged.copy {
+            let (from, to) = (Path::new(&copy.from), Path::new(&copy.to));
+            if !self.allowed_from(from, chosen) || !self.allowed_to(to) || !from.is_file() {
+                return Err(tr!("The studio left a file N4N0 does not put in place: {path}", path = copy.to));
+            }
+            let written = (|| -> std::io::Result<()> {
+                if let Some(parent) = to.parent() {
+                    crate::disk::create_dir_all(parent)?;
+                }
+                let part = to.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
+                std::fs::copy(from, &part)?;
+                std::fs::rename(&part, to).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&part);
+                })
+            })();
+            if let Err(e) = written {
+                return Err(tr!("Could not save {path}: {why}", path = copy.to, why = e));
+            }
+        }
+        for remove in &staged.remove {
+            let path = Path::new(remove);
+            if !self.allowed_to(path) {
+                return Err(tr!("The studio asked to remove a file N4N0 does not touch: {path}", path = remove));
+            }
+            if path.is_file() {
+                let _ = crate::disk::remove_file(path);
+                let _ = crate::disk::remove_file(PathBuf::from(format!("{remove}.meta")));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `path` with `.` steps gone and its separators the system's (no file system access).
+fn plain(path: &Path) -> PathBuf {
+    let path: PathBuf = path.components().filter(|c| !matches!(c, std::path::Component::CurDir)).collect();
+    // Windows' names are the same whatever their case.
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path
+    }
+}
+
+fn has_parent_steps(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
 fn decode_image(bytes: &[u8]) -> anyhow::Result<DecodedImage> {
@@ -880,6 +1065,7 @@ fn send_command(stream: &mut TcpStream, token: &str, cmd: WorkerCommand) -> anyh
         WorkerCommand::RemoveBackground(p) => write_json_frame(stream, FrameType::RemoveBackground, token, &p),
         WorkerCommand::Capture(p) => write_json_frame(stream, FrameType::Capture, token, &p),
         WorkerCommand::KeepArrangement(p) => write_json_frame(stream, FrameType::KeepArrangement, token, &p),
+        WorkerCommand::ReloadLibrary(p) => write_json_frame(stream, FrameType::ReloadLibrary, token, &p),
         WorkerCommand::Close => Ok(()),
     }
 }
@@ -959,7 +1145,7 @@ fn read_new_log_lines(path: &Path, pos: &mut u64, partial: &mut String) -> Vec<S
 /// Puts the hidden Unity (that process only, not what it starts: Unity's licensing client is shared with the editors
 /// the person opens) in a job that Windows ends with this app, so a crash or a forced quit of N4N0 never leaves it
 /// running. Off Windows the worker's own watchdog (`-orbitersPhotoshootParent`) does it.
-fn end_with_app(child: &Child) -> bool {
+pub(crate) fn end_with_app(child: &Child) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
@@ -1069,6 +1255,7 @@ mod tests {
                 mode: "batch".into(),
                 unity_version: "2022.3.22f1".into(),
                 project_path: "C:/Fake".into(),
+                writes: String::new(),
             })
             .unwrap();
             sock.write_all(&encode_frame(FrameType::Welcome as u8, "", &w).unwrap()).unwrap();
@@ -1120,6 +1307,7 @@ mod tests {
                 local_path: Some("C:/Fake/Assets/Orbiters/MyAvatar/Thumbnails/N4N0/shot.png".into()),
                 arrangement_saved: true,
                 warning: None,
+                staged: Default::default(),
             };
             sock.write_all(&encode_frame(FrameType::Captured as u8, "", &encode_binary(&cmeta, &png).unwrap()).unwrap())
                 .unwrap();
@@ -1146,6 +1334,7 @@ mod tests {
             scene: "Assets/Main.unity".into(),
             path: "N4N0".into(),
             name: "N4N0".into(),
+            player: None,
         };
 
         let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
@@ -1213,7 +1402,7 @@ mod tests {
             let req = read_frame(&mut sock).unwrap();
             sock.write_all(&encode_frame(PROOF_TYPE, "", &compute_proof(&t, port, &req.payload)).unwrap()).unwrap();
             let _hello = read_frame(&mut sock).unwrap();
-            let w = serde_json::to_vec(&WelcomePayload { protocol, mode: "batch".into(), unity_version: String::new(), project_path: String::new() }).unwrap();
+            let w = serde_json::to_vec(&WelcomePayload { protocol, mode: "batch".into(), unity_version: String::new(), project_path: String::new(), writes: String::new() }).unwrap();
             sock.write_all(&encode_frame(FrameType::Welcome as u8, "", &w).unwrap()).unwrap();
             sock
         });
@@ -1228,6 +1417,87 @@ mod tests {
             unity_version: String::new(),
         };
         (ep, server)
+    }
+
+    /// The studio player writes nothing outside its cache: N4N0 puts its pictures in the project's thumbnail folder,
+    /// refuses anything said to go elsewhere, and asks it to read its library again once library files are in place.
+    #[test]
+    fn the_players_staged_files_go_only_where_the_editor_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("Proj");
+        let cache = dir.path().join("cache");
+        std::fs::create_dir_all(cache.join("staged/1")).unwrap();
+        let staged_png = cache.join("staged/1/A thumbnail.png");
+        std::fs::write(&staged_png, tiny_png(1, 2, 3)).unwrap();
+        let thumbnails = project.join("Assets/Orbiters/MyAvatar/Thumbnails/A 1a2b3c");
+        let stale = thumbnails.join("photoshoot old.png");
+        std::fs::create_dir_all(&thumbnails).unwrap();
+        std::fs::write(&stale, b"old").unwrap();
+        std::fs::write(thumbnails.join("photoshoot old.png.meta"), b"meta").unwrap();
+        let (ep, server) = mock_unity_welcoming(VERSION);
+        let route = PlayerRoute { config: PlayerConfig { exe: dir.path().join("none.exe"), cache: cache.clone(), idle_quit: Duration::from_secs(60) }, bundle: dir.path().join("a.vrca"), object_id: "GlobalObjectId_V1-2-x-1-0".into() };
+        let target = AvatarTarget { project: project.clone(), project_name: "Proj".into(), blueprint_id: "avtr_1".into(), scene: String::new(), path: String::new(), name: "A".into(), player: Some(route) };
+        let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
+        let mut sock = server.join().unwrap();
+        let open: OpenAvatarPayload = serde_json::from_slice(&read_frame(&mut sock).unwrap().payload).unwrap();
+        assert!(open.bundle.ends_with("a.vrca") && open.object_id.starts_with("GlobalObjectId") && open.project_path == project.to_string_lossy());
+
+        let wanted = thumbnails.join("A thumbnail.png");
+        let staged = StagedFiles {
+            copy: vec![super::super::protocol::StagedCopy { from: staged_png.to_string_lossy().into(), to: wanted.to_string_lossy().into() }],
+            remove: vec![stale.to_string_lossy().into()],
+        };
+        let meta = CapturedMetaPayload { seq: 1, kind: "thumbnail".into(), width: 1, height: 1, local_path: Some(wanted.to_string_lossy().into()), arrangement_saved: true, warning: None, staged };
+        sock.write_all(&encode_frame(FrameType::Captured as u8, "", &encode_binary(&meta, &tiny_png(1, 2, 3)).unwrap()).unwrap()).unwrap();
+
+        let outside = dir.path().join("elsewhere.png");
+        let bad = StagedFiles { copy: vec![super::super::protocol::StagedCopy { from: staged_png.to_string_lossy().into(), to: outside.to_string_lossy().into() }], remove: vec![] };
+        let meta = CapturedMetaPayload { seq: 2, kind: "thumbnail".into(), width: 1, height: 1, local_path: Some(outside.to_string_lossy().into()), arrangement_saved: true, warning: None, staged: bad };
+        sock.write_all(&encode_frame(FrameType::Captured as u8, "", &encode_binary(&meta, &tiny_png(1, 2, 3)).unwrap()).unwrap()).unwrap();
+
+        let change = LibraryChangePayload { kind: "pose".into(), select: "x".into(), files: StagedFiles::default() };
+        sock.write_all(&encode_frame(FrameType::LibraryChange as u8, "", &serde_json::to_vec(&change).unwrap()).unwrap()).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let reload = read_frame(&mut sock).unwrap();
+        assert_eq!(reload.frame_type, FrameType::ReloadLibrary as u8);
+        assert_eq!(serde_json::from_slice::<ReloadLibraryPayload>(&reload.payload).unwrap().select, "x");
+
+        let start = Instant::now();
+        let mut captured = vec![];
+        while start.elapsed() < Duration::from_secs(5) && captured.len() < 2 {
+            for u in worker.drain() {
+                if let WorkerUpdate::Captured { meta, .. } = u {
+                    captured.push(meta);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(captured.len(), 2);
+        assert!(wanted.is_file() && captured[0].warning.is_none() && captured[0].local_path.is_some());
+        assert!(!stale.exists() && !thumbnails.join("photoshoot old.png.meta").exists(), "the older copy goes with its .meta");
+        assert!(!outside.exists() && captured[1].local_path.is_none() && captured[1].warning.is_some(), "{:?}", captured[1]);
+        drop(sock);
+        worker.close_and_wait();
+    }
+
+    #[test]
+    fn staged_files_come_only_from_the_cache_or_what_the_person_chose() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, cache, library) = (dir.path().join("P"), dir.path().join("cache"), dir.path().join("lib"));
+        let places = StagePlaces::at(&project, &cache, &library);
+        std::fs::create_dir_all(&cache).unwrap();
+        let picture = dir.path().join("mine.png");
+        std::fs::write(&picture, b"png").unwrap();
+        let copy = |from: &Path, to: &Path| StagedFiles { copy: vec![super::super::protocol::StagedCopy { from: from.to_string_lossy().into(), to: to.to_string_lossy().into() }], remove: vec![] };
+        let into_library = library.join("Backgrounds/mine.png");
+        assert!(places.apply(&copy(&picture, &into_library), &[]).is_err(), "not chosen");
+        assert!(places.apply(&copy(&picture, &into_library), std::slice::from_ref(&picture)).is_ok());
+        assert!(into_library.is_file());
+        let sneaky = project.join("Assets/Orbiters/MyAvatar/Thumbnails/../../../../evil.txt");
+        assert!(places.apply(&copy(&picture, &sneaky), std::slice::from_ref(&picture)).is_err());
+        assert!(places.apply(&copy(&picture, &project.join("Assets/Orbiters/MyAvatar/Thumbnails")), std::slice::from_ref(&picture)).is_err(), "not the folder itself");
+        let remove = StagedFiles { copy: vec![], remove: vec![project.join("Assets/Scene.unity").to_string_lossy().into()] };
+        assert!(places.apply(&remove, &[]).is_err());
     }
 
     #[test]
@@ -1283,11 +1553,12 @@ mod tests {
             scene: String::new(),
             path: String::new(),
             name: "A".into(),
+            player: None,
         };
         let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
         let mut sock = server.join().unwrap();
         let _open = read_frame(&mut sock).unwrap();
-        let meta = CapturedMetaPayload { seq: 1, kind: "thumbnail".into(), width: 4, height: 3, local_path: None, arrangement_saved: false, warning: None };
+        let meta = CapturedMetaPayload { seq: 1, kind: "thumbnail".into(), width: 4, height: 3, local_path: None, arrangement_saved: false, warning: None, staged: Default::default() };
         sock.write_all(&encode_frame(FrameType::Captured as u8, "", &encode_binary(&meta, b"not a png").unwrap()).unwrap()).unwrap();
         let start = Instant::now();
         let mut got = None;
@@ -1320,7 +1591,7 @@ mod tests {
         std::fs::create_dir_all(p.join("Temp")).unwrap();
         let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(p.join("Temp/UnityLockfile")).unwrap();
         assert!(crate::unity_open(&p));
-        let target = AvatarTarget { project: p.clone(), project_name: "Proj".into(), blueprint_id: String::new(), scene: String::new(), path: String::new(), name: "A".into() };
+        let target = AvatarTarget { project: p.clone(), project_name: "Proj".into(), blueprint_id: String::new(), scene: String::new(), path: String::new(), name: "A".into(), player: None };
         let worker = PhotoshootWorker::start(target, || {});
         std::thread::sleep(Duration::from_millis(1500));
         drop(lock);
@@ -1366,6 +1637,7 @@ mod tests {
             scene: a.scene.clone(),
             path: a.path.clone(),
             name: a.name.clone(),
+            player: None,
         };
         let t0 = Instant::now();
         let worker = PhotoshootWorker::start(target, || {});

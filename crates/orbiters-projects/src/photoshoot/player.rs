@@ -1,0 +1,226 @@
+//! The studio player: N4N0's own small program (an add-on, `Orbiters-N4N0-Studio`) that shows an avatar's built bundle
+//! with the Orbiters Toolkit's photoshoot, over the same link as Unity (OPS1). It has no window and writes only into its
+//! cache folder; project and library files come back as staged copies N4N0 puts in place.
+//!
+//! One player at most runs, shared by the studio and by readying builds ahead ([`prepare`]). It ends:
+//! - when N4N0 ends (a job object Windows closes with the app, and its own check of N4N0's process every second);
+//! - when it has had nothing to do for [`IDLE_QUIT`] (its own clock);
+//! - when N4N0 says so ([`stop`]): its window closed or minimized, VRChat in front.
+
+use super::protocol::{
+    encode_frame, read_frame, ByePayload, EndpointInfo, FrameType, PrepareBundlePayload, PreparedPayload, VERSION,
+};
+use super::worker::perform_handshake;
+use anyhow::{bail, Context};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// How long the player stays with nothing to do.
+pub const IDLE_QUIT: Duration = Duration::from_secs(5 * 60);
+/// How long a start may take before it is given up.
+const START_WAIT: Duration = Duration::from_secs(20);
+/// How long readying a build may take (a large LZMA build is recompressed once).
+const PREPARE_WAIT: Duration = Duration::from_secs(120);
+
+/// Which player, and where it keeps what it makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayerConfig {
+    pub exe: PathBuf,
+    pub cache: PathBuf,
+    pub idle_quit: Duration,
+}
+
+impl PlayerConfig {
+    pub fn new(exe: PathBuf) -> Self {
+        Self { exe, cache: cache_dir(), idle_quit: IDLE_QUIT }
+    }
+}
+
+/// The player's cache: its LZ4 copies of builds, staged files, its log.
+pub fn cache_dir() -> PathBuf {
+    crate::data_dir().join("Studio").join("cache")
+}
+
+struct Running {
+    child: Child,
+    endpoint: EndpointInfo,
+    config: PlayerConfig,
+    started: Instant,
+}
+
+static PLAYER: Mutex<Option<Running>> = Mutex::new(None);
+/// A studio is connected: nothing else connects (the player takes one at a time) and nothing stops it.
+static IN_SESSION: AtomicBool = AtomicBool::new(false);
+
+/// Marks the studio's use of the player; ends with it.
+pub struct SessionGuard(());
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        IN_SESSION.store(false, Ordering::Release);
+    }
+}
+
+/// The running player's address, started if it is not running. `None` with a reason when it can't start.
+pub fn ensure(config: &PlayerConfig) -> anyhow::Result<EndpointInfo> {
+    let mut slot = PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(running) = slot.as_mut() {
+        let alive = matches!(running.child.try_wait(), Ok(None));
+        if alive && running.config == *config {
+            return Ok(running.endpoint.clone());
+        }
+        if alive {
+            let _ = running.child.kill();
+        }
+        let _ = running.child.wait();
+        *slot = None;
+    }
+    let running = start(config)?;
+    let endpoint = running.endpoint.clone();
+    *slot = Some(running);
+    Ok(endpoint)
+}
+
+/// Whether a player runs now.
+pub fn running() -> bool {
+    let mut slot = PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+    match slot.as_mut() {
+        Some(r) => matches!(r.child.try_wait(), Ok(None)),
+        None => false,
+    }
+}
+
+/// How long the running player has run, and its process id.
+pub fn running_since() -> Option<(Duration, u32)> {
+    let mut slot = PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+    let r = slot.as_mut()?;
+    matches!(r.child.try_wait(), Ok(None)).then(|| (r.started.elapsed(), r.child.id()))
+}
+
+/// The studio begins using the player (see [`SessionGuard`]).
+pub fn begin_session() -> SessionGuard {
+    IN_SESSION.store(true, Ordering::Release);
+    SessionGuard(())
+}
+
+pub fn in_session() -> bool {
+    IN_SESSION.load(Ordering::Acquire)
+}
+
+/// Ends the player unless a studio uses it: asked first, then made to.
+pub fn stop() -> bool {
+    if in_session() {
+        return false;
+    }
+    let taken = PLAYER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(mut running) = taken else { return true };
+    if matches!(running.child.try_wait(), Ok(None)) {
+        if let Ok(mut stream) = connect(&running.endpoint) {
+            let _ = write_frame(&mut stream, FrameType::Bye, &running.endpoint.token, &ByePayload { shutdown: true });
+        }
+        let asked = Instant::now();
+        while asked.elapsed() < Duration::from_secs(3) {
+            if !matches!(running.child.try_wait(), Ok(None)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let _ = running.child.kill();
+    }
+    let _ = running.child.wait();
+    true
+}
+
+/// Readies `bundle` in the player (its LZ4 copy made once), starting the player if needed. Not while a studio uses it.
+pub fn prepare(config: &PlayerConfig, bundle: &Path) -> anyhow::Result<PreparedPayload> {
+    if in_session() {
+        bail!("the studio uses the player"); // i18n: not shown (internal)
+    }
+    let endpoint = ensure(config)?;
+    let mut stream = connect(&endpoint)?;
+    perform_handshake(&mut stream, &endpoint)?;
+    let bundle = bundle.to_string_lossy().into_owned();
+    write_frame(&mut stream, FrameType::PrepareBundle, &endpoint.token, &PrepareBundlePayload { bundle: bundle.clone() })?;
+    stream.set_read_timeout(Some(PREPARE_WAIT))?;
+    let asked = Instant::now();
+    let answer = loop {
+        let frame = read_frame(&mut stream).context("reading the player's answer")?; // i18n: not shown (internal)
+        if frame.frame_type == FrameType::Prepared as u8 {
+            let prepared: PreparedPayload = serde_json::from_slice(&frame.payload)?;
+            if prepared.bundle == bundle {
+                break prepared;
+            }
+        }
+        if asked.elapsed() > PREPARE_WAIT {
+            bail!("the player did not ready the build in time"); // i18n: not shown (internal)
+        }
+    };
+    let _ = write_frame(&mut stream, FrameType::Bye, &endpoint.token, &ByePayload { shutdown: false });
+    Ok(answer)
+}
+
+fn start(config: &PlayerConfig) -> anyhow::Result<Running> {
+    if !config.exe.is_file() {
+        bail!("the studio player is not installed"); // i18n: not shown (internal)
+    }
+    crate::disk::create_dir_all(&config.cache)?;
+    let session = uuid::Uuid::new_v4().simple().to_string();
+    let endpoint_file = config.cache.join(format!("endpoint-{session}.json"));
+    let mut cmd = crate::hidden_command(&config.exe);
+    cmd.arg("-batchmode")
+        .arg("-studioCache")
+        .arg(&config.cache)
+        .arg("-studioEndpoint")
+        .arg(&endpoint_file)
+        .arg("-studioSession")
+        .arg(&session)
+        .arg("-studioParent")
+        .arg(std::process::id().to_string())
+        .arg("-studioIdleQuit")
+        .arg(config.idle_quit.as_secs().max(5).to_string())
+        .arg("-logFile")
+        .arg(config.cache.join("player.log"))
+        .current_dir(&config.cache)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().with_context(|| format!("starting {}", config.exe.display()))?; // i18n: not shown (internal)
+    super::worker::end_with_app(&child);
+    let started = Instant::now();
+    loop {
+        if let Some(endpoint) = read_endpoint(&endpoint_file, &session) {
+            let _ = crate::disk::remove_file(&endpoint_file);
+            return Ok(Running { child, endpoint, config: config.clone(), started });
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            bail!("the studio player stopped at its start ({status})"); // i18n: not shown (internal)
+        }
+        if started.elapsed() > START_WAIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("the studio player did not start in time"); // i18n: not shown (internal)
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn read_endpoint(path: &Path, session: &str) -> Option<EndpointInfo> {
+    let endpoint: EndpointInfo = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (endpoint.port != 0 && !endpoint.token.is_empty() && endpoint.session_id == session && endpoint.protocol == VERSION).then_some(endpoint)
+}
+
+fn connect(endpoint: &EndpointInfo) -> anyhow::Result<TcpStream> {
+    let stream = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], endpoint.port)), Duration::from_secs(3))?;
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
+fn write_frame(stream: &mut TcpStream, kind: FrameType, token: &str, payload: &impl serde::Serialize) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    stream.write_all(&encode_frame(kind as u8, token, &serde_json::to_vec(payload)?)?)?;
+    stream.flush()?;
+    Ok(())
+}

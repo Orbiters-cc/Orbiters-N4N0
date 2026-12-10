@@ -32,6 +32,10 @@ pub enum FrameType {
     KeepArrangement = 12,
     Ping = 13,
     Bye = 14,
+    /// The studio player reads its pose and background library again ([`ReloadLibraryPayload`]).
+    ReloadLibrary = 15,
+    /// The studio player readies an avatar's build ahead of opening it ([`PrepareBundlePayload`]).
+    PrepareBundle = 16,
 
     // Unity -> Client
     Welcome = 101,
@@ -42,6 +46,10 @@ pub enum FrameType {
     StateUpdated = 106,
     Error = 107,
     Pong = 108,
+    /// The studio player asks N4N0 to add or remove library files ([`LibraryChangePayload`]).
+    LibraryChange = 109,
+    /// A build readied ([`PreparedPayload`]).
+    Prepared = 110,
 }
 
 impl FrameType {
@@ -61,6 +69,8 @@ impl FrameType {
             12 => Some(Self::KeepArrangement),
             13 => Some(Self::Ping),
             14 => Some(Self::Bye),
+            15 => Some(Self::ReloadLibrary),
+            16 => Some(Self::PrepareBundle),
             101 => Some(Self::Welcome),
             102 => Some(Self::Catalog),
             103 => Some(Self::Frame),
@@ -69,6 +79,8 @@ impl FrameType {
             106 => Some(Self::StateUpdated),
             107 => Some(Self::Error),
             108 => Some(Self::Pong),
+            109 => Some(Self::LibraryChange),
+            110 => Some(Self::Prepared),
             _ => None,
         }
     }
@@ -497,6 +509,73 @@ pub struct OpenAvatarPayload {
     pub scene: String,
     pub path: String,
     pub name: String,
+    /// The studio player: the avatar's built bundle, the avatar's object in it (empty: the first), its project.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bundle: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub object_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_path: String,
+}
+
+/// Files the studio player leaves for N4N0 to put in place (it writes only into its own cache): each `from` copied to
+/// its `to`, then each of `remove` deleted.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StagedFiles {
+    pub copy: Vec<StagedCopy>,
+    pub remove: Vec<String>,
+}
+impl StagedFiles {
+    pub fn is_empty(&self) -> bool {
+        self.copy.is_empty() && self.remove.is_empty()
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StagedCopy {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReloadLibraryPayload {
+    pub kind: String,
+    #[serde(default)]
+    pub select: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareBundlePayload {
+    pub bundle: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryChangePayload {
+    pub kind: String,
+    #[serde(default)]
+    pub select: String,
+    #[serde(default)]
+    pub files: StagedFiles,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedPayload {
+    pub bundle: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub cached: bool,
+    #[serde(default)]
+    pub milliseconds: u64,
+    #[serde(default)]
+    pub error: String,
+    /// The names of the assets in the build (an SDK build's avatar is told by its id in one).
+    #[serde(default)]
+    pub assets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -578,6 +657,9 @@ pub struct WelcomePayload {
     pub unity_version: String,
     #[serde(default)]
     pub project_path: String,
+    /// `staged` from the studio player: project and library files come back as [`StagedFiles`].
+    #[serde(default)]
+    pub writes: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -695,6 +777,8 @@ pub struct CapturedMetaPayload {
     pub arrangement_saved: bool,
     #[serde(default)]
     pub warning: Option<String>,
+    #[serde(default)]
+    pub staged: StagedFiles,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -704,6 +788,8 @@ pub struct StateUpdatedPayload {
     pub state: StateDto,
     #[serde(default)]
     pub placement_per_frame: Option<[f32; 2]>,
+    #[serde(default)]
+    pub staged: StagedFiles,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

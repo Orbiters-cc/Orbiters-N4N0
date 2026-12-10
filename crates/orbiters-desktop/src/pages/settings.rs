@@ -135,6 +135,11 @@ impl State {
         &mut self.n4n0
     }
 
+    /// Whether the active Settings sub-tab renders process resources or machine footprint (`n4n0.resources` / `footprint`).
+    pub fn shows_resources(&self) -> bool {
+        matches!(self.group, Group::N4n0 | Group::Language)
+    }
+
     pub fn stop_mic_test(&mut self) {
         self.mic = MicTest::default();
         self.ears_mic = MicTest::default();

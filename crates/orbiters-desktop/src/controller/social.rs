@@ -598,8 +598,15 @@ impl Controller {
                     (asked, cached)
                 };
                 if let Some(raw) = cached {
-                    let hm = orbiters_core::presence_history::aggregate(&person, &raw, period, now_ts);
-                    self.presence_publish_if_active(surface, asked, &account, &person, period, hm);
+                    // Off the caller's thread too: a year or all of a busy friend's history takes tens of milliseconds,
+                    // and the overlay calls this from its own frame.
+                    let weak = std::sync::Arc::downgrade(self);
+                    let _ = std::thread::Builder::new().name("social-heatmap".into()).spawn(move || {
+                        let hm = orbiters_core::presence_history::aggregate(&person, &raw, period, now_ts);
+                        if let Some(ctl) = weak.upgrade() {
+                            ctl.presence_publish_if_active(surface, asked, &account, &person, period, hm);
+                        }
+                    });
                     return;
                 }
                 let live_friends = is_live_roster(&snap);
@@ -1146,6 +1153,16 @@ mod tests {
             person: friend_id.clone(),
             period: Period::Days7,
         });
+        // The cached switch aggregates on a worker as well, and shows no loading state in between.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let shown = ctl.view().social.heatmap(crate::ipc::PresenceSurface::Desktop).cloned().expect("still shown");
+            assert!(!shown.loading, "a cached period switch never shows a loading state");
+            if shown.period == Period::Days7 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let hm7 = ctl
             .view()
             .social
@@ -1201,6 +1218,14 @@ mod tests {
         ctl.social_command(Command::Presence { surface: Desktop, person: friend_a.clone(), period: Period::Days30 });
         let slow_req_a = ctl.social.locked().presence_subs[&Desktop].req_id;
         ctl.social_command(Command::Presence { surface: Overlay, person: friend_b.clone(), period: Period::Days90 });
+        // A cached friend is aggregated on a worker too: wait for what a surface shows to settle.
+        let settle = |surface: crate::ipc::PresenceSurface, period: Period| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && ctl.view().social.heatmap(surface).is_none_or(|h| h.period != period || h.loading) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        settle(Overlay, Period::Days90);
         assert_eq!(
             ctl.view().social.heatmap(Overlay).map(|h| (h.person.as_str(), h.period, h.session_count)),
             Some((friend_b.as_str(), Period::Days90, 1)),
@@ -1209,6 +1234,7 @@ mod tests {
 
         // 2. Desktop switches from slow uncached A to cached B -> cache hit MUST bump req_id and reject slow A!
         ctl.social_command(Command::Presence { surface: Desktop, person: friend_b.clone(), period: Period::Days7 });
+        settle(Desktop, Period::Days7);
         assert_eq!(
             ctl.view().social.heatmap(Desktop).map(|h| (h.person.as_str(), h.period, h.loading)),
             Some((friend_b.as_str(), Period::Days7, false))

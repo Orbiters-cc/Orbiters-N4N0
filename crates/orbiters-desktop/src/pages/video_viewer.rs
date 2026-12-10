@@ -697,7 +697,7 @@ impl VideoViewer {
                 // Lightbox card frame (Orbiters surface + subtle border).
                 let radius = theme::radius(20.0);
                 ui.painter().rect_filled(modal.expand(1.0), radius, theme::white(0.08));
-                ui.painter().rect_filled(modal, radius, theme::surface());
+                ui.painter().rect_filled(modal, radius, theme::surface_strong());
 
                 // Split horizontally: video stage + transport on the left, details & Trim/Crop inspector on the right.
                 let side_w = (modal.width() * 0.33).clamp(320.0, 384.0);
@@ -1604,5 +1604,35 @@ mod tests {
                 out.textures_delta.clear();
             });
         }
+    }
+
+    /// The viewer's card is a raised surface: the page under it never reads through its text.
+    #[test]
+    fn the_viewer_card_hides_the_page_behind_it() {
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(
+            crate::controller::Controller::new(orbiters_core::settings::Settings::default()),
+        ));
+        let snap = (*ctl.view()).clone();
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut viewer = VideoViewer::staged(&ctx, sample_entry(), true, FramingGuide::Ratio9x16);
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 700.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+            let _ = viewer.show(ui, &mut cx);
+        });
+        // The card: the wide rectangle that is not the whole-window scrim.
+        let cards: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Rect(r) if r.rect.width() > 800.0 && r.rect.width() < 1030.0 && r.rect.height() > 400.0 => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert!(!cards.is_empty(), "no card drawn");
+        assert!(cards.iter().any(|r| r.fill.a() == 255), "the card lets the page through: {:?}", cards.iter().map(|r| r.fill).collect::<Vec<_>>());
+        out.textures_delta.clear();
     }
 }

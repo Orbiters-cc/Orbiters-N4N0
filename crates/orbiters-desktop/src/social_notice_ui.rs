@@ -30,7 +30,6 @@ pub const OPEN_IN_SOCIAL: &str = mark("Open in Social");
 pub const WANT_TO_PLAY_FALLBACK: &str = mark("Open Social to invite or join");
 pub const STOP_AUTO_INVITE: &str = mark("Stop");
 
-const RADIUS: f32 = 16.0;
 const DARKER: f32 = 0.14;
 /// Right-end dismiss strip width (in card units): ~4 cm in VR for effortless laser hits.
 pub const CLOSE_W: f32 = 48.0;
@@ -51,7 +50,7 @@ pub const GROUP_VR_SPOT: (f32, f32, f32) = (0.62, 0.17, 0.0);
 
 // --- "Want to play with you" geometry ---
 pub const PLAY_CARD: Vec2 = vec2(396.0, 108.0);
-const PLAY_PAD: f32 = 16.0;
+const PLAY_PAD: f32 = 18.0;
 const PLAY_AVATAR: f32 = 58.0;
 const PLAY_WORDS_X: f32 = PLAY_PAD + PLAY_AVATAR + 14.0;
 const PLAY_PILL_Y: f32 = 68.0;
@@ -72,7 +71,7 @@ pub enum Part {
 
 fn group_primary_rect(card: &GroupPhotoCard) -> Rect {
     let max_w = GROUP_CARD.x - CLOSE_W - 10.0 - GROUP_WORDS_X;
-    let w = if matches!(card.action, InviteAction::Idle | InviteAction::Working) { 156.0_f32.min(max_w) } else { max_w };
+    let w = if matches!(card.action, InviteAction::Idle | InviteAction::Working) { 148.0_f32.min(max_w) } else { max_w };
     Rect::from_min_size(pos2(GROUP_WORDS_X, GROUP_PILL_Y), vec2(w, GROUP_PILL_H))
 }
 
@@ -82,7 +81,12 @@ fn group_close_rect() -> Rect {
 
 fn play_primary_rect(card: &WantToPlayCard) -> Rect {
     let max_w = PLAY_CARD.x - CLOSE_W - 10.0 - PLAY_WORDS_X;
-    let w = if matches!(card.action, WantToPlayAction::Idle | WantToPlayAction::Sending) { 152.0_f32.min(max_w) } else { max_w };
+    let w = match card.action {
+        WantToPlayAction::Idle if card.can_invite => 124.0_f32.min(max_w),
+        WantToPlayAction::Idle => 160.0_f32.min(max_w),
+        WantToPlayAction::Sending => 144.0_f32.min(max_w),
+        WantToPlayAction::Invited | WantToPlayAction::Failed { .. } => max_w,
+    };
     Rect::from_min_size(pos2(PLAY_WORDS_X, PLAY_PILL_Y), vec2(w, PLAY_PILL_H))
 }
 
@@ -162,16 +166,16 @@ fn still_for_ms(until_ms: u64, for_ms: u64, now_ms: u64) -> u64 {
 fn paint_shell(p: &Painter, at: Pos2, size: Vec2, s: f32, ground: f32, hovered: bool) {
     let rect = Rect::from_min_size(at, size * s);
     let g = if hovered { (ground + DARKER).min(0.96) } else { ground };
-    p.rect_filled(rect, RADIUS * s, theme::alpha(theme::ink_950(), g));
+    widgets::frame(p, rect, theme::CARD_RADIUS * s, theme::alpha(theme::ink_950(), g));
     // Subtle inset left accent ribbon — identifies Orbiters social alerts cleanly with zero window frame.
-    let ribbon = Rect::from_min_max(at + vec2(5.0, 16.0) * s, at + vec2(8.0, size.y - 16.0) * s);
+    let ribbon = Rect::from_min_max(at + vec2(6.0, 24.0) * s, at + vec2(9.0, size.y - 24.0) * s);
     p.rect_filled(ribbon, 1.5 * s, theme::alpha(theme::accent(), 0.90));
 }
 
 fn paint_close(p: &Painter, at: Pos2, size: Vec2, s: f32, lit: bool) {
     let left = size.x - CLOSE_W;
     let zone = Rect::from_min_max(at + vec2(left, 0.0) * s, at + size * s);
-    p.line_segment([at + vec2(left, 18.0) * s, at + vec2(left, size.y - 18.0) * s], egui::Stroke::new(1.0 * s, theme::white(0.12)));
+    p.line_segment([at + vec2(left, 20.0) * s, at + vec2(left, size.y - 20.0) * s], egui::Stroke::new(1.0 * s, theme::white(0.12)));
     if lit {
         p.circle_filled(zone.center(), 15.0 * s, theme::white(0.16));
     }
@@ -204,15 +208,24 @@ fn paint_pill(p: &Painter, rect: Rect, words: &str, glyph: &str, look: PillLook,
         };
         p.rect_stroke(rect, rect.height() / 2.0, egui::Stroke::new(1.0 * s, stroke), egui::StrokeKind::Inside);
     }
-    let icon_center = pos2(rect.left() + 12.0 * s + 6.5 * s, rect.center().y);
+    let icon_size = 13.5 * s;
+    let gap = 6.0 * s;
+    let pad_x = 12.0 * s;
+    let icon_block = icon_size + gap;
+    let max_text_w = (rect.width() - pad_x * 2.0 - icon_block).max(16.0 * s);
+    let size = crate::mismatch::fitting(p, words, &[12.5 * s, 12.0 * s, 11.5 * s, 11.0 * s, 10.5 * s], max_text_w);
+    let txt = Txt::new(words, size).weight(weight::SEMIBOLD).color(ink);
+    let galley = p.layout_job(txt.job_truncated(max_text_w));
+    let text_w = galley.size().x.min(max_text_w);
+    let total_w = icon_block + text_w;
+    let start_x = rect.center().x - total_w * 0.5;
+    let icon_center = pos2(start_x + icon_size * 0.5, rect.center().y);
     match look {
         PillLook::Busy => orbiters_ui::feedback::spinner(p, icon_center, 5.5 * s, 1.5 * s, icon_ink),
-        _ => widgets::icon(p, icon_center, glyph, 13.5 * s, icon_ink),
+        _ => widgets::icon(p, icon_center, glyph, icon_size, icon_ink),
     }
-    let lead = 12.0 * s + 13.5 * s + 6.0 * s;
-    let room = (rect.width() - lead - 10.0 * s).max(16.0 * s);
-    let size = crate::mismatch::fitting(p, words, &[12.5 * s, 12.0 * s, 11.5 * s, 11.0 * s, 10.5 * s], room);
-    widgets::text_truncated(p, pos2(rect.left() + lead, rect.center().y), Align2::LEFT_CENTER, &Txt::new(words, size).weight(weight::SEMIBOLD).color(ink), room + 2.0 * s);
+    let text_rect = Align2::LEFT_CENTER.anchor_size(pos2(start_x + icon_block, rect.center().y), galley.size());
+    p.galley(text_rect.min, galley, ink);
 }
 
 fn paint_wrapped(p: &Painter, at: Pos2, text: &str, sizes: &[f32], width: f32, rows: usize, strong: bool, color: Color32) -> f32 {
@@ -246,7 +259,8 @@ pub fn paint_group_photo(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Grou
 
     // Group icon (squircle) + small camera badge so it always reads as a group photo announcement.
     let thumb = Rect::from_min_size(u(GROUP_PAD, GROUP_PAD), Vec2::splat(GROUP_THUMB) * s);
-    let radii = [14.0 * s; 4];
+    let thumb_r = theme::squircle(theme::TILE_RADIUS * s);
+    let radii = [thumb_r; 4];
     if let Some(id) = picture {
         orbiters_ui::paint::squircle_texture(p, thumb, radii, id, crate::avatar_gun_ui::cover_uv(thumb.size(), 1.0), Color32::WHITE);
         // Subtle camera corner badge over the group icon.
@@ -255,8 +269,8 @@ pub fn paint_group_photo(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Grou
         p.circle_filled(badge_c, 10.0 * s, theme::accent());
         widgets::icon(p, badge_c, icons::CAMERA, 12.0 * s, theme::ink_950());
     } else {
-        orbiters_ui::paint::fill_convex(p, &orbiters_ui::paint::squircle_points_corners(thumb, radii), |_| theme::alpha(theme::accent(), 0.16));
-        orbiters_ui::paint::stroke_squircle(p, thumb, 14.0 * s, egui::Stroke::new(1.2 * s, theme::alpha(theme::accent(), 0.45)));
+        widgets::frame(p, thumb, theme::TILE_RADIUS * s, theme::alpha(theme::accent(), 0.16));
+        orbiters_ui::paint::stroke_squircle(p, thumb, thumb_r, egui::Stroke::new(1.2 * s, theme::alpha(theme::accent(), 0.45)));
         widgets::icon(p, thumb.center(), icons::CAMERA, 30.0 * s, theme::accent());
     }
 
@@ -266,7 +280,8 @@ pub fn paint_group_photo(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Grou
     // Header row: group name + soft "Group photo" tag pill on the right.
     let badge_text = tr(GROUP_PHOTO_BADGE);
     let badge_font = 10.5 * s;
-    let badge_w = p.layout_no_wrap(badge_text.to_string(), egui::FontId::proportional(badge_font), theme::accent()).size().x + 14.0 * s;
+    let badge_txt = Txt::new(badge_text, badge_font).weight(weight::SEMIBOLD).color(theme::accent());
+    let badge_w = p.layout_job(badge_txt.job(f32::INFINITY)).size().x + 16.0 * s;
     let show_badge = badge_w < col_w * 0.45;
     let name_room = if show_badge { col_w - badge_w - 8.0 * s } else { col_w };
     let heading = if !card.group_name.is_empty() {
@@ -282,7 +297,7 @@ pub fn paint_group_photo(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Grou
     if show_badge {
         let badge_rect = Rect::from_min_size(pos2(u(right_x, 0.0).x - badge_w, u(0.0, 15.0).y), vec2(badge_w, 18.0 * s));
         p.rect_filled(badge_rect, 9.0 * s, theme::alpha(theme::accent(), 0.18));
-        widgets::text(p, badge_rect.center(), Align2::CENTER_CENTER, &Txt::new(badge_text, badge_font).weight(weight::SEMIBOLD).color(theme::accent()));
+        widgets::text(p, badge_rect.center(), Align2::CENTER_CENTER, &badge_txt);
     }
 
     // Second line: author (and post title when it adds info beyond the group name).
@@ -838,6 +853,9 @@ mod tests {
         assert_eq!(play_part_at(&w, play_primary_rect(&w).center()), Some(Part::Primary));
         assert_eq!(play_part_at(&w, play_close_rect().center()), Some(Part::Close));
         assert_eq!(play_part_at_uv(&w, [0.98, 0.5]), Some(Part::Close));
+        let w_open = sample_play(false);
+        assert_eq!(play_part_at(&w_open, play_primary_rect(&w_open).center()), Some(Part::Primary));
+        assert!(play_primary_rect(&w_open).right() < play_close_rect().left());
     }
 
     #[test]

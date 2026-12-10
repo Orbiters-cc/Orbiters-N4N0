@@ -627,6 +627,10 @@ fn draw_framing_card(ui: &mut Ui, width: f32, compact: bool, state: &mut StateDt
         (rw - 44.0).max(40.0),
     );
     let sw_r = Rect::from_min_size(pos2(look_row.right() - 36.0, look_row.top()), vec2(36.0, row_h));
+    // What the switch does is said on hover, as in My Avatar (no extra line under it).
+    let label_r = Rect::from_min_max(look_row.min, pos2(sw_r.left() - 4.0, look_row.bottom()));
+    cu.interact(label_r, Id::new("ps-look-label"), Sense::hover())
+        .on_hover_text(tr("Turn on to steer the avatar's head and eyes toward the lens."));
     if draw_compact_toggle(&mut cu, "ps-look-toggle", sw_r, &mut state.look_at_camera, true) {
         act.render = Some(false);
     }
@@ -655,14 +659,6 @@ fn draw_framing_card(ui: &mut Ui, width: f32, compact: bool, state: &mut StateDt
             state.look_with_eyes = (eyes_pct / 100.0).clamp(0.0, 1.0);
             act.render = Some(b_dragging);
         }
-    } else {
-        widgets::text_truncated(
-            cu.painter(),
-            pos2(bal_row.left(), bal_row.center().y),
-            Align2::LEFT_CENTER,
-            &Txt::new(tr("Turn on to steer the avatar's head and eyes toward the lens."), 10.5).color(theme::fg_4()),
-            rw,
-        );
     }
 
     cu.add_space(4.0);

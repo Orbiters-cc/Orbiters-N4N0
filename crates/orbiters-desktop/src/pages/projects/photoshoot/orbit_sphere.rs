@@ -455,7 +455,7 @@ pub(super) fn draw_scrub_dial(
         &p,
         pos2(rect.right(), rect.center().y),
         Align2::RIGHT_CENTER,
-        &Txt::new(format(*value), 11.5).mono().color(theme::fg()),
+        &Txt::new(format(*value), 11.5).color(theme::fg()),
         spec.value_w - 4.0,
     );
 

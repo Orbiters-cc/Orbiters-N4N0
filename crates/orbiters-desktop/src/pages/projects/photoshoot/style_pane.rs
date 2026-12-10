@@ -44,6 +44,8 @@ impl StyleTab {
 #[derive(Default)]
 pub(super) struct StyleUiState {
     pub tab: StyleTab,
+    /// The catalog's fonts loaded from the project, by asset path: each font card's own family.
+    pub fonts: HashMap<String, egui::FontFamily>,
     pub expression_query: String,
     pub hex_bg: String,
     pub hex_text: String,
@@ -606,7 +608,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         ui,
         w,
         "ps-fx-comic",
-        tr("Comic"),
+        tr("Comic halftone"),
         Some(tr("How many tones the flat colors have.")),
         &mut fx.halftone.on,
         &mut tones,
@@ -687,7 +689,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         ui,
         w,
         "ps-fx-grain",
-        tr("Film grain"),
+        tr("Grain"),
         None,
         &mut fx.grain.on,
         &mut fx.grain.amount,
@@ -725,14 +727,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         false,
         true,
         0.0,
-        |v| {
-            let pct = (v * 100.0).round();
-            if pct > 0.0 {
-                format!("+{pct:.0}%")
-            } else {
-                format!("{pct:.0}%")
-            }
-        },
+        |v| format!("{:.0}%", (v * 100.0).round()),
         act,
     );
 }
@@ -814,7 +809,7 @@ fn draw_effect_table_row(
         ui.painter(),
         pos2(row.right(), row.center().y),
         Align2::RIGHT_CENTER,
-        &Txt::new(format(*value), 10.5).mono().color(val_color),
+        &Txt::new(format(*value), 10.5).color(val_color),
         val_w,
     );
 }
@@ -883,13 +878,14 @@ fn draw_text_tab(
             let id = Id::unique(("ps-font", i));
             let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&font.family_name);
             let hover = anim::toggle(ui.ctx(), id.with("h"), resp.hovered(), Spring::SNAPPY);
+            // My Avatar marks the chosen font by its green-tinted card alone (`.ps-font--selected`), no ring.
             let fill = if selected {
-                theme::alpha(theme::accent(), 0.10)
+                theme::mix(theme::ink_750(), theme::accent(), 0.16)
             } else {
                 theme::mix(theme::ink_750(), theme::ink_700(), hover)
             };
             let border = if selected {
-                Stroke::new(2.0, theme::accent())
+                Stroke::NONE
             } else if hover > 0.02 {
                 Stroke::new(1.5, theme::white(0.22 * hover))
             } else {
@@ -900,14 +896,27 @@ fn draw_text_tab(
                 ui.painter().rect_stroke(r, theme::radius(14.0), border, StrokeKind::Inside);
             }
 
-            let sample_txt = style_font_specimen(&sample, &font.family_name);
-            widgets::text_truncated(
-                ui.painter(),
-                pos2(r.center().x, r.top() + 21.0),
-                Align2::CENTER_CENTER,
-                &sample_txt,
-                r.width() - 12.0,
-            );
+            // The font's own letters (as in My Avatar), while its family is loaded and has every letter of the sample.
+            let own = style.fonts.get(&font.asset_path).map(|family| egui::FontId::new(18.0, family.clone())).filter(|id| {
+                ui.ctx().fonts_mut(|f| f.definitions().families.contains_key(&id.family) && f.has_glyphs(id, &sample))
+            });
+            match own {
+                Some(font_id) => {
+                    let galley = ui.painter().layout_no_wrap(sample.clone(), font_id, Color32::WHITE);
+                    let at = pos2(r.center().x - galley.size().x / 2.0, r.top() + 21.0 - galley.size().y / 2.0);
+                    ui.painter().with_clip_rect(r.shrink(6.0).intersect(ui.clip_rect())).galley(at, galley, Color32::WHITE);
+                }
+                None => {
+                    let sample_txt = style_font_specimen(&sample, &font.family_name);
+                    widgets::text_truncated(
+                        ui.painter(),
+                        pos2(r.center().x, r.top() + 21.0),
+                        Align2::CENTER_CENTER,
+                        &sample_txt,
+                        r.width() - 12.0,
+                    );
+                }
+            }
             widgets::text_truncated(
                 ui.painter(),
                 pos2(r.center().x, r.bottom() - 12.0),
@@ -960,7 +969,7 @@ fn draw_text_tab(
         }
 
         // Visual "Aa" preview rendered with the actual chosen color and look treatment!
-        draw_look_specimen(ui.painter(), pos2(r.center().x, r.top() + 24.0), key, text_c);
+        draw_look_specimen(ui.painter(), pos2(r.center().x, r.top() + 26.0), key, text_c);
         widgets::text_truncated(
             ui.painter(),
             pos2(r.center().x, r.bottom() - 11.0),
@@ -1058,7 +1067,7 @@ fn draw_look_specimen(p: &egui::Painter, center: Pos2, look: &str, color: Color3
                     p,
                     pos2(center.x + dx, center.y + dy),
                     Align2::CENTER_CENTER,
-                    &Txt::new(specimen, 20.0).weight(weight::BOLD).color(contrast),
+                    &Txt::new(specimen, 27.0).weight(weight::MEDIUM).color(contrast),
                 );
             }
         }
@@ -1068,7 +1077,7 @@ fn draw_look_specimen(p: &egui::Painter, center: Pos2, look: &str, color: Color3
                     p,
                     pos2(center.x + dx, center.y + dy),
                     Align2::CENTER_CENTER,
-                    &Txt::new(specimen, 20.0).weight(weight::BOLD).color(theme::black(a)),
+                    &Txt::new(specimen, 27.0).weight(weight::MEDIUM).color(theme::black(a)),
                 );
             }
         }
@@ -1080,14 +1089,14 @@ fn draw_look_specimen(p: &egui::Painter, center: Pos2, look: &str, color: Color3
                         p,
                         pos2(center.x + dx, center.y + dy),
                         Align2::CENTER_CENTER,
-                        &Txt::new(specimen, 20.0).weight(weight::BOLD).color(g),
+                        &Txt::new(specimen, 27.0).weight(weight::MEDIUM).color(g),
                     );
                 }
             }
         }
         _ => {}
     }
-    widgets::text(p, center, Align2::CENTER_CENTER, &Txt::new(specimen, 20.0).weight(weight::BOLD).color(color));
+    widgets::text(p, center, Align2::CENTER_CENTER, &Txt::new(specimen, 27.0).weight(weight::MEDIUM).color(color));
 }
 
 // ---- Reusable Swatch Tiles, Inline Slider Row, and Inline Color Picker --------------------------
@@ -1267,7 +1276,7 @@ fn draw_inline_slider_row(
         ui.painter(),
         pos2(row.right(), row.center().y),
         Align2::RIGHT_CENTER,
-        &Txt::new(format(*value), 11.0).mono().color(theme::fg_2()),
+        &Txt::new(format(*value), 11.0).color(theme::fg_2()),
         val_w,
     );
     (changed, dragging)

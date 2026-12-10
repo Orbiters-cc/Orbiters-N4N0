@@ -40,7 +40,6 @@
   "Environment": "環境光",
   "Expression": "表情",
   "Eyes turn": "目の向き",
-  "Film grain": "フィルムグレイン",
   "Filter expressions…": "表情を絞り込む…",
   "Full body": "全身",
   "Half body": "上半身",
@@ -161,5 +160,7 @@
   "{count} effects on": "{count} 個のエフェクトが有効",
   "{yaw}° · tilt {tilt}°": "{yaw}° · 傾き {tilt}°",
   "photoshoot-framing\u0004Portrait": "ポートレート",
-  "photoshoot-gaze\u0004Look": "目線"
+  "photoshoot-gaze\u0004Look": "目線",
+  "Grain": "グレイン",
+  "Comic halftone": "コミック網点"
 }

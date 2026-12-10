@@ -40,7 +40,6 @@
   "Environment": "Environnement",
   "Expression": "Expression",
   "Eyes turn": "Part des yeux",
-  "Film grain": "Grain de film",
   "Filter expressions…": "Filtrer les expressions…",
   "Full body": "Corps entier",
   "Half body": "Mi-corps",
@@ -161,5 +160,7 @@
   "{count} effects on": "{count} effets actifs",
   "{yaw}° · tilt {tilt}°": "{yaw}° · incl. {tilt}°",
   "photoshoot-framing\u0004Portrait": "Portrait",
-  "photoshoot-gaze\u0004Look": "Regard"
+  "photoshoot-gaze\u0004Look": "Regard",
+  "Grain": "Grain",
+  "Comic halftone": "Trame BD"
 }

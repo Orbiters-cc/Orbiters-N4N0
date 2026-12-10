@@ -1692,7 +1692,7 @@ fn viewer(ctx: &egui::Context, cx: &mut Cx, state: &mut State, world: &VisitedWo
     let k = orbiters_ui::viewer::smoothstep(0.5, 0.95, t);
     let tile = o.tiles.get(&index).copied();
     let window = ctx.content_rect();
-    let area = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+    let area = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
     let pictures = state.pictures.as_mut();
     let (large, small) = match pictures {
         Some(p) => (

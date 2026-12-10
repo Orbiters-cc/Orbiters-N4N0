@@ -4,7 +4,7 @@
 use crate::backend::Ctl;
 use crate::controller::{Notice, NoticeKind};
 use crate::ipc::UpdateAction;
-use crate::pages::{self, Page};
+use crate::pages::{self, Page, TITLE_H};
 use crate::state::{AccountState, CaptureState, Snapshot, UpdateState};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, ResizeDirection, Sense, Ui, Vec2, ViewportCommand};
 use orbiters_i18n::{mark, tr, tr_n};
@@ -14,7 +14,6 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, n4n0_logo, toast, widgets};
 use std::sync::Arc;
 
-pub(crate) const TITLE_H: f32 = 40.0;
 const SIDEBAR_W: f32 = 232.0;
 /// The splash shows for this long, then fades out over [`SPLASH_FADE`].
 const SPLASH: f64 = 1.9;

@@ -221,7 +221,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 _ => {}
             }
         }
-        snapshot.social.set(Status { reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history, orbiters, unread, heatmap: None });
+        snapshot.social.set(Status { reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history, orbiters, unread, heatmap_desktop: None, heatmap_overlay: None });
         *snapshot.launcher = data;
         scenarios.push(Scenario {
             name,

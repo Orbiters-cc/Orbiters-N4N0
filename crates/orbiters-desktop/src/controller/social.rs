@@ -812,7 +812,7 @@ impl Controller {
 
     /// Terminates active presence observation coverage (sign-out, disconnect, stale/loading roster) and flushes pending spans.
     fn presence_terminate(&self, now_ts: i64) {
-        let mut rt = self.social.locked();
+        let rt = self.social.locked();
         if let Some(writer) = rt.presence_writer.as_ref() {
             writer.send(PresenceWriterMsg::Terminate { now_ts });
         }

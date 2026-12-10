@@ -1808,7 +1808,7 @@ impl Controller {
 
     /// The live VRChat roster on this computer: on a Mac, Home's authenticated fresh engine player
     /// (verified against process birth by `MacMachine::roster`); on Windows/Linux, `snap.vrchat.runs`.
-    pub(super) fn launcher_roster(&self, snap: &Snapshot) -> Vec<crate::state::VrchatRunShown> {
+    pub(super) fn launcher_roster(&self, snap: &crate::state::Snapshot) -> Vec<crate::state::VrchatRunShown> {
         let machine = self.launcher.locked().machine.clone();
         machine.roster().unwrap_or_else(|| snap.vrchat.runs.clone())
     }

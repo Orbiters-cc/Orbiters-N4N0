@@ -702,8 +702,8 @@ mod tests {
     fn weekdays_months_periods_dates_and_labels_translate_in_every_locale() {
         use orbiters_i18n::{in_language, Language};
 
-        let sample = orbiters_core::presence_history::sample_heatmap("usr_i18n", Period::Days90);
         let ts = 1_796_126_400; // 2026-12-01 12:00 UTC
+        let sample = orbiters_core::presence_history::sample_heatmap("usr_i18n", Period::Days90, ts);
 
         for lang in [Language::Fr, Language::Ja, Language::Es, Language::PtBr] {
             in_language(lang, || {

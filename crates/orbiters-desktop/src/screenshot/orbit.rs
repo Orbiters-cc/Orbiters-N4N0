@@ -4382,8 +4382,16 @@ pub(super) fn b1211_social_shots(out: &Path) -> anyhow::Result<()> {
             error: None,
         };
         snap.social.set(social_status);
-        let state = SocialState { open: friend_key, heatmap_expanded: expanded, ..Default::default() };
+        // Expanded as the app opens it: the activity's top in view (`Action::SocialHeatmapToggle`).
+        let state = if expanded {
+            SocialState { open: friend_key, heatmap_expanded: true, scroll_on: panels::SocialList::Talk, talk_from_end: f32::MAX, ..Default::default() }
+        } else {
+            SocialState { open: friend_key, ..Default::default() }
+        };
         let mut f = Facts { sheet: Some(Sheet::Social), sheet_title: "Social".into(), ..social_facts(&snap, &state, true, &idle) };
+        if expanded {
+            f.gallery_scroll = 0.0;
+        }
         f.social.play_phase = phase;
         f.social.play_hover = play_hover;
         qm_scene(name, out, hd, &f, None, Some(Sheet::Social))?;

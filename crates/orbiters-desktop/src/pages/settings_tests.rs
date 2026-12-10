@@ -862,13 +862,15 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 22] = [
+const DEPENDENT: [&str; 24] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
     "account.explorer-points",
     "n4n0.afk-message",
     "n4n0.direct-calls",
+    "vr.wheel-left",
+    "vr.wheel-right",
     "vr.camera-find",
     "vr.camera-grab-reposition",
     "vr.camera-line-up",
@@ -940,6 +942,8 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 ("not open to the account, Calls off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = false; }, Some("Coming soon: calls aren't open for your account yet")),
             ],
         ),
+        ("vr.wheel-left", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
+        ("vr.wheel-right", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
         ("vr.camera-grab-reposition", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-find", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-line-up", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),

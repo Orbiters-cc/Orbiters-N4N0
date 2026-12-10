@@ -24,6 +24,7 @@ pub mod network;
 mod no_write_tests;
 pub mod own;
 pub mod owned;
+pub mod photoshoot;
 pub mod preview;
 mod programs;
 mod repos;
@@ -456,7 +457,7 @@ fn preflight(project: &Path) -> Option<PathBuf> {
 
 /// The program Open uses for a project on `unity`: one that says it is exactly that version, of the build the project names,
 /// for this computer; never another one, which is named instead ([`unity_install::NotInstalled`]).
-fn choose_editor(unity: &str, revision: Option<&str>, found: unity6::editors::Found) -> anyhow::Result<unity6::editors::Candidate> {
+pub(crate) fn choose_editor(unity: &str, revision: Option<&str>, found: unity6::editors::Found) -> anyhow::Result<unity6::editors::Candidate> {
     let (found, words) = match found {
         unity6::editors::Found::Exact(c) => return Ok(c),
         unity6::editors::Found::Unverified(c) => {

@@ -28,6 +28,7 @@ pub mod share_here;
 pub mod camera_cluster;
 pub mod framing_picker;
 pub mod history_sheet;
+pub mod states_sheet;
 pub mod avatar_gun_sheet;
 pub mod footprint_sheet;
 pub mod status_sheet;
@@ -471,6 +472,8 @@ pub enum Action {
     WebPage,
     /// The page over the camera opened again (it was slow or failed).
     WebRetry,
+    /// Toggles keeping sitting / laying locomotion state across avatar switches (synced with `n4n0.carry_pose`).
+    KeepPoseToggle,
     /// A page of N4N0's menu on the sheet.
     Page(Target),
     /// Everything, on the sheet.
@@ -631,6 +634,10 @@ pub enum Action {
     SocialInclude,
     SocialReportSend,
     SocialReportCancel,
+    /// "Want to play with you" (batch 1211): activate/refresh for the open friend, stop, or silently dismiss a grid tile.
+    SocialPlayIntentSet,
+    SocialPlayIntentStop,
+    SocialPlayIntentDismiss(u64),
     /// Nothing: a place the pointer can be on.
     Idle,
 }
@@ -1039,6 +1046,8 @@ pub struct Facts {
     /// What the gallery shows; whether it is still being read; the picture shown large, and its picture; each tile on the page's words (its number, its state, how far made) and picture.
     pub gallery_filter: GalleryFilter,
     pub gallery_reading: bool,
+    /// Choosing a picture to attach to a Social invite/request: only sendable flat photos show, and capture/filter controls hide.
+    pub social_picking: bool,
     pub opened: Option<usize>,
     /// A capture opened in 3D fills the whole sheet's page (Enzo's full-screen button), its words and arrows away.
     pub view_full: bool,
@@ -1226,6 +1235,10 @@ pub struct Facts {
     /// Calls are not open to this Orbiters account (N4N0 calls): Call stays on All tools, greyed out, "Coming soon".
     pub calls_soon: bool,
     pub can_states: bool,
+    /// Locomotion system status shown in the footer of the overlay's Avatar state sheet (`(text, detected)`).
+    pub states_locomotion: Option<(String, bool)>,
+    /// Whether "Keep sitting / laying state across avatar switch" (`n4n0.carry_pose`) is on.
+    pub keep_pose: bool,
     pub can_light: bool,
     /// In VR, a close on the sheet and the wing.
     pub vr_close: bool,
@@ -1600,6 +1613,11 @@ pub enum Look {
     SocialReasonPill(usize),
     SocialIncludeToggle,
     SocialReportButton(bool),
+    /// "Want to play with you" (batch 1211): button under the 5 head actions, subtle stop circle, grid avatar, hover `×`.
+    SocialPlayButton,
+    SocialPlayStop,
+    SocialPlayTile(usize),
+    SocialPlayDismiss(usize),
     WingSocialFace(usize),
     WingSocialMore,
     WingSocialField,
@@ -2645,14 +2663,19 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 }
             }
             // The 3D picture under the laser: its own buttons, over its tile, before the person moves on (batch 1201 B). Only those
-            // whole in view, under the toolbar.
-            if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| rects.get(n).map(|r| (n, r.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll))))) {
-                let acts = tile_acts(facts, n);
-                for (act, at) in acts.iter().zip(tile_act_rects(rect, acts.len())) {
-                    if at.top() >= GALLERY_TOP && at.bottom() <= 576.0 {
-                        out.push(Item { action: Action::Tile(n, *act), rect: at, look: Look::TileAct(n, *act) });
+            // whole in view, under the toolbar. Suppressed while picking a picture to send from Social.
+            if !facts.social_picking {
+                if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| rects.get(n).map(|r| (n, r.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll))))) {
+                    let acts = tile_acts(facts, n);
+                    for (act, at) in acts.iter().zip(tile_act_rects(rect, acts.len())) {
+                        if at.top() >= GALLERY_TOP && at.bottom() <= 576.0 {
+                            out.push(Item { action: Action::Tile(n, *act), rect: at, look: Look::TileAct(n, *act) });
+                        }
                     }
                 }
+            }
+            if facts.social_picking {
+                return out;
             }
             // Without the kit, not two buttons that refuse (all four round 10 judges): one line saying where to add it, and a button there.
             // One place's captures, opened from their tile: their name and how many over them, and the way back to all of them (round 12's judges found only the band said it).
@@ -3321,7 +3344,7 @@ pub fn scroll_from_bar(sheet: Sheet, facts: &Facts, y: f32) -> f32 {
 
 /// Whether a press on this is the start of a drag as much as a press: what lies in a list that scrolls. It only acts if let go without moving.
 pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
-    (sheet == Sheet::Social && matches!(look, Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialBubble(_)))
+    (sheet == Sheet::Social && matches!(look, Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialBubble(_) | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_)))
         || matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars)
         && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_))
 }
@@ -3922,7 +3945,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             tr!("3D pictures of {seconds} s", seconds = length_seconds(facts.length)),
             tr!("Press for {seconds} s. Longer flies around more, and takes longer to make.", seconds = length_seconds(next_length(facts.length))),
         ),
-        Action::Record => (tr("Record a 3D scene").into(), tr("Walk around with VRChat's camera; Orbiters makes a 3D scene of what it saw.").into()),
+        Action::Record => (tr("Manual 3D pic").into(), tr("Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.").into()),
         Action::StopRecording => (tr("Stop recording").into(), tr("Orbiters then turns it into a 3D scene.").into()),
         Action::CameraVideo => match facts.camera.video_state {
             crate::state::VideoRecState::Recording if facts.camera.video_switched_stream => {
@@ -4065,6 +4088,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::VideoDrop(_) if facts.drop_why != DropWhy::Can => (tr("Drop in world").into(), facts.drop_why.says().into()),
         Action::VideoDrop(_) => (tr("Drop in world").into(), tr("Puts a card with the link in front of you, for anyone to grab.").into()),
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
+        Action::KeepPoseToggle => (
+            tr("Keep sitting / laying state across avatar switch").into(),
+            if facts.keep_pose {
+                tr("On: keeps your sitting or laying pose when you switch avatars.").into()
+            } else {
+                tr("Off: press to keep your sitting or laying pose when you switch avatars.").into()
+            },
+        ),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
         Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
@@ -4088,7 +4119,10 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::SocialAttach
         | Action::SocialDetach
         | Action::SocialInstances(_)
-        | Action::SocialWith(_) => return social_sheet::caption(if let Action::SocialOpen(key) = action { Action::SocialPick(key) } else { action }, facts),
+        | Action::SocialWith(_)
+        | Action::SocialPlayIntentSet
+        | Action::SocialPlayIntentStop
+        | Action::SocialPlayIntentDismiss(_) => return social_sheet::caption(if let Action::SocialOpen(key) = action { Action::SocialPick(key) } else { action }, facts),
         Action::Talk if facts.n4n0 && facts.assistant_off => (tr("Ask N4N0").into(), tr("Its assistant is off: open it to turn it back on.").into()),
         Action::Talk if facts.n4n0 => (tr("Ask N4N0").into(), tr("Your assistant in VRChat: talk to it, and see all it said.").into()),
         Action::AssistantSwitch if !facts.assistant_off => (tr("Assistant on").into(), tr("Press to turn it off: N4N0 stops listening and answering.").into()),
@@ -4579,7 +4613,7 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
     if !page_ground(p) {
         p.rect_filled(page, 0.0, look::opaque());
     }
-    if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() {
+    if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() && !facts.social_picking {
         let track = filter_track();
         p.tile_filled(track, look::radius(track.height() / 2.0), look::tile());
         p.text(pos2(track.left() - 10.0, track.center().y), Align2::RIGHT_CENTER, tr_ctx("gallery filter", "Show"), look::font(17.5, weight::MEDIUM), look::muted());
@@ -4625,17 +4659,22 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         text(p, page.center() + vec2(0.0, 54.0), Align2::CENTER_CENTER, tr("The worlds you visit show here, to go back to."), 16.0, weight::MEDIUM, look::muted());
     }
     if sheet == Sheet::Pictures && facts.recent.is_empty() {
-        widgets::icon(p, pos2(512.0, 300.0), icons::CUBE, 54.0, look::muted());
-        let (first, second) = match (facts.gallery_reading, facts.gallery_filter) {
-            (true, _) => (tr("Reading your pictures"), tr("They show here in a moment.")),
-            (false, GalleryFilter::All) => (tr("Nothing here yet"), tr("VRChat's pictures and your 3D captures show here.")),
-            (false, GalleryFilter::Captures) => (tr("No captures yet"), tr("Your 3D pictures and recordings show here.")),
+        widgets::icon(p, pos2(512.0, 300.0), if facts.social_picking { icons::IMAGES } else { icons::CUBE }, 54.0, look::muted());
+        let (first, second) = match (facts.gallery_reading, facts.social_picking, facts.gallery_filter) {
+            (true, _, _) => (tr("Reading your pictures"), tr("They show here in a moment.")),
+            (false, true, _) => (tr("No pictures to send yet"), tr("Your VRChat pictures show here. A 3D picture can't go with an invite.")),
+            (false, false, GalleryFilter::All) => (tr("Nothing here yet"), tr("VRChat's pictures and your 3D captures show here.")),
+            (false, false, GalleryFilter::Captures) => (tr("No captures yet"), tr("Your 3D pictures and recordings show here.")),
         };
         text(p, pos2(512.0, 354.0), Align2::CENTER_CENTER, first, 22.0, weight::BOLD, look::label());
         text(p, pos2(512.0, 384.0), Align2::CENTER_CENTER, second, 16.0, weight::MEDIUM, look::muted());
     }
-    for (i, item) in sheet_items(sheet, facts).iter().enumerate() {
+    let items = sheet_items(sheet, facts);
+    for (i, item) in items.iter().enumerate() {
         draw(p, Zone::Takeover, item, facts, hover == Some(i), pressed == Some(i));
+    }
+    if sheet == Sheet::Social {
+        social_sheet::draw_overlay(p, facts, hover.and_then(|i| items.get(i)));
     }
 }
 
@@ -5381,7 +5420,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 }
             } else {
                 let (big, small) = (look::font(14.5, weight::SEMIBOLD), look::font(12.0, weight::MEDIUM));
-                p.text(pos2(rect.left() + 48.0, rect.center().y - 8.0), Align2::LEFT_CENTER, fit(p, tr("Record a 3D scene"), &big, room), big, look::label());
+                p.text(pos2(rect.left() + 48.0, rect.center().y - 8.0), Align2::LEFT_CENTER, fit(p, tr("Manual 3D pic"), &big, room), big, look::label());
                 p.text(pos2(rect.left() + 48.0, rect.center().y + 9.0), Align2::LEFT_CENTER, fit(p, tr("Beside VRChat's camera"), &small, room), small, look::muted());
             }
         }
@@ -5538,7 +5577,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 let at = pos2(rect.center().x, rect.center().y - 9.0);
                 p.circle_stroke(at, 10.5, Stroke::new(2.0, if dim { theme::fg_4() } else { theme::alpha(tint, 0.6) }));
                 p.circle_filled(at, 6.5, if dim { theme::fg_4() } else { tint });
-                camera_label(p, rect, tr_ctx("start recording", "Record"), if dim { theme::fg_4() } else { look::label() });
+                camera_label(p, rect, tr("Manual 3D pic"), if dim { theme::fg_4() } else { look::label() });
             }
         }
         Look::CameraVideo => {
@@ -5885,7 +5924,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
-        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) => {
+        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) | Look::SocialPlayButton | Look::SocialPlayStop | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)
         }
         Look::SocialLive | Look::SocialLiveFace(_) => social_sheet::draw_tile(p, item, facts, hovered, pressed),

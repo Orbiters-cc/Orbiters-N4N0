@@ -21,13 +21,19 @@ pub const BOOP: &str = mark("Boop received");
 pub const BOOP_ABOUT: &str = mark("When a friend boops you.");
 pub const OTHER: &str = mark("Other notifications");
 pub const OTHER_ABOUT: &str = mark("Invites, invite requests, and the friend alerts you set with “Notify when…”.");
+pub const GROUP_PHOTO: &str = mark("Group photo announcement");
+pub const GROUP_PHOTO_ABOUT: &str = mark("When a group posts a group photo announcement.");
+pub const WANT_TO_PLAY: &str = mark("Want to play with you");
+pub const WANT_TO_PLAY_ABOUT: &str = mark("When a friend lets you know they want to play with you.");
 
 /// Each sound: its row's name, what it is for, its switch's and its Play's keys (as the registry names them).
-pub fn rows() -> [(Cue, &'static str, &'static str, &'static str, &'static str); 4] {
+pub fn rows() -> [(Cue, &'static str, &'static str, &'static str, &'static str); 6] {
     [
         (Cue::Sent, SENT, SENT_ABOUT, "sounds-sent", "sounds-play-sent"),
         (Cue::Message, MESSAGE, MESSAGE_ABOUT, "sounds-message", "sounds-play-message"),
         (Cue::Boop, BOOP, BOOP_ABOUT, "sounds-boop", "sounds-play-boop"),
+        (Cue::GroupPhoto, GROUP_PHOTO, GROUP_PHOTO_ABOUT, "sounds-group-photo", "sounds-play-group-photo"),
+        (Cue::WantToPlay, WANT_TO_PLAY, WANT_TO_PLAY_ABOUT, "sounds-want-to-play", "sounds-play-want-to-play"),
         (Cue::Other, OTHER, OTHER_ABOUT, "sounds-other", "sounds-play-other"),
     ]
 }
@@ -39,6 +45,8 @@ fn switch(draft: &mut Settings, cue: Cue) -> &mut bool {
         Cue::Message => &mut s.message,
         Cue::Boop => &mut s.boop,
         Cue::Other => &mut s.other,
+        Cue::GroupPhoto => &mut s.group_photo,
+        Cue::WantToPlay => &mut s.want_to_play,
     }
 }
 

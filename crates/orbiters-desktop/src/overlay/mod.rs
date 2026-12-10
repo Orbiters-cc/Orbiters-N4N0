@@ -1260,6 +1260,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             if let Some(key) = turn.share_friends.clone() {
                 t.menu.worlds.ask_share(std::path::PathBuf::from(key));
             }
+            if let Some(user_id) = turn.open_social.clone() {
+                backend.show_page(&format!("social-user:{user_id}")); // i18n: not shown (route id)
+            }
             if turn.menu_moved.is_some() || turn.menu_released {
                 let mut head = [Pose::default(); MAX_DEVICES];
                 steamvr.poses(vr::Universe::Standing, &mut head);

@@ -158,3 +158,7 @@ crates/orbiters-home
 crates/orbiters-desktop/src/sandbox_reach.rs
 # The flight recorder (batch 1207): JSON lines of poses and decisions for diagnosis; nothing in it is shown to a person.
 crates/orbiters-desktop/src/flight.rs
+# Locomotion OSC detection, sequenced carry driver and JSONL trace (batch 1210): OSC parameter names and trace codes only; UI wording lives in orbiters-desktop and orbiters-n4n0.
+crates/orbiters-n4n0-core/src/locomotion
+# Avatar thumbnail photoshoot screenshot fixtures (batch 1211): sample names and synthetic images for renders.
+crates/orbiters-desktop/src/pages/projects/photoshoot/fixtures.rs

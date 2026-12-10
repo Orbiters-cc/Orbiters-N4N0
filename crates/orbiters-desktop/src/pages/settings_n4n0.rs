@@ -23,7 +23,7 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
     let mut apply = false;
     let sub = super::n4n0::heading_line(snap);
     section(ui, cx, index, icons::N4N0, "N4N0", Some(&sub), |ui| {
-        widgets::field(ui, "N4N0", Some(tr("The panel, the AFK message, carried and held parameters, saved videos.")), 48.0, |ui| {
+        widgets::field(ui, "N4N0", Some(tr("The panel, the AFK message, held parameters, saved videos.")), 48.0, |ui| {
             apply |= widgets::toggle(ui, "n4n0-enabled", &mut draft.n4n0.enabled);
         });
         widgets::separator(ui);
@@ -63,20 +63,6 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
                 }
             });
         }
-        widgets::separator(ui);
-        let mut carry = draft.n4n0.keep_pose();
-        widgets::field(
-            ui,
-            tr("Keep my pose"),
-            Some(tr("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.")),
-            48.0,
-            |ui| {
-                if widgets::toggle(ui, "n4n0-carry", &mut carry) {
-                    draft.n4n0.set_keep_pose(carry);
-                    apply = true;
-                }
-            },
-        );
         widgets::separator(ui);
         let input = super::n4n0::input_line(n4n0);
         widgets::field(ui, tr("Controller input"), Some(&input), 48.0, |ui| {
@@ -122,6 +108,29 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
 
 /// Under Held parameters while none is.
 const HELD_NONE: &str = mark("None yet: ask N4N0 to hold a parameter, and it stays at its value here until you let it go.");
+
+/// Locomotion pose carry across avatar switches (works over VRChat OSC with no N4N0 prop required).
+pub fn pose_carry_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
+    let states = &cx.snap.n4n0.states;
+    let (sub, _) = crate::overlay::orbit::panels::states_sheet::locomotion_line(states.locomotion.as_ref(), states.avatar_id.is_some());
+    let mut apply = false;
+    section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), Some(&sub), |ui| {
+        let mut carry = draft.n4n0.keep_pose();
+        widgets::field(
+            ui,
+            tr("Keep sitting / laying state across avatar switch"),
+            Some(tr("Carries your pose and height over VRChat OSC when you switch avatars, without needing N4N0 on the avatar. Exact on the same locomotion system, and matched to the closest pose and height across GoGo Loco, WetCat and Nirvash.")),
+            48.0,
+            |ui| {
+                if widgets::toggle(ui, "n4n0-carry", &mut carry) {
+                    draft.n4n0.set_keep_pose(carry);
+                    apply = true;
+                }
+            },
+        );
+    });
+    apply
+}
 
 /// N4N0's menu: where it opens, how it is opened, its keyboard, look and size.
 pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {

@@ -31,14 +31,18 @@ fn points(vr: bool, seconds: u64, age_ms: u64) -> Vec<LivePoint> {
             let ours_cpu = 1.6 + 0.4 * wave(23.0, 0.5) + 0.5 * jitter(2);
             let vrchat_gpu = 54.0 + 6.0 * wave(41.0, 2.0) + 14.0 * heavy + 3.0 * jitter(3);
             let ours_gpu = 3.0 + 0.8 * wave(29.0, 1.0) + 0.8 * jitter(4);
+            let vrchat_mem = 6_100.0 + 180.0 * wave(60.0, 0.4) + 750.0 * heavy + 60.0 * jitter(9);
+            let ours_mem = 415.0 + 18.0 * wave(45.0, 1.2) + 8.0 * jitter(10);
             let n4n0_ms = if vr { 1.1 + 0.25 * wave(19.0, 0.0) + 0.2 * jitter(5) } else { 2.4 + 0.5 * wave(19.0, 0.0) + 0.4 * jitter(5) };
             LivePoint {
                 seq: i + 1,
                 at_ms: start + i * 1000,
                 cpu: [Some(ours_cpu), Some(vrchat_cpu), Some(vrchat_cpu + ours_cpu + 6.0 + wave(31.0, 0.3) + 1.5 * jitter(8))],
                 gpu: [Some(ours_gpu), Some(vrchat_gpu), Some((vrchat_gpu + ours_gpu + 2.0).min(100.0))],
+                mem_mb: [Some(ours_mem), Some(vrchat_mem), Some(vrchat_mem + ours_mem + 10_800.0 + 200.0 * wave(50.0, 0.8))],
                 n4n0_ms: Some(n4n0_ms),
                 n4n0_max_ms: Some(n4n0_ms * 2.2),
+                n4n0_window: false,
                 vrchat: vr.then(|| {
                     let gpu_ms = 7.4 + 0.9 * wave(41.0, 2.0) + 2.6 * heavy + 0.7 * jitter(6);
                     let cpu_ms = 5.2 + 0.7 * wave(37.0, 0.0) + 1.4 * heavy + 0.5 * jitter(7);
@@ -60,6 +64,7 @@ fn staged(name: &str) -> Option<(LiveView, bool, u64, u64)> {
         "usage-live-desktop" => (LiveView::FrameTime, false, 300, 0),
         "usage-live-processor" | "usage-live-processor-hover" => (LiveView::Processor, true, 300, 0),
         "usage-live-graphics" => (LiveView::GraphicsCard, true, 300, 0),
+        "usage-live-memory" => (LiveView::Memory, true, 300, 0),
         "usage-live-young" => (LiveView::Processor, true, 40, 0),
         "usage-live-empty" => (LiveView::FrameTime, true, 0, 0),
         // Reopened two minutes after it closed: three minutes of readings, the newest two minutes old.
@@ -127,7 +132,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     downloading.n4n0.voice.downloading = Some(0.42);
     downloading.n4n0.voice.installed = false;
     scenarios.push(scene("usage-live-footprint-downloading", downloading, None));
-    for name in ["usage-live-vr", "usage-live-desktop", "usage-live-processor", "usage-live-graphics", "usage-live-young", "usage-live-empty", "usage-live-stale"] {
+    for name in ["usage-live-vr", "usage-live-desktop", "usage-live-processor", "usage-live-graphics", "usage-live-memory", "usage-live-young", "usage-live-empty", "usage-live-stale"] {
         scenarios.push(scene(name, base.clone(), None));
     }
     // The values under the pointer, a little over two minutes ago (the heavier world just loaded).

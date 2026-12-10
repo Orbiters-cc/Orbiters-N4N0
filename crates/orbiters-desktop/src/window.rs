@@ -35,7 +35,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     }
     #[cfg(target_os = "macos")]
     crate::mac::stay_awake();
-    let backend: Ctl = Arc::new(Remote(Client::connect(&endpoint, Role::Window)?));
+    let client = Client::connect(&endpoint, Role::Window)?;
+    let gate = client.gate();
+    let backend: Ctl = Arc::new(Remote(client));
     crate::member::through(backend.clone());
     crate::usage::forward(backend.clone());
     let viewport = egui::ViewportBuilder::default()
@@ -54,6 +56,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let viewport = viewport.with_decorations(false);
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false).with_titlebar_buttons_shown(false);
+    let mut wgpu_options = gpu::options(backend.view().settings.window_gpu);
+    #[cfg(windows)]
+    {
+        wgpu_options.should_present = Some(Arc::new(move || gate.should_present()));
+    }
+    #[cfg(not(windows))]
+    let _ = gate;
     let options = eframe::NativeOptions {
         // The application is an agent to macOS (Info.plist's LSUIElement: nothing in the Dock for the service alone): its
         // window is what makes it one with a Dock tile and a menu bar. Set by winit, when AppKit is ready for it.
@@ -68,7 +77,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         renderer: eframe::Renderer::Wgpu,
         centered: true,
         // The GPU the settings choose: by default the integrated one, which keeps the 3D view off the game's graphics card.
-        wgpu_options: gpu::options(backend.view().settings.window_gpu),
+        wgpu_options,
         // `orbiters_ui::install` brings its own (the system's fonts for other scripts, opened as needed): eframe's
         // stand-in would only log that it has none.
         system_font_fallback: false,

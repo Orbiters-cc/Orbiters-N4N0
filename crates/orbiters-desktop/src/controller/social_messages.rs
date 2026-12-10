@@ -15,7 +15,7 @@
 use super::rest::{sooner, until, Part};
 use super::social_seal::{self as seal, Keys, Plain};
 use super::Shared;
-use crate::parts::social::{Pending, ORBITERS_TEXT_MAX};
+use crate::parts::social::{Pending, PlayIntent, PlayIntents, ORBITERS_TEXT_MAX};
 use orbiters_core::account::Api;
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -107,6 +107,23 @@ pub(super) struct Runtime {
     stream_retry_at: Option<Instant>,
     /// What the person wrote that Orbiters has not taken: with the VRChat account it is from.
     pending: Vec<(String, Pending)>,
+    /// "Want to play with you" state (batch 1211): synced over `/n4n0/play-intents`, even if `/n4n0/messages` is off.
+    play_open: Option<bool>,
+    play_account: Option<String>,
+    play_reported: Option<String>,
+    play_friends_sent: Option<u64>,
+    play_report_due: Option<Instant>,
+    play_attempt: Option<(String, u64)>,
+    play_sync_at: Option<Instant>,
+    play_sync_now: bool,
+    play_received: Vec<PlayIntent>,
+    play_sent: Vec<PlayIntent>,
+    play_eligible: BTreeSet<String>,
+    play_busy: Option<String>,
+    play_error: Option<String>,
+    /// Fallback SSE stream when `/n4n0/messages` is off so play intents still arrive live.
+    play_streaming: Option<u64>,
+    play_stream_retry_at: Option<Instant>,
     /// Tests: the Orbiters and credential used instead of the account's, and the key's folder.
     #[cfg(test)]
     test_api: Option<(Api, String)>,
@@ -317,6 +334,75 @@ pub fn forget(api: &Api, token: &str, device: &str) -> Result<(), Refusal> {
     delete(api, token, &format!("n4n0/messages/device?device={device}")).map(|_| ())
 }
 
+/// Summary returned by `GET /n4n0/play-intents?vrchat_id=...`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlaySummary {
+    pub received: Vec<PlayIntent>,
+    pub sent: Vec<PlayIntent>,
+    pub eligible: BTreeSet<String>,
+}
+
+fn parse_play_list(v: &Value, id_field: &str) -> Vec<PlayIntent> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|item| {
+                    let id = item[id_field].as_str().filter(|id| orbiters_core::vrchat_accounts::is_user_id(id))?;
+                    let set_at = item["set_at"].as_str().and_then(unix_of)?;
+                    Some(PlayIntent { vrchat_id: id.to_string(), set_at })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_eligible(v: &Value) -> BTreeSet<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .filter(|id| orbiters_core::vrchat_accounts::is_user_id(id) && !orbiters_core::service_accounts::is_service(id))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Fallback device registration for play intents when `N4N0_MESSAGES` is not enabled on the server.
+pub fn play_report_device(api: &Api, token: &str, keys: &Keys, account: &str, friends: Option<&BTreeSet<String>>) -> Result<(bool, BTreeSet<String>), Refusal> {
+    let hashes = friends.map(|f| f.iter().take(FRIENDS_MOST).map(|id| seal::friend_hash(id)).collect::<Vec<_>>());
+    let body = json!({ "device": keys.device, "vrchat_id": account, "key": keys.public, "friends": hashes });
+    let v = with_body(api, token, true, "n4n0/play-intents/device", &body)?;
+    Ok((v["friends_known"] == json!(true), parse_eligible(&v["eligible"])))
+}
+
+/// Reads received, sent, and eligible mutual friends for "Want to play with you".
+pub fn play_summary(api: &Api, token: &str, account: &str) -> Result<PlaySummary, Refusal> {
+    let v = get(api, token, &format!("n4n0/play-intents?vrchat_id={account}"))?;
+    Ok(PlaySummary {
+        received: parse_play_list(&v["received"], "from"),
+        sent: parse_play_list(&v["sent"], "to"),
+        eligible: parse_eligible(&v["eligible"]),
+    })
+}
+
+/// Activates or resets "Want to play with you" toward `to`.
+pub fn play_set(api: &Api, token: &str, from: &str, to: &str) -> Result<PlayIntent, Refusal> {
+    let v = with_body(api, token, false, "n4n0/play-intents", &json!({ "from_vrchat_id": from, "to_vrchat_id": to }))?;
+    let set_at = v["set_at"].as_str().and_then(unix_of).unwrap_or_else(now);
+    Ok(PlayIntent { vrchat_id: to.to_string(), set_at })
+}
+
+/// Explicitly stops/clears our own "Want to play with you" toward `to`.
+pub fn play_stop(api: &Api, token: &str, from: &str, to: &str) -> Result<(), Refusal> {
+    delete(api, token, &format!("n4n0/play-intents?from_vrchat_id={from}&to_vrchat_id={to}")).map(|_| ())
+}
+
+/// Silently dismisses `from`'s "Want to play with you" card (never notifies `from`).
+pub fn play_dismiss(api: &Api, token: &str, to: &str, from: &str) -> Result<(), Refusal> {
+    with_body(api, token, false, "n4n0/play-intents/dismiss", &json!({ "to_vrchat_id": to, "from_vrchat_id": from })).map(|_| ())
+}
+
 /// Why an envelope is not kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dropped {
@@ -390,6 +476,16 @@ impl super::Controller {
                     due = sooner(due, Some(rt.stream_retry_at.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));
                 }
             }
+        } else if rt.open == Some(false) && rt.play_open != Some(false) {
+            due = sooner(due, Some(rt.play_report_due.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));
+            if rt.play_reported.is_some() && rt.play_reported == rt.current && rt.play_streaming.is_none() {
+                due = sooner(due, Some(rt.play_stream_retry_at.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));
+            }
+        }
+        if rt.play_open != Some(false) && rt.current.is_some() {
+            let live_stream = rt.streaming.is_some() || rt.play_streaming.is_some();
+            let every = if live_stream { INBOX_ANYWAY } else { INBOX_EVERY };
+            due = sooner(due, Some(if rt.play_sync_now { Duration::ZERO } else { until(rt.play_sync_at, every) }));
         }
         // Something on its way: looked at every turn until it is sent or not sent, with why.
         if rt.pending.iter().any(|(_, p)| p.failed.is_none()) {
@@ -400,12 +496,28 @@ impl super::Controller {
 
     /// What the Social tab shows of it.
     fn messages_publish(&self) {
-        let (open, reported, reachable, pending, problem) = {
+        let (open, reported, reachable, pending, problem, play_account, play) = {
             let rt = self.social_messages.locked();
             let open = rt.open == Some(true) && rt.identity.is_some();
             // A service account (Orbiters', Furality's: batch 1205) is never offered Orbiters messages.
             let reachable = rt.contacts.keys().filter(|id| !orbiters_core::service_accounts::is_service(id)).cloned().collect::<BTreeSet<_>>();
-            (open, rt.reported.clone(), reachable, rt.pending.clone(), rt.problem.clone())
+            let play_open = rt.play_open == Some(true) && rt.identity.is_some();
+            let mut eligible = rt.play_eligible.clone();
+            if open && rt.reported == rt.play_account {
+                for id in &reachable {
+                    eligible.insert(id.clone());
+                }
+            }
+            eligible.retain(|id| !orbiters_core::service_accounts::is_service(id));
+            let play = PlayIntents {
+                open: play_open,
+                received: if play_open { rt.play_received.clone() } else { Vec::new() },
+                sent: if play_open { rt.play_sent.clone() } else { Vec::new() },
+                eligible: if play_open { eligible } else { BTreeSet::new() },
+                busy: rt.play_busy.clone(),
+                error: rt.play_error.clone(),
+            };
+            (open, rt.reported.clone(), reachable, rt.pending.clone(), rt.problem.clone(), rt.play_account.clone(), play)
         };
         self.update(|s| {
             let shown = s.social.account.clone();
@@ -414,9 +526,15 @@ impl super::Controller {
             o.reachable = if o.open && reported.is_some() && reported == shown { reachable } else { BTreeSet::new() };
             o.pending = pending.iter().filter(|(a, _)| Some(a) == shown.as_ref()).map(|(_, p)| p.clone()).collect();
             o.problem = if o.open { problem } else { None };
-            if o != s.social.orbiters {
+            let next_play = if play.open && shown.is_some() && play_account == shown {
+                play
+            } else {
+                PlayIntents::default()
+            };
+            if o != s.social.orbiters || next_play != s.social.play_intents {
                 let mut status = (*s.social).clone();
                 status.orbiters = o;
+                status.play_intents = next_play;
                 s.social.set(status);
             }
         });
@@ -564,19 +682,20 @@ impl super::Controller {
                 }
             }
         }
-        if self.social_messages.locked().open != Some(true) {
+        let messages_open = self.social_messages.locked().open == Some(true);
+        if !messages_open {
             let mut rt = self.social_messages.locked();
             rt.contacts.clear();
             rt.streaming = None;
             drop(rt);
             self.messages_settle(tr("Orbiters messages are off right now."));
-            self.messages_publish();
-            return;
         }
         let Ok(keys) = self.messages_keys() else {
-            let why = tr("Orbiters messages can't start on this computer: its message key can't be read.").to_string();
-            self.social_messages.locked().problem = Some(why.clone());
-            self.messages_settle(&why);
+            if messages_open {
+                let why = tr("Orbiters messages can't start on this computer: its message key can't be read.").to_string();
+                self.social_messages.locked().problem = Some(why.clone());
+                self.messages_settle(&why);
+            }
             self.messages_publish();
             return;
         };
@@ -601,16 +720,26 @@ impl super::Controller {
             self.messages_publish();
             return;
         }
-        self.messages_report(&api, &token, &stamp, &keys, &account, &friends);
-        if self.social_messages.locked().reported.as_deref() != Some(account.as_str()) {
-            let why = self.social_messages.locked().problem.clone().unwrap_or_else(|| tr("Orbiters couldn't be reached. Try again.").to_string());
-            self.messages_settle(&why);
-            self.messages_publish();
-            return;
+        if messages_open {
+            self.messages_report(&api, &token, &stamp, &keys, &account, &friends);
+            if self.social_messages.locked().reported.as_deref() != Some(account.as_str()) {
+                let why = self.social_messages.locked().problem.clone().unwrap_or_else(|| tr("Orbiters couldn't be reached. Try again.").to_string());
+                self.messages_settle(&why);
+                self.messages_publish();
+                return;
+            }
+            self.messages_stream(&api, &token, &stamp, &keys.device);
+            self.messages_read(&api, &token, &stamp, &keys, &account, &friends);
+            self.messages_send(&api, &token, &stamp, &keys, &account);
+            self.play_intents_sync(&api, &token, &stamp, &account);
+        } else {
+            // Even if Orbiters direct messages are closed on the server, "Want to play with you" runs via `/n4n0/play-intents`.
+            self.play_intents_fallback_report(&api, &token, &stamp, &keys, &account, &friends);
+            if self.social_messages.locked().play_reported.as_deref() == Some(account.as_str()) {
+                self.play_intents_fallback_stream(&api, &token, &stamp, &keys.device);
+                self.play_intents_sync(&api, &token, &stamp, &account);
+            }
         }
-        self.messages_stream(&api, &token, &stamp, &keys.device);
-        self.messages_read(&api, &token, &stamp, &keys, &account, &friends);
-        self.messages_send(&api, &token, &stamp, &keys, &account);
         self.messages_publish();
     }
 
@@ -701,12 +830,20 @@ impl super::Controller {
                     let rt = ctl.social_messages.locked();
                     !ctl.quitting.load(Ordering::Relaxed) && rt.streaming == Some(number) && rt.identity.as_ref() == Some(&stamp)
                 };
-                let result = super::event_stream::follow(&url, &token, STREAM_IDLE, EVENT_MOST, still, |event, _| {
+                let result = super::event_stream::follow(&url, &token, STREAM_IDLE, EVENT_MOST, still, |event, data| {
                     match event {
                         // Something waits for this app.
                         "wake" => ctl.social_messages.locked().inbox_now = true,
                         // A friend's app appeared or changed: reported again, their keys come with the answer.
-                        "contacts" => ctl.social_messages.locked().report_due = None,
+                        "contacts" => {
+                            let mut rt = ctl.social_messages.locked();
+                            rt.report_due = None;
+                            rt.play_sync_now = true;
+                        }
+                        "play_intent" | "play_intent_sync" => {
+                            ctl.handle_play_sse(event, data);
+                            return true;
+                        }
                         _ => return true,
                     }
                     ctl.rests.wake(LOOP);
@@ -947,7 +1084,306 @@ impl super::Controller {
             Command::Read { person } => {
                 let _ = self.social_edit(&account, |log| log.mark_read(&person));
             }
+            Command::PlayIntentSet { to, epoch } => {
+                if epoch != 0 && epoch != self.identity_epoch() {
+                    return;
+                }
+                if !orbiters_core::vrchat_accounts::is_user_id(&to) || to == account || orbiters_core::service_accounts::is_service(&to) {
+                    return;
+                }
+                let Some((api, token)) = self.messages_signed() else { return };
+                {
+                    let mut rt = self.social_messages.locked();
+                    rt.play_busy = Some(to.clone());
+                    rt.play_error = None;
+                }
+                self.messages_publish();
+                let ctl = self.clone();
+                let _ = std::thread::Builder::new().name("play-intent-set".into()).spawn(move || {
+                    let res = play_set(&api, &token, &account, &to);
+                    {
+                        let mut rt = ctl.social_messages.locked();
+                        if rt.play_busy.as_deref() == Some(to.as_str()) {
+                            rt.play_busy = None;
+                        }
+                        match res {
+                            Ok(intent) => {
+                                rt.play_error = None;
+                                rt.play_sent.retain(|p| p.vrchat_id != intent.vrchat_id);
+                                rt.play_sent.insert(0, intent);
+                                rt.play_sync_now = true;
+                            }
+                            Err(r) => {
+                                rt.play_error = Some(r.words());
+                            }
+                        }
+                    }
+                    ctl.messages_publish();
+                    ctl.rests.wake(LOOP);
+                });
+            }
+            Command::PlayIntentStop { to, epoch } => {
+                if epoch != 0 && epoch != self.identity_epoch() {
+                    return;
+                }
+                if !orbiters_core::vrchat_accounts::is_user_id(&to) {
+                    return;
+                }
+                let Some((api, token)) = self.messages_signed() else { return };
+                {
+                    let mut rt = self.social_messages.locked();
+                    rt.play_busy = Some(to.clone());
+                    rt.play_error = None;
+                }
+                self.messages_publish();
+                let ctl = self.clone();
+                let _ = std::thread::Builder::new().name("play-intent-stop".into()).spawn(move || {
+                    let res = play_stop(&api, &token, &account, &to);
+                    {
+                        let mut rt = ctl.social_messages.locked();
+                        if rt.play_busy.as_deref() == Some(to.as_str()) {
+                            rt.play_busy = None;
+                        }
+                        match res {
+                            Ok(()) => {
+                                rt.play_error = None;
+                                rt.play_sent.retain(|p| p.vrchat_id != to);
+                                rt.play_sync_now = true;
+                            }
+                            Err(r) => {
+                                rt.play_error = Some(r.words());
+                            }
+                        }
+                    }
+                    ctl.messages_publish();
+                    ctl.rests.wake(LOOP);
+                });
+            }
+            Command::PlayIntentDismiss { from, epoch } => {
+                if epoch != 0 && epoch != self.identity_epoch() {
+                    return;
+                }
+                if !orbiters_core::vrchat_accounts::is_user_id(&from) {
+                    return;
+                }
+                let Some((api, token)) = self.messages_signed() else { return };
+                {
+                    // Optimistic silent dismiss: disappears from receiver's grid immediately; sender is never notified.
+                    let mut rt = self.social_messages.locked();
+                    rt.play_received.retain(|p| p.vrchat_id != from);
+                    rt.play_error = None;
+                }
+                self.messages_publish();
+                let ctl = self.clone();
+                let _ = std::thread::Builder::new().name("play-intent-dismiss".into()).spawn(move || {
+                    if let Err(r) = play_dismiss(&api, &token, &account, &from) {
+                        let mut rt = ctl.social_messages.locked();
+                        rt.play_error = Some(r.words());
+                        rt.play_sync_now = true;
+                        drop(rt);
+                        ctl.messages_publish();
+                        ctl.rests.wake(LOOP);
+                    }
+                });
+            }
             _ => {}
+        }
+    }
+
+    /// Fallback device/friend-hash registration when `N4N0_MESSAGES` is not enabled on the server.
+    fn play_intents_fallback_report(self: &Shared, api: &Api, token: &str, stamp: &Stamp, keys: &Keys, account: &str, friends: &BTreeSet<String>) {
+        if self.social_messages.locked().play_open == Some(false) {
+            return;
+        }
+        let digest = digest(friends);
+        let (due, with_friends) = {
+            let rt = self.social_messages.locked();
+            let other = rt.play_reported.as_deref() != Some(account);
+            let changed = rt.play_friends_sent != Some(digest);
+            let tried = rt.play_attempt.as_ref().is_some_and(|(a, d)| a == account && *d == digest);
+            (!tried || rt.play_report_due.is_none_or(|t| Instant::now() >= t), other || changed)
+        };
+        if !due {
+            return;
+        }
+        let answer = play_report_device(api, token, keys, account, with_friends.then_some(friends));
+        if !self.messages_current(stamp) {
+            return;
+        }
+        let mut rt = self.social_messages.locked();
+        rt.play_attempt = Some((account.to_string(), digest));
+        match answer {
+            Ok((known, eligible)) => {
+                if rt.play_reported.as_deref() != Some(account) {
+                    rt.play_sync_now = true;
+                }
+                rt.play_reported = Some(account.to_string());
+                rt.play_friends_sent = if with_friends { Some(digest) } else { rt.play_friends_sent };
+                if !known {
+                    rt.play_friends_sent = None;
+                }
+                rt.play_eligible = eligible;
+                rt.play_report_due = Some(Instant::now() + if known { REPORT_EVERY } else { TURN });
+            }
+            Err(r) if r.status == 404 => {
+                rt.play_open = Some(false);
+                rt.play_reported = None;
+                rt.play_report_due = Some(Instant::now() + GATE_EVERY);
+            }
+            Err(r) if r.is(403, "not_linked") => {
+                rt.play_open = Some(false);
+                rt.play_reported = None;
+                rt.play_report_due = Some(Instant::now() + REPORT_EVERY);
+            }
+            Err(_) => {
+                rt.play_report_due = Some(Instant::now() + REPORT_RETRY);
+            }
+        }
+    }
+
+    /// Fallback SSE stream on `/n4n0/play-intents/events` when `/n4n0/messages` is off.
+    fn play_intents_fallback_stream(self: &Shared, api: &Api, token: &str, stamp: &Stamp, device: &str) {
+        let number = {
+            let mut rt = self.social_messages.locked();
+            if rt.streaming.is_some() || rt.play_streaming.is_some() || rt.play_stream_retry_at.is_some_and(|t| Instant::now() < t) {
+                return;
+            }
+            rt.streams += 1;
+            let number = rt.streams;
+            rt.play_streaming = Some(number);
+            number
+        };
+        let ctl = self.clone();
+        let (url, token, stamp) = (api.url(&format!("n4n0/play-intents/events?device={device}")), token.to_string(), stamp.clone());
+        std::thread::Builder::new()
+            .name("social-play-events".into())
+            .spawn(move || {
+                let still = || {
+                    let rt = ctl.social_messages.locked();
+                    !ctl.quitting.load(Ordering::Relaxed) && rt.play_streaming == Some(number) && rt.identity.as_ref() == Some(&stamp)
+                };
+                let result = super::event_stream::follow(&url, &token, STREAM_IDLE, EVENT_MOST, still, |event, data| {
+                    match event {
+                        "play_intent" | "play_intent_sync" => ctl.handle_play_sse(event, data),
+                        "contacts" => {
+                            let mut rt = ctl.social_messages.locked();
+                            rt.play_report_due = None;
+                            rt.play_sync_now = true;
+                            drop(rt);
+                            ctl.rests.wake(LOOP);
+                        }
+                        _ => {}
+                    }
+                    true
+                });
+                let mut rt = ctl.social_messages.locked();
+                if rt.play_streaming == Some(number) {
+                    rt.play_streaming = None;
+                }
+                rt.play_stream_retry_at = Some(Instant::now() + if matches!(result, Ok(true)) { STREAM_RETRY } else { REPORT_RETRY });
+                drop(rt);
+                if let Err(e) = &result {
+                    ctl.orbiters_refused(e, &token);
+                }
+                ctl.rests.wake(LOOP);
+            })
+            .or_log("a thread could not be started");
+    }
+
+    /// Syncs `GET /n4n0/play-intents` when due (account changed, SSE push arrived, or periodic refresh).
+    fn play_intents_sync(self: &Shared, api: &Api, token: &str, stamp: &Stamp, account: &str) {
+        let due = {
+            let rt = self.social_messages.locked();
+            if rt.play_open == Some(false) && rt.play_account.as_deref() == Some(account) && rt.play_sync_at.is_some_and(|t| t.elapsed() < GATE_EVERY) {
+                return;
+            }
+            let live_stream = rt.streaming.is_some() || rt.play_streaming.is_some();
+            let every = if live_stream { INBOX_ANYWAY } else { INBOX_EVERY };
+            rt.play_sync_now || rt.play_account.as_deref() != Some(account) || rt.play_sync_at.is_none_or(|t| t.elapsed() >= every)
+        };
+        if !due {
+            return;
+        }
+        {
+            let mut rt = self.social_messages.locked();
+            rt.play_sync_now = false;
+            rt.play_sync_at = Some(Instant::now());
+        }
+        let answer = play_summary(api, token, account);
+        if !self.messages_current(stamp) {
+            return;
+        }
+        let mut rt = self.social_messages.locked();
+        match answer {
+            Ok(summary) => {
+                rt.play_open = Some(true);
+                rt.play_account = Some(account.to_string());
+                rt.play_received = summary.received;
+                rt.play_sent = summary.sent;
+                rt.play_eligible = summary.eligible;
+            }
+            Err(r) if r.status == 404 || r.is(403, "not_linked") => {
+                rt.play_open = Some(false);
+                rt.play_account = Some(account.to_string());
+                rt.play_received.clear();
+                rt.play_sent.clear();
+                rt.play_eligible.clear();
+            }
+            Err(r) => {
+                if r.status == 401 {
+                    drop(rt);
+                    self.credential_refused(token, Instant::now());
+                }
+            }
+        }
+    }
+
+    /// Handles live SSE `"play_intent"` and `"play_intent_sync"` events from Orbiters.
+    fn handle_play_sse(&self, event: &str, data: &str) {
+        if event == "play_intent_sync" {
+            self.social_messages.locked().play_sync_now = true;
+            self.rests.wake(LOOP);
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            self.social_messages.locked().play_sync_now = true;
+            self.rests.wake(LOOP);
+            return;
+        };
+        let Some(from) = v["from"].as_str().filter(|id| orbiters_core::vrchat_accounts::is_user_id(id) && !orbiters_core::service_accounts::is_service(id)) else {
+            return;
+        };
+        let to = v["to"].as_str().unwrap_or_default();
+        let set_at = v["set_at"].as_str().and_then(unix_of).unwrap_or_else(now);
+        let should_notify = v["notify"].as_bool().unwrap_or(true);
+        let for_current = {
+            let mut rt = self.social_messages.locked();
+            rt.play_sync_now = true;
+            let matches_current = rt.current.as_deref() == Some(to);
+            if matches_current {
+                rt.play_received.retain(|p| p.vrchat_id != from);
+                rt.play_received.insert(0, PlayIntent { vrchat_id: from.to_string(), set_at });
+            }
+            matches_current
+        };
+        self.messages_publish();
+        self.rests.wake(LOOP);
+        if for_current && should_notify {
+            let snap = self.view();
+            let friend = snap.launcher.friends.iter().find(|f| f.id == from);
+            let name = friend
+                .map(|f| f.name.clone())
+                .or_else(|| snap.social.names.get(from).cloned())
+                .unwrap_or_else(|| from.chars().take(12).collect());
+            let icon = friend.map(|f| f.look.icon.clone()).unwrap_or_default();
+            let world = friend
+                .and_then(|f| match &f.whereabouts {
+                    orbiters_core::launcher::Whereabouts::World(p) if !p.world_name.is_empty() => Some(p.world_name.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            drop(snap);
+            self.social_notice_want_to_play(from.to_string(), name, icon, world);
         }
     }
 }
@@ -1025,6 +1461,8 @@ pub(super) mod tests {
         pub(in crate::controller) down: bool,
         /// How many times each "<credential> METHOD route" was asked.
         pub(in crate::controller) asked: BTreeMap<String, usize>,
+        /// "Want to play with you" fake table: `(from, to)` -> `(set_at, dismissed_at)`
+        play_intents: BTreeMap<(String, String), (i64, Option<i64>)>,
     }
 
     impl Fake {
@@ -1106,6 +1544,70 @@ pub(super) mod tests {
                     self.devices.remove(&device);
                     self.mail.retain(|m| m.1 != device);
                     (200, json!({ "removed": true }))
+                }
+                ("PUT", "/n4n0/play-intents/device") => {
+                    let device = body["device"].as_str().unwrap().to_string();
+                    let account = body["vrchat_id"].as_str().unwrap().to_string();
+                    let had = self.devices.get(&device).filter(|(_, a, ..)| *a == account).map(|(.., f)| f.clone());
+                    let friends = match body["friends"].as_array() {
+                        Some(list) => Some(list.iter().map(|h| h.as_str().unwrap().to_string()).collect()),
+                        None => had,
+                    };
+                    let known = friends.is_some();
+                    self.devices.insert(device.clone(), (token.into(), account, body["key"].as_str().unwrap().into(), friends.unwrap_or_default()));
+                    let eligible: Vec<String> = self
+                        .contacts(&device)
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|c| c["vrchat_id"].as_str().map(str::to_string))
+                        .collect();
+                    (200, json!({ "friends_known": known, "eligible": eligible }))
+                }
+                ("GET", "/n4n0/play-intents") => {
+                    let account = q("vrchat_id");
+                    let device = self.devices.iter().find(|(_, (t, a, ..))| t == token && *a == account).map(|(d, _)| d.clone());
+                    let eligible: Vec<String> = device
+                        .as_deref()
+                        .and_then(|d| self.contacts(d).as_array().cloned())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|c| c["vrchat_id"].as_str().map(str::to_string))
+                        .collect();
+                    let received: Vec<Value> = self
+                        .play_intents
+                        .iter()
+                        .filter(|((_, to), (set_at, dismissed))| *to == account && dismissed.is_none_or(|d| d < *set_at))
+                        .map(|((from, _), (set_at, _))| json!({ "from": from, "set_at": rfc3339(*set_at) }))
+                        .collect();
+                    let sent: Vec<Value> = self
+                        .play_intents
+                        .iter()
+                        .filter(|((from, _), _)| *from == account)
+                        .map(|((_, to), (set_at, _))| json!({ "to": to, "set_at": rfc3339(*set_at) }))
+                        .collect();
+                    (200, json!({ "full_days": 7, "fade_days": 30, "received": received, "sent": sent, "eligible": eligible }))
+                }
+                ("POST", "/n4n0/play-intents") => {
+                    let from = body["from_vrchat_id"].as_str().unwrap().to_string();
+                    let to = body["to_vrchat_id"].as_str().unwrap().to_string();
+                    let at = now();
+                    self.play_intents.insert((from.clone(), to.clone()), (at, None));
+                    (200, json!({ "from": from, "to": to, "set_at": rfc3339(at), "brightness": 1.0, "notified": true }))
+                }
+                ("DELETE", "/n4n0/play-intents") => {
+                    let from = q("from_vrchat_id");
+                    let to = q("to_vrchat_id");
+                    let removed = self.play_intents.remove(&(from, to)).is_some();
+                    (200, json!({ "removed": removed }))
+                }
+                ("POST", "/n4n0/play-intents/dismiss") => {
+                    let to = body["to_vrchat_id"].as_str().unwrap().to_string();
+                    let from = body["from_vrchat_id"].as_str().unwrap().to_string();
+                    if let Some((_, dismissed)) = self.play_intents.get_mut(&(from, to)) {
+                        *dismissed = Some(now() + 1);
+                    }
+                    (200, json!({ "dismissed": true }))
                 }
                 _ => (404, json!({ "code": "not_found" })),
             }
@@ -1220,5 +1722,65 @@ pub(super) mod tests {
         let r = gate(&gone, "t").unwrap_err();
         assert_eq!(r.status, 0);
         assert_eq!(r.words(), tr("Orbiters couldn't be reached. Try again."));
+    }
+
+    #[test]
+    fn play_intents_eligibility_excludes_service_accounts_and_unopened_state() {
+        let service_id = orbiters_core::service_accounts::BUILT_IN[0].0;
+        let mut pi = PlayIntents {
+            open: true,
+            eligible: set(&[FINCH, service_id]),
+            sent: vec![
+                PlayIntent { vrchat_id: FINCH.into(), set_at: 1_700_000_000 },
+                PlayIntent { vrchat_id: STRANGER.into(), set_at: 1_700_000_000 - 40 * 86_400 },
+            ],
+            received: vec![
+                PlayIntent { vrchat_id: WREN.into(), set_at: 1_700_000_000 - 22 * 86_400 },
+                PlayIntent { vrchat_id: STRANGER.into(), set_at: 1_700_000_000 - 38 * 86_400 },
+            ],
+            ..Default::default()
+        };
+        let t = 1_700_000_000;
+        assert!(pi.is_eligible(FINCH), "eligible proven N4N0 mutual friend");
+        assert!(!pi.is_eligible(STRANGER), "non-eligible friend never shows button");
+        assert!(!pi.is_eligible(service_id), "service account is never eligible");
+        assert_eq!(pi.sent_to(FINCH, t).map(|(_, b)| b), Some(1.0));
+        assert!(pi.sent_to(STRANGER, t).is_none(), "expired sent intent is gone");
+        let active = pi.active_received(t);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].0.vrchat_id, WREN);
+        assert!((active[0].1 - 0.5).abs() < 1e-4, "day 22 is half-faded");
+        pi.open = false;
+        assert!(!pi.is_eligible(FINCH), "closed play intents hides button for everyone");
+    }
+
+    #[test]
+    fn play_intents_http_flow_and_silent_dismiss() {
+        let fake = Arc::new(std::sync::Mutex::new(Fake::default()));
+        let api = serve_fake(fake);
+        let (wren, finch) = (Keys::generate(), Keys::generate());
+        play_report_device(&api, "orbit-wren", &wren, WREN, Some(&set(&[FINCH]))).unwrap();
+        let (_, elig) = play_report_device(&api, "orbit-finch", &finch, FINCH, Some(&set(&[WREN]))).unwrap();
+        assert!(elig.contains(WREN));
+
+        // Wren clicks "Want to play with you" for Finch.
+        let sent = play_set(&api, "orbit-wren", WREN, FINCH).unwrap();
+        assert_eq!(sent.vrchat_id, FINCH);
+        assert_eq!(play_summary(&api, "orbit-finch", FINCH).unwrap().received.len(), 1);
+        assert_eq!(play_summary(&api, "orbit-wren", WREN).unwrap().sent.len(), 1);
+
+        // Finch silently dismisses: gone for Finch, STILL LIT for Wren!
+        play_dismiss(&api, "orbit-finch", FINCH, WREN).unwrap();
+        assert!(play_summary(&api, "orbit-finch", FINCH).unwrap().received.is_empty(), "hidden from receiver after dismiss");
+        assert_eq!(play_summary(&api, "orbit-wren", WREN).unwrap().sent.len(), 1, "sender still sees button lit (silent dismiss)");
+
+        // Wren clicks again: restored for Finch!
+        play_set(&api, "orbit-wren", WREN, FINCH).unwrap();
+        assert_eq!(play_summary(&api, "orbit-finch", FINCH).unwrap().received.len(), 1, "re-click restores for receiver");
+
+        // Wren stops explicitly: gone for both!
+        play_stop(&api, "orbit-wren", WREN, FINCH).unwrap();
+        assert!(play_summary(&api, "orbit-wren", WREN).unwrap().sent.is_empty());
+        assert!(play_summary(&api, "orbit-finch", FINCH).unwrap().received.is_empty());
     }
 }

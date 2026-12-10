@@ -125,7 +125,8 @@ pub(super) fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Projec
                 ui.painter().galley(r.min, g, theme::fg_3());
                 return;
             }
-            for (i, w) in project.worlds.iter().enumerate() {
+            let ordered = state.order_owned(&project.worlds, |w| &w.id);
+            for (i, w) in ordered.into_iter().enumerate() {
                 if i > 0 {
                     widgets::separator(ui);
                 }

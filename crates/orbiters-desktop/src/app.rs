@@ -72,6 +72,8 @@ pub struct App {
     rest_card: crate::window_rest::card::Card,
     /// "Restart N4N0?" while it would interrupt something (`crate::restart_ask`).
     restart_ask: Option<crate::restart_ask::Ask>,
+    /// Measures the window's own frame work time only while Settings › N4N0 companion's Live graph is visible.
+    live_meter: crate::perf::live::LiveMeter,
 }
 
 /// How long a heavy part of a page (the 3D view) stays while the window shows other pages ([`App::let_go_of_unseen`]): a
@@ -96,6 +98,9 @@ impl App {
         pages::wake_when_work_ends(&cc.egui_ctx);
         #[cfg(windows)]
         round_corners(cc);
+        if let Some(gate) = ctl.window_gate() {
+            gate.attach(win32_hwnd(cc), &cc.egui_ctx);
+        }
         #[cfg(target_os = "macos")]
         crate::mac::install_window_menu(ctl.clone());
         #[cfg(target_os = "macos")]
@@ -153,6 +158,7 @@ impl App {
             #[cfg(windows)]
             rest_card: Default::default(),
             restart_ask: None,
+            live_meter: crate::perf::live::LiveMeter::new(std::time::Instant::now()),
         }
     }
 
@@ -1159,7 +1165,7 @@ fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: wid
     let p = ui.painter();
     let row = Rect::from_min_size(top_left, vec2(width, 40.0));
     widgets::status_dot(p, pos2(row.left() + 15.0, row.center().y), tone, tone == widgets::Tone::Ok);
-    widgets::text(p, pos2(row.left() + 30.0, row.center().y - 8.0), Align2::LEFT_CENTER, &Txt::caps(label));
+    widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y - 8.0), Align2::LEFT_CENTER, &Txt::new(label, 12.0).weight(weight::MEDIUM).color(theme::fg_3()), width - 40.0);
     widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y + 8.0), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2()), width - 40.0);
 }
 
@@ -1228,6 +1234,22 @@ fn resize_handles(ui: &mut Ui, full: Rect) {
             ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
         }
     }
+}
+
+/// Native Win32 HWND for the desktop window (`0` on non-Windows or if unavailable).
+fn win32_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = cc.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                return h.hwnd.get();
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = cc;
+    0
 }
 
 /// Windows 11 rounds the corners of a frameless window only when asked.
@@ -1327,12 +1349,21 @@ impl eframe::App for App {
             }
         }
         self.ctl.set_background(!focused && (game_in_front || self.ctl.view().vrchat.runs_here()));
-        // Minimized, no frame is drawn and only this runs: what the pages watch on their threads stops until the window
+        if let Some(gate) = self.ctl.window_gate() {
+            gate.set_shows_resources(self.page == Page::Settings && self.settings.shows_resources());
+        }
+        // Minimized or occluded, no frame is drawn and only this runs: what the pages watch on their threads stops until the window
         // shows again (the microphones Settings listens to, Unity's editors, the folders).
         #[cfg(target_os = "macos")]
         let shown = self.cover.visible().filter(|_| self.windowed);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let shown = self.windowed.then(|| {
+            let unoccluded = self.ctl.window_gate().is_none_or(|g| g.visibility() == crate::win_cover::Visibility::Visible);
+            unoccluded && ctx.input(|i| i.viewport().visible()) != Some(false)
+        });
+        #[cfg(not(any(windows, target_os = "macos")))]
         let shown = None;
+        crate::win_cover::set_shown(ctx, shown.unwrap_or_else(|| ctx.input(|i| i.viewport().visible()) != Some(false)));
         pages::watch::follow_window_as(ctx, shown);
         self.follow_rest(ctx);
         if self.ctl.should_close() {
@@ -1342,8 +1373,15 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let start = std::time::Instant::now();
         self.draw(ui);
         orbiters_ui::autoscroll::paint(ui.ctx());
+        let now = std::time::Instant::now();
+        self.live_meter.turn(now.saturating_duration_since(start));
+        let ctl = &self.ctl;
+        if let Some(turns) = self.live_meter.take("window", now, || ctl.view().footprint.live) {
+            ctl.perf_live(turns);
+        }
     }
 
     /// A drag out of the window asked for in the last frame (Photos & captures' cards) runs here, once that frame is on

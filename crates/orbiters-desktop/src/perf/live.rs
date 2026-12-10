@@ -146,9 +146,15 @@ pub struct LivePoint {
     /// Graphics card, percent, on the card VRChat renders on (`Machine::gpu_card`): N4N0's processes and VRChat's (each
     /// engine's uses added, then the busiest, as Task Manager's column), and that card's busiest engine.
     pub gpu: [Option<f32>; 3],
-    /// N4N0's frame time: the mean work of a turn of the overlay's loop (VR) or of the desktop panels', and its longest.
+    /// Private memory, MB: N4N0's processes together, VRChat, and the whole computer's memory in use.
+    #[serde(default)]
+    pub mem_mb: [Option<f32>; 3],
+    /// N4N0's frame time: the mean work of a turn of the overlay's loop (VR), the desktop panels', or this window's, and its longest.
     pub n4n0_ms: Option<f32>,
     pub n4n0_max_ms: Option<f32>,
+    /// True when `n4n0_ms` came from the desktop window's own loop rather than the overlay or desktop panels.
+    #[serde(default)]
+    pub n4n0_window: bool,
     /// VRChat's frames, from SteamVR's compositor (VR only).
     pub vrchat: Option<LiveFrames>,
     /// The card `gpu` is of ([`card_key`] of its `luid_…_phys_0`, 0: none), and whether it is VRChat's: a line of the
@@ -186,10 +192,10 @@ impl Loops {
         self.0.push((at, turns));
     }
 
-    /// The freshest loop's second: the overlay's before the desktop panels' (VR comes first when both run).
+    /// The freshest loop's second: the overlay's first, then the desktop panels', then the desktop window's.
     pub fn now(&mut self, now: Instant) -> Option<LiveTurns> {
         self.0.retain(|(at, _)| now.saturating_duration_since(*at) <= TURNS_FRESH);
-        ["overlay", "orbit-desktop"].iter().find_map(|p| self.0.iter().find(|(_, t)| t.process == *p)).map(|(_, t)| t.clone())
+        ["overlay", "orbit-desktop", "window"].iter().find_map(|p| self.0.iter().find(|(_, t)| t.process == *p)).map(|(_, t)| t.clone())
     }
 }
 
@@ -206,8 +212,10 @@ pub fn point(seq: u64, at_ms: u64, rows: &[orbiters_n4n0::status::ProcessUsage],
         at_ms,
         cpu: [ours.map(|r| round2(r.cpu_percent / cores)), vrchat.map(|r| round2(r.cpu_percent / cores)), machine.cpu_percent.map(round2)],
         gpu: card.map_or([None; 3], |c| [c.ours.filter(|_| ours.is_some()), c.vrchat.filter(|_| vrchat.is_some()), Some(c.whole)]),
+        mem_mb: [ours.map(|r| round2(r.memory_mb)), vrchat.map(|r| round2(r.memory_mb)), machine.memory_used_mb.map(round2)],
         n4n0_ms: turns.map(|t| t.work_ms),
         n4n0_max_ms: turns.map(|t| t.work_max_ms),
+        n4n0_window: turns.is_some_and(|t| t.process == "window"),
         vrchat: turns.and_then(|t| t.vrchat).filter(|_| vrchat.is_some()),
         card: card.map_or(0, |c| card_key(&c.id)),
         card_of_vrchat: card.is_some_and(|c| c.of_vrchat && vrchat.is_some()),
@@ -303,17 +311,22 @@ mod tests {
     /// frame times; VRChat's frames only while VRChat runs.
     #[test]
     fn a_point_compares_n4n0_with_vrchat() {
-        let row = |role: &str, cpu: f32, gpu: Option<f32>, part: bool| ProcessUsage { name: role.into(), role: role.into(), cpu_percent: cpu, gpu_percent: gpu, part, ..Default::default() };
-        let rows = vec![row("orbiters", 32.0, Some(3.0), false), row("overlay", 20.0, Some(2.0), true), row("vrchat", 480.0, Some(71.0), false)];
-        let machine = crate::parts::footprint::Machine { cpu_percent: Some(41.0), gpu_percent: Some(88.0), watched: true, ..Default::default() };
+        let row = |role: &str, cpu: f32, mem: f32, gpu: Option<f32>, part: bool| ProcessUsage { name: role.into(), role: role.into(), cpu_percent: cpu, memory_mb: mem, gpu_percent: gpu, part, ..Default::default() };
+        let rows = vec![row("orbiters", 32.0, 420.0, Some(3.0), false), row("overlay", 20.0, 120.0, Some(2.0), true), row("vrchat", 480.0, 6144.0, Some(71.0), false)];
+        let machine = crate::parts::footprint::Machine { cpu_percent: Some(41.0), memory_used_mb: Some(18432.0), gpu_percent: Some(88.0), watched: true, ..Default::default() };
         let frames = LiveFrames { frame_ms: 13.9, cpu_ms: 9.0, gpu_ms: 11.5, fps: 72.0, budget_ms: Some(13.9) };
         let card = super::super::gpu::ShownCard { id: "luid_0x00000000_0x0000BBBB_phys_0".into(), of_vrchat: true, name: Some("NVIDIA GeForce RTX 4080".into()), ours: Some(3.0), vrchat: Some(71.0), whole: 88.0, vram_mb: None };
         let turns = LiveTurns { process: "overlay".into(), work_ms: 1.4, work_max_ms: 3.0, turns_per_s: 72.0, vrchat: Some(frames) };
         let p = point(7, 5, &rows, &machine, 16.0, Some(&turns), Some(&card), 1000);
         assert_eq!(p.cpu, [Some(2.0), Some(30.0), Some(41.0)]);
         assert_eq!(p.gpu, [Some(3.0), Some(71.0), Some(88.0)]);
+        assert_eq!(p.mem_mb, [Some(420.0), Some(6144.0), Some(18432.0)]);
+        assert!(!p.n4n0_window);
         assert_eq!((p.n4n0_ms, p.n4n0_max_ms, p.vrchat), (Some(1.4), Some(3.0), Some(frames)));
         assert_eq!((p.card, p.card_of_vrchat, p.every_ms), (card_key("luid_0x00000000_0x0000BBBB_phys_0"), true, 1000));
+        let win_turns = LiveTurns { process: "window".into(), work_ms: 3.2, work_max_ms: 5.0, turns_per_s: 60.0, vrchat: None };
+        let pw = point(10, 8, &rows[..2], &machine, 16.0, Some(&win_turns), Some(&card), 1000);
+        assert!(pw.n4n0_window && pw.n4n0_ms == Some(3.2));
         let p = point(8, 6, &rows[..2], &machine, 16.0, Some(&turns), Some(&card), 1000);
         assert_eq!((p.cpu[1], p.vrchat, p.card_of_vrchat), (None, None, false), "VRChat closed: none of its figures, nor its card");
         let p = point(9, 7, &[], &Default::default(), 16.0, None, None, 15_000);
@@ -397,15 +410,17 @@ mod tests {
         assert_eq!(v.budget_ms, None, "a failed read: no headset line from the rate before");
     }
 
-    /// The overlay's second comes before the desktop panels'; one that stopped sending is gone.
+    /// The overlay's second comes before the desktop panels', which comes before the window's; one that stopped sending is gone.
     #[test]
     fn the_freshest_loop_is_the_overlay_s() {
         let t0 = Instant::now();
         let mut loops = Loops::default();
+        loops.note(t0, LiveTurns { process: "window".into(), work_ms: 3.5, ..Default::default() });
+        assert_eq!(loops.now(t0).map(|t| t.work_ms), Some(3.5));
         loops.note(t0, LiveTurns { process: "orbit-desktop".into(), work_ms: 2.0, ..Default::default() });
         assert_eq!(loops.now(t0).map(|t| t.work_ms), Some(2.0));
         loops.note(t0, LiveTurns { process: "overlay".into(), work_ms: 1.0, ..Default::default() });
         assert_eq!(loops.now(t0).map(|t| t.work_ms), Some(1.0));
-        assert_eq!(loops.now(t0 + Duration::from_secs(3)), None, "neither sent for three seconds");
+        assert_eq!(loops.now(t0 + Duration::from_secs(3)), None, "none sent for three seconds");
     }
 }

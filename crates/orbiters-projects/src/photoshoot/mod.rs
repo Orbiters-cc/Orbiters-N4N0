@@ -2,6 +2,7 @@
 
 pub mod lifecycle;
 pub mod protocol;
+pub mod swatches;
 pub mod worker;
 
 pub use lifecycle::{
@@ -15,5 +16,10 @@ pub use protocol::{
     ResetFramingPayload, SeqPayload, StateDto, StateUpdatedPayload, SwatchMetaPayload, TextDto, DEFAULT_BG_COLOR,
     DEFAULT_REFSHEET_BG, DEFAULT_ZOOM, MAX_AMBIENT, MAX_PLACEMENT, MAX_REFSHEET_ZOOM, MAX_TEXT_SIZE, MAX_TILT,
     MAX_ZOOM, MIN_REFSHEET_ZOOM, MIN_TEXT_SIZE, MIN_ZOOM,
+};
+pub use swatches::{
+    avatar_cache_id, default_cache_dir, is_builtin_light, load_background_thumb, render_light_icon,
+    resolve_background_file, SwatchDiskCache, SwatchKey, SwatchKind, SwatchLoader, BACKGROUND_THUMB_H,
+    BACKGROUND_THUMB_W, LIGHT_ICON_SIZE,
 };
 pub use worker::{AvatarTarget, DecodedImage, PhotoshootWorker, WorkerCommand, WorkerUpdate};

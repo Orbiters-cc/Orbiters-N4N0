@@ -1,6 +1,8 @@
 crates/orbiters-projects/src/photoshoot/lifecycle.rs
 crates/orbiters-projects/src/photoshoot/protocol.rs
+crates/orbiters-projects/src/photoshoot/swatches.rs
 crates/orbiters-projects/src/photoshoot/worker.rs
 crates/orbiters-desktop/src/pages/projects/photoshoot/mod.rs
 crates/orbiters-desktop/src/pages/projects/photoshoot/canvas.rs
+crates/orbiters-desktop/src/pages/projects/photoshoot/orbit_sphere.rs
 crates/orbiters-desktop/src/pages/projects/photoshoot/style_pane.rs

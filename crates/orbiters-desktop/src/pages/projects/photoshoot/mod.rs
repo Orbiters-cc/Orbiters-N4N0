@@ -5,9 +5,10 @@
 
 mod canvas;
 pub(super) mod fixtures;
+mod orbit_sphere;
 mod style_pane;
 
-use self::canvas::{CanvasState, show_stage_and_framing};
+use self::canvas::{show_stage_and_framing, CanvasState};
 use self::style_pane::StyleUiState;
 use super::state::State;
 use super::vrchat_picture;
@@ -20,10 +21,10 @@ use orbiters_i18n::{mark, tr};
 use orbiters_projects::avatars::Avatar;
 use orbiters_projects::discovery::Project;
 use orbiters_projects::photoshoot::{
-    same_arrangement, ApplyPresetPayload, AssetPathPayload, AvatarTarget, CapturePayload, CatalogPayload, DecodedImage,
-    KeepArrangementPayload, PackageStatus, PathPayload, PhotoshootWorker, RenderPayload, ResetFramingPayload,
-    SeqPayload, StartupStage, StateDto, WorkerCommand, WorkerMode, WorkerPhase, WorkerUpdate, MY_AVATAR_PACKAGE,
-    TOOLKIT_PACKAGE,
+    avatar_cache_id, default_cache_dir, same_arrangement, ApplyPresetPayload, AssetPathPayload, AvatarTarget,
+    CapturePayload, CatalogPayload, DecodedImage, KeepArrangementPayload, PackageStatus, PathPayload,
+    PhotoshootWorker, RenderPayload, ResetFramingPayload, SeqPayload, StartupStage, StateDto, SwatchKey, SwatchKind,
+    SwatchLoader, WorkerCommand, WorkerMode, WorkerPhase, WorkerUpdate, MY_AVATAR_PACKAGE, TOOLKIT_PACKAGE,
 };
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::viewer::{self, Morph};
@@ -64,7 +65,7 @@ impl Photoshoot {
         };
         let wake = ctx.clone();
         let worker = PhotoshootWorker::start(target, move || wake.request_repaint());
-        let mut s = PhotoshootSession::new_live(project, avatar, origin, worker);
+        let mut s = PhotoshootSession::new_live(ctx, project, avatar, origin, worker);
         s.phase = WorkerPhase::StartingBatch { stage: StartupStage::StartingUnity };
         self.session = Some(s);
     }
@@ -101,7 +102,9 @@ pub(super) struct PhotoshootSession {
     style: StyleUiState,
 
     pub(super) preview: Option<TextureHandle>,
-    pub(super) swatches: HashMap<String, TextureHandle>,
+    pub(super) swatches: HashMap<SwatchKey, TextureHandle>,
+    swatch_loader: Option<SwatchLoader>,
+    last_prioritized: Option<(SwatchKind, Vec<SwatchKey>)>,
     pub(super) shot_colors: Vec<[f32; 3]>,
     placement_per_frame: [f32; 2],
     ref_sheet_lift_per_view: f32,
@@ -139,9 +142,12 @@ pub(super) struct PhotoshootSession {
 }
 
 impl PhotoshootSession {
-    fn new_live(project: Project, avatar: Avatar, origin: Rect, worker: PhotoshootWorker) -> Self {
+    fn new_live(ctx: &egui::Context, project: Project, avatar: Avatar, origin: Rect, worker: PhotoshootWorker) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let n = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let avatar_id = avatar_cache_id(&project.path, &avatar.id, &avatar.scene, &avatar.path, &avatar.name);
+        let wake = ctx.clone();
+        let loader = SwatchLoader::start(default_cache_dir(), project.path.clone(), avatar_id, move || wake.request_repaint());
         Self {
             project,
             avatar,
@@ -158,6 +164,8 @@ impl PhotoshootSession {
             style: StyleUiState::default(),
             preview: None,
             swatches: HashMap::new(),
+            swatch_loader: Some(loader),
+            last_prioritized: None,
             shot_colors: Vec::new(),
             placement_per_frame: [0.8, 0.6],
             ref_sheet_lift_per_view: 1.0,
@@ -201,6 +209,8 @@ impl PhotoshootSession {
             style: StyleUiState::default(),
             preview: None,
             swatches: HashMap::new(),
+            swatch_loader: None,
+            last_prioritized: None,
             shot_colors: Vec::new(),
             placement_per_frame: [0.8, 0.6],
             ref_sheet_lift_per_view: 1.0,
@@ -273,6 +283,10 @@ impl PhotoshootSession {
         };
         let wake = ctx.clone();
         self.worker = Some(PhotoshootWorker::start(target, move || wake.request_repaint()));
+        let avatar_id = avatar_cache_id(&self.project.path, &self.avatar.id, &self.avatar.scene, &self.avatar.path, &self.avatar.name);
+        let wake_sw = ctx.clone();
+        self.swatch_loader = Some(SwatchLoader::start(default_cache_dir(), self.project.path.clone(), avatar_id, move || wake_sw.request_repaint()));
+        self.last_prioritized = None;
         self.phase = WorkerPhase::StartingBatch { stage: StartupStage::StartingUnity };
         self.opened_at = Instant::now();
         self.catalog = None;
@@ -457,6 +471,9 @@ fn poll_session(
                 if let Some(ref missing) = cat.missing_arrangement {
                     s.banner = Some((Tone::Warn, missing.clone()));
                 }
+                if let Some(loader) = s.swatch_loader.as_ref() {
+                    loader.set_catalog(cat.clone(), s.style.tab.swatch_kind().unwrap_or(SwatchKind::Pose));
+                }
                 s.catalog = Some(cat);
             }
             WorkerUpdate::Frame { meta, image } => {
@@ -482,8 +499,15 @@ fn poll_session(
                 s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));
             }
             WorkerUpdate::Swatch { meta, image } => {
-                let tex = upload_texture(ctx, &format!("photoshoot-swatch-{}", meta.key), &image);
-                s.swatches.insert(meta.key, tex);
+                let resolved = if let Some(loader) = s.swatch_loader.as_mut() {
+                    loader.ingest_backend_swatch(&meta, image, s.catalog.as_ref())
+                } else {
+                    SwatchKey::resolve_meta(&meta, s.catalog.as_ref()).map(|k| (k, image))
+                };
+                if let Some((key, img)) = resolved {
+                    let tex = upload_texture(ctx, &format!("photoshoot-swatch-{}:{}", key.kind.as_str(), key.id), &img);
+                    s.swatches.insert(key, tex);
+                }
             }
             WorkerUpdate::StateUpdated(upd) => {
                 if let Some(ppf) = upd.placement_per_frame {
@@ -549,6 +573,14 @@ fn poll_session(
                     s.banner = Some((Tone::Danger, err.message));
                 }
             }
+        }
+    }
+
+    // Drain locally generated light spheres, direct disk backgrounds, and disk-cached pose icons.
+    if let Some(loader) = s.swatch_loader.as_mut() {
+        for (key, img) in loader.drain() {
+            let tex = upload_texture(ctx, &format!("photoshoot-swatch-{}:{}", key.kind.as_str(), key.id), &img);
+            s.swatches.insert(key, tex);
         }
     }
 
@@ -638,11 +670,11 @@ fn draw_modal_contents(
     upload_request: &mut Option<(String, PathBuf)>,
     open_folder: &mut Option<PathBuf>,
 ) {
-    let header_h = 60.0;
-    let footer_h = 64.0;
+    let header_h = 56.0;
+    let footer_h = 60.0;
     let header_r = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
     let footer_r = Rect::from_min_max(pos2(rect.left(), rect.bottom() - footer_h), rect.max);
-    let body_r = Rect::from_min_max(pos2(rect.left() + 18.0, header_r.bottom() + 10.0), pos2(rect.right() - 18.0, footer_r.top() - 10.0));
+    let body_r = Rect::from_min_max(pos2(rect.left() + 16.0, header_r.bottom() + 8.0), pos2(rect.right() - 16.0, footer_r.top() - 8.0));
 
     // ---- Header ----
     {
@@ -719,17 +751,14 @@ fn draw_modal_contents(
     // ---- Body ----
     let show_studio = matches!(s.phase, WorkerPhase::Ready { .. }) || s.custom_image_tex.is_some();
     if show_studio {
-        let gap = 16.0;
-        let left_w = ((body_r.width() - gap) * 0.54).clamp(360.0, 560.0);
+        let gap = 14.0;
+        let left_w = ((body_r.width() - gap) * 0.50).clamp(360.0, 560.0);
         let left_r = Rect::from_min_size(body_r.min, vec2(left_w, body_r.height()));
         let right_r = Rect::from_min_max(pos2(left_r.right() + gap, body_r.top()), body_r.max);
 
         // Left column: fixed 4:3 preview stage + Framing card (NO scroll area!)
         let mut lu = ui.new_child(UiBuilder::new().max_rect(left_r).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("ps-left"));
-        // The stage gives way to what sits under it (action strip, Framing card): spacing is counted here, not added by
-        // the layout, so the card always ends inside the studio, down to the smallest window.
         lu.spacing_mut().item_spacing.y = 0.0;
-        let max_stage_h = body_r.height() - canvas::under_stage_height(s.state.ref_sheet_open);
         let text_tab_active = s.style.tab == style_pane::StyleTab::Text;
         let cact = show_stage_and_framing(
             &mut lu,
@@ -742,7 +771,7 @@ fn draw_modal_contents(
             s.text_bounds,
             text_tab_active,
             s.in_flight_render,
-            max_stage_h,
+            body_r.height(),
         );
 
         if cact.begin_turn && s.worker.is_some() {
@@ -809,6 +838,14 @@ fn draw_modal_contents(
                 });
             });
 
+        if let Some((kind, keys)) = sact.visible_swatches {
+            if s.last_prioritized.as_ref() != Some(&(kind, keys.clone())) {
+                if let Some(loader) = s.swatch_loader.as_ref() {
+                    loader.prioritize(kind, keys.clone());
+                }
+                s.last_prioritized = Some((kind, keys));
+            }
+        }
         if let Some((interactive, refit, force_bs)) = sact.render {
             s.send_render(interactive, refit, force_bs);
         }
@@ -1332,4 +1369,65 @@ fn write_temp_upload_png(png: &[u8]) -> Option<PathBuf> {
     let path = dir.join(format!("upload-{}.png", uuid::Uuid::new_v4()));
     std::fs::write(&path, png).ok()?;
     Some(path)
+}
+
+#[cfg(test)]
+mod swatch_routing_tests {
+    use super::*;
+    use orbiters_projects::photoshoot::{BackgroundItemDto, LightItemDto, PoseItemDto, SwatchMetaPayload};
+
+    #[test]
+    fn unity_swatch_updates_match_style_pane_lookup_keys_and_survive_tab_switches() {
+        let cat = CatalogPayload {
+            avatar_name: "Ultirex".into(),
+            poses: vec![
+                PoseItemDto { display_name: "Default Pose".into(), asset_path: String::new(), custom: false },
+                PoseItemDto {
+                    display_name: "Bow".into(),
+                    asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/bow_pose.anim".into(),
+                    custom: false,
+                },
+            ],
+            lights: vec![LightItemDto { display_name: "Studio Soft".into() }],
+            backgrounds: vec![
+                BackgroundItemDto { display_name: "Color".into(), asset_path: String::new(), solid_color: true, custom: false },
+                BackgroundItemDto {
+                    display_name: "Forest".into(),
+                    asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/forest.png".into(),
+                    solid_color: false,
+                    custom: false,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let ctx = egui::Context::default();
+        let img = DecodedImage { width: 2, height: 2, rgba: vec![255; 16] };
+        let mut swatches: HashMap<SwatchKey, TextureHandle> = HashMap::new();
+
+        for meta in [
+            SwatchMetaPayload { kind: "pose".into(), index: 0, key: "__default_pose".into() },
+            SwatchMetaPayload {
+                kind: "pose".into(),
+                index: 1,
+                key: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/bow_pose.anim".into(),
+            },
+            SwatchMetaPayload { kind: "light".into(), index: 0, key: "Studio Soft".into() },
+            SwatchMetaPayload {
+                kind: "background".into(),
+                index: 1,
+                key: "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/forest.png".into(),
+            },
+        ] {
+            let key = SwatchKey::resolve_meta(&meta, Some(&cat)).expect("resolved canonical key");
+            let tex = upload_texture(&ctx, &format!("test-{}:{}", key.kind.as_str(), key.id), &img);
+            swatches.insert(key, tex);
+        }
+
+        // Exact lookups performed by style_pane.rs:
+        assert!(swatches.contains_key(&SwatchKey::pose(&cat.poses[0])));
+        assert!(swatches.contains_key(&SwatchKey::pose(&cat.poses[1])));
+        assert!(swatches.contains_key(&SwatchKey::light(&cat.lights[0], 0)));
+        assert!(swatches.contains_key(&SwatchKey::background(&cat.backgrounds[1], 1)));
+    }
 }

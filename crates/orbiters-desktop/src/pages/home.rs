@@ -602,26 +602,21 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, network: &m
 /// All tools (REQUEST21 6): every feature of N4N0's menu as Home had them, the window's whole grid of cards, with what
 /// N4N0 says in the rest of the last row. Back (or Escape) goes to Home.
 fn tools(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, acts: &mut Vec<Act>) {
-    // Home's own heading, its caption the way back (the grid stays where Home's was).
-    block(ui, cx, 0, 72.0, |ui, rect| {
-        let id = Id::unique("all-tools-back");
-        let caption = Txt::caps(tr("Home"));
-        let size = widgets::text_size(ui, &caption);
-        let link = Rect::from_min_size(pos2(rect.left() - 6.0, rect.top() - 4.0), vec2(size.x + 34.0, 22.0));
-        let resp = ui.interact(link, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Back to Home"));
+    block(ui, cx, 0, 100.0, |ui, rect| {
+        let back = Button::new(tr("Home")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm).hint(tr("Back to Home")).id_salt("all-tools-back");
+        let w = back.desired_width(ui);
+        let link = Rect::from_min_size(rect.min, vec2(w, 32.0));
         widgets::note_control(ui.ctx(), tr("Back to Home"), link, true);
-        let hover = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered(), Spring::SNAPPY);
-        let p = ui.painter();
-        p.rect_filled(link, theme::radius(11.0), theme::white(0.06 * hover));
-        let ink = theme::mix(theme::fg_3(), theme::fg(), hover);
-        widgets::icon(p, pos2(link.left() + 14.0, link.center().y), icons::ARROW_LEFT, 12.0, ink);
-        widgets::text(p, pos2(link.left() + 26.0, rect.top() + 7.0), Align2::LEFT_CENTER, &caption.color(ink));
-        widgets::text(p, pos2(rect.left(), rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(tr("All tools"), 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
-        let sub = Txt::new(tr("Every tool of N4N0's menu, as on your avatar's screen and in VR"), 13.0).color(theme::fg_3());
-        widgets::text_truncated(p, pos2(rect.left(), rect.top() + 62.0), Align2::LEFT_CENTER, &sub, rect.width() * 0.8);
-        if widgets::activated(&resp) {
+        if widgets::activated(&back.show_at(ui, link)) {
             acts.push(Act::Tools(false));
         }
+        super::heading_in(
+            ui,
+            Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max),
+            tr("All tools"),
+            Some(tr("Every tool of N4N0's menu, as on your avatar's screen and in VR")),
+            rect.width() * 0.8,
+        );
     });
     let w = ui.available_width();
     let cols = home_columns(w);
@@ -956,13 +951,13 @@ fn n4n0_face(p: &Painter, center: Pos2, radius: f32) {
 /// The top of a feature's page: back to Home (or to All tools, when it was opened there), over its heading.
 fn top(ui: &mut Ui, cx: &Cx, title: &str, sub: &str, acts: &mut Vec<Act>) {
     let to_tools = ui.ctx().data(|d| d.get_temp::<bool>(Id::unique("home-back-to-tools"))).unwrap_or(false);
-    block(ui, cx, 0, 116.0, |ui, rect| {
+    block(ui, cx, 0, 100.0, |ui, rect| {
         let back = Button::new(if to_tools { tr("All tools") } else { tr("Home") }).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm);
         let w = back.desired_width(ui);
         if back.show_at(ui, Rect::from_min_size(rect.min, vec2(w, 32.0))).clicked() {
             acts.push(Act::Home);
         }
-        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("N4N0 menu"), title, Some(sub));
+        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), title, Some(sub));
     });
 }
 
@@ -2010,7 +2005,7 @@ mod tests {
     }
 
     /// Home in a 1048 × 780 page, frame by frame. On All tools (`State::open_all_tools`) its cards are four to a row,
-    /// 233 wide from x 32, 128 high from y 140 (16 apart), as Home's were: fast walk, YouTube, Call, 3D picture, then
+    /// 233 wide from x 32, 128 high from y 168 (16 apart), as Home's were: fast walk, YouTube, Call, 3D picture, then
     /// music, light, States, Tracking, then suggest, previous instances, the QR code scanner and what N4N0 says.
     struct Harness {
         ctx: egui::Context,
@@ -2102,7 +2097,7 @@ mod tests {
     /// computer has put it.
     fn card_of(target: Target) -> Pos2 {
         let at = features().position(|t| t.0 == target).expect("a feature here");
-        pos2(147.0 + 250.0 * (at % 4) as f32, 204.0 + 144.0 * (at / 4) as f32)
+        pos2(147.0 + 250.0 * (at % 4) as f32, 232.0 + 144.0 * (at / 4) as f32)
     }
 
     /// Enzo (batch 1209) circled them: Home's heading is its title, with no "N4N0 menu" over it and no "Pick a feature,
@@ -2540,7 +2535,7 @@ mod tests {
         h.state.open_all_tools();
         h.settle();
         // Fast walk's switch: one change, saved as the setting; the card under it does nothing more.
-        let walk = pos2(217.0, 180.0);
+        let walk = pos2(217.0, 208.0);
         h.press(walk);
         assert!(h.menu().fast_walk, "on at once");
         h.release(walk);
@@ -2550,7 +2545,7 @@ mod tests {
         assert_eq!(h.page(), Page::Home);
 
         // The light's switch: off at once, and it stays off while the service has not said so yet.
-        let light = pos2(466.0, 324.0);
+        let light = pos2(466.0, 352.0);
         h.press(light);
         h.release(light);
         h.frame(Vec::new());

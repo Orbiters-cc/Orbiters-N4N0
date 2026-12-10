@@ -1146,7 +1146,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     if state.filter.own() && state.asked.as_ref().is_some_and(|(_, q)| *q != state.sent_query()) {
         super::frame_in(&ctx, 0.3 - (now - state.query_changed));
     }
-    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, 72.0));
+    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, super::HEADING_H));
     let narrow = head.width() < 690.0;
     // The filters on one line, the layout, Requests and the search on the right; narrower, the layout and the search
     // go under them.
@@ -1602,7 +1602,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             }
             parts.join(" · ")
         };
-        super::heading_in(&hu, head_r, tr("Library"), tr("Photos & captures"), Some(&sub), sub_room);
+        super::heading_in(&hu, head_r, tr("Photos & captures"), Some(&sub), sub_room);
     }
     let mut manage = false;
     let b = Rect::from_min_size(pos2(head.right() - mw, head.bottom() - 40.0), vec2(mw, 40.0));

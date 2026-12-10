@@ -42,7 +42,7 @@ mod win {
         pub fn new(service: Arc<Service>) -> anyhow::Result<Self> {
             let show = MenuItem::with_id("show", tr("Show Orbiters - N4N0"), true, None);
             // Stop only: a recording starts beside VRChat's camera in VR (Enzo, F15). Greyed with nothing to stop, it says where.
-            let toggle = MenuItem::with_id("toggle", tr("Record beside VRChat's camera"), false, None);
+            let toggle = MenuItem::with_id("toggle", tr("Start with Manual 3D pic beside VRChat's camera"), false, None);
             let restart = MenuItem::with_id("restart", tr("Restart Orbiters - N4N0"), true, None);
             let quit = MenuItem::with_id("quit", tr("Quit Orbiters - N4N0"), true, None);
             let menu = Menu::with_items(&[&show, &toggle, &PredefinedMenuItem::separator(), &restart, &quit])?;
@@ -93,7 +93,7 @@ mod win {
             if capturing != self.capturing || language() != self.language {
                 self.capturing = capturing;
                 self.language = language();
-                self.toggle.set_text(if capturing { tr("Stop recording") } else { tr("Record beside VRChat's camera") });
+                self.toggle.set_text(if capturing { tr("Stop recording") } else { tr("Start with Manual 3D pic beside VRChat's camera") });
                 self.toggle.set_enabled(capturing);
                 self.show.set_text(tr("Show Orbiters - N4N0"));
                 self.restart.set_text(tr("Restart Orbiters - N4N0"));

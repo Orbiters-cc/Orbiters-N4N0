@@ -57,7 +57,6 @@ impl<'a> Action<'a> {
 
 /// A page's header.
 pub struct Header<'a> {
-    pub caption: &'a str,
     pub title: &'a str,
     pub sub: &'a str,
     /// A spinner before the line under the title (the page is still finding things).
@@ -70,7 +69,7 @@ pub struct Header<'a> {
 /// Where a header's parts go.
 #[derive(Clone, Debug)]
 pub struct Placed {
-    /// The caption, title and line under it.
+    /// The title and line under it.
     pub head: Rect,
     pub fit: Fit,
     pub search: Option<Rect>,
@@ -100,7 +99,7 @@ impl Header<'_> {
 
     /// Lays the header out on `page` (the page's rect, from the window's top).
     pub fn place(&self, ui: &Ui, page: Rect, cx: &Cx) -> Placed {
-        let head = Rect::from_min_size(pos2(page.left() + PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - PAD_X * 2.0, 72.0));
+        let head = Rect::from_min_size(pos2(page.left() + PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - PAD_X * 2.0, super::HEADING_H));
         let full_w = self.widths(ui, false);
         let compact_w = self.widths(ui, true);
         let total = |ws: &[f32], search: f32| ws.iter().sum::<f32>() + GAP * ws.len() as f32 + search;
@@ -141,8 +140,7 @@ impl Header<'_> {
         let p = ui.painter().clone();
         let mut hp = p.clone();
         hp.multiply_opacity(alpha);
-        widgets::text(&hp, pos2(head.left(), head.top() + 7.0), Align2::LEFT_CENTER, &Txt::caps(self.caption));
-        widgets::text(&hp, pos2(head.left(), head.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(self.title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
+        widgets::text(&hp, pos2(head.left(), head.top() + 18.0), Align2::LEFT_CENTER, &Txt::new(self.title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
         // The line under the title stops short of the toolbar.
         let toolbar_left = match placed.fit {
             Fit::Below => head.right(),
@@ -150,13 +148,13 @@ impl Header<'_> {
         };
         let mut x = head.left();
         if self.busy {
-            feedback::spinner(&hp, pos2(x + 7.0, head.top() + 62.0), 6.0, 1.8, theme::accent());
+            feedback::spinner(&hp, pos2(x + 7.0, head.top() + 46.0), 6.0, 1.8, theme::accent());
             x += 22.0;
         }
         widgets::sliding_value(
             ui,
             ui.scope_id().with(("header-sub", self.title)),
-            pos2(x, head.top() + 62.0),
+            pos2(x, head.top() + 46.0),
             Align2::LEFT_CENTER,
             self.sub,
             &Txt::new("", 13.0).color(theme::alpha(theme::fg_3(), alpha)),

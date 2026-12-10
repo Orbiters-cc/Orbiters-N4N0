@@ -1701,7 +1701,7 @@ impl DesktopGpuSheet {
     ) -> Result<bool, String> {
         // SAFETY: plain D3D11 query.
         if let Err(e) = unsafe { self.gpu.device.GetDeviceRemovedReason() } {
-            return Err(format!("D3D11 device removed: {e}"));
+            return Err(format!("D3D11 device removed: {e}")); // i18n: not shown (a log's line)
         }
         let px = canvas.pixel_size();
         self.ensure_window(px[0], px[1], clicks)?;
@@ -1758,6 +1758,14 @@ impl DesktopGpuSheet {
         }
         self.window = None;
         self.renderer.clear_caches();
+        // What was released only goes once DirectComposition commits its target away and D3D11 flushes its deferred destruction: without
+        // these, each close kept three handles (the swap chain's buffers and the composition target) until the next frame drawn.
+        let _ = self.dcomp.commit();
+        // SAFETY: the sheet's own immediate context, on its thread.
+        unsafe {
+            self.gpu.context.ClearState();
+            self.gpu.context.Flush();
+        }
     }
 
     /// On-demand premultiplied BGRA8 readback for mismatch report screenshots (never called during normal rendering).
@@ -4844,8 +4852,7 @@ mod tests {
     /// Opening and closing a sheet two hundred times leaves no window, handle or GDI object behind.
     #[test]
     fn a_sheet_opened_and_closed_two_hundred_times_leaves_nothing_behind() {
-        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
-        use windows::Win32::UI::WindowsAndMessaging::{GetGuiResources, GR_GDIOBJECTS, GR_USEROBJECTS};
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GetProcessHandleCount, GR_GDIOBJECTS, GR_USEROBJECTS};
         let _alone = windows_alone();
         let Ok(mut gpu) = DesktopGpuSheet::new() else { return };
         let count = || {

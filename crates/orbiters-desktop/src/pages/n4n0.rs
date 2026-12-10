@@ -579,7 +579,7 @@ fn live_joins(points: &std::collections::VecDeque<crate::perf::live::LivePoint>,
 /// tall, so its rectangle always was), the window not minimized.
 fn live_on_screen(ui: &Ui, plot: egui::Rect) -> bool {
     let minimized = ui.ctx().input(|i| i.viewport().minimized == Some(true));
-    !minimized && ui.clip_rect().intersects(plot) && ui.is_visible()
+    !minimized && crate::win_cover::is_shown(ui.ctx()) && ui.clip_rect().intersects(plot) && ui.is_visible()
 }
 
 /// The Live card shows: a point a second from the service, asked every second while it does.

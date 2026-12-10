@@ -235,13 +235,13 @@ fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView
         (true, 1) => tr!("Your avatar · {saved}", saved = count_inline(total)),
         (_, n) => fill(&tr_n("{count} avatar · {saved}", "{count} avatars · {saved}", n as u64), &[("saved", &count_inline(total))]),
     };
-    block(ui, cx, 0, 116.0, |ui, rect| {
+    block(ui, cx, 0, 100.0, |ui, rect| {
         let back = Button::new(tr("Home")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm);
         let w = back.desired_width(ui);
         if back.show_at(ui, Rect::from_min_size(rect.min, vec2(w, 32.0))).clicked() {
             out.push(Out::Home);
         }
-        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("N4N0 menu"), tr("Avatar state"), Some(&sub));
+        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("Avatar state"), Some(&sub));
     });
     pose_carry_card(ui, cx, 1, page, view, now);
     if view.avatars.is_empty() {
@@ -358,11 +358,11 @@ fn avatar_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesVie
         tr!("{saved} · wear it in VRChat to apply them", saved = count(states.len()))
     };
     let mut back_to_cards = false;
-    block(ui, cx, 0, 116.0, |ui, rect| {
+    block(ui, cx, 0, 100.0, |ui, rect| {
         let back = Button::new(tr("Avatar state")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm).id_salt("orbiters-states-cards");
         let w = back.desired_width(ui);
         back_to_cards = back.show_at(ui, Rect::from_min_size(rect.min, vec2(w, 32.0))).clicked();
-        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("Avatar state"), &avatar_name(avatar), Some(&sub));
+        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), &avatar_name(avatar), Some(&sub));
     });
     if back_to_cards {
         page.show_cards();

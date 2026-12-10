@@ -2183,21 +2183,35 @@ impl Client {
         let w = self.fetch_world(id)?;
         Ok(if w.thumbnail_image_url.is_empty() { w.image_url } else { w.thumbnail_image_url })
     }
+    /// The author's VRChat user ID of `id` (an avatar or a world) if already in the day-long in-memory cache; never sends a request.
+    pub fn cached_author_of(&self, id: &str) -> Option<String> {
+        let author = match Kind::of(id)? {
+            Kind::Avatar => self.avatars.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)).map(|(_, a)| &a.author_id)?,
+            Kind::World => self.worlds.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)).map(|(_, w)| &w.author_id)?,
+        };
+        (!author.is_empty()).then(|| author.clone())
+    }
+    /// The author's VRChat user ID of `id` (an avatar or a world), from the day-long caches. An ID VRChat does not
+    /// show to the account, or of another kind, returns `Ok(None)`.
+    pub fn author_of(&mut self, id: &str) -> Result<Option<String>> {
+        self.authenticated()?;
+        let author = match Kind::of(id) {
+            Some(Kind::Avatar) => self.avatar(id).map(|a| a.author_id),
+            Some(Kind::World) => self.world(id).map(|w| w.author_id),
+            None => return Ok(None),
+        };
+        match author {
+            Ok(author) => Ok((!author.is_empty()).then_some(author)),
+            Err(Error::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
     /// Whether the signed-in account uploaded `id` (an avatar or a world), from the day-long caches. An ID VRChat does not
     /// show to the account, or of another kind, is not its own.
     pub fn owns(&mut self, id: &str) -> Result<bool> {
         self.authenticated()?;
         let me = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
-        let author = match Kind::of(id) {
-            Some(Kind::Avatar) => self.avatar(id).map(|a| a.author_id),
-            Some(Kind::World) => self.world(id).map(|w| w.author_id),
-            None => return Ok(false),
-        };
-        match author {
-            Ok(author) => Ok(!author.is_empty() && author == me),
-            Err(Error::NotFound) => Ok(false),
-            Err(e) => Err(e),
-        }
+        Ok(self.author_of(id)?.is_some_and(|author| !me.is_empty() && author.eq_ignore_ascii_case(&me)))
     }
     /// The friends, every page; kept five minutes.
     pub fn friends(asks: &mut impl Asks) -> Result<Vec<User>> {

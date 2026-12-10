@@ -112,6 +112,25 @@ impl Source {
         }
         Ok(owned)
     }
+    /// The author's VRChat user ID of `id` if already in the client's day-long cache; makes no request.
+    pub fn cached_author(&self, id: &str) -> Option<String> {
+        self.direct(|c| Ok(c.cached_author_of(id)))?.ok().flatten()
+    }
+    /// The author VRChat user IDs for `ids` (avatars or worlds), using the personal session's day-long cache.
+    pub fn authors(&self, ids: &[String]) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        let mut out = std::collections::HashMap::new();
+        for id in ids {
+            match self.direct(|c| c.author_of(id)) {
+                None => return Ok(std::collections::HashMap::new()),
+                Some(Ok(Some(author))) => {
+                    out.insert(id.clone(), author);
+                }
+                Some(Ok(None)) => {}
+                Some(Err(e)) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
     /// Replaces the picture of an avatar or world the signed-in VRChat account uploaded
     /// ([`crate::vrchat_api::replace_image`]). A change has no fallback: it needs the personal session.
     pub fn replace_image(&self, id: &str, png: &[u8], progress: impl FnMut(Step)) -> anyhow::Result<Replaced> {

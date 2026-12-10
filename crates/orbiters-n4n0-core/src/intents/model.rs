@@ -14,7 +14,7 @@ fn about(name: &str) -> &'static str {
         "walk_boost" => "walk_boost(strength 0-1 | step up/down): how strong Fast walk is.", // i18n: not shown
         "picture_3d" => "picture_3d(of people|world, in_seconds): a 3D picture where VRChat's camera stands (the camera must be open), after a timer.", // i18n: not shown
         "picture_length" => "picture_length(length quick|standard|full): how long the next 3D pictures fly the camera (1, 4 or 8 s).", // i18n: not shown
-        "stop_recording" => "stop_recording: stops a recording under way. Waits for the owner's yes. Recordings only start from Record beside VRChat's camera, never by voice.", // i18n: not shown
+        "stop_recording" => "stop_recording: stops a recording under way. Waits for the owner's yes. Recordings only start from Manual 3D pic beside VRChat's camera, never by voice.", // i18n: not shown
         "camera_qr" => "camera_qr(on): looks for a QR code through VRChat's camera, or stops.", // i18n: not shown
         "captures" => "captures: the owner's 3D captures, newest first (numbered).", // i18n: not shown
         "photos" => "photos: the owner's VRChat pictures (2D) on this computer, newest first (numbered).", // i18n: not shown

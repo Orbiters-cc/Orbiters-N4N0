@@ -932,12 +932,12 @@ fn expanded_geom(f: &SocialFacts, offset: f32) -> ExpandedGeom {
     let friend_grid = r(PANE_X, top + 160.0, w, 140.0);
     let has_data = f.heatmap.as_ref().is_some_and(|h| !h.loading && h.session_count > 0);
     let has_overlap = f.heatmap.as_ref().is_some_and(|h| !h.loading && h.session_count > 0 && h.has_owner_data && !h.overlap.is_empty());
-    let overlap_readout = has_overlap.then(|| r(PANE_X, top + 398.0, w, 22.0));
-    let overlap_grid = has_overlap.then(|| r(PANE_X, top + 424.0, w, 140.0));
+    let overlap_readout = has_overlap.then(|| r(PANE_X, top + 406.0, w, 22.0));
+    let overlap_grid = has_overlap.then(|| r(PANE_X, top + 432.0, w, 140.0));
     let total_h = if !has_data {
         212.0
     } else if has_overlap {
-        626.0
+        634.0
     } else {
         446.0
     };
@@ -1549,7 +1549,7 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
     let footer_y = if let (Some(ov_readout), Some(ov_rect)) = (geom.overlap_readout, geom.overlap_grid) {
         draw_readout_and_legend(ov_readout, true);
         draw_grid(ov_rect, true);
-        top + 602.0
+        top + 610.0
     } else {
         top + 416.0
     };
@@ -1933,14 +1933,17 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
             clip.text(pos2(x, b.top() + 40.0), Align2::LEFT_CENTER, q, quote_font, look::muted());
         }
         // Its time under it, at its side (as the window's Social has it).
-        // Its time under it, and what its report came to (the window's words).
-        let when_font = look::font(12.0, weight::MEDIUM);
-        let (at, align) = if l.out { (pos2(b.right() - 6.0, b.bottom() + 9.0), Align2::RIGHT_CENTER) } else { (pos2(b.left() + 6.0, b.bottom() + 9.0), Align2::LEFT_CENTER) };
-        let (words, colour) = match &l.ack {
-            Some((ack, warn)) => (format!("{} · {ack}", l.when), if *warn { theme::WARN } else { look::muted() }),
-            None => (l.when.clone(), look::muted()),
-        };
-        clip.text(at, align, fit(p, &words, &when_font, most), when_font, colour);
+        // Omit the detached footer timestamp when its bubble has scrolled completely above the top clip edge,
+        // so no half-sliced orphan timestamp peeks out from beneath the heatmap strip.
+        if b.bottom() > pane_top(f) + 2.0 {
+            let when_font = look::font(12.0, weight::MEDIUM);
+            let (at, align) = if l.out { (pos2(b.right() - 6.0, b.bottom() + 9.0), Align2::RIGHT_CENTER) } else { (pos2(b.left() + 6.0, b.bottom() + 9.0), Align2::LEFT_CENTER) };
+            let (words, colour) = match &l.ack {
+                Some((ack, warn)) => (format!("{} · {ack}", l.when), if *warn { theme::WARN } else { look::muted() }),
+                None => (l.when.clone(), look::muted()),
+            };
+            clip.text(at, align, fit(p, &words, &when_font, most), when_font, colour);
+        }
         y += h;
     }
 }
@@ -3028,6 +3031,8 @@ mod tests {
         assert!(!geom.friend_readout.intersects(geom.friend_grid), "friend readout must not intersect friend grid");
         assert!(geom.friend_readout.bottom() < geom.friend_grid.top(), "friend readout sits above friend grid");
         assert!(geom.friend_readout.right() <= TALK_R && geom.friend_readout.right() < scrollbar_x, "friend readout clears scrollbar");
+        let ov_ro0 = geom.overlap_readout.expect("overlap readout at rest");
+        assert!(ov_ro0.top() >= TALK_BOTTOM, "overlap readout ({}) must not slice across the bottom edge ({TALK_BOTTOM}) at scroll=0", ov_ro0.top());
 
         let scrolled = Facts { gallery_scroll: 260.0, ..expanded };
         let geom_s = expanded_geom(&scrolled.social, 260.0);

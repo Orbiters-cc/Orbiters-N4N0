@@ -794,15 +794,143 @@ fn int_col(r: &rusqlite::Row, i: usize) -> rusqlite::Result<i64> {
     r.get::<_, Option<i64>>(i).map(Option::unwrap_or_default)
 }
 
+/// A recorder (VRCX, VRCX-0, VRCNext) is taken as running between two of its own real-time rows (any friend, any kind:
+/// online, offline, place, status, avatar) at most this far apart. A longer silence is a time it may have been closed:
+/// what happened then is unknown, never offline and never online. With a full friends list a VRCX that runs day and
+/// night comes out as running nearly all of the time at one hour (batch 1211 live read).
+pub const RECORDER_GAP_SECS: i64 = 3600;
+/// A duration the recorder measured itself (VRCX's `time` on an Offline row) agrees with its Online→Offline span within
+/// this: it watched the friend the whole time, whatever the span's length.
+const MEASURED_AGREES_SECS: i64 = 600;
+/// Upper bound for a duration a recorder measured itself (guards corrupt values; real AFK sessions run for days).
+const MAX_MEASURED_SECS: i64 = 14 * 86_400;
+
+/// A timestamp as VRCX, VRCX-0 and VRCNext write it (RFC 3339, any number of fraction digits). Unlike
+/// [`crate::launcher_feed::seconds`] a date alone is refused: placed at midnight it would be a made-up hour.
+pub fn recorded_at(s: &str) -> Option<i64> {
+    time::OffsetDateTime::parse(s.trim(), &time::format_description::well_known::Rfc3339).ok().map(|t| t.unix_timestamp())
+}
+
+/// A recorder's running stretches from the times of its own real-time rows: consecutive rows at most `gap` apart are one
+/// stretch, from the first of them to the last.
+pub fn uptime_from_rows(mut at: Vec<i64>, gap: i64) -> Vec<Interval> {
+    at.sort_unstable();
+    let mut out: Vec<Interval> = Vec::new();
+    for t in at {
+        match out.last_mut() {
+            Some(last) if t - last.end <= gap => last.end = last.end.max(t),
+            _ => out.push(Interval::new(t, t)),
+        }
+    }
+    out.retain(|iv| iv.end > iv.start);
+    out
+}
+
+/// `a` without `b` (both sorted and disjoint).
+pub fn subtract_intervals(a: &[Interval], b: &[Interval]) -> Vec<Interval> {
+    let mut out = Vec::new();
+    let mut j = 0;
+    for iv in a {
+        let mut start = iv.start;
+        while j < b.len() && b[j].end <= start {
+            j += 1;
+        }
+        let mut k = j;
+        while k < b.len() && b[k].start < iv.end {
+            if b[k].start > start {
+                out.push(Interval::new(start, b[k].start));
+            }
+            start = start.max(b[k].end);
+            k += 1;
+        }
+        if iv.end > start {
+            out.push(Interval::new(start, iv.end));
+        }
+    }
+    out
+}
+
+/// What one person's transitions, as one recorder wrote them, prove.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PersonEvidence {
+    /// Online time the recorder measured itself (its duration agrees with the span, or a duration alone).
+    measured: Vec<Interval>,
+    /// Online→Offline spans the recorder did not measure: online only where the recorder ran ([`RECORDER_GAP_SECS`]).
+    candidates: Vec<Interval>,
+    /// An Online followed by another Online: the Offline between was missed, so that stretch is unknown for this person.
+    unknown: Vec<Interval>,
+    first_seen: Option<i64>,
+}
+
+fn person_evidence(events: &mut [PresenceEvent], now: i64) -> PersonEvidence {
+    events.sort_by_key(|e| e.at);
+    let mut ev = PersonEvidence::default();
+    let mut open: Option<i64> = None;
+    for e in events.iter().filter(|e| e.at > 0 && e.at <= now + 300) {
+        let at = e.at.min(now);
+        ev.first_seen.get_or_insert(at);
+        let measured = e.duration_secs.filter(|&d| d >= MIN_SESSION_SECS).map(|d| d.min(MAX_MEASURED_SECS));
+        if e.online {
+            if let Some(prev) = open {
+                ev.unknown.push(Interval::new(prev, at));
+            }
+            open = Some(at);
+            continue;
+        }
+        match (open.take(), measured) {
+            (Some(on), Some(d)) if (at - on - d).abs() <= MEASURED_AGREES_SECS || d > at - on => {
+                ev.measured.push(Interval::new(on, at));
+            }
+            (Some(on), Some(d)) => {
+                // The recorder lost count part way (it restarted): what it measured is sure, the rest where it ran.
+                ev.measured.push(Interval::new(at - d, at));
+                ev.candidates.push(Interval::new(on, at - d));
+            }
+            (Some(on), None) => ev.candidates.push(Interval::new(on, at)),
+            (None, Some(d)) => ev.measured.push(Interval::new(at - d, at)),
+            (None, None) => {}
+        }
+    }
+    if let Some(on) = open {
+        // Still online at the recorder's last word: online for as long as it kept running.
+        ev.candidates.push(Interval::new(on, now));
+    }
+    if let Some(first) = ev.measured.iter().map(|iv| iv.start).min() {
+        ev.first_seen = Some(ev.first_seen.map_or(first, |f| f.min(first)));
+    }
+    ev
+}
+
+/// One recorder's view of a person: online intervals and the stretches in which that person was observed.
+fn person_view(ev: &PersonEvidence, uptime: &[Interval], now: i64) -> (Vec<Interval>, Vec<Interval>) {
+    let candidates = merge_intervals(ev.candidates.clone(), 0);
+    let mut online = intersect_intervals(&candidates, uptime);
+    online.extend(ev.measured.iter().copied());
+    let online: Vec<Interval> = merge_intervals(online, 0).into_iter().filter(|iv| iv.len() >= MIN_SESSION_SECS).collect();
+    let Some(first) = ev.first_seen else { return (online, Vec::new()) };
+    let unknown = merge_intervals(ev.unknown.clone(), 0);
+    let mut observed = subtract_intervals(&clip_intervals(uptime, first, now), &unknown);
+    observed.extend(online.iter().copied());
+    (online.clone(), merge_intervals(observed, 0))
+}
+
+/// Times of every row of `table`'s `column` that parse ([`recorded_at`]), when the table exists.
+fn row_times(db: &Connection, table: &str, column: &str, out: &mut Vec<i64>) -> bool {
+    let Ok(mut q) = db.prepare(&format!("SELECT \"{column}\" FROM \"{table}\"")) else { return false }; // i18n: not shown (SQL)
+    if let Ok(rows) = q.query_map([], |r| text_col(r, 0)) {
+        out.extend(rows.flatten().filter_map(|s| recorded_at(&s)));
+    }
+    true
+}
+
 /// Reads presence history for `person` and owner sessions from a VRCX or VRCX-0 SQLite connection (read-only).
 ///
-/// Strict ownership & supported-duration rules:
-/// - `"{prefix}_feed_online_offline"` is already per-account by table prefix; reads `person`'s paired/timed
-///   in-game intervals and derives evidence-backed uptime stretches across the account's feed clipped to
-///   `[first_seen(person), now]`.
-/// - `gamelog_location` and `gamelog_join_leave` are read ONLY when the table has an `owner_id` column AND
-///   `account` resolves to a positive `owners.id` (`owner_id = {id}`, NEVER `owner_id = 0` and NEVER unscoped
-///   legacy tables). Only stays with a positive recorded `time` duration are counted (no 20-minute guesses).
+/// - `"{prefix}_feed_online_offline"` is per account by its prefix. `person`'s Online→Offline spans count where VRCX
+///   was running (its own feed rows of every kind at most [`RECORDER_GAP_SECS`] apart, or a span it measured itself in
+///   `time`), with no fixed cap; a missed Offline (Online then Online) leaves that stretch unknown for `person`.
+/// - `gamelog_location` and `gamelog_join_leave` are read ONLY when the table has an `owner_id` column AND `account`
+///   resolves to a positive `owners.id` (NEVER `owner_id = 0`, NEVER unscoped legacy tables). Only stays with a positive
+///   recorded `time` count. They never count as VRCX running: VRCX writes them from old logs too.
 pub fn read_vrcx_presence(
     db: &Connection,
     account: Option<&str>,
@@ -815,106 +943,84 @@ pub fn read_vrcx_presence(
     if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
         return res;
     }
+    let owner_row = account.and_then(|a| vrchat_accounts::vrcx_owner_row_id(db, a)).filter(|&id| id > 0);
 
-    let owner_row = account
-        .and_then(|a| vrchat_accounts::vrcx_owner_row_id(db, a))
-        .filter(|&id| id > 0);
+    let mut rows_at: Vec<i64> = Vec::new();
+    let mut measured_all: Vec<Interval> = Vec::new();
+    let mut person_ev = PersonEvidence::default();
 
-    let mut uptime_spans: Vec<Interval> = Vec::new();
-    let mut person_first_seen: Option<i64> = None;
-    let mut bump_person_first = |ts: i64| {
-        if ts > 0 && ts <= now + 300 {
-            person_first_seen = Some(person_first_seen.map_or(ts, |e| e.min(ts)));
-        }
-    };
-
-    // 1. Friend online/offline transitions from `{prefix}_feed_online_offline` (scoped by per-account table prefix).
+    // 1. Every friend's transitions (the person's, and everyone's as proof VRCX ran).
     let feed_table = format!("{prefix}_feed_online_offline");
     let has_time = vrchat_accounts::table_has_column(db, &feed_table, "time");
     let feed_sql = if has_time {
-        format!("SELECT user_id, created_at, type, time FROM \"{feed_table}\" ORDER BY created_at ASC, id ASC") // i18n: not shown (SQL)
+        format!("SELECT user_id, created_at, type, time FROM \"{feed_table}\"") // i18n: not shown (SQL)
     } else {
-        format!("SELECT user_id, created_at, type, 0 FROM \"{feed_table}\" ORDER BY created_at ASC, id ASC") // i18n: not shown (SQL)
+        format!("SELECT user_id, created_at, type, 0 FROM \"{feed_table}\"") // i18n: not shown (SQL)
     };
     if let Ok(mut q) = db.prepare(&feed_sql) {
         res.had_any_table = true;
         let mut by_user: HashMap<String, Vec<PresenceEvent>> = HashMap::new();
         if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?, text_col(r, 2)?, int_col(r, 3)?))) {
             for (uid, at_str, kind, ms) in rows.flatten() {
-                let Some(at) = crate::launcher_feed::seconds(&at_str) else { continue };
+                let Some(at) = recorded_at(&at_str) else { continue };
+                rows_at.push(at);
                 let online = kind.eq_ignore_ascii_case("online");
-                let offline = kind.eq_ignore_ascii_case("offline");
-                if !online && !offline {
+                if !online && !kind.eq_ignore_ascii_case("offline") {
                     continue;
                 }
-                if uid == person {
-                    bump_person_first(at);
-                }
-                let duration_secs = (offline && ms > 0).then_some(ms / 1000);
+                let duration_secs = (!online && ms > 0).then_some(ms / 1000);
                 by_user.entry(uid).or_default().push(PresenceEvent { at, online, duration_secs });
             }
         }
-        for (uid, events) in by_user {
-            let ivs = events_to_intervals(&events, now, false);
+        for (uid, mut events) in by_user {
+            let ev = person_evidence(&mut events, now);
+            measured_all.extend(ev.measured.iter().copied());
             if uid == person {
-                if let Some(first) = ivs.first() {
-                    bump_person_first(first.start);
-                }
-                res.friend_intervals.extend(ivs.iter().copied());
+                person_ev = ev;
             }
-            uptime_spans.extend(ivs);
         }
     }
+    // Other real-time feeds of the same account: more proof that VRCX ran.
+    for kind in ["gps", "status", "avatar", "bio"] {
+        row_times(db, &format!("{prefix}_feed_{kind}"), "created_at", &mut rows_at);
+    }
 
-    // 2. Owner's own VRChat world stays from `gamelog_location`: strictly scoped by positive `owner_id` (no 0, no unscoped).
+    // 2. Owner's own VRChat world stays from `gamelog_location`: strictly scoped by positive `owner_id`.
     if let Some(oid) = owner_row {
         if vrchat_accounts::table_has_column(db, "gamelog_location", "owner_id") {
-            let loc_sql = format!(
-                "SELECT created_at, time FROM gamelog_location WHERE owner_id = {oid} ORDER BY created_at ASC, id ASC" // i18n: not shown (SQL)
-            );
+            let loc_sql = format!("SELECT created_at, time FROM gamelog_location WHERE owner_id = {oid}"); // i18n: not shown (SQL)
             if let Ok(mut q) = db.prepare(&loc_sql) {
                 res.had_any_table = true;
                 if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, int_col(r, 1)?))) {
                     for (at_str, ms) in rows.flatten() {
-                        let Some(start) = crate::launcher_feed::seconds(&at_str) else { continue };
-                        if start > now + 300 {
-                            continue;
-                        }
-                        // Only count visits with a supported positive duration (never fabricate 20 min for an unclosed visit).
+                        let Some(start) = recorded_at(&at_str) else { continue };
+                        // Only visits with a recorded duration (an unclosed visit is never given a made-up length).
                         let secs = ms / 1000;
-                        if secs >= MIN_SESSION_SECS {
+                        if start <= now && secs >= MIN_SESSION_SECS {
                             let end = (start + secs.min(MAX_PAIRED_SESSION_SECS)).min(now);
-                            if end > start {
-                                let iv = Interval::new(start, end);
-                                res.owner_intervals.push(iv);
-                                uptime_spans.push(iv);
-                            }
+                            res.owner_intervals.push(Interval::new(start, end));
                         }
                     }
                 }
             }
         }
 
-        // 3. Shared-instance intervals from `gamelog_join_leave`: strictly scoped by positive `owner_id`.
+        // 3. The person in the owner's instance (`gamelog_join_leave`): both were in VRChat. Scoped by positive `owner_id`.
         if vrchat_accounts::table_has_column(db, "gamelog_join_leave", "owner_id") {
             let jl_sql = format!(
-                "SELECT created_at, time FROM gamelog_join_leave WHERE user_id = ?1 AND type = 'OnPlayerLeft' AND time > 0 AND owner_id = {oid} ORDER BY created_at ASC, id ASC" // i18n: not shown (SQL)
+                "SELECT created_at, time FROM gamelog_join_leave WHERE user_id = ?1 AND type = 'OnPlayerLeft' AND time > 0 AND owner_id = {oid}" // i18n: not shown (SQL)
             );
             if let Ok(mut q) = db.prepare(&jl_sql) {
                 if let Ok(rows) = q.query_map([person], |r| Ok((text_col(r, 0)?, int_col(r, 1)?))) {
                     for (at_str, ms) in rows.flatten() {
-                        let Some(left) = crate::launcher_feed::seconds(&at_str) else { continue };
+                        let Some(left) = recorded_at(&at_str) else { continue };
                         let secs = (ms / 1000).min(MAX_PAIRED_SESSION_SECS);
-                        if secs >= MIN_SESSION_SECS {
-                            let end = left.min(now);
-                            let start = end - secs;
-                            if end > start {
-                                let iv = Interval::new(start, end);
-                                bump_person_first(start);
-                                res.friend_intervals.push(iv);
-                                res.owner_intervals.push(iv);
-                                uptime_spans.push(iv);
-                            }
+                        let end = left.min(now);
+                        if secs >= MIN_SESSION_SECS && end > 0 {
+                            let iv = Interval::new(end - secs, end);
+                            person_ev.measured.push(iv);
+                            person_ev.first_seen = Some(person_ev.first_seen.map_or(iv.start, |f| f.min(iv.start)));
+                            res.owner_intervals.push(iv);
                         }
                     }
                 }
@@ -922,114 +1028,81 @@ pub fn read_vrcx_presence(
         }
     }
 
-    res.friend_intervals = merge_intervals(res.friend_intervals, 0);
+    finish_external(res, rows_at, measured_all, &person_ev, now)
+}
+
+/// Shared end of the external readers: the recorder's uptime, the person's view, and the owner's observed stretches.
+fn finish_external(
+    mut res: ExternalPresence,
+    rows_at: Vec<i64>,
+    measured_all: Vec<Interval>,
+    person_ev: &PersonEvidence,
+    now: i64,
+) -> ExternalPresence {
+    let mut up = uptime_from_rows(rows_at, RECORDER_GAP_SECS);
+    up.extend(measured_all);
+    let uptime = merge_intervals(clip_intervals(&merge_intervals(up, 0), 0, now), 0);
+
+    let (online, observed) = person_view(person_ev, &uptime, now);
+    res.friend_intervals = online;
+    res.friend_observed = observed;
+    res.earliest = person_ev.first_seen.filter(|_| !res.friend_observed.is_empty());
+
     res.owner_intervals = merge_intervals(res.owner_intervals, 0);
-    let uptime = merge_intervals(uptime_spans, 0);
-
-    // Friend observed coverage: friend's own intervals plus confirmed account uptime AFTER this friend was first seen.
-    res.earliest = person_first_seen;
-    if let Some(first) = person_first_seen {
-        let mut f_obs = clip_intervals(&uptime, first, now);
-        f_obs.extend(res.friend_intervals.iter().copied());
-        res.friend_observed = merge_intervals(f_obs, 0);
-    }
-
-    // Owner observed coverage: only when this owner has confirmed gamelog stays in this DB.
+    // The owner's state is known where the recorder ran, from the first to the last stay it recorded for this account.
     if let (Some(first_o), Some(last_o)) = (res.owner_intervals.first(), res.owner_intervals.last()) {
         let mut o_obs = clip_intervals(&uptime, first_o.start, last_o.end.min(now));
         o_obs.extend(res.owner_intervals.iter().copied());
         res.owner_observed = merge_intervals(o_obs, 0);
     }
-
     res
 }
 
 /// Reads presence history for `person` and owner sessions from a VRCNext SQLite connection (read-only).
 ///
-/// Only counts paired `friend_online -> friend_offline` sessions and `instance_join` rows with a valid `left_at`
-/// (no fabricated 20-minute stays). Derives per-friend `earliest` and evidence-backed observation spans.
+/// `friend_online → friend_offline` spans count where VRCNext was running (its `friend_events` rows of every kind at
+/// most [`RECORDER_GAP_SECS`] apart); VRCNext measures no durations. Owner stays are `instance_join` rows with a valid
+/// `left_at` (never a made-up length).
 pub fn read_vrcnext_presence(db: &Connection, person: &str, now: i64, _currently_online: bool) -> ExternalPresence {
     let mut res = ExternalPresence::default();
-    let mut uptime_spans: Vec<Interval> = Vec::new();
-    let mut person_first_seen: Option<i64> = None;
-    let mut bump_person_first = |ts: i64| {
-        if ts > 0 && ts <= now + 300 {
-            person_first_seen = Some(person_first_seen.map_or(ts, |e| e.min(ts)));
-        }
-    };
+    let mut rows_at: Vec<i64> = Vec::new();
+    let mut person_ev = PersonEvidence::default();
 
-    if let Ok(mut q) = db.prepare(
-        "SELECT friend_id, timestamp, type FROM friend_events WHERE type IN ('friend_online', 'friend_offline') ORDER BY timestamp ASC", // i18n: not shown (SQL)
-    ) {
+    if row_times(db, "friend_events", "timestamp", &mut rows_at) {
         res.had_any_table = true;
-        let mut by_user: HashMap<String, Vec<PresenceEvent>> = HashMap::new();
-        if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?, text_col(r, 2)?))) {
-            for (uid, at_str, kind) in rows.flatten() {
-                let Some(at) = crate::launcher_feed::seconds(&at_str) else { continue };
-                if uid == person {
-                    bump_person_first(at);
-                }
-                by_user.entry(uid).or_default().push(PresenceEvent {
-                    at,
-                    online: kind == "friend_online",
-                    duration_secs: None,
-                });
-            }
-        }
-        for (uid, events) in by_user {
-            let ivs = events_to_intervals(&events, now, false);
-            if uid == person {
-                if let Some(first) = ivs.first() {
-                    bump_person_first(first.start);
-                }
-                res.friend_intervals.extend(ivs.iter().copied());
-            }
-            uptime_spans.extend(ivs);
+    }
+    if let Ok(mut q) = db.prepare(
+        "SELECT timestamp, type FROM friend_events WHERE friend_id = ?1 AND type IN ('friend_online', 'friend_offline')", // i18n: not shown (SQL)
+    ) {
+        if let Ok(rows) = q.query_map([person], |r| Ok((text_col(r, 0)?, text_col(r, 1)?))) {
+            let mut events: Vec<PresenceEvent> = rows
+                .flatten()
+                .filter_map(|(at_str, kind)| {
+                    recorded_at(&at_str).map(|at| PresenceEvent { at, online: kind == "friend_online", duration_secs: None })
+                })
+                .collect();
+            person_ev = person_evidence(&mut events, now);
         }
     }
 
     if let Ok(mut q) = db.prepare(
-        "SELECT timestamp, left_at FROM events WHERE type = 'instance_join' ORDER BY timestamp ASC", // i18n: not shown (SQL)
+        "SELECT timestamp, left_at FROM events WHERE type = 'instance_join'", // i18n: not shown (SQL)
     ) {
         res.had_any_table = true;
         if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?))) {
             for (start_str, left_str) in rows.flatten() {
-                let Some(start) = crate::launcher_feed::seconds(&start_str) else { continue };
-                if start > now + 300 {
-                    continue;
-                }
-                // Only count visits with an explicit valid exit timestamp (never fabricate 20 minutes).
-                let Some(left) = crate::launcher_feed::seconds(&left_str).filter(|&l| l > start) else {
-                    continue;
-                };
+                let Some(start) = recorded_at(&start_str).filter(|&s| s <= now) else { continue };
+                // Only visits with an explicit valid exit (never a made-up 20 minutes).
+                let Some(left) = recorded_at(&left_str).filter(|&l| l > start) else { continue };
                 let end = left.min(start + MAX_PAIRED_SESSION_SECS).min(now);
                 if end - start >= MIN_SESSION_SECS {
-                    let iv = Interval::new(start, end);
-                    res.owner_intervals.push(iv);
-                    uptime_spans.push(iv);
+                    res.owner_intervals.push(Interval::new(start, end));
                 }
             }
         }
     }
 
-    res.friend_intervals = merge_intervals(res.friend_intervals, 0);
-    res.owner_intervals = merge_intervals(res.owner_intervals, 0);
-    let uptime = merge_intervals(uptime_spans, 0);
-
-    res.earliest = person_first_seen;
-    if let Some(first) = person_first_seen {
-        let mut f_obs = clip_intervals(&uptime, first, now);
-        f_obs.extend(res.friend_intervals.iter().copied());
-        res.friend_observed = merge_intervals(f_obs, 0);
-    }
-
-    if let (Some(first_o), Some(last_o)) = (res.owner_intervals.first(), res.owner_intervals.last()) {
-        let mut o_obs = clip_intervals(&uptime, first_o.start, last_o.end.min(now));
-        o_obs.extend(res.owner_intervals.iter().copied());
-        res.owner_observed = merge_intervals(o_obs, 0);
-    }
-
-    res
+    finish_external(res, rows_at, Vec::new(), &person_ev, now)
 }
 
 /// Loads and merges all local presence data (N4N0 store + VRCX + VRCX-0 + VRCNext) for `account` and `person`.
@@ -1060,7 +1133,7 @@ pub fn load_raw_presence(
             let (f_sp_on, f_sp_obs, f_sp_first) = read_store_spans(&db, person);
             let f_events = read_store_events(&db, person, None);
             let f_ev_ivs = events_to_intervals(&f_events, now, friend_currently_online);
-            if f_sp_first.is_some() || !f_sp_obs.is_empty() || !f_ev_ivs.is_empty() {
+            if !f_sp_obs.is_empty() || !f_ev_ivs.is_empty() {
                 sources.n4n0 = true;
             }
             bump_earliest(f_sp_first);
@@ -1075,9 +1148,6 @@ pub fn load_raw_presence(
             let (o_sp_on, o_sp_obs, _o_sp_first) = read_store_spans(&db, account);
             let o_events = read_store_events(&db, account, None);
             let o_ev_ivs = events_to_intervals(&o_events, now, owner_currently_online);
-            if !o_sp_obs.is_empty() || !o_ev_ivs.is_empty() {
-                sources.n4n0 = true;
-            }
             owner_obs_all.extend(o_sp_obs);
             owner_obs_all.extend(o_ev_ivs.iter().copied());
             owner_all.extend(o_sp_on);
@@ -1090,15 +1160,27 @@ pub fn load_raw_presence(
     for (variant, path) in vrchat_accounts::vrcx_dbs() {
         if let Some(db) = vrchat_accounts::open(&path) {
             let ext = read_vrcx_presence(&db, Some(account), &prefix, person, now, friend_currently_online);
-            let contributed = !ext.friend_intervals.is_empty()
-                || !ext.friend_observed.is_empty()
-                || !ext.owner_intervals.is_empty()
-                || ext.earliest.is_some();
-            if contributed {
+            // Named as a source only when it holds something of this friend (owner history alone is no source of theirs).
+            if !ext.friend_observed.is_empty() {
                 match variant {
                     VrcxVariant::Vrcx => sources.vrcx = true,
                     VrcxVariant::Vrcx0 => sources.vrcx0 = true,
                 }
+            }
+            friend_all.extend(ext.friend_intervals);
+            friend_obs_all.extend(ext.friend_observed);
+            owner_all.extend(ext.owner_intervals);
+            owner_obs_all.extend(ext.owner_observed);
+            bump_earliest(ext.earliest);
+        }
+    }
+
+    // 3. VRCNext (read-only, strictly resolved to primary `VRCNData.db` or secondary `{account}_VRCNData.db`).
+    if let Some(dir) = vrchat_accounts::vrcnext_dir() {
+        if let Some(db_path) = vrchat_accounts::vrcnext_db_for_account(&dir, account) {
+            if let Some(db) = vrchat_accounts::open(&db_path) {
+                let ext = read_vrcnext_presence(&db, person, now, friend_currently_online);
+                sources.vrcnext = !ext.friend_observed.is_empty();
                 friend_all.extend(ext.friend_intervals);
                 friend_obs_all.extend(ext.friend_observed);
                 owner_all.extend(ext.owner_intervals);
@@ -1108,39 +1190,29 @@ pub fn load_raw_presence(
         }
     }
 
-    // 3. VRCNext (read-only, strictly resolved to primary `VRCNData.db` or secondary `{account}_VRCNData.db`).
-    if let Some(dir) = vrchat_accounts::vrcnext_dir() {
-        if let Some(db_path) = vrchat_accounts::vrcnext_db_for_account(&dir, account) {
-            if let Some(db) = vrchat_accounts::open(&db_path) {
-                let ext = read_vrcnext_presence(&db, person, now, friend_currently_online);
-                let contributed = !ext.friend_intervals.is_empty()
-                    || !ext.friend_observed.is_empty()
-                    || !ext.owner_intervals.is_empty()
-                    || ext.earliest.is_some();
-                if contributed {
-                    sources.vrcnext = true;
-                    friend_all.extend(ext.friend_intervals);
-                    friend_obs_all.extend(ext.friend_observed);
-                    owner_all.extend(ext.owner_intervals);
-                    owner_obs_all.extend(ext.owner_observed);
-                    bump_earliest(ext.earliest);
-                }
-            }
-        }
-    }
-
+    let friend_observed = merge_intervals(friend_obs_all, 0);
     PersonPresenceRaw {
         friend_sessions: merge_intervals(friend_all, 0),
-        friend_observed: merge_intervals(friend_obs_all, 0),
+        // A friend never observed has no "since" (else the aggregation would take everything after it as observed).
+        earliest_known: earliest.filter(|_| !friend_observed.is_empty()),
+        friend_observed,
         owner_sessions: merge_intervals(owner_all, 0),
         owner_observed: merge_intervals(owner_obs_all, 0),
-        earliest_known: earliest,
         sources,
     }
 }
 
 /// Resolves this computer's local UTC offset in seconds at Unix timestamp `ts` (DST-accurate).
 pub fn local_utc_offset_secs(ts: i64) -> i32 {
+    // `time` refuses the local offset in a process with several threads on macOS and Linux (`localtime_r` is not
+    // thread-safe there), which would put every cell of a Mac's heatmap in UTC; chrono reads the zone itself.
+    #[cfg(not(windows))]
+    {
+        use chrono::{Offset, TimeZone};
+        if let chrono::LocalResult::Single(t) = chrono::Local.timestamp_opt(ts, 0) {
+            return t.offset().fix().local_minus_utc();
+        }
+    }
     let fallback = || time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
     time::OffsetDateTime::from_unix_timestamp(ts)
         .ok()
@@ -2457,5 +2529,193 @@ mod tests {
         assert!(full.weighted_recent);
         assert!(!full.friend.is_observed(0, 4), "early morning 04:00 is unobserved in sample fixture");
         assert!(full.friend.is_observed(0, 10) && full.friend.share_at(0, 10) == 0, "mid-morning 10:00 is observed zero");
+    }
+
+    /// RFC 3339 text for a test row (VRCX writes milliseconds and `Z`).
+    fn iso(ts: i64) -> String {
+        let t = time::OffsetDateTime::from_unix_timestamp(ts).unwrap();
+        format!("{}Z", t.format(time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].000")).unwrap())
+    }
+
+    /// A VRCX database for `ME` in memory: `transitions` are `(user, at, "Online"|"Offline", time_ms)`, `busy` are times
+    /// of other real-time rows (a friend's place changing), as a running VRCX writes them.
+    fn vrcx_db(transitions: &[(&str, i64, &str, i64)], busy: &[i64]) -> (Connection, String) {
+        let db = Connection::open_in_memory().unwrap();
+        let p = vrchat_accounts::vrcx_table_prefix(ME);
+        db.execute_batch(&format!(
+            "CREATE TABLE \"{p}_feed_online_offline\" (id INTEGER PRIMARY KEY, created_at TEXT, user_id TEXT, type TEXT, time INTEGER);
+             CREATE TABLE \"{p}_feed_gps\" (id INTEGER PRIMARY KEY, created_at TEXT, user_id TEXT);"
+        ))
+        .unwrap();
+        for (user, at, kind, ms) in transitions {
+            db.execute(
+                &format!("INSERT INTO \"{p}_feed_online_offline\" (created_at, user_id, type, time) VALUES (?1, ?2, ?3, ?4)"),
+                params![iso(*at), user, kind, ms],
+            )
+            .unwrap();
+        }
+        for at in busy {
+            db.execute(&format!("INSERT INTO \"{p}_feed_gps\" (created_at, user_id) VALUES (?1, ?2)"), params![iso(*at), BOB]).unwrap();
+        }
+        (db, p)
+    }
+
+    fn every(from: i64, to: i64, step: i64) -> Vec<i64> {
+        (0..).map(|i| from + i * step).take_while(|&t| t <= to).collect()
+    }
+
+    fn raw_of(ext: &ExternalPresence) -> PersonPresenceRaw {
+        PersonPresenceRaw {
+            friend_sessions: ext.friend_intervals.clone(),
+            friend_observed: ext.friend_observed.clone(),
+            owner_sessions: ext.owner_intervals.clone(),
+            owner_observed: ext.owner_observed.clone(),
+            earliest_known: ext.earliest,
+            sources: Sources { vrcx: true, ..Default::default() },
+        }
+    }
+
+    #[test]
+    fn recorded_times_parse_every_fraction_length_and_never_a_bare_date() {
+        let base = utc(2026, 12, 10, 5, 6) + 41;
+        assert_eq!(recorded_at("2026-12-10T05:06:41.388Z"), Some(base), "VRCX");
+        assert_eq!(recorded_at("2026-12-10T05:06:41.4509415Z"), Some(base), "VRCNext writes seven digits");
+        assert_eq!(recorded_at("2026-12-10T05:06:41.450941500+00:00"), Some(base), "VRCX-0 writes nine");
+        assert_eq!(recorded_at("2026-12-10T06:06:41.450941+01:00"), Some(base));
+        assert_eq!(recorded_at("2026-12-10"), None, "a date alone would land at a made-up midnight");
+        assert_eq!(recorded_at("2026-12-10 05:06:41"), None);
+        assert_eq!(recorded_at(""), None);
+    }
+
+    /// Live read (batch 1211): one friend stayed in VRChat for 112 hours; VRCX capped the session at 24 h from its end and
+    /// VRCNext at 24 h from its start, so the two imports together said 48 h. Both now say the whole session, once.
+    #[test]
+    fn one_long_session_in_two_recorders_counts_once_and_whole() {
+        let t0 = utc(2026, 11, 2, 0, 0);
+        let len = 112 * 3600;
+        let busy = every(t0 - 3600, t0 + len + 3600, 1800);
+        let now = t0 + len + 7200;
+        let (db, p) = vrcx_db(&[(ALICE, t0, "Online", 0), (ALICE, t0 + len, "Offline", len * 1000)], &busy);
+        let vrcx = read_vrcx_presence(&db, Some(ME), &p, ALICE, now, false);
+        assert_eq!(vrcx.friend_intervals, vec![Interval::new(t0, t0 + len)], "VRCX measured all 112 hours itself");
+
+        let next = Connection::open_in_memory().unwrap();
+        next.execute_batch(
+            "CREATE TABLE friend_events (id INTEGER PRIMARY KEY, timestamp TEXT, friend_id TEXT, type TEXT);
+             CREATE TABLE events (id INTEGER PRIMARY KEY, timestamp TEXT, left_at TEXT, type TEXT);",
+        )
+        .unwrap();
+        for (at, kind, who) in [(t0 + 5, "friend_online", ALICE), (t0 + len + 10, "friend_offline", ALICE)]
+            .into_iter()
+            .chain(busy.iter().map(|&t| (t, "friend_gps", BOB)))
+        {
+            next.execute("INSERT INTO friend_events (timestamp, friend_id, type) VALUES (?1, ?2, ?3)", params![iso(at), who, kind]).unwrap();
+        }
+        let vrcnext = read_vrcnext_presence(&next, ALICE, now, false);
+        assert_eq!(vrcnext.friend_intervals, vec![Interval::new(t0 + 5, t0 + len + 10)], "VRCNext ran throughout: no cap either");
+
+        let mut raw = raw_of(&vrcx);
+        raw.friend_sessions = merge_intervals([vrcx.friend_intervals.clone(), vrcnext.friend_intervals.clone()].concat(), 0);
+        raw.friend_observed = merge_intervals([vrcx.friend_observed.clone(), vrcnext.friend_observed.clone()].concat(), 0);
+        let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, now, &|_| 0);
+        assert_eq!(hm.session_count, 1);
+        assert!((hm.friend_hours - (len + 10) as f32 / 3600.0).abs() < 0.01, "once and whole, got {} h", hm.friend_hours);
+    }
+
+    /// VRCX was silent for five hours (closed): that stretch is unknown, never offline and never online, even though an
+    /// Online before it and an Offline after it pair up. What VRCX measured after its restart is online.
+    #[test]
+    fn a_recorder_silence_is_no_data_and_a_restart_keeps_what_it_measured() {
+        let t0 = utc(2026, 11, 2, 0, 0); // a Monday
+        let now = t0 + 2 * 86_400;
+        let mut busy = every(t0, t0 + 2 * 3600, 1200);
+        busy.extend(every(t0 + 7 * 3600, t0 + 10 * 3600, 1200));
+        let (db, p) = vrcx_db(&[(ALICE, t0 + 3600, "Online", 0), (ALICE, t0 + 8 * 3600, "Offline", 3600 * 1000)], &busy);
+        let ext = read_vrcx_presence(&db, Some(ME), &p, ALICE, now, false);
+        assert_eq!(
+            ext.friend_intervals,
+            vec![Interval::new(t0 + 3600, t0 + 2 * 3600), Interval::new(t0 + 7 * 3600, t0 + 8 * 3600)]
+        );
+        assert_eq!(ext.friend_observed, vec![Interval::new(t0 + 3600, t0 + 2 * 3600), Interval::new(t0 + 7 * 3600, t0 + 10 * 3600)]);
+        let hm = aggregate_with_tz(ALICE, &raw_of(&ext), Period::Days7, now, &|_| 0);
+        assert!(!hm.friend.is_observed(0, 0), "before the friend was first seen");
+        assert_eq!(hm.friend.share_at(0, 1), 100);
+        for h in 2..7 {
+            assert!(!hm.friend.is_observed(0, h), "VRCX was closed at {h}:00: no data, not 0%");
+        }
+        assert_eq!(hm.friend.share_at(0, 7), 100, "measured after the restart");
+        assert!(hm.friend.is_observed(0, 9) && hm.friend.share_at(0, 9) == 0, "VRCX running, friend offline: a real 0%");
+        assert!((hm.friend_hours - 2.0).abs() < 0.01);
+    }
+
+    /// An Online followed by another Online: the Offline between was missed, so when the friend left is unknown. That
+    /// stretch is no data for this friend (not hours of made-up play, not hours of made-up absence).
+    #[test]
+    fn a_missed_offline_leaves_that_stretch_unknown_for_that_friend() {
+        let t0 = utc(2026, 11, 2, 0, 0);
+        let now = t0 + 2 * 86_400;
+        let busy = every(t0, t0 + 10 * 3600, 1200);
+        let (db, p) = vrcx_db(
+            &[(ALICE, t0 + 3600, "Online", 0), (ALICE, t0 + 5 * 3600, "Online", 0), (ALICE, t0 + 6 * 3600, "Offline", 3600 * 1000)],
+            &busy,
+        );
+        let ext = read_vrcx_presence(&db, Some(ME), &p, ALICE, now, false);
+        assert_eq!(ext.friend_intervals, vec![Interval::new(t0 + 5 * 3600, t0 + 6 * 3600)]);
+        let hm = aggregate_with_tz(ALICE, &raw_of(&ext), Period::Days7, now, &|_| 0);
+        for h in 1..5 {
+            assert!(!hm.friend.is_observed(0, h), "{h}:00 is unknown for this friend");
+        }
+        assert_eq!(hm.friend.share_at(0, 5), 100);
+        assert!(hm.friend.is_observed(0, 7) && hm.friend.share_at(0, 7) == 0);
+    }
+
+    /// A friend with no history of their own gets nothing from the owner's history: no "since", no source, no cells.
+    #[test]
+    fn owner_history_alone_says_nothing_about_a_friend() {
+        let t0 = utc(2026, 11, 2, 0, 0);
+        let (db, p) = vrcx_db(&[(BOB, t0, "Online", 0), (BOB, t0 + 3600, "Offline", 3600 * 1000)], &every(t0, t0 + 7200, 600));
+        let ext = read_vrcx_presence(&db, Some(ME), &p, ALICE, t0 + 86_400, false);
+        assert!(ext.friend_intervals.is_empty() && ext.friend_observed.is_empty() && ext.earliest.is_none());
+        let hm = aggregate_with_tz(ALICE, &raw_of(&ext), Period::Days7, t0 + 86_400, &|_| 0);
+        assert!((0..7).all(|d| (0..24).all(|h| !hm.friend.is_observed(d, h))));
+        assert_eq!(hm.collecting_since, None);
+    }
+
+    /// Weeks with a 25-hour or a 23-hour Sunday (Europe/Paris): the repeated 02:00 hour holds two observed hours, the
+    /// skipped one none, so a share there is still a share of observed time.
+    #[test]
+    fn daylight_saving_weeks_observe_the_repeated_hour_twice_and_the_skipped_hour_never() {
+        let fall_switch = utc(2026, 10, 25, 1, 0);
+        let paris_fall = move |ts: i64| if ts < fall_switch { 7200 } else { 3600 };
+        let (start, end) = (utc(2026, 10, 18, 22, 0), utc(2026, 10, 25, 23, 0)); // local Mon 00:00 .. next Mon 00:00
+        let raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(utc(2026, 10, 25, 0, 0), utc(2026, 10, 25, 1, 0))], // the first 02:00
+            friend_observed: vec![Interval::new(start, end)],
+            earliest_known: Some(start),
+            ..Default::default()
+        };
+        let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, end, &paris_fall);
+        assert_eq!(hm.friend.observed_minutes_at(6, 2), 120);
+        assert_eq!(hm.friend.share_at(6, 2), 50, "online in one of the two observed 02:00 hours");
+        assert_eq!(hm.friend.observed_minutes_at(6, 1), 60);
+        assert_eq!(hm.friend.observed_minutes_at(0, 0), 60);
+        let total: u32 = hm.friend.observed_minutes.iter().sum();
+        assert_eq!(total, 169 * 60, "a 25-hour Sunday");
+
+        let spring_switch = utc(2026, 3, 29, 1, 0);
+        let paris_spring = move |ts: i64| if ts < spring_switch { 3600 } else { 7200 };
+        let (start, end) = (utc(2026, 3, 22, 23, 0), utc(2026, 3, 29, 22, 0));
+        let raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(utc(2026, 3, 29, 0, 30), utc(2026, 3, 29, 1, 30))],
+            friend_observed: vec![Interval::new(start, end)],
+            earliest_known: Some(start),
+            ..Default::default()
+        };
+        let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, end, &paris_spring);
+        assert!(!hm.friend.is_observed(6, 2), "02:00 does not exist that Sunday");
+        assert_eq!(hm.friend.share_at(6, 1), 50);
+        assert_eq!(hm.friend.share_at(6, 3), 50);
+        let total: u32 = hm.friend.observed_minutes.iter().sum();
+        assert_eq!(total, 167 * 60, "a 23-hour Sunday");
     }
 }

@@ -4083,36 +4083,36 @@ fn kit_free_pose_carry_works_with_n4n0_disabled_and_go_vrcemote_alias() {
 }
 
 #[test]
-fn failed_pose_carry_rolls_back_to_neutral_and_emits_one_warning_notice() {
+fn a_failed_pose_carry_says_so_once_and_never_stands_the_player_up() {
     let (t, n, vrchat) = n4n0_on_avatar(nirvash_tree("avtr_src"));
     n.on_parameter("SittingAnim", &OscValue::Int(52));
     n.on_avatar("avtr_dst".into());
     let (_, query) = self::vrchat(nirvash_tree("avtr_dst"));
     t.set_vrchat_query(query);
     n.refresh_avatar(Some("avtr_dst".into()), HashMap::new(), 0);
-    // Intentionally never echo SittingAnim=52 back -> driver retries, fails, rolls back SittingAnim=0, emits 1 warning.
+    // Intentionally never echo SittingAnim=52 back -> driver retries, fails, emits 1 warning and undoes nothing.
     let mut all_writes = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(6);
     while Instant::now() < deadline {
         all_writes.extend(received(&vrchat, Duration::from_millis(120)));
-        if t.notices().iter().any(|(k, m)| *k == NoticeKind::Warning && m.contains("reset to neutral")) {
+        if t.notices().iter().any(|(k, m)| *k == NoticeKind::Warning && m.contains("Could not fully restore your pose")) {
             break;
         }
     }
     assert!(
-        t.notices().iter().any(|(k, m)| *k == NoticeKind::Warning && m.contains("reset to neutral")),
+        t.notices().iter().any(|(k, m)| *k == NoticeKind::Warning && m.contains("Could not fully restore your pose")),
         "expected one warning notice on rollback; notices={:?}, writes={all_writes:?}",
         t.notices()
     );
     assert_eq!(
-        t.notices().iter().filter(|(k, m)| *k == NoticeKind::Warning && m.contains("reset to neutral")).count(),
+        t.notices().iter().filter(|(k, m)| *k == NoticeKind::Warning && m.contains("Could not fully restore your pose")).count(),
         1,
         "must report failure once"
     );
     all_writes.extend(received(&vrchat, Duration::from_millis(200)));
     assert!(
-        all_writes.contains(&(parameter("SittingAnim"), OscType::Int(0))),
-        "must roll back SittingAnim to 0 on failure: {all_writes:?}"
+        !all_writes.contains(&(parameter("SittingAnim"), OscType::Int(0))),
+        "a failed carry must not stand the player up: {all_writes:?}"
     );
     t.shutdown(&n);
 }

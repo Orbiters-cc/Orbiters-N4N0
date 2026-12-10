@@ -404,9 +404,13 @@ impl AnimatorSim {
             return false;
         };
         let changed = slot.assign_osc(value);
-        let cloned = slot.clone();
-        let echoed = self.expr_val_to_osc(&anim_name, &cloned);
-        self.pending_echoes.push((ext_param.to_string(), echoed));
+        // VRChat sends a parameter's value over OSC "as it changes" (docs.vrchat.com, OSC Avatar Parameters): a write
+        // that leaves the value as it was is not sent back.
+        if changed {
+            let cloned = slot.clone();
+            let echoed = self.expr_val_to_osc(&anim_name, &cloned);
+            self.pending_echoes.push((ext_param.to_string(), echoed));
+        }
         changed
     }
 
@@ -1619,4 +1623,136 @@ fn simulator_owner_exact_scenario_gogoloco_beyond_go_vrcemote_to_gogoloco_1_8_3_
     );
     assert!(sim_b.param_bool("Go/PosePlaySpace"));
     assert_eq!(sim_b.param_i32("VRCEmote"), 0);
+}
+
+/// The nominal case as it runs in the app, not as the other tests seed it: the target's schema comes from VRChat's
+/// config file alone, the driver knows only what VRChat sent since `/avatar/change` (no dump of every value), VRChat
+/// sends a value only when it changes, the new avatar's animator starts at the switch (its init runs while the carry
+/// waits), and the game runs at `frame_ms` (a busy instance: 30 fps). The pose and the height must be there, first try,
+/// and within the time a person waits for it.
+fn nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms: u64, in_vr: bool) -> (u64, AnimatorSim) {
+    let root = fixture();
+    let mut sim_a = gogo_sim_for(
+        &root,
+        "gogoloco_1_8_6_beyond",
+        false,
+        BTreeMap::from([("VRCEmote".to_string(), "Go/VRCEmote".to_string())]),
+    );
+    let mut machine = PoseCarryMachine::default();
+    let mut now = Instant::now();
+    let _ = machine.on_local_osc_config("avtr_a", &sim_a.osc_schema(), now);
+    // 1.5 s after the source avatar loaded the app read its values through OSCQuery (`refresh_avatar_for`): every
+    // parameter's value is known, `Go/Stationary = false` included.
+    let schema_a = sim_a.osc_schema();
+    let _ = machine.on_avatar_parameters(Some("avtr_a"), &schema_a.writable_names(), &sim_a.osc_values(), now);
+    assert_eq!(machine.current_system().map(|s| s.id.as_str()), Some("gogoloco_1_8_6_beyond"));
+
+    // Sit (crossed legs) and float up, through the menu, at human pace; N4N0 hears what VRChat sends.
+    let mut feed = |sim: &mut AnimatorSim, machine: &mut PoseCarryMachine, now: Instant| {
+        for (p, v) in sim.drain_echoes() {
+            let _ = machine.on_incoming_parameter(&p, &v, now);
+        }
+    };
+    for (param, value, after_ms) in [
+        ("Go/VRCEmote", OscValue::Int(246), 300u64),
+        ("Go/VRCEmote", OscValue::Int(0), 1500),
+        ("Go/VRCEmote", OscValue::Int(125), 0),
+        ("Go/Float", OscValue::Float(0.55), 600),
+        ("Go/VRCEmote", OscValue::Int(0), 2000),
+    ] {
+        sim_a.receive_osc(param, &value);
+        let mut left = after_ms;
+        while left > 0 {
+            sim_a.step(frame_ms as f32 / 1000.0);
+            now += Duration::from_millis(frame_ms);
+            left = left.saturating_sub(frame_ms);
+            feed(&mut sim_a, &mut machine, now);
+        }
+        feed(&mut sim_a, &mut machine, now);
+    }
+    assert!(active_gogo_pose_state(&sim_a), "the source avatar sits");
+
+    // Switch: the new avatar (stock VRCEmote) loads and its animator starts now.
+    now += Duration::from_millis(frame_ms);
+    let switched_at = now;
+    machine.on_avatar_switch("avtr_b", true, now);
+    let mut sim_b = AnimatorSim::load(&root, fixture_id_for("gogoloco_1_8_3"), false, 1.5);
+    let mut playback = PosePlayback::default();
+    let mut plan_started = false;
+    if let CarryAction::Apply(plan) = machine.on_local_osc_config("avtr_b", &sim_b.osc_schema(), now) {
+        playback.start_with_values(&plan, machine.live_values(), now);
+        plan_started = true;
+    }
+    let mut outcome = None;
+    let mut done_at = None;
+    // Up to 6 s of game time; the OSCQuery read comes at AVATAR_SETTLE (1.5 s) when nothing was sent before.
+    let mut oscquery_done = false;
+    while now < switched_at + Duration::from_secs(6) {
+        sim_b.step(frame_ms as f32 / 1000.0);
+        now += Duration::from_millis(frame_ms);
+        let mut echoes = sim_b.drain_echoes();
+        // In a headset the head moves all the time: VRChat sends `Upright` (a built-in) every frame from the switch on,
+        // so the carry starts from the config file and these, before the app's OSCQuery read.
+        if in_vr {
+            let wobble = 0.97 + 0.01 * ((now.saturating_duration_since(switched_at).as_millis() / frame_ms as u128) % 3) as f32;
+            echoes.push(("Upright".to_string(), OscValue::Float(wobble)));
+        }
+        for (p, v) in echoes {
+            playback.observe_at(&p, &v, now);
+            if let CarryAction::Apply(plan) = machine.on_incoming_parameter(&p, &v, now) {
+                playback.start_with_values(&plan, machine.live_values(), now);
+                plan_started = true;
+            }
+        }
+        if !plan_started && !oscquery_done && now >= switched_at + Duration::from_millis(1500) {
+            oscquery_done = true;
+            let schema = sim_b.osc_schema();
+            if let CarryAction::Apply(plan) =
+                machine.on_avatar_parameters(Some("avtr_b"), &schema.writable_names(), &sim_b.osc_values(), now)
+            {
+                playback.start_with_values(&plan, machine.live_values(), now);
+                plan_started = true;
+            }
+        }
+        if !plan_started {
+            if let CarryAction::Apply(plan) = machine.tick(now) {
+                playback.start_with_values(&plan, machine.live_values(), now);
+                plan_started = true;
+            }
+        }
+        let tick = playback.step_with_events(now);
+        for m in tick.messages {
+            sim_b.receive_osc(&m.param, &m.value);
+        }
+        if let Some(o) = tick.outcome {
+            outcome = Some(o);
+            done_at = Some(now);
+            break;
+        }
+    }
+    assert!(matches!(outcome, Some(DriverOutcome::Verified { .. })), "outcome {outcome:?} at {frame_ms} ms frames");
+    sim_b.advance_ms(600);
+    assert!(active_gogo_pose_state(&sim_b), "the new avatar sits: {}", sim_b.layer_state_name("Poses"));
+    assert!((sim_b.param_f32("Go/Float") - 0.55).abs() < 0.03, "height {:.3}", sim_b.param_f32("Go/Float"));
+    assert_eq!(sim_b.param_i32("VRCEmote"), 0, "no button left held");
+    (done_at.unwrap().saturating_duration_since(switched_at).as_millis() as u64, sim_b)
+}
+
+#[test]
+fn nominal_gogo_to_gogo_carry_works_first_time_at_60_and_30_fps_with_only_what_vrchat_sends() {
+    let (ms60, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(16, false);
+    let (ms30, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(33, false);
+    println!("desktop: carry finished {ms60} ms (60 fps) / {ms30} ms (30 fps) after /avatar/change");
+    assert!(ms60 <= 4000 && ms30 <= 4000, "too slow: {ms60} / {ms30} ms");
+}
+
+/// The same in a headset, where VRChat's built-ins flow from the first frame: the carry starts before OSCQuery is read,
+/// knowing only what VRChat sent. Values it carries that the new avatar already has (`Go/Stationary = false`) are never
+/// echoed, and must not make the carry fail.
+#[test]
+fn nominal_gogo_to_gogo_carry_works_first_time_in_vr_before_oscquery() {
+    let (ms90, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(11, true);
+    let (ms30, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(33, true);
+    println!("VR: carry finished {ms90} ms (90 fps) / {ms30} ms (30 fps) after /avatar/change");
+    assert!(ms90 <= 3000 && ms30 <= 3000, "too slow: {ms90} / {ms30} ms");
 }

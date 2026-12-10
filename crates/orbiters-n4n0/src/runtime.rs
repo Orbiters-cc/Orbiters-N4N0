@@ -1474,7 +1474,7 @@ impl N4n0 {
             pose_traces.extend(rt.pose_carry.drain_traces());
             if let Some(locomotion::DriverOutcome::Failed { target_system_name, .. }) = pose_tick.outcome {
                 pose_failed_notice = Some(tr!(
-                    "Could not restore your pose on {system}: reset to neutral.",
+                    "Could not fully restore your pose on {system}.",
                     system = target_system_name
                 ));
             }

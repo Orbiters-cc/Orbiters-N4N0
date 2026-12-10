@@ -447,6 +447,9 @@ impl PosePlayback {
             tr.elapsed_ms = Some(now.saturating_duration_since(run.started_at).as_millis() as u64);
             for (p, v) in &step.sends {
                 run.sent_recently.insert(p.clone(), (v.clone(), now));
+                // VRChat sends a value only when it changes: what it never told us since the switch, it now holds as
+                // written (an echo, or a driver of the avatar's overriding it, replaces this as it comes).
+                run.observed.entry(p.clone()).or_insert_with(|| v.clone());
                 tr.params.push(TraceParam::from_osc(p, v));
                 tick.messages.push(ScheduledMessage {
                     delay_ms: 0,
@@ -521,6 +524,7 @@ impl PosePlayback {
                 tr.elapsed_ms = Some(now.saturating_duration_since(run.started_at).as_millis() as u64);
                 for (p, v) in &step.sends {
                     run.sent_recently.insert(p.clone(), (v.clone(), now));
+                    run.observed.entry(p.clone()).or_insert_with(|| v.clone());
                     tr.params.push(TraceParam::from_osc(p, v));
                     tick.messages.push(ScheduledMessage {
                         delay_ms: 0,
@@ -554,31 +558,26 @@ impl PosePlayback {
             reason,
         });
 
-        let mut rb_steps = std::mem::take(&mut run.rollback);
-        // If we were holding a button down and rollback doesn't already release it first, release it.
+        // What failed is said once; nothing else is undone. The plan's `rollback` (a reset emote, the pose index to 0,
+        // stationary off) would stand the player up, and whatever part of the pose did take (the pose without its
+        // height, an echo that was only late) is closer to what they had than standing: only a button we hold is let go.
+        run.rollback.clear();
+        let mut rb_steps: Vec<CarryStep> = Vec::new();
         if let Some((btn_param, btn_val)) = run.held.take() {
-            let already = rb_steps
-                .first()
-                .is_some_and(|s| s.sends.iter().any(|(p, _)| p == &btn_param));
-            if !already {
-                let release_val = match btn_val {
-                    OscValue::Bool(_) => OscValue::Bool(false),
-                    OscValue::Float(_) => OscValue::Float(0.0),
-                    _ => OscValue::Int(0),
-                };
-                rb_steps.insert(
-                    0,
-                    CarryStep {
-                        label: "release_held".into(),
-                        sends: vec![(btn_param, release_val)],
-                        holds_button: None,
-                        min_hold_ms: 50,
-                        expect: None,
-                        expect_timeout_ms: 0,
-                        max_retries: 0,
-                    },
-                );
-            }
+            let release_val = match btn_val {
+                OscValue::Bool(_) => OscValue::Bool(false),
+                OscValue::Float(_) => OscValue::Float(0.0),
+                _ => OscValue::Int(0),
+            };
+            rb_steps.push(CarryStep {
+                label: "release_held".into(),
+                sends: vec![(btn_param, release_val)],
+                holds_button: None,
+                min_hold_ms: 50,
+                expect: None,
+                expect_timeout_ms: 0,
+                max_retries: 0,
+            });
         }
         if rb_steps.is_empty() {
             self.run = None;

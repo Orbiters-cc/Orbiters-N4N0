@@ -234,7 +234,7 @@ fn cross_system_height_converts_in_meters_for_gogoloco_wetcat_and_nirvash() {
 }
 
 #[test]
-fn driver_retries_then_rolls_back_to_neutral_on_readback_timeout() {
+fn driver_retries_then_fails_without_standing_up_when_the_avatar_refuses_the_pose() {
     let cat = Catalog::shipped();
     let schema = schema_of(&["SittingAnim", "PlaySpace", "PoseSpace", "Locomotion"]);
     let det = cat.detect_all(&schema).remove(0);
@@ -275,10 +275,15 @@ fn driver_retries_then_rolls_back_to_neutral_on_readback_timeout() {
 
     let mut sent = Vec::new();
     let mut failed_outcome = None;
-    // Never feed any OSC read-back echo -> must retry, fail once, and send neutral rollback (SittingAnim=0, PlaySpace=0).
+    // The avatar answers every SittingAnim write with 0 (its own driver refuses the pose) -> must retry, fail once,
+    // and never stand the player up itself (no SittingAnim=0 sent by N4N0).
     for _ in 0..400 {
         let tick = pb.step_with_events(now);
+        let refused = tick.messages.iter().any(|m| m.param == "SittingAnim");
         sent.extend(tick.messages);
+        if refused {
+            pb.observe_at("SittingAnim", &OscValue::Int(0), now + Duration::from_millis(20));
+        }
         if let Some(o) = tick.outcome {
             failed_outcome = Some(o);
         }
@@ -294,8 +299,12 @@ fn driver_retries_then_rolls_back_to_neutral_on_readback_timeout() {
     let sit_sends = sent.iter().filter(|m| m.param == "SittingAnim" && m.value == OscValue::Int(52)).count();
     assert!(sit_sends >= 2, "expected at least one retry before rollback, got {sit_sends}");
     assert!(
-        sent.iter().any(|m| m.param == "SittingAnim" && m.value == OscValue::Int(0)),
-        "rollback must reset SittingAnim to 0: {sent:?}"
+        !sent.iter().any(|m| m.param == "SittingAnim" && m.value == OscValue::Int(0)),
+        "a failed carry must not reset the pose (it would stand the player up): {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|m| m.param == "PlaySpace" && m.value == OscValue::Float(0.0)),
+        "a failed carry must not reset the height: {sent:?}"
     );
 }
 
@@ -384,4 +393,165 @@ fn diagnostics_trace_writes_jsonl_to_temp_file_without_personal_data() {
     assert!(!raw.contains("avtr_"), "must never log avatar IDs");
     assert!(!raw.contains("usr_"), "must never log user IDs");
     let _ = std::fs::remove_file(&tmp);
+}
+
+/// An OSC config as VRChat writes it (`OSC/<usr>/Avatars/<avtr>.json`), from `(name, type)`; every entry has an
+/// input and an output, as VRChat writes them for expression parameters.
+fn vrchat_config(params: &[(&str, &str)]) -> AvatarSchema {
+    let entries: Vec<serde_json::Value> = params
+        .iter()
+        .map(|(n, t)| {
+            let address = format!("/avatar/parameters/{n}");
+            serde_json::json!({ "name": n, "input": { "address": address, "type": t }, "output": { "address": address, "type": t } })
+        })
+        .collect();
+    let text = serde_json::json!({ "id": "avtr_test", "name": "Test", "parameters": entries }).to_string();
+    osc_config::parse_avatar_osc_config(&text).expect("a config VRChat writes parses")
+}
+
+/// The GoGo Loco parameters of the owner's three most recent GoGo Loco avatars (names and types only, from VRChat's
+/// configs on 2026-12-10): one newer GoGo Loco on stock `VRCEmote`, one Beyond through VRCFury (`Go/VRCEmote` and a
+/// `VF68_` copy of a parameter). All three must be recognised as GoGo Loco, with the emote parameter they really have.
+#[test]
+fn the_owners_recent_gogo_loco_avatars_are_recognised_with_their_own_emote_parameter() {
+    let newer_stock = vrchat_config(&[
+        ("Go/JSRF/Timer", "Bool"), ("Go/FloatEnd", "Bool"), ("Go/Jump", "Bool"), ("Go/HipDriftX", "Float"),
+        ("Go/FloatSave", "Float"), ("Go/Action", "Bool"), ("Go/Mirror", "Bool"), ("Go/FloatFactor", "Float"),
+        ("Go/PosePlaySpace", "Bool"), ("Go/Pose", "Bool"), ("Go/Crouch", "Bool"), ("Go/Prone", "Bool"),
+        ("Go/PuppetY", "Float"), ("Go/PuppetX", "Float"), ("Go/Swimming", "Bool"), ("Go/ProneIdle", "Int"),
+        ("Go/CrouchIdle", "Int"), ("Go/StandIdle", "Int"), ("Go/Jump&Fall", "Bool"), ("Go/PoseRadial", "Float"),
+        ("Go/Height", "Float"), ("Go/Locomotion", "Bool"), ("Go/Stationary", "Bool"), ("Go/Float", "Float"),
+        ("VRCEmote", "Int"),
+    ]);
+    let beyond_vrcfury = vrchat_config(&[
+        ("Go/VRModeProxy", "Float"), ("Go/FloatEnd", "Bool"), ("Go/FloatFactor", "Float"), ("Go/Action", "Bool"),
+        ("Go/Mirror", "Bool"), ("Go/Pose", "Bool"), ("Go/DashDirection", "Bool"), ("VF68_Go/Station/Chair", "Bool"),
+        ("Go/Station/Chair", "Bool"), ("Go/Dash/Right/FistWeight", "Bool"), ("Go/DashDistance", "Float"), ("Go/Dash", "Bool"),
+        ("Go/ProneIdleMirror", "Bool"), ("Go/CrouchIdleMirror", "Bool"), ("Go/StandIdleMirror", "Bool"), ("Go/Height", "Float"),
+        ("Go/PuppetY", "Float"), ("Go/PuppetX", "Float"), ("Go/Swimming", "Bool"), ("Go/ProneIdle", "Int"),
+        ("Go/CrouchIdle", "Int"), ("Go/StandType", "Int"), ("Go/StandIdle", "Int"), ("Go/Jump&Fall", "Bool"),
+        ("Go/Locomotion", "Bool"), ("Go/Stationary", "Bool"), ("Go/PoseRadial", "Float"), ("Go/Float", "Float"),
+        ("Go/VRCEmote", "Int"),
+    ]);
+    let cat = Catalog::shipped();
+    let a = cat.detect_schema(&newer_stock).expect("the newer GoGo Loco on stock VRCEmote is recognised");
+    assert_eq!(a.family, "gogoloco");
+    assert_eq!(a.resolve("VRCEmote"), "VRCEmote");
+    assert_eq!(a.resolve("Go/Float"), "Go/Float");
+    let b = cat.detect_schema(&beyond_vrcfury).expect("the VRCFury Beyond is recognised");
+    assert_eq!(b.id, "gogoloco_1_8_6_beyond");
+    assert_eq!(b.resolve("VRCEmote"), "Go/VRCEmote", "the emote goes where this avatar has it");
+}
+
+/// `VRCEmote` is VRChat's own emote parameter on avatars with no locomotion add-on at all; with it alone (or beside
+/// an unrelated parameter that merely starts with `Go/`), nothing is recognised and nothing is ever written.
+#[test]
+fn plain_vrcemote_never_passes_for_gogo_loco() {
+    let cat = Catalog::shipped();
+    let plain = vrchat_config(&[("VRCEmote", "Int"), ("Hoodie", "Bool"), ("Size", "Float")]);
+    assert!(cat.detect_all(&plain).is_empty());
+    let chair_only = vrchat_config(&[("VRCEmote", "Int"), ("Go/Station/Chair", "Bool")]);
+    assert!(cat.detect_all(&chair_only).is_empty());
+    // A wrongly typed Go/Float (an Int someone named so) is not GoGo Loco's.
+    let wrong_type = vrchat_config(&[("VRCEmote", "Int"), ("Go/Float", "Int"), ("Go/Stationary", "Bool")]);
+    assert!(cat.detect_all(&wrong_type).is_empty());
+
+    // Switching onto such an avatar while sitting sends nothing.
+    let mut m = PoseCarryMachine::shipped();
+    let t0 = Instant::now();
+    let src = vrchat_config(&[("VRCEmote", "Int"), ("Go/Float", "Float"), ("Go/Stationary", "Bool"), ("Go/StandIdle", "Int")]);
+    let _ = m.on_local_osc_config("avtr_a", &src, t0);
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), t0);
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(0), t0 + Duration::from_millis(200));
+    m.on_avatar_switch("avtr_b", true, t0 + Duration::from_secs(2));
+    assert!(m.is_active(), "a pose was in force and is waiting for the next avatar");
+    let mut now = t0 + Duration::from_secs(2);
+    let mut action = m.on_local_osc_config("avtr_b", &plain, now);
+    for _ in 0..40 {
+        now += Duration::from_millis(100);
+        let a = m.on_incoming_parameter("Upright", &OscValue::Float(1.0), now);
+        if !matches!(a, CarryAction::None) {
+            action = a;
+            break;
+        }
+        action = m.tick(now);
+        if !matches!(action, CarryAction::None) {
+            break;
+        }
+    }
+    assert!(!matches!(action, CarryAction::Apply(_)), "nothing is planned for an avatar without an add-on: {action:?}");
+}
+
+/// VRChat sends a parameter's value only when it changes: a carried value the new avatar already has (here
+/// `Go/Stationary = false`, its default) is never echoed. The carry must still finish as verified, and nothing may be
+/// written after it (no "could not restore", no reset).
+#[test]
+fn a_carried_value_the_avatar_already_has_needs_no_echo() {
+    use super::driver::{CarryStep, DriverOutcome, PosePlayback, ReadbackCond};
+    let plan = PosePlan {
+        steps: vec![
+            CarryStep {
+                label: "persistent_prefs".into(),
+                sends: vec![("Go/Stationary".into(), OscValue::Bool(false))],
+                holds_button: None,
+                min_hold_ms: 40,
+                expect: None,
+                expect_timeout_ms: 0,
+                max_retries: 0,
+            },
+            CarryStep {
+                label: "emote_press_246".into(),
+                sends: vec![("VRCEmote".into(), OscValue::Int(246))],
+                holds_button: Some(("VRCEmote".into(), OscValue::Int(246))),
+                min_hold_ms: 160,
+                expect: Some(ReadbackCond::eq_int("VRCEmote", 246)),
+                expect_timeout_ms: 800,
+                max_retries: 2,
+            },
+            CarryStep {
+                label: "emote_release_246".into(),
+                sends: vec![("VRCEmote".into(), OscValue::Int(0))],
+                holds_button: None,
+                min_hold_ms: 200,
+                expect: Some(ReadbackCond::eq_int("VRCEmote", 0)),
+                expect_timeout_ms: 800,
+                max_retries: 2,
+            },
+        ],
+        verify: vec![ReadbackCond::eq_bool("Go/Stationary", false), ReadbackCond::eq_int("VRCEmote", 0)],
+        target_system_id: "gogoloco_1_8_3".into(),
+        target_system_name: "GoGo Loco 1.8.3".into(),
+        target_pose_id: "emote_246".into(),
+        exact: true,
+        rollback: Vec::new(),
+        messages: Vec::new(),
+        limitations: Vec::new(),
+        emote_param: Some("VRCEmote".into()),
+        entry_float: None,
+        entry_radial: None,
+        stationary_target: false,
+    };
+    let mut pb = PosePlayback::default();
+    let mut now = Instant::now();
+    // Only what VRChat sent since the switch is known: nothing about Go/Stationary.
+    pb.start_with_values(&plan, &BTreeMap::new(), now);
+    let mut outcome = None;
+    let mut sent = Vec::new();
+    for _ in 0..200 {
+        let tick = pb.step_with_events(now);
+        for m in &tick.messages {
+            // VRChat echoes only what changed: VRCEmote changes, Go/Stationary (already false) does not.
+            if m.param == "VRCEmote" {
+                pb.observe_at(&m.param, &m.value, now + Duration::from_millis(20));
+            }
+        }
+        sent.extend(tick.messages);
+        if tick.outcome.is_some() {
+            outcome = tick.outcome;
+            break;
+        }
+        now += Duration::from_millis(16);
+    }
+    assert!(matches!(outcome, Some(DriverOutcome::Verified { .. })), "outcome {outcome:?}, sent {sent:?}");
+    assert!(!sent.iter().any(|m| m.value == OscValue::Int(255)), "nothing reset: {sent:?}");
 }

@@ -20,12 +20,29 @@ use std::time::{Duration, Instant};
 pub const THREAD_SHOWN: usize = 60;
 /// Places alone are written at most this often (a friend moving is no reason to write the file each time).
 const PLACES_EVERY: Duration = Duration::from_secs(60);
+/// Presence transitions flush to SQLite at most this often unless buffered count is high.
+const PRESENCE_FLUSH_EVERY: Duration = Duration::from_secs(30);
+/// Presence SQLite pruning cadence.
+const PRESENCE_PRUNE_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// Per-friend raw interval cache TTL so period switches and reopens are instant.
+const PRESENCE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+/// Maximum cached friends in memory.
+const PRESENCE_CACHE_MAX: usize = 48;
 
 /// A press of the Social tab or of its window in the overlay (defined beside the link that carries it: `layers`).
 pub use crate::ipc::SocialCommand as Command;
 
 /// What the state carries of it, defined below the service (`layers`), the same here.
 pub use crate::parts::social::{History, Status};
+
+/// Active presence heatmap selection for one UI surface (keyed by request id, account, friend, and period).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PresenceSubscription {
+    req_id: u64,
+    account: String,
+    person: String,
+    period: orbiters_core::presence_history::Period,
+}
 
 #[derive(Default)]
 pub(super) struct Runtime {
@@ -44,11 +61,192 @@ pub(super) struct Runtime {
     /// shown as kept, is only what was written (review 1204 #5).
     rev: u64,
     saved: u64,
+    /// Dedicated background writer for local presence SQLite persistence (no SQLite I/O under `self.social`).
+    presence_writer: Option<PresenceWriter>,
+    /// Monotonic id for presence heatmap requests across all surfaces (bumped on every request, hit or miss).
+    presence_asked: u64,
+    /// Independent active subscription per surface (Desktop modal vs Overlay Social sheet).
+    presence_subs: std::collections::HashMap<crate::ipc::PresenceSurface, PresenceSubscription>,
+    /// Per-friend cached raw presence intervals `((account, person), loaded_at, raw)`.
+    presence_cache: Vec<((String, String), Instant, orbiters_core::presence_history::PersonPresenceRaw)>,
+}
+
+enum PresenceWriterMsg {
+    Observe {
+        account: String,
+        now_ts: i64,
+        friends: Vec<(String, bool)>,
+        owner_observable: bool,
+        owner_online: bool,
+    },
+    Terminate {
+        now_ts: i64,
+    },
+    Flush {
+        ack: std::sync::mpsc::SyncSender<()>,
+    },
+    Shutdown,
+}
+
+/// Dedicated background SQLite writer for presence spans: timer-driven flush and heartbeat independent of further
+/// UI/snapshot events, serialized in FIFO order with immediate row-cap enforcement and clean flush on drop.
+struct PresenceWriter {
+    tx: std::sync::mpsc::Sender<PresenceWriterMsg>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PresenceWriter {
+    fn start(flush_every: Duration, wall_heartbeat: bool) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<PresenceWriterMsg>();
+        let join = std::thread::Builder::new()
+            .name("presence-writer".into())
+            .spawn(move || presence_writer_loop(rx, flush_every, wall_heartbeat))
+            .ok();
+        Self { tx, join }
+    }
+
+    fn send(&self, msg: PresenceWriterMsg) {
+        let _ = self.tx.send(msg);
+    }
+
+    fn flush_handle(&self) -> std::sync::mpsc::Sender<PresenceWriterMsg> {
+        self.tx.clone()
+    }
+}
+
+impl Drop for PresenceWriter {
+    fn drop(&mut self) {
+        let _ = self.tx.send(PresenceWriterMsg::Shutdown);
+        if let Some(h) = self.join.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn presence_writer_loop(
+    rx: std::sync::mpsc::Receiver<PresenceWriterMsg>,
+    flush_every: Duration,
+    wall_heartbeat: bool,
+) {
+    use orbiters_core::presence_history::{PresenceTracker, SpanRecord};
+    use std::collections::HashMap;
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let mut tracker = PresenceTracker::default();
+    let mut pending_account: Option<String> = None;
+    let mut pending: HashMap<(String, i64, i64), i64> = HashMap::new();
+    let mut pending_ts: i64 = 0;
+    let mut dirty_since: Option<Instant> = None;
+    let mut last_pruned: Option<Instant> = None;
+
+    let flush_pending = |pending_account: &mut Option<String>,
+                         pending: &mut HashMap<(String, i64, i64), i64>,
+                         pending_ts: i64,
+                         dirty_since: &mut Option<Instant>,
+                         last_pruned: &mut Option<Instant>| {
+        let Some(acct) = pending_account.as_deref() else {
+            pending.clear();
+            *dirty_since = None;
+            return;
+        };
+        if pending.is_empty() {
+            *dirty_since = None;
+            return;
+        }
+        let spans: Vec<SpanRecord> = pending
+            .drain()
+            .map(|((user_id, kind, start_at), end_at)| SpanRecord { user_id, kind, start_at, end_at })
+            .collect();
+        *dirty_since = None;
+        let prune = last_pruned.is_none_or(|t| t.elapsed() >= PRESENCE_PRUNE_EVERY);
+        if prune {
+            *last_pruned = Some(Instant::now());
+        }
+        flush_presence_spans(acct, pending_ts, &spans, prune);
+    };
+
+    let merge_spans = |pending: &mut HashMap<(String, i64, i64), i64>, spans: Vec<SpanRecord>| {
+        for s in spans {
+            let e = pending.entry((s.user_id, s.kind, s.start_at)).or_insert(s.end_at);
+            if s.end_at > *e {
+                *e = s.end_at;
+            }
+        }
+    };
+
+    loop {
+        let msg = if let Some(since) = dirty_since {
+            let wait = flush_every.saturating_sub(since.elapsed());
+            match rx.recv_timeout(wait) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => {
+                    flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+            }
+        } else if wall_heartbeat && tracker.is_active() {
+            match rx.recv_timeout(flush_every) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => {
+                    let ts = now();
+                    if let Some((acct, spans)) = tracker.heartbeat(ts) {
+                        pending_account = Some(acct);
+                        pending_ts = ts;
+                        merge_spans(&mut pending, spans);
+                        flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+            }
+        } else {
+            rx.recv().ok()
+        };
+
+        match msg {
+            Some(PresenceWriterMsg::Observe { account, now_ts, friends, owner_observable, owner_online }) => {
+                if pending_account.as_deref().is_some_and(|a| a != account) {
+                    flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                    tracker.terminate();
+                }
+                pending_account = Some(account.clone());
+                pending_ts = now_ts;
+                let spans = tracker.observe(&account, now_ts, &friends, owner_observable, owner_online);
+                if !spans.is_empty() {
+                    merge_spans(&mut pending, spans);
+                    dirty_since.get_or_insert_with(Instant::now);
+                    if pending.len() >= 32 || dirty_since.is_some_and(|t| t.elapsed() >= flush_every) {
+                        flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                    }
+                }
+            }
+            Some(PresenceWriterMsg::Terminate { now_ts }) => {
+                tracker.terminate();
+                if pending_ts == 0 {
+                    pending_ts = now_ts;
+                }
+                flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                pending_account = None;
+            }
+            Some(PresenceWriterMsg::Flush { ack }) => {
+                flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                let _ = ack.send(());
+            }
+            Some(PresenceWriterMsg::Shutdown) | None => {
+                tracker.terminate();
+                flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                break;
+            }
+        }
+    }
 }
 
 /// One writer of Social files at a time, each writing the newest state held: an older copy never replaces a newer one, and
 /// two writers never share the temporary file (review 1204 #5).
 static DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Serializes writes to the local presence SQLite store.
+static PRESENCE_DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The log of `account` held in `rt`: read first when another account's is held (what is read is what is on disk).
 fn hold<'a>(rt: &'a mut Runtime, path: &std::path::Path, account: &str) -> &'a mut Log {
@@ -102,6 +300,15 @@ pub fn account_of(s: &Snapshot) -> Option<&str> {
     }
 }
 
+/// Any VRChat account on show (live or read-only database copy), for reading local presence history.
+fn any_account_of(s: &Snapshot) -> Option<&str> {
+    match &s.launcher.source {
+        Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
+        Source::Database { account, .. } if !account.is_empty() => Some(account),
+        _ => None,
+    }
+}
+
 /// The instance the person is in now (`wrld_…:…`), while VRChat runs here and has arrived there.
 pub fn own_instance(s: &Snapshot) -> Option<String> {
     let w = &s.vrchat.world;
@@ -126,6 +333,8 @@ fn keep_reports(mut status: Status, was: &Status) -> Status {
         status.orbiters.reachable = was.orbiters.reachable.clone();
         status.orbiters.pending = was.orbiters.pending.clone();
         status.orbiters.problem = was.orbiters.problem.clone();
+        status.heatmap_desktop = was.heatmap_desktop.clone();
+        status.heatmap_overlay = was.heatmap_overlay.clone();
         status.play_intents = was.play_intents.clone();
     }
     status
@@ -197,7 +406,10 @@ impl Controller {
     /// Looks at what was published (the friends list, the room, an alert): see [`observe`]. The account's file is read the
     /// first time, written when a conversation changed, and at most once a minute for places alone.
     pub(super) fn social_observe(&self, published: &Snapshot) {
-        let Some(account) = account_of(published).map(str::to_string) else { return };
+        let Some(account) = account_of(published).map(str::to_string) else {
+            self.presence_terminate(now());
+            return;
+        };
         let path = social::file(&account);
         let mut arrived = Vec::new();
         let (entries, write) = {
@@ -222,6 +434,7 @@ impl Controller {
         if write {
             let _ = self.social_commit(&account);
         }
+        self.presence_observe(published, &account);
         // Round 8: one sound for what came in now (see `notify_sounds`).
         if let Some((person, cue)) = super::notify_sounds::pick(&arrived, now(), super::notify_sounds::looking().as_deref()) {
             self.notify_sound(cue, Some(&person));
@@ -348,6 +561,114 @@ impl Controller {
                     s.social.set(status);
                 });
             }
+            Command::ClosePresence { surface } => {
+                let _pub_guard = self.presence_pub.locked();
+                {
+                    let mut rt = self.social.locked();
+                    rt.presence_asked += 1;
+                    rt.presence_subs.remove(&surface);
+                }
+                self.update(|s| {
+                    let mut status = (*s.social).clone();
+                    *status.heatmap_mut(surface) = None;
+                    s.social.set(status);
+                });
+            }
+            Command::Presence { surface, person, period } => {
+                if !orbiters_core::vrchat_accounts::is_user_id(&person) {
+                    return;
+                }
+                let snap = self.view();
+                let Some(account) = any_account_of(&snap).map(str::to_string) else { return };
+                let now_ts = now();
+                // Always allocate a monotonic request id and update this surface's active subscription
+                // BEFORE checking the raw cache so a cache hit invalidates any in-flight slower worker.
+                let (asked, cached) = {
+                    let _pub_guard = self.presence_pub.locked();
+                    let mut rt = self.social.locked();
+                    rt.presence_asked += 1;
+                    let asked = rt.presence_asked;
+                    rt.presence_subs.insert(
+                        surface,
+                        PresenceSubscription {
+                            req_id: asked,
+                            account: account.clone(),
+                            person: person.clone(),
+                            period,
+                        },
+                    );
+                    rt.presence_cache.retain(|(_, at, _)| at.elapsed() < PRESENCE_CACHE_TTL);
+                    let cached = rt
+                        .presence_cache
+                        .iter()
+                        .find(|((a, p), _, _)| a == &account && p == &person)
+                        .map(|(_, _, raw)| raw.clone());
+                    (asked, cached)
+                };
+                if let Some(raw) = cached {
+                    // Off the caller's thread too: a year or all of a busy friend's history takes tens of milliseconds,
+                    // and the overlay calls this from its own frame.
+                    let weak = std::sync::Arc::downgrade(self);
+                    let _ = std::thread::Builder::new().name("social-heatmap".into()).spawn(move || {
+                        let hm = orbiters_core::presence_history::aggregate(&person, &raw, period, now_ts);
+                        if let Some(ctl) = weak.upgrade() {
+                            ctl.presence_publish_if_active(surface, asked, &account, &person, period, hm);
+                        }
+                    });
+                    return;
+                }
+                let live_friends = is_live_roster(&snap);
+                let friend_online = live_friends
+                    && snap
+                        .launcher
+                        .friend(&person)
+                        .is_some_and(|f| f.presence == orbiters_core::launcher::Presence::InGame);
+                let roster = self.launcher_roster(&snap);
+                let (_, owner_online) = owner_presence_of(&snap, &roster, &account, live_friends);
+                // Publish a loading placeholder right away (checked against the active subscription).
+                self.presence_publish_if_active(
+                    surface,
+                    asked,
+                    &account,
+                    &person,
+                    period,
+                    orbiters_core::presence_history::PresenceHeatmap {
+                        person: person.clone(),
+                        period,
+                        loading: true,
+                        weighted_recent: false,
+                        ..Default::default()
+                    },
+                );
+                let writer_tx = self.social.locked().presence_writer.as_ref().map(PresenceWriter::flush_handle);
+                let weak = std::sync::Arc::downgrade(self);
+                let _ = std::thread::Builder::new().name("social-heatmap".into()).spawn(move || {
+                    if let Some(tx) = writer_tx {
+                        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+                        if tx.send(PresenceWriterMsg::Flush { ack: ack_tx }).is_ok() {
+                            let _ = ack_rx.recv_timeout(Duration::from_secs(3));
+                        }
+                    }
+                    let raw = orbiters_core::presence_history::load_raw_presence(
+                        &account,
+                        &person,
+                        now_ts,
+                        friend_online,
+                        owner_online,
+                    );
+                    let hm = orbiters_core::presence_history::aggregate(&person, &raw, period, now_ts);
+                    let Some(ctl) = weak.upgrade() else { return };
+                    {
+                        let mut rt = ctl.social.locked();
+                        rt.presence_cache.retain(|((a, p), at, _)| !(a == &account && p == &person) && at.elapsed() < PRESENCE_CACHE_TTL);
+                        if rt.presence_cache.len() >= PRESENCE_CACHE_MAX {
+                            rt.presence_cache.remove(0);
+                        }
+                        rt.presence_cache.push(((account.clone(), person.clone()), Instant::now(), raw));
+                    }
+                    ctl.presence_publish_if_active(surface, asked, &account, &person, period, hm);
+                });
+            }
             Command::History { person } => {
                 if !orbiters_core::vrchat_accounts::is_user_id(&person) {
                     return;
@@ -395,7 +716,156 @@ impl Controller {
     }
 }
 
+/// Whether `published.launcher` currently holds a live, up-to-date friends roster (not loading, cached, or behind).
+pub(crate) fn is_live_roster(published: &Snapshot) -> bool {
+    !published.launcher.loading && published.launcher.kept.is_none() && published.launcher.behind.is_none()
+}
+
+/// Determines `(owner_observable, owner_in_game)` for `account` using only verified identity evidence:
+///
+/// - `owner_in_game` is true ONLY when a person-driven running VRChat process's own log proves `account` is signed in
+///   (on Windows/Linux from `vrchat.runs`; on macOS from `MacMachine::roster()` checking `incident::player()` freshness
+///   and process birth), OR when the live signed-in VRChat API profile `launcher.me` reports `account` as `InGame`.
+/// - Another running account, a signed-out VRChat, an agent-driven VRChat, or an unproven/unlogged VRChat process
+///   NEVER counts as `account` being online.
+/// - When an unproven VRChat is running without identity confirmation, `owner_observable` is false so neither false
+///   online nor false offline time is recorded.
+pub(crate) fn owner_presence_of(
+    published: &Snapshot,
+    roster: &[crate::state::VrchatRunShown],
+    account: &str,
+    live_friends: bool,
+) -> (bool, bool) {
+    use crate::state::VrchatDriverShown;
+    use orbiters_core::launcher::{Game, Presence};
+
+    let me_in_game = live_friends
+        && matches!(published.launcher.source, Source::SignedIn { .. })
+        && published
+            .launcher
+            .me
+            .as_ref()
+            .is_some_and(|m| m.id == account && m.presence == Presence::InGame);
+
+    let roster_matches = roster.iter().any(|r| {
+        matches!(r.driver, VrchatDriverShown::Person)
+            && r.logged
+            && !r.signed_out
+            && r.account_id.as_deref() == Some(account)
+    });
+
+    if roster_matches || me_in_game {
+        return (true, true);
+    }
+
+    if !roster.is_empty() {
+        let all_accounted_elsewhere = roster.iter().all(|r| {
+            !matches!(r.driver, VrchatDriverShown::Person)
+                || (r.logged && (r.signed_out || r.account_id.as_deref().is_some_and(|id| id != account)))
+        });
+        return (all_accounted_elsewhere, false);
+    }
+
+    if published.vrchat.running || matches!(published.launcher.game, Game::Running(_)) {
+        // A VRChat process is running without a logged roster entry proving whose account it is.
+        return (false, false);
+    }
+
+    (live_friends, false)
+}
+
+/// Persists a batch of confirmed presence/observation spans to the account's bounded SQLite store.
+fn flush_presence_spans(account: &str, now_ts: i64, spans: &[orbiters_core::presence_history::SpanRecord], prune: bool) {
+    let _disk = PRESENCE_DISK.locked();
+    let path = orbiters_core::presence_history::db_file(account);
+    match orbiters_core::presence_history::open_store(&path) {
+        Ok(mut conn) => {
+            if let Err(e) = orbiters_core::presence_history::record_spans(&mut conn, now_ts, spans) {
+                orbiters_core::log_warn!("presence: {path} write failed ({e})", path = path.display(), e = e); // i18n: not shown (the log)
+            }
+            if prune {
+                let _ = orbiters_core::presence_history::prune_store(&conn, now_ts);
+            }
+        }
+        Err(e) => {
+            orbiters_core::log_warn!("presence: {path} open failed ({e})", path = path.display(), e = e); // i18n: not shown (the log)
+        }
+    }
+}
+
 impl Controller {
+    /// Atomically verifies `surface`'s active subscription and current signed-in account inside publication,
+    /// ensuring older workers, closed profiles, or switched accounts can never overwrite the current result.
+    pub(crate) fn presence_publish_if_active(
+        &self,
+        surface: crate::ipc::PresenceSurface,
+        req_id: u64,
+        account: &str,
+        person: &str,
+        period: orbiters_core::presence_history::Period,
+        hm: orbiters_core::presence_history::PresenceHeatmap,
+    ) -> bool {
+        let _pub_guard = self.presence_pub.locked();
+        let active = self.social.locked().presence_subs.get(&surface).is_some_and(|sub| {
+            sub.req_id == req_id && sub.account == account && sub.person == person && sub.period == period
+        });
+        if !active {
+            return false;
+        }
+        let mut published = false;
+        self.update(|s| {
+            if any_account_of(s) != Some(account) {
+                return;
+            }
+            let mut status = (*s.social).clone();
+            *status.heatmap_mut(surface) = Some(hm);
+            s.social.set(status);
+            published = true;
+        });
+        published
+    }
+
+    /// Terminates active presence observation coverage (sign-out, disconnect, stale/loading roster) and flushes pending spans.
+    fn presence_terminate(&self, now_ts: i64) {
+        let rt = self.social.locked();
+        if let Some(writer) = rt.presence_writer.as_ref() {
+            writer.send(PresenceWriterMsg::Terminate { now_ts });
+        }
+    }
+
+    /// Observes live in-game presence and coverage spans for friends and the owner on the dedicated writer thread.
+    fn presence_observe(&self, published: &Snapshot, account: &str) {
+        self.presence_observe_at(published, account, now());
+    }
+
+    fn presence_observe_at(&self, published: &Snapshot, account: &str, now_ts: i64) {
+        if !is_live_roster(published) {
+            self.presence_terminate(now_ts);
+            return;
+        }
+        let roster = self.launcher_roster(published);
+        let (owner_observable, owner_online) = owner_presence_of(published, &roster, account, true);
+        let friends: Vec<(String, bool)> = published
+            .launcher
+            .friends
+            .iter()
+            .map(|f| (f.id.clone(), f.presence == orbiters_core::launcher::Presence::InGame))
+            .collect();
+
+        let mut rt = self.social.locked();
+        rt.presence_subs.retain(|_, sub| sub.account == account);
+        let writer = rt
+            .presence_writer
+            .get_or_insert_with(|| PresenceWriter::start(PRESENCE_FLUSH_EVERY, true));
+        writer.send(PresenceWriterMsg::Observe {
+            account: account.to_string(),
+            now_ts,
+            friends,
+            owner_observable,
+            owner_online,
+        });
+    }
+
     fn social_report_state(&self, key: &str, state: Option<crate::parts::social::ReportState>) {
         self.update(|s| {
             let mut status = (*s.social).clone();
@@ -628,5 +1098,331 @@ mod tests {
         l.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following: false, account: ME.into() };
         s.launcher.set(l);
         assert_eq!(account_of(&s), None);
+    }
+
+    #[test]
+    fn presence_command_aggregates_off_ui_thread_and_caches_period_switches() {
+        use orbiters_core::presence_history::{self, Period};
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        let account = format!("usr_{}", uuid::Uuid::new_v4());
+        let friend_id = format!("usr_{}", uuid::Uuid::new_v4());
+        let now_ts = now();
+        // Seed local presence store with one recent friend + owner session.
+        let db_path = presence_history::db_file(&account);
+        {
+            let mut conn = presence_history::open_store(&db_path).unwrap();
+            presence_history::record_transitions(
+                &mut conn,
+                now_ts - 2 * 86_400,
+                &[
+                    (friend_id.clone(), now_ts - 7200, true),
+                    (friend_id.clone(), now_ts - 3600, false),
+                    (account.clone(), now_ts - 5400, true),
+                    (account.clone(), now_ts - 3600, false),
+                ],
+            )
+            .unwrap();
+        }
+        ctl.update(|s| {
+            let mut l = orbiters_core::launcher::LauncherState {
+                source: Source::SignedIn { user_id: account.clone(), name: "Me".into() },
+                ..Default::default()
+            };
+            l.friends.push(Friend { id: friend_id.clone(), name: "Nova".into(), ..Default::default() });
+            s.launcher.set(l);
+        });
+        ctl.social_command(Command::Presence {
+            surface: crate::ipc::PresenceSurface::Desktop,
+            person: friend_id.clone(),
+            period: Period::Days90,
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if ctl
+                .view()
+                .social
+                .heatmap(crate::ipc::PresenceSurface::Desktop)
+                .is_some_and(|h| !h.loading && h.person == friend_id)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let hm90 = ctl
+            .view()
+            .social
+            .heatmap(crate::ipc::PresenceSurface::Desktop)
+            .cloned()
+            .expect("loaded heatmap");
+        assert!(!hm90.loading && hm90.session_count == 1 && hm90.overlap_percent > 0);
+        // Switching period hits the in-memory cache synchronously (no loading state).
+        ctl.social_command(Command::Presence {
+            surface: crate::ipc::PresenceSurface::Desktop,
+            person: friend_id.clone(),
+            period: Period::Days7,
+        });
+        // The cached switch aggregates on a worker as well, and shows no loading state in between.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let shown = ctl.view().social.heatmap(crate::ipc::PresenceSurface::Desktop).cloned().expect("still shown");
+            assert!(!shown.loading, "a cached period switch never shows a loading state");
+            if shown.period == Period::Days7 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let hm7 = ctl
+            .view()
+            .social
+            .heatmap(crate::ipc::PresenceSurface::Desktop)
+            .cloned()
+            .expect("cached period switch");
+        assert!(!hm7.loading && hm7.period == Period::Days7 && !hm7.weighted_recent && hm7.session_count == 1);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn independent_surfaces_reverse_order_close_and_account_switch_never_race() {
+        use crate::ipc::PresenceSurface::{Desktop, Overlay};
+        use orbiters_core::presence_history::{self, Interval, Period, PersonPresenceRaw, PresenceHeatmap};
+
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        let acct1 = format!("usr_{}", uuid::Uuid::new_v4());
+        let acct2 = format!("usr_{}", uuid::Uuid::new_v4());
+        let friend_a = format!("usr_{}", uuid::Uuid::new_v4());
+        let friend_b = format!("usr_{}", uuid::Uuid::new_v4());
+        let now_ts = now();
+
+        ctl.update(|s| {
+            let mut l = orbiters_core::launcher::LauncherState {
+                source: Source::SignedIn { user_id: acct1.clone(), name: "One".into() },
+                ..Default::default()
+            };
+            l.friends.push(Friend { id: friend_a.clone(), name: "A".into(), ..Default::default() });
+            l.friends.push(Friend { id: friend_b.clone(), name: "B".into(), ..Default::default() });
+            s.launcher.set(l);
+        });
+
+        // Pre-seed raw cache for B (1 session) and A (2 sessions) under acct1, and A (0 sessions) under acct2.
+        let raw_a1 = PersonPresenceRaw {
+            friend_sessions: vec![
+                Interval::new(now_ts - 7200, now_ts - 5400),
+                Interval::new(now_ts - 3600, now_ts - 1800),
+            ],
+            friend_observed: vec![Interval::new(now_ts - 7200, now_ts)],
+            ..Default::default()
+        };
+        let raw_b1 = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(now_ts - 3600, now_ts - 1800)],
+            friend_observed: vec![Interval::new(now_ts - 3600, now_ts)],
+            ..Default::default()
+        };
+        {
+            let mut rt = ctl.social.locked();
+            rt.presence_cache.push(((acct1.clone(), friend_b.clone()), Instant::now(), raw_b1.clone()));
+        }
+
+        // 1. Both surfaces open simultaneously: Desktop = friend_a (30d), Overlay = friend_b (90d).
+        ctl.social_command(Command::Presence { surface: Desktop, person: friend_a.clone(), period: Period::Days30 });
+        let slow_req_a = ctl.social.locked().presence_subs[&Desktop].req_id;
+        ctl.social_command(Command::Presence { surface: Overlay, person: friend_b.clone(), period: Period::Days90 });
+        // A cached friend is aggregated on a worker too: wait for what a surface shows to settle.
+        let settle = |surface: crate::ipc::PresenceSurface, period: Period| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && ctl.view().social.heatmap(surface).is_none_or(|h| h.period != period || h.loading) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        settle(Overlay, Period::Days90);
+        assert_eq!(
+            ctl.view().social.heatmap(Overlay).map(|h| (h.person.as_str(), h.period, h.session_count)),
+            Some((friend_b.as_str(), Period::Days90, 1)),
+            "Overlay shows B (90d) independently of Desktop"
+        );
+
+        // 2. Desktop switches from slow uncached A to cached B -> cache hit MUST bump req_id and reject slow A!
+        ctl.social_command(Command::Presence { surface: Desktop, person: friend_b.clone(), period: Period::Days7 });
+        settle(Desktop, Period::Days7);
+        assert_eq!(
+            ctl.view().social.heatmap(Desktop).map(|h| (h.person.as_str(), h.period, h.loading)),
+            Some((friend_b.as_str(), Period::Days7, false))
+        );
+        // Simulate slow worker A completing in reverse order AFTER cached B already published.
+        let stale_a = presence_history::aggregate(&friend_a, &raw_a1, Period::Days30, now_ts);
+        assert!(
+            !ctl.presence_publish_if_active(Desktop, slow_req_a, &acct1, &friend_a, Period::Days30, stale_a),
+            "reverse-order completion from slow request A must be rejected after cached B"
+        );
+        assert_eq!(
+            ctl.view().social.heatmap(Desktop).map(|h| h.person.as_str()),
+            Some(friend_b.as_str())
+        );
+
+        // 3. Clearing only Desktop leaves Overlay intact!
+        ctl.social_command(Command::ClosePresence { surface: Desktop });
+        assert!(ctl.view().social.heatmap(Desktop).is_none());
+        assert_eq!(
+            ctl.view().social.heatmap(Overlay).map(|h| h.person.as_str()),
+            Some(friend_b.as_str()),
+            "closing Desktop must not clear Overlay"
+        );
+
+        // 4. No profile open: late worker completion for Desktop stays dropped.
+        let req_closed = ctl.social.locked().presence_asked;
+        assert!(
+            !ctl.presence_publish_if_active(Desktop, req_closed, &acct1, &friend_b, Period::Days7, PresenceHeatmap::default()),
+            "late result when no profile is open must be dropped"
+        );
+        assert!(ctl.view().social.heatmap(Desktop).is_none());
+
+        // 5. Account switch with the SAME friend ID: old account's worker cannot publish under acct2.
+        let overlay_req_acct1 = ctl.social.locked().presence_subs[&Overlay].req_id;
+        ctl.update(|s| {
+            let mut l = orbiters_core::launcher::LauncherState {
+                source: Source::SignedIn { user_id: acct2.clone(), name: "Two".into() },
+                ..Default::default()
+            };
+            l.friends.push(Friend { id: friend_b.clone(), name: "B".into(), ..Default::default() });
+            s.launcher.set(l);
+        });
+        assert!(
+            !ctl.presence_publish_if_active(Overlay, overlay_req_acct1, &acct1, &friend_b, Period::Days90, PresenceHeatmap::default()),
+            "result from acct1 must never publish after switching to acct2 even for the same friend ID"
+        );
+    }
+
+    #[test]
+    fn owner_presence_requires_confirmed_signed_in_account_identity() {
+        use crate::state::{VrchatDriverShown, VrchatRunShown};
+        use orbiters_core::launcher::Presence;
+
+        let other = "usr_99999999-9999-9999-9999-999999999999";
+        let mut s = snapshot();
+
+        // No VRChat running, live roster -> observable offline.
+        assert_eq!(owner_presence_of(&s, &[], ME, true), (true, false));
+
+        // Running VRChat without any roster proof -> NOT online and NOT falsely observable offline.
+        s.vrchat.running = true;
+        assert_eq!(owner_presence_of(&s, &[], ME, true), (false, false));
+
+        // Another account running and proven by its own log -> ME is NOT online, and observable offline.
+        let other_run = VrchatRunShown {
+            pid: 42,
+            logged: true,
+            signed_out: false,
+            account_id: Some(other.into()),
+            driver: VrchatDriverShown::Person,
+            ..Default::default()
+        };
+        assert_eq!(owner_presence_of(&s, &[other_run.clone()], ME, true), (true, false));
+
+        // Signed-out VRChat run -> NOT online, observable offline.
+        let signed_out_run = VrchatRunShown {
+            pid: 43,
+            logged: true,
+            signed_out: true,
+            account_id: None,
+            driver: VrchatDriverShown::Person,
+            ..Default::default()
+        };
+        assert_eq!(owner_presence_of(&s, &[signed_out_run], ME, true), (true, false));
+
+        // Agent-driven VRChat on ME's account -> does not count as the person playing.
+        let agent_run = VrchatRunShown {
+            pid: 44,
+            logged: true,
+            signed_out: false,
+            account_id: Some(ME.into()),
+            driver: VrchatDriverShown::Agent { session: "main".into() },
+            ..Default::default()
+        };
+        assert_eq!(owner_presence_of(&s, &[agent_run], ME, true), (true, false));
+
+        // Person-driven VRChat proven to be ME -> confirmed online!
+        let me_run = VrchatRunShown {
+            pid: 45,
+            logged: true,
+            signed_out: false,
+            account_id: Some(ME.into()),
+            driver: VrchatDriverShown::Person,
+            ..Default::default()
+        };
+        assert_eq!(owner_presence_of(&s, &[other_run, me_run], ME, true), (true, true));
+
+        // Website-only friend is NOT in-game; live `me` in-game counts when signed in.
+        let mut s2 = snapshot();
+        let mut l = (*s2.launcher).clone();
+        l.me = Some(Friend { id: ME.into(), name: "Me".into(), presence: Presence::InGame, ..Default::default() });
+        s2.launcher.set(l);
+        assert_eq!(owner_presence_of(&s2, &[], ME, true), (true, true));
+        assert_eq!(owner_presence_of(&s2, &[], ME, false), (false, false), "stale/disconnected roster does not prove owner online");
+    }
+
+    #[test]
+    fn presence_writer_flushes_last_transition_after_silence_and_reopens_cleanly() {
+        use orbiters_core::presence_history::{self, Interval};
+
+        let account = format!("usr_{}", uuid::Uuid::new_v4());
+        let friend_id = format!("usr_{}", uuid::Uuid::new_v4());
+        let db_path = presence_history::db_file(&account);
+        let t0 = now() - 7200;
+
+        {
+            let writer = PresenceWriter::start(Duration::from_millis(40), false);
+            writer.send(PresenceWriterMsg::Observe {
+                account: account.clone(),
+                now_ts: t0,
+                friends: vec![(friend_id.clone(), true)],
+                owner_observable: true,
+                owner_online: false,
+            });
+            writer.send(PresenceWriterMsg::Observe {
+                account: account.clone(),
+                now_ts: t0 + 60,
+                friends: vec![(friend_id.clone(), true)],
+                owner_observable: true,
+                owner_online: false,
+            });
+            // Total silence after the last observation: timer MUST flush without any unrelated event!
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut flushed = false;
+            while Instant::now() < deadline {
+                if db_path.is_file() {
+                    if let Ok(conn) = presence_history::open_store(&db_path) {
+                        let (on, _, _) = presence_history::read_store_spans(&conn, &friend_id);
+                        if on == vec![Interval::new(t0, t0 + 60)] {
+                            flushed = true;
+                            break;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(flushed, "last transition followed by silence must flush via timer");
+            // Drop closes writer cleanly.
+        }
+
+        // Reopen with a brand-new writer 1 hour later: prior span preserved and gap NOT bridged.
+        {
+            let writer2 = PresenceWriter::start(Duration::from_millis(40), false);
+            writer2.send(PresenceWriterMsg::Observe {
+                account: account.clone(),
+                now_ts: t0 + 3600,
+                friends: vec![(friend_id.clone(), false)],
+                owner_observable: true,
+                owner_online: false,
+            });
+            let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+            writer2.send(PresenceWriterMsg::Flush { ack: ack_tx });
+            ack_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        let conn = presence_history::open_store(&db_path).unwrap();
+        let (on, obs, first) = presence_history::read_store_spans(&conn, &friend_id);
+        assert_eq!(first, Some(t0));
+        assert_eq!(on, vec![Interval::new(t0, t0 + 60)]);
+        assert_eq!(obs, vec![Interval::new(t0, t0 + 60)]);
+        drop(conn);
+        let _ = std::fs::remove_file(&db_path);
     }
 }

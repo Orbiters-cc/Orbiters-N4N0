@@ -67,6 +67,7 @@ mod overlay_soak;
 mod overlay;
 mod perf;
 mod pages;
+mod presence_heatmap_ui;
 mod play_intent_ui;
 mod qr;
 mod reconstruct;

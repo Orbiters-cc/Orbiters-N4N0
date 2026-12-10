@@ -3133,12 +3133,13 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             library: None,
         });
     }
-    // Batch 1210: Video recording settings card under Capture & storage.
+    // Batch 1210: Video recording settings card under Capture & storage (showing Source FPS choice).
     scenarios.push(Scenario {
         name: "settings-video",
         page: Page::Settings,
         snapshot: {
             let mut s = scenarios[0].snapshot.clone();
+            s.settings.video.fps = orbiters_core::video::VideoFps::Source;
             s.settings.video.framing = orbiters_core::video::FramingGuide::Ratio9x16;
             s.settings.video.crop_to_guide = true;
             s
@@ -3153,6 +3154,23 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         home: None,
         library: None,
     });
+    // Batch 1210: In-app video viewer and Trim & crop editor over Photos & captures.
+    for name in ["gallery-video-viewer", "gallery-video-viewer-edit"] {
+        scenarios.push(Scenario {
+            name,
+            page: Page::Sessions,
+            snapshot: scenarios[0].snapshot.clone(),
+            frames: 95,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Batch 1210: Avatar state desktop empty state and saved states with "Keep sitting / laying state across avatar switch".
     {
         let mut empty = home.clone();
@@ -3240,6 +3258,27 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             page: Page::Settings,
             snapshot,
             frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+    // Batch 1211: Settings' Translation card on the desktop, with its Follow mouse turns switch (off, as it starts).
+    {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        snapshot.settings.translate.enabled = true;
+        snapshot.settings.translate.window_on = true;
+        snapshot.translate.set(crate::state::TranslateStatus { state: crate::state::TranslateState::Looking, shown: 3, lines: 5, look_ms: Some(214), ..Default::default() });
+        scenarios.push(Scenario {
+            name: "settings-follow-mouse",
+            page: Page::Settings,
+            snapshot,
+            frames: 90,
             splash: false,
             open_detail: false,
             toasts: vec![],
@@ -3491,6 +3530,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             if sc.name == "settings-sounds-c8" {
                 app.open_settings("voice.sounds", t);
             }
+            // Batch 1211: the Translation card's Follow mouse turns switch.
+            if sc.name == "settings-follow-mouse" {
+                app.open_settings("translate.mouse", t);
+            }
             // Batch 1211: Settings' "Pose across avatars" card.
             if sc.name == "settings-pose-carry" {
                 app.open_settings("n4n0.keep-pose", t);
@@ -3648,6 +3691,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 "gallery-window-menu" | "gallery-window-copied" if f == 70 => gallery.open_card(&ctx, 0),
                 "gallery-window-menu" if f == 110 => gallery.stage_window_menu(&ctx),
                 "gallery-window-copied" if f == 110 => gallery.stage_window_copied(&ctx),
+                "gallery-video-viewer" if f == 70 => gallery.stage_video_viewer(&ctx, false, orbiters_core::video::FramingGuide::None),
+                "gallery-video-viewer-edit" if f == 70 => gallery.stage_video_viewer(&ctx, true, orbiters_core::video::FramingGuide::Ratio9x16),
                 _ => {}
             }
             // The layouts and a multi-layer picture, on made-up pictures.

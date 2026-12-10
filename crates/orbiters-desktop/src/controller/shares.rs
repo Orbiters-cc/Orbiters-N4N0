@@ -73,7 +73,14 @@ pub(crate) fn ago(since: std::time::Duration) -> Instant {
 pub enum Local {
     Session(PathBuf),
     Picture(PathBuf),
-    Video { path: PathBuf, duration_s: f64 },
+    Video {
+        path: PathBuf,
+        duration_s: f64,
+        #[serde(default)]
+        notes: String,
+        #[serde(default)]
+        favorite: bool,
+    },
 }
 impl Local {
     pub fn path(&self) -> &Path {
@@ -467,6 +474,17 @@ impl Entry {
         }
     }
 
+    pub fn video_notes(&self) -> &str {
+        match &self.local {
+            Some(Local::Video { notes, .. }) => notes.as_str(),
+            _ => "",
+        }
+    }
+
+    pub fn video_favorite(&self) -> bool {
+        matches!(self.local, Some(Local::Video { favorite: true, .. }))
+    }
+
     /// A VRChat multi-layer picture's layers ([`Layer`]: each file, VRChat's name for it, its size), back to front, the
     /// order to stack them in: empty for a plain picture and for captures. The entry's own file ([`Entry::local`]) is
     /// the picture VRChat saved with them, all layers in one; when that file is gone, it is the bottom layer, then the
@@ -663,8 +681,13 @@ pub fn video_entries(videos_dir: &Path, history: &visited::History) -> Vec<Entry
                 taken: v.taken,
                 instance,
                 source_key: None,
-                people: Vec::new(),
-                local: Some(Local::Video { path: v.path, duration_s: v.duration_s }),
+                people: v.people,
+                local: Some(Local::Video {
+                    path: v.path,
+                    duration_s: v.duration_s,
+                    notes: v.notes,
+                    favorite: v.favorite,
+                }),
                 remote: None,
                 content: Content::default(),
                 ready: true,

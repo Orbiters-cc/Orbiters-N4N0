@@ -74,9 +74,14 @@ pub struct ViewNow {
     pub pose: Pose,
     /// Radians a second.
     pub rate: [f32; 2],
+    /// Optical `[dyaw, dpitch]` measured between the previous frame and this one (radians).
+    pub opt_delta: [f32; 2],
     pub lens: Option<Lens>,
     pub step: Step,
     pub lines: Vec<LineNow>,
+    /// Per-line NCC budget statistics for this frame (diagnostics/flight recorder).
+    pub ncc_ran: u32,
+    pub ncc_hit: u32,
 }
 
 impl ViewNow {
@@ -114,6 +119,8 @@ pub struct DeskFollower {
     pub view: ViewTracker,
     lines: Vec<Line>,
     last_t: Option<f64>,
+    /// Round-robin cursor bounding per-line NCC work when many lines are in view.
+    ncc_cursor: usize,
 }
 
 /// A line's picture as the view turned to `rows` sees it: the look's pixels carried through the turn between the two (exact
@@ -154,7 +161,7 @@ fn warp(from: &LookRef, from_dir: V3, size: [f32; 2], lens: &Lens, rows: &[[f32;
 impl DeskFollower {
     /// For a window of `size` pixels, its turns measured on pictures `scale` times smaller.
     pub fn new(size: [u32; 2], scale: f32) -> Self {
-        Self { view: ViewTracker::new(size, scale), lines: Vec::new(), last_t: None }
+        Self { view: ViewTracker::new(size, scale), lines: Vec::new(), last_t: None, ncc_cursor: 0 }
     }
 
     /// No line followed any more (a menu up); the view is still followed.
@@ -162,14 +169,32 @@ impl DeskFollower {
         self.lines.clear();
     }
 
-    /// A frame taken at `t`: `small`, the window's picture `scale` times smaller in grey; `targets` the lines to follow, with the
-    /// latest `look` (lines it read get their picture from it); `read` gives the parts of the frame asked for, whole size.
-    pub fn frame(&mut self, small: &Gray, t: f64, look: Option<&Arc<LookRef>>, targets: &[Target], read: &mut dyn FnMut(&[[u32; 4]]) -> Vec<Option<Gray>>) -> ViewNow {
-        let step = self.view.step(small, t);
+    /// Step 1 of a frame: measures the frame-to-frame optical turn `[dyaw, dpitch]` (radians),
+    /// optionally seeded by a mouse-predicted `prior_delta`.
+    pub fn step_view(&mut self, small: &Gray, t: f64, prior_delta: Option<[f32; 2]>) -> (Step, [f32; 2], Lens) {
+        let step = self.view.step_with_prior(small, t, prior_delta);
+        (step, self.view.last_delta(), self.view.lens())
+    }
+
+    /// Step 2 of a frame: updates per-line directions (parallax / walking) in the caller's authoritative
+    /// world `pose` and `lens` (unified fused mouse+optical coordinate frame).
+    #[allow(clippy::too_many_arguments)]
+    pub fn track_lines(
+        &mut self,
+        step: Step,
+        opt_delta: [f32; 2],
+        pose: Pose,
+        lens: Lens,
+        t: f64,
+        fast_turn: bool,
+        ncc_budget: Option<usize>,
+        tight_reach: bool,
+        look: Option<&Arc<LookRef>>,
+        targets: &[Target],
+        read: &mut dyn FnMut(&[[u32; 4]]) -> Vec<Option<Gray>>,
+    ) -> ViewNow {
         let dt = self.last_t.map_or(0.0, |l| (t - l).clamp(0.0, 0.25)) as f32;
         self.last_t = Some(t);
-        let (_, pose) = self.view.now().unwrap_or((t, Pose::default()));
-        let lens = self.view.lens();
         let rows = pose.rows();
         let size = self.view.size();
         // The lines wanted: kept, taken from the look that read them, or from a newer one when they were found less alike
@@ -202,7 +227,25 @@ impl DeskFollower {
                 self.lines.push(l);
             }
         }
-        // Where each is now: carried by the turn (and its own drift), then looked for about there.
+        // Where each is now: carried by the turn (and its own drift), then looked for about there (budgeted so 40 lines
+        // never stall the follower thread).
+        let n_lines = self.lines.len();
+        let max_ncc = if fast_turn { 0 } else { ncc_budget.unwrap_or(n_lines) };
+        let start_idx = if n_lines > 0 { self.ncc_cursor % n_lines } else { 0 };
+        let mut selected = vec![false; n_lines];
+        let mut picked = 0usize;
+        for step_i in 0..n_lines {
+            if picked >= max_ncc {
+                break;
+            }
+            let idx = (start_idx + step_i) % n_lines;
+            selected[idx] = true;
+            picked += 1;
+        }
+        if n_lines > 0 && picked > 0 {
+            self.ncc_cursor = (start_idx + picked) % n_lines;
+        }
+        let max_reach = if tight_reach { 40.0f32 } else { 128.0f32 };
         let mut asks: Vec<(usize, [u32; 4], Gray, [f32; 2], [f32; 2])> = Vec::new();
         for (i, l) in self.lines.iter_mut().enumerate() {
             let Some(p) = lens.project(&rows, l.dir) else {
@@ -217,6 +260,10 @@ impl DeskFollower {
             let (tw, th) = (l.size[0] + 2.0 * MARGIN, l.size[1] + 2.0 * MARGIN);
             let corner = [p[0] - tw / 2.0, p[1] - th / 2.0];
             l.clipped = corner[0] < 0.0 || corner[1] < 0.0 || corner[0] + tw > size[0] as f32 || corner[1] + th > size[1] as f32;
+            if !selected[i] {
+                l.dir = lens.direction(&rows, p);
+                continue;
+            }
             let template = if l.clipped { None } else { warp(&l.from, l.from_dir, l.size, &lens, &rows) };
             let Some((template, at, middle)) = template else {
                 l.dir = lens.direction(&rows, p);
@@ -226,7 +273,7 @@ impl DeskFollower {
             let corner = [at[0] + p[0] - middle[0], at[1] + p[1] - middle[1]];
             // As far as the turn's own error at this speed, the line's drift, and how long it was not found allow.
             let lost = l.seen_at.map_or(1.0, |s| (t - s) as f32);
-            let reach = if lost > 0.05 { (32.0 + 600.0 * lost).min(160.0) } else { (12.0 + 0.2 * step.moved_px + 0.5 * l.drift[0].hypot(l.drift[1]) * dt).min(96.0) };
+            let reach = if lost > 0.05 { (24.0 + 300.0 * lost).min(max_reach) } else { (12.0 + 0.2 * step.moved_px + 0.5 * l.drift[0].hypot(l.drift[1]) * dt).min(max_reach) };
             let (tw, th) = (template.w as f32, template.h as f32);
             let x0 = (corner[0] - reach).round().max(0.0);
             let y0 = (corner[1] - reach).round().max(0.0);
@@ -237,6 +284,8 @@ impl DeskFollower {
             }
             asks.push((i, [x0 as u32, y0 as u32, (x1 - x0) as u32 + tw as u32, (y1 - y0) as u32 + th as u32], template, [at[0] - middle[0], at[1] - middle[1]], p));
         }
+        let ncc_ran = asks.len() as u32;
+        let mut ncc_hit = 0u32;
         let parts: Vec<[u32; 4]> = asks.iter().map(|a| a.1).collect();
         let regions = if parts.is_empty() { Vec::new() } else { read(&parts) };
         for ((i, part, template, to_corner, predicted), region) in asks.into_iter().zip(regions) {
@@ -244,10 +293,11 @@ impl DeskFollower {
             let hit = region.as_ref().and_then(|r| follow::locate(&template, r));
             match hit {
                 Some((at, score)) if score >= follow::TRUSTED => {
+                    ncc_hit += 1;
                     // Its picture's corner found there: its middle is as far from it as in the picture.
                     let centre = [part[0] as f32 + at[0] - to_corner[0], part[1] as f32 + at[1] - to_corner[1]];
                     // What the turn did not carry: the line's own drift (near text while walking).
-                    if dt > 1e-3 && l.seen_at.is_some_and(|s| t - s < 0.1) {
+                    if dt > 1e-3 && l.seen_at.is_some_and(|s| t - s < 0.25) {
                         let d = [(centre[0] - predicted[0]) / dt, (centre[1] - predicted[1]) / dt];
                         l.drift = [l.drift[0] + 0.5 * d[0], l.drift[1] + 0.5 * d[1]];
                         let most = 2000.0f32;
@@ -272,16 +322,48 @@ impl DeskFollower {
                 }
             }
         }
-        // Not found for long while in view: let go until a look reads it again.
-        self.lines.retain(|l| !(l.in_view && !l.clipped && t - l.seen_at.unwrap_or(l.since) > GIVE_UP_S));
+        // Only drop lines when not using mouse-budgeted mode (budgeted mode skips lines on purpose during turns
+        // and keeps them anchored until OCR says the text is gone).
+        if ncc_budget.is_none() && !fast_turn {
+            self.lines.retain(|l| !(l.in_view && !l.clipped && t - l.seen_at.unwrap_or(l.since) > GIVE_UP_S));
+        }
         ViewNow {
             t,
             pose,
             rate: self.view.rate(),
+            opt_delta,
             lens: Some(lens),
             step,
             lines: self.lines.iter().map(|l| LineNow { track: l.track, dir: l.dir, seen_at: l.seen_at, in_view: l.in_view, clipped: l.clipped, score: l.score }).collect(),
+            ncc_ran,
+            ncc_hit,
         }
+    }
+
+    /// A frame taken at `t`: `small`, the window's picture `scale` times smaller in grey; `targets` the lines to follow, with the
+    /// latest `look` (lines it read get their picture from it); `read` gives the parts of the frame asked for, whole size.
+    pub fn frame(&mut self, small: &Gray, t: f64, look: Option<&Arc<LookRef>>, targets: &[Target], read: &mut dyn FnMut(&[[u32; 4]]) -> Vec<Option<Gray>>) -> ViewNow {
+        self.frame_with_prior(small, t, None, false, None, look, targets, read)
+    }
+
+    /// Like [`DeskFollower::frame`], with an optional mouse-predicted rotation `prior_delta` (`[dyaw, dpitch]`, radians),
+    /// `fast_turn` (skips expensive per-line NCC during fast rotation where pure rotation is exact and blur hurts NCC),
+    /// and `ncc_budget` (caps how many lines run NCC per frame round-robin, keeping 40-line boards under 10 ms/frame).
+    #[allow(clippy::too_many_arguments)]
+    pub fn frame_with_prior(
+        &mut self,
+        small: &Gray,
+        t: f64,
+        prior_delta: Option<[f32; 2]>,
+        fast_turn: bool,
+        ncc_budget: Option<usize>,
+        look: Option<&Arc<LookRef>>,
+        targets: &[Target],
+        read: &mut dyn FnMut(&[[u32; 4]]) -> Vec<Option<Gray>>,
+    ) -> ViewNow {
+        let (step, opt_delta, lens) = self.step_view(small, t, prior_delta);
+        let (_, pose) = self.view.now().unwrap_or((t, Pose::default()));
+        self.track_lines(step, opt_delta, pose, lens, t, fast_turn, ncc_budget, prior_delta.is_some(), look, targets, read)
     }
 }
 

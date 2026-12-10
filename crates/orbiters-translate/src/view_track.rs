@@ -514,6 +514,8 @@ pub struct ViewTracker {
     scale: f32,
     /// The field of view in use, degrees, and what each tried one cost on the frames that could tell.
     pub fov_deg: f32,
+    /// When true, `fov_deg` came from an authoritative setting (VRChat PlayerPrefs) and optical learning is paused.
+    fixed_fov: bool,
     fov_cost: Vec<f64>,
     fov_frames: u32,
     /// Samples since the field of view last changed, and key frames taken.
@@ -529,6 +531,8 @@ pub struct ViewTracker {
     rate: [f32; 2],
     poses: VecDeque<(f64, Pose)>,
     pub last_step: Step,
+    /// The `[dyaw, dpitch]` measured by the most recent sure step (radians).
+    last_delta: [f32; 2],
 }
 
 /// How long turns are kept (seconds): a look is read in a third of a second, more while the game is busy.
@@ -537,7 +541,38 @@ const KEPT_S: f64 = 4.0;
 impl ViewTracker {
     /// For a window of `size` pixels, followed on pictures `scale` times smaller.
     pub fn new(size: [u32; 2], scale: f32) -> Self {
-        Self { size, scale, fov_deg: FOV_DEFAULT_DEG, fov_cost: vec![0.0; fov_candidates().len()], fov_frames: 0, fov_steady: 0, keys: 0, last: None, key: None, fov_since: (f64::MIN, Pose::default()), pose: Pose::default(), rate: [0.0; 2], poses: VecDeque::new(), last_step: Step::default() }
+        Self { size, scale, fov_deg: FOV_DEFAULT_DEG, fixed_fov: false, fov_cost: vec![0.0; fov_candidates().len()], fov_frames: 0, fov_steady: 0, keys: 0, last: None, key: None, fov_since: (f64::MIN, Pose::default()), pose: Pose::default(), rate: [0.0; 2], poses: VecDeque::new(), last_step: Step::default(), last_delta: [0.0; 2] }
+    }
+
+    /// Pins a known vertical field of view (e.g. read from VRChat's registry) exactly and disables
+    /// competing optical FOV learning until [`Self::learn_fov_from_view`] is called.
+    pub fn set_fov_deg(&mut self, fov_deg: f32) {
+        if fov_deg.is_finite() && (20.0..=115.0).contains(&fov_deg) {
+            self.fixed_fov = true;
+            if self.fov_deg == fov_deg {
+                return;
+            }
+            self.fov_deg = fov_deg;
+            self.fov_steady = 24;
+            self.fov_frames = self.fov_frames.max(24);
+            self.key = None;
+        }
+    }
+
+    /// Re-enables optical field-of-view learning when no authoritative registry FOV is available.
+    pub fn learn_fov_from_view(&mut self) {
+        if self.fixed_fov {
+            self.fixed_fov = false;
+            self.fov_frames = 0;
+            self.fov_steady = 0;
+            self.fov_cost.fill(0.0);
+            self.key = None;
+        }
+    }
+
+    /// The `[dyaw, dpitch]` (radians) measured by the most recent `step` (zeros if unsure).
+    pub fn last_delta(&self) -> [f32; 2] {
+        self.last_delta
     }
 
     pub fn size(&self) -> [u32; 2] {
@@ -574,7 +609,14 @@ impl ViewTracker {
 
     /// A new frame (`small`: the window's picture `scale` times smaller, grey) taken at `t` seconds.
     pub fn step(&mut self, small: &Gray, t: f64) -> Step {
+        self.step_with_prior(small, t, None)
+    }
+
+    /// Like [`ViewTracker::step`], seeded with a mouse-predicted rotation `prior_delta` (`[dyaw, dpitch]`, radians)
+    /// over this frame interval when available so Lucas-Kanade lands on target even on fast flicks from rest.
+    pub fn step_with_prior(&mut self, small: &Gray, t: f64, prior_delta: Option<[f32; 2]>) -> Step {
         let pyramid = Pyramid::of(small);
+        self.last_delta = [0.0; 2];
         let Some((t0, last)) = self.last.take() else {
             self.last = Some((t, pyramid));
             self.poses.push_back((t, self.pose));
@@ -584,7 +626,10 @@ impl ViewTracker {
         let dt = ((t - t0) as f32).max(1e-4);
         let lens = self.lens();
         let rows0 = self.pose.rows();
-        let guess = self.pose.ahead(self.rate, dt.min(0.1));
+        let guess = match prior_delta {
+            Some([dyaw, dpitch]) => Pose { yaw: self.pose.yaw + dyaw, pitch: (self.pose.pitch + dpitch).clamp(-1.55, 1.55) },
+            None => self.pose.ahead(self.rate, dt.min(0.1)),
+        };
         let rows_g = guess.rows();
         let k = self.scale;
         let full = |p: [f32; 2]| [p[0] * k + 0.5 * (k - 1.0), p[1] * k + 0.5 * (k - 1.0)];
@@ -656,12 +701,14 @@ impl ViewTracker {
             sure = agreeing >= 8 && agreeing * 10 >= points * 4;
             if sure {
                 // A field of view learnt rescales the turn measured since the last one was, this frame's too.
-                let s = self.learn_from_key(&lens, pose, &pyramid);
+                let s = if self.fixed_fov { 1.0 } else { self.learn_from_key(&lens, pose, &pyramid) };
                 let pose = self.rescaled(pose, s);
                 if s != 1.0 {
                     self.fov_since = (t, pose);
                 }
-                let new_rate = [(pose.yaw - self.pose.yaw) / dt, (pose.pitch - self.pose.pitch) / dt];
+                let delta = [pose.yaw - self.pose.yaw, pose.pitch - self.pose.pitch];
+                self.last_delta = delta;
+                let new_rate = [delta[0] / dt, delta[1] / dt];
                 self.rate = if dt < 0.1 { [0.3 * self.rate[0] + 0.7 * new_rate[0], 0.3 * self.rate[1] + 0.7 * new_rate[1]] } else { new_rate };
                 self.pose = pose;
             }
@@ -857,6 +904,40 @@ mod tests {
         let worst = out.iter().map(|(a, b)| (a.yaw - b.yaw).abs().max((a.pitch - b.pitch).abs())).fold(0.0f32, f32::max);
         // A tenth of a degree a second of turning at most, in all.
         assert!(worst.to_degrees() < 1.0, "worst {:.2} degrees; end {:?}", worst.to_degrees(), out.last());
+    }
+
+    #[test]
+    fn review_the_optical_lens_uses_the_configured_vertical_angle() {
+        let mut tracker = ViewTracker::new([3840, 2160], 4.0);
+        tracker.set_fov_deg(60.20);
+        let expected = Lens::new([3840, 2160], 60.20);
+        let direction = expected.direction(&Pose::default().rows(), [300.0, 200.0]);
+        let actual = tracker.lens().project(&Pose::default().rows(), direction).unwrap();
+        assert!((actual[0] - 300.0).abs() < 0.1, "wrong horizontal projection {actual:?}");
+    }
+
+    #[test]
+    fn review_pinned_fov_holds_across_turns_and_unpinning_re_enables_learning() {
+        let room = Room::panels(7);
+        let (w, h) = (480u32, 270u32);
+        let mut tracker = ViewTracker::new([w * 4, h * 4], 4.0);
+        tracker.set_fov_deg(60.20);
+        let path = |t: f32| Pose { yaw: 0.7 * (t * 2.5).sin(), pitch: 0.2 * (t * 1.7).sin() };
+        // Feed turns rendered at 80 deg while pinned at 60.20 deg: optical learning must NOT override it.
+        for i in 0..180 {
+            let t = i as f32 / 60.0;
+            let g = room.render(&Shot { size: [w, h], fov_v_deg: 80.0, pose: path(t), eye: [0.0; 3] });
+            tracker.step(&g, t as f64);
+        }
+        assert_eq!(tracker.fov_deg, 60.20, "pinned FOV must not be overwritten by optical learning");
+        // Once the registry preference disappears, optical learning resumes and converges toward 80 deg.
+        tracker.learn_fov_from_view();
+        for i in 180..420 {
+            let t = i as f32 / 60.0;
+            let g = room.render(&Shot { size: [w, h], fov_v_deg: 80.0, pose: path(t), eye: [0.0; 3] });
+            tracker.step(&g, t as f64);
+        }
+        assert!((tracker.fov_deg - 80.0).abs() <= 5.0, "expected unpinned tracker to learn ~80 deg, got {}", tracker.fov_deg);
     }
 
     #[test]

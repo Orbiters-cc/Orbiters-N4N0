@@ -634,6 +634,9 @@ pub enum Action {
     SocialInclude,
     SocialReportSend,
     SocialReportCancel,
+    /// Social presence heatmap (batch 1211): expand/collapse under a friend's head, and switch its period.
+    SocialHeatmapToggle,
+    SocialHeatmapPeriod(orbiters_core::presence_history::Period),
     /// "Want to play with you" (batch 1211): activate/refresh for the open friend, stop, or silently dismiss a grid tile.
     SocialPlayIntentSet,
     SocialPlayIntentStop,
@@ -1613,6 +1616,9 @@ pub enum Look {
     SocialReasonPill(usize),
     SocialIncludeToggle,
     SocialReportButton(bool),
+    SocialHeatmapStrip,
+    SocialHeatmapCollapse,
+    SocialHeatmapPeriod(orbiters_core::presence_history::Period),
     /// "Want to play with you" (batch 1211): button under the 5 head actions, subtle stop circle, grid avatar, hover `×`.
     SocialPlayButton,
     SocialPlayStop,
@@ -3344,7 +3350,17 @@ pub fn scroll_from_bar(sheet: Sheet, facts: &Facts, y: f32) -> f32 {
 
 /// Whether a press on this is the start of a drag as much as a press: what lies in a list that scrolls. It only acts if let go without moving.
 pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
-    (sheet == Sheet::Social && matches!(look, Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialBubble(_) | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_)))
+    (sheet == Sheet::Social
+        && matches!(
+            look,
+            Look::SocialRow(_)
+                | Look::SocialPerson(_)
+                | Look::SocialBubble(_)
+                | Look::SocialHeatmapCollapse
+                | Look::SocialHeatmapPeriod(_)
+                | Look::SocialPlayTile(_)
+                | Look::SocialPlayDismiss(_)
+        ))
         || matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars)
         && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_))
 }
@@ -3464,7 +3480,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
             crate::state::VideoRecState::Recording => return Some(tr!("Recording · {time} · press to stop", time = clock(facts.camera.video_seconds as u32))),
             crate::state::VideoRecState::Starting => tr("Starting…"),
             crate::state::VideoRecState::Stopping => tr("Saving your video."),
-            crate::state::VideoRecState::Idle => tr("Records VRChat's window to your Videos folder."),
+            crate::state::VideoRecState::Idle => tr("Records VRChat's camera, or its window when the camera is closed."),
         },
         Action::Settings => tr("These menus' look and sound"),
         Action::QuitAll => return corner_tile_line(action, facts),
@@ -3949,19 +3965,19 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::StopRecording => (tr("Stop recording").into(), tr("Orbiters then turns it into a 3D scene.").into()),
         Action::CameraVideo => match facts.camera.video_state {
             crate::state::VideoRecState::Recording if facts.camera.video_switched_stream => {
-                (tr("Stop video").into(), tr("Switched VRChat's camera to Stream for this recording.").into())
+                (tr("Stop video").into(), tr("Orbiters turned on VRChat's camera stream for this recording.").into())
             }
             crate::state::VideoRecState::Recording if facts.camera.video_window_mode => {
                 (tr("Stop video").into(), tr("Recording VRChat's window. Press to save.").into())
             }
             crate::state::VideoRecState::Recording => (tr("Stop video").into(), tr("Saves your video to your Videos folder.").into()),
             crate::state::VideoRecState::Starting if facts.camera.video_switched_stream => {
-                (tr("Starting…").into(), tr("Switched VRChat's camera to Stream for this recording.").into())
+                (tr("Starting…").into(), tr("Turning on VRChat's camera stream for this recording.").into())
             }
             crate::state::VideoRecState::Starting => (tr("Starting…").into(), tr("Preparing video recording.").into()),
             crate::state::VideoRecState::Stopping => (tr("Stopping…").into(), tr("Saving your video.").into()),
             crate::state::VideoRecState::Idle if facts.desktop && facts.sheet.is_some() => {
-                (tr("Record video").into(), tr("Records VRChat's window to your Videos folder.").into())
+                (tr("Record video").into(), tr("Records VRChat's camera, or its window when the camera is closed.").into())
             }
             crate::state::VideoRecState::Idle => (tr("Record video").into(), tr("Record a quick MP4 video from VRChat's camera.").into()),
         },
@@ -4120,6 +4136,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::SocialDetach
         | Action::SocialInstances(_)
         | Action::SocialWith(_)
+        | Action::SocialHeatmapToggle
+        | Action::SocialHeatmapPeriod(_)
         | Action::SocialPlayIntentSet
         | Action::SocialPlayIntentStop
         | Action::SocialPlayIntentDismiss(_) => return social_sheet::caption(if let Action::SocialOpen(key) = action { Action::SocialPick(key) } else { action }, facts),
@@ -5924,7 +5942,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
-        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) | Look::SocialPlayButton | Look::SocialPlayStop | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_) => {
+        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) | Look::SocialHeatmapStrip | Look::SocialHeatmapCollapse | Look::SocialHeatmapPeriod(_) | Look::SocialPlayButton | Look::SocialPlayStop | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)
         }
         Look::SocialLive | Look::SocialLiveFace(_) => social_sheet::draw_tile(p, item, facts, hovered, pressed),
@@ -6778,7 +6796,7 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         match camera.video_state {
             crate::state::VideoRecState::Stopping => return Some((tr("Stopping…").into(), tr("Saving your video.").into())),
             crate::state::VideoRecState::Starting if camera.video_switched_stream => {
-                return Some((tr("Starting…").into(), tr("Switched VRChat's camera to Stream for this recording.").into()));
+                return Some((tr("Starting…").into(), tr("Turning on VRChat's camera stream for this recording.").into()));
             }
             crate::state::VideoRecState::Recording if camera.video_audio_fallback => {
                 return Some((
@@ -6789,7 +6807,7 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
             crate::state::VideoRecState::Recording if camera.video_switched_stream => {
                 return Some((
                     tr!("Recording · {time}", time = clock(camera.video_seconds as u32)),
-                    tr("Switched VRChat's camera to Stream for this recording.").into(),
+                    tr("Orbiters turned on VRChat's camera stream for this recording.").into(),
                 ));
             }
             _ => {}

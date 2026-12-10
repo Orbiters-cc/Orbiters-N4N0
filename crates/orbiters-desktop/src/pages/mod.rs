@@ -55,6 +55,7 @@ pub mod storage;
 pub mod uninstall_offer;
 pub mod usage_notice;
 pub mod diagnostics_notice;
+pub mod video_viewer;
 pub mod videos;
 pub mod vrchat_cache_card;
 pub mod vrchat_link_card;

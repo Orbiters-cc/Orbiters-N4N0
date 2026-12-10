@@ -37,6 +37,11 @@ log = "0.4"
 ring = "0.17"
 zeroize = "1"
 
+# The local time zone where `time` refuses it in a process with several threads (macOS, Linux): the presence heatmap's
+# weekday and hour of each minute (`presence_history::local_utc_offset_secs`).
+[target.'cfg(not(windows))'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 

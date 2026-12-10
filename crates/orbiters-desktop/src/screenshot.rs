@@ -3250,7 +3250,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             library: None,
         });
     }
-    // Batch 1211: Settings' Translation card on the desktop, with its Follow mouse turns switch (on, as it starts).
+    // Batch 1211: Settings' Translation card on the desktop, with its Follow mouse turns switch (off, as it starts).
     {
         let mut snapshot = scenarios[0].snapshot.clone();
         snapshot.settings.translate.enabled = true;

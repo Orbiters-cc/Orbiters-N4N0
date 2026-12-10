@@ -164,7 +164,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         });
         // Where VRChat's window is read (Windows).
         if orbiters_core::here::HERE.window_text {
-            widgets::field(ui, tr("Follow mouse turns"), Some(tr("In VRChat on the desktop, translations move with your mouse turns between reads. Off, they follow the picture alone.")), 48.0, |ui| {
+            widgets::field(ui, tr("Follow mouse turns"), Some(tr("In VRChat on the desktop, translations also follow your mouse turns between reads. Experimental: early in a session, they can hide more often while you turn.")), 48.0, |ui| {
                 changed |= widgets::toggle(ui, "translate-mouse", &mut t.follow_mouse);
             });
         }

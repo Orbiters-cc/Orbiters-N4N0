@@ -1,5 +1,5 @@
 {
   "Follow mouse turns": "Seguir os giros do mouse",
-  "In VRChat on the desktop, translations move with your mouse turns between reads. Off, they follow the picture alone.": "No VRChat para desktop, as traduções acompanham os giros do mouse entre as leituras. Desligado, elas seguem só a imagem.",
-  "mouse turn follow desktop": "mouse giro seguir desktop"
+  "mouse turn follow desktop": "mouse giro seguir desktop",
+  "In VRChat on the desktop, translations also follow your mouse turns between reads. Experimental: early in a session, they can hide more often while you turn.": "No VRChat para desktop, as traduções também acompanham os giros do mouse entre as leituras. Experimental: no começo de uma sessão, elas podem se esconder com mais frequência enquanto você gira."
 }

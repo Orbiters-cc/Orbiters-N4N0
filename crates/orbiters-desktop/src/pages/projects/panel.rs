@@ -492,7 +492,7 @@ fn avatars(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
                 let w = ui.available_width();
                 let (r, _) = ui.allocate_exact_size(vec2(w, 92.0), Sense::hover());
                 let thumb = Rect::from_min_size(pos2(r.left(), r.top() + 6.0), vec2(64.0, 64.0));
-                super::vrchat_picture::thumbnail(ui, cx, state, a, thumb, [14.0; 4], i);
+                super::vrchat_picture::avatar_thumbnail(ui, cx, state, project, a, thumb, [14.0; 4], i);
                 let x = thumb.right() + 14.0;
                 // Its page on VRChat, at the row's top right.
                 let link = Rect::from_min_size(pos2(r.right() - 32.0, r.top() + 2.0), vec2(32.0, 32.0));

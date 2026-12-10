@@ -304,6 +304,8 @@ pub struct State {
     pub(super) scroll_gallery: Option<f32>,
     /// The member's avatars and worlds whose pictures can be changed on VRChat from their thumbnails.
     pub(super) vrchat_pictures: super::vrchat_picture::Pictures,
+    /// Open avatar thumbnail photoshoot studio modal (batch or attached Unity worker).
+    pub(super) photoshoot: super::photoshoot::Photoshoot,
     /// The selected project's package updates (for releases and with pre-releases) and the check running.
     pub(super) updates: Option<(PathBuf, updates::Check)>,
     /// Orbiters' own listings asked again (every minute while a project is shown, and at once when Orbiters' event stream says
@@ -503,6 +505,7 @@ impl Default for State {
             fixture_uploads: vec![],
             scroll_gallery: None,
             vrchat_pictures: Default::default(),
+            photoshoot: Default::default(),
             updates: None,
             ours_checked: None,
             ours_job: Job::default(),
@@ -548,6 +551,7 @@ impl Drop for State {
         self.cancel.store(true, Ordering::Relaxed);
         self.copy_cancel.store(true, Ordering::Relaxed);
         self.size_cancel.store(true, Ordering::Relaxed);
+        self.photoshoot.close_now();
         if let Some(run) = &self.u6.run {
             run.cancel.store(true, Ordering::Relaxed);
         }
@@ -576,7 +580,7 @@ impl State {
 
     /// A dialog of the page is open (`crate::window_rest`).
     pub fn holds(&self) -> bool {
-        self.modal.is_some()
+        self.modal.is_some() || self.photoshoot.is_open()
     }
 
     fn busy_now(&self) -> bool {
@@ -2094,6 +2098,14 @@ impl State {
         }
         self.stage_panel(name);
         super::vrchat_picture::stage(self, name);
+        if name.starts_with("projects-thumbshoot-") {
+            if let Some(p) = self.scan.projects.first().cloned() {
+                self.selected = Some(p.path.clone());
+                if let Some(a) = p.avatars.first().cloned() {
+                    self.photoshoot.stage(ctx, &p, &a, name);
+                }
+            }
+        }
         self.stage_unity6(name);
         if self.modal.is_some() {
             self.modal_serial = 1;
@@ -2287,7 +2299,7 @@ impl State {
                 p.installed = Some("0.7.0".into());
             }
         }
-        if name.starts_with("projects-vrchat-picture") {
+        if name.starts_with("projects-vrchat-picture") || name.starts_with("projects-thumbshoot-hover") {
             return super::vrchat_picture::stage_frame(self, name, frame);
         }
         let at = |key: &str| self.anchors.get(key).map(|r| r.center());

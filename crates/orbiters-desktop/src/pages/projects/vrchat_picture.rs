@@ -12,7 +12,7 @@ use super::state::{Poke, State};
 use crate::controller::vrchat_data::{Request, Response, Scope, OWNED_BATCH};
 use crate::pages::{Cx, Job};
 use egui::{ColorImage, CursorIcon, Id, Rect, Sense, Ui};
-use orbiters_projects::avatars::Avatar;
+use orbiters_projects::{avatars::Avatar, discovery::Project};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::{feedback, icons, paint, theme, widgets};
 use std::collections::{HashMap, HashSet};
@@ -52,8 +52,25 @@ pub(super) struct Pictures {
 }
 
 /// VRChat sign-in is allowed and signed in: pictures can be changed.
-fn signed_in(cx: &Cx) -> bool {
+pub(super) fn signed_in(cx: &Cx) -> bool {
     cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some()
+}
+
+/// Whether hovering an avatar's thumbnail shows the Edit icon and opens the Photoshoot studio:
+/// - when signed in to VRChat, only avatars owned by the current VRChat account;
+/// - when signed out of VRChat, still shown so the preview works and Save asks to sign in.
+pub(super) fn can_edit_avatar(is_signed_in: bool, owned: bool) -> bool {
+    !is_signed_in || owned
+}
+
+/// Hands a captured or picked picture file to the service for VRChat upload and tracks it so the card thumbnail
+/// refreshes and cache-busts the instant VRChat accepts it.
+pub(super) fn upload_file(cx: &Cx, state: &mut State, id: String, path: PathBuf) {
+    if state.fixture {
+        return;
+    }
+    state.vrchat_pictures.sent.insert(id.clone(), (path.clone(), Instant::now()));
+    cx.ctl.vrchat_picture(Scope::of(cx.snap), id, path);
 }
 
 /// Once a frame while the panel shows: asks who uploaded the thumbnails drawn, follows the picture sent, and shows the
@@ -155,6 +172,75 @@ fn picture(path: &Path) -> Option<ColorImage> {
     Some(ColorImage::from_rgb([640, 480], small.as_raw()))
 }
 
+/// The picture of avatar `a` in `rect` inside the Avatars section:
+/// - owned by the signed-in VRChat account (or while signed out of VRChat): hovering shows an Edit icon and clicking
+///   opens the Photoshoot modal for `a` without launching Unity yourself;
+/// - while uploading to VRChat: shows the upload progress ring over the thumbnail;
+/// - signed in to VRChat and owned by someone else: stays plain with no Edit icon.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn avatar_thumbnail(
+    ui: &mut Ui,
+    cx: &Cx,
+    state: &mut State,
+    project: &Project,
+    a: &Avatar,
+    rect: Rect,
+    radii: [f32; 4],
+    i: usize,
+) {
+    art::avatar(ui.painter(), state, a, rect, radii, 1.0);
+    state.anchors.insert(format!("vrchat-picture-{i}"), rect);
+    let ctx = ui.ctx().clone();
+    let is_signed_in = signed_in(cx);
+    let p = &mut state.vrchat_pictures;
+    if is_signed_in && !p.asked.contains(&a.id) {
+        p.wanted.push(a.id.clone());
+    }
+    let id = Id::unique(("vrchat-picture", &a.id));
+    let running = cx.snap.vrchat_login.upload.as_ref().filter(|u| u.running());
+    if let Some(u) = running.filter(|u| u.id == a.id) {
+        let k = anim::value(&ctx, id.with("progress"), u.step.map_or(0.0, |s| s.progress()), Spring::SOFT);
+        progress(ui, rect, radii, Some(k));
+        let label = u.step.map_or(tr("Uploading to VRChat…"), |s| s.label());
+        let _ = ui.interact(rect, id, Sense::hover()).on_hover_text(label);
+        return;
+    }
+    if p.sent.contains_key(&a.id) {
+        progress(ui, rect, radii, None);
+        return;
+    }
+    let owned = p.owned.contains(&a.id);
+    if !can_edit_avatar(is_signed_in, owned) {
+        return;
+    }
+    let busy = running.is_some() || p.picking.is_some() || !p.sent.is_empty();
+    let resp = ui.interact(rect, id, Sense::click());
+    let k = anim::toggle(&ctx, id.with("hover"), resp.hovered() && !busy, Spring::SNAPPY).clamp(0.0, 1.0);
+    if k > 0.01 {
+        let painter = ui.painter();
+        feedback::fill_corners(painter, rect, radii, theme::black(0.5 * k));
+        let size = (rect.height() * 0.34).clamp(14.0, 24.0) * (0.85 + 0.15 * k);
+        widgets::icon(painter, rect.center(), icons::PENCIL_SIMPLE, size, theme::white(0.95 * k));
+    }
+    if busy {
+        if running.is_some() {
+            let _ = resp.on_hover_text(tr("Another picture is uploading to VRChat"));
+        }
+        return;
+    }
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Edit thumbnail"));
+    if widgets::activated(&resp) && !state.fixture {
+        state.photoshoot.open(&ctx, project.clone(), a.clone(), rect);
+    }
+}
+
+/// Whether the Edit thumbnail photoshoot action can open for avatar `id`.
+pub(super) fn can_edit_avatar_menu(cx: &Cx, state: &State, id: &str) -> bool {
+    let p = &state.vrchat_pictures;
+    let running = cx.snap.vrchat_login.upload.as_ref().is_some_and(|u| u.running());
+    can_edit_avatar(signed_in(cx), p.owned.contains(id)) && !running && p.picking.is_none() && p.sent.is_empty()
+}
+
 /// The picture of avatar or world `a` in `rect` (squircle corners `radii`), as [`art::avatar`] draws it. When it is the
 /// signed-in VRChat account's own: a hover dims it under an upload mark and a press picks its new picture; while that
 /// uploads, its progress turns over it. `i` names its anchor for screenshots.
@@ -247,10 +333,11 @@ fn progress(ui: &Ui, rect: Rect, radii: [f32; 4], k: Option<f32>) {
     }
 }
 
-/// Screenshots (`projects-vrchat-picture*`): the first project open, its avatars the member's but the first in
-/// `-theirs` (someone else's), the second uploading in `-uploading`; in `-world`, the world project and its world.
+/// Screenshots (`projects-vrchat-picture*` and `projects-thumbshoot-hover*`): the first project open, its avatars the
+/// member's except the first in `-theirs` (someone else's), the second uploading in `-uploading`; in `-world`, the
+/// world project and its world.
 pub(super) fn stage(state: &mut State, name: &str) {
-    if !name.starts_with("projects-vrchat-picture") {
+    if !name.starts_with("projects-vrchat-picture") && !name.starts_with("projects-thumbshoot-hover") {
         return;
     }
     let world = name == "projects-vrchat-picture-world";
@@ -259,16 +346,41 @@ pub(super) fn stage(state: &mut State, name: &str) {
     let items: Vec<String> = project.avatars.iter().chain(&project.worlds).map(|a| a.id.clone()).collect();
     let skip = usize::from(name == "projects-vrchat-picture-theirs");
     let p = &mut state.vrchat_pictures;
-    p.owned = items.iter().skip(skip).cloned().collect();
-    p.asked = items.into_iter().collect();
+    if name == "projects-thumbshoot-hover-signed-out" {
+        p.owned.clear();
+        p.asked.clear();
+    } else {
+        p.owned = items.iter().skip(skip).cloned().collect();
+        p.asked = items.into_iter().collect();
+    }
 }
 
-/// Screenshots: the pointer over the first avatar's thumbnail (the member's, or someone else's in `-theirs`).
+/// Screenshots: the pointer over the first avatar's thumbnail (the member's, signed out, or someone else's in `-theirs`).
 pub(super) fn stage_frame(state: &State, name: &str, frame: u32) -> Option<Poke> {
     match (name, frame) {
-        ("projects-vrchat-picture" | "projects-vrchat-picture-theirs" | "projects-vrchat-picture-world", 40..) => {
-            state.anchors.get("vrchat-picture-0").map(|r| Poke::Hover(r.center()))
-        }
+        (
+            "projects-vrchat-picture"
+            | "projects-vrchat-picture-theirs"
+            | "projects-vrchat-picture-world"
+            | "projects-thumbshoot-hover"
+            | "projects-thumbshoot-hover-signed-out",
+            40..,
+        ) => state.anchors.get("vrchat-picture-0").map(|r| Poke::Hover(r.center())),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::can_edit_avatar;
+
+    #[test]
+    fn edit_icon_visibility_follows_ownership_and_signed_out_rules() {
+        // Signed in to VRChat: only owned avatars show the Edit icon.
+        assert!(can_edit_avatar(true, true));
+        assert!(!can_edit_avatar(true, false));
+        // Signed out of VRChat: the Edit icon still shows so preview works and Save prompts sign-in.
+        assert!(can_edit_avatar(false, false));
+        assert!(can_edit_avatar(false, true));
     }
 }

@@ -1,8 +1,7 @@
 {
   "Adds [Group photo] at the end so members with Orbiters N4N0 get a larger alert, a special sound, and an Invite me button.": "末尾に[Group photo]を追加し、Orbiters N4N0を使うメンバーに大きめの通知、専用の音、「招待して」ボタンを表示します。",
   "Auto-invite group members who ask (15 min)": "リクエストしたグループメンバーを自動招待（15分間）",
-  "Auto-inviting {group} members for {mins} more min ({sent} invited)": "{group}のメンバーを自動招待中・残り{mins}分（{sent}人招待済み）",
-  "Auto-inviting {group} members who request an invite ({mins} min left)": "招待をリクエストした{group}メンバーを自動招待中（残り{mins}分）",
+  "Auto-inviting {group} members": "{group}のメンバーを自動招待中",
   "Auto-inviting {group} · {mins}m left": "{group}自動招待中 · 残り{mins}分",
   "Auto-inviting {group} · {mins}m · {sent} sent": "{group}自動招待中 · {mins}分 · {sent}件送信",
   "Automatically answers invite requests from members of this group for 15 minutes after posting. You can stop it at any time.": "投稿後15分間、このグループのメンバーからの招待リクエストに自動で応答します。いつでも停止できます。",
@@ -27,6 +26,8 @@
   "When a friend lets you know they want to play with you.": "フレンドが一緒に遊びたいと伝えたとき。",
   "When a group posts a group photo announcement.": "グループが集合写真のお知らせを投稿したとき。",
   "Yes — auto-inviting members who ask for 15 min": "はい（15分間メンバーを自動招待）",
+  "{mins} min left · Answering invite requests from members": "残り{mins}分 · メンバーからの招待リクエストに自動応答中",
+  "{mins} min left · {sent} invited": "残り{mins}分 · {sent}人招待済み",
   "{name} wants to play with you": "{name}が一緒に遊びたがっています",
   "{title} · by {author}": "{title} · {author}",
   "{used} / {max} (+{cost} for [Group photo])": "{used} / {max}（[Group photo]用に+{cost}）"

@@ -606,29 +606,31 @@ pub fn window(
 
 /// Compact floating pill in the desktop window while the poster's 15-minute auto-invite session is active.
 fn auto_invite_window_pill(ctx: &Context, ctl: &Ctl, status: &AutoInviteStatus, screen: Rect, lift: f32, now_ms: u64) -> f32 {
-    let size = vec2(360.0, 44.0);
+    let size = vec2(384.0, 48.0);
     let rect = Rect::from_min_size(pos2(screen.right() - MARGIN - size.x, screen.bottom() - MARGIN - size.y - lift), size);
     let id = Id::unique("orbiters-auto-invite-pill");
     orbiters_ui::front::area(ctx, id, Order::Foreground, false).fixed_pos(rect.min).interactable(true).show(ctx, |ui| {
         ui.set_min_size(size);
-        let p = ui.painter();
-        p.rect_filled(rect, 12.0, theme::alpha(theme::ink_950(), WINDOW_GROUND));
-        p.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, theme::alpha(theme::accent(), 0.45)), egui::StrokeKind::Inside);
-        widgets::icon(p, pos2(rect.left() + 20.0, rect.center().y), icons::CAMERA, 15.0, theme::accent());
+        let p = ui.painter().clone();
+        widgets::frame(&p, rect, theme::TILE_RADIUS, theme::alpha(theme::ink_950(), WINDOW_GROUND));
+        orbiters_ui::paint::stroke_squircle(&p, rect, theme::squircle(theme::TILE_RADIUS), theme::hairline());
+        widgets::status_dot(&p, pos2(rect.left() + 18.0, rect.center().y), widgets::Tone::Ok, true);
         let mins = status.minutes_left(now_ms);
         let label = if status.sent_count > 0 {
             orbiters_i18n::tr!("Auto-inviting {group} · {mins}m · {sent} sent", group = status.group_name.as_str(), mins = mins, sent = status.sent_count)
         } else {
             orbiters_i18n::tr!("Auto-inviting {group} · {mins}m left", group = status.group_name.as_str(), mins = mins)
         };
-        let stop_w = 64.0;
-        let text_w = rect.width() - 36.0 - stop_w - 16.0;
-        widgets::text_truncated(p, pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(&label, 12.5).weight(weight::MEDIUM).color(theme::fg()), text_w);
-        let stop_rect = Rect::from_min_size(pos2(rect.right() - stop_w - 8.0, rect.center().y - 13.0), vec2(stop_w, 26.0));
-        let stop = ui.interact(stop_rect, id.with("stop"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        p.rect_filled(stop_rect, 13.0, theme::white(if stop.hovered() { 0.22 } else { 0.12 }));
-        widgets::text(p, stop_rect.center(), Align2::CENTER_CENTER, &Txt::new(tr(STOP_AUTO_INVITE), 12.0).weight(weight::SEMIBOLD).color(theme::fg()));
-        if stop.clicked() {
+        let stop = widgets::Button::new(tr(STOP_AUTO_INVITE))
+            .icon(icons::X)
+            .variant(widgets::Variant::Danger)
+            .size(widgets::Size::Sm)
+            .id_salt("auto-invite-pill-stop");
+        let stop_w = stop.desired_width(ui);
+        let stop_rect = Rect::from_min_size(pos2(rect.right() - stop_w - 8.0, rect.center().y - 16.0), vec2(stop_w, 32.0));
+        let text_w = (stop_rect.left() - (rect.left() + 34.0) - 10.0).max(40.0);
+        widgets::text_truncated(&p, pos2(rect.left() + 34.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(&label, 12.5).weight(weight::MEDIUM).color(theme::fg()), text_w);
+        if widgets::activated(&stop.show_at(ui, stop_rect)) {
             ctl.social_notice(SocialNoticeCommand::StopAutoInvite);
         }
     });
@@ -636,52 +638,47 @@ fn auto_invite_window_pill(ctx: &Context, ctl: &Ctl, status: &AutoInviteStatus, 
     size.y
 }
 
-/// Inline status banner drawn on the Group page while the 15-minute auto-invite session is active.
+/// Inline running-activity card drawn on the Group page while the 15-minute auto-invite session is active.
 pub fn auto_invite_banner(ui: &mut egui::Ui, ctl: &Ctl, status: &AutoInviteStatus) {
     let now_ms = crate::controller::unix_ms();
     if !status.active(now_ms) {
         return;
     }
     let mins = status.minutes_left(now_ms);
-    let headline = if status.sent_count > 0 {
-        orbiters_i18n::tr!(
-            "Auto-inviting {group} members for {mins} more min ({sent} invited)",
-            group = status.group_name.as_str(),
-            mins = mins,
-            sent = status.sent_count
-        )
+    let title = orbiters_i18n::tr!("Auto-inviting {group} members", group = status.group_name.as_str());
+    let detail = if status.sent_count > 0 {
+        orbiters_i18n::tr!("{mins} min left · {sent} invited", mins = mins, sent = status.sent_count)
     } else {
-        orbiters_i18n::tr!(
-            "Auto-inviting {group} members who request an invite ({mins} min left)",
-            group = status.group_name.as_str(),
-            mins = mins
-        )
+        orbiters_i18n::tr!("{mins} min left · Answering invite requests from members", mins = mins)
     };
-    egui::Frame::NONE
-        .fill(theme::alpha(theme::accent(), 0.12))
-        .stroke(egui::Stroke::new(1.0, theme::alpha(theme::accent(), 0.40)))
-        .corner_radius(theme::radius(12.0))
-        .inner_margin(egui::Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                widgets::icon(ui.painter(), icon_rect.center(), icons::CAMERA, 16.0, theme::accent());
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(headline).color(theme::fg()).size(13.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::Button::new(tr(STOP_AUTO_INVITE))
-                        .icon(icons::X)
-                        .variant(widgets::Variant::Ghost)
-                        .size(widgets::Size::Sm)
-                        .id_salt("auto-invite-stop")
-                        .show(ui)
-                        .clicked()
-                    {
-                        ctl.social_notice(SocialNoticeCommand::StopAutoInvite);
-                    }
-                });
-            });
-        });
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 92.0), Sense::hover());
+    let p = ui.painter().clone();
+    widgets::card(&p, rect, theme::CARD_RADIUS);
+
+    let x = rect.left() + 22.0;
+    let stop = widgets::Button::new(tr(STOP_AUTO_INVITE))
+        .icon(icons::X)
+        .variant(widgets::Variant::Danger)
+        .size(widgets::Size::Md)
+        .id_salt("auto-invite-stop");
+    let stop_w = stop.desired_width(ui);
+    let stop_r = Rect::from_min_size(pos2(rect.right() - 22.0 - stop_w, rect.top() + 18.0), vec2(stop_w, 40.0));
+    let text_x = x + 18.0;
+    let text_room = (stop_r.left() - text_x - 16.0).max(80.0);
+
+    widgets::status_dot(&p, pos2(x + 5.0, rect.top() + 28.0), widgets::Tone::Ok, true);
+    widgets::text_truncated(&p, pos2(text_x, rect.top() + 28.0), Align2::LEFT_CENTER, &Txt::new(&title, 15.5).weight(weight::SEMIBOLD).color(theme::fg()), text_room);
+    widgets::text_truncated(&p, pos2(text_x, rect.top() + 50.0), Align2::LEFT_CENTER, &Txt::new(&detail, 12.5).color(theme::fg_2()), text_room);
+
+    let remaining = (status.until_ms.saturating_sub(now_ms) as f32 / crate::controller::social_notice::AUTO_INVITE_MS as f32).clamp(0.0, 1.0);
+    let track = Rect::from_min_size(pos2(x, rect.bottom() - 18.0), vec2((rect.width() - 44.0).max(80.0), 5.0));
+    p.rect_filled(track, theme::radius(2.5), theme::white(0.07));
+    p.rect_filled(Rect::from_min_size(track.min, vec2((track.width() * remaining).max(5.0), 5.0)), theme::radius(2.5), theme::OK);
+
+    if widgets::activated(&stop.show_at(ui, stop_r)) {
+        ctl.social_notice(SocialNoticeCommand::StopAutoInvite);
+    }
     ui.ctx().request_repaint_after(std::time::Duration::from_secs(15));
 }
 

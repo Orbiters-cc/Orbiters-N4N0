@@ -1,8 +1,7 @@
 {
   "Adds [Group photo] at the end so members with Orbiters N4N0 get a larger alert, a special sound, and an Invite me button.": "Adiciona [Group photo] no final para que membros com o Orbiters N4N0 recebam um alerta maior, um som especial e o botão Me convide.",
   "Auto-invite group members who ask (15 min)": "Convidar automaticamente membros do grupo que pedirem (15 min)",
-  "Auto-inviting {group} members for {mins} more min ({sent} invited)": "Convidando membros de {group} por mais {mins} min ({sent} convidados)",
-  "Auto-inviting {group} members who request an invite ({mins} min left)": "Convidando automaticamente membros de {group} que pedirem convite ({mins} min restantes)",
+  "Auto-inviting {group} members": "Convidando automaticamente membros de {group}",
   "Auto-inviting {group} · {mins}m left": "Convite auto {group} · {mins} min",
   "Auto-inviting {group} · {mins}m · {sent} sent": "Convite auto {group} · {mins} min · {sent} enviados",
   "Automatically answers invite requests from members of this group for 15 minutes after posting. You can stop it at any time.": "Responde automaticamente a pedidos de convite de membros deste grupo por 15 minutos após a publicação. Você pode parar quando quiser.",
@@ -27,6 +26,8 @@
   "When a friend lets you know they want to play with you.": "Quando um amigo avisar que quer jogar com você.",
   "When a group posts a group photo announcement.": "Quando um grupo publicar um aviso de foto em grupo.",
   "Yes — auto-inviting members who ask for 15 min": "Sim – convidando membros automaticamente por 15 min",
+  "{mins} min left · Answering invite requests from members": "{mins} min restantes · Respondendo pedidos de convite dos membros",
+  "{mins} min left · {sent} invited": "{mins} min restantes · {sent} convidados",
   "{name} wants to play with you": "{name} quer jogar com você",
   "{title} · by {author}": "{title} · por {author}",
   "{used} / {max} (+{cost} for [Group photo])": "{used} / {max} (+{cost} para [Group photo])"

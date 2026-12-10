@@ -1619,7 +1619,6 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
     let Some(o) = state.open.as_mut() else { return };
     if let Some(status) = cx.snap.social_notice.auto_invite.as_ref().filter(|s| s.group_id == o.id && s.active(crate::controller::unix_ms())) {
         crate::social_notice_ui::auto_invite_banner(ui, cx.ctl, status);
-        ui.add_space(6.0);
     }
     let can_post = o.can(Action::Post);
     if o.composer.is_none() {

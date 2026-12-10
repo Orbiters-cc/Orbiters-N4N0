@@ -1,8 +1,7 @@
 {
   "Adds [Group photo] at the end so members with Orbiters N4N0 get a larger alert, a special sound, and an Invite me button.": "Agrega [Group photo] al final para que los miembros con Orbiters N4N0 reciban una alerta más grande, un sonido especial y un botón Invítame.",
   "Auto-invite group members who ask (15 min)": "Invitar automáticamente a los miembros que lo pidan (15 min)",
-  "Auto-inviting {group} members for {mins} more min ({sent} invited)": "Invitando automáticamente a miembros de {group} durante {mins} min más ({sent} invitados)",
-  "Auto-inviting {group} members who request an invite ({mins} min left)": "Invitando automáticamente a miembros de {group} que pidan invitación (quedan {mins} min)",
+  "Auto-inviting {group} members": "Invitando automáticamente a miembros de {group}",
   "Auto-inviting {group} · {mins}m left": "Invitación auto {group} · {mins} min",
   "Auto-inviting {group} · {mins}m · {sent} sent": "Invitación auto {group} · {mins} min · {sent} enviadas",
   "Automatically answers invite requests from members of this group for 15 minutes after posting. You can stop it at any time.": "Responde automáticamente a las solicitudes de invitación de los miembros de este grupo durante 15 minutos tras publicar. Puedes detenerlo en cualquier momento.",
@@ -27,6 +26,8 @@
   "When a friend lets you know they want to play with you.": "Cuando un amigo te indica que quiere jugar contigo.",
   "When a group posts a group photo announcement.": "Cuando un grupo publica un anuncio de foto grupal.",
   "Yes — auto-inviting members who ask for 15 min": "Sí – invitando automáticamente a miembros durante 15 min",
+  "{mins} min left · Answering invite requests from members": "Quedan {mins} min · Respondiendo solicitudes de invitación de miembros",
+  "{mins} min left · {sent} invited": "Quedan {mins} min · {sent} invitados",
   "{name} wants to play with you": "{name} quiere jugar contigo",
   "{title} · by {author}": "{title} · por {author}",
   "{used} / {max} (+{cost} for [Group photo])": "{used} / {max} (+{cost} por [Group photo])"

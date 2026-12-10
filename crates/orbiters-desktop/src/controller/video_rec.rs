@@ -323,6 +323,11 @@ fn validate_video_stem(new_stem: &str) -> anyhow::Result<String> {
         "{}",
         tr("Video names cannot include folder separators or reserved device names.")
     );
+    anyhow::ensure!(
+        !is_windows_reserved_name(trimmed),
+        "{}",
+        tr("Video names cannot include folder separators or reserved device names.")
+    );
     let clean = orbiters_core::safe_file_name(trimmed).trim_end_matches(['.', ' ']).to_string();
     anyhow::ensure!(!clean.is_empty() && clean != "." && clean != "..", "{}", tr("Enter a name for the video."));
     anyhow::ensure!(
@@ -1431,13 +1436,19 @@ mod tests {
         assert!(after.iter().any(|m| m.notes == "note-a-9" && m.favorite));
         assert!(after.iter().any(|m| m.notes == "note-b-9" && m.favorite));
 
-        // Unwritable index path (a directory) must return Err and NOT bump INDEX_REV!
-        let bad_index = root.join("unwritable-dir");
-        std::fs::create_dir_all(&bad_index).unwrap();
+        // Unwritable index path (parent is a regular file) must return Err and NOT bump INDEX_REV;
+        // once the obstacle clears, retrying recovers and persists the note.
+        let blocker = root.join("unwritable-parent");
+        std::fs::write(&blocker, b"blocks directory creation").unwrap();
+        let bad_index = blocker.join("index.json");
         let rev_before = index_revision();
-        let err = update_video_meta_at(&bad_index, &thumbs, &moved, |m| m.notes = "should fail".into());
+        let err = update_video_meta_at(&bad_index, &thumbs, &moved, |m| m.notes = "recovered note".into());
         assert!(err.is_err(), "failed cache write must return Err");
         assert_eq!(index_revision(), rev_before, "failed cache write must not bump INDEX_REV");
+        std::fs::remove_file(&blocker).unwrap();
+        update_video_meta_at(&bad_index, &thumbs, &moved, |m| m.notes = "recovered note".into()).unwrap();
+        assert_eq!(meta_for_at(&bad_index, &moved).unwrap().notes, "recovered note");
+        assert!(index_revision() > rev_before, "successful recovery write must bump INDEX_REV");
 
         // Edited video registration inherits favourite, notes, people, and world from source.
         let edited_path = dir_b.join("Highlight (trimmed).mp4");

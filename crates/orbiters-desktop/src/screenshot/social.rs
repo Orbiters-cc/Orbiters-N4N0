@@ -68,6 +68,8 @@ pub(super) const NAMES: [&str; 45] = [
     "launcher-social-play-modal",
     "launcher-social-group-photo-notice",
     "launcher-social-play-notice",
+    // Batch 1211 review: the poster's auto-invite pill on a page other than the group's (whole words, Stop).
+    "launcher-social-auto-invite-pill",
 ];
 
 /// The scenes of Orbiters messages.
@@ -275,6 +277,14 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 until_ms: now_ms + 600_000,
                 for_ms: 1_200_000,
                 action: crate::parts::social_notice::InviteAction::Idle,
+            });
+        }
+        if name == "launcher-social-auto-invite-pill" {
+            snapshot.social_notice.auto_invite = Some(crate::parts::social_notice::AutoInviteStatus {
+                group_id: "grp_00000000-0000-4000-8000-00000000a001".into(),
+                group_name: "Made-up Makers".into(),
+                until_ms: crate::controller::unix_ms() + 12 * 60_000,
+                sent_count: 3,
             });
         }
         if name == "launcher-social-play-notice" {

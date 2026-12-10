@@ -128,6 +128,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "projects-thumbshoot-saving",
         "projects-thumbshoot-signin",
         "projects-thumbshoot-needs-package",
+        "projects-thumbshoot-light",
+        "projects-thumbshoot-expression",
+        "projects-thumbshoot-refsheet",
     ] {
         let mut snapshot = base.clone();
         snapshot.account.state = AccountState::SignedIn { username: "Desktop Tester".into() };

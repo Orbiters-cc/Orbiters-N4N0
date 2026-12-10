@@ -4,6 +4,7 @@ pub mod builds;
 pub mod lifecycle;
 pub mod player;
 pub mod protocol;
+pub mod swatches;
 pub mod worker;
 
 pub use lifecycle::{
@@ -20,4 +21,9 @@ pub use protocol::{
 };
 pub use builds::{AvatarBuild, BuildFrom, BuildPlaces, Changed};
 pub use player::PlayerConfig;
+pub use swatches::{
+    avatar_cache_id, default_cache_dir, is_builtin_light, load_background_thumb, render_light_icon,
+    resolve_background_file, SwatchDiskCache, SwatchKey, SwatchKind, SwatchLoader, BACKGROUND_THUMB_H,
+    BACKGROUND_THUMB_W, LIGHT_ICON_SIZE,
+};
 pub use worker::{AvatarTarget, DecodedImage, PhotoshootWorker, PlayerRoute, WorkerCommand, WorkerUpdate};

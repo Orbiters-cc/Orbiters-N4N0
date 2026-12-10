@@ -36,7 +36,10 @@ use std::time::Instant;
 const INTERACTIVE_SIZE: (u32, u32) = (320, 240);
 const SETTLED_SIZE: (u32, u32) = (512, 384);
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
-const POSE_EXTENSIONS: [&str; 4] = ["anim", "fbx", "prefab", "unitypackage"];
+/// What the Toolkit takes a pose from: a humanoid animation or a model's clips, inside the project.
+const POSE_EXTENSIONS: [&str; 2] = ["anim", "fbx"];
+/// What the Toolkit takes a background from.
+const BACKGROUND_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
 
 /// Owned by `projects::State`; holds the open photoshoot modal session (if any).
 #[derive(Default)]
@@ -129,6 +132,10 @@ pub(super) struct PhotoshootSession {
     /// Shown when closing with unsaved arrangement edits.
     confirm_close: bool,
     pending_close_after_keep: bool,
+    /// The project has no Library yet: Unity's first import runs before the studio opens.
+    first_import: bool,
+    /// The install ran but the newest Toolkit published is still too old: said instead of the install button.
+    install_unavailable: Option<String>,
 }
 
 impl PhotoshootSession {
@@ -172,6 +179,8 @@ impl PhotoshootSession {
             seen_upload_serial: None,
             confirm_close: false,
             pending_close_after_keep: false,
+            first_import: false,
+            install_unavailable: None,
         }
     }
 
@@ -213,6 +222,8 @@ impl PhotoshootSession {
             seen_upload_serial: None,
             confirm_close: false,
             pending_close_after_keep: false,
+            first_import: false,
+            install_unavailable: None,
         };
         // Settle the morph immediately in fixtures so screenshots capture the full open studio cleanly.
         let _ = &mut s.morph;
@@ -268,6 +279,22 @@ impl PhotoshootSession {
         self.preview = None;
         self.swatches.clear();
         self.banner = None;
+        self.first_import = false;
+    }
+
+    /// Unity went away (crash, lost link, closed): nothing it was asked for will answer, so a capture in progress or a
+    /// "keep & close" waiting on it must not hold the studio open (its Close and Save buttons wait on them).
+    fn leave_lost_session(&mut self) {
+        if matches!(self.phase, WorkerPhase::Ready { .. }) {
+            return;
+        }
+        self.capturing = false;
+        self.capture_for_vrchat = false;
+        self.in_flight_render = false;
+        if self.pending_close_after_keep {
+            self.pending_close_after_keep = false;
+            self.morph.close();
+        }
     }
 
     fn dirty(&self) -> bool {
@@ -329,7 +356,12 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         let mut want_close = false;
 
         if !closing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            want_close = true;
+            // Esc on the "keep your arrangement?" question goes back to the studio, as its Back button does.
+            if s.confirm_close {
+                s.confirm_close = false;
+            } else {
+                want_close = true;
+            }
         }
 
         orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing)
@@ -415,8 +447,10 @@ fn poll_session(
                     ctx.request_repaint_after(std::time::Duration::from_millis(120));
                 }
                 s.phase = phase;
+                s.leave_lost_session();
             }
             WorkerUpdate::LogPath(p) => s.log_path = Some(p),
+            WorkerUpdate::FirstImport => s.first_import = true,
             WorkerUpdate::Catalog(cat) => {
                 s.state = cat.initial_state.clone();
                 s.saved_state = cat.opened_state.clone();
@@ -548,10 +582,23 @@ fn poll_session(
 
     // Check package installation job
     if let Some(res) = s.install_pkg.take() {
-        match res {
-            Ok(()) => {
+        match res.map(|()| orbiters_projects::photoshoot::check_toolkit_package(&s.project.path)) {
+            Ok(PackageStatus::Ready { .. }) => {
                 s.banner = Some((Tone::Ok, tr("Orbiters Toolkit updated. Starting photoshoot studio…").into()));
                 s.restart_worker(ctx);
+            }
+            // The newest Orbiters Toolkit published is still older than the studio needs: installing again would
+            // change nothing, so say it rather than offer the same button in a loop.
+            Ok(PackageStatus::Outdated { installed, required }) => {
+                s.banner = None;
+                s.install_unavailable = Some(tr!(
+                    "The newest Orbiters Toolkit available is {installed}; the studio needs {required}, which is not published yet. Try again once it is.",
+                    installed = installed,
+                    required = required
+                ));
+            }
+            Ok(PackageStatus::Missing { .. }) => {
+                s.banner = Some((Tone::Danger, tr("Orbiters Toolkit is still not in this project after the install. Check the project's packages, then try again.").into()));
             }
             Err(e) => {
                 s.banner = Some((Tone::Danger, e));
@@ -622,16 +669,25 @@ fn draw_modal_contents(
 
         // Attached/batch subtle pill when ready
         if let WorkerPhase::Ready { mode } = s.phase {
-            let badge = match mode {
-                WorkerMode::Attached => tr("Open Unity"),
-                WorkerMode::Batch => tr("Background Unity"),
+            // A state, not a button: where the pictures are rendered, with what that means on hover.
+            let (badge, why) = match mode {
+                WorkerMode::Attached => (
+                    tr("Using your open Unity"),
+                    tr("The pictures are rendered by the Unity editor you have open on this project. Your scene and selection are left as they are."),
+                ),
+                WorkerMode::Batch => (
+                    tr("Unity running in the background"),
+                    tr("Unity runs hidden on this project while the studio is open and quits when you close it. Close the studio before opening the project in Unity."),
+                ),
             };
             let bt = Txt::new(badge, 11.0).color(theme::fg_2());
-            let bw = widgets::text_size(ui, &bt).x + 18.0;
+            let bw = widgets::text_size(ui, &bt).x + 34.0;
             if right_edge - bw > tx + 180.0 {
                 let br = Rect::from_min_size(pos2(right_edge - bw, header_r.center().y - 11.0), vec2(bw, 22.0));
                 p.rect_filled(br, theme::radius(11.0), theme::white(0.06));
-                widgets::text(&p, br.center(), Align2::CENTER_CENTER, &bt);
+                p.circle_filled(pos2(br.left() + 12.0, br.center().y), 3.5, theme::OK);
+                widgets::text(&p, pos2(br.left() + 22.0, br.center().y), Align2::LEFT_CENTER, &bt);
+                let _ = ui.interact(br, Id::unique("ps-unity-state"), Sense::hover()).on_hover_text(why);
                 right_edge = br.left() - 12.0;
             }
         }
@@ -670,7 +726,10 @@ fn draw_modal_contents(
 
         // Left column: fixed 4:3 preview stage + Framing card (NO scroll area!)
         let mut lu = ui.new_child(UiBuilder::new().max_rect(left_r).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("ps-left"));
-        let max_stage_h = (body_r.height() - 210.0).max(210.0);
+        // The stage gives way to what sits under it (action strip, Framing card): spacing is counted here, not added by
+        // the layout, so the card always ends inside the studio, down to the smallest window.
+        lu.spacing_mut().item_spacing.y = 0.0;
+        let max_stage_h = body_r.height() - canvas::under_stage_height(s.state.ref_sheet_open);
         let text_tab_active = s.style.tab == style_pane::StyleTab::Text;
         let cact = show_stage_and_framing(
             &mut lu,
@@ -754,10 +813,13 @@ fn draw_modal_contents(
             s.send_render(interactive, refit, force_bs);
         }
         if sact.add_pose && !s.fixture {
+            // A pose comes from an animation inside the project (Unity reads it as an asset): start there.
+            let assets = s.project.path.join("Assets");
             s.pick_pose = Job::spawn(ctx, move || {
                 rfd::FileDialog::new()
                     .set_title(tr("Add a pose animation"))
                     .add_filter(tr("Poses"), &POSE_EXTENSIONS)
+                    .set_directory(assets)
                     .pick_file()
             });
         }
@@ -770,7 +832,7 @@ fn draw_modal_contents(
             s.pick_bg = Job::spawn(ctx, move || {
                 rfd::FileDialog::new()
                     .set_title(tr("Add a background image"))
-                    .add_filter(tr("Pictures"), &IMAGE_EXTENSIONS)
+                    .add_filter(tr("Pictures"), &BACKGROUND_EXTENSIONS)
                     .pick_file()
             });
         }
@@ -805,16 +867,16 @@ fn draw_non_ready_body(
 
     match s.phase.clone() {
         WorkerPhase::StartingBatch { stage } => {
-            draw_loading_card(&mut cu, inner.width(), stage.label(), stage.progress(), s.opened_at.elapsed().as_secs(), false);
+            draw_loading_card(&mut cu, inner.width(), stage.label(), stage.progress(), s.opened_at.elapsed().as_secs(), false, s.first_import);
         }
         WorkerPhase::Attaching { .. } => {
-            draw_loading_card(&mut cu, inner.width(), tr("Connecting to your open Unity editor…"), 0.55, s.opened_at.elapsed().as_secs(), true);
+            draw_loading_card(&mut cu, inner.width(), tr("Connecting to your open Unity editor…"), 0.55, s.opened_at.elapsed().as_secs(), true, false);
         }
         WorkerPhase::Connecting { .. } => {
-            draw_loading_card(&mut cu, inner.width(), StartupStage::Connecting.label(), StartupStage::Connecting.progress(), s.opened_at.elapsed().as_secs(), false);
+            draw_loading_card(&mut cu, inner.width(), StartupStage::Connecting.label(), StartupStage::Connecting.progress(), s.opened_at.elapsed().as_secs(), false, s.first_import);
         }
         WorkerPhase::LoadingAvatar { .. } => {
-            draw_loading_card(&mut cu, inner.width(), StartupStage::LoadingAvatar.label(), StartupStage::LoadingAvatar.progress(), s.opened_at.elapsed().as_secs(), false);
+            draw_loading_card(&mut cu, inner.width(), StartupStage::LoadingAvatar.label(), StartupStage::LoadingAvatar.progress(), s.opened_at.elapsed().as_secs(), false, s.first_import);
         }
         WorkerPhase::NeedsPackage(status) => {
             let (title, body) = match status {
@@ -829,7 +891,7 @@ fn draw_non_ready_body(
                 PackageStatus::Missing { required } => (
                     tr("Orbiters Toolkit is not installed"),
                     tr!(
-                        "Install Orbiters Toolkit {required} (and My Avatar) into this project to take thumbnail photoshoots without launching Unity yourself.",
+                        "Install Orbiters Toolkit {required} in this project to take thumbnail photoshoots without opening Unity yourself.",
                         required = required
                     ),
                 ),
@@ -839,7 +901,16 @@ fn draw_non_ready_body(
             draw_wrapped(&mut cu, inner.width(), &body, theme::fg_2());
             cu.add_space(16.0);
 
-            if s.install_pkg.running() {
+            if let Some(why) = s.install_unavailable.clone() {
+                draw_wrapped(&mut cu, inner.width(), &why, theme::WARN);
+                cu.add_space(8.0);
+                let (row, _) = cu.allocate_exact_size(vec2(inner.width(), 40.0), Sense::hover());
+                let pick = Button::new(tr("Pick image file…")).icon(icons::IMAGE).variant(Variant::Secondary).size(Size::Md).id_salt("ps-pkg-browse");
+                let pw = pick.desired_width(&cu).min(inner.width());
+                if widgets::activated(&pick.show_at(&mut cu, Rect::from_min_size(row.min, vec2(pw, 40.0)))) && !s.fixture {
+                    start_pick_custom_image(ctx, s);
+                }
+            } else if s.install_pkg.running() {
                 let (row, _) = cu.allocate_exact_size(vec2(inner.width(), 32.0), Sense::hover());
                 feedback::spinner(cu.painter(), pos2(row.left() + 12.0, row.center().y), 8.0, 2.0, theme::accent());
                 widgets::text(cu.painter(), pos2(row.left() + 30.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Installing Orbiters Toolkit…"), 13.0).color(theme::fg()));
@@ -855,9 +926,16 @@ fn draw_non_ready_body(
                     let project_path = s.project.path.clone();
                     s.install_pkg = Job::spawn(ctx, move || {
                         let vcc = orbiters_projects::vcc_dir();
+                        // The studio needs Orbiters Toolkit only; My Avatar is updated with it when the project has it
+                        // (its own requirement on the Toolkit), never added to a project that does not.
+                        let names: &[&str] = if project_path.join("Packages").join(MY_AVATAR_PACKAGE).is_dir() {
+                            &[TOOLKIT_PACKAGE, MY_AVATAR_PACKAGE]
+                        } else {
+                            &[TOOLKIT_PACKAGE]
+                        };
                         orbiters_projects::runtime()
                             .map_err(|e| format!("{e:#}"))?
-                            .block_on(orbiters_projects::vpm::install_orbiters(&vcc, &project_path, &[TOOLKIT_PACKAGE, MY_AVATAR_PACKAGE]))
+                            .block_on(orbiters_projects::vpm::install_orbiters(&vcc, &project_path, names))
                             .map_err(|e| format!("{e:#}"))
                     });
                 }
@@ -887,12 +965,12 @@ fn draw_non_ready_body(
             draw_retry_row(&mut cu, ctx, s, inner.width(), open_folder);
         }
         _ => {
-            draw_loading_card(&mut cu, inner.width(), tr("Preparing photoshoot studio…"), 0.15, s.opened_at.elapsed().as_secs(), false);
+            draw_loading_card(&mut cu, inner.width(), tr("Preparing photoshoot studio…"), 0.15, s.opened_at.elapsed().as_secs(), false, s.first_import);
         }
     }
 }
 
-fn draw_loading_card(ui: &mut Ui, w: f32, stage_label: &str, progress: f32, elapsed_secs: u64, attached: bool) {
+fn draw_loading_card(ui: &mut Ui, w: f32, stage_label: &str, progress: f32, elapsed_secs: u64, attached: bool, first_import: bool) {
     let (top, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
     feedback::spinner(ui.painter(), pos2(top.left() + 14.0, top.center().y), 11.0, 2.4, theme::accent());
     widgets::text(ui.painter(), pos2(top.left() + 36.0, top.center().y), Align2::LEFT_CENTER, &Txt::new(stage_label, 15.0).weight(weight::SEMIBOLD));
@@ -905,7 +983,9 @@ fn draw_loading_card(ui: &mut Ui, w: f32, stage_label: &str, progress: f32, elap
     ui.painter().rect_filled(fill, theme::radius(4.0), theme::accent());
 
     ui.add_space(12.0);
-    let desc = if attached {
+    let desc = if first_import && !attached {
+        tr("Unity is importing this project for the first time, hidden in the background. This can take several minutes for a large project; later starts take well under a minute.")
+    } else if attached {
         tr("Reusing your open Unity editor so your scene stays untouched and renders instantly.")
     } else {
         tr("Unity is loading your project silently in the background so avatar shaders render identically to My Avatar. First start takes about 20–45 seconds; once open, edits stay instant.")

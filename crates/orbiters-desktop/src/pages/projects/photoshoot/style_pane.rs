@@ -533,10 +533,10 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
 
         if fx.comic_dots {
             let r3 = Rect::from_min_size(pos2(inner.left(), inner.top() + 96.0), vec2(inner.width(), 26.0));
-            let mut dot_px = 2.0 + fx.comic_dot_size.clamp(0.0, 1.0) * 12.0;
-            let (c3, d3) = compact_slider(ui, "ps-fx-dot-px", r3, tr("Dot size"), &mut dot_px, 2.0..=14.0, |v| format!("{:.0} px", v.round()));
+            let mut size = fx.comic_dot_size.clamp(0.0, 1.0);
+            let (c3, d3) = compact_slider(ui, "ps-fx-dot-px", r3, tr("Dot size"), &mut size, 0.0..=1.0, |v| format!("{:.0} px", comic_dot_px(v)));
             if c3 {
-                fx.comic_dot_size = ((dot_px - 2.0) / 12.0).clamp(0.0, 1.0);
+                fx.comic_dot_size = size;
                 act.render = Some((d3, false, false));
             }
         }
@@ -1117,5 +1117,22 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
         3 => (p, q, v),
         4 => (t, p, v),
         _ => (v, p, q),
+    }
+}
+
+/// The halftone dot cell in pixels of a 1080-pixel-high picture, as the Toolkit's photoshoot shows it
+/// (`PhotoshootEffectSettings.ComicDotCell(1080)`: from 1/260 to 1/36 of the height).
+fn comic_dot_px(size: f32) -> f32 {
+    (1080.0 * (1.0 / 260.0 + (1.0 / 36.0 - 1.0 / 260.0) * size.clamp(0.0, 1.0))).round()
+}
+
+#[cfg(test)]
+mod dot_tests {
+    #[test]
+    fn the_dot_size_reads_as_unity_shows_it() {
+        // Unity: Mathf.RoundToInt(1080 * Mathf.Lerp(1/260, 1/36, size)).
+        assert_eq!(super::comic_dot_px(0.0), 4.0);
+        assert_eq!(super::comic_dot_px(0.3), 12.0);
+        assert_eq!(super::comic_dot_px(1.0), 30.0);
     }
 }

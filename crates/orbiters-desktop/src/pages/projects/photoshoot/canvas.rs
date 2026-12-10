@@ -3,7 +3,7 @@
 
 use orbiters_i18n::{mark, tr};
 use orbiters_projects::photoshoot::{
-    StateDto, DEFAULT_ZOOM, MAX_PLACEMENT, MAX_REFSHEET_ZOOM, MAX_TEXT_SIZE, MAX_TILT, MAX_ZOOM, MIN_REFSHEET_ZOOM,
+    StateDto, MAX_PLACEMENT, MAX_REFSHEET_ZOOM, MAX_TEXT_SIZE, MAX_TILT, MAX_ZOOM, MIN_REFSHEET_ZOOM,
     MIN_TEXT_SIZE, MIN_ZOOM,
 };
 use egui::{
@@ -61,7 +61,7 @@ pub(super) fn show_stage_and_framing(
     let mut act = CanvasActions::default();
     let avail_w = ui.available_width().max(240.0);
     let stage_w = avail_w;
-    let stage_h = (stage_w * 0.75).round().min(max_stage_h.clamp(210.0, 390.0));
+    let stage_h = (stage_w * 0.75).round().min(max_stage_h.clamp(150.0, 390.0));
     let stage_w = (stage_h * 4.0 / 3.0).round().min(avail_w);
 
     // Center the 4:3 stage within the left column.
@@ -376,8 +376,22 @@ fn handle_stage_camera(
     let _ = resp.on_hover_cursor(cursor);
 }
 
+/// The Framing card's height (thumbnail or ref sheet).
+fn framing_card_height(ref_sheet: bool) -> f32 {
+    if ref_sheet {
+        104.0
+    } else {
+        158.0
+    }
+}
+
+/// What the left column holds under the stage: gap, action strip, gap, Framing card.
+pub(super) fn under_stage_height(ref_sheet: bool) -> f32 {
+    10.0 + 32.0 + 10.0 + framing_card_height(ref_sheet)
+}
+
 fn draw_framing_card(ui: &mut Ui, width: f32, state: &mut StateDto, act: &mut CanvasActions) {
-    let card_h = if state.ref_sheet_open { 104.0 } else { 158.0 };
+    let card_h = framing_card_height(state.ref_sheet_open);
     let (card, _) = ui.allocate_exact_size(vec2(width, card_h), Sense::hover());
     widgets::frame(ui.painter(), card, 16.0, theme::surface());
 
@@ -406,7 +420,7 @@ fn draw_framing_card(ui: &mut Ui, width: f32, state: &mut StateDto, act: &mut Ca
 
         let z_rect = Rect::from_min_max(pos2(row.left() + side_w + 12.0, row.top() + 3.0), pos2(row.right(), row.bottom() - 3.0));
         let (changed, dragging) = compact_slider(&mut cu, "ps-ref-zoom", z_rect, tr("Zoom"), &mut state.ref_sheet_zoom, MIN_REFSHEET_ZOOM..=MAX_REFSHEET_ZOOM, |v| {
-            format!("{:.0}%", v * 100.0)
+            format!("{v:.2}×")
         });
         if changed {
             act.render = Some(dragging);
@@ -479,7 +493,8 @@ fn draw_framing_card(ui: &mut Ui, width: f32, state: &mut StateDto, act: &mut Ca
     let zoom_rect = Rect::from_min_size(pos2(rx, body.top()), vec2(rw, 28.0));
     let mut log_t = zoom_to_t(state.zoom);
     let (z_changed, z_dragging) = compact_slider(&mut cu, "ps-zoom", zoom_rect, tr("Zoom"), &mut log_t, 0.0..=1.0, |t| {
-        format!("{:.2}×", t_to_zoom(t) / DEFAULT_ZOOM)
+        // As Unity's photoshoot reads it: the camera's zoom itself (1.35× by default).
+        format!("{:.2}×", t_to_zoom(t))
     });
     if z_changed {
         state.framing_preset = None;
@@ -500,7 +515,8 @@ fn draw_framing_card(ui: &mut Ui, width: f32, state: &mut StateDto, act: &mut Ca
     // Head ↔ Eyes balance slider (active when Look at camera is ON)
     let bal_rect = Rect::from_min_size(pos2(rx, body.top() + 66.0), vec2(rw, 28.0));
     if state.look_at_camera {
-        let (b_changed, b_dragging) = compact_slider(&mut cu, "ps-look-eyes", bal_rect, tr("Head · Eyes"), &mut state.look_with_eyes, 0.0..=1.0, |v| {
+        // How much of the turn toward the lens the eyes make (the head makes the rest), as My Avatar's balance.
+        let (b_changed, b_dragging) = compact_slider(&mut cu, "ps-look-eyes", bal_rect, tr("Eyes turn"), &mut state.look_with_eyes, 0.0..=1.0, |v| {
             format!("{:.0}%", v * 100.0)
         });
         if b_changed {

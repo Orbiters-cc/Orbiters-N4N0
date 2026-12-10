@@ -126,6 +126,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut gun_card = super::desk_notice::Card::<crate::controller::avatar_gun::Card>::default();
     // The card of a 3D picture just taken, with its shares, in the same corner while VRChat's camera does not show them (batch 1201 B round 2).
     let mut capture_card = super::desk_notice::Card::<crate::overlay::offer_card::OfferCard>::default();
+    // Group photo announcement & "Want to play with you" cards (batch 1211).
+    let mut group_photo_card = super::desk_notice::Card::<crate::parts::social_notice::GroupPhotoCard>::default();
+    let mut want_to_play_card = super::desk_notice::Card::<crate::parts::social_notice::WantToPlayCard>::default();
     // The picture whose card was up last turn: a card comes up only while its sharing is undecided (batch 1205, `offer_card::wanted`).
     let mut capture_up: Option<u64> = None;
     let mut settling = crate::backend::Settling::default();
@@ -165,6 +168,18 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let capture_clicks: Vec<bool> = MOUSE.with(|m| {
             let mut m = m.borrow_mut();
             let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| capture_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        let group_photo_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| group_photo_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        let want_to_play_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| want_to_play_card.owns(*h));
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
@@ -210,7 +225,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // Laid again, in order, when the layer changes or another window came between VRChat's and ours.
             let layer = (!keyboard).then_some(game);
             let changed = stack::set(layer);
-            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), video_badge.window.as_ref()]))) {
+            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), video_badge.window.as_ref()]))) {
                 // The translations lowest: they lie on VRChat's text, under anything of ours.
                 translations.raise();
                 windows.raise_all();
@@ -219,6 +234,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 notice.raise();
                 gun_card.raise();
                 capture_card.raise();
+                group_photo_card.raise();
+                want_to_play_card.raise();
                 pointer.raise();
                 corner.raise();
             }
@@ -238,7 +255,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             &pill,
             &video_badge,
             &translations,
-            &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref()],
+            &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref()],
         );
         panels.video_badge_visibility(&snap, video_badge.presented_for(&snap));
         // Over a menu of VRChat's or of ours nothing is read and no translation shows (the menus cover the view): as last turn found them. Our camera tools lie
@@ -251,6 +268,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             notice.hide();
             gun_card.hide();
             capture_card.hide();
+            group_photo_card.hide();
+            want_to_play_card.hide();
             // The parts of menus that closed are kept for a while; with the game behind another window nothing else comes by to let them go.
             panels.let_go(turn);
             pill.show(None, pos2(0.0, 0.0), vec2(0.0, 0.0));
@@ -398,7 +417,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // VRChat's own frame with ours laid over it: never the screen, which may hold another program's window or a notification by then
             // (verify2-r15 blocker 2). No frame within half a second: no picture.
             let picture = if crate::mismatch::switches(&snap.settings).picture {
-                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
+                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(group_photo_card.window.as_ref()).chain(want_to_play_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
                 report_picture(window, origin, size, &ours)
             } else {
                 None
@@ -453,13 +472,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             };
             let key = keys.card_digit(card_keys && alt);
             // Over VRChat's wheel, the pointer that Left Alt gives presses a card it is on (its buttons are kept from the game).
-            let pointed = pointer.at().filter(|p| gun_card.covers(*p) || capture_card.covers(*p) || notice.covers(*p));
+            let pointed = pointer.at().filter(|p| gun_card.covers(*p) || capture_card.covers(*p) || group_photo_card.covers(*p) || want_to_play_card.covers(*p) || notice.covers(*p));
             let pointer_clicks = if pointed.is_some() { pointer.take_buttons() } else { Vec::new() };
             let input = |own: Vec<bool>| match pointed {
                 Some(p) => super::desk_notice::Input { clicks: pointer_clicks.clone(), cursor: (p.x.round() as i32, p.y.round() as i32), key },
                 None => super::desk_notice::Input { clicks: own, cursor: cursor_at(), key },
             };
-            let gun = snap.avatar_gun.card.as_ref().filter(|c| c.up(crate::controller::unix_ms()));
+            let now_ms = crate::controller::unix_ms();
+            let gun = snap.avatar_gun.card.as_ref().filter(|c| c.up(now_ms));
             if gun_card.update(&backend, gun, &room, &input(gun_clicks), turn) {
                 clicks.play();
             }
@@ -471,7 +491,21 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if capture_card.update(&backend, capture.as_ref(), &room, &input(capture_clicks), turn) {
                 clicks.play();
             }
-            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none()), &room, &input(notice_clicks), turn) {
+            let group_photo = snap.social_notice.group_photo.as_ref().filter(|c| c.up(now_ms) && gun.is_none() && capture.is_none());
+            if let Some(c) = group_photo {
+                crate::social_notice_ui::prime_art(&c.group_icon, None, &backend, &snap);
+            }
+            if group_photo_card.update(&backend, group_photo, &room, &input(group_photo_clicks), turn) {
+                clicks.play();
+            }
+            let want_to_play = snap.social_notice.want_to_play.as_ref().filter(|c| c.up(now_ms) && gun.is_none() && capture.is_none() && group_photo.is_none());
+            if let Some(c) = want_to_play {
+                crate::social_notice_ui::prime_art(&c.from_icon, Some(&c.from_id), &backend, &snap);
+            }
+            if want_to_play_card.update(&backend, want_to_play, &room, &input(want_to_play_clicks), turn) {
+                clicks.play();
+            }
+            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none() && group_photo.is_none() && want_to_play.is_none()), &room, &input(notice_clicks), turn) {
                 clicks.play();
             }
         }
@@ -1515,8 +1549,21 @@ impl PanelWindow {
                 return;
             }
             if !self.shown {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW};
+                // Place the panel in its target z-order band while it is still hidden, then reveal
+                // it in place with `SWP_NOZORDER | SWP_SHOWWINDOW`. Calling `ShowWindow` first would
+                // briefly expose a newly created topmost window above a covering window (or raise a
+                // non-topmost window to the top of its band) for a frame before `stack::lay` moved it.
                 stack::lay(self.hwnd);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                );
             }
         }
         self.shown = true;
@@ -4343,5 +4390,127 @@ mod tests {
         if unsafe { GetWindowDisplayAffinity(w.hwnd, &mut aff) }.is_ok() {
             assert_eq!(aff, WDA_NONE.0, "must restore WDA_NONE after recording ends");
         }
+    }
+
+    /// `PanelWindow::place` must lay the panel into its target z-order band BEFORE making it visible,
+    /// and then show it in place (`SWP_NOZORDER | SWP_SHOWWINDOW`), so it never flashes visible while
+    /// topmost or above a covering window on first show or re-show.
+    #[test]
+    fn place_lays_z_order_before_showing() {
+        use windows::core::{HSTRING, Owned};
+        use windows::Win32::System::StationsAndDesktops::{
+            CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_ENUMERATE,
+            DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK,
+        };
+        let name = HSTRING::from(format!("OrbitersPlaceOrder-{}", uuid::Uuid::new_v4()));
+        let access = DESKTOP_CREATEWINDOW.0 | DESKTOP_ENUMERATE.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0;
+        // SAFETY: isolated test desktop owned until the window thread exits.
+        let desktop = unsafe { Owned::new(CreateDesktopW(&name, None, None, Default::default(), access, None).expect("create test desktop")) };
+        let handle = (*desktop).0 as usize;
+        let input_front = unsafe { GetForegroundWindow() };
+        let result = std::thread::spawn(move || {
+            // SAFETY: fresh thread with no windows yet.
+            unsafe { SetThreadDesktop(HDESK(handle as *mut _)) }.expect("attach test desktop");
+            check_place_lays_before_showing();
+        })
+        .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+        assert_eq!(unsafe { GetForegroundWindow() }, input_front, "nothing took the keyboard on the input desktop");
+    }
+
+    fn check_place_lays_before_showing() {
+        use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsWindowVisible, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_WINDOWPOSCHANGED,
+        };
+
+        #[derive(Debug)]
+        struct Step {
+            visible: bool,
+            topmost: bool,
+            above_cover: bool,
+            z_changed: bool,
+            show_flag: bool,
+        }
+        struct Log {
+            cover: HWND,
+            steps: Vec<Step>,
+        }
+
+        unsafe extern "system" fn watch(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, data: usize) -> LRESULT {
+            let ret = unsafe { DefSubclassProc(hwnd, msg, w, l) };
+            if msg == WM_WINDOWPOSCHANGED && data != 0 {
+                // SAFETY: `data` points to `Log` on the caller's stack for the duration of `place`.
+                let pos = unsafe { &*(l.0 as *const WINDOWPOS) };
+                let log = unsafe { &mut *(data as *mut Log) };
+                let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+                let topmost = stack::topmost(hwnd);
+                let above_cover = order(&[log.cover, hwnd]) == [hwnd, log.cover];
+                log.steps.push(Step {
+                    visible,
+                    topmost,
+                    above_cover,
+                    z_changed: (pos.flags & SWP_NOZORDER).0 == 0,
+                    show_flag: (pos.flags & SWP_SHOWWINDOW).0 != 0,
+                });
+            }
+            ret
+        }
+
+        let client = vec2(320.0, 180.0);
+        let at = off_screen(client);
+
+        // Scenario A: ordinary VRChat covered by an ordinary window (e.g. browser or Orbiters main window).
+        let game = StandIn::new(at, client);
+        let cover = StandIn::new(at, client);
+        stack::set(Some(game.0));
+        let mut ours = clear_window();
+        let mut log = Log { cover: cover.0, steps: Vec::new() };
+        unsafe {
+            assert!(SetWindowSubclass(ours.hwnd, Some(watch), 1, (&mut log as *mut Log) as usize).as_bool());
+            ours.place(at, 255);
+            assert!(RemoveWindowSubclass(ours.hwnd, Some(watch), 1).as_bool());
+        }
+        let z_idx = log.steps.iter().position(|s| s.z_changed && !s.visible).expect("z-order laid while still hidden");
+        let show_idx = log.steps.iter().position(|s| s.show_flag && s.visible).expect("shown in place");
+        assert!(z_idx < show_idx, "z-order must be laid before showing: {:?}", log.steps);
+        assert!(
+            log.steps.iter().all(|s| !(s.visible && (s.topmost || s.above_cover))),
+            "panel was visible while topmost or above cover: {:?}",
+            log.steps
+        );
+        assert!(unsafe { IsWindowVisible(ours.hwnd) }.as_bool());
+        assert!(!stack::topmost(ours.hwnd));
+        assert_eq!(order(&[cover.0, ours.hwnd, game.0]), [cover.0, ours.hwnd, game.0]);
+        assert!(stack::holds(game.0, &[ours.hwnd]));
+
+        // Scenario B: hide, promote game & cover to topmost, then re-show — still never visible above cover.
+        ours.hide();
+        let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
+        unsafe {
+            let _ = SetWindowPos(game.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(cover.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+        let mut log2 = Log { cover: cover.0, steps: Vec::new() };
+        unsafe {
+            assert!(SetWindowSubclass(ours.hwnd, Some(watch), 2, (&mut log2 as *mut Log) as usize).as_bool());
+            ours.place(at, 255);
+            assert!(RemoveWindowSubclass(ours.hwnd, Some(watch), 2).as_bool());
+        }
+        let z_idx2 = log2.steps.iter().position(|s| s.z_changed && !s.visible).expect("topmost z-order laid while hidden");
+        let show_idx2 = log2.steps.iter().position(|s| s.show_flag && s.visible).expect("re-shown in place");
+        assert!(z_idx2 < show_idx2, "z-order must precede show on re-show: {:?}", log2.steps);
+        assert!(
+            log2.steps.iter().all(|s| !(s.visible && s.above_cover)),
+            "panel flashed visible above topmost cover: {:?}",
+            log2.steps
+        );
+        assert!(unsafe { IsWindowVisible(ours.hwnd) }.as_bool());
+        assert_eq!(order(&[cover.0, ours.hwnd, game.0]), [cover.0, ours.hwnd, game.0]);
+        assert!(stack::holds(game.0, &[ours.hwnd]));
+
+        stack::set(None);
     }
 }

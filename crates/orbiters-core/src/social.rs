@@ -482,6 +482,55 @@ pub fn message(text: &str) -> String {
     text.trim().chars().take(MESSAGE_MAX).collect::<String>().trim_end().to_string()
 }
 
+/// Duration (seconds) a "Want to play with you" state stays at full brightness (7 days).
+pub const PLAY_INTENT_FULL_SECS: i64 = 7 * 86_400;
+/// Duration (seconds) it fades linearly from full brightness to 0 after the first week (30 days).
+pub const PLAY_INTENT_FADE_SECS: i64 = 30 * 86_400;
+/// Total lifetime (seconds) before a "Want to play with you" state completely disappears (37 days).
+pub const PLAY_INTENT_TOTAL_SECS: i64 = PLAY_INTENT_FULL_SECS + PLAY_INTENT_FADE_SECS;
+
+/// Visual stage of a "Want to play with you" intent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayIntentStage {
+    /// Not active or completely expired (37+ days since last click).
+    Off,
+    /// Full brightness & glowing activation (0..=7 days since last click).
+    Full,
+    /// Linearly fading away (7..37 days since last click).
+    Fading,
+}
+
+/// Brightness in `0.0..=1.0` for a "Want to play with you" intent set at `set_at` (Unix seconds) viewed at `now`:
+/// - `1.0` for the first 7 days (`elapsed <= 7d`, including clock skew where `set_at > now`);
+/// - linear fade from `1.0` down to `0.0` across the next 30 days (`7d < elapsed < 37d`);
+/// - `0.0` once 37 days have elapsed (`elapsed >= 37d`).
+pub fn play_intent_brightness(set_at: i64, now: i64) -> f32 {
+    let elapsed = now.saturating_sub(set_at);
+    if elapsed <= PLAY_INTENT_FULL_SECS {
+        return 1.0;
+    }
+    let fade_elapsed = elapsed - PLAY_INTENT_FULL_SECS;
+    if fade_elapsed >= PLAY_INTENT_FADE_SECS {
+        return 0.0;
+    }
+    (1.0 - (fade_elapsed as f64 / PLAY_INTENT_FADE_SECS as f64)).clamp(0.0, 1.0) as f32
+}
+
+/// Stage corresponding to `set_at` at `now`.
+pub fn play_intent_stage(set_at: Option<i64>, now: i64) -> (PlayIntentStage, f32) {
+    let Some(at) = set_at else {
+        return (PlayIntentStage::Off, 0.0);
+    };
+    let b = play_intent_brightness(at, now);
+    if b <= 0.0 {
+        (PlayIntentStage::Off, 0.0)
+    } else if now.saturating_sub(at) <= PLAY_INTENT_FULL_SECS {
+        (PlayIntentStage::Full, 1.0)
+    } else {
+        (PlayIntentStage::Fading, b)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,5 +758,38 @@ mod tests {
         assert_eq!(aside.len(), 1, "set aside");
         assert_eq!(std::fs::read_to_string(aside[0].path()).unwrap(), newer, "whole, as it was");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn play_intent_fade_curve_stays_full_for_one_week_then_fades_linearly_over_thirty_days() {
+        let t0 = 1_700_000_000i64;
+        // Clock skew / immediate / end of week 1: full brightness.
+        assert_eq!(play_intent_stage(None, t0), (PlayIntentStage::Off, 0.0));
+        assert_eq!(play_intent_stage(Some(t0 + 60), t0), (PlayIntentStage::Full, 1.0));
+        assert_eq!(play_intent_stage(Some(t0), t0), (PlayIntentStage::Full, 1.0));
+        assert_eq!(play_intent_stage(Some(t0), t0 + 3 * 86_400), (PlayIntentStage::Full, 1.0));
+        assert_eq!(play_intent_stage(Some(t0), t0 + PLAY_INTENT_FULL_SECS), (PlayIntentStage::Full, 1.0));
+
+        // Midpoint of the 30-day fade (day 22 = 7 + 15): 0.5 brightness.
+        let (stage, mid) = play_intent_stage(Some(t0), t0 + PLAY_INTENT_FULL_SECS + 15 * 86_400);
+        assert_eq!(stage, PlayIntentStage::Fading);
+        assert!((mid - 0.5).abs() < 1e-6, "mid={mid}");
+
+        // Quarter remaining (day 29.5 = 7 + 22.5): 0.25 brightness.
+        let (stage, q) = play_intent_stage(Some(t0), t0 + PLAY_INTENT_FULL_SECS + 22 * 86_400 + 43_200);
+        assert_eq!(stage, PlayIntentStage::Fading);
+        assert!((q - 0.25).abs() < 1e-6, "q={q}");
+
+        // Monotonic decrease across the fade window.
+        let mut prev = 1.0f32;
+        for day in 8..37 {
+            let b = play_intent_brightness(t0, t0 + day * 86_400);
+            assert!(b < prev && b > 0.0, "day {day}: {b} vs {prev}");
+            prev = b;
+        }
+
+        // Exact expiry at 37 days and beyond: completely off.
+        assert_eq!(play_intent_stage(Some(t0), t0 + PLAY_INTENT_TOTAL_SECS), (PlayIntentStage::Off, 0.0));
+        assert_eq!(play_intent_stage(Some(t0), t0 + PLAY_INTENT_TOTAL_SECS + 86_400), (PlayIntentStage::Off, 0.0));
     }
 }

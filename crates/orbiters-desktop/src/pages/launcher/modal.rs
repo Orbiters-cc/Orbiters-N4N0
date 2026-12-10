@@ -224,6 +224,9 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
             } else {
                 section(ui, 104.0, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
                 section(ui, 44.0, &mut |ui, r| boop_row(ui, cx, state, r, friend, clock));
+                if cx.snap.social.play_intents.is_eligible(&friend.id) {
+                    section(ui, 40.0, &mut |ui, r| play_intent_row(ui, cx, state, r, friend, clock));
+                }
             }
             if profile.loading {
                 section(ui, 58.0, &mut shimmer);
@@ -364,7 +367,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     let join_label = tr("Join");
     let join_w = if join.is_some() { widgets::text_size(ui, &Txt::new(join_label, 12.5).weight(weight::SEMIBOLD)).x + 46.0 } else { 0.0 };
     let room = r.right() - x - 14.0 - if pill_w > 0.0 { pill_w + 10.0 } else { 0.0 } - if join_w > 0.0 { join_w + 8.0 } else { 0.0 };
-    widgets::text(&p, pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &Txt::caps(tr("Where they are")));
+    widgets::text(&p, pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &Txt::new(tr("Where they are"), 12.5).weight(weight::MEDIUM).color(theme::fg_3()));
     widgets::text_truncated(&p, pos2(x, r.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(title, 16.0).weight(weight::SEMIBOLD), room);
     widgets::text_truncated(&p, pos2(x, r.bottom() - 22.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), room);
     if pill_w > 0.0 {
@@ -400,6 +403,38 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
             if !state.stale() && !state.held() {
                 state.act(cx, clock, action);
             }
+        }
+    }
+}
+
+/// "Want to play with you" (batch 1211): only rendered when eligible; blooms when lit, fades over 30 days after 7 days.
+fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Friend, clock: f64) {
+    let pi = cx.snap.social.play_intents.clone();
+    let now_ts = state.now();
+    let brightness = pi.sent_to(&friend.id, now_ts).map_or(0.0, |(_, b)| b);
+    let active = brightness > 0.0;
+    let busy = pi.busy.as_deref() == Some(friend.id.as_str());
+    let w = crate::play_intent_ui::desktop_button_width(ui, active).min(r.width());
+    let btn_rect = Rect::from_min_size(pos2(r.left(), r.center().y - 18.0), vec2(w, 36.0));
+    match crate::play_intent_ui::desktop_button(ui, btn_rect, ("modal", friend.id.as_str()), brightness, busy, clock, cx.snap.settings.reduce_motion) {
+        crate::play_intent_ui::ButtonAction::SetOrRefresh => {
+            cx.ctl.social(crate::controller::social::Command::PlayIntentSet { to: friend.id.clone(), epoch: cx.snap.n4n0.account_epoch });
+        }
+        crate::play_intent_ui::ButtonAction::Stop => {
+            cx.ctl.social(crate::controller::social::Command::PlayIntentStop { to: friend.id.clone(), epoch: cx.snap.n4n0.account_epoch });
+        }
+        crate::play_intent_ui::ButtonAction::None => {}
+    }
+    if let Some(err) = pi.error.as_deref() {
+        let room = r.right() - btn_rect.right() - 12.0;
+        if room > 60.0 {
+            widgets::text_truncated(
+                ui.painter(),
+                pos2(btn_rect.right() + 12.0, r.center().y),
+                Align2::LEFT_CENTER,
+                &Txt::new(err, 11.5).color(theme::WARN),
+                room,
+            );
         }
     }
 }

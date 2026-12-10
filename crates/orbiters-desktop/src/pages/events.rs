@@ -1979,7 +1979,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let now = now();
     let title = tr("Events");
     let header = super::header::Header {
-        caption: "Orbiters",
         title,
         sub: &if (state.list.running() || state.sources.busy()) && shown.is_empty() {
             tr("Finding what's on…").to_string()
@@ -2265,7 +2264,7 @@ fn hero_card(
         (false, true) => tr!("Happening now · {source}", source = sources::badge(l)),
         (false, false) => tr!("Next · {source}", source = sources::badge(l)),
     };
-    widgets::text(&p, pos2(x, r.top() + 36.0), Align2::LEFT_CENTER, &Txt::caps(eyebrow).color(theme::white(0.7)));
+    widgets::text(&p, pos2(x, r.top() + 36.0), Align2::LEFT_CENTER, &Txt::new(eyebrow, 13.5).weight(weight::MEDIUM).color(theme::white(0.78)));
     let g = p.layout_job({
         let mut job = Txt::new(&c.title, if r.width() < 700.0 { 28.0 } else { 36.0 })
             .weight(weight::BOLD)

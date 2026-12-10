@@ -783,16 +783,77 @@ impl RoleChange {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Literal marker appended at the end of a group announcement to mark it as a group photo announcement.
+pub const GROUP_PHOTO_MARKER: &str = "[Group photo]";
+
+/// Characters reserved when [`GROUP_PHOTO_MARKER`] is appended (one leading space + the marker).
+pub const GROUP_PHOTO_MARKER_COST: usize = GROUP_PHOTO_MARKER.len() + 1;
+
+/// Maximum body characters the author may type before [`format_post_text`] stays within [`POST_TEXT_MAX`].
+pub fn max_post_body_len(group_photo: bool) -> usize {
+    if group_photo { POST_TEXT_MAX.saturating_sub(GROUP_PHOTO_MARKER_COST) } else { POST_TEXT_MAX }
+}
+
+/// Formats a post body as it goes to VRChat: appends ` [Group photo]` at the end when `group_photo` is checked
+/// (without doubling if the author already ended the message with the marker).
+pub fn format_post_text(body: &str, group_photo: bool) -> String {
+    let trimmed = body.trim();
+    if !group_photo {
+        return trimmed.to_string();
+    }
+    if trimmed.is_empty() {
+        return GROUP_PHOTO_MARKER.to_string();
+    }
+    if parse_group_photo_marker(trimmed).is_some() {
+        return trimmed.to_string();
+    }
+    format!("{trimmed} {GROUP_PHOTO_MARKER}")
+}
+
+/// Checks whether a group announcement text ends with [`GROUP_PHOTO_MARKER`] (ignoring trailing whitespace),
+/// returning the announcement text without the marker when present.
+pub fn parse_group_photo_marker(text: &str) -> Option<String> {
+    let trimmed = text.trim_end();
+    let rest = trimmed.strip_suffix(GROUP_PHOTO_MARKER)?;
+    Some(rest.trim().to_string())
+}
+
 /// A new post as the person wrote it. The notification is off unless they turn it on (M7). A post is created and deleted
 /// here, never edited: VRChat's edit carries the audience whole and takes no condition, so it can always undo another
 /// moderator's restriction (verify3 Blocker 4).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostDraft {
     pub title: String,
     pub text: String,
     pub visibility: Visibility,
     pub role_ids: Vec<String>,
     pub send_notification: bool,
+    /// When checked, appends [`GROUP_PHOTO_MARKER`] at the end of the post so N4N0 recipients show a large group photo
+    /// notification with an "Invite me" button.
+    #[serde(default)]
+    pub group_photo: bool,
+    /// Author's opt-in (default on) to automatically answer invite requests from members of this group for 15 minutes
+    /// after posting a group photo announcement.
+    #[serde(default = "default_true")]
+    pub auto_invite: bool,
+}
+
+impl Default for PostDraft {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            text: String::new(),
+            visibility: Visibility::default(),
+            role_ids: Vec::new(),
+            send_notification: false,
+            group_photo: false,
+            auto_invite: true,
+        }
+    }
 }
 
 impl PostDraft {
@@ -800,15 +861,19 @@ impl PostDraft {
     pub fn audience(&self) -> Vec<String> {
         if self.visibility == Visibility::Group { in_order(&self.role_ids) } else { Vec::new() }
     }
+    /// The text exactly as sent to VRChat (with [`GROUP_PHOTO_MARKER`] appended when [`Self::group_photo`] is on).
+    pub fn wire_text(&self) -> String {
+        format_post_text(&self.text, self.group_photo)
+    }
     /// A new post's words and audience as one comparable value, exactly as they go (no text kept).
     pub fn content(&self) -> String {
-        Post { title: self.title.trim().into(), text: self.text.trim().into(), visibility: self.visibility, role_ids: self.audience(), ..Default::default() }.content()
+        Post { title: self.title.trim().into(), text: self.wire_text(), visibility: self.visibility, role_ids: self.audience(), ..Default::default() }.content()
     }
     /// What makes two new posts the same one again: their words as a person sees them and who they are for, whatever the
     /// spaces, the Unicode form, the order of the roles, or the notification (the same words, notified or not, are the
     /// same post a second time).
     pub fn canonical(&self) -> String {
-        digest(&[&canonical(&self.title), &canonical(&self.text), self.visibility.wire(), &joined(&self.audience())])
+        digest(&[&canonical(&self.title), &canonical(&self.wire_text()), self.visibility.wire(), &joined(&self.audience())])
     }
 }
 
@@ -1660,5 +1725,45 @@ mod tests {
         assert!(is_post_id("gpos_1") && is_post_id("not_1") && !is_post_id("grp_1"));
         assert_eq!(web_page("grp_1").as_deref(), Some("https://vrchat.com/home/group/grp_1"));
         assert_eq!(web_page("grp_1/../x"), None);
+    }
+
+    #[test]
+    fn group_photo_marker_formats_parses_and_respects_length_limit() {
+        assert_eq!(GROUP_PHOTO_MARKER, "[Group photo]");
+        assert_eq!(GROUP_PHOTO_MARKER_COST, 14);
+        assert_eq!(max_post_body_len(false), POST_TEXT_MAX);
+        assert_eq!(max_post_body_len(true), POST_TEXT_MAX - 14);
+
+        // Plain post: untouched.
+        assert_eq!(format_post_text("Meet at the bridge!", false), "Meet at the bridge!");
+        // Group photo: marker appended with one space.
+        assert_eq!(format_post_text("Meet at the bridge!  ", true), "Meet at the bridge! [Group photo]");
+        // Already ends with marker: never doubled.
+        assert_eq!(format_post_text("Meet at the bridge! [Group photo]", true), "Meet at the bridge! [Group photo]");
+        // Empty body: bare marker.
+        assert_eq!(format_post_text("   ", true), "[Group photo]");
+
+        // Parsing: only when at the end (ignoring trailing whitespace).
+        assert_eq!(parse_group_photo_marker("Meet at the bridge! [Group photo]"), Some("Meet at the bridge!".into()));
+        assert_eq!(parse_group_photo_marker("Meet at the bridge! [Group photo]  \n"), Some("Meet at the bridge!".into()));
+        assert_eq!(parse_group_photo_marker("[Group photo]"), Some(String::new()));
+        assert_eq!(parse_group_photo_marker("[Group photo] meet at the bridge!"), None);
+        assert_eq!(parse_group_photo_marker("Meet at the bridge!"), None);
+        assert_eq!(parse_group_photo_marker("Meet [group photo]"), None);
+
+        // Exact max body length stays within VRChat's 2000-character limit.
+        let max_body = "a".repeat(max_post_body_len(true));
+        let wire = format_post_text(&max_body, true);
+        assert_eq!(wire.chars().count(), POST_TEXT_MAX);
+        assert_eq!(parse_group_photo_marker(&wire).as_deref(), Some(max_body.as_str()));
+
+        // PostDraft defaults auto_invite to true, group_photo to false; content() hashes wire_text().
+        let mut draft = PostDraft { title: "Photo time".into(), text: "Join us!".into(), group_photo: true, ..Default::default() };
+        assert!(draft.auto_invite);
+        assert_eq!(draft.wire_text(), "Join us! [Group photo]");
+        let matching_post = Post { title: "Photo time".into(), text: "Join us! [Group photo]".into(), visibility: draft.visibility, ..Default::default() };
+        assert_eq!(draft.content(), matching_post.content());
+        draft.group_photo = false;
+        assert_ne!(draft.content(), matching_post.content());
     }
 }

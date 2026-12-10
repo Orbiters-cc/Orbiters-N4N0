@@ -1,0 +1,5 @@
+# Batch 1211, stream social: group photo announcements, shared social notifications, and "Want to play with you".
+crates/orbiters-desktop/src/parts/social_notice.rs
+crates/orbiters-desktop/src/controller/social_notice.rs
+crates/orbiters-desktop/src/social_notice_ui.rs
+crates/orbiters-desktop/src/play_intent_ui.rs

@@ -35,6 +35,7 @@ pub enum LiveView {
     FrameTime,
     Processor,
     GraphicsCard,
+    Memory,
 }
 
 impl State {
@@ -93,15 +94,107 @@ fn friend_alerts(ui: &mut Ui, cx: &Cx) {
     })
 }
 
-/// The N4N0 tab's cards, in Settings › N4N0 companion since the tab became Social (batch 1201 D, Enzo: "All the options that
-/// wouldn't make sense or integrate well there from the current 'N4N0' tab will go in the settings tab"): what N4N0 knows of
-/// the avatar, calls under way, the avatar gun, saved videos, friend alerts, the footprint and the tests, under Settings' own
-/// cards, from `key` on; each card's English title and where it went join `cards`, as Settings' own do (its search and its
-/// lights find them by it, `settings_registry`). The Footprint card's switches are Settings' own (`draft`): whether they changed.
-pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize, cards: &mut Vec<(&'static str, egui::Rect)>, draft: &mut orbiters_core::settings::Settings) -> bool {
+/// The resource cards at the top of Settings › N4N0 companion: Footprint (with the Translation and AI assistant
+/// switches that free their memory at once) beside Live (N4N0 vs VRChat frame time, processor, graphics card and memory).
+pub fn usage_cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize, cards: &mut Vec<(&'static str, egui::Rect)>, draft: &mut orbiters_core::settings::Settings) -> bool {
     let snap = cx.snap;
     let n4n0 = &snap.n4n0;
     let mut apply = false;
+    placed(m, cards, key, mark("Footprint"), |ui| section(ui, cx, key, icons::CPU, tr("Footprint"), Some(tr("What Orbiters and VRChat use on this computer")), |ui| {
+        // Round 5: while this card shows, the service also measures the graphics card and the whole computer.
+        if ui.is_rect_visible(ui.max_rect()) {
+            crate::footprint_view::watch(ui.ctx(), cx.ctl);
+        }
+        if n4n0.resources.is_empty() {
+            note(ui, tr("Measured every few seconds while Orbiters runs."), theme::fg_3());
+            ui.add_space(8.0);
+        }
+        if let Some(line) = crate::footprint_view::machine(snap) {
+            note(ui, &tr!("This computer: {figures}", figures = line), theme::fg_2());
+            ui.add_space(8.0);
+        }
+        // Four columns from the right: RAM, CPU (of the whole computer · in cores), GPU, GPU memory.
+        const COLUMNS: [f32; 5] = [72.0, 112.0, 52.0, 76.0, 64.0];
+        let column_x = |right: f32, i: usize| right - COLUMNS[i + 1..].iter().sum::<f32>() - 12.0 * (COLUMNS.len() - 1 - i) as f32;
+        let rows = crate::footprint_view::rows(snap);
+        if !rows.is_empty() {
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+            for (i, label) in [tr("RAM"), tr("CPU"), tr("GPU"), tr("GPU memory"), tr_ctx("gpu memory", "Shared")].into_iter().enumerate() {
+                widgets::text(ui.painter(), pos2(column_x(head.right(), i), head.center().y), Align2::RIGHT_CENTER, &Txt::caps(label));
+            }
+        }
+        for (i, p) in rows.iter().enumerate() {
+            // A process of Orbiters (its window, its service…) under the whole: no line between them, set in.
+            if i > 0 && !p.part {
+                widgets::separator(ui);
+            }
+            let tall = if p.part { 30.0 } else { 40.0 } + if p.note.is_some() { 14.0 } else { 0.0 };
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+            let painter = ui.painter();
+            let name_w = column_x(row.right(), 0) - COLUMNS[0] - row.left() - 16.0;
+            let name = if p.part { Txt::new(&p.name, 12.5).color(theme::fg_2()) } else { Txt::new(&p.name, 13.5).weight(weight::MEDIUM) };
+            let left = row.left() + if p.part { 16.0 } else { 0.0 };
+            let name_y = if p.note.is_some() { row.center().y - 7.0 } else { row.center().y };
+            widgets::text_truncated(painter, pos2(left, name_y), Align2::LEFT_CENTER, &name, name_w);
+            if let Some(why) = &p.note {
+                // On its own line under the figures: the row's whole width.
+                widgets::text_truncated(painter, pos2(left, name_y + 15.0), Align2::LEFT_CENTER, &Txt::new(why, 11.5).color(theme::fg_3()), row.right() - left);
+            }
+            let ink = if p.part { theme::fg_3() } else { theme::fg_2() };
+            for (c, value) in [&p.ram, &p.cpu, &p.gpu, &p.vram, &p.shared].into_iter().enumerate() {
+                widgets::text(painter, pos2(column_x(row.right(), c), name_y), Align2::RIGHT_CENTER, &Txt::new(value, if p.part { 12.0 } else { 12.5 }).color(ink).mono());
+            }
+        }
+        if !n4n0.resources.is_empty() {
+            ui.add_space(4.0);
+            note(ui, tr("Memory as Task Manager counts it: what each process takes for itself."), theme::fg_3());
+            if let Some(why) = crate::footprint_view::gpu_note(snap) {
+                ui.add_space(2.0);
+                note(ui, why, theme::fg_3());
+            }
+            ui.add_space(8.0);
+        }
+        // Batch 1208: the two parts that hold the most, off from here to give their memory back now. Settings' own
+        // switches (Translation in VR's, Assistant's): the same setting, saved with the page.
+        widgets::separator(ui);
+        if orbiters_core::here::HERE.reads() {
+            let about = crate::footprint_view::translation_switch(snap);
+            widgets::field(ui, tr("Translation"), Some(&about), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "footprint-translation", &mut draft.translate.enabled);
+            });
+            widgets::separator(ui);
+        }
+        let about = crate::footprint_view::speech_switch(snap);
+        // The speech models' download goes on with the assistant off: its Cancel stays in reach here.
+        let downloading = snap.n4n0.voice.downloading.is_some();
+        let cancel_w = if downloading { Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).desired_width(ui) + 8.0 } else { 0.0 };
+        widgets::field(ui, tr("AI assistant"), Some(&about), 48.0 + cancel_w, |ui| {
+            // Right to left: the switch at the edge, as the other's, Cancel before it.
+            apply |= widgets::toggle(ui, "footprint-assistant", &mut draft.n4n0.assistant);
+            if downloading {
+                ui.add_space(8.0);
+                if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
+                    cx.ctl.n4n0(N4n0Command::CancelVoiceInstall);
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }));
+
+    // Beside the footprint: N4N0's frame time, processor, graphics card and memory against VRChat's, every second.
+    let live = &mut state.live;
+    placed(m, cards, key + 1, mark("Live"), |ui| live_card(ui, cx, key + 1, live));
+    apply
+}
+
+/// The N4N0 tab's remaining cards, in Settings › N4N0 companion since the tab became Social (batch 1201 D, Enzo: "All the options that
+/// wouldn't make sense or integrate well there from the current 'N4N0' tab will go in the settings tab"): what N4N0 knows of
+/// the avatar, calls under way, the avatar gun, saved videos, friend alerts and the tests, under Settings' own
+/// cards, from `key` on; each card's English title and where it went join `cards`, as Settings' own do (its search and its
+/// lights find them by it, `settings_registry`).
+pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize, cards: &mut Vec<(&'static str, egui::Rect)>) {
+    let snap = cx.snap;
+    let n4n0 = &snap.n4n0;
     {
         {
             let avatar_sub = avatar_line(snap);
@@ -256,91 +349,6 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
             // Friend alerts N4N0 keeps (batch 1130 K): the one place they are listed and stopped.
             placed(m, cards, key + 7, mark("Friend alerts"), |ui| friend_alerts(ui, cx));
 
-            placed(m, cards, key + 8, mark("Footprint"), |ui| section(ui, cx, key + 8, icons::CPU, tr("Footprint"), Some(tr("What Orbiters and VRChat use on this computer")), |ui| {
-                // Round 5: while this card shows, the service also measures the graphics card and the whole computer.
-                if ui.is_rect_visible(ui.max_rect()) {
-                    crate::footprint_view::watch(ui.ctx(), cx.ctl);
-                }
-                if n4n0.resources.is_empty() {
-                    note(ui, tr("Measured every few seconds while Orbiters runs."), theme::fg_3());
-                    ui.add_space(8.0);
-                }
-                if let Some(line) = crate::footprint_view::machine(snap) {
-                    note(ui, &tr!("This computer: {figures}", figures = line), theme::fg_2());
-                    ui.add_space(8.0);
-                }
-                // Four columns from the right: RAM, CPU (of the whole computer · in cores), GPU, GPU memory.
-                const COLUMNS: [f32; 5] = [72.0, 112.0, 52.0, 76.0, 64.0];
-                let column_x = |right: f32, i: usize| right - COLUMNS[i + 1..].iter().sum::<f32>() - 12.0 * (COLUMNS.len() - 1 - i) as f32;
-                let rows = crate::footprint_view::rows(snap);
-                if !rows.is_empty() {
-                    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                    for (i, label) in [tr("RAM"), tr("CPU"), tr("GPU"), tr("GPU memory"), tr_ctx("gpu memory", "Shared")].into_iter().enumerate() {
-                        widgets::text(ui.painter(), pos2(column_x(head.right(), i), head.center().y), Align2::RIGHT_CENTER, &Txt::caps(label));
-                    }
-                }
-                for (i, p) in rows.iter().enumerate() {
-                    // A process of Orbiters (its window, its service…) under the whole: no line between them, set in.
-                    if i > 0 && !p.part {
-                        widgets::separator(ui);
-                    }
-                    let tall = if p.part { 30.0 } else { 40.0 } + if p.note.is_some() { 14.0 } else { 0.0 };
-                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
-                    let painter = ui.painter();
-                    let name_w = column_x(row.right(), 0) - COLUMNS[0] - row.left() - 16.0;
-                    let name = if p.part { Txt::new(&p.name, 12.5).color(theme::fg_2()) } else { Txt::new(&p.name, 13.5).weight(weight::MEDIUM) };
-                    let left = row.left() + if p.part { 16.0 } else { 0.0 };
-                    let name_y = if p.note.is_some() { row.center().y - 7.0 } else { row.center().y };
-                    widgets::text_truncated(painter, pos2(left, name_y), Align2::LEFT_CENTER, &name, name_w);
-                    if let Some(why) = &p.note {
-                        // On its own line under the figures: the row's whole width.
-                        widgets::text_truncated(painter, pos2(left, name_y + 15.0), Align2::LEFT_CENTER, &Txt::new(why, 11.5).color(theme::fg_3()), row.right() - left);
-                    }
-                    let ink = if p.part { theme::fg_3() } else { theme::fg_2() };
-                    for (c, value) in [&p.ram, &p.cpu, &p.gpu, &p.vram, &p.shared].into_iter().enumerate() {
-                        widgets::text(painter, pos2(column_x(row.right(), c), name_y), Align2::RIGHT_CENTER, &Txt::new(value, if p.part { 12.0 } else { 12.5 }).color(ink).mono());
-                    }
-                }
-                if !n4n0.resources.is_empty() {
-                    ui.add_space(4.0);
-                    note(ui, tr("Memory as Task Manager counts it: what each process takes for itself."), theme::fg_3());
-                    if let Some(why) = crate::footprint_view::gpu_note(snap) {
-                        ui.add_space(2.0);
-                        note(ui, why, theme::fg_3());
-                    }
-                    ui.add_space(8.0);
-                }
-                // Batch 1208: the two parts that hold the most, off from here to give their memory back now. Settings' own
-                // switches (Translation in VR's, Assistant's): the same setting, saved with the page.
-                widgets::separator(ui);
-                if orbiters_core::here::HERE.reads() {
-                    let about = crate::footprint_view::translation_switch(snap);
-                    widgets::field(ui, tr("Translation"), Some(&about), 48.0, |ui| {
-                        apply |= widgets::toggle(ui, "footprint-translation", &mut draft.translate.enabled);
-                    });
-                    widgets::separator(ui);
-                }
-                let about = crate::footprint_view::speech_switch(snap);
-                // The speech models' download goes on with the assistant off: its Cancel stays in reach here.
-                let downloading = snap.n4n0.voice.downloading.is_some();
-                let cancel_w = if downloading { Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).desired_width(ui) + 8.0 } else { 0.0 };
-                widgets::field(ui, tr("AI assistant"), Some(&about), 48.0 + cancel_w, |ui| {
-                    // Right to left: the switch at the edge, as the other's, Cancel before it.
-                    apply |= widgets::toggle(ui, "footprint-assistant", &mut draft.n4n0.assistant);
-                    if downloading {
-                        ui.add_space(8.0);
-                        if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
-                            cx.ctl.n4n0(N4n0Command::CancelVoiceInstall);
-                        }
-                    }
-                });
-                ui.add_space(4.0);
-            }));
-
-            // Beside the footprint: N4N0's frame time, processor and graphics card against VRChat's, every second (batch 1208).
-            let live = &mut state.live;
-            placed(m, cards, key + 10, mark("Live"), |ui| live_card(ui, cx, key + 10, live));
-
             let prop = n4n0.prop_sync.is_some();
             let testing_sub = match n4n0.prop_sync {
                 Some(n) => tr!("What everyone sees of your N4N0 · {count} text slots", count = n),
@@ -414,7 +422,6 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
             }));
         }
     }
-    apply
 }
 
 /// The Live card (batch 1208, Enzo: "see the frame time of N4N0, VRChat, and the comparison of the CPU / GPU live usage of the
@@ -442,24 +449,46 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
             widgets::SegOption::new(LiveView::FrameTime, tr("Frame time")),
             widgets::SegOption::new(LiveView::Processor, tr("Processor")),
             widgets::SegOption::new(LiveView::GraphicsCard, tr("Graphics card")),
+            widgets::SegOption::new(LiveView::Memory, tr("Memory")),
         ];
         widgets::segmented(ui, "n4n0-live-view", &mut live.view, &options, true);
         ui.add_space(12.0);
         let of = |f: &dyn Fn(&crate::perf::live::LivePoint) -> Option<f32>| points.iter().map(f).collect::<Vec<_>>();
         let span_ms = SPAN_S * 1000;
         let whole = chart::whole(ui);
-        let graph_of = |lines, unit, guide, floor, joins| Graph { unit, times: times.clone(), lines, guide, floor, span_ms, now_ms, joins, fresh: facts.fresh.is_some() };
+        let graph_of = |lines, unit, guide, floor, joins, extra_legend, extra_tip| Graph {
+            unit,
+            times: times.clone(),
+            lines,
+            guide,
+            floor,
+            span_ms,
+            now_ms,
+            joins,
+            fresh: facts.fresh.is_some(),
+            extra_legend,
+            extra_tip,
+        };
         // Several VRChats: their figures together, said.
         let several = (snap.footprint.vrchats > 1).then(|| orbiters_i18n::tr!("{count} VRChats run: their figures are added together.", count = snap.footprint.vrchats));
         let (graph, mut about) = match live.view {
             LiveView::FrameTime => {
                 let mut lines = vec![Line { label: "N4N0", color: chart::N4N0, stroke: Stroke2::Solid, values: of(&|p| p.n4n0_ms) }];
                 // VRChat's lines while some of the five minutes has them; what is said of them, from the newest point only.
-                if points.iter().any(|p| p.vrchat.is_some()) {
+                let has_vrchat = points.iter().any(|p| p.vrchat.is_some());
+                if has_vrchat {
                     lines.push(Line { label: tr("VRChat · graphics card"), color: chart::VRCHAT, stroke: Stroke2::Solid, values: of(&|p| p.vrchat.map(|v| v.gpu_ms)) });
                     lines.push(Line { label: tr("VRChat · processor"), color: chart::VRCHAT, stroke: Stroke2::Dashed, values: of(&|p| p.vrchat.map(|v| v.cpu_ms)) });
                 }
                 let guide = facts.headset_ms.map(|budget| (budget, orbiters_i18n::tr!("One refresh of the headset: {ms} ms", ms = format!("{budget:.1}"))));
+                let extra_legend = has_vrchat.then(|| {
+                    let fps = facts.fresh.and_then(|p| p.vrchat).map(|v| format!("{:.0} FPS", v.fps)).unwrap_or_else(|| crate::footprint_view::NONE.to_string());
+                    format!("{}  {fps}", tr("VRChat FPS"))
+                });
+                let extra_tip = has_vrchat.then(|| {
+                    let vals = points.iter().map(|p| p.vrchat.map(|v| format!("{:.0} FPS", v.fps))).collect();
+                    (tr("VRChat FPS"), vals)
+                });
                 // What frame time is here (verification L8), then where it comes from now.
                 let mut about = tr("Frame time here is work, not the time from one frame to the next: N4N0's is what each turn of its loop takes, its wait left out; VRChat's two lines are the processor and graphics card time SteamVR measures for each of its frames.").to_string();
                 let now = if facts.fresh.is_none() {
@@ -471,13 +500,15 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                     } else {
                         tr("SteamVR did not say the headset's refresh rate: no line is drawn for it.")
                     }
+                } else if facts.window {
+                    tr("On the desktop, N4N0's loop is this window's own frame time; VRChat's frame time and FPS are measured by SteamVR, in VR only.")
                 } else if facts.ours {
                     tr("On the desktop, N4N0's loop is its panels' beside VRChat's menus; VRChat's frame time is measured by SteamVR, in VR only.")
                 } else {
                     tr("Neither N4N0's SteamVR overlay nor its panels beside VRChat's menus run now.")
                 };
                 about = format!("{about} {now}");
-                (graph_of(lines, "ms", guide, 5.0, live_joins(points, false)), about)
+                (graph_of(lines, "ms", guide, 5.0, live_joins(points, false), extra_legend, extra_tip), about)
             }
             LiveView::Processor => {
                 let lines = vec![
@@ -485,7 +516,7 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                     Line { label: "VRChat", color: chart::VRCHAT, stroke: Stroke2::Solid, values: of(&|p| p.cpu[1]) },
                     Line { label: tr("Whole computer"), color: whole, stroke: Stroke2::Dotted, values: of(&|p| p.cpu[2]) },
                 ];
-                (graph_of(lines, "%", None, 10.0, live_joins(points, false)), tr("Shares of the whole processor, all its cores together, as Task Manager counts them.").to_string())
+                (graph_of(lines, "%", None, 10.0, live_joins(points, false), None, None), tr("Shares of the whole processor, all its cores together, as Task Manager counts them.").to_string())
             }
             LiveView::GraphicsCard => {
                 let lines = vec![
@@ -509,7 +540,16 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                         about = format!("{about} {why}");
                     }
                 }
-                (graph_of(lines, "%", None, 10.0, live_joins(points, true)), about)
+                (graph_of(lines, "%", None, 10.0, live_joins(points, true), None, None), about)
+            }
+            LiveView::Memory => {
+                let to_gb = |i: usize| points.iter().map(|p| p.mem_mb[i].map(|mb| mb / 1024.0)).collect::<Vec<_>>();
+                let lines = vec![
+                    Line { label: "N4N0", color: chart::N4N0, stroke: Stroke2::Solid, values: to_gb(0) },
+                    Line { label: "VRChat", color: chart::VRCHAT, stroke: Stroke2::Solid, values: to_gb(1) },
+                    Line { label: tr("Whole computer"), color: whole, stroke: Stroke2::Dotted, values: to_gb(2) },
+                ];
+                (graph_of(lines, "GB", None, 1.0, live_joins(points, false), None, None), tr("Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.").to_string())
             }
         };
         if let Some(several) = several.filter(|_| live.view != LiveView::FrameTime) {
@@ -539,9 +579,10 @@ struct LiveFacts {
     every_ms: u64,
     /// The newest point, when within a gap of now.
     fresh: Option<crate::perf::live::LivePoint>,
-    /// From it: VRChat's frames from SteamVR (VR), N4N0's loop running, one refresh of the headset as SteamVR said it.
+    /// From it: VRChat's frames from SteamVR (VR), N4N0's loop running, window loop fallback, one refresh of the headset.
     vr: bool,
     ours: bool,
+    window: bool,
     headset_ms: Option<f32>,
 }
 
@@ -552,7 +593,14 @@ fn live_facts(points: &std::collections::VecDeque<crate::perf::live::LivePoint>,
     let every_ms = u64::from(every_said_ms).max(1_000);
     let fresh = points.back().copied().filter(|p| now_ms.saturating_sub(p.at_ms) <= chart::gap_ms(every_ms.max(point_every(p))));
     let vrchat = fresh.and_then(|p| p.vrchat);
-    LiveFacts { every_ms, fresh, vr: vrchat.is_some(), ours: fresh.is_some_and(|p| p.n4n0_ms.is_some()), headset_ms: vrchat.and_then(|v| v.budget_ms) }
+    LiveFacts {
+        every_ms,
+        fresh,
+        vr: vrchat.is_some(),
+        ours: fresh.is_some_and(|p| p.n4n0_ms.is_some()),
+        window: fresh.is_some_and(|p| p.n4n0_window),
+        headset_ms: vrchat.and_then(|v| v.budget_ms),
+    }
 }
 
 /// How often points came when this one was made, ms (a second for a point that does not say).
@@ -579,7 +627,7 @@ fn live_joins(points: &std::collections::VecDeque<crate::perf::live::LivePoint>,
 /// tall, so its rectangle always was), the window not minimized.
 fn live_on_screen(ui: &Ui, plot: egui::Rect) -> bool {
     let minimized = ui.ctx().input(|i| i.viewport().minimized == Some(true));
-    !minimized && ui.clip_rect().intersects(plot) && ui.is_visible()
+    !minimized && crate::win_cover::is_shown(ui.ctx()) && ui.clip_rect().intersects(plot) && ui.is_visible()
 }
 
 /// The Live card shows: a point a second from the service, asked every second while it does.
@@ -830,5 +878,24 @@ mod live_tests {
         assert_eq!(super::super::live_chart::runs(&joins, &points.iter().map(|p| p.gpu[0]).collect::<Vec<_>>()), vec![0..3, 3..6]);
         // The other views measure no card: one line.
         assert!(live_joins(&points, false).iter().skip(1).all(|j| *j));
+    }
+
+    #[test]
+    fn memory_and_window_frame_time_and_switches_are_reported() {
+        let mut points: VecDeque<LivePoint> = VecDeque::new();
+        points.push_back(LivePoint {
+            seq: 1,
+            at_ms: 1_000_000,
+            mem_mb: [Some(420.0), Some(6144.0), Some(18432.0)],
+            n4n0_ms: Some(3.1),
+            n4n0_window: true,
+            every_ms: 1000,
+            ..Default::default()
+        });
+        let facts = live_facts(&points, 1_000_500, 1000);
+        assert!(facts.ours && facts.window && !facts.vr);
+        let snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        assert!(!crate::footprint_view::translation_switch(&snap).is_empty());
+        assert!(!crate::footprint_view::speech_switch(&snap).is_empty());
     }
 }

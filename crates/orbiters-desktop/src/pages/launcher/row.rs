@@ -525,7 +525,7 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
     if state.undo_shown.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
-    let jump = state.refresh_rows();
+    let jump = state.refresh_rows(&cx.snap.social.play_intents.received);
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("launcher-list"));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     if state.rows.is_empty() {
@@ -550,6 +550,8 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
                 Row::Person { group, friend } => person(ui, cx, state, r, &group, friend, clock),
                 Row::GotHead { count, boops } => got_head(ui, cx, state, r, count, boops, clock),
                 Row::Undone { count } => undone(ui, cx, state, r, count, clock),
+                Row::PlayIntentHead { count } => play_intent_head(ui, r, count),
+                Row::PlayIntentRow { row: row_idx, items } => play_intent_row(ui, cx, state, r, row_idx, &items, clock),
                 // As wide as a person's card, the gap under it.
                 Row::Got { id } => {
                     if let Some(g) = got(state, &id) {
@@ -561,6 +563,153 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
         }
     });
     state.anchor = list::anchor_at(&state.keys, &state.tops, output.state.clamped_offset().y);
+}
+
+/// Header above the "Want to play with you" profile-picture grid (batch 1211).
+fn play_intent_head(ui: &mut Ui, rect: Rect, count: usize) {
+    let p = ui.painter();
+    let y = rect.center().y + 2.0;
+    let x = rect.left() + 12.0;
+    widgets::icon_fill(p, pos2(x + 5.0, y), icons::GAME_CONTROLLER, 12.5, theme::accent());
+    let title = Txt::new(tr(crate::play_intent_ui::SECTION_TITLE), 12.5).weight(weight::SEMIBOLD).color(theme::fg_2());
+    let t = widgets::text_truncated(p, pos2(x + 17.0, y), Align2::LEFT_CENTER, &title, rect.width() - 60.0);
+    widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
+}
+
+/// One row of up to 4 profile pictures in the "Want to play with you" section above the friend list.
+fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_idx: usize, items: &[(String, i64)], clock: f64) {
+    let ctx = ui.ctx().clone();
+    let now = state.now();
+    let reduce_motion = cx.snap.settings.reduce_motion;
+    let phase = crate::play_intent_ui::phase_from_clock(clock, reduce_motion);
+    let pad_x = 8.0;
+    let gap = 6.0;
+    let cols = list::PLAY_COLS as f32;
+    let cell_w = ((rect.width() - 2.0 * pad_x - (cols - 1.0) * gap) / cols).max(52.0);
+    let avatar_d = 46.0_f32.min(cell_w - 8.0);
+    let avatar_r = avatar_d * 0.5;
+    let mut any_animating = false;
+
+    for (col, (id, set_at)) in items.iter().enumerate() {
+        let Some(friend) = state.data.friend(id).cloned() else { continue };
+        let brightness = orbiters_core::social::play_intent_brightness(*set_at, now);
+        if brightness <= 0.0 {
+            continue;
+        }
+        any_animating = true;
+        let x = rect.left() + pad_x + col as f32 * (cell_w + gap);
+        let cell = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(cell_w, rect.height() - 4.0));
+        let avatar_c = pos2(cell.center().x, cell.top() + avatar_r + 8.0);
+        let avatar_rect = Rect::from_center_size(avatar_c, vec2(avatar_d, avatar_d));
+        let x_rect = crate::play_intent_ui::dismiss_cross_rect(avatar_c, avatar_r);
+
+        let forced_hover = state.play_hover.as_deref() == Some(id.as_str());
+        let pointer_in_cell = ui.rect_contains_pointer(cell);
+        let pointer_in_x = ui.rect_contains_pointer(x_rect);
+        let tile_hovered = forced_hover || pointer_in_cell;
+
+        // Interact with the top-right dismiss `×` first when hovered so clicking it never triggers the tile underneath.
+        let mut dismissed_clicked = false;
+        let mut x_hovered = forced_hover;
+        let mut x_pressed = false;
+        if tile_hovered {
+            let x_resp = ui
+                .interact(x_rect, Id::unique(("launcher-play-x", row_idx, id.as_str())), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(tr(crate::play_intent_ui::DISMISS_TOOLTIP));
+            x_hovered = x_resp.hovered() || forced_hover;
+            x_pressed = x_resp.is_pointer_button_down_on();
+            if widgets::activated(&x_resp) {
+                dismissed_clicked = true;
+                cx.ctl.social(crate::controller::social::Command::PlayIntentDismiss {
+                    from: id.clone(),
+                    epoch: cx.snap.n4n0.account_epoch,
+                });
+            }
+        }
+
+        let tile_resp = ui
+            .interact(cell, Id::unique(("launcher-play-tile", row_idx, id.as_str())), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let hovered = tile_hovered || tile_resp.hovered();
+
+        let p = ui.painter().clone();
+        if hovered {
+            p.rect_filled(cell, theme::radius(12.0), theme::white(0.05));
+        }
+        // Blooming/glowing aura scaled by the 7d full + 30d fade curve.
+        crate::play_intent_ui::paint_avatar_bloom(&p, avatar_c, avatar_r, brightness, phase, hovered);
+
+        // Circular avatar faded smoothly with `brightness`.
+        let tint = crate::play_intent_ui::avatar_tint(brightness);
+        if let Some(tex) = state.face(&friend.look.icon, &friend.id) {
+            let uv = super::cover_uv(tex.size_vec2(), avatar_rect.size());
+            p.circle_filled(avatar_c, avatar_r, theme::control());
+            paint::circle_texture(&p, avatar_rect, tex.id(), uv, tint);
+        } else {
+            let col_bg = widgets::name_color(&friend.name);
+            let a = (0.25 + 0.75 * brightness).clamp(0.0, 1.0);
+            p.circle_filled(avatar_c, avatar_r, theme::alpha(col_bg, a));
+            let initial: String = friend.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            widgets::text(&p, avatar_c, Align2::CENTER_CENTER, &Txt::new(initial, avatar_r * 0.92).weight(weight::BOLD).color(theme::alpha(Color32::WHITE, a)));
+        }
+
+        // Status dot at bottom-right of avatar.
+        let dot_r = 4.5;
+        let dot_c = pos2(avatar_c.x + avatar_r * 0.68, avatar_c.y + avatar_r * 0.68);
+        p.circle_filled(dot_c, dot_r + 1.8, column_fill());
+        match friend.presence {
+            Presence::InGame => {
+                p.circle_filled(dot_c, dot_r, super::status_color(friend.status));
+            }
+            Presence::Website => {
+                p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.8, super::status_color(friend.status)));
+            }
+            Presence::Offline => {
+                p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.6, theme::fg_4()));
+            }
+        }
+
+        // Friend name beneath avatar.
+        let name_alpha = (0.42 + 0.58 * brightness).clamp(0.0, 1.0);
+        let name_col = theme::alpha(if hovered { theme::fg() } else { theme::fg_2() }, name_alpha);
+        widgets::text_truncated(
+            &p,
+            pos2(cell.center().x, avatar_rect.bottom() + 12.0),
+            Align2::CENTER_CENTER,
+            &Txt::new(&friend.name, 11.0).weight(weight::MEDIUM).color(name_col),
+            cell.width() - 6.0,
+        );
+
+        // Top-right dismiss `×` on hover (mouse) or screenshot stand-in.
+        if hovered {
+            crate::play_intent_ui::paint_dismiss_cross(&p, x_rect, x_hovered, x_pressed);
+            if forced_hover {
+                let tip_txt = Txt::new(tr(crate::play_intent_ui::DISMISS_TOOLTIP), 11.0).weight(weight::MEDIUM).color(theme::fg());
+                let tw = (widgets::text_size(ui, &tip_txt).x + 16.0).min(rect.width() - 12.0);
+                let tx = (x_rect.right() - tw).clamp(rect.left() + 6.0, rect.right() - tw - 6.0);
+                let tip_rect = Rect::from_min_size(pos2(tx, x_rect.bottom() + 4.0), vec2(tw, 22.0));
+                let over_p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("play-grid-tip")));
+                over_p.rect_filled(tip_rect, theme::radius(7.0), theme::ink_950());
+                over_p.rect_stroke(tip_rect, theme::radius(7.0), egui::Stroke::new(1.0, theme::white(0.18)), egui::StrokeKind::Inside);
+                widgets::text_truncated(&over_p, tip_rect.center(), Align2::CENTER_CENTER, &tip_txt, tw - 12.0);
+            }
+        }
+
+        // Clicking anywhere on the tile except the `×` acts identically to clicking the friend's row.
+        if !dismissed_clicked && !pointer_in_x && widgets::activated(&tile_resp) {
+            if state.picking {
+                state.picked = Some(friend.id.clone());
+            } else {
+                state.open_profile(&ctx, &friend.id, cell);
+                state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
+            }
+        }
+    }
+
+    if any_animating && !reduce_motion && ui.is_rect_visible(rect) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+    }
 }
 
 fn empty(ui: &mut Ui, state: &State, rect: Rect) {

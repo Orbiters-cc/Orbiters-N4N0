@@ -163,6 +163,8 @@ pub struct State {
     pub(in crate::pages) picking: bool,
     pub(in crate::pages) picked: Option<String>,
     pub(in crate::pages) selected: Option<String>,
+    /// Screenshots: friend id forced into hover state in the "Want to play with you" grid so the top-right `×` & tooltip show.
+    pub(in crate::pages) play_hover: Option<String>,
 }
 
 impl Default for State {
@@ -211,6 +213,7 @@ impl Default for State {
             picking: false,
             picked: None,
             selected: None,
+            play_hover: None,
         }
     }
 }
@@ -437,6 +440,11 @@ impl State {
             data.profile = Some(orbiters_core::launcher::Profile { friend, links, ..Default::default() });
         }
         self.set_data(Arc::new(data));
+    }
+
+    /// Screenshots: force-hover a tile in the "Want to play with you" grid so its top-right `×` & tooltip show.
+    pub fn stand_in_play_hover(&mut self, id: Option<&str>) {
+        self.play_hover = id.map(str::to_string);
     }
 
     /// The list's data (tests).
@@ -705,24 +713,36 @@ impl State {
     }
 
     /// The rows again when the data, the search or a fold changed; the row at the top stays where it was.
-    fn refresh_rows(&mut self) -> Option<f32> {
+    fn refresh_rows(&mut self, play_received: &[crate::parts::social::PlayIntent]) -> Option<f32> {
         if !self.folded_read {
             self.folded_read = true;
             self.folded = load_folded();
         }
-        // What was put away (its received rows go), whatever the order the set gives it in.
-        let put_away = self.dismissed.iter().fold(self.dismissed.len() as u64 ^ (self.undo_shown.map_or(0, |n| n as u64 + 1) << 40), |sum, id| {
+        // What was put away (its received rows go) + active "Want to play with you" intents, whatever order the set gives them in.
+        let mut put_away = self.dismissed.iter().fold(self.dismissed.len() as u64 ^ (self.undo_shown.map_or(0, |n| n as u64 + 1) << 40), |sum, id| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             id.hash(&mut h);
             sum.wrapping_add(h.finish())
         });
+        {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for p in play_received {
+                p.vrchat_id.hash(&mut h);
+                p.set_at.hash(&mut h);
+            }
+            put_away ^= h.finish().rotate_left(17);
+        }
         if self.made_for.as_ref().is_some_and(|(data, query, folds, away)| Arc::ptr_eq(data, &self.data) && *query == self.query && *folds == self.folds && *away == put_away) {
             return None;
         }
         let same_search = self.made_for.as_ref().is_some_and(|m| m.1 == self.query);
         self.made_for = Some((self.data.clone(), self.query.clone(), self.folds, put_away));
-        self.rows = list::with_received(&self.data, &self.query, &self.folded, &self.dismissed);
+        let now = self.now();
+        let mut rows = list::play_intent_rows(&self.data, play_received, &self.query, now);
+        rows.extend(list::with_received(&self.data, &self.query, &self.folded, &self.dismissed));
+        self.rows = rows;
         // "Dismiss all" just pressed: its Undo at the list's top (batch 1203).
         if let Some(count) = self.undo_shown {
             self.rows.insert(0, list::Row::Undone { count });

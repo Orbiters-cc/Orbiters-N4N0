@@ -72,6 +72,24 @@ pub enum SocialCommand {
     Mute { person: String, on: bool },
     /// `person`'s conversation was seen: what came in is read.
     Read { person: String },
+    /// Click "Want to play with you" for `to` (activates or resets the 7d full + 30d fade timer).
+    PlayIntentSet {
+        to: String,
+        #[serde(default)]
+        epoch: u64,
+    },
+    /// Explicitly stop/clear our own "Want to play with you" for `to`.
+    PlayIntentStop {
+        to: String,
+        #[serde(default)]
+        epoch: u64,
+    },
+    /// Silently dismiss `from`'s "Want to play with you" card (never notifies `from`).
+    PlayIntentDismiss {
+        from: String,
+        #[serde(default)]
+        epoch: u64,
+    },
 }
 
 /// Which kind of process is talking.
@@ -369,6 +387,10 @@ pub enum ToService {
     /// Friend alerts: a Stop on the N4N0 page's list, the band's cross, the band held back.
     FriendWatch {
         command: crate::controller::friend_watch::Command,
+    },
+    /// Group photo announcements & "Want to play with you" notifications (batch 1211).
+    SocialNotice {
+        command: crate::parts::social_notice::SocialNoticeCommand,
     },
     /// VRChat's status unfolded (the window's side, the overlay's sheet), or its Retry (`force`): read again unless fresh.
     VrchatStatus {
@@ -863,6 +885,8 @@ pub struct Client {
     /// The window is behind VRChat ([`Client::set_background`]).
     background: AtomicBool,
     repaint: Mutex<Option<egui::Context>>,
+    /// Visibility and repaint gate for the desktop window (`crate::win_cover`).
+    gate: Arc<crate::win_cover::Gate>,
     /// What this process's surface shows ([`crate::backend::Backend::shown`]).
     pub(crate) shown: crate::backend::Shown,
 }
@@ -921,6 +945,7 @@ impl Client {
             background: AtomicBool::new(false),
             shown: Default::default(),
             repaint: Mutex::new(None),
+            gate: crate::win_cover::Gate::new(),
         });
         client.say_state();
         let c = client.clone();
@@ -935,10 +960,9 @@ impl Client {
                 };
                 if let Some(parts) = changed_parts(&line) {
                     // The state changed: its parts, and a frame for them as for a whole snapshot.
-                    if c.take_changes(parts) {
-                        c.repaint(true);
-                    } else {
-                        break;
+                    match c.take_changes(parts, role == Role::Window) {
+                        Some(visible_change) => c.repaint_state(visible_change, true),
+                        None => break,
                     }
                     continue;
                 }
@@ -951,7 +975,7 @@ impl Client {
                         break;
                     }
                 };
-                let news = matches!(msg, ToClient::Snapshot { .. });
+                let urgent = matches!(msg, ToClient::Show | ToClient::ShowPage { .. } | ToClient::Close | ToClient::Notice { .. });
                 match msg {
                     ToClient::SmoothingAck { id, revision } => {
                         let mut held = c.state.locked();
@@ -966,7 +990,11 @@ impl Client {
                         }
                         held.follow_smoothing();
                     }
-                    ToClient::Snapshot { snapshot } => c.take_snapshot(Arc::new(*snapshot)),
+                    ToClient::Snapshot { snapshot } => {
+                        let visible_change = c.take_snapshot(Arc::new(*snapshot), role == Role::Window);
+                        c.repaint_state(visible_change, true);
+                        continue;
+                    }
                     ToClient::Notice { notice } => c.notices.locked().push(notice),
                     ToClient::Library { version } => c.library.store(version, Ordering::Relaxed),
                     ToClient::WorkerLog { lines } => *c.worker_log.locked() = Some(lines),
@@ -975,21 +1003,25 @@ impl Client {
                         if let Some(tx) = c.vrchat_data.locked().remove(&id) {
                             let _ = tx.send(result);
                         }
+                        continue;
                     }
                     ToClient::Groups { id, reply } => {
                         if let Some(tx) = c.groups.locked().remove(&id) {
                             let _ = tx.send(reply);
                         }
+                        continue;
                     }
                     ToClient::Member { id, answer } => {
                         if let Some(tx) = c.member.locked().remove(&id) {
                             let _ = tx.send(answer);
                         }
+                        continue;
                     }
                     ToClient::Translated { id, result } => {
                         if let Some(tx) = c.translated.locked().remove(&id) {
                             let _ = tx.send(result);
                         }
+                        continue;
                     }
                     ToClient::Locomotion { values } => {
                         let now = Instant::now();
@@ -1016,7 +1048,11 @@ impl Client {
                         leave_soon();
                     }
                 }
-                c.repaint(news);
+                if urgent {
+                    c.repaint_urgent();
+                } else {
+                    c.repaint_state(true, false);
+                }
             }
             c.because("the service ended the link".into()); // i18n: not shown (a log's line)
             c.disconnect();
@@ -1032,15 +1068,33 @@ impl Client {
         }
     }
 
-    /// A frame for what came; for the service's news, while the window is behind VRChat, at most [`BACKGROUND_PACE`]
-    /// after the last.
-    fn repaint(&self, news: bool) {
-        if let Some(ctx) = self.repaint.locked().as_ref() {
-            if news && self.background.load(Ordering::Relaxed) {
-                ctx.request_repaint_after(BACKGROUND_PACE);
-            } else {
-                orbiters_ui::anim::wake(ctx);
+    /// The visibility & repaint gate for this client's desktop window.
+    pub fn gate(&self) -> Arc<crate::win_cover::Gate> {
+        self.gate.clone()
+    }
+
+    /// A frame for an incoming state update (`visible_change`: whether anything shown by the window
+    /// changed; `news`: snapshot/delta paced by [`BACKGROUND_PACE`] while behind VRChat).
+    fn repaint_state(&self, visible_change: bool, news: bool) {
+        use crate::win_cover::{decide_wake, WakeAction, WakeReason};
+        let Some(ctx) = self.repaint.locked().clone() else { return };
+        let background = news && self.background.load(Ordering::Relaxed);
+        let (action, mark_pending) = decide_wake(self.gate.visibility(), WakeReason::State { visible_change, background });
+        match action {
+            WakeAction::Skip => {
+                if mark_pending {
+                    self.gate.note_pending();
+                }
             }
+            WakeAction::Pace => ctx.request_repaint_after(BACKGROUND_PACE),
+            WakeAction::Now => orbiters_ui::anim::wake(&ctx),
+        }
+    }
+
+    /// Immediate wake for lifecycle/urgent commands (`Show`, `ShowPage`, `Close`, notices, disconnect).
+    fn repaint_urgent(&self) {
+        if let Some(ctx) = self.repaint.locked().as_ref() {
+            orbiters_ui::anim::wake(ctx);
         }
     }
 
@@ -1108,28 +1162,34 @@ impl Client {
 
     /// Whole state replacement and closure are serialized. A terminated connection can never be revived by a
     /// late readable line; a new connection gets its own full baseline in connect.
-    fn take_snapshot(&self, snapshot: Arc<Snapshot>) {
+    /// Returns whether anything visible to the window changed.
+    fn take_snapshot(&self, snapshot: Arc<Snapshot>, filter_window: bool) -> bool {
         let mut held = self.state.locked();
-        if held.closed { return; }
+        if held.closed { return false; }
+        let before = held.shown.clone();
         crate::controller::follow_environment(snapshot.settings.development);
         held.service = snapshot.clone();
         held.shown = snapshot;
         held.follow_smoothing();
+        let after = held.shown.clone();
         drop(held);
         self.say_state();
+        !filter_window || crate::win_cover::visible_state_changed(&before, &after, self.gate.shows_resources())
     }
 
     /// Apply atomically, or terminate this connection under the very same lock. There is no retry or recovery worker.
-    fn take_changes(&self, parts: &str) -> bool {
+    /// Returns `Some(visible_change)` on success, or `None` if the connection ended.
+    fn take_changes(&self, parts: &str, filter_window: bool) -> Option<bool> {
         let mut held = self.state.locked();
-        if held.closed { return false; }
+        if held.closed { return None; }
+        let before = held.shown.clone();
         let mut next = (*held.service).clone();
         if let Err(e) = orbiters_core::slice::apply_changes(&mut next, parts) {
             self.because(format!("a change of state could not be applied: {e:?}")); // i18n: not shown (a log's line)
             self.close_locked(&mut held);
             drop(held);
             self.finish_close();
-            return false;
+            return None;
         }
         let next = Arc::new(next);
         if next.settings.development != held.service.settings.development {
@@ -1138,9 +1198,10 @@ impl Client {
         held.service = next.clone();
         held.shown = next;
         held.follow_smoothing();
+        let after = held.shown.clone();
         drop(held);
         self.say_state();
-        true
+        Some(!filter_window || crate::win_cover::visible_state_changed(&before, &after, self.gate.shows_resources()))
     }
 
     /// Record the terminal decision before waking socket users. This handle is independent of the writer mutex.
@@ -1170,7 +1231,7 @@ impl Client {
         self.member.locked().clear();
         self.translated.locked().clear();
         if SAY_STATE.load(Ordering::Relaxed) { println!("link ended"); }
-        self.repaint(false);
+        self.repaint_urgent();
         leave_soon();
     }
 
@@ -1418,6 +1479,10 @@ pub(crate) mod tests {
 
     /// A stand-in service for one client: says hello back with `first`, then hands the test the stream to write on.
     fn linked(first: &Arc<Snapshot>) -> (Arc<Client>, TcpStream, BufReader<TcpStream>) {
+        linked_as(first, Role::Overlay)
+    }
+
+    fn linked_as(first: &Arc<Snapshot>, role: Role) -> (Arc<Client>, TcpStream, BufReader<TcpStream>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let endpoint = Endpoint { port: listener.local_addr().unwrap().port(), token: "state".into() };
         let first = first.clone();
@@ -1430,7 +1495,7 @@ pub(crate) mod tests {
             write_state(&mut writer, None, &first).unwrap();
             (writer, reader)
         });
-        let client = Client::connect(&endpoint, Role::Overlay).unwrap();
+        let client = Client::connect(&endpoint, role).unwrap();
         let (writer, reader) = server.join().unwrap();
         (client, writer, reader)
     }
@@ -1514,7 +1579,7 @@ pub(crate) mod tests {
     #[test]
     fn optimistic_edits_settle_on_the_next_state_or_their_own_reply() {
         let first = Arc::new(Snapshot::new(Settings::default()));
-        let (client, mut writer, _reader) = linked(&first);
+        let (client, mut writer, _reader) = linked_as(&first, Role::Window);
         let request = |edit, s: &mut Snapshot| {
             s.vrchat_login.busy = true;
             ToService::VrchatLogin { edit, command: crate::controller::vrchat_login::Command::Resume }
@@ -1640,6 +1705,17 @@ pub(crate) mod tests {
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
         s.devices = crate::devices::Status { state: crate::devices::State::Member, generation: 3, this_name: "Desk PC".into(), ..Default::default() };
         s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1 });
+        s.social_notice.want_to_play = Some(crate::parts::social_notice::WantToPlayCard {
+            id: 1,
+            from_id: "usr_x".into(),
+            from_name: "Kite".into(),
+            from_icon: String::new(),
+            subtitle: "The Black Cat".into(),
+            can_invite: true,
+            action: Default::default(),
+            until_ms: 2,
+            for_ms: 1,
+        });
         s.vrchat_service = crate::controller::vrchat_service::Status { health: crate::controller::vrchat_service::Health::Minor, incidents: vec!["Login issues".into()], ..Default::default() };
         s.vrchat_cache = crate::controller::vrchat_cache::Status { state: crate::controller::vrchat_cache::State::Measured, sizes: vec![(crate::controller::vrchat_cache::Kind::Web, 4)], said: None, cleaned: false, plan: 3 };
         s.quit_all = crate::controller::quit_all::Status { state: crate::controller::quit_all::State::Over, said: Some("VRChat and SteamVR closed.".into()), ended: Some(crate::controller::quit_all::Ended::Done) };
@@ -1728,15 +1804,15 @@ pub(crate) mod tests {
         let c = client.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let task = std::thread::spawn(move || {
-            assert!(!c.take_changes(r#"{"n4n0.afk":true,"osc":false}"#));
+            assert!(c.take_changes(r#"{"n4n0.afk":true,"osc":false}"#, true).is_none());
             tx.send(()).unwrap();
         });
         rx.recv_timeout(Duration::from_secs(10)).expect("closure must not need the held writer");
         assert!(client.should_close());
         assert_eq!(json(&client.snapshot()), json(&first), "no partially applied state");
         let mut later = (*first).clone(); later.n4n0.afk = true;
-        client.take_snapshot(Arc::new(later));
-        assert!(!client.take_changes(r#"{"n4n0.afk":true}"#));
+        assert!(!client.take_snapshot(Arc::new(later), true));
+        assert!(client.take_changes(r#"{"n4n0.afk":true}"#, true).is_none());
         assert_eq!(json(&client.snapshot()), json(&first), "late lines cannot revive a closed link");
         let mut line = String::new();
         assert_eq!(reader.read_line(&mut line).unwrap(), 0);
@@ -1810,5 +1886,77 @@ pub(crate) mod tests {
         BufReader::new(stream).read_line(&mut line).unwrap();
         assert!(matches!(serde_json::from_str(&line).unwrap(), ToService::StopCapture));
         drop(peer.join());
+    }
+
+    /// Occluded, minimized, or non-visible snapshot updates still update client state in memory
+    /// without waking `egui::Context` to render or present.
+    #[test]
+    fn occluded_minimized_and_unchanged_window_updates_do_not_request_repaint() {
+        use crate::win_cover::Visibility;
+        use std::sync::atomic::AtomicUsize;
+
+        let first = Arc::new(Snapshot::new(Settings::default()));
+        let (client, mut writer, _reader) = linked_as(&first, Role::Window);
+        let ctx = egui::Context::default();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w = wakes.clone();
+        ctx.set_repaint_observer(move |_| {
+            w.fetch_add(1, Ordering::SeqCst);
+        });
+        client.attach(&ctx);
+        let gate = client.gate();
+        gate.set_shows_resources(false);
+        let mut sent = first.clone();
+
+        // 1. Visible window on Home: periodic resources/footprint churn updates state but does NOT wake.
+        let mut res = (*sent).clone();
+        *res.n4n0.resources = vec![crate::state::ProcessUsage { name: "VRChat".into(), role: "vrchat".into(), cpu_percent: 50.0, memory_mb: 3000.0, ..Default::default() }];
+        res.footprint.cpu_percent = Some(22.0);
+        let res = Arc::new(res);
+        write_state(&mut writer, Some(&sent), &res).unwrap();
+        sent = res.clone();
+        wait_for_dispatch(&client, &mut writer);
+        assert_eq!(client.snapshot().footprint.cpu_percent, Some(22.0), "state received");
+        assert_eq!(wakes.load(Ordering::SeqCst), 0, "non-visible resources churn on Home must not wake");
+
+        // 2. Occluded window: visible state change is stored and marked pending, but does NOT wake.
+        gate.set_test_visibility(Some(Visibility::Occluded));
+        let mut vr = (*sent).clone();
+        vr.vrchat.running = true;
+        let vr = Arc::new(vr);
+        write_state(&mut writer, Some(&sent), &vr).unwrap();
+        sent = vr.clone();
+        wait_for_dispatch(&client, &mut writer);
+        assert!(client.snapshot().vrchat.running, "state received while occluded");
+        assert!(gate.is_pending(), "pending flag marks waiting visible update");
+        assert_eq!(wakes.load(Ordering::SeqCst), 0, "occluded window must not wake");
+
+        // 3. Minimized window: same — state stored, zero wake.
+        gate.set_test_visibility(Some(Visibility::Minimized));
+        let mut vr2 = (*sent).clone();
+        vr2.vrchat.running = false;
+        let vr2 = Arc::new(vr2);
+        write_state(&mut writer, Some(&sent), &vr2).unwrap();
+        sent = vr2.clone();
+        wait_for_dispatch(&client, &mut writer);
+        assert!(!client.snapshot().vrchat.running, "state received while minimized");
+        assert_eq!(wakes.load(Ordering::SeqCst), 0, "minimized window must not wake");
+
+        // 4. Urgent command (`Show`) while minimized/occluded DOES wake immediately.
+        write_line(&mut writer, &ToClient::Show).unwrap();
+        wait_for_dispatch(&client, &mut writer);
+        assert!(client.take_show());
+        assert!(wakes.load(Ordering::SeqCst) >= 1, "urgent Show wakes immediately");
+
+        // 5. Visible window + real visible change DOES wake.
+        wakes.store(0, Ordering::SeqCst);
+        gate.set_test_visibility(Some(Visibility::Visible));
+        let mut vr3 = (*sent).clone();
+        vr3.vrchat.running = true;
+        let vr3 = Arc::new(vr3);
+        write_state(&mut writer, Some(&sent), &vr3).unwrap();
+        wait_for_dispatch(&client, &mut writer);
+        assert!(client.snapshot().vrchat.running);
+        assert!(wakes.load(Ordering::SeqCst) >= 1, "visible change on visible window wakes");
     }
 }

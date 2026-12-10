@@ -485,7 +485,8 @@ fn avatars(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
                 return;
             }
             let worn = cx.snap.n4n0.avatar_id.clone();
-            for (i, a) in project.avatars.iter().enumerate() {
+            let ordered = state.order_owned(&project.avatars, |a| &a.id);
+            for (i, a) in ordered.into_iter().enumerate() {
                 if i > 0 {
                     widgets::separator(ui);
                 }

@@ -224,6 +224,23 @@ pub struct Profile {
     pub loading: bool,
 }
 
+/// A VRChat `group.announcement` notification (`NotificationV2` or v1 fallback).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroupAnnouncement {
+    pub id: String,
+    pub group_id: String,
+    pub group_name: String,
+    pub group_icon: String,
+    pub title: String,
+    /// Announcement message; when [`Self::group_photo`] is true, the trailing `[Group photo]` marker is stripped.
+    pub message: String,
+    pub author_id: String,
+    pub author_name: String,
+    pub received_at: i64,
+    #[serde(default)]
+    pub group_photo: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InviteKind {
     /// They invite the account to their instance: "accept and play".
@@ -551,6 +568,9 @@ pub struct LauncherState {
     pub invites: Vec<Invite>,
     /// Newest first.
     pub boops: Vec<Boop>,
+    /// Recent VRChat group announcement notifications, newest first.
+    #[serde(default)]
+    pub group_announcements: Vec<GroupAnnouncement>,
     pub boop_emojis: Vec<BoopEmoji>,
     pub profile: Option<Profile>,
     pub game: Game,
@@ -925,6 +945,7 @@ pub fn sample() -> LauncherState {
         groups,
         invites,
         boops,
+        group_announcements: Vec::new(),
         boop_emojis,
         profile: Some(profile),
         game: Game::NotRunning,

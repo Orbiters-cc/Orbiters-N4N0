@@ -663,9 +663,29 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         beat(&mut meter, &backend, turn);
         camera_log.turn(turn.elapsed(), windows.painted != painted, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
         let pace = pacer.step(panels.animating() || sheet_presented.is_some(), pointer_moved, Instant::now());
-        let wait = turn_wait(pace).saturating_sub(turn.elapsed());
-        timer.sleep(wait, pace.high_res);
+        match menu_up_wait(pace, translations.needs_display_rate(), turn.elapsed()) {
+            MenuUpWait::Timed(wait, high_res) => timer.sleep(wait, high_res),
+            MenuUpWait::DisplayRefresh => super::desk_mouse::wait_display_refresh(),
+        }
     }
+}
+
+/// The one wait that ends a turn with a menu up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MenuUpWait {
+    /// So long, on the high-resolution timer or not.
+    Timed(Duration, bool),
+    /// Until the display's next refresh ([`super::desk_mouse::wait_display_refresh`]).
+    DisplayRefresh,
+}
+
+/// While something of the menu moves, the pacer's interval (one picture a refresh); else, while translations move with their text, the display's
+/// refresh, as with no menu up; else [`TURN`]. Never two waits in one turn: that would halve the rate.
+fn menu_up_wait(pace: super::pacing::PaceDecision, translations_move: bool, spent: Duration) -> MenuUpWait {
+    if !pace.high_res && translations_move {
+        return MenuUpWait::DisplayRefresh;
+    }
+    MenuUpWait::Timed(turn_wait(pace).saturating_sub(spent), pace.high_res)
 }
 
 /// How long a turn with something showing lasts. While something moves, one picture a refresh of VRChat's screen ([`super::pacing::ScrollPacer`]);
@@ -5045,6 +5065,25 @@ mod tests {
         let moving = turn_wait(pacer.step(true, false, now));
         assert!(moving > Duration::from_millis(15) && moving < Duration::from_millis(17), "scrolling goes by a 60 Hz screen: {moving:?}");
         assert_eq!(turn_wait(pacer.step(false, false, now + Duration::from_secs(1))), TURN, "settled again");
+    }
+
+    /// With a menu up, one wait ends a turn: the pacer's while the menu moves (translations then move at that rate too), the display's refresh while
+    /// only translations move (as with no menu up), else TURN less what the turn took.
+    #[test]
+    fn a_turn_with_a_menu_up_waits_once_for_what_moves() {
+        let mut pacer = super::super::pacing::ScrollPacer::new(60.0);
+        let now = Instant::now();
+        let spent = Duration::from_millis(2);
+        let rest = pacer.step(false, false, now);
+        assert_eq!(menu_up_wait(rest, false, spent), MenuUpWait::Timed(TURN - spent, false), "nothing moves");
+        assert_eq!(menu_up_wait(rest, true, spent), MenuUpWait::DisplayRefresh, "translations move with their text");
+        let moving = pacer.step(true, false, now);
+        for translations in [false, true] {
+            match menu_up_wait(moving, translations, spent) {
+                MenuUpWait::Timed(wait, true) => assert!(wait > Duration::from_millis(13) && wait < Duration::from_millis(15), "a 60 Hz refresh less the turn: {wait:?}"),
+                other => panic!("scrolling goes by the pacer alone, translations moving {translations}: {other:?}"),
+            }
+        }
     }
 
     /// Opening and closing a sheet two hundred times leaves no window, handle or GDI object behind.

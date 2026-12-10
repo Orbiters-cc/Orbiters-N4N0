@@ -204,8 +204,14 @@ fn find_entry_pos(items: &[VideoMeta], video_path: &Path, content_id: Option<&st
     });
     same_path.or_else(|| {
         let cid = content_id?;
-        items.iter().position(|m| m.content_id.as_deref() == Some(cid) && !m.path.is_file())
+        items.iter().position(|m| m.content_id.as_deref() == Some(cid) && !still_at_its_path(m))
     })
+}
+
+/// Whether an entry's own file is still where it was recorded: a file at its path with the same content. A moved or
+/// renamed recording (and one whose name an unrelated file took over) is not, so its note can follow the content.
+fn still_at_its_path(m: &VideoMeta) -> bool {
+    m.path.is_file() && m.content_id.as_ref().is_none_or(|c| file_fingerprint(&m.path).as_ref() == Some(c))
 }
 
 fn ensure_thumbnail_in(thumbs_dir: &Path, video_path: &Path, content_id: Option<&str>) -> Option<PathBuf> {
@@ -638,15 +644,14 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
         return Vec::new();
     };
     let items = load_index_at(index);
-    // Same rule as `find_entry_pos`: the entry recorded at a file's path first; content only finds an entry whose own
-    // file is gone (moved or renamed outside the app), so identical copies never share one note.
-    let mut by_cid: HashMap<String, VideoMeta> = HashMap::new();
+    // Same rule as `find_entry_pos`: the entry recorded at a file's path first; content only finds an entry that is no
+    // longer at its own path (moved or renamed outside the app), so identical copies never share one note. Whether an
+    // entry is still at its path is only read for the content a scanned file actually has.
+    let mut by_cid: HashMap<String, Vec<VideoMeta>> = HashMap::new();
     let mut by_path: HashMap<String, VideoMeta> = HashMap::new();
     for m in items {
         if let Some(cid) = &m.content_id {
-            if !m.path.is_file() {
-                by_cid.insert(cid.clone(), m.clone());
-            }
+            by_cid.entry(cid.clone()).or_default().push(m.clone());
         }
         by_path.insert(m.path.to_string_lossy().to_lowercase(), m);
     }
@@ -674,7 +679,11 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
             }
         }
         if let Some(ref c) = cid {
-            if let Some(mut meta) = by_cid.remove(c) {
+            let gone = by_cid.get_mut(c).and_then(|list| {
+                let i = list.iter().position(|m| !still_at_its_path(m))?;
+                Some(list.remove(i))
+            });
+            if let Some(mut meta) = gone {
                 meta.path = path.clone();
                 if meta.thumbnail.as_ref().is_none_or(|t| !t.is_file()) {
                     let candidate = resolve_thumb_path(thumbs, &path, Some(c));

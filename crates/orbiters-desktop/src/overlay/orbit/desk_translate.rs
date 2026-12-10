@@ -87,6 +87,41 @@ const CAMERA_KEEP: Duration = Duration::from_secs(30);
 const AWAY_S: f64 = 60.0;
 /// Maximum time a visible cover stays shown without a fresh OCR read or high-confidence optical NCC hit.
 const UNCONFIRMED_VISIBLE_S: f32 = 6.0;
+/// Covers are held back (taken down, kept in the world) while the view drawn may be this many pixels or more from VRChat's: the mouse said one turn and the
+/// frames showed another. Hidden beats sliding over the wrong part of the view.
+const DOUBT_HIDE_PX: f32 = 28.0;
+/// ...and come back once it stayed under this for [`DOUBT_CALM_S`].
+const DOUBT_SHOW_PX: f32 = 8.0;
+const DOUBT_CALM_S: f64 = 0.15;
+
+/// Whether covers are held back because the view drawn may be wrong ([`MouseViewFusion::doubt_rad`]), with a calm time before they come back so that a
+/// disagreement going on (a mouse burst VRChat does not turn its view with) does not make them blink.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct DoubtHold {
+    held: bool,
+    calm_since: Option<f64>,
+}
+
+impl DoubtHold {
+    /// The doubt now, in pixels of the view, at `t` seconds: whether covers are held back.
+    pub(crate) fn step(&mut self, px: f32, t: f64) -> bool {
+        if !px.is_finite() || px > DOUBT_HIDE_PX {
+            self.held = true;
+            self.calm_since = None;
+        } else if self.held {
+            if px <= DOUBT_SHOW_PX {
+                let since = *self.calm_since.get_or_insert(t);
+                if t - since >= DOUBT_CALM_S {
+                    self.held = false;
+                    self.calm_since = None;
+                }
+            } else {
+                self.calm_since = None;
+            }
+        }
+        self.held
+    }
+}
 /// The view turning faster than this (radians a second) is a turn; slower than [`STILL`] after one, a look is read at once.
 const TURNING: f32 = 0.5;
 const STILL: f32 = 0.08;
@@ -754,6 +789,11 @@ pub struct Host {
     /// Flight recorder state check throttle (1 s).
     flight_checked: Option<Instant>,
     flight: Option<Arc<DeskFlight>>,
+    /// Covers held back while the mouse and the frames disagree on the view.
+    doubt: DoubtHold,
+    /// When the mouse's ten seconds were last written to the log, and the host's turns held back by [`DoubtHold`] since.
+    mouse_noted: Option<Instant>,
+    held_turns: u32,
 }
 
 /// Overlay/VRChat menu state supplied by the desktop loop for raw-mouse gating.
@@ -891,6 +931,11 @@ impl Host {
         } else {
             gate_ctx.set_window(0, [0; 4]);
         }
+        // The mouse is listened to only while VRChat's window is in front with its own view translated (not the camera's picture): moving it in
+        // another program wakes nothing of ours.
+        // SAFETY: a plain query.
+        let front = on.is_some_and(|o| unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } == o.window);
+        gate_ctx.want_input(front && whole && picture.is_none());
         if gate_in.walking {
             fusion.locked().walked_at(t_now);
             self.labels.walked();
@@ -930,11 +975,19 @@ impl Host {
         // Advance smooth optical drift blending and predict the view for the exact next DWM refresh
         // (delayed by calibrated game latency when the overlay would otherwise lead VRChat).
         let shows_at = timing::shows_at();
-        let (pred_pose, fov_deg, corr_now, pending_now, dpc_now, lag_ms_now, speed_now) = {
+        let client_h = now_in.map_or(0, |(_, c, _)| c[1]);
+        let (pred_pose, fov_deg, corr_now, pending_now, dpc_now, lag_ms_now, speed_now, held) = {
             let mut fu = fusion.locked();
+            // The mouse and the frames disagree on the view by more than a cover's slip: covers are held back, and the correction (unseen meanwhile)
+            // is applied at once, so that they come back on their text. Not for the camera's picture, which the frames alone follow.
+            let px_per_rad = if client_h > 0 { Lens::new([1, client_h], fu.fov_v_deg()).f() } else { 0.0 };
+            let held = !hide && picture.is_none() && self.doubt.step(fu.doubt_rad() * px_per_rad, t_now);
+            if held {
+                fu.absorb_pending();
+            }
             fu.tick_blend(t_now, dt);
             let p = fu.pose_for_present(t_now, shows_at);
-            (p, fu.fov_v_deg(), fu.applied_correction(), fu.pending_correction(), fu.deg_per_count_x(), (fu.game_latency_s() * 1000.0) as f32, fu.angular_speed(t_now))
+            (p, fu.fov_v_deg(), fu.applied_correction(), fu.pending_correction(), fu.deg_per_count_x(), (fu.game_latency_s() * 1000.0) as f32, fu.angular_speed(t_now), held)
         };
         let client_u32 = now_in.map(|(_, c, _)| c);
         let client = client_u32.map(|c| [c[0] as f32, c[1] as f32]);
@@ -948,7 +1001,7 @@ impl Host {
             _ => None,
         };
         let draw_began = Instant::now();
-        let counts = self.labels.animate_fused(dt, hide, moving, live_view, self.placed_view.as_ref(), origin, client_u32.unwrap_or([0, 0]));
+        let counts = self.labels.animate_fused(dt, hide, held, moving, live_view, self.placed_view.as_ref(), origin, client_u32.unwrap_or([0, 0]));
         gate_ctx.has_covers.store(self.labels.has_visible_covers(), Ordering::Relaxed);
         let draw_ms = draw_began.elapsed().as_secs_f32() * 1000.0;
         let present_ms = ((shows_at - timing::seconds()) * 1000.0).max(0.0) as f32;
@@ -989,6 +1042,18 @@ impl Host {
 
         // Persist updated calibration occasionally (never in tests without an active start).
         self.maybe_save_calibration(&fusion);
+        self.held_turns += u32::from(held);
+        if self.mouse_noted.is_none_or(|at| at.elapsed() >= Duration::from_secs(10)) {
+            self.mouse_noted = Some(Instant::now());
+            let (seen, accepted, gate_held) = counters.take_log();
+            if seen > 0 || self.held_turns > 0 {
+                vr_translate::note(&format!(
+                    "desktop mouse: {seen} packets, {accepted} taken as the view's turn, {gate_held} held back by the gate with the cursor locked; covers held back {} turns while the mouse and the frames disagreed", // i18n: not shown (a log's line)
+                    self.held_turns
+                ));
+            }
+            self.held_turns = 0;
+        }
 
         status.shown = counts.shown;
         status.recording_s = self.flight.as_ref().and_then(|f| f.recording_left_s());
@@ -1400,10 +1465,12 @@ impl<W: Surface> Labels<W> {
     /// Isolated per-line NCC misses during motion do not drop a cover, but both the last genuine OCR
     /// read (`AWAY_S`) and visible confirmation (`UNCONFIRMED_VISIBLE_S`) are timed independently so
     /// stale or walked-past anchors expire cleanly.
+    #[allow(clippy::too_many_arguments)]
     fn animate_fused(
         &mut self,
         dt: f32,
         hide: bool,
+        held: bool,
         moving: bool,
         live: Option<(Pose, Lens, Option<&ViewNow>)>,
         fallback: Option<&EyeView>,
@@ -1426,6 +1493,19 @@ impl<W: Surface> Labels<W> {
                 s.away = false;
                 s.shown_dir = None;
                 s.window.take_down();
+                continue;
+            }
+            if held {
+                // The view drawn may be wrong (`DoubtHold`): taken down, kept where it is in the world, back at once at full opacity, as from a look away.
+                s.window.take_down();
+                s.shown_dir = None;
+                if s.to > 0.0 {
+                    s.away = true;
+                    counts.away += 1;
+                } else {
+                    s.alpha = 0.0;
+                    s.away = false;
+                }
                 continue;
             }
             let projected = match live {
@@ -2876,11 +2956,11 @@ mod tests {
         let v = lens.view(front);
         let mut labels: Labels<Canvas> = Labels::default();
         labels.place(&[quad_over(1, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)], &v);
-        labels.animate_fused(0.25, false, false, Some((front, lens, None)), Some(&v), Some(Pos2::ZERO), size);
+        labels.animate_fused(0.25, false, false, false, Some((front, lens, None)), Some(&v), Some(Pos2::ZERO), size);
         assert!(labels.has_visible_covers());
 
         // Turn away: cover is retained off-screen, so visible flag drops to false.
-        let c_away = labels.animate_fused(0.016, false, false, Some((away, lens, None)), Some(&v), Some(Pos2::ZERO), size);
+        let c_away = labels.animate_fused(0.016, false, false, false, Some((away, lens, None)), Some(&v), Some(Pos2::ZERO), size);
         assert_eq!(c_away.away, 1);
         assert!(!labels.has_visible_covers());
 
@@ -2897,7 +2977,7 @@ mod tests {
         assert_eq!(wakeups, 0, "off-screen anchor woke the menu loop {wakeups} times");
 
         // Turning back restores visibility and packets wake again.
-        labels.animate_fused(0.016, false, false, Some((front, lens, None)), Some(&v), Some(Pos2::ZERO), size);
+        labels.animate_fused(0.016, false, false, false, Some((front, lens, None)), Some(&v), Some(Pos2::ZERO), size);
         assert!(labels.has_visible_covers());
         gate_ctx.set_menus(false, false, false, labels.has_visible_covers());
         assert!(record_relative_packet(&fusion, &gate_ctx, &counters, 1.0, 5, 0, GateState::OPEN));
@@ -2941,7 +3021,7 @@ mod tests {
         let mut labels: Labels<Canvas> = Labels::default();
         labels.place(&[quad_over(1, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)], &v);
         for _ in 0..610 {
-            labels.animate_fused(0.1, false, false, Some((Pose::default(), lens, None)), Some(&v), Some(Pos2::ZERO), size);
+            labels.animate_fused(0.1, false, false, false, Some((Pose::default(), lens, None)), Some(&v), Some(Pos2::ZERO), size);
         }
         assert!(labels.shown.iter().all(|l| l.window.at.is_none()), "obsolete board still shown after a minute");
     }
@@ -2956,7 +3036,7 @@ mod tests {
         let dir = labels.shown[0].dir;
         // Without OCR or optical evidence, visible board expires promptly (~6 s).
         for _ in 0..70 {
-            labels.animate_fused(0.1, false, false, Some((Pose::default(), lens, None)), Some(&v), Some(Pos2::ZERO), size);
+            labels.animate_fused(0.1, false, false, false, Some((Pose::default(), lens, None)), Some(&v), Some(Pos2::ZERO), size);
         }
         assert!(labels.shown.iter().all(|l| l.window.at.is_none()), "unconfirmed visible board did not expire");
 
@@ -2966,7 +3046,7 @@ mod tests {
         for k in 1..=610 {
             let t = k as f64 * 0.1;
             let opt = seen_at(size, t, Pose::default(), [0.0; 2], &[(2, dir, Some(t))]);
-            labels2.animate_fused(0.1, false, false, Some((Pose::default(), lens, Some(&opt))), Some(&v), Some(Pos2::ZERO), size);
+            labels2.animate_fused(0.1, false, false, false, Some((Pose::default(), lens, Some(&opt))), Some(&v), Some(Pos2::ZERO), size);
         }
         assert!(labels2.shown.is_empty(), "NCC-only board must still expire without genuine OCR");
     }
@@ -2980,7 +3060,7 @@ mod tests {
         let v = lens.view(front);
         let mut labels: Labels<Canvas> = Labels::default();
         labels.place(&[quad_over(1, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)], &v);
-        let draw = |labels: &mut Labels<Canvas>, pose| labels.animate_fused(0.25, false, false, Some((pose, lens, None)), Some(&v), Some(Pos2::ZERO), size);
+        let draw = |labels: &mut Labels<Canvas>, pose| labels.animate_fused(0.25, false, false, false, Some((pose, lens, None)), Some(&v), Some(Pos2::ZERO), size);
         assert_eq!(draw(&mut labels, front).shown, 1);
         assert_eq!(draw(&mut labels, away).away, 1);
         // Player walked while board was out of sight: looking back must NOT show at old angle before OCR confirms.
@@ -3014,6 +3094,149 @@ mod tests {
         assert!(shared.locked().scene.is_some());
     }
 
+    /// The worst visible failure: a mouse burst VRChat does not turn its view with (a menu the gate did not see). A cover may slide only until the frames
+    /// show that the view stayed (their delay); from then on it is held back rather than creeping back over the wrong text, and it comes back on its text.
+    /// Two bursts: a fast one the optical safety net suppresses, and a slower one it does not (the slow drift blend's case).
+    #[test]
+    fn a_mouse_burst_the_view_did_not_follow_holds_covers_back_instead_of_sliding_them() {
+        use orbiters_translate::mouse_view::{CalibrationState, GateState, VrchatInputConfig};
+        let size = [960u32, 540];
+        let lens = Lens::new(size, 45.0);
+        let look_view = lens.view(Pose::default());
+        let rect = Rect::from_min_size(pos2(440.0, 255.0), egui::vec2(80.0, 30.0));
+        let truth = rect.center();
+        let dt = 1.0 / 60.0;
+        // (counts a packet, packets): 1.8 deg a frame for 6 frames, 1.2 deg a frame for 12.
+        for (counts, packets) in [(12, 6), (8, 12)] {
+            let run = |hold: bool| -> (u32, f32, Option<f64>) {
+                let mut labels: Labels<Canvas> = Labels::default();
+                labels.place(&[quad_over(3, rect, size)], &look_view);
+                let mut fusion = MouseViewFusion::new(
+                    VrchatInputConfig { mouse_sensitivity: Some(1.0), invert_y: Some(false), fov_v_deg: Some(45.0) },
+                    Some(CalibrationState { base_deg_per_count: 0.15, game_latency_s: 0.016, ..Default::default() }),
+                );
+                let mut doubt = DoubtHold::default();
+                let (mut sliding, mut worst_late, mut back_at) = (0u32, 0.0f32, None);
+                let mut prev_frame: Option<f64> = None;
+                let burst_end = 0.5 + packets as f64 * dt;
+                for i in 0..150 {
+                    let t = i as f64 * dt;
+                    let burst = (30..30 + packets).contains(&i);
+                    fusion.push_mouse(t, if burst { counts } else { 0 }, 0, GateState::OPEN);
+                    // VRChat's frames, 60 ms late to the follower, all of a view that never turned.
+                    let frame = t - 0.06;
+                    if frame > 0.0 {
+                        if let Some(p) = prev_frame {
+                            fusion.on_optical(p, frame, [0.0, 0.0], true, None);
+                        }
+                        prev_frame = Some(frame);
+                    }
+                    let held = hold && doubt.step(fusion.doubt_rad() * lens.f(), t);
+                    if held {
+                        fusion.absorb_pending();
+                    }
+                    fusion.tick_blend(t, dt as f32);
+                    let p = fusion.pose_for_present(t, t);
+                    labels.animate_fused(dt as f32, false, held, false, Some((p, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+                    let Some(m) = middle(&labels, 3) else { continue };
+                    let err = (m - truth).length();
+                    // The first frame that can show the burst is the follower's 60 ms and the game's 16 ms after its first packet; two frames more to see it.
+                    if t >= 0.5 + 0.06 + 0.016 + 2.0 * dt && err > DOUBT_HIDE_PX + 12.0 {
+                        sliding += 1;
+                    }
+                    if t > burst_end + 0.5 {
+                        worst_late = worst_late.max(err);
+                    }
+                    if t > burst_end && err <= 3.0 && back_at.is_none() {
+                        back_at = Some(t - burst_end);
+                    }
+                }
+                (sliding, worst_late, back_at)
+            };
+            let (old_sliding, _, _) = run(false);
+            assert!(old_sliding > 0, "{counts}x{packets}: without the hold the cover slides over the wrong text (the regression this guards)");
+            let (sliding, worst_late, back_at) = run(true);
+            assert_eq!(sliding, 0, "{counts}x{packets}: a cover was shown off its text after the frames showed the view had not turned");
+            assert!(worst_late <= 2.0, "{counts}x{packets}: back {worst_late:.1} px from its text");
+            assert!(back_at.is_some_and(|s| s <= 0.4), "{counts}x{packets}: back on its text {back_at:?} s after the burst");
+        }
+    }
+
+    /// The hold's other side: turns the view does follow (slow pans, reversals, a fast flick), with the frames 60 ms late and a little noisy, never hold
+    /// a cover back. A cover hidden on every ordinary turn would be the feature off.
+    #[test]
+    fn turns_the_view_follows_never_hold_covers_back() {
+        use orbiters_translate::mouse_view::{CalibrationState, GateState, VrchatInputConfig};
+        let lens = Lens::new([960, 540], 45.0);
+        let dpc = 0.15f64;
+        let mut fusion = MouseViewFusion::new(
+            VrchatInputConfig { mouse_sensitivity: Some(1.0), invert_y: Some(false), fov_v_deg: Some(45.0) },
+            Some(CalibrationState { base_deg_per_count: dpc as f32, game_latency_s: 0.016, ..Default::default() }),
+        );
+        let mut doubt = DoubtHold::default();
+        // Every packet sent (time, counts), to know where VRChat's view is at any time: its packets 16 ms before.
+        let mut sent: Vec<(f64, f64, f64)> = Vec::new();
+        let view_at = |sent: &[(f64, f64, f64)], t: f64| -> [f32; 2] {
+            let (x, y) = sent.iter().filter(|p| p.0 <= t - 0.016).fold((0.0, 0.0), |a, p| (a.0 + p.1, a.1 + p.2));
+            [(-x * dpc).to_radians() as f32, (y * dpc).to_radians() as f32]
+        };
+        let dt = 1.0 / 60.0;
+        let (mut rx, mut ry, mut held, mut worst_doubt) = (0.0f64, 0.0f64, 0u32, 0.0f32);
+        let mut prev_frame: Option<f64> = None;
+        for i in 0..600 {
+            let t = i as f64 * dt;
+            // Degrees a second: a 40 deg/s pan reversing every 0.8 s, a 150 deg/s flick and back, a slow 10 deg/s pan with some pitch, then still.
+            let (yaw_speed, pitch_speed) = match t {
+                t if t < 4.0 => (if ((t / 0.8) as i32) % 2 == 0 { 40.0 } else { -40.0 }, 0.0),
+                t if t < 4.25 => (150.0, 0.0),
+                t if t < 4.5 => (-150.0, 0.0),
+                t if t < 8.0 => (10.0, 4.0),
+                _ => (0.0, 0.0),
+            };
+            for k in 0..4 {
+                let tp = t + k as f64 * dt / 4.0;
+                rx += yaw_speed * dt / 4.0 / dpc;
+                ry += pitch_speed * dt / 4.0 / dpc;
+                let (dx, dy) = (rx.round(), ry.round());
+                rx -= dx;
+                ry -= dy;
+                sent.push((tp, dx, dy));
+                fusion.push_mouse(tp, dx as i32, dy as i32, GateState::OPEN);
+            }
+            let frame = t - 0.06;
+            if frame > 0.0 {
+                if let Some(p) = prev_frame {
+                    let (a, b) = (view_at(&sent, p), view_at(&sent, frame));
+                    let noise = if i % 2 == 0 { 0.0004 } else { -0.0004 };
+                    fusion.on_optical(p, frame, [b[0] - a[0] + noise, b[1] - a[1]], true, None);
+                }
+                prev_frame = Some(frame);
+            }
+            let px = fusion.doubt_rad() * lens.f();
+            worst_doubt = worst_doubt.max(px);
+            if doubt.step(px, t) {
+                held += 1;
+                fusion.absorb_pending();
+            }
+            fusion.tick_blend(t, dt as f32);
+        }
+        assert_eq!(held, 0, "covers held back {held} frames on turns the view followed (worst doubt {worst_doubt:.1} px)");
+        assert!(worst_doubt < DOUBT_HIDE_PX / 2.0, "the doubt came within a factor two of hiding: {worst_doubt:.1} px");
+    }
+
+    #[test]
+    fn covers_are_held_back_only_while_the_doubt_lasts_and_come_back_after_a_calm() {
+        let mut d = DoubtHold::default();
+        assert!(!d.step(20.0, 0.0), "a doubt under the threshold shows");
+        assert!(d.step(40.0, 0.01), "over it: held back");
+        assert!(d.step(5.0, 0.02), "calm starts");
+        assert!(d.step(12.0, 0.10), "not calm enough: the calm starts again");
+        assert!(d.step(4.0, 0.11));
+        assert!(d.step(4.0, 0.25), "0.14 s of calm");
+        assert!(!d.step(4.0, 0.27), "0.16 s of calm: shown again");
+        assert!(d.step(f32::NAN, 0.3), "an unknown doubt holds back");
+    }
+
     #[test]
     fn a_translation_tracks_from_mouse_and_clips_at_edges() {
         use orbiters_translate::mouse_view::{CalibrationState, GateState, VrchatInputConfig};
@@ -3032,7 +3255,7 @@ mod tests {
         for k in 0..12 {
             let t = k as f64 * 0.016;
             let p = fusion.pose_for_present(t, t);
-            labels.animate_fused(0.016, false, false, Some((p, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+            labels.animate_fused(0.016, false, false, false, Some((p, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
         }
         assert!((labels.shown[0].alpha - 1.0).abs() < 1e-3);
         // Turn right via mouse so the cover crosses the left client edge (centre near x = 40, half-width = 100).
@@ -3041,7 +3264,7 @@ mod tests {
         let p_edge = fusion.pose_for_present(0.20, 0.20);
         let expected = lens.project(&p_edge.rows(), dir).expect("near left edge");
         assert!(expected[0] > -50.0 && expected[0] < 95.0, "expected near left edge: {expected:?}");
-        let counts = labels.animate_fused(0.016, false, false, Some((p_edge, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        let counts = labels.animate_fused(0.016, false, false, false, Some((p_edge, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
         assert_eq!(counts.shown, 1, "still visible while straddling left edge");
         assert_eq!(counts.clipped, 1, "marked clipped");
         let (dx, _, sx, _, vw, _, a) = labels.shown[0].window.at.expect("drawn clipped");
@@ -3052,7 +3275,7 @@ mod tests {
         // Turn further right so the cover leaves the viewport completely: window hidden, anchor kept alive.
         fusion.push_mouse(0.22, 200, 0, GateState::OPEN);
         let p_off = fusion.pose_for_present(0.22, 0.22);
-        let counts = labels.animate_fused(0.016, false, false, Some((p_off, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        let counts = labels.animate_fused(0.016, false, false, false, Some((p_off, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
         assert_eq!(counts.shown, 0);
         assert_eq!(counts.away, 1);
         assert!(labels.shown[0].window.at.is_none());
@@ -3079,14 +3302,14 @@ mod tests {
         for k in 0..12 {
             let t = k as f64 * 0.016;
             let p = fusion.pose_for_present(t, t);
-            labels.animate_fused(0.016, false, false, Some((p, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+            labels.animate_fused(0.016, false, false, false, Some((p, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
         }
         let before_mid = middle(&labels, 11).unwrap();
         let before_px = labels.shown[0].px;
         // Turn 100 deg left (500 counts): cover leaves viewport.
         fusion.push_mouse(0.25, -500, 0, GateState::OPEN);
         let p_away = fusion.pose_for_present(0.25, 0.25);
-        let c_away = labels.animate_fused(0.016, false, false, Some((p_away, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        let c_away = labels.animate_fused(0.016, false, false, false, Some((p_away, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
         assert_eq!(c_away.away, 1);
         assert!(labels.shown[0].window.at.is_none());
         // Simulate an OCR look occurring while looking away (the track is still alive in core.tracker within away_s).
@@ -3096,7 +3319,7 @@ mod tests {
         // Turn back 100 deg right: on the VERY FIRST frame (no new OCR!), cover is immediately visible at full opacity.
         fusion.push_mouse(1.50, 500, 0, GateState::OPEN);
         let p_back = fusion.pose_for_present(1.50, 1.50);
-        let c_back = labels.animate_fused(0.008, false, false, Some((p_back, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        let c_back = labels.animate_fused(0.008, false, false, false, Some((p_back, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
         assert_eq!(c_back.shown, 1, "restored on first frame back");
         assert!((labels.shown[0].alpha - 1.0).abs() < 1e-3, "full opacity at once: {}", labels.shown[0].alpha);
         let back_mid = middle(&labels, 11).unwrap();
@@ -3114,7 +3337,7 @@ mod tests {
         let look_view = lens.view(Pose::default());
         labels.place(&[quad_over(13, rect, size)], &look_view);
         for k in 0..12 {
-            labels.animate_fused(0.016, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+            labels.animate_fused(0.016, false, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
             let _ = k;
         }
         // Pan continuously for 2 seconds while optical NCC never matches (score 0, seen_at None).
@@ -3132,14 +3355,14 @@ mod tests {
                 ncc_hit: 0,
                 lines: vec![LineNow { track: 13, dir: labels.shown[0].dir, seen_at: None, in_view: true, clipped: false, score: 0.0 }],
             };
-            let c = labels.animate_fused(0.016, false, true, Some((pose, lens, Some(&missed))), Some(&look_view), Some(Pos2::ZERO), size);
+            let c = labels.animate_fused(0.016, false, false, true, Some((pose, lens, Some(&missed))), Some(&look_view), Some(Pos2::ZERO), size);
             assert_eq!(c.shown, 1, "frame {k}: cover must survive without NCC hits");
             assert!((labels.shown[0].alpha - 1.0).abs() < 1e-3);
         }
         // Now a fresh still reading says the text is gone -> cover fades out cleanly.
         labels.place(&[], &look_view);
         for _ in 0..16 {
-            labels.animate_fused(0.016, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+            labels.animate_fused(0.016, false, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
         }
         assert!(labels.shown.is_empty(), "removed cleanly after fresh reading dropped it");
     }
@@ -3154,7 +3377,7 @@ mod tests {
         let look_view = lens.view(Pose::default());
         labels.place(&[quad_over(17, rect, size)], &look_view);
         for _ in 0..12 {
-            labels.animate_fused(0.016, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+            labels.animate_fused(0.016, false, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
         }
         let start = middle(&labels, 17).unwrap();
         let shifted_dir = lens.direction(&Pose::default().rows(), [start.x + 40.0, start.y]);
@@ -3163,7 +3386,7 @@ mod tests {
         for k in 1..=30 {
             let t = 1.0 + k as f64 * 0.016;
             let opt = seen_at(size, t, Pose::default(), [0.0; 2], &[(17, shifted_dir, Some(t))]);
-            labels.animate_fused(0.016, false, false, Some((Pose::default(), lens, Some(&opt))), Some(&look_view), Some(Pos2::ZERO), size);
+            labels.animate_fused(0.016, false, false, false, Some((Pose::default(), lens, Some(&opt))), Some(&look_view), Some(Pos2::ZERO), size);
             let now_x = middle(&labels, 17).unwrap().x;
             max_step = max_step.max((now_x - prev_x).abs());
             prev_x = now_x;
@@ -3315,6 +3538,148 @@ mod tests {
         out
     }
 
+    /// The desktop's translations over a real VRChat window (batch 1211, live): the host as the desktop's loop turns it, at its pace, with the real raw
+    /// mouse listener, gate, fusion, follower, reader, built-in translator and cover windows. The person's folders are never reached: run it with
+    /// `ORBITERS_SETUP_SANDBOX=<folder>` (every folder of the account stands in there; VRChat's own settings are only read) and
+    /// `ORBITERS_TRANSLATE_MODELS=<the models' folder>` (only read). `ORBITERS_LIVE_PID` is VRChat's process, `ORBITERS_LIVE_SECONDS` how long,
+    /// `ORBITERS_LIVE_TARGET` the language translated into (`fr`). What the desktop's loop has and this has not: VRChat's menus seen in its frames
+    /// (the watcher) and ours. Covers are therefore never hidden here for a menu: one sliding while a menu owns the cursor is seen, not hidden. The
+    /// watcher's "menu settled" is given 0.8 s after a closing Esc or R (their presses counted open/closed in turn).
+    #[test]
+    #[ignore = "drives the real VRChat window: see its comment"]
+    fn live_host_over_vrchat() {
+        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible};
+        assert!(orbiters_home::sandbox().is_some(), "ORBITERS_SETUP_SANDBOX must be set: nothing of the person's is touched");
+        let pid: u32 = std::env::var("ORBITERS_LIVE_PID").expect("ORBITERS_LIVE_PID").parse().unwrap();
+        let seconds: u64 = std::env::var("ORBITERS_LIVE_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(120);
+        let target = std::env::var("ORBITERS_LIVE_TARGET").unwrap_or_else(|_| "fr".into());
+        unsafe extern "system" fn each(hwnd: HWND, found: windows::Win32::Foundation::LPARAM) -> windows::core::BOOL {
+            // SAFETY: `found` is the `(pid, window)` below, for the duration of `EnumWindows`.
+            let found = unsafe { &mut *(found.0 as *mut (u32, HWND)) };
+            // SAFETY: a plain query.
+            if unsafe { IsWindowVisible(hwnd) }.as_bool() && super::super::desktop::is_vrchat_window(hwnd, found.0) {
+                found.1 = hwnd;
+                return false.into();
+            }
+            true.into()
+        }
+        let mut found = (pid, HWND::default());
+        // SAFETY: the callback reads `found` only during the call.
+        let _ = unsafe { EnumWindows(Some(each), windows::Win32::Foundation::LPARAM(&mut found as *mut _ as isize)) };
+        let window = found.1;
+        assert!(!window.is_invalid(), "no window of VRChat's process {pid}");
+        let logs = orbiters_core::paths::logs_dir();
+        std::fs::create_dir_all(&logs).unwrap();
+        // The flight recorder for the whole run (numbers only), in the sandbox's logs.
+        std::fs::write(logs.join(crate::translate_words::RECORD_FLAG), b"").unwrap();
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.vrchat.running = true;
+        snap.vrchat.pid = Some(pid);
+        snap.settings.translate.enabled = true;
+        snap.settings.translate.window_on = true;
+        snap.settings.translate.provider = TranslateProvider::ThisComputer;
+        snap.settings.translate.target = Some(target);
+        snap.settings.translate.keep_english = false;
+        let backend: Ctl = Arc::new(LiveStub(Mutex::new(Arc::new(snap.clone()))));
+        let mut host = Host::default();
+        let began = Instant::now();
+        let (mut wheel_open, mut qm_open, mut settle_at): (bool, bool, Option<Instant>) = (false, false, None);
+        let mut last_said = Instant::now();
+        while began.elapsed() < Duration::from_secs(seconds) {
+            let mut client = windows::Win32::Foundation::RECT::default();
+            let mut corner = POINT::default();
+            // SAFETY: plain queries into locals.
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(window, &mut client);
+                let _ = windows::Win32::Graphics::Gdi::ClientToScreen(window, &mut corner);
+            }
+            // The watcher's settle, as the desktop's loop gives it: after the key that closed the menu.
+            if super::super::desk_mouse::take_menu_edge(0) {
+                qm_open = !qm_open;
+                settle_at = (!qm_open && !wheel_open).then(|| Instant::now() + Duration::from_millis(800));
+            }
+            if super::super::desk_mouse::take_menu_edge(1) {
+                wheel_open = !wheel_open;
+                settle_at = (!qm_open && !wheel_open).then(|| Instant::now() + Duration::from_millis(800));
+            }
+            let settled = settle_at.is_some_and(|at| Instant::now() >= at);
+            if settled {
+                settle_at = None;
+            }
+            let on = OnScreen {
+                window,
+                origin: pos2(corner.x as f32, corner.y as f32),
+                client: egui::vec2((client.right - client.left) as f32, (client.bottom - client.top) as f32),
+                pid,
+            };
+            let gate = MenuGate { vrchat_menu_open: false, n4n0_menu_open: false, menu_settled: settled, walking: false };
+            host.update(&snap, &backend, Some(on), false, None, gate);
+            if last_said.elapsed() >= Duration::from_secs(5) {
+                last_said = Instant::now();
+                let s = host.shared.locked().status.clone();
+                eprintln!("live {:.0} s: {:?}, {} lines, {} shown, a look {:?} ms", began.elapsed().as_secs_f32(), s.state, s.lines, s.shown, s.look_ms); // i18n: not shown (a developer's harness)
+            }
+            // The desktop loop's pacing (desktop.rs, no panels open).
+            if host.needs_display_rate() {
+                super::super::desk_mouse::wait_display_refresh();
+            } else {
+                host.wait_idle(Duration::from_millis(33));
+            }
+        }
+        snap.settings.translate.enabled = false;
+        host.update(&snap, &backend, None, false, None, MenuGate::default());
+        std::thread::sleep(Duration::from_secs(2));
+    }
+
+    /// The service, as far as the desktop's translations ask: one state; nothing is sent anywhere.
+    struct LiveStub(Mutex<Arc<Snapshot>>);
+
+    impl crate::backend::Backend for LiveStub {
+        fn view(&self) -> Arc<Snapshot> {
+            self.0.locked().clone()
+        }
+        fn take_notices(&self) -> Vec<crate::controller::Notice> {
+            Vec::new()
+        }
+        fn library_version(&self) -> u64 {
+            0
+        }
+        fn attach(&self, _ctx: &egui::Context) {}
+        fn start_capture(&self) {}
+        fn stop_capture(&self) {}
+        fn pause_capture(&self, _paused: bool) {}
+        fn start_test_capture(&self) {}
+        fn import_raw_capture(&self, _dir: std::path::PathBuf) {}
+        fn patch_settings(&self, _patch: serde_json::Value) {}
+        fn trash_session(&self, _dir: std::path::PathBuf) {}
+        fn clean_up(&self, _trim: Vec<std::path::PathBuf>, _delete: Vec<std::path::PathBuf>) {}
+        fn reconstruct(&self, _dir: std::path::PathBuf) {}
+        fn stop_reconstruction(&self) {}
+        fn unqueue_reconstruction(&self, _dir: std::path::PathBuf) {}
+        fn send_to_mixer(&self, _dir: std::path::PathBuf, _title: String) {}
+        fn sign_in(&self) {}
+        fn reopen_sign_in(&self) {}
+        fn cancel_sign_in(&self) {}
+        fn sign_out(&self) {}
+        fn request_worker_log(&self) {}
+        fn worker_log(&self) -> Option<Vec<String>> {
+            None
+        }
+        fn upload_pictures(&self, _world_id: String, _world_name: String, _paths: Vec<std::path::PathBuf>) {}
+        fn upload_preview(&self, _world_id: String, _world_name: String, _session: std::path::PathBuf) {}
+        fn request_maps(&self) {}
+        fn maps(&self) -> Option<crate::state::MapsMine> {
+            None
+        }
+        fn n4n0(&self, _command: crate::ipc::N4n0Command) {}
+        fn frames(&self, _chunk: crate::state::FrameChunk) {}
+        fn headset(&self, _in_use: bool) {}
+        fn walk_boost(&self, _strength: f32) {}
+        fn osc_reconnect(&self) {}
+        fn updates(&self, _action: crate::ipc::UpdateAction) {}
+        fn quit(&self) {}
+    }
+
     #[test]
     #[ignore]
     fn replay_a_recording() {
@@ -3447,6 +3812,9 @@ mod tests {
         let mut log = String::from("frame\tcovered\tmoving\tlooks\tyaw\tpitch\tfov\tsure\tmoved_px\tlabels (track cx cy w h alpha text)\n");
         let mut follower_steps = Vec::new();
         let (mut total_clipped, mut total_away, mut skipped_blur_looks) = (0u64, 0u64, 0u64);
+        let no_hold = std::env::var_os("ORBITERS_REPLAY_NO_HOLD").is_some();
+        let mut doubt = DoubtHold::default();
+        let mut held_frames = 0u64;
 
         for (i, path) in paths.iter().enumerate() {
             let t = i as f64 / fps;
@@ -3552,7 +3920,15 @@ mod tests {
                 Some(now)
             };
 
+            // As the host does: covers held back while the mouse and the frames disagree (`ORBITERS_REPLAY_NO_HOLD` for the old behaviour).
+            let mut held = false;
             if mouse_mode && !up {
+                let px_per_rad = Lens::new(client, fusion.fov_v_deg()).f();
+                held = !no_hold && doubt.step(fusion.doubt_rad() * px_per_rad, t);
+                if held {
+                    fusion.absorb_pending();
+                    held_frames += 1;
+                }
                 fusion.tick_blend(t, dt);
             }
 
@@ -3675,7 +4051,7 @@ mod tests {
             let (pose, step, fov) = if mouse_mode {
                 let pred = fusion.pose_for_present(t, t);
                 let lens = Lens::new(client, fusion.fov_v_deg());
-                let c = labels.animate_fused(dt, up, motion.moving(), Some((pred, lens, seen.as_ref())), placed_view.as_ref(), Some(pos2(0.0, 0.0)), client);
+                let c = labels.animate_fused(dt, up, held, motion.moving(), Some((pred, lens, seen.as_ref())), placed_view.as_ref(), Some(pos2(0.0, 0.0)), client);
                 total_clipped += c.clipped as u64;
                 total_away += c.away as u64;
                 (pred, seen.as_ref().map_or(Default::default(), |v| v.step), fusion.fov_v_deg())
@@ -3732,7 +4108,7 @@ mod tests {
         eprintln!("follower samples={count} mean={mean:.3} ms p95={:.3} ms max={:.3} ms debug_assertions={}", follower_steps[count * 95 / 100].as_secs_f64() * 1000.0, follower_steps[count-1].as_secs_f64() * 1000.0, cfg!(debug_assertions));
         let cal = fusion.calibration();
         eprintln!(
-            "mode={mode} {} frames replayed, {looks} looks ({skipped_blur_looks} blur-skipped), follower {:.1} ms/frame, clipped={total_clipped} away={total_away}, cal: dpc={:.4} (true={true_dpc:.4}) lag={:.1}ms (true={:.1}ms) fov={:.1} r2={:.2}",
+            "mode={mode} {} frames replayed, {looks} looks ({skipped_blur_looks} blur-skipped), follower {:.1} ms/frame, clipped={total_clipped} away={total_away} held={held_frames}, cal: dpc={:.4} (true={true_dpc:.4}) lag={:.1}ms (true={:.1}ms) fov={:.1} r2={:.2}",
             paths.len(),
             mean,
             fusion.deg_per_count_x(),

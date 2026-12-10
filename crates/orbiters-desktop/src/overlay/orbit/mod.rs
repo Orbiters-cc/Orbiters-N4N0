@@ -6089,7 +6089,7 @@ impl Panels {
                     social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
                 }
                 if let (Sheet::Social, Some((key, image))) = (sheet, &self.social_thumb) {
-                    facts.social.attached_picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id());
+                    facts.social.attached_picture = Some((panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id(), image.size));
                 }
                 if sheet == Sheet::All {
                     let (captures, any) = self.recents.newest();

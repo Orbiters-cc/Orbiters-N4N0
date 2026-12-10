@@ -162,6 +162,12 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         widgets::field(ui, tr("By VRChat's camera"), Some(tr("A Translate tile beside VRChat's camera: what its picture shows is translated on it.")), 48.0, |ui| {
             changed |= widgets::toggle(ui, "translate-camera", &mut t.camera);
         });
+        // Where VRChat's window is read (Windows).
+        if orbiters_core::here::HERE.window_text {
+            widgets::field(ui, tr("Follow mouse turns"), Some(tr("In VRChat on the desktop, translations move with your mouse turns between reads. Off, they follow the picture alone.")), 48.0, |ui| {
+                changed |= widgets::toggle(ui, "translate-mouse", &mut t.follow_mouse);
+            });
+        }
         widgets::separator(ui);
         let facts = facts_of(t);
         wrapped(ui, &status_words(&facts), 14.0, theme::fg(), true);

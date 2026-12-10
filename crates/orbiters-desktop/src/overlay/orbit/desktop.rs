@@ -544,11 +544,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pill.show(panels.away_words(&snap), origin, size);
             beat(&mut meter, &backend, turn);
             camera_log.turn(turn.elapsed(), false, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
-            // Redraw at display rate (DwmFlush) while the view moves or translations animate; idle when still
-            // (woken immediately when raw mouse deltas arrive so first-frame latency stays sub-millisecond).
-            if translations.needs_display_rate() {
+            // A menu of VRChat's up: the menu's own wait (the mouse is VRChat's menu's then, never the view's). Otherwise redraw at display rate
+            // (DwmFlush) while the view moves or translations animate, and idle when still (woken at once when raw mouse deltas arrive).
+            if watcher.wants_frames() {
+                std::thread::sleep(TURN);
+            } else if translations.needs_display_rate() {
                 super::desk_mouse::wait_display_refresh();
-            } else if watcher.wants_frames() || camera_frames {
+            } else if camera_frames {
                 std::thread::sleep(TURN);
             } else {
                 translations.wait_idle(REST);

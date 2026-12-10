@@ -11,7 +11,7 @@ use orbiters_core::social::{Entry, Kind, Read, SeenVideo, Seen, Visit, Way};
 use crate::pages::social_composer::Way as Way3;
 use std::collections::BTreeMap;
 
-pub(super) const NAMES: [&str; 45] = [
+pub(super) const NAMES: [&str; 46] = [
     "launcher-social-n4n0",
     "launcher-social-friend",
     "launcher-social-friend-sending",

@@ -69,7 +69,6 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("worlds.rs", "overlay", 2),
     ("worlds.rs", "pages", 1),
     ("worlds/at_once.rs", "overlay", 1),
-    // Reached up on origin/main by 2026-12-10 (nightly.36); recorded so the count only goes down from here.
 ];
 
 /// The layer of `module`, by its place from the bottom.

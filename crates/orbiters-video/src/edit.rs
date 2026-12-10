@@ -1060,4 +1060,381 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Strict checks on real clips made here (not the fixtures above): every frame carries its number as twelve black
+    /// or white bars, and the audio has 1 kHz bursts starting exactly on chosen frames. A trim must give exactly the
+    /// frames `[start, end)` (no frame more or less, at mid-GOP starts too), keep a variable-rate clip's own timing,
+    /// keep each burst where its frame is (no added offset), and play back through the app's own player frame by frame.
+    /// `ORBITERS_EDIT_VERIFY_OUT=<folder>` keeps the sources and results there for an outside check (OpenCV's FFmpeg
+    /// decoder, Windows' own duration).
+    #[cfg(windows)]
+    mod real_clips {
+        use super::super::*;
+        use crate::encoder::{EncoderConfig, MfEncoder, MfGuard};
+        use windows::core::HSTRING;
+        use windows::Win32::Media::MediaFoundation::*;
+
+        const BITS: u32 = 12;
+
+        fn frame_pixels(w: u32, h: u32, tag: u32) -> Vec<u8> {
+            // BGRA. Top 60 %: the number, most significant bit left. Below: x and y ramps (for crops).
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    if y < h * 6 / 10 {
+                        let bit = (x * BITS / w).min(BITS - 1);
+                        let on = (tag >> (BITS - 1 - bit)) & 1 == 1;
+                        let v = if on { 235 } else { 16 };
+                        px[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+                    } else {
+                        let r = (x * 255 / (w - 1).max(1)) as u8;
+                        let g = (y * 255 / (h - 1).max(1)) as u8;
+                        px[i..i + 4].copy_from_slice(&[64, g, r, 255]);
+                    }
+                }
+            }
+            px
+        }
+
+        /// Reads the number from top-down RGBA.
+        pub(super) fn read_tag(w: u32, h: u32, rgba: &[u8]) -> u32 {
+            let y = h * 3 / 10;
+            (0..BITS).fold(0, |acc, bit| {
+                let x = ((2 * bit + 1) * w) / (2 * BITS);
+                let mut sum = 0u32;
+                for dy in 0..5u32 {
+                    for dx in 0..5u32 {
+                        let i = (((y + dy - 2) * w + x + dx - 2) * 4) as usize;
+                        sum += rgba[i] as u32;
+                    }
+                }
+                (acc << 1) | u32::from(sum / 25 > 128)
+            })
+        }
+
+        struct Clip {
+            path: PathBuf,
+            pts: Vec<i64>,
+            end: i64,
+            bursts: Vec<usize>,
+        }
+
+        /// A clip with frames at `pts` (100 ns; each lasting until the next, the last `last_dur`) and bursts on the
+        /// frames `bursts`.
+        fn make_clip(path: &Path, w: u32, h: u32, fps: u32, pts: Vec<i64>, last_dur: i64, bursts: Vec<usize>) -> Clip {
+            let end = pts.last().unwrap() + last_dur;
+            let total = (end as i128 * 48_000 / 10_000_000) as usize;
+            let mut pcm = vec![0i16; total * 2];
+            for &f in &bursts {
+                let at = (pts[f] as i128 * 48_000 / 10_000_000) as usize;
+                for k in 0..960usize {
+                    let v = ((k as f32 / 48.0 * std::f32::consts::TAU).sin() * 20_000.0) as i16;
+                    if at + k < total {
+                        pcm[(at + k) * 2] = v;
+                        pcm[(at + k) * 2 + 1] = v;
+                    }
+                }
+            }
+            let mut enc = MfEncoder::open(
+                EncoderConfig { path: path.to_path_buf(), out_width: w, out_height: h, fps, bitrate_bps: 6_000_000, with_audio: true, fragmented: true },
+                None,
+            )
+            .unwrap();
+            let crop = CropRect { x: 0, y: 0, width: w, height: h };
+            let mut chunk = 0usize;
+            let chunks = total.div_ceil(960);
+            let write_audio_until = |enc: &mut MfEncoder, until: i64, chunk: &mut usize| {
+                while *chunk < chunks && (*chunk as i64) * 200_000 <= until {
+                    let a = *chunk * 960;
+                    let b = (a + 960).min(total);
+                    let bytes: Vec<u8> = pcm[a * 2..b * 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+                    enc.write_audio_pcm(&bytes, (*chunk as i64) * 200_000, ((b - a) as i64 * 10_000_000) / 48_000).unwrap();
+                    *chunk += 1;
+                }
+            };
+            for (i, &t) in pts.iter().enumerate() {
+                let dur = pts.get(i + 1).map_or(last_dur, |n| n - t);
+                enc.write_rgba_frame(&frame_pixels(w, h, i as u32), w, h, (w * 4) as usize, true, crop, t, dur).unwrap();
+                write_audio_until(&mut enc, t, &mut chunk);
+            }
+            write_audio_until(&mut enc, i64::MAX, &mut chunk);
+            enc.finalize().unwrap();
+            Clip { path: path.to_path_buf(), pts, end, bursts }
+        }
+
+        /// Every decoded frame: (pts 100 ns, number) through Media Foundation's own reader.
+        pub(super) fn frames(path: &Path) -> Vec<(i64, u32)> {
+            let _mf = MfGuard::init().unwrap();
+            unsafe {
+                let mut attrs = None;
+                MFCreateAttributes(&mut attrs, 1).unwrap();
+                let attrs = attrs.unwrap();
+                attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).unwrap();
+                let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), Some(&attrs)).unwrap();
+                let v = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+                let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
+                let mt = MFCreateMediaType().unwrap();
+                mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
+                mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).unwrap();
+                reader.SetCurrentMediaType(v, None, &mt).unwrap();
+                let cur = reader.GetCurrentMediaType(v).unwrap();
+                let size = cur.GetUINT64(&MF_MT_FRAME_SIZE).unwrap();
+                let (w, h) = ((size >> 32) as u32, size as u32);
+                let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or((w * 4) as i32);
+                let mut out = Vec::new();
+                loop {
+                    let (mut flags, mut ts, mut sample) = (0u32, 0i64, None);
+                    reader.ReadSample(v, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)).unwrap();
+                    if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                        break;
+                    }
+                    let Some(sample) = sample else { continue };
+                    let buf = sample.ConvertToContiguousBuffer().unwrap();
+                    let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+                    buf.Lock(&mut ptr, None, Some(&mut len)).unwrap();
+                    let slice = std::slice::from_raw_parts(ptr, len as usize);
+                    let mut rgba = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h as usize {
+                        let row = if stride < 0 { h as usize - 1 - y } else { y } * stride.unsigned_abs() as usize;
+                        for x in 0..w as usize {
+                            let (si, di) = (row + x * 4, (y * w as usize + x) * 4);
+                            rgba[di..di + 4].copy_from_slice(&[slice[si + 2], slice[si + 1], slice[si], 255]);
+                        }
+                    }
+                    buf.Unlock().unwrap();
+                    out.push((ts, read_tag(w, h, &rgba)));
+                }
+                out
+            }
+        }
+
+        /// Times (seconds) where a burst starts: a loud sample after at least 10 ms of quiet.
+        fn onsets(path: &Path) -> Vec<f64> {
+            let packets = crate::probe::decode_audio_pcm_i16(path).unwrap();
+            let mut timeline: Vec<(f64, i16)> = Vec::new();
+            for (pts, samples) in packets {
+                for (k, pair) in samples.chunks_exact(2).enumerate() {
+                    timeline.push((pts + k as f64 / 48_000.0, pair[0]));
+                }
+            }
+            let mut out = Vec::new();
+            let mut quiet = 480usize;
+            for &(t, v) in &timeline {
+                if v.unsigned_abs() > 3000 {
+                    if quiet >= 480 {
+                        out.push(t);
+                    }
+                    quiet = 0;
+                } else {
+                    quiet += 1;
+                }
+            }
+            out
+        }
+
+        fn export(src: &Path, start: i64, end: i64, guide: FramingGuide, stream_copy: bool) -> VideoEditResult {
+            export_edited_video(
+                src,
+                VideoEditOptions {
+                    start_s: start as f64 / 1e7,
+                    end_s: Some(end as f64 / 1e7),
+                    guide,
+                    prefer_stream_copy: stream_copy,
+                    quality: VideoQuality::High,
+                    ..Default::default()
+                },
+                |_| {},
+            )
+            .unwrap()
+        }
+
+        fn keep(out: &Option<PathBuf>, p: &Path, name: &str) {
+            if let Some(dir) = out {
+                std::fs::create_dir_all(dir).unwrap();
+                std::fs::copy(p, dir.join(name)).unwrap();
+            }
+        }
+
+        /// Checks one trim of `clip` from frame `a` to frame `b` (exclusive), and how far each burst inside moved
+        /// against its frame compared with the source (seconds).
+        fn check_trim(clip: &Clip, out: &Path, a: usize, b: usize, label: &str) {
+            let got = frames(out);
+            let tags: Vec<u32> = got.iter().map(|f| f.1).collect();
+            let want: Vec<u32> = (a as u32..b as u32).collect();
+            assert_eq!(tags, want, "{label}: frames of the trim");
+            for (k, (ts, _)) in got.iter().enumerate() {
+                let want_ts = clip.pts[a + k] - clip.pts[a];
+                assert!((ts - want_ts).abs() <= 10_000, "{label}: frame {} at {ts}, source spacing says {want_ts}", a + k);
+            }
+            let src_on = onsets(&clip.path);
+            let out_on = onsets(out);
+            let inside: Vec<usize> = clip.bursts.iter().copied().filter(|&f| f > a && f < b).collect();
+            assert_eq!(out_on.len(), inside.len(), "{label}: bursts kept {out_on:?} for frames {inside:?}");
+            for (k, &f) in inside.iter().enumerate() {
+                let src_k = clip.bursts.iter().position(|&x| x == f).unwrap();
+                let src_offset = src_on[src_k] - clip.pts[f] as f64 / 1e7;
+                let out_offset = out_on[k] - (clip.pts[f] - clip.pts[a]) as f64 / 1e7;
+                assert!(
+                    (out_offset - src_offset).abs() <= 0.0025,
+                    "{label}: burst on frame {f} moved {:.1} ms against its frame",
+                    (out_offset - src_offset) * 1000.0
+                );
+            }
+        }
+
+        fn keyframes(path: &Path) -> Vec<i64> {
+            let _mf = MfGuard::init().unwrap();
+            unsafe {
+                let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).unwrap();
+                let v = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+                let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
+                let mut out = Vec::new();
+                loop {
+                    let (mut flags, mut ts, mut sample) = (0u32, 0i64, None);
+                    reader.ReadSample(v, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)).unwrap();
+                    if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                        break;
+                    }
+                    if let Some(s) = sample {
+                        if s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0 {
+                            out.push(ts);
+                        }
+                    }
+                }
+                out
+            }
+        }
+
+        #[test]
+        fn trims_are_exact_on_constant_variable_and_120_fps_clips() {
+            let keep_dir = std::env::var_os("ORBITERS_EDIT_VERIFY_OUT").map(PathBuf::from);
+            let dir = std::env::temp_dir().join(format!("orbiters-edit-real-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            // 1. 30 fps, 8 s, 1280x720.
+            let cfr = make_clip(&dir.join("cfr.mp4"), 1280, 720, 30, (0..240).map(|i| i * 10_000_000 / 30).collect(), 333_333, vec![50, 101, 150, 199]);
+            keep(&keep_dir, &cfr.path, "src-cfr30.mp4");
+            let keys = keyframes(&cfr.path);
+            eprintln!("cfr keyframes: {:?}", keys.iter().map(|k| k / 333_333).collect::<Vec<_>>());
+            assert_eq!(frames(&cfr.path).len(), 240);
+            let near = |a: i64, b: i64| (a - b).abs() < 2_000;
+            let mid = (37usize..120).find(|f| !keys.iter().any(|&k| near(k, cfr.pts[*f]))).unwrap();
+            let r = export(&cfr.path, cfr.pts[mid], cfr.pts[113], FramingGuide::None, true);
+            assert!(!r.stream_copied);
+            check_trim(&cfr, &r.path, mid, 113, "cfr mid-GOP");
+            keep(&keep_dir, &r.path, "cfr30-trim-mid.mp4");
+            // To the very end.
+            let r = export(&cfr.path, cfr.pts[171], cfr.end, FramingGuide::None, true);
+            check_trim(&cfr, &r.path, 171, 240, "cfr to the end");
+            keep(&keep_dir, &r.path, "cfr30-trim-end.mp4");
+            // From a keyframe: the lossless copy.
+            if let Some(&k) = keys.iter().find(|&&k| k > 0 && k < cfr.pts[200]) {
+                let kf = cfr.pts.iter().position(|&p| near(p, k)).unwrap();
+                let r = export(&cfr.path, cfr.pts[kf], cfr.pts[kf + 40], FramingGuide::None, true);
+                eprintln!("keyframe trim from {kf}: stream copied {}", r.stream_copied);
+                check_trim(&cfr, &r.path, kf, kf + 40, "cfr from a keyframe");
+                keep(&keep_dir, &r.path, "cfr30-trim-keyframe.mp4");
+            }
+
+            // 2. Variable rate: 90/45/144 Hz-like steps and a one-second hold.
+            let steps = [111_111i64, 222_222, 69_444, 333_333];
+            let mut pts = Vec::new();
+            let mut t = 0i64;
+            for i in 0..200usize {
+                pts.push(t);
+                t += if i == 120 { 10_000_000 } else { steps[i % 4] };
+            }
+            let vfr = make_clip(&dir.join("vfr.mp4"), 1280, 720, 60, pts, 111_111, vec![40, 121, 160]);
+            keep(&keep_dir, &vfr.path, "src-vfr.mp4");
+            assert_eq!(frames(&vfr.path).len(), 200);
+            let r = export(&vfr.path, vfr.pts[33], vfr.pts[150], FramingGuide::None, true);
+            check_trim(&vfr, &r.path, 33, 150, "vfr");
+            assert!((r.duration_s - (vfr.pts[150] - vfr.pts[33]) as f64 / 1e7).abs() < 0.002, "vfr duration {}", r.duration_s);
+            keep(&keep_dir, &r.path, "vfr-trim.mp4");
+
+            // 3. 120 fps, 640x360.
+            let hfr = make_clip(&dir.join("hfr.mp4"), 640, 360, 120, (0..360).map(|i| i * 10_000_000 / 120).collect(), 83_333, vec![130, 200]);
+            keep(&keep_dir, &hfr.path, "src-120.mp4");
+            let r = export(&hfr.path, hfr.pts[121], hfr.pts[251], FramingGuide::None, true);
+            check_trim(&hfr, &r.path, 121, 251, "120 fps");
+            keep(&keep_dir, &r.path, "120-trim.mp4");
+
+            // 4. The app's own player on a trimmed copy: first frame, steps both ways, a seek.
+            let r = export(&cfr.path, cfr.pts[mid], cfr.pts[113], FramingGuide::None, true);
+            let mut player = crate::player::VideoPlayer::open(r.path.clone(), false, None, std::sync::Arc::new(|| {})).unwrap();
+            let st = player.wait_ready(std::time::Duration::from_secs(10));
+            assert!(st.error.is_none(), "{:?}", st.error);
+            let shown = |p: &crate::player::VideoPlayer, serial: u64| {
+                let t0 = std::time::Instant::now();
+                loop {
+                    if let Some(f) = p.take_latest_frame(serial) {
+                        return (f.serial, read_tag(f.width, f.height, &f.rgba));
+                    }
+                    assert!(t0.elapsed() < std::time::Duration::from_secs(10), "no frame");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            };
+            let (mut serial, tag) = shown(&player, 0);
+            assert_eq!(tag, mid as u32, "player: first frame");
+            for k in 1..=20u32 {
+                player.step_frame(1);
+                let (s, tag) = shown(&player, serial);
+                serial = s;
+                assert_eq!(tag, mid as u32 + k, "player: step forward {k}");
+            }
+            for k in (0..20u32).rev() {
+                player.step_frame(-1);
+                let (s, tag) = shown(&player, serial);
+                serial = s;
+                assert_eq!(tag, mid as u32 + k, "player: step back to {k}");
+            }
+            let target = 60usize;
+            player.seek((cfr.pts[target] - cfr.pts[mid]) as f64 / 1e7);
+            let (_, tag) = shown(&player, serial);
+            assert_eq!(tag, target as u32, "player: seek");
+            assert!(player.close_with_timeout(std::time::Duration::from_secs(2)));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Each of the ten framing guides on an even and an uneven size: the copy has the guide's exact size and shows
+        /// the guide's exact region (read from the ramps below the bars).
+        #[test]
+        fn every_guide_crops_the_region_the_guide_shows() {
+            let keep_dir = std::env::var_os("ORBITERS_EDIT_VERIFY_OUT").map(PathBuf::from);
+            let dir = std::env::temp_dir().join(format!("orbiters-edit-guides-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (w, h) in [(1280u32, 720u32), (642, 362)] {
+                let clip = make_clip(&dir.join(format!("g{w}.mp4")), w, h, 30, (0..12).map(|i| i * 333_333).collect(), 333_333, vec![]);
+                for guide in FramingGuide::SOCIAL.into_iter().chain(FramingGuide::FILM) {
+                    let want = guide.pixel_crop(w, h);
+                    if want.width >= w - 2 && want.height >= h - 2 {
+                        continue;
+                    }
+                    let r = export(&clip.path, 0, clip.end, guide, true);
+                    assert_eq!((r.width, r.height), (want.width, want.height), "{guide:?} on {w}x{h}");
+                    let decoded = crate::probe::decode_frames_rgba(&r.path, 1).unwrap();
+                    let (ow, oh, rgba) = &decoded[0];
+                    assert!(*ow >= want.width && *oh >= want.height, "{guide:?}: decoded {ow}x{oh}");
+                    // A row in the ramp part of the source that the crop keeps.
+                    let src_y = (h * 8 / 10).clamp(want.y + 2, want.y + want.height - 3);
+                    let out_y = src_y - want.y;
+                    let px = |x: u32| {
+                        let i = ((out_y * ow + x) * 4) as usize;
+                        (rgba[i] as i32, rgba[i + 1] as i32)
+                    };
+                    let ramp = |x: u32| (x * 255 / (w - 1)) as i32;
+                    let (r0, g0) = px(2);
+                    let (r1, _) = px(want.width - 3);
+                    assert!((r0 - ramp(want.x + 2)).abs() <= 6, "{guide:?} on {w}x{h}: left edge red {r0}, want {}", ramp(want.x + 2));
+                    assert!((r1 - ramp(want.x + want.width - 3)).abs() <= 6, "{guide:?} on {w}x{h}: right edge red {r1}, want {}", ramp(want.x + want.width - 3));
+                    assert!((g0 - (src_y * 255 / (h - 1)) as i32).abs() <= 6, "{guide:?} on {w}x{h}: row green {g0}");
+                    keep(&keep_dir, &r.path, &format!("crop-{w}-{guide:?}.mp4"));
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

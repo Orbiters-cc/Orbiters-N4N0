@@ -118,5 +118,6 @@
   "photoshoot\u0004Lost connection to Unity.": "Conexão perdida com o Unity.",
   "{avatar} · {project}": "{avatar} · {project}",
   "{count} expression active": "{count} expressão ativa",
-  "{count} expressions active": "{count} expressões ativas"
+  "{count} expressions active": "{count} expressões ativas",
+  "Unity can't open this project while the studio uses it in the background. Close the studio, then open the project in Unity again.": "O Unity não pode abrir este projeto enquanto o estúdio o usa em segundo plano. Feche o estúdio e abra o projeto no Unity de novo."
 }

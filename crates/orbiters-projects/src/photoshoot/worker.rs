@@ -548,8 +548,28 @@ fn run_connected_session(
 
     let mut phase_start = Instant::now();
     let mut last_phase = machine.phase.clone();
+    // A Unity window opening this project while the hidden worker holds it only says "another Unity instance is running
+    // with this project open": the studio says it is that instance (once per such Unity).
+    let mut editor_look = Instant::now();
+    let mut told_about_editor: Option<u32> = None;
 
     loop {
+        if child.is_some() && editor_look.elapsed() >= EDITOR_LOOK_INTERVAL {
+            editor_look = Instant::now();
+            let seen = crate::editor::of(&crate::editor::running(), &target.project, false).map(|e| e.pid);
+            if should_tell_about_editor(seen, &mut told_about_editor) {
+                emit(
+                    &update_tx,
+                    &repaint,
+                    WorkerUpdate::Error(ErrorPayload {
+                        seq: 0,
+                        code: "unity_opening_project".into(), // i18n: not shown (protocol key)
+                        message: tr("Unity can't open this project while the studio uses it in the background. Close the studio, then open the project in Unity again.").into(),
+                    }),
+                );
+            }
+        }
+
         // Check reader signals first.
         while let Ok(sig) = signal_rx.try_recv() {
             match sig {
@@ -737,6 +757,16 @@ pub fn perform_handshake(stream: &mut TcpStream, endpoint: &EndpointInfo) -> any
         bail!("{}", version_mismatch(theirs));
     }
     Ok(())
+}
+
+/// How often a batch session looks for a Unity window opening its project.
+const EDITOR_LOOK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Whether a Unity window `seen` opening the project is news: once per such Unity, again for the next one.
+fn should_tell_about_editor(seen: Option<u32>, told: &mut Option<u32>) -> bool {
+    let news = seen.is_some() && seen != *told;
+    *told = seen;
+    news
 }
 
 /// What the studio says when the project's Orbiters Toolkit speaks another version of the photoshoot link.
@@ -1201,6 +1231,17 @@ mod tests {
         let mut client = TcpStream::connect(("127.0.0.1", ep.port)).unwrap();
         perform_handshake(&mut client, &ep).unwrap();
         drop(server.join().unwrap());
+    }
+
+    #[test]
+    fn a_unity_window_opening_the_project_is_told_once_each() {
+        let mut told = None;
+        assert!(!should_tell_about_editor(None, &mut told));
+        assert!(should_tell_about_editor(Some(7), &mut told));
+        assert!(!should_tell_about_editor(Some(7), &mut told), "the same Unity is not told about twice");
+        assert!(!should_tell_about_editor(None, &mut told));
+        assert!(should_tell_about_editor(Some(7), &mut told), "opened again after it went away");
+        assert!(should_tell_about_editor(Some(9), &mut told), "another Unity");
     }
 
     #[test]

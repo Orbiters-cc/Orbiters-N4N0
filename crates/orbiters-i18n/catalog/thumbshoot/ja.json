@@ -118,5 +118,6 @@
   "photoshoot\u0004Lost connection to Unity.": "Unity との接続が切断されました。",
   "{avatar} · {project}": "{avatar} · {project}",
   "{count} expression active": "{count} 件の表情が有効",
-  "{count} expressions active": "{count} 件の表情が有効"
+  "{count} expressions active": "{count} 件の表情が有効",
+  "Unity can't open this project while the studio uses it in the background. Close the studio, then open the project in Unity again.": "スタジオがバックグラウンドで使用している間、Unity はこのプロジェクトを開けません。スタジオを閉じてから、Unity でプロジェクトをもう一度開いてください。"
 }

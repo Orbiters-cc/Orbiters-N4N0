@@ -34,7 +34,8 @@ use super::desk_translate::timing;
 // --------------------------------------------------------------------------------------------- cursor capture gate
 
 /// Maximum clip-rect dimension (pixels) that counts as Unity's `CursorLockMode.Locked` capture.
-/// Unity on Windows clips to a 1x1 pixel at VRChat's client center; 8 px tolerates DPI rounding.
+/// Desktop VRChat clips to an empty rectangle at its client centre (measured live, batch 1211: `[1281, 715, 1281, 715]`
+/// for a client at (1, 31) of 2560 x 1369); a 1 x 1 one is accepted too, and 8 px tolerates DPI rounding.
 const LOCK_CLIP_MAX_PX: i32 = 8;
 
 /// Pure check of whether a `GetClipCursor` rectangle represents a locked cursor inside VRChat's
@@ -42,7 +43,7 @@ const LOCK_CLIP_MAX_PX: i32 = 8;
 pub(crate) fn is_clip_locked(clip: [i32; 4], client_screen: [i32; 4]) -> bool {
     let cw = clip[2] - clip[0];
     let ch = clip[3] - clip[1];
-    if cw <= 0 || ch <= 0 || cw > LOCK_CLIP_MAX_PX || ch > LOCK_CLIP_MAX_PX {
+    if cw < 0 || ch < 0 || cw > LOCK_CLIP_MAX_PX || ch > LOCK_CLIP_MAX_PX {
         return false;
     }
     let [cl, ct, w, h] = client_screen;
@@ -1281,6 +1282,12 @@ mod tests {
         let client = [100, 50, 1920, 1080];
         // Unity CursorLockMode.Locked: 1x1 pixel at center of client area
         assert!(is_clip_locked([1060, 590, 1061, 591], client));
+        // What desktop VRChat really sets (batch 1211 live run, gate.jsonl): an empty rectangle at the client's centre. Refusing it kept the
+        // gate closed for every packet in VRChat, so the mouse never drove the covers.
+        assert!(is_clip_locked([1281, 715, 1281, 715], [1, 31, 2560, 1369]));
+        assert!(is_clip_locked([1060, 590, 1060, 590], client));
+        // An empty rectangle away from the centre is not the look lock.
+        assert!(!is_clip_locked([200, 590, 200, 590], client));
         // Full monitor / Quick Menu / Chatbox free cursor
         assert!(!is_clip_locked([0, 0, 2560, 1440], client));
         // Confined to whole window (not locked)

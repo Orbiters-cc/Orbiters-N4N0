@@ -3392,7 +3392,7 @@ impl Panels {
             n4n0_mic: self.facts.n4n0_mic.clone(),
             can_states: menu.states_ready,
             states_locomotion: (snap.n4n0.states.locomotion.is_some() || snap.n4n0.states.avatar_id.is_some()).then(|| {
-                panels::states_sheet::locomotion_line(snap.n4n0.states.locomotion.as_ref(), snap.n4n0.states.avatar_id.is_some())
+                crate::states_view::locomotion_line(snap.n4n0.states.locomotion.as_ref(), snap.n4n0.states.avatar_id.is_some())
             }),
             keep_pose: self.keep_pose_now(snap),
             can_copy_playing: !layout::target_state(menu, Target::CopyPlaying).hidden,

@@ -20,7 +20,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
     ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data"]),
     // What the window and the overlay share.
-    ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "presence_heatmap_ui"]),
+    ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "presence_heatmap_ui"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
@@ -62,7 +62,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("pages/home.rs", "overlay", 1),
     ("pages/launcher/destinations.rs", "overlay", 4),
     ("pages/projects/preview_gpu.rs", "overlay", 1),
-    ("pages/states.rs", "overlay", 2),
+    ("pages/states.rs", "overlay", 1),
     ("state.rs", "controller", 9),
     ("usage/mod.rs", "backend", 3),
     ("window_rest.rs", "overlay", 3),
@@ -70,7 +70,6 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("worlds.rs", "pages", 1),
     ("worlds/at_once.rs", "overlay", 1),
     // Reached up on origin/main by 2026-12-10 (nightly.36); recorded so the count only goes down from here.
-    ("pages/settings_n4n0.rs", "overlay", 1),
     ("social_notice_ui.rs", "overlay", 4),
 ];
 

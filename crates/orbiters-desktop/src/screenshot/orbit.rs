@@ -4170,7 +4170,7 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         facts.keep_pose = keep_pose;
         // The line exactly as the app makes it: a system id, or "" for an avatar with no add-on N4N0 knows.
         let view = loco.filter(|id| !id.is_empty()).map(|id| crate::state::LocomotionView { system_id: id.into(), ..Default::default() });
-        facts.states_locomotion = loco.map(|_| panels::states_sheet::locomotion_line(view.as_ref(), true));
+        facts.states_locomotion = loco.map(|_| crate::states_view::locomotion_line(view.as_ref(), true));
         panels::set_style(&facts.orbit);
 
         let (w, h) = (hd.x as u32, hd.y as u32);

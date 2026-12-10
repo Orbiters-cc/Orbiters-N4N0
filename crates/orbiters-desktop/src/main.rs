@@ -16,6 +16,7 @@ mod appearance;
 mod flight;
 mod footprint_view;
 mod status_view;
+mod states_view;
 mod wallpaper_picture;
 mod chat_bar;
 mod children;

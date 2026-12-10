@@ -2696,8 +2696,9 @@ mod tests {
             locomotion: Some(LocomotionView {
                 system_id: "gogoloco_1_8_6".into(),
                 system_name: "GoGo Loco 1.8.6".into(),
-                unwritable: vec!["pose_mirror".into(), "desktop_posture_upright".into()],
+                unwritable: vec!["desktop_posture_upright".into()],
                 has_float: true,
+                secondary_systems: Vec::new(),
             }),
             ..Default::default()
         };

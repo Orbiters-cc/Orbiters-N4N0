@@ -409,6 +409,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1210-overlay-input") {
         return orbit::b1210_overlay_input_shots(&out);
     }
+    if only.as_deref() == Some("b1210-avatar-state") {
+        return orbit::b1210_avatar_state_shots(&out);
+    }
     if only.as_deref() == Some("b1210-window-review") {
         return orbit::b1210_window_review_shots(&out);
     }
@@ -3150,6 +3153,82 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         home: None,
         library: None,
     });
+    // Batch 1210: Avatar state desktop empty state and saved states with "Keep sitting / laying state across avatar switch".
+    {
+        let mut empty = home.clone();
+        empty.settings.n4n0.set_keep_pose(true);
+        empty.n4n0.states.states.clear();
+        empty.n4n0.states.avatars = vec![crate::state::AvatarView {
+            id: "avtr_sample_fox".into(),
+            name: Some("FoxGirl".into()),
+            worn: true,
+            states: vec![],
+        }];
+        empty.n4n0.states.avatar_id = Some("avtr_sample_fox".into());
+        empty.n4n0.states.avatar_name = Some("FoxGirl".into());
+        empty.n4n0.states.locomotion = Some(crate::state::LocomotionView {
+            system_id: "gogoloco_1_8_6".into(),
+            system_name: "GoGo Loco 1.8.6".into(),
+            unwritable: vec![],
+            has_float: true,
+            secondary_systems: vec![],
+        });
+        scenarios.push(Scenario {
+            name: "avatar-state-empty",
+            page: Page::Home,
+            snapshot: empty,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::States, samples: false }),
+            library: None,
+        });
+        let mut saved = home.clone();
+        saved.settings.n4n0.set_keep_pose(true);
+        saved.n4n0.states.locomotion = Some(crate::state::LocomotionView {
+            system_id: "gogoloco_1_8_6".into(),
+            system_name: "GoGo Loco 1.8.6".into(),
+            unwritable: vec![],
+            has_float: true,
+            secondary_systems: vec![],
+        });
+        let saved_for_settings = saved.clone();
+        scenarios.push(Scenario {
+            name: "avatar-state-saved",
+            page: Page::Home,
+            snapshot: saved,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::States, samples: true }),
+            library: None,
+        });
+        // Batch 1211: Settings' "Pose across avatars" card, the same switch and line as the Avatar state sheet.
+        let mut settings_pose = saved_for_settings.clone();
+        settings_pose.settings.n4n0.set_keep_pose(true);
+        scenarios.push(Scenario {
+            name: "settings-pose-carry",
+            page: Page::Settings,
+            snapshot: settings_pose,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Batch 1210: Settings › Overlay & VR › Around VRChat's menus with per-hand ring switches.
     {
         let mut snapshot = scenarios[0].snapshot.clone();
@@ -3411,6 +3490,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1201 C round 8: Settings' Sounds card.
             if sc.name == "settings-sounds-c8" {
                 app.open_settings("voice.sounds", t);
+            }
+            // Batch 1211: Settings' "Pose across avatars" card.
+            if sc.name == "settings-pose-carry" {
+                app.open_settings("n4n0.keep-pose", t);
             }
             // Batch 1210: Settings' Video recording card.
             if sc.name == "settings-video" {
@@ -4495,8 +4578,9 @@ fn sample_states(avatar: Option<String>) -> crate::state::StatesView {
     let locomotion = avatar.as_ref().map(|_| crate::state::LocomotionView {
         system_id: "gogoloco_1_8_6".into(),
         system_name: "GoGo Loco 1.8.6".into(),
-        unwritable: vec!["pose_mirror".into(), "desktop_posture_upright".into()],
+        unwritable: vec!["desktop_posture_upright".into()],
         has_float: true,
+        secondary_systems: Vec::new(),
     });
     StatesView { avatar_id: avatar, avatar_name: Some("Rexouium".into()), states, note: None, saving: false, avatars, locomotion }
 }

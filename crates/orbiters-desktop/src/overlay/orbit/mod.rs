@@ -1061,6 +1061,8 @@ pub struct Panels {
     length_held: Option<(orbiters_core::settings::Photo3dLength, Instant)>,
     /// The assistant switched on Ask N4N0's corner, and when: shown at once, until the settings say the same.
     assistant_held: Option<(bool, Instant)>,
+    /// "Keep sitting / laying state across avatar switch" switched on Avatar state, until the settings say the same.
+    keep_pose_held: Option<(bool, Instant)>,
     /// A smoothing slider held, where it is seen; saved when let go.
     smoothing_held: Option<(panels::Smoothed, u16)>,
     /// The FPS booster's sheet: its Details page, its one question, and the stop a press is held on.
@@ -1356,6 +1358,7 @@ impl Panels {
             hue_held: None,
             length_held: None,
             assistant_held: None,
+            keep_pose_held: None,
             smoothing_held: None,
             booster_details: false,
             booster_asking: false,
@@ -3076,11 +3079,18 @@ impl Panels {
                 }
             }
         }
+        if self.keep_pose_held.is_some_and(|(on, at)| on == snap.settings.n4n0.keep_pose() || at.elapsed() >= ASSISTANT_HELD_FOR) {
+            self.keep_pose_held = None;
+        }
         let facts_at = Instant::now();
         let facts = self.facts_of(snap);
         super::record_phase(4, facts_at.elapsed());
         if facts != self.facts {
-            if facts.sheet == Some(Sheet::Menu) && facts.history != self.facts.history {
+            if facts.sheet == Some(Sheet::Menu)
+                && (facts.history != self.facts.history
+                    || facts.states_locomotion != self.facts.states_locomotion
+                    || facts.keep_pose != self.facts.keep_pose)
+            {
                 self.stage.host.dirty = true;
             }
             self.facts = facts;
@@ -3344,6 +3354,10 @@ impl Panels {
             voice_mic: self.facts.voice_mic.clone(),
             n4n0_mic: self.facts.n4n0_mic.clone(),
             can_states: menu.states_ready,
+            states_locomotion: (snap.n4n0.states.locomotion.is_some() || snap.n4n0.states.avatar_id.is_some()).then(|| {
+                panels::states_sheet::locomotion_line(snap.n4n0.states.locomotion.as_ref(), snap.n4n0.states.avatar_id.is_some())
+            }),
+            keep_pose: self.keep_pose_now(snap),
             can_copy_playing: !layout::target_state(menu, Target::CopyPlaying).hidden,
             // Where a card can be dropped at all: Drop link then does it in one press, copied or not.
             can_drop_playing: menu.can_drop,
@@ -3678,8 +3692,10 @@ impl Panels {
                         Some(Sheet::Menu) => {
                             let menu = self.stage.presented_scene.as_ref().and_then(|s| s.menu()).unwrap_or(&self.stage.host.menu);
                             let recent_count = self.history.videos().map_or(0, |v| v.len().min(panels::history_sheet::RECENT_MAX));
-                            // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
-                            if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, p) {
+                            if panels::states_sheet::on_states(menu) {
+                                panels::states_sheet::menu_hit(menu, p)
+                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, p) {
+                                // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
                                 Some(hit)
                             } else if desktop && menu.shows_keyboard() && p.y >= KEYS_TOP {
                                 None
@@ -3749,6 +3765,8 @@ impl Panels {
                     let h = self.takeover.as_ref().and_then(|p| p.hover)?;
                     if h == panels::history_sheet::ON_MENU {
                         Some(Action::VideoHistory)
+                    } else if h == panels::states_sheet::KEEP_POSE_HIT {
+                        Some(Action::KeepPoseToggle)
                     } else {
                         panels::history_sheet::recent_index(h).map(Action::HistoryCopy)
                     }
@@ -3845,6 +3863,13 @@ impl Panels {
                 self.act(Action::VideoHistory, snap, &mut out);
                 return out;
             }
+            // "Keep sitting / laying state across avatar switch" on the Avatar state sheet.
+            Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::states_sheet::KEEP_POSE_HIT) => {
+                crate::usage::press(&usage_name(&Action::KeepPoseToggle));
+                out.clicked = true;
+                self.act(Action::KeepPoseToggle, snap, &mut out);
+                return out;
+            }
             // Recently watched video suggestion on empty YouTube search: one press plays (copies link).
             Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover).and_then(panels::history_sheet::recent_index).is_some() => {
                 let i = self.takeover.as_ref().and_then(|p| p.hover).and_then(panels::history_sheet::recent_index).unwrap();
@@ -3859,13 +3884,27 @@ impl Panels {
                     if let Some(element) = panel.hover {
                         let host = &mut self.stage.host;
                         let shown = self.stage.presented_scene.as_ref().and_then(|s| s.menu()).unwrap_or(&host.menu);
-                        let page = layout::cached(ScreenPage::of(shown));
-                        if let Some(e) = page.elements.get(element) {
-                            if !menu_press_compatible(shown, &host.menu, element) { return out; }
+                        let target = if panels::states_sheet::on_states(shown) {
+                            if shown.page != host.menu.page
+                                || !host.menu.open
+                                || shown.states != host.menu.states
+                                || shown.state_page != host.menu.state_page
+                                || shown.states_ready != host.menu.states_ready
+                            {
+                                return out;
+                            }
+                            panels::states_sheet::hit_target(shown, element)
+                        } else {
+                            let page = layout::cached(ScreenPage::of(shown));
+                            page.elements
+                                .get(element)
+                                .filter(|_| menu_press_compatible(shown, &host.menu, element))
+                                .map(|e| e.target)
+                        };
+                        if let Some(target) = target {
                             panel.pressed = Some(element);
                             out.clicked = true;
-                            crate::usage::press(&crate::usage::stable_name(&format!("Menu({:?})", e.target)));
-                            let target = e.target;
+                            crate::usage::press(&crate::usage::stable_name(&format!("Menu({target:?})")));
                             let was_keyboard = host.menu.shows_keyboard();
                             let effects = host.press(target);
                             let now_keyboard = host.menu.shows_keyboard();
@@ -4807,6 +4846,10 @@ impl Panels {
                 let effects = host.press(Target::Back);
                 host.effects(effects, snap, &self.backend);
             }
+            Action::KeepPoseToggle => {
+                let next = !self.keep_pose_now(snap);
+                self.switch_keep_pose(next);
+            }
             // YouTube's History (REQUEST19 2): its page from YouTube's; pressed there again, back to YouTube.
             Action::VideoHistory if self.facts.sheet == Some(Sheet::VideoHistory) => self.go_back(snap, out),
             Action::VideoHistory => {
@@ -5647,6 +5690,9 @@ impl Panels {
         page.hover = match &frame.scene {
             page_painter::Scene::Native => self.sheet_pointer.and_then(|p| panels::hit(&frame.items, p)),
             page_painter::Scene::Menu { menu, hide_keyboard, .. } => self.sheet_pointer.and_then(|p| {
+                if panels::states_sheet::on_states(menu) {
+                    return panels::states_sheet::menu_hit(menu, p);
+                }
                 panels::history_sheet::menu_hit(menu, *hide_keyboard, frame.facts.history.rows.len(), p).or_else(|| {
                     if *hide_keyboard && menu.shows_keyboard() && p.y >= KEYS_TOP {
                         None
@@ -5910,7 +5956,7 @@ impl Panels {
             stage.skin = page_skin(chosen.accent);
             stage.host.dirty = true;
         }
-        stage.canvas.set_restyle_off(sheet == Some(Sheet::Menu));
+        stage.canvas.set_restyle_off(sheet == Some(Sheet::Menu) && !panels::states_sheet::on_states(&stage.host.menu));
         if let Some(frame) = stage.painter.take() {
             if frame.matches(stage.epoch, sheet, &self.facts.recent) {
                 stage.presented = Some((stage.epoch, frame.facts.clone(), frame.time));
@@ -5979,13 +6025,19 @@ impl Panels {
                     let field_focused = !self.facts.desktop || self.menu_typing;
                     let recent_rows = &self.facts.history.rows;
                     let recent_copied = self.facts.history.copied;
+                    let states_loco = self.facts.states_locomotion.as_ref();
+                    let keep_pose = self.facts.keep_pose;
                     stage.canvas.paint(time, |p| {
-                        if retro {
-                            menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
+                        if panels::states_sheet::on_states(&host.menu) {
+                            panels::states_sheet::draw(p, &host.menu, states_loco, keep_pose, hover, pressed);
                         } else {
-                            panels::menu_page_for(p, &view, hide_keyboard, field_focused);
+                            if retro {
+                                menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
+                            } else {
+                                panels::menu_page_for(p, &view, hide_keyboard, field_focused);
+                            }
+                            panels::history_sheet::draw_on_menu(p, &host.menu, hide_keyboard, recent_rows, recent_copied, hover, pressed);
                         }
-                        panels::history_sheet::draw_on_menu(p, &host.menu, hide_keyboard, recent_rows, recent_copied, hover, pressed);
                     });
                     stage.canvas_to(panel, &mut show);
                 }
@@ -6939,6 +6991,24 @@ impl Panels {
             self.facts.talk = panels::TalkNow::AssistantOff;
         }
         self.backend.n4n0(N4n0Command::Assistant { on });
+        for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+            panel.dirty = true;
+        }
+    }
+
+    /// "Keep sitting / laying state across avatar switch" on or off: as just switched here, else as the settings say.
+    fn keep_pose_now(&self, snap: &Snapshot) -> bool {
+        self.keep_pose_held
+            .filter(|(on, at)| *on != snap.settings.n4n0.keep_pose() && at.elapsed() < ASSISTANT_HELD_FOR)
+            .map_or(snap.settings.n4n0.keep_pose(), |(on, _)| on)
+    }
+
+    /// Flips `n4n0.carry_pose` in settings, immediately updating the Avatar state sheet and syncing with Settings.
+    fn switch_keep_pose(&mut self, on: bool) {
+        self.keep_pose_held = Some((on, Instant::now()));
+        self.facts.keep_pose = on;
+        self.stage.host.dirty = true;
+        self.backend.patch_settings(serde_json::json!({ "n4n0": { "carry_pose": on } }));
         for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
             panel.dirty = true;
         }

@@ -4069,6 +4069,94 @@ pub(super) fn b1210_overlay_input_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1210-avatar-state`: overlay Avatar state sheet (empty state, populated saved states, no locomotion, retro).
+pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
+    use orbiters_core::settings::MenuLook;
+    use orbiters_n4n0_core::menu::{KeyboardLayout, Menu, PhotoLength, StateRow, Target};
+    use panels::Sheet;
+    let hd = vec2(1280.0, 720.0);
+    let base_idle = Facts {
+        recent: recent(),
+        timer: 3,
+        n4n0: true,
+        desktop: true,
+        can_states: true,
+        beside_wing: true,
+        ..Default::default()
+    };
+
+    let render_states = |file: &str,
+                         rows: Vec<StateRow>,
+                         ready: bool,
+                         loco: Option<&str>,
+                         keep_pose: bool,
+                         theme: MenuLook|
+     -> anyhow::Result<()> {
+        let mut menu = Menu::new(KeyboardLayout::Qwerty, 5, PhotoLength::Standard);
+        menu.open();
+        menu.back_on_the_sheet = true;
+        menu.set_states(rows, ready, if ready { "" } else { "VRChat's avatar is not known yet" });
+        let _ = menu.press(Target::States);
+
+        let mut facts = base_idle.clone();
+        facts.orbit.theme = theme;
+        facts.sheet = Some(Sheet::Menu);
+        facts.sheet_title = "Avatar state".into();
+        facts.keep_pose = keep_pose;
+        // The line exactly as the app makes it: a system id, or "" for an avatar with no add-on N4N0 knows.
+        let view = loco.filter(|id| !id.is_empty()).map(|id| crate::state::LocomotionView { system_id: id.into(), ..Default::default() });
+        facts.states_locomotion = loco.map(|_| panels::states_sheet::locomotion_line(view.as_ref(), true));
+        panels::set_style(&facts.orbit);
+
+        let (w, h) = (hd.x as u32, hd.y as u32);
+        let mut ground = Canvas::new(w, h);
+        stand_in_menu(Around::QuickMenu, hd, &mut ground);
+        let mut image = ground.pixels().to_vec();
+        let back = zones::place(Zone::SheetBack, hd).expect("it fits");
+        let page = zones::place(Zone::Takeover, hd).expect("it fits");
+        let page_px = [page.rect.width() as u32, page.rect.height() as u32];
+        let mut canvas = Canvas::zoomed(page_px[0], page_px[1], page_px[0] as f32 / 1024.0).in_orbit_look();
+        let (back_pixels, back_px) = picture(&back, &facts, None, None);
+        blit(&mut image, w, &back_pixels, back_px, back.rect.min);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| {
+                panels::states_sheet::draw(p, &menu, facts.states_locomotion.as_ref(), facts.keep_pose, None, None);
+            });
+        }
+        let from = canvas.pixels().to_vec();
+        let mut page_out = from.clone();
+        panels::finish_picture(&mut page_out, &from, page_px, page_px[0] as f32 / 1024.0, [0, 0, page_px[0], page_px[1]]);
+        panels::cut_page_corners(&mut page_out, page_px, [0, 0, page_px[0], page_px[1]]);
+        blit(&mut image, w, &page_out, page_px, page.rect.min);
+        let path = out.join(file);
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+
+    let sample_rows = || {
+        vec![
+            StateRow { id: "s1".into(), name: "Cozy hoodie".into(), default: true, pose: false, size: true },
+            StateRow { id: "s2".into(), name: "Club neon".into(), default: false, pose: true, size: true },
+            StateRow { id: "s3".into(), name: "Minimal outfit".into(), default: false, pose: false, size: false },
+        ]
+    };
+
+    render_states("avatar-state-overlay-empty.png", vec![], true, Some("gogoloco_1_8_6"), true, MenuLook::Modern)?;
+    render_states("avatar-state-overlay-saved.png", sample_rows(), true, Some("gogoloco_1_8_6"), true, MenuLook::Modern)?;
+    render_states(
+        "avatar-state-overlay-no-loco.png",
+        vec![],
+        true,
+        Some(""),
+        false,
+        MenuLook::Modern,
+    )?;
+    render_states("avatar-state-overlay-saved-retro.png", sample_rows(), true, Some("gogoloco_1_8_6"), true, MenuLook::Retro)?;
+    panels::set_style(&base_idle.orbit);
+    Ok(())
+}
+
 /// Batch 1211 (stream social): VR & desktop overlay notifications for Group photo announcements and "Want to play with you",
 /// plus the overlay Social sheet showing the blooming/glowing button in its three states (off, lit, fading) and the
 /// "Want to play with you" grid above the friend list with hover `×` cross and tooltip.

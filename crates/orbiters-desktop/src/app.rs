@@ -1328,7 +1328,7 @@ impl eframe::App for App {
                 bring_to_front(ctx);
             } else if page == "projects" {
                 self.set_page(Page::Projects, anim::time(ctx));
-            } else if let Some(worn) = pages::projects::add_n4n0_asked(&page) {
+            } else if let Some(worn) = crate::backend::add_n4n0_asked(&page) {
                 // The camera's "Add N4N0 to my avatar" (batch 1209): Unity projects, its dialog that adds N4N0 open on the avatar worn.
                 self.set_page(Page::Projects, anim::time(ctx));
                 self.projects.ask_add_n4n0(ctx, worn);

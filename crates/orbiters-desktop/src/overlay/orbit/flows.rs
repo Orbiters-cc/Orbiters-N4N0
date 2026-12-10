@@ -2329,7 +2329,7 @@ fn the_camera_offers_the_demo_avatar_and_add_n4n0_only_without_the_kit() {
     // Add N4N0 to my avatar: the window's page with the avatar worn, and said here (the window is not in a headset's sight).
     let pages = heard.pages.lock().unwrap().len();
     person.press(Action::AddKit);
-    assert_eq!(heard.pages.lock().unwrap()[pages..].to_vec(), vec![crate::pages::projects::add_n4n0_page(Some("avtr_worn"))]);
+    assert_eq!(heard.pages.lock().unwrap()[pages..].to_vec(), vec![crate::backend::add_n4n0_page(Some("avtr_worn"))]);
     assert_eq!(camera_words(&person.panels.facts).map(|w| w.0), Some(orbiters_i18n::tr(super::panels::OPENED_ON_DESKTOP).to_string()));
 }
 

@@ -4920,7 +4920,7 @@ impl Panels {
             // Orbiters' window on Unity projects, its dialog that adds N4N0 open on the avatar worn (or asking which), and said here: in a
             // headset the window is not in sight (batch 1209).
             Action::AddKit => {
-                self.backend.show_page(&crate::pages::projects::add_n4n0_page(snap.n4n0.avatar_id.as_deref()));
+                self.backend.show_page(&crate::backend::add_n4n0_page(snap.n4n0.avatar_id.as_deref()));
                 self.facts.note = Some((tr(panels::OPENED_ON_DESKTOP).to_string(), tr(panels::OPENED_ON_DESKTOP_WHY).to_string()));
                 self.note.until = Some(Instant::now() + NOTE_FOR);
                 for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {

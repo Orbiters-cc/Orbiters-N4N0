@@ -53,7 +53,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("linux/tray.rs", "service", 1),
     ("member.rs", "backend", 1),
     ("overlay/mod.rs", "pages", 1),
-    ("overlay/orbit/mod.rs", "pages", 3),
+    ("overlay/orbit/mod.rs", "pages", 2),
     ("overlay/orbit/paint_bench.rs", "screenshot", 3),
     ("overlay/orbit/panels/mic_sheet.rs", "pages", 1),
     ("overlay/orbit/panels/social_sheet.rs", "pages", 1),

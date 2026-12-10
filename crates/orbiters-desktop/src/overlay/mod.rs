@@ -1639,8 +1639,9 @@ mod tests {
             p.rect_filled(Rect::from_min_size(pos2(0.0, 40.0), vec2(64.0, 24.0)), 0.0, Color32::BLUE);
         };
         // Two frames on the GPU: the picture and the fonts' atlas go with the first.
-        let _ = canvas.tessellate_frame(1.0, draw);
-        let _ = canvas.tessellate_frame(2.0, draw);
+        // (what the GPU would have taken from the frames is dropped here, as the GPU path takes it)
+        canvas.tessellate_frame(1.0, draw).textures_delta.clear();
+        canvas.tessellate_frame(2.0, draw).textures_delta.clear();
         let pixels = canvas.paint(3.0, draw).to_vec();
         let at = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
         assert_eq!(at(32, 16), &[255, 0, 0, 255], "the picture is missing once the sheet falls back to the software painter");

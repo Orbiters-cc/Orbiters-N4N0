@@ -217,10 +217,10 @@ impl OverlayTextures {
     ) -> Result<(), PresentError> {
         // SAFETY: a plain query of the device.
         if let Err(e) = unsafe { self.device.GetDeviceRemovedReason() } {
-            return Err(PresentError::DeviceLost(format!("the overlay's graphics device was lost: {e}")));
+            return Err(PresentError::DeviceLost(format!("the overlay's graphics device was lost: {e}"))); // i18n: not shown (the overlay writes it to its log and falls back on raw pixels)
         }
         let texture = self.render_target(handle, width, height, render)?;
-        overlay.set_texture_d3d11(handle, texture.as_raw()).map_err(|code| PresentError::Refused(format!("SetOverlayTexture: SteamVR overlay error {code}")))
+        overlay.set_texture_d3d11(handle, texture.as_raw()).map_err(|code| PresentError::Refused(format!("SetOverlayTexture: SteamVR overlay error {code}"))) // i18n: not shown (a graphics call named in a log or an error detail)
     }
 
     /// Forgets the textures of an overlay that was destroyed.

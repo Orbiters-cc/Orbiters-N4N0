@@ -606,7 +606,7 @@ mod imp {
             reader.SetCurrentMediaType(v_stream, None, &dec_v).context("configure RGB32 decode")?; // i18n: not shown
 
             let cur_v = reader.GetCurrentMediaType(v_stream)?;
-            let (coded_w, coded_h) = unpack_u64(cur_v.GetUINT64(&MF_MT_FRAME_SIZE)?);
+            let (mut coded_w, mut coded_h) = unpack_u64(cur_v.GetUINT64(&MF_MT_FRAME_SIZE)?);
             let (ox, oy, vw, vh) = read_aperture(&cur_v, coded_w, coded_h)
                 .or(native_ap)
                 .unwrap_or_else(|| {
@@ -614,11 +614,11 @@ mod imp {
                     let h = if native_h > 0 && native_h <= coded_h { native_h } else { coded_h };
                     (0, 0, w, h)
                 });
-            let layout = VisibleLayout { offset_x: ox, offset_y: oy, width: vw, height: vh, rotation_deg };
+            let mut layout = VisibleLayout { offset_x: ox, offset_y: oy, width: vw, height: vh, rotation_deg };
             let (disp_w, disp_h) = layout.display_size();
             let default_stride = cur_v.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or((coded_w * 4) as i32);
-            let bottom_up = default_stride < 0;
-            let row_stride = default_stride.unsigned_abs() as usize;
+            let mut bottom_up = default_stride < 0;
+            let mut row_stride = default_stride.unsigned_abs() as usize;
 
             let has_audio = if reader.GetNativeMediaType(a_stream, 0).is_ok() {
                 let dec_a = MFCreateMediaType()?;
@@ -682,6 +682,40 @@ mod imp {
                 let mut ts = 0i64;
                 let mut sample = None;
                 reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+                // The decoder settles its padded size and row pitch once it has begun (a width not a multiple of 16):
+                // read them again, as the player does, or every row would start in the wrong place.
+                if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0 {
+                    if let Ok(cur) = reader.GetCurrentMediaType(v_stream) {
+                        if let Ok(sz) = cur.GetUINT64(&MF_MT_FRAME_SIZE) {
+                            let (cw, ch) = unpack_u64(sz);
+                            if cw > 0 && ch > 0 {
+                                coded_w = cw;
+                                coded_h = ch;
+                                if let Some((ox, oy, vw, vh)) = read_aperture(&cur, cw, ch) {
+                                    layout.offset_x = ox;
+                                    layout.offset_y = oy;
+                                    layout.width = vw;
+                                    layout.height = vh;
+                                } else {
+                                    if layout.offset_x + layout.width > cw {
+                                        layout.offset_x = 0;
+                                        layout.width = cw;
+                                    }
+                                    if layout.offset_y + layout.height > ch {
+                                        layout.offset_y = 0;
+                                        layout.height = ch;
+                                    }
+                                }
+                            }
+                        }
+                        let st = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or((coded_w * 4) as i32);
+                        bottom_up = st < 0;
+                        row_stride = st.unsigned_abs() as usize;
+                    }
+                    if layout.display_size() != (disp_w, disp_h) {
+                        anyhow::bail!("the video's picture size changed while it was read"); // i18n: not shown
+                    }
+                }
                 if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                     break;
                 }
@@ -1565,6 +1599,29 @@ mod tests {
             }
         }
 
+        /// A width that is not a multiple of 16 (the decoder pads its rows, and says so only once decoding has begun):
+        /// a re-encoded copy (a trim inside a group of frames) is the same picture, not slanted, and starts on its frame.
+        #[test]
+        fn a_copy_of_a_width_not_a_multiple_of_16_is_not_slanted() {
+            let dir = std::env::temp_dir().join(format!("orbiters-edit-642-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (w, h) = (642u32, 362u32);
+            let clip = make_clip(&dir.join("odd.mp4"), w, h, 30, (0..60).map(|i| i * 333_333).collect(), 333_333, vec![]);
+            let r = export(&clip.path, clip.pts[13], clip.pts[40], FramingGuide::None, true);
+            assert!(!r.stream_copied, "a trim inside a group of frames is re-encoded");
+            let (ow, oh, rgba) = shown_first(&r.path);
+            assert_eq!((ow, oh), (w, h));
+            assert_eq!(read_tag(ow, oh, &rgba), 13, "first frame");
+            // Below the bars green follows the row only: the same across a whole row.
+            for y in (h * 6 / 10 + 4..h - 4).step_by(7) {
+                let g: Vec<i32> = (4..w - 4).map(|x| rgba[((y * ow + x) * 4 + 1) as usize] as i32).collect();
+                let spread = g.iter().max().unwrap() - g.iter().min().unwrap();
+                assert!(spread <= 12, "row {y} is slanted: green spans {spread}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         /// Each of the ten framing guides on an even and an uneven size: the copy has the guide's exact size and shows
         /// the guide's exact region (read from the ramps below the bars).
         #[test]
@@ -1577,6 +1634,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             for (w, h) in [(1280u32, 720u32), (642, 362)] {
                 let clip = make_clip(&dir.join(format!("g{w}.mp4")), w, h, 30, (0..12).map(|i| i * 333_333).collect(), 333_333, vec![]);
+                keep(&keep_dir, &clip.path, &format!("src-g{w}.mp4"));
                 let source = shown_first(&clip.path);
                 for guide in FramingGuide::SOCIAL.into_iter().chain(FramingGuide::FILM) {
                     let want = guide.pixel_crop(w, h);

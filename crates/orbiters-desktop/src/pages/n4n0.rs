@@ -483,11 +483,11 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                 let guide = facts.headset_ms.map(|budget| (budget, orbiters_i18n::tr!("One refresh of the headset: {ms} ms", ms = format!("{budget:.1}"))));
                 let extra_legend = has_vrchat.then(|| {
                     let fps = facts.fresh.and_then(|p| p.vrchat).map(|v| format!("{:.0} FPS", v.fps)).unwrap_or_else(|| crate::footprint_view::NONE.to_string());
-                    (chart::VRCHAT, format!("{}  {fps}", tr("VRChat FPS")))
+                    format!("{}  {fps}", tr("VRChat FPS"))
                 });
                 let extra_tip = has_vrchat.then(|| {
                     let vals = points.iter().map(|p| p.vrchat.map(|v| format!("{:.0} FPS", v.fps))).collect();
-                    (chart::VRCHAT, tr("VRChat FPS"), vals)
+                    (tr("VRChat FPS"), vals)
                 });
                 // What frame time is here (verification L8), then where it comes from now.
                 let mut about = tr("Frame time here is work, not the time from one frame to the next: N4N0's is what each turn of its loop takes, its wait left out; VRChat's two lines are the processor and graphics card time SteamVR measures for each of its frames.").to_string();

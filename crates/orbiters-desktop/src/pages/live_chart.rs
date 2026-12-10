@@ -147,7 +147,7 @@ pub fn legend(ui: &mut Ui, graph: &Graph) {
     let width = ui.available_width();
     let items = legend_items(graph);
     // Laid out in rows as wide as the card.
-    let galleys: Vec<_> = items.iter().map(|(_, _, t)| ui.painter().layout_job(Txt::new(t, 12.5).color(theme::fg_2()).job(f32::INFINITY))).collect();
+    let galleys: Vec<_> = items.iter().map(|(_, t)| ui.painter().layout_job(Txt::new(t, 12.5).color(theme::fg_2()).job(f32::INFINITY))).collect();
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut x = 0.0;
     for (i, g) in galleys.iter().enumerate() {

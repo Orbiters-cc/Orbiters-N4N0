@@ -650,11 +650,15 @@ pub fn folder(logs: &Path) -> PathBuf {
 }
 
 /// A milestone ([`crate::diagnostics::event`]) as a line of the log: `event: ` and its words, looked over once more.
+/// Never uploaded on its own; stays in the local log and the bounded recent-history ring carried on warnings/errors.
 pub fn event_line(text: &str) {
     let said = redacted(text).replace(['\r', '\n'], " ");
     let _ = writeln!(std::io::stderr(), "event: {said}"); // i18n: not shown (the log)
+    let line = format!("event: {said}"); // i18n: not shown (the log)
     if let Some(sink) = SINK.get() {
-        sink.send(Level::Info, &format!("event: {said}")); // i18n: not shown (the log)
+        sink.send(Level::Info, &line);
+    } else {
+        crate::diagnostics::trail(Level::Info, &line);
     }
 }
 

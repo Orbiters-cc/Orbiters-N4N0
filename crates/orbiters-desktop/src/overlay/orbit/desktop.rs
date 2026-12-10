@@ -126,6 +126,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut gun_card = super::desk_notice::Card::<crate::controller::avatar_gun::Card>::default();
     // The card of a 3D picture just taken, with its shares, in the same corner while VRChat's camera does not show them (batch 1201 B round 2).
     let mut capture_card = super::desk_notice::Card::<crate::overlay::offer_card::OfferCard>::default();
+    // Group photo announcement & "Want to play with you" cards (batch 1211).
+    let mut group_photo_card = super::desk_notice::Card::<crate::parts::social_notice::GroupPhotoCard>::default();
+    let mut want_to_play_card = super::desk_notice::Card::<crate::parts::social_notice::WantToPlayCard>::default();
     // The picture whose card was up last turn: a card comes up only while its sharing is undecided (batch 1205, `offer_card::wanted`).
     let mut capture_up: Option<u64> = None;
     let mut settling = crate::backend::Settling::default();
@@ -165,6 +168,18 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let capture_clicks: Vec<bool> = MOUSE.with(|m| {
             let mut m = m.borrow_mut();
             let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| capture_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        let group_photo_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| group_photo_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        let want_to_play_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| want_to_play_card.owns(*h));
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
@@ -210,7 +225,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // Laid again, in order, when the layer changes or another window came between VRChat's and ours.
             let layer = (!keyboard).then_some(game);
             let changed = stack::set(layer);
-            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), video_badge.window.as_ref()]))) {
+            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), video_badge.window.as_ref()]))) {
                 // The translations lowest: they lie on VRChat's text, under anything of ours.
                 translations.raise();
                 windows.raise_all();
@@ -219,6 +234,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 notice.raise();
                 gun_card.raise();
                 capture_card.raise();
+                group_photo_card.raise();
+                want_to_play_card.raise();
                 pointer.raise();
                 corner.raise();
             }
@@ -238,7 +255,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             &pill,
             &video_badge,
             &translations,
-            &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref()],
+            &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref()],
         );
         panels.video_badge_visibility(&snap, video_badge.presented_for(&snap));
         let Some(window) = shown_on else {
@@ -249,6 +266,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             notice.hide();
             gun_card.hide();
             capture_card.hide();
+            group_photo_card.hide();
+            want_to_play_card.hide();
             // The parts of menus that closed are kept for a while; with the game behind another window nothing else comes by to let them go.
             panels.let_go(turn);
             pill.show(None, pos2(0.0, 0.0), vec2(0.0, 0.0));
@@ -402,7 +421,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // VRChat's own frame with ours laid over it: never the screen, which may hold another program's window or a notification by then
             // (verify2-r15 blocker 2). No frame within half a second: no picture.
             let picture = if crate::mismatch::switches(&snap.settings).picture {
-                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
+                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(group_photo_card.window.as_ref()).chain(want_to_play_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
                 report_picture(window, origin, size, &ours)
             } else {
                 None
@@ -481,13 +500,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             };
             let key = keys.card_digit(card_keys && alt);
             // Over VRChat's wheel, the pointer that Left Alt gives presses a card it is on (its buttons are kept from the game).
-            let pointed = pointer.at().filter(|p| gun_card.covers(*p) || capture_card.covers(*p) || notice.covers(*p));
+            let pointed = pointer.at().filter(|p| gun_card.covers(*p) || capture_card.covers(*p) || group_photo_card.covers(*p) || want_to_play_card.covers(*p) || notice.covers(*p));
             let pointer_clicks = if pointed.is_some() { pointer.take_buttons() } else { Vec::new() };
             let input = |own: Vec<bool>| match pointed {
                 Some(p) => super::desk_notice::Input { clicks: pointer_clicks.clone(), cursor: (p.x.round() as i32, p.y.round() as i32), key },
                 None => super::desk_notice::Input { clicks: own, cursor: cursor_at(), key },
             };
-            let gun = snap.avatar_gun.card.as_ref().filter(|c| c.up(crate::controller::unix_ms()));
+            let now_ms = crate::controller::unix_ms();
+            let gun = snap.avatar_gun.card.as_ref().filter(|c| c.up(now_ms));
             if gun_card.update(&backend, gun, &room, &input(gun_clicks), turn) {
                 clicks.play();
             }
@@ -499,7 +519,21 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if capture_card.update(&backend, capture.as_ref(), &room, &input(capture_clicks), turn) {
                 clicks.play();
             }
-            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none()), &room, &input(notice_clicks), turn) {
+            let group_photo = snap.social_notice.group_photo.as_ref().filter(|c| c.up(now_ms) && gun.is_none() && capture.is_none());
+            if let Some(c) = group_photo {
+                crate::social_notice_ui::prime_art(&c.group_icon, None, &backend, &snap);
+            }
+            if group_photo_card.update(&backend, group_photo, &room, &input(group_photo_clicks), turn) {
+                clicks.play();
+            }
+            let want_to_play = snap.social_notice.want_to_play.as_ref().filter(|c| c.up(now_ms) && gun.is_none() && capture.is_none() && group_photo.is_none());
+            if let Some(c) = want_to_play {
+                crate::social_notice_ui::prime_art(&c.from_icon, Some(&c.from_id), &backend, &snap);
+            }
+            if want_to_play_card.update(&backend, want_to_play, &room, &input(want_to_play_clicks), turn) {
+                clicks.play();
+            }
+            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none() && group_photo.is_none() && want_to_play.is_none()), &room, &input(notice_clicks), turn) {
                 clicks.play();
             }
         }

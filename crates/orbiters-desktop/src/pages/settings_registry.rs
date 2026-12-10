@@ -355,12 +355,12 @@ pub static ENTRIES: &[Entry] = &[
         .needs("appearance.background", appearance::needs_picture)
         .controls(&[mark("Change picture"), mark("Remove")]),
     // N4N0 companion.
-    e("n4n0.enabled", N4n0, "N4N0", "N4N0", mark("The panel, the AFK message, carried and held parameters, saved videos."), mark("on off enable disable companion bot")).controls(&["n4n0-enabled"]),
+    e("n4n0.enabled", N4n0, "N4N0", "N4N0", mark("The panel, the AFK message, held parameters, saved videos."), mark("on off enable disable companion bot")).controls(&["n4n0-enabled"]),
     e("n4n0.show-bot", N4n0, "N4N0", mark("Show N4N0"), mark("The bot beside your head, its beams and its panel, for everyone around. Off, N4N0's menu still opens, before your eyes as ever. Show N4N0 in your Action Menu does the same."), mark("bot hide visible beams")).controls(&["n4n0-bot"]),
     e("n4n0.afk", N4n0, "N4N0", mark("AFK message"), mark("While VRChat says you are away, the panel tells people around you."), mark("away AFK status message text")).controls(&["n4n0-afk"]),
     e("n4n0.afk-message", N4n0, "N4N0", mark("Message"), mark("What the panel says while you are away."), mark("away AFK text words"))
         .needs("n4n0.afk", |s| (!s.settings.n4n0.afk_message_enabled).then_some(mark("Shown when AFK message is on"))).controls(&["n4n0-afk-text", mark("Save")]),
-    e("n4n0.keep-pose", N4n0, "N4N0", mark("Keep my pose"), mark("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it."), mark("GoGoLoco WetCat Nirvash locomotion height float carry avatar change")).controls(&["n4n0-carry"]),
+    e("n4n0.keep-pose", N4n0, mark("Pose across avatars"), mark("Keep sitting / laying state across avatar switch"), mark("Carries your pose and height over VRChat OSC when you switch avatars, without needing N4N0 on the avatar. Exact on the same locomotion system, and matched to the closest pose and height across GoGo Loco, WetCat and Nirvash."), mark("GoGoLoco WetCat Nirvash Lastation locomotion height float carry avatar change OSC")).controls(&["n4n0-carry"]),
     e("n4n0.controller-input", N4n0, "N4N0", mark("Controller input"), mark("Your touchpads and sticks reach avatars made to use N4N0's input parameters (Orbiters Toolkit's README tells creators how)."), mark("touchpad stick joystick parameters")).controls(&["n4n0-controller-input"]),
     e("n4n0.panel-speed", N4n0, "N4N0", mark("Panel speed"), mark("Time between two blocks of text. Faster than 250 ms, people around you miss blocks."), mark("text speed delay")).controls(&["n4n0-test-step"]),
     e("n4n0.held", N4n0, "N4N0", ROW_HELD, mark("Parameters N4N0 puts back whenever VRChat or a world resets them."), mark("pin hold parameter let go")),
@@ -406,7 +406,7 @@ pub static ENTRIES: &[Entry] = &[
         .gate(Gate::Reading)
         .controls(&["footprint-translation"]),
     e("n4n0.footprint-assistant", N4n0, mark("Footprint"), mark("AI assistant"), mark("Its speech recognition, N4N0's ears: off ends it and gives its memory back. A download of its speech models goes on until it ends or is cancelled."), mark("free memory speech recognition ears unload RAM")).controls(&["footprint-assistant"]),
-    e("n4n0.live", N4n0, mark("Live"), mark("Live"), mark("N4N0 beside VRChat, every second, over the last five minutes"), mark("frame time FPS graph CPU GPU processor graphics card live"))
+    e("n4n0.live", N4n0, mark("Live"), mark("Live"), mark("N4N0 beside VRChat, every second, over the last five minutes"), mark("frame time FPS graph CPU GPU processor graphics card memory RAM live"))
         .whole()
         .controls(&["n4n0-live-view"]),
     e("n4n0.testing", N4n0, mark("Testing"), mark("Testing"), mark("Hold N4N0 in one state, as everyone sees it, or play them all, two seconds each. Automatic follows what N4N0 is doing."), mark("states panel text away diagnostics touch"))
@@ -422,13 +422,21 @@ pub static ENTRIES: &[Entry] = &[
     e("voice.sounds-sent", Voice, SOUNDS, super::settings_sounds::SENT, super::settings_sounds::SENT_ABOUT, SOUND_WORDS).controls(&["sounds-sent", "sounds-play-sent", mark("Play")]),
     e("voice.sounds-message", Voice, SOUNDS, super::settings_sounds::MESSAGE, super::settings_sounds::MESSAGE_ABOUT, SOUND_WORDS).controls(&["sounds-message", "sounds-play-message", mark("Play")]),
     e("voice.sounds-boop", Voice, SOUNDS, super::settings_sounds::BOOP, super::settings_sounds::BOOP_ABOUT, SOUND_WORDS).controls(&["sounds-boop", "sounds-play-boop", mark("Play")]),
+    e("voice.sounds-group-photo", Voice, SOUNDS, super::settings_sounds::GROUP_PHOTO, super::settings_sounds::GROUP_PHOTO_ABOUT, SOUND_WORDS).controls(&["sounds-group-photo", "sounds-play-group-photo", mark("Play")]),
+    e("voice.sounds-want-to-play", Voice, SOUNDS, super::settings_sounds::WANT_TO_PLAY, super::settings_sounds::WANT_TO_PLAY_ABOUT, SOUND_WORDS).controls(&["sounds-want-to-play", "sounds-play-want-to-play", mark("Play")]),
     e("voice.sounds-other", Voice, SOUNDS, super::settings_sounds::OTHER, super::settings_sounds::OTHER_ABOUT, SOUND_WORDS).controls(&["sounds-other", "sounds-play-other", mark("Play")]),
     e("voice.wake", Voice, mark("N4N0's ears"), mark("Wake word"), mark("Start a sentence with “Nano” (N4N0 said aloud) and N4N0 hears it, any time. Every sentence is transcribed on this computer to find it; none is kept."), mark("Nano listen voice hands-free")).controls(&["n4n0-wake"]),
     e("voice.mute", Voice, mark("N4N0's ears"), mark("Mute VRChat while I hold Talk"), mark("The sentence for N4N0 stays out of the world."), mark("mute talk push to talk")).controls(&["n4n0-mute"]),
     e("voice.windows-mics", Voice, mark("Microphones"), mark("Microphones"), mark("Speak: the one that moves is the one hearing you. Press one to make it Windows' default."), mark("default mic input level Windows")).gate(Gate::Windows).whole().controls(&["mic-tile"]),
     // Overlay & VR.
     e("vr.wheel", Vr, CARD_AROUND, mark("Around the Action Menu's wheel"), AROUND_WHEEL, mark("Action Menu wheel ring radial overlay")).gate(Gate::Around).controls(&["orbit-wheel"]),
-    e("vr.camera", Vr, CARD_AROUND, mark("Around the camera"), mark("3D pictures, Record and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel."), mark("camera tiles 3D picture QR record")).gate(Gate::CameraTiles).controls(&["orbit-camera"]),
+    e("vr.wheel-left", Vr, CARD_AROUND, mark("Left hand ring"), WHEEL_LEFT, mark("Action Menu wheel ring radial overlay left hand"))
+        .gate(Gate::Headset)
+        .needs("vr.wheel", |s| (!s.settings.orbit.wheel).then_some(mark("Shown when Around the Action Menu's wheel is on"))).controls(&["orbit-wheel-left"]),
+    e("vr.wheel-right", Vr, CARD_AROUND, mark("Right hand ring"), WHEEL_RIGHT, mark("Action Menu wheel ring radial overlay right hand"))
+        .gate(Gate::Headset)
+        .needs("vr.wheel", |s| (!s.settings.orbit.wheel).then_some(mark("Shown when Around the Action Menu's wheel is on"))).controls(&["orbit-wheel-right"]),
+    e("vr.camera", Vr, CARD_AROUND, mark("Around the camera"), mark("3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel."), mark("camera tiles 3D picture QR manual record")).gate(Gate::CameraTiles).controls(&["orbit-camera"]),
     e("vr.camera-line-up", Vr, CARD_AROUND, mark("Lined up with VRChat's camera"), mark("Line the camera's tools up with VRChat's camera in VR, or go back to what Orbiters measured, for the avatar you wear."), mark("align calibrate offset camera tools corners reset avatar"))
         .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&[mark("Line up in VR"), mark("Reset lining up")]),
@@ -589,6 +597,8 @@ pub const AROUND_WHEEL: &str = if cfg!(target_os = "macos") {
 } else {
     mark("Orbiters around VRChat's own wheel, with it, whatever N4N0's menu does: opened with R in desktop mode, or by holding the menu button in VR.")
 };
+pub const WHEEL_LEFT: &str = mark("N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.");
+pub const WHEEL_RIGHT: &str = mark("N4N0's tools around the Action Menu you open with your right hand in VR. Off, VRChat's Action Menu opens there as usual, without them.");
 pub const WHEEL_PICK: &str = mark("VRChat holds the mouse while its wheel is open, and a click presses its own slice. A tool lit past the wheel's edge opens with one notch of the scroll wheel, or when you rest on it; back inside the edge, nothing does.");
 pub const WHEEL_HOLD: &str = mark("How long VRChat's menu button is held for its Action Menu (the wheel) rather than its Quick Menu. VRChat publishes no figure: if the wheel's tiles show when VRChat opened its Quick Menu, raise it; the other way round, lower it.");
 pub const WHEEL_REST: &str = mark("A ring round the pointer closes meanwhile. Any movement starts it again.");

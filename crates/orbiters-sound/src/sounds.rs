@@ -9,7 +9,10 @@
 //! other notification: "notch", pitch +6.5, tone −0.1, length 1.26×, space +0.53, variation 100 %, volume −2.5 dB, echo
 //! 180 ms, feedback 11 %, mix 58 %, tone −100 %).
 
-use crate::synth::{render_tuned, Echo, Envelope, Filter, FilterKind, Layer, Ramp, Recipe, Reverb, Sound, Source, Tune, Wave};
+//! Batch 1211 (social): two more Sound Lab sounds — [`GROUP_PHOTO`] ("confetti") and [`WANT_TO_PLAY`] ("stardust",
+//! pitch −3, tone +1, echo time 0.46 s, chorus mix 0.75 / rate 0.6 Hz / depth 0.87).
+
+use crate::synth::{render_tuned, Chorus, Echo, Envelope, Filter, FilterKind, Layer, Ramp, Recipe, Reverb, Sound, Source, Tune, Wave};
 
 const BELL: &[(f64, f64, f64)] = &[(1.0, 1.0, 1.0), (2.0, 0.08, 0.55), (3.0, 0.02, 0.35)];
 const PLAIN: &[(f64, f64, f64)] = &[(1.0, 1.0, 1.0)];
@@ -21,6 +24,7 @@ const fn bell(freq: f64, at: f64, gain_db: f64, decay: f64) -> Layer {
         gain_db,
         env: Envelope { attack: 0.004, rise: None, decay, curve: 6.0 },
         filters: &[],
+        pan: None,
     }
 }
 
@@ -40,6 +44,7 @@ pub const REVEAL: Recipe = Recipe {
             gain_db: 0.0,
             env: Envelope { attack: 1.1, rise: Some(2.1), decay: 0.12, curve: 3.0 },
             filters: &[Filter { kind: FilterKind::Lowpass, freq: Ramp::Glide { from: 400.0, to: 3800.0, time: 1.1, curve: 0.7 }, q: 0.6 }],
+            pan: None,
         },
         Layer {
             source: Source::Tone { freq: Ramp::Glide { from: 96.0, to: 58.0, time: 0.5, curve: 3.0 }, wave: Wave::Sine, partials: PLAIN },
@@ -47,6 +52,7 @@ pub const REVEAL: Recipe = Recipe {
             gain_db: -6.0,
             env: Envelope { attack: 0.006, rise: None, decay: 1.2, curve: 5.0 },
             filters: &[],
+            pan: None,
         },
         bell(293.66, 1.12, -4.0, 2.05),
         bell(440.0, 1.132, -5.5, 2.1),
@@ -98,6 +104,7 @@ pub const ROCKER: Recipe = Recipe {
                 Filter { kind: FilterKind::Bandpass, freq: Ramp::Fixed(700.0), q: 0.7 },
                 Filter { kind: FilterKind::Lowpass, freq: Ramp::Fixed(1820.0), q: 0.5 },
             ],
+            pan: None,
         },
         Layer {
             source: Source::Tone { freq: Ramp::Glide { from: 240.0, to: 190.0, time: 0.012, curve: 3.0 }, wave: Wave::Triangle, partials: PLAIN },
@@ -105,6 +112,7 @@ pub const ROCKER: Recipe = Recipe {
             gain_db: -6.0,
             env: Envelope { attack: 0.002, rise: None, decay: 0.03, curve: 6.0 },
             filters: &[Filter { kind: FilterKind::Lowpass, freq: Ramp::Fixed(1200.0), q: 0.6 }],
+            pan: None,
         },
         Layer {
             source: Source::PinkNoise,
@@ -115,6 +123,7 @@ pub const ROCKER: Recipe = Recipe {
                 Filter { kind: FilterKind::Bandpass, freq: Ramp::Fixed(1500.0), q: 0.9 },
                 Filter { kind: FilterKind::Lowpass, freq: Ramp::Fixed(3900.0), q: 0.5 },
             ],
+            pan: None,
         },
         Layer {
             source: Source::Tone { freq: Ramp::Glide { from: 820.0, to: 720.0, time: 0.01, curve: 3.0 }, wave: Wave::Sine, partials: PLAIN },
@@ -122,6 +131,7 @@ pub const ROCKER: Recipe = Recipe {
             gain_db: -14.0,
             env: Envelope { attack: 0.0015, rise: None, decay: 0.02, curve: 6.0 },
             filters: &[],
+            pan: None,
         },
     ],
 };
@@ -135,12 +145,12 @@ const fn glide(from: f64, to: f64, time: f64, curve: f64) -> Ramp {
 }
 
 const fn tone(freq: Ramp, at: f64, gain_db: f64, env: Envelope) -> Layer {
-    Layer { source: Source::Tone { freq, wave: Wave::Sine, partials: PLAIN }, at, gain_db, env, filters: &[] }
+    Layer { source: Source::Tone { freq, wave: Wave::Sine, partials: PLAIN }, at, gain_db, env, filters: &[], pan: None }
 }
 
 /// React Bits' `knock`: pink noise through a bandpass and a lowpass at 2.6 times it ("punch": no change at the default tune).
 const fn knock(at: f64, gain_db: f64, env: Envelope, filters: &'static [Filter]) -> Layer {
-    Layer { source: Source::PinkNoise, at, gain_db, env, filters }
+    Layer { source: Source::PinkNoise, at, gain_db, env, filters, pan: None }
 }
 
 const fn pass(kind: FilterKind, freq: f64, q: f64) -> Filter {
@@ -163,6 +173,7 @@ pub const GLIDE: Recipe = Recipe {
             gain_db: 0.0,
             env: Envelope { attack: 0.04, rise: Some(1.5), decay: 0.08, curve: 4.0 },
             filters: &[Filter { kind: FilterKind::Bandpass, freq: glide(1000.0, 1800.0, 0.1, 2.0), q: 0.9 }],
+            pan: None,
         },
         tone(glide(600.0, 680.0, 0.03, 3.0), 0.03, -8.0, env(0.004, 0.06, 6.0)),
     ],
@@ -204,6 +215,7 @@ pub const WINK: Recipe = Recipe {
             gain_db: -10.0,
             env: env(0.004, 0.12, 6.0),
             filters: &[],
+            pan: None,
         },
     ],
 };
@@ -221,6 +233,78 @@ pub const NOTCH: Recipe = Recipe {
         tone(glide(920.0, 780.0, 0.006, 3.0), 0.0, 0.0, env(0.0012, 0.022, 6.0)),
         knock(0.0, -14.0, env(0.0012, 0.006, 6.0), &[pass(FilterKind::Bandpass, 1350.0, 1.0), pass(FilterKind::Lowpass, 3510.0, 0.5)]),
         tone(glide(380.0, 360.0, 0.025, 3.0), 0.0, -17.0, env(0.0015, 0.02, 6.0)),
+    ],
+};
+
+const CONFETTI_SPARK: &[(f64, f64, f64)] = &[(1.0, 1.0, 1.0), (2.76, 0.024, 0.4), (5.4, 0.006, 0.22)];
+const STARDUST_CHIME: &[(f64, f64, f64)] = &[(1.0, 1.0, 1.0), (2.76, 0.05, 0.35)];
+
+const fn spark(freq: f64, at: f64, gain_db: f64, pan: f64, decay: f64) -> Layer {
+    Layer {
+        source: Source::Tone { freq: Ramp::Fixed(freq), wave: Wave::Sine, partials: CONFETTI_SPARK },
+        at,
+        gain_db,
+        env: env(0.0025, decay, 6.0),
+        filters: &[],
+        pan: Some(pan),
+    }
+}
+
+const fn chime(freq: f64, at: f64, gain_db: f64, pan: f64, attack: f64, decay: f64) -> Layer {
+    Layer {
+        source: Source::Tone { freq: Ramp::Fixed(freq), wave: Wave::Sine, partials: STARDUST_CHIME },
+        at,
+        gain_db,
+        env: env(attack, decay, 6.0),
+        filters: &[],
+        pan: Some(pan),
+    }
+}
+
+/// "confetti": a crisp pop and a scatter of panned bell sparkles (`confetti.js` in React Bits Sound Lab).
+pub const CONFETTI: Recipe = Recipe {
+    duration: 1.1,
+    seed: 254,
+    loudness_db: -17.5,
+    lowpass: 7000.0,
+    highpass: 24.0,
+    drive: 0.0,
+    reverb: Some(Reverb { mix: 0.25, decay: 0.9, predelay: 0.01, damp: 7000.0 }),
+    layers: &[
+        tone(glide(900.0, 300.0, 0.015, 3.0), 0.0, -2.0, env(0.001, 0.03, 6.0)),
+        knock(0.0, -8.0, env(0.001, 0.012, 6.0), &[pass(FilterKind::Bandpass, 1200.0, 0.6), pass(FilterKind::Lowpass, 3120.0, 0.5)]),
+        spark(1760.0, 0.3618, -10.8031, 0.7314, 0.1255),
+        spark(1318.51, 0.4546, -14.9015, -0.491, 0.09),
+        spark(1174.66, 0.3749, -15.6516, 0.0775, 0.1615),
+        spark(1318.51, 0.5967, -9.7022, 0.7824, 0.0885),
+        spark(987.77, 0.2201, -12.6418, -0.7262, 0.1199),
+        spark(1479.98, 0.5125, -15.4933, 0.4301, 0.1499),
+        spark(1318.51, 0.533, -12.5702, -0.7265, 0.0703),
+        spark(1760.0, 0.2519, -10.0146, -0.5129, 0.0633),
+        spark(880.0, 0.1756, -12.8025, -0.2189, 0.1581),
+    ],
+};
+
+/// "stardust": a warm shower of panned chimes (`stardust.js` in React Bits Sound Lab).
+pub const STARDUST: Recipe = Recipe {
+    duration: 1.8,
+    seed: 141,
+    loudness_db: -18.0,
+    lowpass: 8000.0,
+    highpass: 400.0,
+    drive: 0.0,
+    reverb: Some(Reverb { mix: 0.35, decay: 1.8, predelay: 0.01, damp: 6500.0 }),
+    layers: &[
+        chime(1046.5, 0.0219, -14.5874, 0.0101, 0.0174, 0.3864),
+        chime(1174.66, 0.0798, -11.5649, 0.1228, 0.0178, 0.5263),
+        chime(1760.0, 0.1838, -12.0228, 0.3517, 0.0189, 0.3602),
+        chime(880.0, 0.2851, -11.6225, -0.3872, 0.013, 0.3631),
+        chime(1046.5, 0.3713, -13.715, -0.0991, 0.0165, 0.4476),
+        chime(1174.66, 0.5157, -12.2489, 0.4961, 0.0126, 0.498),
+        chime(1046.5, 0.6233, -17.0964, -0.6669, 0.02, 0.3303),
+        chime(1318.51, 0.7365, -17.1522, -0.0364, 0.0177, 0.4837),
+        chime(1046.5, 0.8794, -18.5495, 0.6905, 0.0127, 0.41),
+        chime(1046.5, 1.0, -19.0983, 0.2567, 0.0171, 0.3607),
     ],
 };
 
@@ -258,9 +342,25 @@ pub const BOOP: Notification = Notification { recipe: &WINK, tune: Tune::DEFAULT
 /// Any other notification: "notch" as Enzo tuned it.
 pub const OTHER: Notification = Notification {
     recipe: &NOTCH,
-    tune: Tune { pitch: 6.5, tone: -0.1, length: 1.26, space: 0.53, echo: Some(Echo { time: 0.18, feedback: 0.11, mix: 0.58, tone: -1.0 }) },
+    tune: Tune { pitch: 6.5, tone: -0.1, length: 1.26, space: 0.53, echo: Some(Echo { time: 0.18, feedback: 0.11, mix: 0.58, tone: -1.0 }), chorus: None },
     volume_db: -2.5,
     variation: 1.0,
+};
+/// A group photo announcement received: "confetti".
+pub const GROUP_PHOTO: Notification = Notification { recipe: &CONFETTI, tune: Tune::DEFAULT, volume_db: 0.0, variation: 0.0 };
+/// A "want to play with you" ping received: "stardust" with pitch −3, tone +1, echo time 0.46 s, chorus mix 0.75 / rate 0.6 Hz / depth 0.87.
+pub const WANT_TO_PLAY: Notification = Notification {
+    recipe: &STARDUST,
+    tune: Tune {
+        pitch: -3.0,
+        tone: 1.0,
+        length: 1.0,
+        space: 0.0,
+        echo: Some(Echo { time: 0.46, feedback: 0.35, mix: 0.25, tone: 0.0 }),
+        chorus: Some(Chorus { mix: 0.75, rate: 0.6, depth: 0.87 }),
+    },
+    volume_db: 0.0,
+    variation: 0.0,
 };
 
 #[cfg(test)]
@@ -339,5 +439,22 @@ mod tests {
     #[test]
     fn rendering_is_deterministic() {
         assert_eq!(render(&ROCKER, 48_000).frames, render(&ROCKER, 48_000).frames);
+    }
+
+    #[test]
+    fn group_photo_and_want_to_play_render_cleanly_in_stereo() {
+        for (name, n, min_s, max_s) in [
+            ("group_photo", GROUP_PHOTO, 0.8, 2.5),
+            ("want_to_play", WANT_TO_PLAY, 1.5, 6.0),
+        ] {
+            let s = n.render(48_000);
+            assert!(s.frames.iter().all(|f| f[0].is_finite() && f[1].is_finite()), "{name}: non-finite sample");
+            let (peak, rms) = stats(&s);
+            assert!(peak <= 0.90 && peak > 0.05 && rms > 0.002, "{name}: peak {peak} rms {rms}");
+            assert!(s.seconds() >= min_s && s.seconds() <= max_s, "{name}: {} s", s.seconds());
+            let stereo_diff = s.frames.iter().map(|f| (f[0] - f[1]).abs()).fold(0f32, f32::max);
+            assert!(stereo_diff > 0.01, "{name}: expected genuine stereo spread, got {stereo_diff}");
+            assert_eq!(s.frames, n.render(48_000).frames, "{name}: must be deterministic");
+        }
     }
 }

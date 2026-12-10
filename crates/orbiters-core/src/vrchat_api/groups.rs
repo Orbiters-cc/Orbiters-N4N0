@@ -106,6 +106,17 @@ pub struct Posts {
     pub total: Option<u32>,
 }
 
+/// An active instance of a VRChat group (`GET /groups/{g}/instances`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupInstance {
+    pub location: String,
+    pub world_id: String,
+    pub world_name: String,
+    pub world_picture: String,
+    pub instance_id: String,
+    pub member_count: u32,
+}
+
 /// A page of the account's own pictures and how many entries VRChat gave.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inventory {
@@ -490,7 +501,7 @@ pub fn role_update_body(change: &RoleChange) -> String {
 pub fn post_create_body(draft: &PostDraft) -> String {
     let mut m = Map::new();
     m.insert("title".into(), json!(draft.title.trim()));
-    m.insert("text".into(), json!(draft.text.trim()));
+    m.insert("text".into(), json!(draft.wire_text()));
     m.insert("visibility".into(), json!(draft.visibility.wire()));
     m.insert("sendNotification".into(), json!(draft.send_notification));
     let roles = draft.audience();
@@ -789,6 +800,39 @@ impl Client {
             (None, None) => list.len() >= EVENTS_PAGE,
         };
         Ok(Events { raw: list.len(), more: more && !list.is_empty(), items: list.iter().take(EVENTS_PAGE).filter_map(parse_event).collect() })
+    }
+
+    /// `GET G/instances`: active instances of a group, sorted by largest member count first.
+    pub fn group_instances(&mut self, group: &str) -> GroupResult<Vec<GroupInstance>> {
+        let path = Self::group_path(group)?;
+        let v = self.group_read(&format!("{path}/instances"))?;
+        let list = v.as_array().ok_or(Failure::BadAnswer)?;
+        let mut out: Vec<GroupInstance> = list
+            .iter()
+            .take(100)
+            .filter_map(|item| {
+                let loc = s(item, "location");
+                let world = item.get("world").unwrap_or(&Value::Null);
+                let (world_id, instance_id) = match loc.split_once(':') {
+                    Some((w, i)) => (w.to_string(), i.to_string()),
+                    None => (s(world, "id"), s(item, "instanceId")),
+                };
+                if !crate::vrchat_launch::is_destination(&world_id, &instance_id) {
+                    return None;
+                }
+                let location = format!("{world_id}:{instance_id}");
+                Some(GroupInstance {
+                    location,
+                    world_id,
+                    world_name: s(world, "name"),
+                    world_picture: https(world, "thumbnailImageUrl"),
+                    instance_id,
+                    member_count: count(item, "memberCount").unwrap_or(0),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| b.member_count.cmp(&a.member_count));
+        Ok(out)
     }
 
     /// `GET G/posts?n&offset`: `{posts,total}`.
@@ -1490,5 +1534,34 @@ mod tests {
             next(&rx);
             assert_eq!(c.group_roles(G), Err(Failure::Unavailable), "a read that drops is just unavailable");
         }
+    }
+
+    #[test]
+    fn post_create_body_appends_group_photo_marker_and_group_instances_sort_largest_first() {
+        let draft = PostDraft {
+            title: "Group shot".into(),
+            text: "Come to the rooftop!".into(),
+            send_notification: true,
+            group_photo: true,
+            ..Default::default()
+        };
+        let body: Value = serde_json::from_str(&post_create_body(&draft)).unwrap();
+        assert_eq!(body["text"].as_str(), Some("Come to the rooftop! [Group photo]"));
+        assert_eq!(body["sendNotification"].as_bool(), Some(true));
+
+        let w = "wrld_00000000-0000-4000-8000-000000000001";
+        let (mut c, _) = mock_signed_in(vec![raw_response(
+            200,
+            &json!([
+                {"location": format!("{w}:100~group({G})~groupAccessType(members)~region(eu)"), "memberCount": 4, "world": {"id": w, "name": "Rooftop", "thumbnailImageUrl": "https://api.vrchat.cloud/api/1/file/file_1/1/file"}},
+                {"location": format!("{w}:200~group({G})~groupAccessType(plus)~region(us)"), "memberCount": 18, "world": {"id": w, "name": "Main Hall", "thumbnailImageUrl": "https://api.vrchat.cloud/api/1/file/file_2/1/file"}},
+                {"location": "bad-location", "memberCount": 99}
+            ]).to_string(),
+        )]);
+        let instances = c.group_instances(G).unwrap();
+        assert_eq!(instances.len(), 2);
+        assert_eq!(instances[0].member_count, 18);
+        assert_eq!(instances[0].world_name, "Main Hall");
+        assert_eq!(instances[1].member_count, 4);
     }
 }

@@ -2,7 +2,7 @@
 //! Lab's own renders: `cargo run -p orbiters-sound --example notification_sounds -- <folder>`. The app computes the same
 //! samples at start (`orbiters_sound::sounds`); these files are not shipped.
 
-use orbiters_sound::sounds::{BOOP, MESSAGE, OTHER, SENT};
+use orbiters_sound::sounds::{BOOP, GROUP_PHOTO, MESSAGE, OTHER, SENT, WANT_TO_PLAY};
 use std::io::Write;
 
 fn wav(path: &std::path::Path, sound: &orbiters_sound::Sound) -> std::io::Result<()> {
@@ -27,7 +27,14 @@ fn wav(path: &std::path::Path, sound: &orbiters_sound::Sound) -> std::io::Result
 fn main() -> std::io::Result<()> {
     let out = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "notification-sounds".into()));
     std::fs::create_dir_all(&out)?;
-    for (name, n) in [("sent-glide", SENT), ("message-clasp", MESSAGE), ("boop-wink", BOOP), ("other-notch-tuned", OTHER)] {
+    for (name, n) in [
+        ("sent-glide", SENT),
+        ("message-clasp", MESSAGE),
+        ("boop-wink", BOOP),
+        ("other-notch-tuned", OTHER),
+        ("group-photo-confetti", GROUP_PHOTO),
+        ("want-to-play-stardust", WANT_TO_PLAY),
+    ] {
         let s = n.render(48_000);
         let peak = s.frames.iter().flat_map(|f| f.iter()).fold(0f32, |m, v| m.max(v.abs()));
         let path = out.join(format!("{name}.wav"));

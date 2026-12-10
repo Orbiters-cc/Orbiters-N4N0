@@ -73,6 +73,10 @@ pub enum Face {
     Watch,
     /// A 3D picture just taken, with its shares (`crate::overlay::offer_card`, batch 1201 B round 2): the world notice's place.
     Capture,
+    /// A larger group photo announcement card (`crate::social_notice_ui`, batch 1211): bottom center.
+    GroupPhoto,
+    /// A "Want to play with you" card (`crate::social_notice_ui`, batch 1211): bottom center.
+    WantToPlay,
 }
 
 impl Face {
@@ -84,6 +88,8 @@ impl Face {
             Face::Gun { tall: false, .. } => (crate::avatar_gun_ui::VR_PX, crate::avatar_gun_ui::VR_WIDTH_M),
             Face::Gun { tall: true, .. } => (crate::avatar_gun_ui::VR_TALL_PX, crate::avatar_gun_ui::VR_WIDTH_M),
             Face::Capture => (crate::overlay::offer_card::VR_PX, crate::overlay::offer_card::VR_WIDTH_M),
+            Face::GroupPhoto => (crate::social_notice_ui::GROUP_VR_PX, crate::social_notice_ui::GROUP_VR_WIDTH_M),
+            Face::WantToPlay => (crate::social_notice_ui::PLAY_VR_PX, crate::social_notice_ui::PLAY_VR_WIDTH_M),
             _ => (VR_PX, VR_WIDTH_M),
         }
     }
@@ -96,6 +102,8 @@ impl Face {
                 let s = crate::world_notice::VR_SPOT;
                 (s.distance, s.below, s.right)
             }
+            Face::GroupPhoto => crate::social_notice_ui::GROUP_VR_SPOT,
+            Face::WantToPlay => crate::social_notice_ui::PLAY_VR_SPOT,
             _ => (DISTANCE_M, BELOW_M, 0.0),
         }
     }
@@ -218,7 +226,7 @@ impl Prompt {
                 Face::KeepOpen { seconds } => crate::window_rest::paint_band(p, hover, left, seconds),
                 Face::World { earns_one, on, .. } => crate::world_notice::paint_vr(p, earns_one, on),
                 // Painted with their cards ([`Prompt::paint_with`]).
-                Face::Gun { .. } | Face::Watch | Face::Capture => {}
+                Face::Gun { .. } | Face::Watch | Face::Capture | Face::GroupPhoto | Face::WantToPlay => {}
             });
         }
         let px = self.px;

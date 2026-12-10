@@ -31,6 +31,62 @@ pub struct Status {
     /// Each person's Orbiters messages the person has not seen yet.
     #[serde(default)]
     pub unread: BTreeMap<String, usize>,
+    /// "Want to play with you" signals for the account on show (batch 1211).
+    #[serde(default)]
+    pub play_intents: PlayIntents,
+}
+
+/// One active "Want to play with you" signal (sent or received).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayIntent {
+    /// The friend's VRChat user id (`usr_…`).
+    pub vrchat_id: String,
+    /// Unix seconds when it was last activated/refreshed (determines the 7d full + 30d fade curve).
+    pub set_at: i64,
+}
+
+/// "Want to play with you" state for the current VRChat account (`controller::social_messages`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayIntents {
+    /// Signed in to Orbiters with a proven linked VRChat account and the server answered.
+    pub open: bool,
+    /// Friends who want to play with you (not dismissed, not expired), newest first.
+    pub received: Vec<PlayIntent>,
+    /// Friends you clicked "Want to play with you" for (not expired), newest first.
+    pub sent: Vec<PlayIntent>,
+    /// Mutual VRChat friends who have Orbiters - N4N0 with an Orbiters account and a proven linked VRChat account.
+    pub eligible: std::collections::BTreeSet<String>,
+    /// Friend id currently in flight (set/stop/dismiss), if any.
+    pub busy: Option<String>,
+    /// Short error from the last action, if any.
+    pub error: Option<String>,
+}
+
+impl PlayIntents {
+    /// Whether the "Want to play with you" button should be shown for `vrchat_id`.
+    /// Only true when both accounts have Orbiters - N4N0 with a proven linked VRChat account and the friend is not a service account.
+    pub fn is_eligible(&self, vrchat_id: &str) -> bool {
+        self.open && !orbiters_core::service_accounts::is_service(vrchat_id) && self.eligible.contains(vrchat_id)
+    }
+
+    /// The active sent intent toward `vrchat_id` at `now` (if any, brightness > 0).
+    pub fn sent_to(&self, vrchat_id: &str, now: i64) -> Option<(&PlayIntent, f32)> {
+        self.sent.iter().find(|p| p.vrchat_id == vrchat_id).and_then(|p| {
+            let b = orbiters_core::social::play_intent_brightness(p.set_at, now);
+            (b > 0.0).then_some((p, b))
+        })
+    }
+
+    /// Active received intents at `now` (brightness > 0), keeping newest-first order.
+    pub fn active_received(&self, now: i64) -> Vec<(&PlayIntent, f32)> {
+        self.received
+            .iter()
+            .filter_map(|p| {
+                let b = orbiters_core::social::play_intent_brightness(p.set_at, now);
+                (b > 0.0).then_some((p, b))
+            })
+            .collect()
+    }
 }
 
 /// Where Orbiters messages stand (`controller::social_messages`). Nothing of them shows while `open` is false.

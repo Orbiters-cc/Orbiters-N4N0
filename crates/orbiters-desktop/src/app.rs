@@ -72,6 +72,8 @@ pub struct App {
     rest_card: crate::window_rest::card::Card,
     /// "Restart N4N0?" while it would interrupt something (`crate::restart_ask`).
     restart_ask: Option<crate::restart_ask::Ask>,
+    /// Measures the window's own frame work time only while Settings › N4N0 companion's Live graph is visible.
+    live_meter: crate::perf::live::LiveMeter,
 }
 
 /// How long a heavy part of a page (the 3D view) stays while the window shows other pages ([`App::let_go_of_unseen`]): a
@@ -156,6 +158,7 @@ impl App {
             #[cfg(windows)]
             rest_card: Default::default(),
             restart_ask: None,
+            live_meter: crate::perf::live::LiveMeter::new(std::time::Instant::now()),
         }
     }
 
@@ -545,6 +548,27 @@ impl App {
             pictures.get(&ctx, &crate::worlds::Picture::Avatar { scope, avatar_id: c.avatar_id.clone(), url: c.thumbnail.clone() }).map(|t| t.id())
         });
         crate::avatar_gun_ui::window(&ctx, &self.ctl, gun_card, lift, picture);
+        let lift = lift + gun_card.map_or(0.0, |c| crate::avatar_gun_ui::size(c).y * 1.1 + 12.0);
+        // Group photo announcement & "Want to play with you" cards (batch 1211), plus author auto-invite status bar.
+        let now_ms = crate::controller::unix_ms();
+        let gp_card = snap.social_notice.group_photo.as_ref().filter(|c| c.up(now_ms));
+        let wtp_card = snap.social_notice.want_to_play.as_ref().filter(|c| c.up(now_ms));
+        let auto_inv = snap.social_notice.auto_invite.as_ref().filter(|a| a.active(now_ms));
+        let gp_pic = gp_card.filter(|c| !c.group_icon.is_empty()).and_then(|c| {
+            let scope = crate::controller::vrchat_data::Scope::of(&snap);
+            let pictures = self.gun_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.ctl.clone())));
+            pictures.get(&ctx, &crate::worlds::Picture::Profile { scope, url: c.group_icon.clone(), user: None }).map(|t| t.id())
+        });
+        let wtp_pic = wtp_card.filter(|c| !c.from_icon.is_empty()).and_then(|c| {
+            let scope = crate::controller::vrchat_data::Scope::of(&snap);
+            let pictures = self.gun_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.ctl.clone())));
+            pictures.get(&ctx, &crate::worlds::Picture::Profile { scope, url: c.from_icon.clone(), user: Some(c.from_id.clone()) }).map(|t| t.id())
+        });
+        let (_, open_social) = crate::social_notice_ui::window(&ctx, &self.ctl, gp_card, gp_pic, wtp_card, wtp_pic, auto_inv, lift);
+        if let Some(user_id) = open_social {
+            self.set_page(Page::Social, anim::time(&ctx));
+            self.social.pick(pages::social::Conv::Person(user_id));
+        }
         if splash_on {
             splash(&ctx, full, splash_t);
         }
@@ -1162,7 +1186,7 @@ fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: wid
     let p = ui.painter();
     let row = Rect::from_min_size(top_left, vec2(width, 40.0));
     widgets::status_dot(p, pos2(row.left() + 15.0, row.center().y), tone, tone == widgets::Tone::Ok);
-    widgets::text(p, pos2(row.left() + 30.0, row.center().y - 8.0), Align2::LEFT_CENTER, &Txt::caps(label));
+    widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y - 8.0), Align2::LEFT_CENTER, &Txt::new(label, 12.0).weight(weight::MEDIUM).color(theme::fg_3()), width - 40.0);
     widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y + 8.0), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2()), width - 40.0);
 }
 
@@ -1333,6 +1357,11 @@ impl eframe::App for App {
                     self.sessions.gallery_mut().open_share_to(ctx, entry);
                     bring_to_front(ctx);
                 }
+            } else if let Some(user_id) = page.strip_prefix("social-user:") {
+                // "Open in Social" from a "Want to play with you" card: open the Social tab on that friend.
+                self.set_page(Page::Social, anim::time(ctx));
+                self.social.pick(pages::social::Conv::Person(user_id.to_string()));
+                bring_to_front(ctx);
             } else if let Some(name) = crate::controller::assistant::window_page(&page) {
                 // N4N0's assistant opened one of the window's pages (REQUEST20 6).
                 if self.go_named(name, anim::time(ctx)) {
@@ -1370,8 +1399,15 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let start = std::time::Instant::now();
         self.draw(ui);
         orbiters_ui::autoscroll::paint(ui.ctx());
+        let now = std::time::Instant::now();
+        self.live_meter.turn(now.saturating_duration_since(start));
+        let ctl = &self.ctl;
+        if let Some(turns) = self.live_meter.take("window", now, || ctl.view().footprint.live) {
+            ctl.perf_live(turns);
+        }
     }
 
     /// A drag out of the window asked for in the last frame (Photos & captures' cards) runs here, once that frame is on

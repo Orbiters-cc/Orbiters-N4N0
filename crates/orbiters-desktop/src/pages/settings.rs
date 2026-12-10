@@ -285,7 +285,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 
     let page = ui.max_rect();
-    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, 72.0));
+    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, super::HEADING_SOLO_H));
     // Room for the longest name, its icon and a count of results.
     let longest = groups.iter().map(|g| widgets::text_size(ui, &Txt::new(g.title(), 13.5).weight(weight::MEDIUM)).x).fold(0.0, f32::max);
     let side_w = (longest + 42.0 + 14.0 + 36.0).clamp(SIDE_MIN, SIDE_MAX);
@@ -295,7 +295,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let content_top = if side { head.bottom() + 20.0 } else { tabs_r.bottom() + 36.0 };
     let content_left = if side { head.left() + side_w + SIDE_GAP } else { head.left() };
     let search_w = (head.width() * 0.48).clamp(220.0, 400.0);
-    let search_r = Rect::from_min_size(pos2(head.right() - search_w, head.bottom() - 40.0), vec2(search_w, 40.0));
+    let search_r = Rect::from_min_size(pos2(head.right() - search_w, head.center().y - 20.0), vec2(search_w, 40.0));
 
     // The search: Ctrl (⌘) K takes the keys there; while it has them, the arrows move along the results, Enter opens
     // one and Escape clears it (the website's keys).
@@ -363,7 +363,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     super::under_top(&su, cx, "settings", from, content_top - 6.0);
 
     // Above what scrolls: the heading, the search, the sub-tabs.
-    super::heading_in(ui, head, tr("Preferences"), tr("Settings"), None, head.width() - search_w - 24.0);
+    super::heading_in(ui, head, tr("Settings"), None, head.width() - search_w - 24.0);
     let mut su = ui.new_child(UiBuilder::new().max_rect(search_r).id_salt("settings-search"));
     let resp = widgets::search_field_clearable(&mut su, "settings-search-field", &mut state.query, tr("Search every setting…"), search_w);
     state.search_id = Some(resp.id);
@@ -869,15 +869,18 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             }
         }
         Group::N4n0 => {
-            apply |= place(&mut m, c, 1, "N4N0", |ui| super::settings_n4n0::n4n0_card(ui, cx, 1, base, draft, &mut state.texts));
-            apply |= place(&mut m, c, 2, mark("N4N0's menu"), |ui| super::settings_n4n0::menu_card(ui, cx, 2, draft));
-            apply |= place(&mut m, c, 3, mark("Calls"), |ui| super::settings_n4n0::calls_card(ui, cx, 3, draft));
+            // Footprint (memory switches) and Live (N4N0 vs VRChat graphs) first so they are in view at the top of the page.
+            apply |= super::n4n0::usage_cards(&mut m, cx, &mut state.n4n0, 1, c, draft);
+            apply |= place(&mut m, c, 3, "N4N0", |ui| super::settings_n4n0::n4n0_card(ui, cx, 3, base, draft, &mut state.texts));
+            apply |= place(&mut m, c, 4, mark("Pose across avatars"), |ui| super::settings_n4n0::pose_carry_card(ui, cx, 4, draft));
+            apply |= place(&mut m, c, 5, mark("N4N0's menu"), |ui| super::settings_n4n0::menu_card(ui, cx, 5, draft));
+            apply |= place(&mut m, c, 6, mark("Calls"), |ui| super::settings_n4n0::calls_card(ui, cx, 6, draft));
             // Only once a gun changed this avatar (its notice said so): it comes in then with its entrance, under the others.
             if open_here(cx).lets(registry::Gate::AvatarGunChanged) {
-                apply |= place(&mut m, c, 4, super::avatar_gun::TITLE, |ui| super::settings_n4n0::avatar_gun_card(ui, cx, 4, draft));
+                apply |= place(&mut m, c, 7, super::avatar_gun::TITLE, |ui| super::settings_n4n0::avatar_gun_card(ui, cx, 7, draft));
             }
             // What the N4N0 tab showed, under the settings (batch 1201 D: the tab is Social now).
-            apply |= super::n4n0::cards(&mut m, cx, &mut state.n4n0, 4, c, draft);
+            super::n4n0::cards(&mut m, cx, &mut state.n4n0, 7, c);
         }
         Group::Voice => {
             apply |= place(&mut m, c, 1, mark("Assistant"), |ui| super::settings_n4n0::assistant_card(ui, cx, 1, draft));
@@ -2409,6 +2412,16 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     widgets::field(ui, tr("Around the Action Menu's wheel"), Some(tr(registry::AROUND_WHEEL)), 48.0, |ui| {
         apply |= widgets::toggle(ui, "orbit-wheel", &mut orbit.wheel);
     });
+    if here.vr_overlay && orbit.wheel {
+        widgets::separator(ui);
+        widgets::field(ui, tr("Left hand ring"), Some(tr(registry::WHEEL_LEFT)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "orbit-wheel-left", &mut orbit.wheel_left);
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Right hand ring"), Some(tr(registry::WHEEL_RIGHT)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "orbit-wheel-right", &mut orbit.wheel_right);
+        });
+    }
     if orbiters_core::here::camera_frames() {
         orbit_camera(ui, snap, orbit, &mut apply);
     }
@@ -2516,7 +2529,7 @@ fn orbit_now(snap: &Snapshot) -> (Option<String>, Option<crate::state::OrbitNeed
 /// The tiles around VRChat's camera.
 fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::settings::OrbitSettings, apply: &mut bool) {
     widgets::separator(ui);
-    widgets::field(ui, tr("Around the camera"), Some(tr("3D pictures, Record and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.")), 48.0, |ui| {
+    widgets::field(ui, tr("Around the camera"), Some(tr("3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.")), 48.0, |ui| {
         *apply |= widgets::toggle(ui, "orbit-camera", &mut orbit.camera_tiles);
     });
     // Both are the headset's alone (`vr.rs`): on a Mac, which has no headset overlay, a press would wait for ever.

@@ -54,9 +54,11 @@ use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CON
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_LMENU};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
-    LoadCursorW, PeekMessageW, RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowThreadProcessId, IsIconic, IsWindow, LoadCursorW, PeekMessageW, RegisterClassW, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 /// A turn of the loop with nothing showing: Esc and R are looked at, with the game in front, and nothing else happens.
@@ -90,6 +92,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut keys = Keys::default();
     let mut hints = Hints::default();
     let mut pill = Pill::default();
+    let mut video_badge = VideoBadge::default();
     let mut pointer = pointer::Pointer::default();
     let mut scroller = scroll::Scroller::default();
     let mut said: Option<OrbitStatus> = None;
@@ -165,6 +168,22 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
+        let badge_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| video_badge.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        if badge_clicks.into_iter().any(|down| down) && snap.video_rec.window_mode && matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            clicks.play();
+            backend.stop_video();
+        }
+        // Desktop window video recording excludes every Orbiters overlay window from capture via
+        // SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE), restoring WDA_NONE as soon as recording ends.
+        let exclude_capture = !snap.video_rec.from_vr
+            && snap.video_rec.window_mode
+            && snap.video_rec.state != crate::state::VideoRecState::Idle;
+        EXCLUDE_OVERLAYS.with(|c| c.set(exclude_capture));
         let found = game.find(&snap);
         // Exclusive full screen shows no other window: say so, and do nothing.
         if found.is_some() && exclusive_said.1.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
@@ -191,11 +210,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // Laid again, in order, when the layer changes or another window came between VRChat's and ours.
             let layer = (!keyboard).then_some(game);
             let changed = stack::set(layer);
-            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref()]))) {
+            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), video_badge.window.as_ref()]))) {
                 // The translations lowest: they lie on VRChat's text, under anything of ours.
                 translations.raise();
                 windows.raise_all();
                 pill.raise();
+                video_badge.raise();
                 notice.raise();
                 gun_card.raise();
                 capture_card.raise();
@@ -203,11 +223,30 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 corner.raise();
             }
         }
+        // Keep the floating desktop recording badge visible & heartbeating for desktop window recordings
+        // (both while VRChat is on screen and while minimized, hiding immediately if VRChat exits).
+        if exclude_capture && snap.vrchat.running && snap.vrchat.pid.is_some() {
+            video_badge.show(&snap, shown_on.map(|w| (client_origin(w), client_size(w))));
+        } else {
+            video_badge.hide();
+        }
+        set_all_overlays_excluded(
+            exclude_capture,
+            &windows,
+            &pointer,
+            &corner,
+            &pill,
+            &video_badge,
+            &translations,
+            &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref()],
+        );
+        panels.video_badge_visibility(&snap, video_badge.presented_for(&snap));
         // Over a menu of VRChat's or of ours nothing is read and no translation shows (the menus cover the view): as last turn found them. Our camera tools lie
         // round VRChat's camera panel, never over its picture, which is read while its Translate tile is on.
         let covered = was_menu || (!panels.is_empty() && camera_shown.is_none());
         translations.update(&snap, &backend, shown_on.map(|w| super::desk_translate::OnScreen { window: w, origin: client_origin(w), client: client_size(w), pid: snap.vrchat.pid.unwrap_or(0) }), covered, camera_shown);
         let Some(window) = shown_on else {
+            panels.video_visibility(&snap, false, false);
             corner.show(false, pos2(0.0, 0.0), vec2(0.0, 0.0), turn);
             notice.hide();
             gun_card.hide();
@@ -437,6 +476,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             }
         }
         if panels.is_empty() {
+            panels.video_visibility(&snap, false, false);
             pointer.stop();
             windows.hide_all();
             pill.show(panels.away_words(&snap), origin, size);
@@ -521,6 +561,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pointer.raise();
             corner.raise();
         }
+        panels.video_visibility(&snap, false, keyboard && windows.list.get(&Zone::CameraVideo).is_some_and(|w| w.alpha > 0 && w.presented()));
         beat(&mut meter, &backend, turn);
         camera_log.turn(turn.elapsed(), windows.painted != painted, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
         let wait = TURN.saturating_sub(turn.elapsed());
@@ -670,6 +711,29 @@ fn front_is(game: HWND) -> bool {
     // SAFETY: a plain query.
     let front = unsafe { GetForegroundWindow() };
     front == game || stack::ours(front)
+}
+
+/// Applies or restores `WDA_EXCLUDEFROMCAPTURE` across every Orbiters desktop overlay window.
+#[allow(clippy::too_many_arguments)]
+fn set_all_overlays_excluded(
+    exclude: bool,
+    windows: &Windows,
+    pointer: &pointer::Pointer,
+    corner: &Corner,
+    pill: &Pill,
+    video_badge: &VideoBadge,
+    translations: &super::desk_translate::Host,
+    cards: &[Option<&PanelWindow>],
+) {
+    for w in windows
+        .list
+        .values()
+        .chain(translations.windows())
+        .chain([pointer.window(), corner.window.as_ref(), pill.window.as_ref(), video_badge.window.as_ref()].into_iter().flatten())
+        .chain(cards.iter().copied().flatten())
+    {
+        w.set_exclude_from_capture(exclude);
+    }
 }
 
 /// Every window of ours that shows: what must lie right above VRChat's while another program has the keyboard.
@@ -1266,6 +1330,8 @@ pub(super) fn client_in_frame(window: HWND) -> (u32, u32) {
 thread_local! {
     /// What the panels' windows heard: a button going down or up, and which window.
     static MOUSE: RefCell<Vec<(bool, isize)>> = const { RefCell::new(Vec::new()) };
+    /// Whether newly created overlay `PanelWindow`s start excluded from Windows Graphics Capture (`WDA_EXCLUDEFROMCAPTURE`).
+    static EXCLUDE_OVERLAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What this thread's panel windows heard since the last call: a button going down or up, and which window
@@ -1333,12 +1399,26 @@ pub(crate) struct PanelWindow {
     first_bitmap: windows::Win32::Graphics::Gdi::HGDIOBJ,
     /// Its painted pixels take the mouse from what is under them (no `WS_EX_TRANSPARENT`).
     catches: bool,
+    /// Currently excluded from screen/window capture via `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`.
+    excluded: std::cell::Cell<bool>,
 }
 
 impl PanelWindow {
     /// What tells its presses from other windows' ([`take_presses`]).
     pub(crate) fn id(&self) -> isize {
         self.hwnd.0 as isize
+    }
+
+    /// Excludes this overlay window from Windows Graphics Capture while desktop window recording runs,
+    /// keeping it fully visible to the user on screen, and restores `WDA_NONE` afterwards.
+    pub(crate) fn set_exclude_from_capture(&self, exclude: bool) {
+        if self.excluded.get() == exclude {
+            return;
+        }
+        let affinity = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        // SAFETY: live window owned by this thread; best-effort on older Windows versions.
+        let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) };
+        self.excluded.set(exclude);
     }
 
     /// Whether its painted pixels take the mouse from what is under them, from now on: with `false` every pixel of it lets the mouse through, as if it were not there.
@@ -1384,7 +1464,11 @@ impl PanelWindow {
                 }
             };
             let first_bitmap = SelectObject(dc, bitmap.into());
-            Ok(Self { hwnd, dc, bitmap, bits: bits.cast(), size: SIZE { cx: width as i32, cy: height as i32 }, shown: false, at: POINT::default(), alpha: 0, stale: true, first_bitmap, catches: clicks })
+            let excluded = EXCLUDE_OVERLAYS.with(|c| c.get());
+            if excluded {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+            Ok(Self { hwnd, dc, bitmap, bits: bits.cast(), size: SIZE { cx: width as i32, cy: height as i32 }, shown: false, at: POINT::default(), alpha: 0, stale: true, first_bitmap, catches: clicks, excluded: std::cell::Cell::new(excluded) })
         }
     }
 
@@ -1431,8 +1515,21 @@ impl PanelWindow {
                 return;
             }
             if !self.shown {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW};
+                // Place the panel in its target z-order band while it is still hidden, then reveal
+                // it in place with `SWP_NOZORDER | SWP_SHOWWINDOW`. Calling `ShowWindow` first would
+                // briefly expose a newly created topmost window above a covering window (or raise a
+                // non-topmost window to the top of its band) for a frame before `stack::lay` moved it.
                 stack::lay(self.hwnd);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                );
             }
         }
         self.shown = true;
@@ -2129,6 +2226,121 @@ impl Pill {
         let at = POINT { x: (origin.x + (client.x - px[0] as f32) / 2.0) as i32, y: (origin.y + Self::TOP * zoom) as i32 };
         if window.stale || !window.shown || window.at.x != at.x || window.at.y != at.y {
             window.place(at, 255);
+        }
+    }
+}
+
+/// Floating recording indicator and clickable Stop pill for desktop window video recording (`window_mode`).
+/// Always marked `WDA_EXCLUDEFROMCAPTURE` so it stays visible to the user without appearing in the `.mp4`.
+#[derive(Default)]
+struct VideoBadge {
+    window: Option<PanelWindow>,
+    canvas: Option<crate::overlay::Canvas>,
+    px: [u32; 2],
+    rendered: Option<(u64, crate::state::VideoRecState, u64, bool)>,
+    displayed: Option<(u64, bool, crate::state::VideoRecState)>,
+}
+
+impl VideoBadge {
+    const SIZE: Vec2 = vec2(264.0, 42.0);
+    const TOP: f32 = 14.0;
+
+    fn owns(&self, id: isize) -> bool {
+        self.window.as_ref().is_some_and(|w| w.id() == id)
+    }
+
+    fn raise(&self) {
+        if let Some(window) = self.window.as_ref().filter(|w| w.shown) {
+            window.raise();
+        }
+    }
+
+    fn hide(&mut self) {
+        if let Some(window) = self.window.as_mut() {
+            window.hide();
+        }
+        self.displayed = None;
+    }
+
+    fn presented_for(&self, snap: &Snapshot) -> bool {
+        let s = &snap.video_rec;
+        self.window.as_ref().is_some_and(|w| w.presented())
+            && self.displayed == Some((s.session, s.mic, s.state))
+            && matches!(s.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
+    }
+
+    fn show(&mut self, snap: &Snapshot, game_rect: Option<(Pos2, Vec2)>) {
+        use crate::state::VideoRecState;
+        use orbiters_ui::theme::{self, weight};
+        let s = &snap.video_rec;
+        let zoom = game_rect.map_or(1.0, |(_, client)| (client.y / 720.0).clamp(0.75, 1.4));
+        let px = [(Self::SIZE.x * zoom).ceil() as u32, (Self::SIZE.y * zoom).ceil() as u32];
+        if self.px != px || self.window.is_none() {
+            self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| log_warn!("video badge window: {e}", e = e)).ok(); // i18n: not shown (a log's line)
+            self.canvas = Some(crate::overlay::Canvas::zoomed(px[0], px[1], zoom));
+            self.px = px;
+            self.rendered = None;
+            self.displayed = None;
+        }
+        let (Some(window), Some(canvas)) = (self.window.as_mut(), self.canvas.as_mut()) else { return };
+        let key = (s.session, s.state, s.seconds, s.mic);
+        if self.rendered != Some(key) {
+            let secs = s.seconds as u32;
+            let label = match s.state {
+                VideoRecState::Starting => orbiters_i18n::tr("Starting…").to_string(),
+                VideoRecState::Stopping => orbiters_i18n::tr("Stopping…").to_string(),
+                VideoRecState::Recording => format!("{:02}:{:02}", secs / 60, secs % 60),
+                VideoRecState::Idle => String::new(),
+            };
+            let mic_tag = s.mic && matches!(s.state, VideoRecState::Starting | VideoRecState::Recording);
+            let stop_word = orbiters_i18n::tr_ctx("stop recording", "Stop").to_string();
+            let can_stop = matches!(s.state, VideoRecState::Starting | VideoRecState::Recording);
+            let pixels = canvas.paint(0.0, |p| {
+                let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), Self::SIZE).shrink(2.0);
+                let r = rect.height() / 2.0;
+                p.rect_filled(rect, r, theme::mix(egui::Color32::from_rgba_unmultiplied(18, 20, 26, 236), theme::REC, 0.22));
+                p.rect_stroke(rect, r, egui::Stroke::new(1.5, theme::alpha(theme::REC, 0.85)), egui::StrokeKind::Inside);
+                let cy = rect.center().y;
+                p.circle_filled(pos2(rect.left() + 18.0, cy), 5.5, theme::REC);
+                let text = if mic_tag { format!("{label} · {}", orbiters_i18n::tr("Mic on")) } else { label.clone() };
+                p.text(
+                    pos2(rect.left() + 32.0, cy),
+                    egui::Align2::LEFT_CENTER,
+                    text,
+                    super::panels::look::font(13.5, weight::BOLD),
+                    egui::Color32::WHITE,
+                );
+                if can_stop {
+                    let chip = egui::Rect::from_min_max(pos2(rect.right() - 74.0, rect.top() + 5.0), pos2(rect.right() - 6.0, rect.bottom() - 5.0));
+                    p.rect_filled(chip, chip.height() / 2.0, theme::REC);
+                    p.text(
+                        chip.center(),
+                        egui::Align2::CENTER_CENTER,
+                        stop_word.clone(),
+                        super::panels::look::font(12.5, weight::BOLD),
+                        egui::Color32::WHITE,
+                    );
+                }
+            });
+            window.picture(pixels, [0, 0, px[0], px[1]]);
+            self.rendered = Some(key);
+        }
+        let at = match game_rect {
+            Some((origin, client)) => POINT {
+                x: (origin.x + (client.x - px[0] as f32) / 2.0) as i32,
+                y: (origin.y + Self::TOP * zoom) as i32,
+            },
+            None => {
+                // VRChat minimized or off-screen: anchor top-center of primary monitor so Stop remains in reach.
+                let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(px[0] as i32);
+                POINT { x: (screen_w - px[0] as i32) / 2, y: 14 }
+            }
+        };
+        if window.stale || !window.shown || window.at.x != at.x || window.at.y != at.y {
+            window.place(at, 255);
+        }
+        if window.presented() {
+            self.displayed = Some((s.session, s.mic, s.state));
         }
     }
 }
@@ -3116,7 +3328,10 @@ mod tests {
                 }
                 let (panels, windows, stand_in, origin) = put_up_as(Around::Camera, client, false, zones::camera_on_screen(panel, client), snap);
                 hit_testing_reads_the_pixels(origin, &stand_in);
-                let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate];
+                let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate, Zone::CameraFraming];
+                if orbiters_core::here::HERE.video_recording {
+                    column.push(Zone::CameraVideo);
+                }
                 if !looking {
                     column.extend([Zone::CameraKitDemo, Zone::CameraKitAdd]);
                 }
@@ -4122,6 +4337,146 @@ mod tests {
         ours.place(at, 255);
         assert!(!stack::topmost(ours.hwnd));
         assert!(stack::holds(game.0, &[ours.hwnd]), "right above VRChat");
+        stack::set(None);
+    }
+
+    /// Overlay exclusion for desktop window video recording: `PanelWindow::set_exclude_from_capture` applies
+    /// `WDA_EXCLUDEFROMCAPTURE` during recording and restores `WDA_NONE` afterwards.
+    #[test]
+    fn panel_window_excludes_itself_from_capture_and_restores_after() {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+        let _alone = windows_alone();
+        let w = PanelWindow::new(16, 16, false).expect("panel window");
+        w.set_exclude_from_capture(true);
+        let mut aff = 0u32;
+        if unsafe { GetWindowDisplayAffinity(w.hwnd, &mut aff) }.is_ok() {
+            assert_eq!(aff, WDA_EXCLUDEFROMCAPTURE.0, "must exclude overlay from capture");
+        }
+        w.set_exclude_from_capture(false);
+        if unsafe { GetWindowDisplayAffinity(w.hwnd, &mut aff) }.is_ok() {
+            assert_eq!(aff, WDA_NONE.0, "must restore WDA_NONE after recording ends");
+        }
+    }
+
+    /// `PanelWindow::place` must lay the panel into its target z-order band BEFORE making it visible,
+    /// and then show it in place (`SWP_NOZORDER | SWP_SHOWWINDOW`), so it never flashes visible while
+    /// topmost or above a covering window on first show or re-show.
+    #[test]
+    fn place_lays_z_order_before_showing() {
+        use windows::core::{HSTRING, Owned};
+        use windows::Win32::System::StationsAndDesktops::{
+            CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_ENUMERATE,
+            DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK,
+        };
+        let name = HSTRING::from(format!("OrbitersPlaceOrder-{}", uuid::Uuid::new_v4()));
+        let access = DESKTOP_CREATEWINDOW.0 | DESKTOP_ENUMERATE.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0;
+        // SAFETY: isolated test desktop owned until the window thread exits.
+        let desktop = unsafe { Owned::new(CreateDesktopW(&name, None, None, Default::default(), access, None).expect("create test desktop")) };
+        let handle = (*desktop).0 as usize;
+        let input_front = unsafe { GetForegroundWindow() };
+        let result = std::thread::spawn(move || {
+            // SAFETY: fresh thread with no windows yet.
+            unsafe { SetThreadDesktop(HDESK(handle as *mut _)) }.expect("attach test desktop");
+            check_place_lays_before_showing();
+        })
+        .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+        assert_eq!(unsafe { GetForegroundWindow() }, input_front, "nothing took the keyboard on the input desktop");
+    }
+
+    fn check_place_lays_before_showing() {
+        use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsWindowVisible, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_WINDOWPOSCHANGED,
+        };
+
+        #[derive(Debug)]
+        struct Step {
+            visible: bool,
+            topmost: bool,
+            above_cover: bool,
+            z_changed: bool,
+            show_flag: bool,
+        }
+        struct Log {
+            cover: HWND,
+            steps: Vec<Step>,
+        }
+
+        unsafe extern "system" fn watch(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, data: usize) -> LRESULT {
+            let ret = unsafe { DefSubclassProc(hwnd, msg, w, l) };
+            if msg == WM_WINDOWPOSCHANGED && data != 0 {
+                // SAFETY: `data` points to `Log` on the caller's stack for the duration of `place`.
+                let pos = unsafe { &*(l.0 as *const WINDOWPOS) };
+                let log = unsafe { &mut *(data as *mut Log) };
+                let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+                let topmost = stack::topmost(hwnd);
+                let above_cover = order(&[log.cover, hwnd]) == [hwnd, log.cover];
+                log.steps.push(Step {
+                    visible,
+                    topmost,
+                    above_cover,
+                    z_changed: (pos.flags & SWP_NOZORDER).0 == 0,
+                    show_flag: (pos.flags & SWP_SHOWWINDOW).0 != 0,
+                });
+            }
+            ret
+        }
+
+        let client = vec2(320.0, 180.0);
+        let at = off_screen(client);
+
+        // Scenario A: ordinary VRChat covered by an ordinary window (e.g. browser or Orbiters main window).
+        let game = StandIn::new(at, client);
+        let cover = StandIn::new(at, client);
+        stack::set(Some(game.0));
+        let mut ours = clear_window();
+        let mut log = Log { cover: cover.0, steps: Vec::new() };
+        unsafe {
+            assert!(SetWindowSubclass(ours.hwnd, Some(watch), 1, (&mut log as *mut Log) as usize).as_bool());
+            ours.place(at, 255);
+            assert!(RemoveWindowSubclass(ours.hwnd, Some(watch), 1).as_bool());
+        }
+        let z_idx = log.steps.iter().position(|s| s.z_changed && !s.visible).expect("z-order laid while still hidden");
+        let show_idx = log.steps.iter().position(|s| s.show_flag && s.visible).expect("shown in place");
+        assert!(z_idx < show_idx, "z-order must be laid before showing: {:?}", log.steps);
+        assert!(
+            log.steps.iter().all(|s| !(s.visible && (s.topmost || s.above_cover))),
+            "panel was visible while topmost or above cover: {:?}",
+            log.steps
+        );
+        assert!(unsafe { IsWindowVisible(ours.hwnd) }.as_bool());
+        assert!(!stack::topmost(ours.hwnd));
+        assert_eq!(order(&[cover.0, ours.hwnd, game.0]), [cover.0, ours.hwnd, game.0]);
+        assert!(stack::holds(game.0, &[ours.hwnd]));
+
+        // Scenario B: hide, promote game & cover to topmost, then re-show — still never visible above cover.
+        ours.hide();
+        let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
+        unsafe {
+            let _ = SetWindowPos(game.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(cover.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+        let mut log2 = Log { cover: cover.0, steps: Vec::new() };
+        unsafe {
+            assert!(SetWindowSubclass(ours.hwnd, Some(watch), 2, (&mut log2 as *mut Log) as usize).as_bool());
+            ours.place(at, 255);
+            assert!(RemoveWindowSubclass(ours.hwnd, Some(watch), 2).as_bool());
+        }
+        let z_idx2 = log2.steps.iter().position(|s| s.z_changed && !s.visible).expect("topmost z-order laid while hidden");
+        let show_idx2 = log2.steps.iter().position(|s| s.show_flag && s.visible).expect("re-shown in place");
+        assert!(z_idx2 < show_idx2, "z-order must precede show on re-show: {:?}", log2.steps);
+        assert!(
+            log2.steps.iter().all(|s| !(s.visible && s.above_cover)),
+            "panel flashed visible above topmost cover: {:?}",
+            log2.steps
+        );
+        assert!(unsafe { IsWindowVisible(ours.hwnd) }.as_bool());
+        assert_eq!(order(&[cover.0, ours.hwnd, game.0]), [cover.0, ours.hwnd, game.0]);
+        assert!(stack::holds(game.0, &[ours.hwnd]));
+
         stack::set(None);
     }
 }

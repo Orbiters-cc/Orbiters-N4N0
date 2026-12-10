@@ -59,6 +59,9 @@ fn music_shown(reading: &orbiters_n4n0::media::Reading, positions: bool) -> Musi
 /// A text of N4N0's own menu in the language now (`orbiters-n4n0-core/menu-strings`): the words the menu in VR and on the avatar uses, so
 /// the window and the menu say a timer, a flight, a colour of the light or a kind of tracker the same way.
 fn menu_text(text: Text) -> &'static str {
+    if text == Text::HomeStates {
+        return tr("Avatar state");
+    }
     Strings::builtin(orbiters_i18n::language()).get(text)
 }
 
@@ -2592,7 +2595,7 @@ mod tests {
                 h.snap.n4n0.states.avatars.pop();
                 h.frame(Vec::new());
             } else {
-                let (back, _) = widgets::control(&h.ctx, "States").expect("back to the cards");
+                let (back, _) = widgets::control(&h.ctx, "Avatar state").expect("back to the cards");
                 h.press(back.center());
                 h.release(back.center());
             }
@@ -2651,7 +2654,7 @@ mod tests {
         );
         h.release(default.center());
         // Back to the cards, then the avatar worn's.
-        let (back, _) = widgets::control(&h.ctx, "States").expect("back to the cards");
+        let (back, _) = widgets::control(&h.ctx, "Avatar state").expect("back to the cards");
         h.press(back.center());
         h.release(back.center());
         h.settle();
@@ -2678,6 +2681,41 @@ mod tests {
             h.recorder.n4n0.lock().unwrap().last(),
             Some(N4n0Command::States { action: StateAction::Save { name: Some(name), .. }, avatar: None }) if name == "State 2"
         ));
+    }
+
+    #[test]
+    fn avatar_state_shows_detected_locomotion_and_toggles_keep_pose() {
+        use crate::state::{AvatarView, LocomotionView, StatesView};
+        widgets::watch_controls();
+        let mut h = Harness::new();
+        h.state.open_all_tools();
+        h.snap.n4n0.states = StatesView {
+            avatar_id: Some("avtr_a".into()),
+            avatar_name: Some("Rexouium".into()),
+            avatars: vec![AvatarView { id: "avtr_a".into(), name: Some("Rexouium".into()), worn: true, states: vec![] }],
+            locomotion: Some(LocomotionView {
+                system_id: "gogoloco_1_8_6".into(),
+                system_name: "GoGo Loco 1.8.6".into(),
+                unwritable: vec!["pose_mirror".into(), "desktop_posture_upright".into()],
+                has_float: true,
+            }),
+            ..Default::default()
+        };
+        h.settle();
+        // The tile is renamed to "Avatar state".
+        assert!(widgets::control(&h.ctx, "Avatar state").is_some(), "renamed tile on All tools");
+        let card = card_of(Target::States);
+        h.press(card);
+        h.release(card);
+        h.settle();
+        let (_, controls) = widgets::record_controls(|| h.frame(Vec::new()));
+        let toggle = controls.iter().find(|c| c.key == "orbiters-states-keep-pose").expect("keep pose toggle");
+        h.press(toggle.rect.center());
+        h.release(toggle.rect.center());
+        assert!(
+            h.recorder.patches.lock().unwrap().iter().any(|p| p.pointer("/n4n0/carry_pose").is_some()),
+            "toggling Keep my pose patches n4n0.carry_pose"
+        );
     }
 
     /// REQUEST21 7: Where's Previous instances. Opening the list sends nothing; a row chosen is asked of VRChat (whether

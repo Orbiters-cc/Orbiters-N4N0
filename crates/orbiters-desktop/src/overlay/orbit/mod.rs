@@ -1249,6 +1249,8 @@ pub struct Panels {
     /// The headset's camera cluster (batch 1206): the timer's "…" open; where the tools float, as just chosen here until the settings say it
     /// back.
     camera_more: bool,
+    camera_framing_open: bool,
+    video_last_shown: Option<(u64, Instant)>,
     camera_tools_held: Option<(orbiters_core::settings::CameraToolsOn, Instant)>,
     /// Reposition, where it can be done, what it shows ([`super::vr`] says), and whether it was pressed since [`Panels::take_reposition`].
     camera_reposition: Option<camera_reposition::Shown>,
@@ -1434,6 +1436,8 @@ impl Panels {
             line_up_done: false,
             line_up_reset: false,
             camera_more: false,
+            camera_framing_open: false,
+            video_last_shown: None,
             camera_tools_held: None,
             camera_reposition: None,
             reposition_asked: false,
@@ -1734,6 +1738,50 @@ impl Panels {
         let leaving: Vec<Panel> = self.list.drain(..).chain(self.takeover.take()).collect();
         for panel in leaving {
             self.rest(panel);
+        }
+    }
+
+    #[cfg(windows)]
+    fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
+        let status = &snap.video_rec;
+        if status.from_vr != from_vr || status.window_mode || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if !status.window_mode {
+                self.video_last_shown = None;
+            }
+            return;
+        }
+        // A visible window can still carry the previous texture while the painter runs
+        // or after SteamVR refused its replacement. Only count the submitted indicator.
+        let shown = shown && self.all().find(|p| p.zone == Zone::CameraVideo && p.painted)
+            .and_then(|p| p.displayed.as_ref()).is_some_and(|facts| {
+                facts.camera.video_session == status.session && facts.camera.video_mic == status.mic
+                    && matches!(facts.camera.video_state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
+            });
+        if !shown {
+            if self.video_last_shown.take().is_some() { self.backend.video_indicator(status.session, 0); }
+        } else if self.video_last_shown.is_none_or(|(session, at)| session != status.session || at.elapsed() >= Duration::from_millis(350)) {
+            self.video_last_shown = Some((status.session, Instant::now()));
+            self.backend.video_indicator(status.session, orbiters_core::clock::now_ns());
+        }
+    }
+
+    /// Heartbeat for the floating desktop recording badge while recording VRChat's desktop window (`window_mode`).
+    #[cfg(windows)]
+    fn video_badge_visibility(&mut self, snap: &Snapshot, shown: bool) {
+        let status = &snap.video_rec;
+        if status.from_vr || !status.window_mode || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if status.window_mode {
+                self.video_last_shown = None;
+            }
+            return;
+        }
+        if !shown {
+            if self.video_last_shown.take().is_some() {
+                self.backend.video_indicator(status.session, 0);
+            }
+        } else if self.video_last_shown.is_none_or(|(session, at)| session != status.session || at.elapsed() >= Duration::from_millis(350)) {
+            self.video_last_shown = Some((status.session, Instant::now()));
+            self.backend.video_indicator(status.session, orbiters_core::clock::now_ns());
         }
     }
 
@@ -2596,7 +2644,35 @@ impl Panels {
         };
         let web = self.web.as_ref().map(camera_web::CameraWeb::facts);
         let share = self.share.view(snap);
-        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up, line_up_result: self.line_up_result, reposition: self.camera_reposition, tools_on: self.camera_tools_on(snap), more: self.camera_more }
+        let preferred = snap.video_rec.source.as_deref().unwrap_or(&snap.settings.spout_sender);
+        let sender = orbiters_core::video::camera_sender(snap.sources.iter().map(|s| s.name.as_str()), preferred);
+        let aspect = snap.sources.iter().find(|s| Some(s.name.as_str()) == sender && s.width > 0 && s.height > 0)
+            .map(|s| s.width as f32 / s.height as f32).unwrap_or(16.0 / 9.0);
+        panels::CameraNow {
+            finding: self.camera_finding,
+            kit: snap.worn_kit,
+            demo,
+            qr,
+            web,
+            on_the_right: self.camera_right,
+            share,
+            line_up: self.camera_line_up,
+            line_up_result: self.line_up_result,
+            reposition: self.camera_reposition,
+            tools_on: self.camera_tools_on(snap),
+            more: self.camera_more,
+            video_session: snap.video_rec.session,
+            video_state: snap.video_rec.state,
+            video_seconds: snap.video_rec.seconds,
+            video_mic: snap.video_rec.mic,
+            video_window_mode: snap.video_rec.window_mode,
+            video_switched_stream: snap.video_rec.switched_stream,
+            video_audio_fallback: snap.video_rec.audio_system_fallback,
+            framing: if snap.video_rec.state == crate::state::VideoRecState::Idle { snap.settings.video.framing } else { snap.video_rec.guide },
+            crop_to_guide: snap.settings.video.crop_to_guide,
+            framing_open: self.camera_framing_open,
+            aspect,
+        }
     }
 
     /// A code's page in the computer's own browser, off this thread (the shell may take a moment). Tests count it rather than open anything.
@@ -2618,6 +2694,7 @@ impl Panels {
 
     /// The page over the camera goes: its last picture is remembered a while for the same code read again ([`camera_web::REMEMBERED_FOR`]).
     fn close_web(&mut self) {
+        self.camera_framing_open = false;
         if let Some((link, picture)) = self.web.take().and_then(|web| web.last_picture()) {
             self.web_remembered.retain(|(l, _, at)| *l != link && at.elapsed() < camera_web::REMEMBERED_FOR);
             self.web_remembered.push((link, picture, Instant::now()));
@@ -4415,6 +4492,42 @@ impl Panels {
                 self.backend.camera_qr(self.facts.camera.qr == panels::CameraQr::Off);
                 self.camera_dirty();
             }
+            // Quick MP4 video from VRChat's stream camera.
+            Action::CameraVideo => {
+                use crate::state::VideoRecState;
+                match snap.video_rec.state {
+                    VideoRecState::Idle => {
+                        self.camera_framing_open = false;
+                        self.backend.start_video(!self.facts.desktop);
+                        self.camera_dirty();
+                    }
+                    VideoRecState::Starting | VideoRecState::Recording => {
+                        self.backend.stop_video();
+                        self.camera_dirty();
+                    }
+                    VideoRecState::Stopping => {
+                        out.clicked = false;
+                    }
+                }
+            }
+            Action::CameraFraming => {
+                self.camera_framing_open = !self.camera_framing_open;
+                self.camera_dirty();
+            }
+            Action::FramingSet(guide) => {
+                let mut settings = snap.settings.clone();
+                settings.video.framing = guide;
+                self.facts.camera.framing = guide;
+                self.backend.save_changes(&snap.settings, &settings);
+                self.camera_dirty();
+            }
+            Action::FramingCropToggle => {
+                let mut settings = snap.settings.clone();
+                settings.video.crop_to_guide = !settings.video.crop_to_guide;
+                self.facts.camera.crop_to_guide = settings.video.crop_to_guide;
+                self.backend.save_changes(&snap.settings, &settings);
+                self.camera_dirty();
+            }
             // Call while calls are not open to this account: the caption's note says why for a few seconds, nothing opens.
             Action::Page(Target::Call) if self.facts.calls_soon => {
                 self.facts.note = Some((tr!("{tool} · Coming soon", tool = tr_ctx("voice call", "Call")), tr(panels::CALLS_SOON_WHY).to_string()));
@@ -5745,6 +5858,7 @@ impl Panels {
             let (zone, size, hover, pressed) = (panel.zone, panel.logical, panel.hover, panel.pressed);
             panel.canvas.paint(time, |p| panels::paint(p, zone, size, &facts, hover, pressed));
             if let Some(changed) = panel.take_picture() {
+                if zone == Zone::CameraVideo { panel.displayed = Some(facts); }
                 panel.painted = true;
                 show(panel, changed);
             }
@@ -6777,6 +6891,7 @@ fn same_picture(painted: bool, shown: Option<&page_painter::Pixels>, new: &page_
 
 impl Drop for Panels {
     fn drop(&mut self) {
+        if let Some((session, _)) = self.video_last_shown.take() { self.backend.video_indicator(session, 0); }
         self.stop_talking();
         self.cancel();
         if self.reported.is_some_and(|r| r.0) {
@@ -6990,7 +7105,7 @@ fn page_title(target: Target) -> &'static str {
         Target::Music => mark("Now playing"),
         Target::History => mark("Your captures"),
         Target::Call => mark("Call"),
-        Target::States => mark("Saved looks"),
+        Target::States => mark("Avatar state"),
         Target::Light => mark("Light"),
         Target::Tracking => mark("Smooth tracking"),
         Target::Microphones => mark("Your microphones"),

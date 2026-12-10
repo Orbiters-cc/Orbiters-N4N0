@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Query, ID3D11Resource, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_QUERY_DESC,
+    D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_QUERY_DESC,
     D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_STAGING,
 };
@@ -333,26 +333,33 @@ pub fn sender_info(name: &str) -> Option<SenderInfo> {
 }
 
 /// A device on `adapter`, or on the default one (the adapter Windows' graphics settings give this program).
-fn create_device(adapter: Option<&IDXGIAdapter>) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+fn create_device(adapter: Option<&IDXGIAdapter>, video: bool) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     let mut device = None;
     let mut context = None;
     let levels: [D3D_FEATURE_LEVEL; 2] = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
     // A given adapter takes the "unknown" driver type.
     let driver = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
-    unsafe {
-        D3D11CreateDevice(
-            adapter,
-            driver,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&levels),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )
+    let flags = if video { D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT } else { D3D11_CREATE_DEVICE_BGRA_SUPPORT };
+    let ok = unsafe {
+        D3D11CreateDevice(adapter, driver, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))
+    };
+    if let Err(e) = ok {
+        if !video { return Err(platform("D3D11CreateDevice", e)); }
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                driver,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+        .map_err(|e| platform("D3D11CreateDevice", e))?;
     }
-    .map_err(|e| platform("D3D11CreateDevice", e))?;
     match (device, context) {
         (Some(device), Some(context)) => Ok((device, context)),
         _ => Err(SpoutError::Platform("D3D11CreateDevice returned nothing".into())), // i18n: not shown (a graphics call named in an error detail)
@@ -512,6 +519,7 @@ impl Connection {
 
 /// Reads frames from one Spout sender into CPU memory.
 pub struct Receiver {
+    video: bool,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     conn: Option<Connection>,
@@ -536,12 +544,22 @@ unsafe impl Send for Receiver {}
 
 impl Receiver {
     pub fn new() -> Result<Self> {
-        let (device, context) = create_device(None)?;
+        Self::with_video(false)
+    }
+
+    /// The recorder also needs D3D11 video processing on the adapter holding the sender.
+    pub fn for_video() -> Result<Self> {
+        Self::with_video(true)
+    }
+
+    fn with_video(video: bool) -> Result<Self> {
+        let (device, context) = create_device(None, video)?;
         Ok(Self {
+            video,
             device,
             context,
             conn: None,
-            probe: Vec::new(),
+            probe: if video { vec![[0, 0, 1, 1]] } else { Vec::new() },
             reference: None,
             last_new: None,
             connected_at: Instant::now(),
@@ -593,7 +611,7 @@ impl Receiver {
             if Some(luid) == current {
                 continue;
             }
-            let Ok((device, context)) = create_device(Some(&adapter)) else { continue };
+            let Ok((device, context)) = create_device(Some(&adapter), self.video) else { continue };
             let mut shared: Option<ID3D11Texture2D> = None;
             if unsafe { device.OpenSharedResource(handle, &mut shared) }.is_ok() {
                 if let Some(shared) = shared {
@@ -612,7 +630,7 @@ impl Receiver {
         // A GPU reset or a driver update ends the device: a new one.
         if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
             eprintln!("spout: the graphics device was reset; making a new one");
-            (self.device, self.context) = create_device(None)?;
+            (self.device, self.context) = create_device(None, self.video)?;
         }
         let raw = encode_name(name);
         let memory = SharedMemory::open_read(&raw).ok_or_else(|| SpoutError::NotFound(name.to_string()))?;
@@ -884,6 +902,34 @@ impl Receiver {
         Ok(Some(f(&mut reader)))
     }
 
+    /// The D3D11 device this receiver uses (for zero-copy GPU video encoding on the same device).
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// The D3D11 immediate context of this receiver.
+    pub fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
+    }
+
+    /// Copies the sender's latest shared texture into a GPU snapshot texture without reading pixels back to CPU memory.
+    /// Returns `Ok(None)` if the sender held its texture past the lock timeout.
+    pub fn grab_snapshot(&mut self) -> Result<Option<(ID3D11Texture2D, SenderInfo)>> {
+        self.ensure_connected()?;
+        // A one-pixel staging read fences the shared copy before VRChat's mutex
+        // is released. Flush alone only submits the command to the GPU.
+        if !self.take_snapshot()? { return Ok(None); }
+        let Some(conn) = self.conn.as_ref() else { return Ok(None) };
+        let tex: ID3D11Texture2D = conn.snapshot.cast().map_err(|e| platform("cast snapshot", e))?; // i18n: not shown
+        Ok(Some((tex, conn.info.clone())))
+    }
+
+    /// Reads the snapshot already acquired, including the receiver's FP16 to sRGB conversion.
+    pub fn read_snapshot<R>(&mut self, f: impl FnOnce(Frame<'_>) -> R) -> Result<R> {
+        let mut reader = FrameReader { receiver: self, seen: Instant::now(), frame_count: None, fresh: Vec::new(), converted: Vec::new(), mapped: None };
+        reader.full().map(f)
+    }
+
     /// Waits up to `timeout` for a new frame and lends the whole of it to `f`. `Ok(None)` when no new frame arrived.
     pub fn receive<R>(&mut self, timeout: Duration, f: impl FnOnce(Frame<'_>) -> R) -> Result<Option<R>> {
         match self.receive_with(timeout, |r| r.full().map(f))? {
@@ -1033,7 +1079,7 @@ unsafe impl Send for Sender {}
 
 impl Sender {
     pub fn new(name: &str, width: u32, height: u32) -> Result<Self> {
-        let (device, context) = create_device(None)?;
+        let (device, context) = create_device(None, false)?;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,

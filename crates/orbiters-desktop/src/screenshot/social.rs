@@ -192,7 +192,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 Visit { at: NOW - 3 * 86400, place: place("wrld_00000000-0000-4000-8000-000000000404", "Midnight Arcade", "9~region(jp)"), together: false, seen: Seen::Vrcx },
                 Visit { at: NOW - 6 * 86400, place: place("wrld_00000000-0000-4000-8000-000000000101", "Rooftop Lounge", "77~hidden(usr_00000000-0000-4000-8000-000000000001)~region(eu)"), together: true, seen: Seen::Vrcx },
             ],
-            read: Read { vrcx: true, vrcnext: false },
+            read: Read { vrcx: true, vrcx0: false, vrcnext: false },
             loading: false,
             videos: vec![
                 SeenVideo { at: NOW - 3 * 3600 + 600, url: "https://www.youtube.com/watch?v=sample00001".into(), world: "Rooftop Lounge".into(), exact: true },

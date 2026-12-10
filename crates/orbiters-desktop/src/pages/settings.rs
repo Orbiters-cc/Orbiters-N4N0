@@ -27,6 +27,7 @@ use std::path::PathBuf;
 enum Folder {
     Sessions,
     Raw,
+    Videos,
 }
 
 #[derive(Default)]
@@ -134,6 +135,11 @@ impl State {
         &mut self.n4n0
     }
 
+    /// Whether the active Settings sub-tab renders process resources or machine footprint (`n4n0.resources` / `footprint`).
+    pub fn shows_resources(&self) -> bool {
+        matches!(self.group, Group::N4n0 | Group::Language)
+    }
+
     pub fn stop_mic_test(&mut self) {
         self.mic = MicTest::default();
         self.ears_mic = MicTest::default();
@@ -232,6 +238,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 match which {
                     Folder::Sessions => draft.sessions_dir = dir,
                     Folder::Raw => draft.raw_captures_dir = dir,
+                    Folder::Videos => draft.video.dir = dir,
                 }
                 asked.apply = true;
             }
@@ -915,11 +922,14 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
         }
         Group::Capture => {
             apply |= place(&mut m, c, 1, mark("Capture"), |ui| capture_card(ui, cx, 1, base, draft, &mut state.texts));
-            apply |= place(&mut m, c, 2, mark("VRChat and OSC"), |ui| osc_card(ui, cx, 2, draft));
-            if here.camera_frames {
-                apply |= place(&mut m, c, 3, mark("Performance"), |ui| performance_card(ui, cx, 3, draft, &mut state.mic));
+            if here.video_recording {
+                apply |= place(&mut m, c, 2, mark("Video recording"), |ui| video_card(ui, cx, 2, &ctx, draft, state));
             }
-            apply |= place(&mut m, c, 4, mark("Storage"), |ui| storage_card(ui, cx, 4, &ctx, draft, state, asked));
+            apply |= place(&mut m, c, 3, mark("VRChat and OSC"), |ui| osc_card(ui, cx, 3, draft));
+            if here.camera_frames {
+                apply |= place(&mut m, c, 4, mark("Performance"), |ui| performance_card(ui, cx, 4, draft, &mut state.mic));
+            }
+            apply |= place(&mut m, c, 5, mark("Storage"), |ui| storage_card(ui, cx, 5, &ctx, draft, state, asked));
         }
         Group::Vrchat => {
             if here.steam_vr {
@@ -1359,6 +1369,55 @@ fn storage_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: 
         if folder_field(ui, tr("Raw captures folder"), Some(tr("Where Mixer's capture simulator writes.")), &draft.raw_captures_dir) {
             state.picker = Some((Folder::Raw, pick(ctx, &draft.raw_captures_dir)));
         }
+    });
+    apply
+}
+
+/// Quick MP4 video recording settings (resolution, frame rate, quality, microphone, crop-to-guide, folder).
+fn video_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: &mut Settings, state: &mut State) -> bool {
+    use orbiters_core::video::{VideoFps, VideoQuality, VideoResolution};
+    let mut apply = false;
+    section(ui, cx, index, icons::FILM_STRIP, tr("Video recording"), Some(tr("Quick MP4 video recording from VRChat's camera or desktop window.")), |ui| {
+        if folder_field(ui, tr("Videos folder"), Some(tr("Where quick video recordings are saved.")), &draft.video.dir) {
+            state.picker = Some((Folder::Videos, pick(ctx, &draft.video.dir)));
+        }
+        widgets::separator(ui);
+        let res_opts = [
+            SegOption::new(VideoResolution::Source, tr("Source")),
+            SegOption::new(VideoResolution::P1080, "1080p"),
+            SegOption::new(VideoResolution::P720, "720p"),
+        ];
+        let res_w = widgets::segmented_width(ui, &res_opts, true).max(200.0);
+        widgets::field(ui, tr("Resolution"), Some(tr("Maximum video size. Source keeps the camera’s cropped resolution.")), res_w, |ui| {
+            apply |= widgets::segmented(ui, "video-resolution", &mut draft.video.resolution, &res_opts, true);
+        });
+        widgets::separator(ui);
+        let fps_opts = [
+            SegOption::new(VideoFps::Fps30, tr("30 fps")),
+            SegOption::new(VideoFps::Fps60, tr("60 fps")),
+        ];
+        let fps_w = widgets::segmented_width(ui, &fps_opts, true).max(160.0);
+        widgets::field(ui, tr("Frame rate"), Some(tr("Frames per second of recorded videos.")), fps_w, |ui| {
+            apply |= widgets::segmented(ui, "video-fps", &mut draft.video.fps, &fps_opts, true);
+        });
+        widgets::separator(ui);
+        let qual_opts = [
+            SegOption::new(VideoQuality::Compact, tr("Compact")),
+            SegOption::new(VideoQuality::Balanced, tr("Balanced")),
+            SegOption::new(VideoQuality::High, tr("High")),
+        ];
+        let qual_w = widgets::segmented_width(ui, &qual_opts, true).max(220.0);
+        widgets::field(ui, tr("Quality"), Some(tr("Higher quality looks sharper and makes larger files.")), qual_w, |ui| {
+            apply |= widgets::segmented(ui, "video-quality", &mut draft.video.quality, &qual_opts, true);
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Record microphone"), Some(tr("Mix your microphone into recorded videos alongside VRChat's sound.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "video-mic", &mut draft.video.record_mic);
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Crop video to guide"), Some(tr("When a framing guide is active, crop the recorded video to it instead of keeping the full frame.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "video-crop", &mut draft.video.crop_to_guide);
+        });
     });
     apply
 }
@@ -1958,6 +2017,9 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
     use crate::controller::vrchat_login::{Command, Recovery};
     use orbiters_core::vrchat_api::{Secret, TwoFactor};
     let status = &cx.snap.vrchat_login;
+    if status.qr.is_none() {
+        ui.ctx().data_mut(|d| d.remove::<(String, usize, std::sync::Arc<Vec<bool>>)>(Id::unique("vrchat-login-qr")));
+    }
     // Orbiters being checked or out of reach keeps the card (r20): the VRChat session waits, it is not signed out.
     let orbiters = matches!(cx.snap.account.state, AccountState::SignedIn { .. } | AccountState::Checking { .. } | AccountState::Offline { .. });
     // r21: a saved session being restored shows too, connecting, never as a sign-in form.
@@ -1983,6 +2045,8 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
         tr!("{username}, connecting…", username = user.display_name)
     } else if !status.methods.is_empty() {
         tr("Two-factor authentication: one more step").into()
+    } else if status.qr.is_some() {
+        tr("Sign in with a QR code").into()
     } else {
         tr("Your own account, kept on this computer").into()
     };
@@ -2034,48 +2098,64 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
             state.picture = None;
             ui.add_enabled_ui(!busy, |ui| {
                 if status.methods.is_empty() {
-                    // Stream V: VRCX keeps a copy here: its sign-in, taken only at this press, said in one sentence what it does.
-                    let vrcx = matches!(cx.snap.launcher.source, orbiters_core::launcher::Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, .. });
-                    if vrcx {
+                    if let Some(qr) = &status.qr {
+                        vrchat_qr(ui, qr, &mut command);
+                    } else {
+                        // Stream V: VRCX keeps a copy here: its sign-in, taken only at this press, said in one sentence what it does.
+                        let vrcx = matches!(cx.snap.launcher.source, orbiters_core::launcher::Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, .. });
+                        if vrcx {
+                            widgets::field(
+                                ui,
+                                tr("Your VRCX sign-in"),
+                                Some(tr("N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.")),
+                                300.0,
+                                |ui| {
+                                    if Button::new(tr("Use my VRCX sign-in")).icon(icons::SIGN_IN).size(Size::Sm).show(ui).clicked() {
+                                        command = Some(Command::UseVrcx);
+                                    }
+                                },
+                            );
+                            widgets::separator(ui);
+                        }
                         widgets::field(
                             ui,
-                            tr("Your VRCX sign-in"),
-                            Some(tr("N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.")),
-                            300.0,
+                            tr("QR code"),
+                            Some(tr("Scan with your phone to sign in without typing your password.")),
+                            240.0,
                             |ui| {
-                                if Button::new(tr("Use my VRCX sign-in")).icon(icons::SIGN_IN).size(Size::Sm).show(ui).clicked() {
-                                    command = Some(Command::UseVrcx);
+                                if vrchat_pressed(Button::new(tr("Sign in with a QR code")).icon(icons::QR_CODE).variant(Variant::Secondary).size(Size::Sm).show(ui)) {
+                                    command = Some(Command::StartQr);
                                 }
                             },
                         );
                         widgets::separator(ui);
-                    }
-                    widgets::field(ui, tr("Username"), Some(tr("Your VRChat login name or email, not your display name.")), 300.0, |ui| {
-                        widgets::text_field(ui, "vrchat-username", &mut state.username, tr("VRChat username or email"), 300.0, false);
-                    });
-                    widgets::separator(ui);
-                    let mut enter = false;
-                    widgets::field(ui, tr("Password"), Some(tr("Sent to VRChat only, never to Orbiters.")), 300.0, |ui| {
-                        let response = vrchat_password(ui, &mut state.password, 300.0, &mut state.show_password);
-                        enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    });
-                    widgets::separator(ui);
-                    ui.add_space(14.0);
-                    let ready = !state.username.trim().is_empty() && !state.password.is_empty();
-                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                    let note = tr("Instead of Orbiters' shared account: friends, instances and pictures come from yours.");
-                    widgets::icon(ui.painter(), pos2(row.left() + 7.0, row.center().y), icons::SHIELD_CHECK, 14.0, theme::fg_3());
-                    widgets::text_truncated(
-                        ui.painter(),
-                        pos2(row.left() + 22.0, row.center().y),
-                        Align2::LEFT_CENTER,
-                        &Txt::new(note, 12.0).color(theme::fg_3()),
-                        row.width() - 230.0,
-                    );
-                    let b = Button::new(if busy { tr("Signing in…") } else { tr("Sign in to VRChat") }).icon(icons::SIGN_IN).variant(Variant::Primary).enabled(ready);
-                    let bw = b.desired_width(ui);
-                    if (vrchat_pressed(b.show_at(ui, Rect::from_min_size(pos2(row.right() - bw, row.top()), vec2(bw, 40.0)))) || enter) && ready {
-                        command = Some(Command::SignIn { username: state.username.clone(), password: Secret(std::mem::take(&mut state.password)) });
+                        widgets::field(ui, tr("Username"), Some(tr("Your VRChat login name or email, not your display name.")), 300.0, |ui| {
+                            widgets::text_field(ui, "vrchat-username", &mut state.username, tr("VRChat username or email"), 300.0, false);
+                        });
+                        widgets::separator(ui);
+                        let mut enter = false;
+                        widgets::field(ui, tr("Password"), Some(tr("Sent to VRChat only, never to Orbiters.")), 300.0, |ui| {
+                            let response = vrchat_password(ui, &mut state.password, 300.0, &mut state.show_password);
+                            enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        });
+                        widgets::separator(ui);
+                        ui.add_space(14.0);
+                        let ready = !state.username.trim().is_empty() && !state.password.is_empty();
+                        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                        let note = tr("Instead of Orbiters' shared account: friends, instances and pictures come from yours.");
+                        widgets::icon(ui.painter(), pos2(row.left() + 7.0, row.center().y), icons::SHIELD_CHECK, 14.0, theme::fg_3());
+                        widgets::text_truncated(
+                            ui.painter(),
+                            pos2(row.left() + 22.0, row.center().y),
+                            Align2::LEFT_CENTER,
+                            &Txt::new(note, 12.0).color(theme::fg_3()),
+                            row.width() - 230.0,
+                        );
+                        let b = Button::new(if busy { tr("Signing in…") } else { tr("Sign in to VRChat") }).icon(icons::SIGN_IN).variant(Variant::Primary).enabled(ready);
+                        let bw = b.desired_width(ui);
+                        if (vrchat_pressed(b.show_at(ui, Rect::from_min_size(pos2(row.right() - bw, row.top()), vec2(bw, 40.0)))) || enter) && ready {
+                            command = Some(Command::SignIn { username: state.username.clone(), password: Secret(std::mem::take(&mut state.password)) });
+                        }
                     }
                 } else {
                     let method = state.method.get_or_insert(status.methods[0]);
@@ -2167,6 +2247,123 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
         state.code.clear();
         cx.ctl.vrchat_login(command);
         orbiters_ui::anim::wake(ui.ctx());
+    }
+}
+
+/// VRChat QR code (device authorization) sign-in steps inside the VRChat account card.
+fn vrchat_qr(ui: &mut Ui, qr: &crate::controller::vrchat_login::QrLogin, command: &mut Option<crate::controller::vrchat_login::Command>) {
+    use crate::controller::vrchat_login::{Command, QrState};
+    match &qr.state {
+        QrState::Starting => {
+            ui.add_space(6.0);
+            super::sharing::working(ui, tr("Getting a QR code from VRChat…"));
+            ui.add_space(14.0);
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+            let cancel = Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm);
+            let cw = cancel.desired_width(ui);
+            if vrchat_pressed(cancel.show_at(ui, Rect::from_min_size(pos2(row.right() - cw, row.top()), vec2(cw, 32.0)))) {
+                *command = Some(Command::Cancel);
+            }
+        }
+        QrState::Waiting { url } => {
+            let w = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(vec2(w, 204.0), Sense::hover());
+            let p = ui.painter().clone();
+            widgets::frame(&p, rect, 16.0, theme::surface_soft());
+            let side = rect.height() - 32.0;
+            let card = Rect::from_min_size(pos2(rect.left() + 16.0, rect.top() + 16.0), vec2(side, side));
+            p.rect_filled(card, theme::radius(12.0), egui::Color32::WHITE);
+            let id = Id::unique("vrchat-login-qr");
+            let kept: Option<(String, usize, std::sync::Arc<Vec<bool>>)> = ui.ctx().data(|d| d.get_temp(id));
+            let (n, dark) = match kept {
+                Some((cached_url, n, dark)) if cached_url == *url => (n, dark),
+                _ => {
+                    let (n, dark) = match qrcode::QrCode::new(url.as_bytes()) {
+                        Ok(code) => (code.width(), code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect()),
+                        Err(_) => (0, Vec::new()),
+                    };
+                    let dark = std::sync::Arc::new(dark);
+                    ui.ctx().data_mut(|d| d.insert_temp(id, (url.clone(), n, dark.clone())));
+                    (n, dark)
+                }
+            };
+            if n > 0 {
+                let inner = card.shrink(12.0);
+                let module = inner.width() / n as f32;
+                for (i, _) in dark.iter().enumerate().filter(|(_, d)| **d) {
+                    let (gx, gy) = ((i % n) as f32, (i / n) as f32);
+                    p.rect_filled(
+                        Rect::from_min_size(pos2(inner.left() + gx * module, inner.top() + gy * module), vec2(module + 0.35, module + 0.35)),
+                        0.0,
+                        egui::Color32::BLACK,
+                    );
+                }
+            }
+            let x = card.right() + 20.0;
+            let room = (rect.right() - 16.0 - x).max(120.0);
+            widgets::text_truncated(&p, pos2(x, rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(tr("Scan to sign in"), 17.0).weight(weight::SEMIBOLD), room);
+            let job = Txt::new(tr("Scan with a phone signed in to VRChat, then approve the sign-in."), 13.0).color(theme::fg_2()).line_height(19.0).job(room);
+            let g = p.layout_job(job);
+            p.galley(pos2(x, rect.top() + 54.0), g, theme::fg_2());
+
+            let status_y = rect.bottom() - 68.0;
+            orbiters_ui::feedback::spinner(&p, pos2(x + 7.0, status_y), 6.5, 2.0, theme::accent());
+            let waiting_text = match qr.expires_at {
+                Some(exp) => {
+                    let rem = if exp > 1_000_000_000 {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                        if anim::is_live(ui.ctx()) {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                        }
+                        (exp - now).max(0)
+                    } else {
+                        exp.max(0)
+                    };
+                    let time = format!("{}:{:02}", rem / 60, rem % 60);
+                    tr!("Waiting for approval · expires in {time}", time = time)
+                }
+                None => tr("Waiting for approval…").to_string(),
+            };
+            widgets::text_truncated(&p, pos2(x + 22.0, status_y), Align2::LEFT_CENTER, &Txt::new(waiting_text, 12.5).color(theme::fg_3()), room - 22.0);
+
+            let back = Button::new(tr("Use password instead")).variant(Variant::Ghost).size(Size::Sm);
+            let bw = back.desired_width(ui).min(room);
+            if vrchat_pressed(back.show_at(ui, Rect::from_min_size(pos2(x, rect.bottom() - 44.0), vec2(bw, 32.0)))) {
+                *command = Some(Command::Cancel);
+            }
+        }
+        QrState::Expired => {
+            ui.add_space(6.0);
+            orbiters_ui::feedback::banner(ui, Id::unique("vrchat-qr-expired"), widgets::Tone::Warn, tr("That QR code expired before it was approved."), false);
+            ui.add_space(12.0);
+            vrchat_qr_retry_row(ui, tr("Get a new QR code"), command);
+        }
+        QrState::Denied => {
+            ui.add_space(6.0);
+            orbiters_ui::feedback::banner(ui, Id::unique("vrchat-qr-denied"), widgets::Tone::Danger, tr("The QR code sign-in was declined."), false);
+            ui.add_space(12.0);
+            vrchat_qr_retry_row(ui, tr("Try again"), command);
+        }
+        QrState::Failed(msg) => {
+            ui.add_space(6.0);
+            orbiters_ui::feedback::banner(ui, Id::unique(("vrchat-qr-failed", msg)), widgets::Tone::Danger, msg, false);
+            ui.add_space(12.0);
+            vrchat_qr_retry_row(ui, tr("Try again"), command);
+        }
+    }
+}
+
+fn vrchat_qr_retry_row(ui: &mut Ui, retry_label: &str, command: &mut Option<crate::controller::vrchat_login::Command>) {
+    use crate::controller::vrchat_login::Command;
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    let retry = Button::new(retry_label).icon(icons::ARROW_CLOCKWISE).variant(Variant::Primary);
+    let back = Button::new(tr("Use password instead")).variant(Variant::Ghost);
+    let (rw, bw) = (retry.desired_width(ui), back.desired_width(ui));
+    if vrchat_pressed(retry.show_at(ui, Rect::from_min_size(pos2(row.right() - rw, row.top()), vec2(rw, 40.0)))) {
+        *command = Some(Command::StartQr);
+    }
+    if vrchat_pressed(back.show_at(ui, Rect::from_min_size(pos2(row.right() - rw - 8.0 - bw, row.top()), vec2(bw, 40.0)))) {
+        *command = Some(Command::Cancel);
     }
 }
 /// Folder row: label, path, Change button. True when Change was clicked.

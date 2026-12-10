@@ -215,6 +215,9 @@ pub fn gpu_note(snap: &Snapshot) -> Option<&'static str> {
 
 /// A panel showing these asks for them, at most every two seconds (`id`: where the last ask is kept).
 pub fn watch(ctx: &egui::Context, ctl: &Ctl) {
+    if !crate::win_cover::is_shown(ctx) {
+        return;
+    }
     let id = egui::Id::new("footprint-watch-asked");
     let now = ctx.input(|i| i.time);
     let last = ctx.data(|d| d.get_temp::<f64>(id));

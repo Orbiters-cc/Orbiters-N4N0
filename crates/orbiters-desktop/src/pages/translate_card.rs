@@ -49,6 +49,9 @@ fn stage(ui: &mut Ui, b: &OnButton) {
 
 /// The card is on the screen: the service measures the processes every second for the memory line (at most every second).
 fn watch(ui: &Ui, cx: &Cx) {
+    if !crate::win_cover::is_shown(ui.ctx()) {
+        return;
+    }
     let id = egui::Id::new("translate-watch-asked");
     let now = ui.ctx().input(|i| i.time);
     let last = ui.ctx().data(|d| d.get_temp::<f64>(id));

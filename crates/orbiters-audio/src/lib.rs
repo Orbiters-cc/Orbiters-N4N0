@@ -14,8 +14,40 @@ use std::time::Duration;
 pub enum AudioSource {
     /// A capture endpoint by id; `None` is the system's default microphone.
     Mic(Option<String>),
-    /// What a process and its children play.
+    /// What a process and its children play (Windows 10 build 20348+ / Windows 11).
     Process(u32),
+    /// Loopback of Windows' default audio output device (fallback when per-process loopback is unavailable on this OS).
+    SystemLoopback,
+}
+
+/// Marker error attached when Windows reports that per-process WASAPI loopback is unsupported on this OS version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessLoopbackUnsupported {
+    pub hresult: i32,
+}
+
+impl std::fmt::Display for ProcessLoopbackUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "per-process audio loopback is not supported on this Windows version (0x{:08x})", self.hresult as u32) // i18n: not shown (internal error marker)
+    }
+}
+
+impl std::error::Error for ProcessLoopbackUnsupported {}
+
+/// Whether an error from capturing [`AudioSource::Process`] means this Windows version does not support
+/// per-process WASAPI loopback (as opposed to a transient or device error).
+pub fn is_process_loopback_unsupported(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| cause.is::<ProcessLoopbackUnsupported>())
+}
+
+/// Windows HRESULTs returned by `ActivateAudioInterfaceAsync` / `GetActivateResult` when process loopback is unsupported.
+#[cfg(any(windows, test))]
+pub(crate) fn is_unsupported_loopback_hresult(hr: i32) -> bool {
+    const E_NOTIMPL_HR: i32 = 0x8000_4001u32 as i32;
+    const E_NOINTERFACE_HR: i32 = 0x8000_4002u32 as i32;
+    const E_INVALIDARG_HR: i32 = 0x8007_0057u32 as i32;
+    const HRESULT_FROM_ERROR_NOT_SUPPORTED: i32 = 0x8007_0032u32 as i32;
+    matches!(hr, E_NOTIMPL_HR | E_NOINTERFACE_HR | E_INVALIDARG_HR | HRESULT_FROM_ERROR_NOT_SUPPORTED)
 }
 
 /// A capture device, for the settings.
@@ -208,12 +240,21 @@ mod imp {
             }
             let (tx, rx) = mpsc::sync_channel(1);
             let handler: IActivateAudioInterfaceCompletionHandler = Activated(tx).into();
-            let operation = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*variant), &handler)?;
+            let map_unsupported = |e: windows::core::Error| -> anyhow::Error {
+                let code = e.code().0;
+                if super::is_unsupported_loopback_hresult(code) {
+                    anyhow::Error::new(super::ProcessLoopbackUnsupported { hresult: code })
+                } else {
+                    e.into()
+                }
+            };
+            let operation = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*variant), &handler)
+                .map_err(map_unsupported)?;
             rx.recv_timeout(Duration::from_secs(5)).map_err(|_| anyhow::anyhow!("{}", orbiters_i18n::tr("process loopback did not activate")))?;
             let mut result = HRESULT(0);
             let mut unknown = None;
-            operation.GetActivateResult(&mut result, &mut unknown)?;
-            result.ok()?;
+            operation.GetActivateResult(&mut result, &mut unknown).map_err(map_unsupported)?;
+            result.ok().map_err(map_unsupported)?;
             Ok(unknown.ok_or_else(|| anyhow::anyhow!("{}", orbiters_i18n::tr("no audio client")))?.cast()?)
         }
     }
@@ -251,7 +292,12 @@ mod imp {
         mut packet: impl FnMut(&Packet<'_>) -> anyhow::Result<()>,
     ) -> anyhow::Result<(String, Ended)> {
         unsafe {
+            struct Apartment;
+            impl Drop for Apartment {
+                fn drop(&mut self) { unsafe { windows::Win32::System::Com::CoUninitialize() } }
+            }
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            let _apartment = Apartment;
             // The default microphone, followed: its enumerator and the id it had when opened.
             let mut follow: Option<(IMMDeviceEnumerator, Option<String>)> = None;
             let (client, name, rate, channels, loopback) = match source {
@@ -273,6 +319,13 @@ mod imp {
                     (client, name, options.rate.unwrap_or(own), 1u16, false)
                 }
                 AudioSource::Process(pid) => (process_loopback(*pid)?, orbiters_i18n::tr!("VRChat (process {pid})", pid = pid), options.rate.unwrap_or(48_000), 2u16, true),
+                AudioSource::SystemLoopback => {
+                    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                    let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                    let name = friendly_name(&device).unwrap_or_else(|| orbiters_i18n::tr("System audio").into());
+                    let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+                    (client, name, options.rate.unwrap_or(48_000), 2u16, true)
+                }
             };
             let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
                 | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
@@ -581,6 +634,18 @@ mod tests {
     fn the_default_options_are_what_capture_always_did() {
         let o = Options::default();
         assert_eq!((o.rate, o.buffer, o.pro_audio, o.follow_default), (None, Duration::from_millis(100), false, false));
+    }
+
+    #[test]
+    fn process_loopback_unsupported_detection_distinguishes_os_errors() {
+        let unsupported = anyhow::Error::new(ProcessLoopbackUnsupported { hresult: 0x8000_4001u32 as i32 });
+        assert!(is_process_loopback_unsupported(&unsupported));
+        assert!(is_process_loopback_unsupported(&unsupported.context("wrapped")));
+        assert!(!is_process_loopback_unsupported(&anyhow::anyhow!("device unplugged")));
+        assert!(is_unsupported_loopback_hresult(0x8000_4001u32 as i32)); // E_NOTIMPL
+        assert!(is_unsupported_loopback_hresult(0x8007_0032u32 as i32)); // ERROR_NOT_SUPPORTED
+        assert!(is_unsupported_loopback_hresult(0x8007_0057u32 as i32)); // E_INVALIDARG
+        assert!(!is_unsupported_loopback_hresult(0x8889_0004u32 as i32)); // AUDCLNT_E_DEVICE_INVALIDATED
     }
 
     #[cfg(windows)]

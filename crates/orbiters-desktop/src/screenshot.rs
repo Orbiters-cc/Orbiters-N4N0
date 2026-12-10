@@ -396,6 +396,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1206-nav") {
         return orbit::b1206_nav_shots(&out);
     }
+    // Batch 1210: quick video recording tiles, framing guide picker, and every guide over VRChat's camera viewfinder.
+    if only.as_deref() == Some("b1210-video") {
+        return orbit::b1210_video_shots(&out);
+    }
     if only.as_deref() == Some("worlds-overlay") {
         return worlds_overlay::shots(&out);
     }
@@ -3087,6 +3091,62 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     // Batch 1208: the Footprint card's switches and the Live card's graphs.
     usage_live::append(&mut scenarios);
+    // Batch 1210: Avatar state renamed section, detected locomotion system, and "Keep my pose when I change avatar".
+    {
+        let mut with_loco = home.clone();
+        with_loco.settings.n4n0.set_keep_pose(true);
+        scenarios.push(Scenario {
+            name: "avatar-state-locomotion",
+            page: Page::Home,
+            snapshot: with_loco,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::States, samples: true }),
+            library: None,
+        });
+        let mut without_loco = home.clone();
+        without_loco.n4n0.states.locomotion = None;
+        without_loco.settings.n4n0.set_keep_pose(false);
+        scenarios.push(Scenario {
+            name: "avatar-state-no-locomotion",
+            page: Page::Home,
+            snapshot: without_loco,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::States, samples: true }),
+            library: None,
+        });
+    }
+    // Batch 1210: Video recording settings card under Capture & storage.
+    scenarios.push(Scenario {
+        name: "settings-video",
+        page: Page::Settings,
+        snapshot: {
+            let mut s = scenarios[0].snapshot.clone();
+            s.settings.video.framing = orbiters_core::video::FramingGuide::Ratio9x16;
+            s.settings.video.crop_to_guide = true;
+            s
+        },
+        frames: 120,
+        splash: false,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
     // Batch 1210: Settings › Overlay & VR › Around VRChat's menus with per-hand ring switches.
     {
         let mut snapshot = scenarios[0].snapshot.clone();
@@ -3348,6 +3408,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1201 C round 8: Settings' Sounds card.
             if sc.name == "settings-sounds-c8" {
                 app.open_settings("voice.sounds", t);
+            }
+            // Batch 1210: Settings' Video recording card.
+            if sc.name == "settings-video" {
+                app.open_settings("capture.video-folder", t);
             }
             if sc.name == "settings-vr-rings" {
                 app.open_settings("vr.wheel-left", t);
@@ -4425,7 +4489,13 @@ fn sample_states(avatar: Option<String>) -> crate::state::StatesView {
     if let Some(id) = &avatar {
         avatars.insert(0, crate::state::AvatarView { id: id.clone(), name: Some("Rexouium".into()), worn: true, states: states.clone() });
     }
-    StatesView { avatar_id: avatar, avatar_name: Some("Rexouium".into()), states, note: None, saving: false, avatars }
+    let locomotion = avatar.as_ref().map(|_| crate::state::LocomotionView {
+        system_id: "gogoloco_1_8_6".into(),
+        system_name: "GoGo Loco 1.8.6".into(),
+        unwritable: vec!["pose_mirror".into(), "desktop_posture_upright".into()],
+        has_float: true,
+    });
+    StatesView { avatar_id: avatar, avatar_name: Some("Rexouium".into()), states, note: None, saving: false, avatars, locomotion }
 }
 
 fn with_account(base: &Snapshot, state: crate::state::AccountState, error: Option<&str>) -> Snapshot {

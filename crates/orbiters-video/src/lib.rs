@@ -1,0 +1,575 @@
+//! Quick video recording to `.mp4` for Orbiters - N4N0.
+//!
+//! On Windows, encodes H.264 + AAC into a Fragmented MP4 (`MFTranscodeContainerType_FMPEG4`) via Windows Media
+//! Foundation (`windows` crate, MIT / Apache-2.0 — no GPL dependencies), preferring GPU hardware encoding (NVENC,
+//! AMD AMF, Intel Quick Sync) with zero-copy D3D11 crop/scale/NV12 conversion and automatic fallback to Windows'
+//! built-in H.264 software encoder.
+//!
+//! Frame source priority:
+//! 1. VRChat's Stream Camera via Spout (`VRCSender1`), so VR recordings capture the camera's view rather than a
+//!    distorted headset eye, and framing guides are never burnt into the output.
+//! The recorder reads the existing camera stream without changing VRChat settings.
+//!
+//! On macOS and Linux, compiles cleanly as a stub (`is_supported() == false`).
+
+pub mod mixer;
+
+#[cfg(windows)]
+pub mod capture;
+#[cfg(windows)]
+pub mod encoder;
+#[cfg(windows)]
+pub mod probe;
+
+use orbiters_core::video::VideoSettings;
+use orbiters_i18n::tr;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+/// Minimum free disk space required before starting a video recording (256 MiB).
+pub const MIN_START_FREE_BYTES: u64 = 256 << 20;
+/// Minimum free disk space during recording before stopping and finalizing cleanly (128 MiB).
+pub const MIN_LIVE_FREE_BYTES: u64 = 128 << 20;
+
+/// Whether quick video recording is supported on this platform.
+pub const fn is_supported() -> bool {
+    cfg!(windows)
+}
+
+/// Which picture source a video recording captured.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordSource {
+    Spout(String),
+    Window(String),
+}
+
+/// Which picture source a recording is asked to capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VideoTarget {
+    /// VRChat's Stream Camera via Spout.
+    #[default]
+    SpoutCamera,
+    /// VRChat's own desktop window via Windows Graphics Capture (single window client area only).
+    /// `hwnd` is `None` in production (looks up the visible `UnityWndClass` window owned by `vrchat_pid`),
+    /// or `Some(raw_hwnd)` in tests (still verified to belong to `vrchat_pid`).
+    DesktopWindow { hwnd: Option<isize> },
+}
+
+/// Progress update emitted during recording.
+#[derive(Clone, Copy, Debug)]
+pub struct RecordProgress<'a> {
+    pub path: &'a Path,
+    pub source: &'a str,
+    pub seconds: u64,
+    pub audio_system_fallback: bool,
+}
+
+/// Why a recording ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    User,
+    VrchatClosed,
+    LowDisk,
+    Error(String),
+}
+
+/// Configuration for one video recording session.
+#[derive(Clone, Debug)]
+pub struct RecordConfig {
+    pub world_name: String,
+    pub settings: VideoSettings,
+    pub vrchat_pid: u32,
+    pub spout_sender: String,
+    pub mic_id: Option<String>,
+    pub target: VideoTarget,
+}
+
+/// Outcome of a finished video recording.
+#[derive(Clone, Debug)]
+pub struct RecordResult {
+    pub path: PathBuf,
+    pub source: RecordSource,
+    pub duration_s: f64,
+    pub frames: u64,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+    pub hardware_encoder: bool,
+    pub audio_tracks: u32,
+    pub audio_incomplete: bool,
+    pub audio_system_fallback: bool,
+    pub stopped_reason: StopReason,
+}
+
+/// Computes the centered letterboxed/pillarboxed destination rectangle inside `(out_w, out_h)` that
+/// preserves the aspect ratio of `(src_w, src_h)` without stretching.
+pub fn letterbox_rect(src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> orbiters_core::video::CropRect {
+    use orbiters_core::video::CropRect;
+    if src_w == 0 || src_h == 0 || out_w == 0 || out_h == 0 {
+        return CropRect { x: 0, y: 0, width: out_w, height: out_h };
+    }
+    let lhs = u64::from(src_w) * u64::from(out_h);
+    let rhs = u64::from(src_h) * u64::from(out_w);
+    // Exact or near-exact aspect match: fill the entire output without 1-pixel borders.
+    if lhs == rhs {
+        return CropRect { x: 0, y: 0, width: out_w, height: out_h };
+    }
+    let (w, h) = if lhs > rhs {
+        // Source is wider than output -> letterbox top/bottom.
+        let h = ((u64::from(out_w) * u64::from(src_h) + u64::from(src_w) / 2) / u64::from(src_w)) as u32;
+        (out_w, h.clamp(2.min(out_h), out_h))
+    } else {
+        // Source is taller than output -> pillarbox left/right.
+        let w = ((u64::from(out_h) * u64::from(src_w) + u64::from(src_h) / 2) / u64::from(src_h)) as u32;
+        (w.clamp(2.min(out_w), out_w), out_h)
+    };
+    let (w, h) = (
+        if out_w.saturating_sub(w) <= 1 { out_w } else { w },
+        if out_h.saturating_sub(h) <= 1 { out_h } else { h },
+    );
+    let x = (out_w - w) / 2;
+    let y = (out_h - h) / 2;
+    CropRect { x, y, width: w, height: h }
+}
+
+/// Decoded metadata from probing an `.mp4` file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mp4Info {
+    pub width: u32,
+    pub height: u32,
+    pub duration_s: f64,
+    pub video_frames: u64,
+    pub has_audio: bool,
+    pub audio_packets: u64,
+    pub bytes: u64,
+}
+
+/// Checks that `dir` has at least `min_bytes` of free space, returning a user-facing error if not.
+pub fn check_disk_space_at(dir: &Path, min_bytes: u64) -> anyhow::Result<u64> {
+    let free = orbiters_core::disk::free_space(dir).ok_or_else(|| {
+        anyhow::anyhow!("{} ({})", tr("Could not check free disk space."), dir.display())
+    })?;
+    if free < min_bytes {
+        let need_mb = (min_bytes >> 20).max(1);
+        let have_mb = free >> 20;
+        anyhow::bail!(
+            "{}",
+            tr!(
+                "Not enough free disk space to record video ({have} MB free, at least {need} MB needed).",
+                have = have_mb,
+                need = need_mb
+            )
+        );
+    }
+    Ok(free)
+}
+
+/// Checks that `dir` has at least [`MIN_START_FREE_BYTES`] free before starting a recording.
+pub fn check_disk_space(dir: &Path) -> anyhow::Result<u64> {
+    check_disk_space_at(dir, MIN_START_FREE_BYTES)
+}
+
+/// File stem shared by the working file and its published MP4.
+fn video_base(world_name: &str) -> String {
+    let stamp = orbiters_core::now_local_for_names();
+    if world_name.trim().is_empty() {
+        format!("VRChat {stamp}")
+    } else {
+        format!("{stamp} {}", orbiters_core::safe_file_name(world_name))
+    }
+}
+
+/// Only completed videos appear in the gallery.
+pub fn is_finished_video(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) &&
+        !path.file_name().unwrap_or_default().to_string_lossy().starts_with(".orbiters-recording-")
+}
+
+fn reserve_video(dir: &Path, base: &str) -> std::io::Result<PathBuf> {
+    for number in 1u64.. {
+        let name = if number == 1 { format!("{base}.mp4") } else { format!("{base} ({number}).mp4") };
+        let path = dir.join(format!(".orbiters-recording-{name}"));
+        match std::fs::File::create_new(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+/// Windows MoveFileW refuses to replace an existing destination, including one created
+/// after recording began. The incomplete file is recoverable if publication fails.
+#[cfg(windows)]
+fn publish_video(partial: &Path, base: &str) -> std::io::Result<PathBuf> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::MoveFileW;
+    let from = HSTRING::from(partial.as_os_str());
+    for n in 1u64.. {
+        let name = if n == 1 { format!("{base}.mp4") } else { format!("{base} ({n}).mp4") };
+        let dest = partial.with_file_name(name);
+        match unsafe { MoveFileW(&from, &HSTRING::from(dest.as_os_str())) } {
+            Ok(()) => return Ok(dest),
+            Err(e) => {
+                use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+                if e.code() != ERROR_ALREADY_EXISTS.to_hresult() && e.code() != ERROR_FILE_EXISTS.to_hresult() {
+                    return Err(std::io::Error::other(e));
+                }
+            }
+        }
+    }
+    unreachable!()
+}
+
+/// A recording may run only while its originating overlay shows the recording control.
+/// The deadline is on the same monotonic clock in the service and its overlay process.
+#[derive(Default)]
+pub struct RecordingControl {
+    stop: AtomicBool,
+    shown_ns: AtomicU64,
+}
+
+impl RecordingControl {
+    pub fn stop(&self) { self.stop.store(true, Ordering::Release); }
+    pub fn shown(&self, at_ns: u64) { self.shown_ns.fetch_max(at_ns, Ordering::Release); }
+    pub fn stopped(&self) -> bool { self.stop.load(Ordering::Acquire) }
+    pub fn visible(&self, now: u64) -> bool {
+        let shown = self.shown_ns.load(Ordering::Acquire);
+        !self.stopped() && shown != 0 && now.saturating_sub(shown) < 1_500_000_000
+    }
+}
+
+/// Runs on the controller's joinable worker. Progress follows submitted video frames.
+pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(RecordProgress<'_>)) -> anyhow::Result<RecordResult> {
+    #[cfg(windows)]
+    return capture::run_recording(config, control, progress);
+    #[cfg(not(windows))]
+    {
+        let _ = (config, control, progress);
+        anyhow::bail!("{}", tr("Quick video recording is only available on Windows for now."))
+    }
+}
+
+/// Probes an `.mp4` file (dimensions, duration, frame count, audio presence).
+pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
+    #[cfg(windows)]
+    {
+        probe::probe_mp4(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        anyhow::bail!("{}", tr("Video probing is only available on Windows for now."))
+    }
+}
+
+/// Extracts the first frame of an `.mp4` file as RGBA pixels scaled to at most `max_width` wide.
+pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+    #[cfg(windows)]
+    {
+        probe::extract_thumbnail(path, max_width)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, max_width);
+        anyhow::bail!("{}", tr("Video thumbnails are only available on Windows for now."))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_recent_visible_indicator_permits_capture_and_stop_is_final() {
+        let control = RecordingControl::default();
+        assert!(!control.visible(100));
+        control.shown(100);
+        assert!(control.visible(101));
+        assert!(!control.visible(1_500_000_100));
+        control.stop();
+        control.shown(2_000_000_000);
+        assert!(!control.visible(2_000_000_000));
+    }
+
+    #[test]
+    fn disk_space_check_rejects_impossible_requirement_with_clear_message() {
+        let dir = std::env::temp_dir();
+        assert!(check_disk_space_at(&dir, 1024).is_ok());
+        let err = check_disk_space_at(&dir, u64::MAX / 2).unwrap_err().to_string();
+        assert!(err.contains("disk space") || err.contains("MB"), "{err}");
+    }
+
+    #[test]
+    fn next_video_path_avoids_collisions_and_sanitizes_world_name() {
+        let dir = std::env::temp_dir().join(format!("orbiters-video-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = video_base("My: World? / Test");
+        let p1 = reserve_video(&dir, &base).unwrap();
+        assert!(p1.extension().is_some_and(|e| e == "mp4"));
+        std::fs::write(&p1, b"x").unwrap();
+        let p2 = reserve_video(&dir, &base).unwrap();
+        assert_eq!(std::fs::read(&p1).unwrap(), b"x");
+        assert!(p2.is_file());
+        assert_ne!(p1, p2);
+        assert!(!is_finished_video(&p1));
+        #[cfg(windows)]
+        {
+            let existing = dir.join(format!("{base}.mp4"));
+            std::fs::write(&existing, b"keep").unwrap();
+            let final_path = publish_video(&p1, &base).unwrap();
+            assert!(is_finished_video(&final_path));
+            assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+            assert_eq!(std::fs::read(&final_path).unwrap(), b"x");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    fn make_synthetic_bgra(w: u32, h: u32, frame: u32) -> Vec<u8> {
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let bar_x = ((frame * 16) % w.max(1)) as usize;
+        for y in 0..h as usize {
+            let g = (y * 255 / h.max(1) as usize) as u8;
+            for x in 0..w as usize {
+                let i = (y * w as usize + x) * 4;
+                let in_bar = x >= bar_x && x < (bar_x + 48).min(w as usize);
+                let (r, gg, b) = if in_bar {
+                    (240, 80, 90)
+                } else {
+                    ((x * 255 / w.max(1) as usize) as u8, g, 160u8)
+                };
+                buf[i] = b;
+                buf[i + 1] = gg;
+                buf[i + 2] = r;
+                buf[i + 3] = 255;
+            }
+        }
+        buf
+    }
+
+    #[cfg(windows)]
+    fn make_sine_pcm_chunk(chunk_idx: u64) -> Vec<u8> {
+        use crate::mixer::{CHUNK_FRAMES, SAMPLE_RATE};
+        let mut bytes = Vec::with_capacity(CHUNK_FRAMES * 4);
+        let freq = 440.0f64;
+        for i in 0..CHUNK_FRAMES {
+            let n = chunk_idx * CHUNK_FRAMES as u64 + i as u64;
+            let s = (2.0 * std::f64::consts::PI * freq * n as f64 / SAMPLE_RATE as f64).sin() * 0.25;
+            let q = (s * 32767.0).round() as i16;
+            bytes.extend_from_slice(&q.to_le_bytes());
+            bytes.extend_from_slice(&q.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// Round-trip test: synthetic GPU frames + 440 Hz stereo audio -> playable `.mp4` with verified duration,
+    /// frame count, dimensions, audio track, and thumbnail extraction.
+    #[cfg(windows)]
+    #[test]
+    fn synthetic_round_trip_produces_playable_mp4_with_video_and_audio() {
+        use crate::encoder::{create_synthetic_bgra_texture, create_video_device, has_mp4_signature, EncoderConfig, MfEncoder};
+        use crate::mixer::CHUNK_DURATION_100NS;
+        use orbiters_core::video::CropRect;
+
+        let dir = std::env::temp_dir().join(format!("orbiters-video-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("roundtrip.mp4");
+
+        let (w, h, fps, frames) = (640u32, 360u32, 30u32, 45u64); // 1.5 s
+        let (dev, ctx) = create_video_device().expect("D3D11 device");
+        let mut enc = MfEncoder::open(
+            EncoderConfig {
+                path: path.clone(),
+                out_width: w,
+                out_height: h,
+                fps,
+                bitrate_bps: 3_000_000,
+                with_audio: true,
+                fragmented: true,
+            },
+            Some((dev.clone(), ctx.clone())),
+        )
+        .expect("open encoder");
+
+        let frame_dur = 10_000_000 / fps as i64;
+        let crop = CropRect { x: 0, y: 0, width: w, height: h };
+        let mut audio_idx = 0u64;
+        for f in 0..frames {
+            let pts = f as i64 * frame_dur;
+            let bgra = make_synthetic_bgra(w, h, f as u32);
+            let tex = create_synthetic_bgra_texture(&dev, w, h, &bgra).unwrap();
+            if enc.write_gpu_frame(&tex, crop, pts, frame_dur).is_err() {
+                enc.write_rgba_frame(&bgra, w, h, (w * 4) as usize, true, crop, pts, frame_dur).unwrap();
+            }
+            while (audio_idx as i64) * CHUNK_DURATION_100NS <= pts {
+                let pcm = make_sine_pcm_chunk(audio_idx);
+                enc.write_audio_pcm(&pcm, audio_idx as i64 * CHUNK_DURATION_100NS, CHUNK_DURATION_100NS).unwrap();
+                audio_idx += 1;
+            }
+        }
+        let stats = enc.finalize().expect("finalize");
+        assert_eq!(stats.video_frames, frames);
+        assert!(has_mp4_signature(&path), "valid ftyp header");
+
+        let info = probe_mp4(&path).expect("probe_mp4");
+        assert_eq!((info.width, info.height), (w, h));
+        assert!(info.video_frames >= frames - 2, "frames: {} vs {frames}", info.video_frames);
+        assert!((info.duration_s - 1.5).abs() < 0.35, "duration: {:.3}s", info.duration_s);
+        assert!(info.has_audio && info.audio_packets > 0, "audio track missing: {info:?}");
+
+        let (tw, th, rgba) = extract_thumbnail(&path, 320).expect("thumbnail");
+        assert_eq!(tw, 320);
+        assert_eq!(th, 180);
+        assert_eq!(rgba.len(), (tw * th * 4) as usize);
+        assert!(rgba.iter().any(|&v| v > 20), "thumbnail should not be blank");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Vertical 9:16 crop-to-guide round trip: 1280x720 source cropped to 9:16 gives a vertical playable MP4
+    /// with even dimensions (406x720).
+    #[cfg(windows)]
+    #[test]
+    fn crop_to_guide_produces_vertical_9x16_video() {
+        use crate::encoder::{EncoderConfig, MfEncoder};
+        use orbiters_core::video::{output_dimensions, FramingGuide, VideoResolution};
+
+        let dir = std::env::temp_dir().join(format!("orbiters-video-crop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vertical-9x16.mp4");
+
+        let (src_w, src_h) = (1280u32, 720u32);
+        let (crop, out_w, out_h) = output_dimensions(src_w, src_h, VideoResolution::P1080, FramingGuide::Ratio9x16, true);
+        assert!(out_h > out_w && out_w % 2 == 0 && out_h % 2 == 0, "vertical even dims: {out_w}x{out_h}");
+
+        let mut enc = MfEncoder::open(
+            EncoderConfig {
+                path: path.clone(),
+                out_width: out_w,
+                out_height: out_h,
+                fps: 30,
+                bitrate_bps: 3_000_000,
+                with_audio: false,
+                fragmented: true,
+            },
+            None,
+        )
+        .expect("open encoder");
+
+        let frame_dur = 10_000_000 / 30;
+        for f in 0..20u64 {
+            let bgra = make_synthetic_bgra(src_w, src_h, f as u32);
+            enc.write_rgba_frame(&bgra, src_w, src_h, (src_w * 4) as usize, true, crop, f as i64 * frame_dur, frame_dur).unwrap();
+        }
+        enc.finalize().unwrap();
+        let info = probe_mp4(&path).unwrap();
+        assert_eq!((info.width, info.height), (out_w, out_h));
+        assert!(info.video_frames >= 18);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Interrupted recording test: a fragmented MP4 stopped abruptly WITHOUT calling `Finalize()` (simulating
+    /// app crash / power loss) must still leave a playable file with decoded frames.
+    #[cfg(windows)]
+    #[test]
+    fn interrupted_fragmented_recording_remains_playable() {
+        use crate::encoder::{has_mp4_signature, EncoderConfig, MfEncoder};
+        use crate::mixer::CHUNK_DURATION_100NS;
+        use orbiters_core::video::CropRect;
+
+        let dir = std::env::temp_dir().join(format!("orbiters-video-interrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("interrupted.mp4");
+
+        let (w, h, fps) = (640u32, 360u32, 30u32);
+        let mut enc = MfEncoder::open(
+            EncoderConfig {
+                path: path.clone(),
+                out_width: w,
+                out_height: h,
+                fps,
+                bitrate_bps: 2_500_000,
+                with_audio: true,
+                fragmented: true,
+            },
+            None,
+        )
+        .expect("open fMP4 encoder");
+        assert!(enc.fragmented(), "expected fragmented MP4 sink on Windows");
+
+        // Write 3.5 seconds so at least one fMP4 fragment flushes to disk before abrupt abort.
+        let frame_dur = 10_000_000 / fps as i64;
+        let crop = CropRect { x: 0, y: 0, width: w, height: h };
+        let mut audio_idx = 0u64;
+        for f in 0..105u64 {
+            let pts = f as i64 * frame_dur;
+            let bgra = make_synthetic_bgra(w, h, f as u32);
+            enc.write_rgba_frame(&bgra, w, h, (w * 4) as usize, true, crop, pts, frame_dur).unwrap();
+            while (audio_idx as i64) * CHUNK_DURATION_100NS <= pts {
+                let pcm = make_sine_pcm_chunk(audio_idx);
+                enc.write_audio_pcm(&pcm, audio_idx as i64 * CHUNK_DURATION_100NS, CHUNK_DURATION_100NS).unwrap();
+                audio_idx += 1;
+            }
+        }
+        // Simulate abrupt interruption: drop without Finalize().
+        enc.abort_without_finalize();
+        assert!(has_mp4_signature(&path), "interrupted fMP4 must still have ftyp header");
+
+        let info = probe_mp4(&path).expect("interrupted fMP4 must still open and decode");
+        assert_eq!((info.width, info.height), (w, h));
+        assert!(info.video_frames >= 30, "expected playable frames from flushed fragments, got {}", info.video_frames);
+        assert!(info.duration_s >= 1.0, "expected >= 1.0 s playable duration, got {:.2}s", info.duration_s);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Also verify Drop finalizes cleanly when a recording is dropped normally (e.g., app quitting).
+    #[cfg(windows)]
+    #[test]
+    fn dropping_encoder_finalizes_cleanly() {
+        use crate::encoder::{EncoderConfig, MfEncoder};
+        use orbiters_core::video::CropRect;
+
+        let dir = std::env::temp_dir().join(format!("orbiters-video-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dropped.mp4");
+
+        let (w, h, fps) = (640u32, 360u32, 30u32);
+        {
+            let mut enc = MfEncoder::open(
+                EncoderConfig {
+                    path: path.clone(),
+                    out_width: w,
+                    out_height: h,
+                    fps,
+                    bitrate_bps: 2_500_000,
+                    with_audio: false,
+                    fragmented: true,
+                },
+                None,
+            )
+            .unwrap();
+            let frame_dur = 10_000_000 / fps as i64;
+            let crop = CropRect { x: 0, y: 0, width: w, height: h };
+            for f in 0..20u64 {
+                let bgra = make_synthetic_bgra(w, h, f as u32);
+                enc.write_rgba_frame(&bgra, w, h, (w * 4) as usize, true, crop, f as i64 * frame_dur, frame_dur).unwrap();
+            }
+            // Drop without explicit finalize()!
+        }
+        let info = probe_mp4(&path).expect("dropped encoder must produce playable mp4");
+        assert!(info.video_frames >= 18);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1099,6 +1099,7 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
             let (path, kind) = match e.local.as_ref()? {
                 Local::Picture(p) => (p.clone(), Kind::Picture),
                 Local::Session(p) => (p.clone(), Kind::Capture),
+                Local::Video { .. } => return None,
             };
             Some(Found { path, kind, taken: e.taken, world_id: e.world_id, world_name: e.world_name, instance: e.instance, people: e.people, dims: e.size })
         })

@@ -1,0 +1,3 @@
+# Batch 1210: Avatar state rename and cross-system locomotion pose carry (its strings live in
+# overlay/orbit/panels.rs, overlay/orbit/mod.rs, pages/states.rs, pages/home.rs,
+# pages/settings_n4n0.rs and pages/settings_registry.rs, covered by their areas).

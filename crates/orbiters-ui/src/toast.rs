@@ -33,13 +33,13 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug)]
 struct Toast {
     id: u64,
     kind: Kind,
     message: String,
     born: f64,
     leaving: Option<f64>,
+    action: Option<(String, std::sync::Arc<dyn Fn() + Send + Sync>)>,
 }
 
 #[derive(Default)]
@@ -71,8 +71,24 @@ pub fn posted(ctx: &Context) -> Vec<(Kind, String)> {
 
 impl Toasts {
     pub fn push(&mut self, ctx: &Context, kind: Kind, message: impl Into<String>) {
+        self.push_inner(ctx, kind, message.into(), None);
+    }
+
+    /// Shows a toast with a button (e.g. "Open folder") that runs `on_click` and dismisses the toast when pressed.
+    pub fn push_action(
+        &mut self,
+        ctx: &Context,
+        kind: Kind,
+        message: impl Into<String>,
+        label: impl Into<String>,
+        on_click: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.push_inner(ctx, kind, message.into(), Some((label.into(), std::sync::Arc::new(on_click))));
+    }
+
+    fn push_inner(&mut self, ctx: &Context, kind: Kind, message: String, action: Option<(String, std::sync::Arc<dyn Fn() + Send + Sync>)>) {
         self.next += 1;
-        self.items.push(Toast { id: self.next, kind, message: message.into(), born: anim::time(ctx), leaving: None });
+        self.items.push(Toast { id: self.next, kind, message, born: anim::time(ctx), leaving: None, action });
         // Keep the four newest, the others leave.
         let alive = self.items.iter().filter(|t| t.leaving.is_none()).count();
         if alive > 4 {
@@ -101,7 +117,8 @@ impl Toasts {
         }
         let now = anim::time(ctx);
         for t in &mut self.items {
-            if t.leaving.is_none() && now - t.born >= t.kind.lifetime() {
+            let life = if t.action.is_some() { t.kind.lifetime().max(7.5) } else { t.kind.lifetime() };
+            if t.leaving.is_none() && now - t.born >= life {
                 t.leaving = Some(now);
             }
         }
@@ -111,13 +128,15 @@ impl Toasts {
         }
         let screen = ctx.content_rect();
         let mut dismissed = Vec::new();
+        let mut fired: Vec<std::sync::Arc<dyn Fn() + Send + Sync>> = Vec::new();
         crate::front::area(ctx, Id::unique("orbiters-toasts"), Order::Foreground, false).fixed_pos(screen.min).interactable(true).show(ctx, |ui| {
             let mut bottom = screen.bottom() - 20.0;
             for t in self.items.iter().rev() {
                 let (glyph, color) = t.kind.icon();
                 let text = Txt::new(orbiters_i18n::tr(&t.message), 13.0).color(theme::fg()).line_height(20.0);
                 let galley = ui.painter().layout_job(text.job(WIDTH - 16.0 - 17.0 - 12.0 - 16.0));
-                let h = galley.size().y + 28.0;
+                let action_h = if t.action.is_some() { 34.0 } else { 0.0 };
+                let h = galley.size().y + 28.0 + action_h;
                 let id = Id::unique(("orbiters-toast", t.id));
                 // Layout: each toast springs to its slot, new ones slide in from the right.
                 let y = anim::spring_from(ctx, id.with("y"), [bottom - h], [bottom - h], Spring::SOFT)[0];
@@ -131,8 +150,26 @@ impl Toasts {
                 let scale = 0.92 + 0.08 * enter.min(1.0) - 0.1 * leave;
                 let base = Rect::from_min_size(pos2(screen.right() - 20.0 - WIDTH, y), vec2(WIDTH, h));
                 let rect = Rect::from_center_size(base.center() + vec2(dx, 0.0), base.size() * scale);
+
+                // Action button interaction first so it takes precedence over dismissing the toast body.
+                let mut action_clicked = false;
+                let action_rect = t.action.as_ref().map(|(label, _)| {
+                    let lbl = Txt::new(orbiters_i18n::tr(label), 12.0).weight(theme::weight::SEMIBOLD).color(theme::on_accent());
+                    let w = (widgets::text_size(ui, &lbl).x + 24.0).clamp(96.0, WIDTH - 64.0);
+                    Rect::from_min_size(pos2(rect.left() + 16.0 + 17.0 + 12.0, rect.bottom() - 36.0), vec2(w, 24.0))
+                });
+                let mut action_hovered = false;
+                if let (Some(btn_rect), Some((_, cb))) = (action_rect, &t.action) {
+                    let btn = ui.interact(btn_rect, id.with("act"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    action_hovered = btn.hovered();
+                    if btn.clicked() {
+                        action_clicked = true;
+                        fired.push(cb.clone());
+                        dismissed.push(t.id);
+                    }
+                }
                 let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-                if resp.clicked() {
+                if resp.clicked() && !action_clicked {
                     dismissed.push(t.id);
                 }
                 let mut p = ui.painter().clone();
@@ -140,8 +177,14 @@ impl Toasts {
                 widgets::panel(&p, rect, 16.0);
                 widgets::icon(&p, pos2(rect.left() + 16.0 + 8.5, rect.top() + 14.0 + 10.0), glyph, 17.0, color);
                 p.galley(pos2(rect.left() + 16.0 + 17.0 + 12.0, rect.top() + 14.0), galley, theme::fg());
+                if let (Some(btn_rect), Some((label, _))) = (action_rect, &t.action) {
+                    let fill = if action_hovered { theme::mix(theme::accent(), egui::Color32::WHITE, 0.14) } else { theme::accent() };
+                    p.rect_filled(btn_rect, theme::radius(12.0), fill);
+                    let lbl = Txt::new(orbiters_i18n::tr(label), 12.0).weight(theme::weight::SEMIBOLD).color(theme::on_accent());
+                    widgets::text(&p, btn_rect.center(), egui::Align2::CENTER_CENTER, &lbl);
+                }
                 // Countdown bar: a 2-point line shrinking over seconds needs no more than 30 frames a second.
-                let life = t.kind.lifetime();
+                let life = if t.action.is_some() { t.kind.lifetime().max(7.5) } else { t.kind.lifetime() };
                 let k = 1.0 - (anim::since_every(ctx, t.born, life, 30.0) / life).clamp(0.0, 1.0) as f32;
                 if k > 0.0 {
                     // Inside the rounded corners, shrinking towards the left.
@@ -152,6 +195,9 @@ impl Toasts {
                 bottom = y - 10.0;
             }
         });
+        for cb in fired {
+            cb();
+        }
         if !dismissed.is_empty() {
             for t in &mut self.items {
                 if dismissed.contains(&t.id) && t.leaving.is_none() {

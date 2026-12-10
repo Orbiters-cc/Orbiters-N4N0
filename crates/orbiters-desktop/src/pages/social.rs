@@ -271,7 +271,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher
     } else {
         let p = ui.painter();
         widgets::frame(p, list, 18.0, launcher::column_fill());
-        let words = Txt::new(tr("Sign in to VRChat in Settings, or open VRCX or VRCNext, to see your friends here."), 12.5).color(theme::fg_3());
+        let words = Txt::new(tr("Sign in to VRChat in Settings, or open VRCX, VRCX-0 or VRCNext, to see your friends here."), 12.5).color(theme::fg_3());
         let g = p.layout_job(words.job(list.width() - 32.0));
         p.galley(list.min + vec2(16.0, 18.0), g, theme::fg_3());
     }
@@ -1098,10 +1098,10 @@ fn instances(ui: &mut Ui, cx: &Cx, body: Rect, name: &str, history: Option<&Hist
         match history {
             None => system_line(ui, tr("Reading…"), theme::fg_3()),
             Some(h) if h.visits.is_empty() && !h.loading => {
-                let words = if h.read.vrcx || h.read.vrcnext {
+                let words = if h.read.vrcx || h.read.vrcx0 || h.read.vrcnext {
                     tr!("No instance of {name}'s is known on this computer yet.", name = name)
                 } else {
-                    tr!("No instance of {name}'s is known yet. Orbiters notes where your friends go from now on; VRCX or VRCNext on this computer add what they saw before.", name = name)
+                    tr!("No instance of {name}'s is known yet. Orbiters notes where your friends go from now on; VRCX, VRCX-0 or VRCNext on this computer add what they saw before.", name = name)
                 };
                 system_line(ui, &words, theme::fg_3());
             }
@@ -1110,15 +1110,29 @@ fn instances(ui: &mut Ui, cx: &Cx, body: Rect, name: &str, history: Option<&Hist
                     visit_row(ui, &ctx, v, now, false);
                 }
                 if h.loading {
-                    system_line(ui, tr("Reading VRCX's and VRCNext's logs…"), theme::fg_3());
+                    system_line(ui, tr("Reading VRCX, VRCX-0 and VRCNext logs…"), theme::fg_3());
                 } else {
-                    let from = match (h.read.vrcx, h.read.vrcnext) {
-                        (true, true) => tr("From what Orbiters saw, and VRCX's and VRCNext's logs on this computer. Nothing of it leaves it."),
-                        (true, false) => tr("From what Orbiters saw, and VRCX's logs on this computer. Nothing of it leaves it."),
-                        (false, true) => tr("From what Orbiters saw, and VRCNext's logs on this computer. Nothing of it leaves it."),
-                        (false, false) => tr("From what Orbiters saw on this computer. Nothing of it leaves it."),
+                    let from = if h.read.vrcx0 {
+                        let mut apps = Vec::new();
+                        if h.read.vrcx0 {
+                            apps.push("VRCX-0"); // i18n: not shown (app name)
+                        }
+                        if h.read.vrcx {
+                            apps.push("VRCX"); // i18n: not shown (app name)
+                        }
+                        if h.read.vrcnext {
+                            apps.push("VRCNext"); // i18n: not shown (app name)
+                        }
+                        tr!("From what Orbiters saw, and the logs of {apps} on this computer. Nothing of it leaves it.", apps = apps.join(", "))
+                    } else {
+                        match (h.read.vrcx, h.read.vrcnext) {
+                            (true, true) => tr("From what Orbiters saw, and VRCX's and VRCNext's logs on this computer. Nothing of it leaves it.").to_string(),
+                            (true, false) => tr("From what Orbiters saw, and VRCX's logs on this computer. Nothing of it leaves it.").to_string(),
+                            (false, true) => tr("From what Orbiters saw, and VRCNext's logs on this computer. Nothing of it leaves it.").to_string(),
+                            (false, false) => tr("From what Orbiters saw on this computer. Nothing of it leaves it.").to_string(),
+                        }
                     };
-                    system_line(ui, from, theme::fg_4());
+                    system_line(ui, &from, theme::fg_4());
                 }
             }
         }
@@ -1222,6 +1236,7 @@ fn visit_row(ui: &mut Ui, ctx: &egui::Context, v: &Visit, now: i64, live: bool) 
         let who = match v.seen {
             Seen::List | Seen::Met => "Orbiters",
             Seen::Vrcx => "VRCX",
+            Seen::Vrcx0 => "VRCX-0",
             Seen::VrcNext => "VRCNext",
         };
         format!("{} · {who}", super::ago(ctx, v.at.max(0) as u64, now.max(0) as u64))

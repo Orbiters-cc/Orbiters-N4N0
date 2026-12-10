@@ -81,6 +81,9 @@ pub trait Backend: Send + Sync {
     fn attach(&self, ctx: &egui::Context);
     fn start_capture(&self);
     fn start_camera_recording(&self) {}
+    fn video_indicator(&self, _session: u64, _shown_ns: u64) {}
+    fn start_video(&self, _from_vr: bool) {}
+    fn stop_video(&self) {}
     fn camera_qr(&self, _active: bool) {}
     fn switch_demo_avatar(&self) {}
     /// Wears `avatar` for the VRChat account `account` (a card of N4N0's answers, the person's press): VRChat's own select,
@@ -270,6 +273,10 @@ pub trait Backend: Send + Sync {
     /// The window is behind VRChat (VRChat runs and the window does not have the focus): the service's news is drawn
     /// at most a few times a second.
     fn set_background(&self, _background: bool) {}
+    /// Visibility & repaint gate for the desktop window (`crate::win_cover`).
+    fn window_gate(&self) -> Option<Arc<crate::win_cover::Gate>> {
+        None
+    }
     /// This window should close (the app quits, or the service went away).
     fn should_close(&self) -> bool {
         false
@@ -371,6 +378,15 @@ impl Backend for Remote {
 
     fn start_camera_recording(&self) {
         self.0.send(&ToService::StartCapture { origin: crate::ipc::RecordingOrigin::CameraOverlay });
+    }
+    fn video_indicator(&self, session: u64, shown_ns: u64) {
+        self.0.send(&ToService::VideoIndicator { session, shown_ns });
+    }
+    fn start_video(&self, from_vr: bool) {
+        self.0.send(&ToService::StartVideo { from_vr });
+    }
+    fn stop_video(&self) {
+        self.0.send(&ToService::StopVideo);
     }
 
     fn stop_capture(&self) {
@@ -630,6 +646,10 @@ impl Backend for Remote {
         self.0.set_background(background);
     }
 
+    fn window_gate(&self) -> Option<Arc<crate::win_cover::Gate>> {
+        Some(self.0.gate())
+    }
+
     fn should_close(&self) -> bool {
         self.0.should_close()
     }
@@ -711,6 +731,15 @@ impl Backend for Local {
 
     fn start_camera_recording(&self) {
         self.report(self.ctl.start_capture_from(crate::ipc::RecordingOrigin::CameraOverlay));
+    }
+    fn video_indicator(&self, session: u64, shown_ns: u64) {
+        self.ctl.video_indicator(session, shown_ns);
+    }
+    fn start_video(&self, from_vr: bool) {
+        self.ctl.start_video_recording(from_vr);
+    }
+    fn stop_video(&self) {
+        self.ctl.stop_video_recording();
     }
 
     fn stop_capture(&self) {

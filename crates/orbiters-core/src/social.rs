@@ -97,6 +97,8 @@ pub enum Seen {
     Met,
     /// VRCX's logs.
     Vrcx,
+    /// VRCX-0's logs.
+    Vrcx0,
     /// VRCNext's logs.
     VrcNext,
 }
@@ -334,18 +336,32 @@ fn visit_of(at: &str, location: &str, world: &str, together: bool, seen: Seen) -
 /// What VRCX's logs say of `person` for the account whose tables start with `prefix`: the places its friends feed saw them
 /// go to, and the instances they joined while the person was there (`gamelog_join_leave`), the newest `most` of each.
 pub fn vrcx_history(db: &rusqlite::Connection, prefix: &str, person: &str, most: usize) -> Vec<Visit> {
+    vrcx_history_for(db, None, prefix, person, most, Seen::Vrcx)
+}
+
+/// [`vrcx_history`] for VRCX or VRCX-0 (`seen`), scoping `gamelog_join_leave` by `owner_id` when VRCX-0's `owners` table
+/// and `owner_id` column exist.
+pub fn vrcx_history_for(db: &rusqlite::Connection, account: Option<&str>, prefix: &str, person: &str, most: usize, seen: Seen) -> Vec<Visit> {
     let mut out = Vec::new();
     let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
     let gps = format!("SELECT created_at, location, world_name FROM \"{prefix}_feed_gps\" WHERE user_id = ?1 ORDER BY id DESC LIMIT ?2"); // i18n: not shown (SQL)
     if let Ok(mut q) = db.prepare(&gps) {
         if let Ok(rows) = q.query_map(rusqlite::params![person, most as i64], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
-            out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, false, Seen::Vrcx)));
+            out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, false, seen)));
         }
     }
-    let joins = "SELECT j.created_at, j.location, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = j.location ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_join_leave j WHERE j.user_id = ?1 AND j.type = 'OnPlayerJoined' ORDER BY j.id DESC LIMIT ?2"; // i18n: not shown (SQL)
-    if let Ok(mut q) = db.prepare(joins) {
+    let owner_filter = if let Some(acct) = account.filter(|_| crate::vrchat_accounts::table_has_column(db, "gamelog_join_leave", "owner_id")) {
+        match crate::vrchat_accounts::vrcx_owner_row_id(db, acct) {
+            Some(id) => format!(" AND j.owner_id IN (0, {id})"), // i18n: not shown (SQL)
+            None => " AND j.owner_id = 0".to_string(), // i18n: not shown (SQL)
+        }
+    } else {
+        String::new()
+    };
+    let joins = format!("SELECT j.created_at, j.location, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = j.location ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_join_leave j WHERE j.user_id = ?1 AND j.type = 'OnPlayerJoined'{owner_filter} ORDER BY j.id DESC LIMIT ?2"); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&joins) {
         if let Ok(rows) = q.query_map(rusqlite::params![person, most as i64], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
-            out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, true, Seen::Vrcx)));
+            out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, true, seen)));
         }
     }
     out
@@ -382,30 +398,40 @@ pub fn videos_together(kept: &[SeenVideo], together: &[Visit], played: &[crate::
     out
 }
 
-/// Which of VRCX and VRCNext a history was read from.
+/// Which of VRCX, VRCX-0 and VRCNext a history was read from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Read {
     pub vrcx: bool,
+    #[serde(default)]
+    pub vrcx0: bool,
     pub vrcnext: bool,
 }
 
-/// What VRCX and VRCNext on this computer say of `person` for `account` (VRCX's tables of that account; VRCNext's log
-/// when VRCNext names that account or none). Read only; nothing when neither is there.
+/// What VRCX-0, VRCX and VRCNext on this computer say of `person` for `account` (VRCX/VRCX-0's tables of that account;
+/// VRCNext's log when VRCNext names that account or none). Read only; nothing when none is there.
 pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
     let mut out = Vec::new();
     let mut read = Read::default();
-    if let Some(db) = crate::vrchat_accounts::vrcx_db().and_then(|p| crate::vrchat_accounts::open(&p)) {
-        let _ = db.busy_timeout(std::time::Duration::from_millis(500));
-        let prefix = crate::vrchat_accounts::vrcx_table_prefix(account);
-        let found = vrcx_history(&db, &prefix, person, HISTORY_MOST);
-        read.vrcx = true;
-        out.extend(found);
+    let prefix = crate::vrchat_accounts::vrcx_table_prefix(account);
+    for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
+        if let Some(db) = crate::vrchat_accounts::open(&path) {
+            let seen = match variant {
+                crate::vrchat_accounts::VrcxVariant::Vrcx0 => {
+                    read.vrcx0 = true;
+                    Seen::Vrcx0
+                }
+                crate::vrchat_accounts::VrcxVariant::Vrcx => {
+                    read.vrcx = true;
+                    Seen::Vrcx
+                }
+            };
+            out.extend(vrcx_history_for(&db, Some(account), &prefix, person, HISTORY_MOST, seen));
+        }
     }
     if let Some(dir) = crate::vrchat_accounts::vrcnext_dir() {
         let theirs = crate::vrchat_accounts::vrcnext_account(&dir);
         if theirs.as_deref().is_none_or(|a| a == account) {
             if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
-                let _ = db.busy_timeout(std::time::Duration::from_millis(500));
                 out.extend(vrcnext_history(&db, person, HISTORY_MOST));
                 read.vrcnext = true;
             }
@@ -598,6 +624,23 @@ mod tests {
         // An app without those tables (another version): nothing, no error.
         let empty = rusqlite::Connection::open_in_memory().unwrap();
         assert!(vrcx_history(&empty, &p, A, 10).is_empty());
+
+        // VRCX-0 owner-scoped gamelog_join_leave excludes another account's rows and tags Seen::Vrcx0.
+        let v0 = rusqlite::Connection::open_in_memory().unwrap();
+        v0.execute_batch(&format!(
+            "CREATE TABLE owners (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL UNIQUE);
+             INSERT INTO owners (id, user_id) VALUES (1, '{ME}'), (2, '{B}');
+             CREATE TABLE gamelog_join_leave (id INTEGER PRIMARY KEY, created_at TEXT, type TEXT, display_name TEXT, location TEXT, user_id TEXT, time INTEGER, owner_id INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE gamelog_location (id INTEGER PRIMARY KEY, created_at TEXT, location TEXT, world_id TEXT, world_name TEXT, time INTEGER, group_name TEXT, owner_id INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO gamelog_location (created_at, location, world_name, owner_id) VALUES ('2026-12-01T09:00:00Z', '{LOC}', 'Lounge', 1);
+             INSERT INTO gamelog_join_leave (created_at, type, location, user_id, owner_id) VALUES
+               ('2026-12-01T09:05:00Z', 'OnPlayerJoined', '{LOC}', '{A}', 1),
+               ('2026-12-01T10:05:00Z', 'OnPlayerJoined', '{LOC2}', '{A}', 2);"
+        ))
+        .unwrap();
+        let got0 = vrcx_history_for(&v0, Some(ME), &p, A, 10, Seen::Vrcx0);
+        assert_eq!(got0.len(), 1);
+        assert_eq!((got0[0].seen, got0[0].together, got0[0].place.world_name.as_str()), (Seen::Vrcx0, true, "Lounge"));
     }
 
     #[test]

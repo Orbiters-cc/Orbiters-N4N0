@@ -778,8 +778,8 @@ pub struct MapsMine {
 
 // N4N0's part of the snapshot, shared with the phone app (`orbiters_n4n0::status`).
 pub use orbiters_n4n0::status::{
-    AvatarView, CallContact, CallLink, CallPhase, CallView, CallsStatus, N4n0Confirmation, N4n0Face, N4n0Light, N4n0Line, N4n0Status, N4n0Who, ProcessUsage,
-    StateAction, StateView, StatesView, VoiceStatus,
+    AvatarView, CallContact, CallLink, CallPhase, CallView, CallsStatus, LocomotionView, N4n0Confirmation, N4n0Face, N4n0Light, N4n0Line, N4n0Status, N4n0Who,
+    ProcessUsage, StateAction, StateView, StatesView, VoiceStatus,
 };
 
 /// VRChat's frames the SteamVR overlay saw, about ten seconds of them (contracts `Docs/world-performance.md`).
@@ -1009,6 +1009,44 @@ pub struct Snapshot {
     /// The whole computer, while a footprint panel shows (controller/n4n0.rs, round 5).
     #[serde(default)]
     pub footprint: crate::parts::footprint::Machine,
+    /// Quick video recording to `.mp4` (`controller/video_rec.rs`).
+    #[serde(default)]
+    pub video_rec: VideoRecStatus,
+}
+
+/// Phase of a quick `.mp4` video recording.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoRecState {
+    #[default]
+    Idle,
+    Starting,
+    Recording,
+    Stopping,
+}
+
+/// Live status of quick video recording shown on the camera tools tile and desktop recording badge.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoRecStatus {
+    pub session: u64,
+    pub from_vr: bool,
+    pub mic: bool,
+    pub guide: orbiters_core::video::FramingGuide,
+    pub state: VideoRecState,
+    pub seconds: u64,
+    pub path: Option<PathBuf>,
+    pub source: Option<String>,
+    pub error: Option<String>,
+    /// True when recording VRChat's desktop window (no camera open), so desktop overlays exclude themselves from capture
+    /// and display the floating recording badge.
+    #[serde(default)]
+    pub window_mode: bool,
+    /// True when Orbiters switched VRChat's camera to Stream mode for this recording (and will restore it on stop).
+    #[serde(default)]
+    pub switched_stream: bool,
+    /// True when per-process WASAPI loopback was unsupported on this Windows version and system output loopback is used.
+    #[serde(default)]
+    pub audio_system_fallback: bool,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.
@@ -1136,7 +1174,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all, quick_clean, vrchat_link, picture_move, footprint],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all, quick_clean, vrchat_link, picture_move, footprint, video_rec],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1210,6 +1248,7 @@ impl Snapshot {
             vrchat_link: Default::default(),
             picture_move: Default::default(),
             footprint: Default::default(),
+            video_rec: Default::default(),
             version: orbiters_core::app_version().into(),
             vrchat: VrchatStatus {
                 running: false,
@@ -1266,7 +1305,7 @@ impl Snapshot {
     /// What a restart (to update) would cut short now, as the interface names it: a recording being made or saved, a
     /// reconstruction running or waiting, a call, an upload to the Map explorer, the speech models downloading.
     pub fn busy_with(&self) -> Option<&'static str> {
-        if self.is_capturing() || self.capture.state == CaptureState::Stopping {
+        if self.is_capturing() || self.capture.state == CaptureState::Stopping || self.video_rec.state != VideoRecState::Idle {
             Some(mark("the recording"))
         } else if self.reconstruction.is_some() || !self.reconstruct_queue.is_empty() {
             Some(mark("the reconstruction"))

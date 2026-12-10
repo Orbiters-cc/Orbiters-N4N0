@@ -13,6 +13,7 @@
 //! last or show beyond the moment wait for the owner's own yes.
 
 use orbiters_core::locks::*;
+use orbiters_n4n0_core::locomotion::{self, PosePlayback};
 use crate::media::Watcher;
 use crate::command::{Stamp, Surface};
 use crate::fence::{Actor, Fence, Inputs, Permit};
@@ -420,6 +421,9 @@ pub(crate) struct N4n0Runtime {
     pub(crate) screen: ScreenRuntime,
     /// The avatar's saved states (states.rs).
     pub(crate) states: StatesRuntime,
+    /// Tracks locomotion pose across avatar switches (GoGo Loco, WetCat LocomotionFix, Nirvash Laydown).
+    pub(crate) pose_carry: locomotion::PoseCarryMachine,
+    pose_playback: PosePlayback,
     /// The avatar's N4N0 version (its manifest's), and the versions the bottom of Home shows.
     pub(crate) n4n0_version: Option<String>,
     pub(crate) versions: String,
@@ -463,7 +467,13 @@ impl N4n0Runtime {
         // Numbers of questions and turns start from the time: a press that names one of the run before (the service
         // started again under an open window) never names one of this run.
         let first = if cfg!(test) { 0 } else { crate::unix_ms() };
-        Self { states: StatesRuntime::at(files.states.clone()), pending_id: first, turns: first, account_epoch: crate::FIRST_EPOCH, ..Default::default() }
+        Self {
+            states: StatesRuntime::at(files.states.clone()),
+            pending_id: first,
+            turns: first,
+            account_epoch: crate::FIRST_EPOCH,
+            ..Default::default()
+        }
     }
 
     /// An answer is under way (a turn of the assistant).
@@ -578,6 +588,8 @@ impl N4n0Runtime {
         self.avatar_epoch += 1;
         self.drop_avatar_pending();
         self.params.clear();
+        self.pose_carry = Default::default();
+        self.pose_playback = Default::default();
         self.input.forget_avatar();
         self.mirror.forget_avatar();
         self.controls = Controls::default();
@@ -757,6 +769,8 @@ impl N4n0Runtime {
         at(self.screen.next_due(now));
         at(self.screen.fingers_waiting().then_some(now));
         at(self.states.next_due());
+        at(self.pose_carry.next_due());
+        at(self.pose_playback.next_due());
         at(self.qr.next_due());
         at(self.input.next_due());
         at(self.mirror.next_due(now));
@@ -846,7 +860,7 @@ impl N4n0Runtime {
             photo_countdown: self.screen.countdown(Instant::now()),
             photo_wait: self.screen.photo_wait,
             light: self.light.map(|l| N4n0Light { on: l.on, color: l.color, level: l.level }),
-            states: self.states.view(self.avatar_id.as_deref(), self.avatar_name.as_deref()),
+            states: self.states.view(self.avatar_id.as_deref(), self.avatar_name.as_deref(), self.pose_carry.current_system()),
             can_drop: self.screen.card_ready(),
             card: self.screen.card_view(),
             tracking: self.tracking.clone(),
@@ -946,6 +960,11 @@ impl N4n0Runtime {
         self.wake();
     }
 
+    pub(crate) fn schedule_pose_plan(&mut self, plan: &orbiters_n4n0_core::locomotion::PosePlan, now: Instant) {
+        self.pose_playback.start(plan, now);
+        self.wake();
+    }
+
     /// Shows `text` on the panel (nothing without the prop), in place of what was up.
     pub(crate) fn show(&mut self, text: &str) {
         self.panel_question = None;
@@ -1027,6 +1046,7 @@ impl N4n0Runtime {
 /// What a tick of the N4N0 thread reads of the settings, taken in place rather than as a copy of them all.
 struct TickSettings {
     enabled: bool,
+    keep_pose: bool,
     /// The AFK message, when it should show while the owner is away.
     afk: Option<String>,
     text_step_ms: u64,
@@ -1043,6 +1063,7 @@ impl TickSettings {
         let afk = (n4n0.enabled && n4n0.afk_message_enabled && !n4n0.afk_message.trim().is_empty()).then(|| n4n0.afk_message.clone());
         Self {
             enabled: n4n0.enabled,
+            keep_pose: n4n0.keep_pose(),
             afk,
             text_step_ms: n4n0.text_step_ms,
             pins: if pins { n4n0.pins.clone() } else { Vec::new() },
@@ -1092,7 +1113,7 @@ fn face_value(face: N4n0Face) -> i32 {
 
 /// Pin messages for the parameters `present` holds (all of them when it is empty: not known yet).
 fn pin_messages(pins: &[Pin], present: &HashSet<String>) -> Vec<Message> {
-    pins.iter().filter(|p| present.is_empty() || present.contains(&p.parameter)).map(|p| (parameter(&p.parameter), osc_arg(&p.value))).collect()
+    pins.iter().filter(|p| present.contains(&p.parameter)).map(|p| (parameter(&p.parameter), osc_arg(&p.value))).collect()
 }
 
 /// The tools' results as they leave for Orbiters: without a path of this computer in them (an error's words included).
@@ -1429,6 +1450,13 @@ impl N4n0 {
             let (ready, waiting) = due_now(std::mem::take(&mut rt.outbox), now);
             rt.outbox = waiting;
             out.extend(ready);
+            if !settings.enabled || !settings.keep_pose {
+                rt.pose_carry.cancel();
+                rt.pose_playback.cancel(None);
+            }
+            for m in rt.pose_playback.step(now) {
+                out.push((parameter(&m.param), osc_arg(&m.value)));
+            }
             if rt.pins_due.is_some_and(|t| t <= now) {
                 rt.pins_due = None;
                 out.extend(pin_messages(&settings.pins, &rt.params));
@@ -1452,6 +1480,7 @@ impl N4n0 {
             }
             // An avatar's default state, once it settled after a switch or a world join.
             default_state = crate::states::tick(&mut rt, now);
+            let _ = rt.pose_carry.tick(now);
             // The QR code scanner stops after its time without a link.
             qr_ended = crate::qr::tick(&mut rt, now);
             after = rt.glimpse(now);
@@ -1778,6 +1807,11 @@ impl N4n0 {
     }
 
     pub fn on_parameter(self: &Shared, name: &str, value: &OscValue) {
+        if locomotion::is_watched_parameter(name) {
+            let mut rt = self.n4n0.locked();
+            rt.pose_playback.observe(name, value);
+            rt.pose_carry.on_incoming_parameter(name, value, Instant::now());
+        }
         if name == params::VR_MODE || name == params::SCREEN_REPLACE || name == params::SCREEN_THUMBNAIL_BYTES || name == params::SCREEN_VERSION {
             self.screen_choice(name, value);
             return;
@@ -1934,16 +1968,30 @@ impl N4n0 {
     /// VRChat loaded an avatar (on the OSC receiving thread, before the app forgets the last avatar's values): what the
     /// carried parameters held on the avatar being left is kept for the new one, which is looked at once it settled.
     pub fn on_avatar(self: &Shared, id: String) {
-        let carried = self.with_settings(|s| s.n4n0.carry_parameters.clone());
+        let (carried, keep_pose) = self.with_settings(|s| (s.n4n0.carry_parameters.clone(), s.n4n0.enabled && s.n4n0.keep_pose()));
         let carry: HashMap<String, OscValue> = {
-            let left = self.n4n0.locked().params.clone();
-            let kept: Vec<&String> = carried.iter().filter(|p| left.contains(*p)).collect();
+            let rt = self.n4n0.locked();
+            let left = rt.params.clone();
+            let source = rt.pose_carry.current_system().and_then(|s| locomotion::Catalog::shipped().system(&s.id));
+            let gogo = source.is_some_and(|s| s.family == "gogoloco");
+            drop(rt);
+            let kept: Vec<&String> = carried.iter().filter(|p| {
+                left.contains(*p) && p.as_str() != "VRCEmote" && if p.starts_with("Go/") {
+                    gogo
+                } else {
+                    !source.is_some_and(|s| s.param_by_name(p).is_some())
+                }
+            }).collect();
             let latest = self.osc.latest(&mut kept.iter().map(|p| parameter(p)));
             kept.into_iter().filter_map(|p| latest.get(&parameter(p)).cloned().map(|v| (p.clone(), v))).collect()
         };
         let mut dropped = false;
-        {
+        let switch_epoch = {
             let mut rt = self.n4n0.locked();
+            rt.pose_playback = Default::default();
+            rt.params.clear();
+            rt.pins_due = None;
+            rt.pose_carry.on_avatar_switch(&id, keep_pose, Instant::now());
             if rt.avatar_id.as_deref() != Some(id.as_str()) {
                 // Another avatar's name is read once it settled.
                 rt.avatar_name = None;
@@ -1969,7 +2017,8 @@ impl N4n0 {
             // The new avatar's parameters are not the old one's, nor its size (a state being applied); the rest still
             // goes (a mute press's release, a picture's camera put back).
             rt.outbox.retain(|(_, (address, _))| !address.starts_with(PARAMETERS_PREFIX) && address != orbiters_n4n0_core::states::EYE_HEIGHT);
-        }
+            rt.avatar_epoch
+        };
         // Said at once, what waited dropped or not: until it is looked at, nothing says whether this avatar has N4N0 (the
         // last one's prop never stands for it, batch 1129 D).
         let _ = dropped;
@@ -1979,7 +2028,7 @@ impl N4n0 {
         let n = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(AVATAR_SETTLE);
-            n.refresh_avatar(Some(id), carry, 0);
+            n.refresh_avatar_for(Some(id), carry, 0, Some(switch_epoch));
         });
     }
 
@@ -1988,18 +2037,28 @@ impl N4n0 {
     /// avatar's parameters was not read (VRChat's OSCQuery not found yet, or late during a heavy load), which says
     /// nothing of the avatar: the panel stays as it was, and the tree is read again (`attempt`), longer apart each time.
     pub(crate) fn refresh_avatar(self: &Shared, id: Option<String>, carry: HashMap<String, OscValue>, attempt: u32) {
+        self.refresh_avatar_for(id, carry, attempt, None);
+    }
+
+    fn refresh_avatar_for(self: &Shared, id: Option<String>, carry: HashMap<String, OscValue>, attempt: u32, switch_epoch: Option<u64>) {
         // Show N4N0 heard so far: one heard while this look is read is newer than what it reads.
-        let (bot_heard, version_heard) = {
+        let (bot_heard, version_heard, avatar_epoch) = {
             let rt = self.n4n0.locked();
-            (rt.bot_heard, rt.version_heard)
+            if switch_epoch.is_some_and(|epoch| rt.avatar_epoch != epoch) { return; }
+            (rt.bot_heard, rt.version_heard, rt.avatar_epoch)
         };
-        let values = self.osc.vrchat_values();
-        let id = id.or_else(|| {
-            values.iter().find(|(a, _)| a == AVATAR_CHANGE).and_then(|(_, v)| match v {
-                OscValue::Text(t) if !t.is_empty() => Some(t.clone()),
-                _ => None,
-            })
+        let nodes = self.vrchat_nodes().unwrap_or_default();
+        let tree_id = nodes.iter().find(|n| n.path == AVATAR_CHANGE).and_then(|n| match &n.value {
+            OscValue::Text(t) if !t.is_empty() => Some(t.clone()),
+            _ => None,
         });
+        let id = id.or_else(|| tree_id.clone());
+        let confirmed = id.is_some() && tree_id == id;
+        // A query made during a switch may still describe the previous avatar.
+        let nodes = if tree_id.is_some() && !confirmed { Vec::new() } else { nodes };
+        let writable: std::collections::BTreeSet<String> = nodes.iter().filter(|n| n.writable && confirmed)
+            .filter_map(|n| n.path.strip_prefix(PARAMETERS_PREFIX).map(str::to_owned)).collect();
+        let values: Vec<_> = nodes.into_iter().map(|n| (n.path, n.value)).collect();
         let Some(id) = id else { return };
         // Its name as set in its SDK (`/avatar/name`, newer VRChat versions): read from OSCQuery, which carries UTF-8
         // whole (VRChat's UDP messages may not yet).
@@ -2060,21 +2119,71 @@ impl N4n0 {
         };
         controls.learn_types(parameters.iter().copied());
         // Orbiters - N4N0's own parameters (N4N0's capture kit and camera rig) are never the assistant's.
-        let (pins, enabled, text_step_ms) = self.with_settings(|s| (s.n4n0.pins.clone(), s.n4n0.enabled, s.n4n0.text_step_ms));
+        let settings = self.with_settings(|s| s.n4n0.clone());
+        let enabled = settings.enabled;
+        let text_step_ms = settings.text_step_ms;
+        let pins = &settings.pins;
         controls.withhold(&CAPTURE_PARAMETERS);
         controls.withhold(&orbiters_contracts::n4n0::input::all().collect::<Vec<_>>());
         controls.withhold(&orbiters_contracts::n4n0::mirror::ALL);
-        let has_gogo = names.iter().any(|n| n.starts_with("Go/"));
-        let mut out: Vec<Message> =
-            carry.iter().filter(|(p, _)| names.contains(*p) && (p.as_str() != "VRCEmote" || has_gogo)).map(|(p, v)| (parameter(p), osc_arg(v))).collect();
-        if enabled {
-            out.extend(pin_messages(&pins, &names));
+        let catalog = locomotion::Catalog::shipped();
+        let mut pose_names = std::collections::BTreeSet::new();
+        let mut pose_values = std::collections::BTreeMap::new();
+        for &(address, value) in &parameters {
+            let name = &address[PARAMETERS_PREFIX.len()..];
+            if confirmed && locomotion::is_watched_parameter(name) {
+                if writable.contains(name) && catalog.matches_parameter_type(name, value) {
+                    pose_names.insert(name.to_owned());
+                }
+                pose_values.insert(name.to_owned(), value.clone());
+            }
+        }
+        let mut out: Vec<Message> = Vec::new();
+        if enabled && confirmed && known {
+            out.extend(pin_messages(pins, &names));
         }
         {
             let mut rt = self.n4n0.locked();
             // A newer avatar change came meanwhile: its own look follows.
-            if rt.avatar_id.as_ref().is_some_and(|current| *current != id) {
+            if rt.avatar_epoch != avatar_epoch || rt.avatar_id.as_ref().is_some_and(|current| *current != id) {
                 return;
+            }
+            let now = Instant::now();
+            if !enabled || !settings.keep_pose() {
+                rt.pose_carry.cancel();
+                rt.pose_playback.cancel(None);
+            }
+            let mut pose_plan = None;
+            if confirmed && known {
+                if pose_names.is_empty() { rt.pose_carry.cancel(); }
+                if let locomotion::CarryAction::Apply(plan) = rt.pose_carry.on_avatar_parameters(Some(&id), &pose_names, &pose_values, now) {
+                    pose_plan = Some(plan);
+                }
+            }
+            let target_gogo = rt.pose_carry.current_system().is_some_and(|s| s.family == "gogoloco");
+            for (p, v) in &carry {
+                if !enabled || !writable.contains(p) || !settings.carry_parameters.contains(p) || p == "VRCEmote" { continue; }
+                if !value(p).is_some_and(|target| std::mem::discriminant(target) == std::mem::discriminant(v)) { continue; }
+                if p.starts_with("Go/") {
+                    if !target_gogo || settings.carry_pose == Some(false) { continue; }
+                    // Pose writes belong to the translator. Preserve configured controls outside its table
+                    // (including Go/Horizon, Go/PoseRadius and Go/PoseY) and older partial lists.
+                    if settings.keep_pose() {
+                        if !catalog.is_known_control(p) {
+                            if let Some(plan) = &mut pose_plan {
+                                plan.messages.push(locomotion::ScheduledMessage { delay_ms: 0, param: p.clone(), value: v.clone() });
+                            }
+                        }
+                        continue;
+                    }
+                    if catalog.is_known_control(p) && !catalog.matches_parameter_type(p, v) { continue; }
+                } else if rt.pose_carry.current_system().and_then(|s| catalog.system(&s.id)).is_some_and(|s| s.param_by_name(p).is_some()) {
+                    continue;
+                }
+                out.push((parameter(p), osc_arg(v)));
+            }
+            if let Some(plan) = pose_plan {
+                rt.schedule_pose_plan(&plan, now);
             }
             rt.avatar_id = Some(id.clone());
             if name.is_some() {
@@ -2150,7 +2259,7 @@ impl N4n0 {
                 std::thread::sleep(TREE_RETRY * 2u32.pow(attempt));
                 // Unless another avatar came meanwhile, which is looked at on its own.
                 if n.n4n0.locked().avatar_id.as_deref() == Some(id.as_str()) {
-                    n.refresh_avatar(Some(id), carry, attempt + 1);
+                    n.refresh_avatar_for(Some(id), carry, attempt + 1, Some(avatar_epoch));
                 }
             });
         }

@@ -128,6 +128,8 @@ pub enum Gate {
     Reading,
     /// VRChat's stream camera can be recorded.
     Camera,
+    /// Quick MP4 video recording is supported on this computer (Windows).
+    VideoRecording,
     /// The sound devices SteamVR's start sets.
     VrSound,
     /// Home starts the VRChat that runs on this computer.
@@ -186,6 +188,7 @@ impl Open {
             Gate::SteamVr => HERE.steam_vr,
             Gate::Reading => HERE.reads(),
             Gate::Camera => orbiters_core::here::camera_frames(),
+            Gate::VideoRecording => HERE.video_recording,
             Gate::VrSound => HERE.steam_vr && HERE.sound,
             Gate::Play => HERE.vrchat_runs && HERE.starts_vrchat,
             Gate::Performance => HERE.performance,
@@ -320,8 +323,8 @@ pub static ENTRIES: &[Entry] = &[
             (!matches!(s.account.state, crate::state::AccountState::SignedIn { .. } | crate::state::AccountState::Offline { username: Some(_) })).then_some(mark("Shown once you are signed in to Orbiters"))
         }),
     e("account.world-notices", Account, mark("Orbiters account"), NOTICES_SWITCH, NOTICES_SWITCH_WHY, mark("notice prompt reminder world 3D picture")).controls(&["explorer-world-notices"]),
-    e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password two-factor 2FA code connect friends instances"))
-        .rows(&[mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
+    e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password qr code two-factor 2FA code connect friends instances"))
+        .rows(&[mark("QR code"), mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
         .gate(Gate::VrchatLogin)
         .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password"), super::sign_in_words::SIGN_IN_ORBITERS]),
     e("account.vrchat-links", Account, super::vrchat_link_card::CARD, super::vrchat_link_card::CARD, mark("The VRChat accounts linked to your Orbiters account: how each was linked, the primary one, Confirm and Unlink."), mark("link linked accounts alt alternate several primary unlink confirm friend request"))
@@ -357,7 +360,7 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.afk", N4n0, "N4N0", mark("AFK message"), mark("While VRChat says you are away, the panel tells people around you."), mark("away AFK status message text")).controls(&["n4n0-afk"]),
     e("n4n0.afk-message", N4n0, "N4N0", mark("Message"), mark("What the panel says while you are away."), mark("away AFK text words"))
         .needs("n4n0.afk", |s| (!s.settings.n4n0.afk_message_enabled).then_some(mark("Shown when AFK message is on"))).controls(&["n4n0-afk-text", mark("Save")]),
-    e("n4n0.keep-pose", N4n0, "N4N0", mark("Keep my pose"), mark("GoGoLoco's pose, height and float carry over to the next avatar you wear."), mark("GoGoLoco height float carry avatar change")).controls(&["n4n0-carry"]),
+    e("n4n0.keep-pose", N4n0, "N4N0", mark("Keep my pose"), mark("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it."), mark("GoGoLoco WetCat Nirvash locomotion height float carry avatar change")).controls(&["n4n0-carry"]),
     e("n4n0.controller-input", N4n0, "N4N0", mark("Controller input"), mark("Your touchpads and sticks reach avatars made to use N4N0's input parameters (Orbiters Toolkit's README tells creators how)."), mark("touchpad stick joystick parameters")).controls(&["n4n0-controller-input"]),
     e("n4n0.panel-speed", N4n0, "N4N0", mark("Panel speed"), mark("Time between two blocks of text. Faster than 250 ms, people around you miss blocks."), mark("text speed delay")).controls(&["n4n0-test-step"]),
     e("n4n0.held", N4n0, "N4N0", ROW_HELD, mark("Parameters N4N0 puts back whenever VRChat or a world resets them."), mark("pin hold parameter let go")),
@@ -369,7 +372,7 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.keyboard", N4n0, mark("N4N0's menu"), mark("Keyboard"), mark("The letters of the search keyboard. Automatic follows this computer's keyboard."), mark("QWERTY AZERTY layout letters")).controls(&["n4n0-menu-keyboard"]),
     e("n4n0.look", N4n0, mark("N4N0's menu"), "Look", mark("Retro: a green phosphor terminal, as on an old computer. N4N0's screen has its own Look, in My Avatar."), mark("retro modern theme style appearance")).context("appearance").controls(&["n4n0-menu-look"]), // i18n: not shown ("Look" is translated in its context, tr_ctx("appearance", "Look"))
     e("n4n0.screen-size", N4n0, mark("N4N0's menu"), mark("Screen size"), mark("How large N4N0's projected screen is, for you and everyone around."), mark("small large bigger size")).controls(&["n4n0-screen-size"]),
-    e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), mark("Your presence and your VRChat friends (as hashes, from VRCX and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address."), mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
+    e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), mark("Your presence and your VRChat friends (as hashes, from VRCX, VRCX-0 and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address."), mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
     e("n4n0.direct-calls", N4n0, mark("Calls"), mark("Direct calls"), mark("Connect straight to the friend when your networks allow it: a little faster, but each of you sees the other's IP address."), mark("IP address peer direct faster"))
         .needs("n4n0.calls", |s| {
             // Not open to this account: Calls is greyed whatever it is set to; turning it on is no way to Direct calls.
@@ -483,6 +486,13 @@ pub static ENTRIES: &[Entry] = &[
     e("capture.spout", Capture, mark("Capture"), mark("Spout sender"), mark("Leave empty to pick VRChat's Stream camera automatically."), mark("Spout source stream video input")).gate(Gate::Camera).controls(&["spout-source", "spout-sender", mark("Save")]),
     e("capture.reconstruct-while", Capture, mark("Capture"), mark("Reconstruct while VRChat runs"), mark("On the graphics card training gives way to VRChat's frames; the processor's integrated GPU leaves the game alone but is about 40 times slower."), mark("reconstruction GPU graphics card integrated training splats")).gate(Gate::VrchatHere).controls(&["while-playing"]),
     e("capture.notice", Capture, mark("Capture"), mark("Capture notice"), mark("The consent reminder shown before the first capture."), mark("consent reminder show again")).controls(&[mark("Show again")]),
+    // Video recording (Windows).
+    e("capture.video-folder", Capture, mark("Video recording"), mark("Videos folder"), mark("Where quick video recordings are saved."), mark("video mp4 folder directory save")).gate(Gate::VideoRecording).controls(&[mark("Change")]),
+    e("capture.video-resolution", Capture, mark("Video recording"), mark("Resolution"), mark("Maximum video size. Source keeps the camera’s cropped resolution."), mark("video resolution 1080p 720p source size")).gate(Gate::VideoRecording).controls(&["video-resolution"]),
+    e("capture.video-fps", Capture, mark("Video recording"), mark("Frame rate"), mark("Frames per second of recorded videos."), mark("video fps 30 60 frame rate")).gate(Gate::VideoRecording).controls(&["video-fps"]),
+    e("capture.video-quality", Capture, mark("Video recording"), mark("Quality"), mark("Higher quality looks sharper and makes larger files."), mark("video quality bitrate compact balanced high")).gate(Gate::VideoRecording).controls(&["video-quality"]),
+    e("capture.video-mic", Capture, mark("Video recording"), mark("Record microphone"), mark("Mix your microphone into recorded videos alongside VRChat's sound."), mark("video microphone mic audio voice")).gate(Gate::VideoRecording).controls(&["video-mic"]),
+    e("capture.video-crop", Capture, mark("Video recording"), mark("Crop video to guide"), mark("When a framing guide is active, crop the recorded video to it instead of keeping the full frame."), mark("video crop framing guide vertical 9:16 social")).gate(Gate::VideoRecording).controls(&["video-crop"]),
     e("capture.osc", Capture, mark("VRChat and OSC"), mark("Action Menu control"), mark("Start and stop recording with N4N0 › Record in your avatar's Action Menu, and let N4N0 and its capture kit hear Orbiters (OSCQuery, works next to VRCFT and other OSC apps)."), mark("OSC OSCQuery port record Action Menu")).controls(&["osc"]),
     e("capture.stream-camera", Capture, mark("VRChat and OSC"), mark("Stream camera"), mark("While recording, open VRChat's camera in Stream mode with Spout Stream on (the picture comes from it), then put it back."), mark("camera Spout stream mode")).gate(Gate::Camera).controls(&["osc-camera"]),
     e("capture.rig-views", Capture, mark("VRChat and OSC"), mark("Six more views while recording"), mark("This often, N4N0's camera rig takes six views around your camera (left, front, right, back, up, down) wherever it has not yet, so the reconstruction sees what you did not film. VRChat draws the world six more times for those moments; 3D pictures and scans take theirs all along."), mark("rig views cube coverage")).gate(Gate::Camera).controls(&["rig-views"]),
@@ -630,6 +640,10 @@ pub static ACTIONS: &[(&str, &str)] = &[
     // Signing in to VRChat: the form's steps and what follows a failure.
     (mark("VRChat account"), mark("Sign in to VRChat")),
     (mark("VRChat account"), mark("Signing in…")),
+    (mark("VRChat account"), mark("Sign in with a QR code")),
+    (mark("VRChat account"), mark("Get a new QR code")),
+    (mark("VRChat account"), mark("Use password instead")),
+    (mark("VRChat account"), mark("Try again")),
     // My devices: the code, joining, adding, refusing, removing, leaving, answering a start over and starting again are presses,
     // not choices kept.
     (mark("My devices"), mark("Save")),

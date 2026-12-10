@@ -98,6 +98,9 @@ impl App {
         pages::wake_when_work_ends(&cc.egui_ctx);
         #[cfg(windows)]
         round_corners(cc);
+        if let Some(gate) = ctl.window_gate() {
+            gate.attach(win32_hwnd(cc), &cc.egui_ctx);
+        }
         #[cfg(target_os = "macos")]
         crate::mac::install_window_menu(ctl.clone());
         #[cfg(target_os = "macos")]
@@ -396,6 +399,16 @@ impl App {
                             ),
                         );
                     }
+                }
+                Notice::VideoSaved { path, duration_s, interrupted } => {
+                    let msg = if interrupted {
+                        tr!("Recording ended early. Saved {seconds} s of video.", seconds = duration_s)
+                    } else {
+                        tr!("Video saved ({seconds} s).", seconds = duration_s)
+                    };
+                    self.toasts.push_action(ctx, toast::Kind::Success, msg, tr("Open folder"), move || {
+                        let _ = crate::pages::editor::files::reveal(&path);
+                    });
                 }
             }
         }
@@ -1223,6 +1236,22 @@ fn resize_handles(ui: &mut Ui, full: Rect) {
     }
 }
 
+/// Native Win32 HWND for the desktop window (`0` on non-Windows or if unavailable).
+fn win32_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = cc.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                return h.hwnd.get();
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = cc;
+    0
+}
+
 /// Windows 11 rounds the corners of a frameless window only when asked.
 #[cfg(windows)]
 fn round_corners(cc: &eframe::CreationContext<'_>) {
@@ -1320,12 +1349,21 @@ impl eframe::App for App {
             }
         }
         self.ctl.set_background(!focused && (game_in_front || self.ctl.view().vrchat.runs_here()));
-        // Minimized, no frame is drawn and only this runs: what the pages watch on their threads stops until the window
+        if let Some(gate) = self.ctl.window_gate() {
+            gate.set_shows_resources(self.page == Page::Settings && self.settings.shows_resources());
+        }
+        // Minimized or occluded, no frame is drawn and only this runs: what the pages watch on their threads stops until the window
         // shows again (the microphones Settings listens to, Unity's editors, the folders).
         #[cfg(target_os = "macos")]
         let shown = self.cover.visible().filter(|_| self.windowed);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let shown = self.windowed.then(|| {
+            let unoccluded = self.ctl.window_gate().is_none_or(|g| g.visibility() == crate::win_cover::Visibility::Visible);
+            unoccluded && ctx.input(|i| i.viewport().visible()) != Some(false)
+        });
+        #[cfg(not(any(windows, target_os = "macos")))]
         let shown = None;
+        crate::win_cover::set_shown(ctx, shown.unwrap_or_else(|| ctx.input(|i| i.viewport().visible()) != Some(false)));
         pages::watch::follow_window_as(ctx, shown);
         self.follow_rest(ctx);
         if self.ctl.should_close() {

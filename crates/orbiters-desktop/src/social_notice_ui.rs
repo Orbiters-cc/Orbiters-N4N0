@@ -519,7 +519,9 @@ pub fn window(
     let mut open_social: Option<String> = None;
     let start_lift = lift;
 
-    if let Some(status) = auto_invite.filter(|s| s.active(now)) {
+    // The Group page shows its own card for it: the pill is for every other page, never both at once.
+    let banner_shown = ctx.data(|d| d.get_temp::<u64>(banner_drawn_id())).is_some_and(|pass| pass + 1 >= ctx.cumulative_pass_nr());
+    if let Some(status) = auto_invite.filter(|s| s.active(now) && !banner_shown) {
         let h = auto_invite_window_pill(ctx, ctl, status, screen, lift, now);
         lift += h + 10.0;
     }
@@ -620,8 +622,19 @@ pub fn window(
 }
 
 /// Compact floating pill in the desktop window while the poster's 15-minute auto-invite session is active.
+fn banner_drawn_id() -> Id {
+    Id::unique("orbiters-auto-invite-banner-drawn")
+}
+
 fn auto_invite_window_pill(ctx: &Context, ctl: &Ctl, status: &AutoInviteStatus, screen: Rect, lift: f32, now_ms: u64) -> f32 {
-    let size = vec2(384.0, 48.0);
+    // As wide as its words and Stop need (never cut), within the window.
+    let words = if status.sent_count > 0 {
+        orbiters_i18n::tr!("Auto-inviting {group} · {mins}m · {sent} sent", group = status.group_name.as_str(), mins = status.minutes_left(now_ms), sent = status.sent_count)
+    } else {
+        orbiters_i18n::tr!("Auto-inviting {group} · {mins}m left", group = status.group_name.as_str(), mins = status.minutes_left(now_ms))
+    };
+    let text_w = ctx.layer_painter(egui::LayerId::background()).layout_job(Txt::new(&words, 12.5).weight(weight::MEDIUM).job(f32::INFINITY)).size().x;
+    let size = vec2((34.0 + text_w + 10.0 + 96.0 + 8.0).clamp(300.0, (screen.width() - 2.0 * MARGIN).max(300.0)), 48.0);
     let rect = Rect::from_min_size(pos2(screen.right() - MARGIN - size.x, screen.bottom() - MARGIN - size.y - lift), size);
     let id = Id::unique("orbiters-auto-invite-pill");
     orbiters_ui::front::area(ctx, id, Order::Foreground, false).fixed_pos(rect.min).interactable(true).show(ctx, |ui| {
@@ -659,6 +672,8 @@ pub fn auto_invite_banner(ui: &mut egui::Ui, ctl: &Ctl, status: &AutoInviteStatu
     if !status.active(now_ms) {
         return;
     }
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| d.insert_temp(banner_drawn_id(), pass));
     let mins = status.minutes_left(now_ms);
     let title = orbiters_i18n::tr!("Auto-inviting {group} members", group = status.group_name.as_str());
     let detail = if status.sent_count > 0 {

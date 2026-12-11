@@ -21,18 +21,18 @@ use egui::{
     pos2, vec2, Align2, Color32, ColorImage, Id, Order, Rect, Sense, Stroke, TextureHandle, TextureOptions, Ui,
     UiBuilder,
 };
-use orbiters_i18n::{mark, tr};
+use orbiters_i18n::tr;
 use orbiters_projects::avatars::Avatar;
 use orbiters_projects::discovery::Project;
 use orbiters_projects::photoshoot::{
     avatar_cache_id, default_cache_dir, same_arrangement, ApplyPresetPayload, AssetPathPayload, AvatarTarget,
-    CapturePayload, CatalogPayload, DecodedImage, KeepArrangementPayload, PackageStatus, PathPayload,
+    CapturePayload, CatalogPayload, DecodedImage, PackageStatus, PathPayload,
     PhotoshootWorker, RenderPayload, ResetFramingPayload, SeqPayload, StartupStage, StateDto, SwatchKey, SwatchKind,
     SwatchLoader, WorkerCommand, WorkerMode, WorkerPhase, WorkerUpdate, MY_AVATAR_PACKAGE, TOOLKIT_PACKAGE,
 };
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::viewer::{self, Morph};
-use orbiters_ui::widgets::{self, Button, IconButton, SegOption, Size, Tone, Variant};
+use orbiters_ui::widgets::{self, Button, SegOption, Size, Tone, Variant};
 use orbiters_ui::{feedback, icons, paint};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -40,6 +40,20 @@ use std::time::Instant;
 
 const INTERACTIVE_SIZE: (u32, u32) = (320, 240);
 const SETTLED_SIZE: (u32, u32) = (512, 384);
+/// The ref sheet's live picture: 16:9, as it is captured (1920 × 1080).
+const REF_SHEET_INTERACTIVE_SIZE: (u32, u32) = (480, 270);
+const REF_SHEET_SETTLED_SIZE: (u32, u32) = (960, 540);
+
+/// The size of a live picture asked of the studio. Batch 1213: the ref sheet was asked at the thumbnail's 4:3 size and shown on
+/// its 16:9 stage, so its three views looked stretched sideways; it is asked at its own aspect now.
+fn render_size(ref_sheet: bool, interactive: bool) -> (u32, u32) {
+    match (ref_sheet, interactive) {
+        (true, true) => REF_SHEET_INTERACTIVE_SIZE,
+        (true, false) => REF_SHEET_SETTLED_SIZE,
+        (false, true) => INTERACTIVE_SIZE,
+        (false, false) => SETTLED_SIZE,
+    }
+}
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 /// What the Toolkit takes a pose from: a humanoid animation or a model's clips, inside the project.
 const POSE_EXTENSIONS: [&str; 2] = ["anim", "fbx"];
@@ -138,9 +152,15 @@ pub(super) struct PhotoshootSession {
     pub(super) uploading_for: Option<String>,
     seen_upload_serial: Option<u64>,
 
-    /// Shown when closing with unsaved arrangement edits.
-    confirm_close: bool,
-    pending_close_after_keep: bool,
+    /// Save was pressed: the studio closes once the picture is saved (uploaded, for VRChat).
+    close_after_save: bool,
+    /// What is said once the studio closed after a save.
+    closing_toast: Option<String>,
+    /// Save PNG of the ref sheet: where the person chose to write it, and the dialog asking.
+    png_target: Option<PathBuf>,
+    pick_png: Job<Option<PathBuf>>,
+    /// When Esc or a press beside the studio was refused because something is not saved (the header says so for a moment).
+    nudged_at: Option<f64>,
     /// The project has no Library yet: Unity's first import runs before the studio opens.
     first_import: bool,
     /// The install ran but the newest Toolkit published is still too old: said instead of the install button.
@@ -228,8 +248,11 @@ impl PhotoshootSession {
             saved_local_folder: None,
             uploading_for: None,
             seen_upload_serial: None,
-            confirm_close: false,
-            pending_close_after_keep: false,
+            close_after_save: false,
+            closing_toast: None,
+            png_target: None,
+            pick_png: Job::default(),
+            nudged_at: None,
             first_import: false,
             install_unavailable: None,
             route: Route::Started,
@@ -279,8 +302,11 @@ impl PhotoshootSession {
             saved_local_folder: None,
             uploading_for: None,
             seen_upload_serial: None,
-            confirm_close: false,
-            pending_close_after_keep: false,
+            close_after_save: false,
+            closing_toast: None,
+            png_target: None,
+            pick_png: Job::default(),
+            nudged_at: None,
             first_import: false,
             install_unavailable: None,
             route: Route::Started,
@@ -303,7 +329,7 @@ impl PhotoshootSession {
         if self.worker.is_none() {
             return;
         }
-        let (width, height) = if interactive { INTERACTIVE_SIZE } else { SETTLED_SIZE };
+        let (width, height) = render_size(self.state.ref_sheet_open, interactive);
         let seq = self.next_seq();
         self.in_flight_render = true;
         let state = self.state.clone();
@@ -400,9 +426,88 @@ impl PhotoshootSession {
         self.capturing = false;
         self.capture_for_vrchat = false;
         self.in_flight_render = false;
-        if self.pending_close_after_keep {
-            self.pending_close_after_keep = false;
-            self.morph.close();
+        self.close_after_save = false;
+        self.png_target = None;
+    }
+
+    /// Something not saved: the arrangement changed since it was last kept, or a picture chosen from the computer.
+    fn pending(&self) -> bool {
+        self.dirty() || self.custom_image_path.is_some()
+    }
+
+    /// The studio closes (its player or Unity let go).
+    fn close(&mut self) {
+        if let Some(w) = self.worker.as_ref() {
+            w.request_close();
+        }
+        self.morph.close();
+    }
+
+    /// What Save does here: the ref sheet into the project, the thumbnail to VRChat (signed in), or into the project.
+    fn save_kind(&self, signed_in: bool) -> Option<SaveKind> {
+        let live = matches!(self.phase, WorkerPhase::Ready { .. });
+        if self.custom_image_path.is_some() {
+            return signed_in.then_some(SaveKind::Vrchat);
+        }
+        if !live {
+            return None;
+        }
+        Some(if self.state.ref_sheet_open {
+            SaveKind::RefSheet
+        } else if signed_in {
+            SaveKind::Vrchat
+        } else {
+            SaveKind::Project
+        })
+    }
+
+    /// Save: the picture captured and kept as `kind` says, the arrangement kept, and the studio closed once that is done.
+    fn save(&mut self, kind: SaveKind, upload_request: &mut Option<(String, PathBuf)>) {
+        if self.fixture {
+            return;
+        }
+        self.banner = None;
+        if kind == SaveKind::Vrchat {
+            if let Some(ref custom) = self.custom_image_path {
+                self.close_after_save = true;
+                self.uploading_for = Some(self.avatar.id.clone());
+                *upload_request = Some((self.avatar.id.clone(), custom.clone()));
+                return;
+            }
+        }
+        if self.worker.is_none() {
+            return;
+        }
+        let seq = self.next_seq();
+        self.capturing = true;
+        self.close_after_save = true;
+        self.capture_for_vrchat = kind == SaveKind::Vrchat;
+        let payload = CapturePayload {
+            seq,
+            kind: if kind == SaveKind::RefSheet { "refSheet" } else { "thumbnail" }.into(), // i18n: not shown (protocol key)
+            save_to_project: kind != SaveKind::Vrchat || self.save_copy_in_project,
+            keep_arrangement: true,
+            state: self.state.clone(),
+        };
+        if let Some(w) = &self.worker {
+            let _ = w.send(WorkerCommand::Capture(payload));
+        }
+    }
+
+    /// Save PNG of the ref sheet, to `path`: captured at full size, written there, the studio left open.
+    fn save_png(&mut self, path: PathBuf) {
+        if self.worker.is_none() || self.capturing {
+            return;
+        }
+        let seq = self.next_seq();
+        self.capturing = true;
+        self.capture_for_vrchat = false;
+        self.close_after_save = false;
+        self.png_target = Some(path);
+        self.banner = None;
+        let payload = CapturePayload { seq, kind: "refSheet".into(), save_to_project: false, keep_arrangement: true, state: self.state.clone() }; // i18n: not shown (protocol key)
+        if let Some(w) = &self.worker {
+            let _ = w.send(WorkerCommand::Capture(payload));
         }
     }
 
@@ -474,12 +579,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         let mut want_close = false;
 
         if !closing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            // Esc on the "keep your arrangement?" question goes back to the studio, as its Back button does.
-            if s.confirm_close {
-                s.confirm_close = false;
-            } else {
-                want_close = true;
-            }
+            want_close = true;
         }
 
         orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing)
@@ -523,15 +623,17 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             });
 
+        // Esc, a press beside the studio or Close: it closes only when nothing would be lost; otherwise the header's Save and
+        // Discard say what happens to the picture, and are pointed at for a moment.
         if want_close && !s.is_busy_saving(cx) {
-            if s.dirty() && !s.confirm_close {
-                s.confirm_close = true;
-            } else if !s.dirty() {
-                if let Some(w) = s.worker.as_ref() {
-                    w.request_close();
-                }
-                s.morph.close();
+            if s.pending() {
+                s.nudged_at = Some(ctx.input(|i| i.time));
+            } else {
+                s.close();
             }
+        }
+        if let Some(said) = s.closing_toast.take() {
+            cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Success, said);
         }
     }
 
@@ -748,13 +850,6 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
             }
             s.state.pivot = upd.state.pivot;
             s.saved_state = s.state.clone();
-            if s.pending_close_after_keep {
-                s.pending_close_after_keep = false;
-                if let Some(w) = s.worker.as_ref() {
-                    w.request_close();
-                }
-                s.morph.close();
-            }
         }
         WorkerUpdate::Captured { mut meta, png, image } => {
             if s.build_label.is_some() {
@@ -766,12 +861,31 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
             if let Some(ref lp) = meta.local_path {
                 s.saved_local_folder = PathBuf::from(lp).parent().map(PathBuf::from);
             }
-            if meta.kind.eq_ignore_ascii_case("refSheet") {
+            if let (true, Some(path)) = (meta.kind.eq_ignore_ascii_case("refSheet"), s.png_target.take()) {
+                // Save PNG: the full-size sheet where the person chose.
+                match std::fs::write(&path, &png) {
+                    Ok(()) => {
+                        s.saved_local_folder = path.parent().map(PathBuf::from);
+                        s.banner = Some((Tone::Ok, tr!("Ref sheet saved to {path}", path = path.display())));
+                    }
+                    Err(e) => s.banner = Some((Tone::Danger, tr!("Could not write {path}: {error}", path = path.display(), error = e))),
+                }
+            } else if meta.kind.eq_ignore_ascii_case("refSheet") {
                 let msg = match meta.local_path {
                     Some(ref p) => tr!("Ref sheet saved to {path}", path = p),
                     None => tr("Ref sheet captured.").into(),
                 };
-                s.banner = Some((Tone::Ok, msg));
+                if s.close_after_save && meta.warning.is_none() {
+                    s.close_after_save = false;
+                    s.closing_toast = Some(msg);
+                    s.close();
+                } else {
+                    s.close_after_save = false;
+                    s.banner = Some(match meta.warning {
+                        Some(w) => (Tone::Warn, w),
+                        None => (Tone::Ok, msg),
+                    });
+                }
             } else if s.capture_for_vrchat {
                 s.capture_for_vrchat = false;
                 let upload_path = meta
@@ -787,16 +901,25 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
                         *upload_request = Some((s.avatar.id.clone(), path));
                     }
                     None => {
+                        s.close_after_save = false;
                         s.banner = Some((Tone::Danger, tr("Could not write the captured thumbnail for upload.").into()));
                     }
                 }
             } else {
+                let warned = meta.warning.is_some();
                 let msg = match (meta.local_path, meta.warning) {
                     (Some(p), None) => tr!("Saved a local copy to {path}", path = p),
                     (_, Some(w)) => w,
                     (None, None) => tr("Thumbnail captured.").into(),
                 };
-                s.banner = Some((Tone::Ok, msg));
+                if s.close_after_save && !warned {
+                    s.close_after_save = false;
+                    s.closing_toast = Some(msg);
+                    s.close();
+                } else {
+                    s.close_after_save = false;
+                    s.banner = Some((if warned { Tone::Warn } else { Tone::Ok }, msg));
+                }
             }
         }
         WorkerUpdate::Error(mut err) => {
@@ -806,6 +929,8 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
             s.capturing = false;
             s.capture_for_vrchat = false;
             s.in_flight_render = false;
+            s.close_after_save = false;
+            s.png_target = None;
             if err.code == "avatar_not_found" || err.code == "bundle_refused" {
                 s.phase = WorkerPhase::Failed { message: err.message };
             } else {
@@ -857,6 +982,9 @@ fn after_drain(ctx: &egui::Context, cx: &Cx, s: &mut PhotoshootSession) {
             let _ = w.send(WorkerCommand::AddBackground(PathPayload { path: path.to_string_lossy().into_owned() }));
         }
     }
+    if let Some(Some(path)) = s.pick_png.take() {
+        s.save_png(path);
+    }
     if let Some(Some((path, img))) = s.pick_custom.take() {
         s.custom_image_tex = Some(ctx.load_texture("photoshoot-custom-img", img, TextureOptions::LINEAR));
         s.custom_image_path = Some(path);
@@ -896,10 +1024,16 @@ fn after_drain(ctx: &egui::Context, cx: &Cx, s: &mut PhotoshootSession) {
                 s.seen_upload_serial = Some(u.serial);
                 s.uploading_for = None;
                 match &u.outcome {
+                    Some(Ok(())) if s.close_after_save => {
+                        s.close_after_save = false;
+                        s.closing_toast = Some(tr("Avatar thumbnail updated on VRChat.").into());
+                        s.close();
+                    }
                     Some(Ok(())) => {
                         s.banner = Some((Tone::Ok, tr("Avatar thumbnail updated on VRChat.").into()));
                     }
                     Some(Err(e)) => {
+                        s.close_after_save = false;
                         s.banner = Some((Tone::Danger, e.clone()));
                     }
                     None => {}
@@ -923,7 +1057,7 @@ fn draw_modal_contents(
     route_ask: &mut Option<RouteAsk>,
 ) {
     let header_h = 56.0;
-    let footer_h = 60.0;
+    let footer_h = if footer_shown(cx, s) { 60.0 } else { 0.0 };
     let header_r = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
     let footer_r = Rect::from_min_max(pos2(rect.left(), rect.bottom() - footer_h), rect.max);
     let body_r = Rect::from_min_max(pos2(rect.left() + 16.0, header_r.bottom() + 8.0), pos2(rect.right() - 16.0, footer_r.top() - 8.0));
@@ -936,8 +1070,18 @@ fn draw_modal_contents(
         widgets::icon(&p, icon_tile.center(), icons::CAMERA, 17.0, theme::accent());
 
         let tx = icon_tile.right() + 12.0;
-        let close_r = Rect::from_min_size(pos2(header_r.right() - 48.0, header_r.center().y - 16.0), vec2(32.0, 32.0));
-        let mut right_edge = close_r.left() - 12.0;
+        // Where the X was: what happens to the picture, said by the buttons themselves (batch 1213).
+        let mut right_edge = header_actions(ui, cx, s, header_r, want_close, upload_request) - 14.0;
+        let nudged = s.nudged_at.is_some_and(|t| ctx.input(|i| i.time) - t < 2.6);
+        if nudged {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            let said = Txt::new(tr("Save or discard your changes first"), 12.0).weight(weight::MEDIUM).color(theme::WARN);
+            let w = widgets::text_size(ui, &said).x;
+            if right_edge - w > tx + 180.0 {
+                widgets::text(&p, pos2(right_edge, header_r.center().y), Align2::RIGHT_CENTER, &said);
+                right_edge -= w + 14.0;
+            }
+        }
 
         // Thumbnail / Ref sheet mode segmented switch when ready and live camera active
         if matches!(s.phase, WorkerPhase::Ready { .. }) && s.custom_image_path.is_none() {
@@ -952,7 +1096,7 @@ fn draw_modal_contents(
         }
 
         // Attached/batch subtle pill when ready
-        if let WorkerPhase::Ready { mode } = s.phase {
+        if let (WorkerPhase::Ready { mode }, false) = (&s.phase, nudged) {
             // A state, not a button: where the pictures are rendered, with what that means on hover.
             let mut dot = theme::OK;
             let (badge, why) = match mode {
@@ -1003,10 +1147,6 @@ fn draw_modal_contents(
             max_title_w,
         );
 
-        let close_btn = IconButton::new(icons::X, mark("Close")).size(32.0, 15.0).id_salt("ps-close-x");
-        if widgets::activated(&close_btn.show_at(ui, close_r)) {
-            *want_close = true;
-        }
         p.line_segment([pos2(rect.left() + 18.0, header_r.bottom()), pos2(rect.right() - 18.0, header_r.bottom())], Stroke::new(1.0, theme::white(0.06)));
     }
 
@@ -1050,8 +1190,8 @@ fn draw_modal_contents(
                     let _ = w.send(WorkerCommand::ApplyPreset(ApplyPresetPayload {
                         seq,
                         preset: preset.into(),
-                        width: SETTLED_SIZE.0,
-                        height: SETTLED_SIZE.1,
+                        width: render_size(s.state.ref_sheet_open, false).0,
+                        height: render_size(s.state.ref_sheet_open, false).1,
                     }));
                 }
             }
@@ -1062,8 +1202,8 @@ fn draw_modal_contents(
                 if let Some(w) = &s.worker {
                     let _ = w.send(WorkerCommand::ResetFraming(ResetFramingPayload {
                         seq,
-                        width: SETTLED_SIZE.0,
-                        height: SETTLED_SIZE.1,
+                        width: render_size(s.state.ref_sheet_open, false).0,
+                        height: render_size(s.state.ref_sheet_open, false).1,
                     }));
                 }
             }
@@ -1072,6 +1212,12 @@ fn draw_modal_contents(
         }
         if cact.browse_image && !s.fixture {
             start_pick_custom_image(ctx, s);
+        }
+        if cact.save_png && !s.fixture && !s.capturing && !s.pick_png.running() {
+            let name = format!("{}.png", orbiters_core::safe_file_name(&tr!("{avatar} ref sheet", avatar = s.avatar.name)));
+            s.pick_png = Job::spawn(ctx, move || {
+                rfd::FileDialog::new().set_title(tr("Save the ref sheet as PNG")).add_filter("PNG", &["png"]) /* i18n: not shown (a format's name, the same in every language) */.set_file_name(&name).save_file()
+            });
         }
         if cact.clear_custom_image {
             s.custom_image_path = None;
@@ -1147,8 +1293,83 @@ fn draw_modal_contents(
     }
 
     // ---- Footer ----
-    ui.painter().line_segment([pos2(rect.left() + 18.0, footer_r.top()), pos2(rect.right() - 18.0, footer_r.top())], Stroke::new(1.0, theme::white(0.06)));
-    draw_footer(ui, cx, s, footer_r, want_close, go_sign_in, upload_request, open_folder);
+    if footer_h > 0.0 {
+        ui.painter().line_segment([pos2(rect.left() + 18.0, footer_r.top()), pos2(rect.right() - 18.0, footer_r.top())], Stroke::new(1.0, theme::white(0.06)));
+        draw_footer(ui, cx, s, footer_r, go_sign_in, open_folder);
+    }
+}
+
+/// What Save keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaveKind {
+    /// The thumbnail uploaded to VRChat (a copy in the project if asked), or the picture chosen from the computer.
+    Vrchat,
+    /// The thumbnail into the project (not signed in to VRChat).
+    Project,
+    /// The reference sheet into the project.
+    RefSheet,
+}
+
+/// The studio's one set of actions, at the header's right where its X was (batch 1213, the owner: "replace the close button of
+/// the modal by the discard / save / close buttons to avoid confusion"): Save keeps the picture and closes; Discard closes without
+/// keeping it, shown only while something is not saved; Close otherwise. Returns the left edge of what it drew.
+fn header_actions(ui: &mut Ui, cx: &Cx, s: &mut PhotoshootSession, header: Rect, want_close: &mut bool, upload_request: &mut Option<(String, PathBuf)>) -> f32 {
+    let signed_in = cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some();
+    let uploading = s.active_upload(cx).is_some();
+    let busy = s.capturing || uploading;
+    let (h, y) = (36.0, header.center().y - 18.0);
+    let mut right = header.right() - 18.0;
+    if let Some(kind) = s.save_kind(signed_in) {
+        let (label, tip) = match kind {
+            SaveKind::Vrchat if s.capturing => (tr("Rendering 1200 × 900…"), ""),
+            SaveKind::Vrchat if uploading => (tr("Uploading to VRChat…"), ""),
+            SaveKind::Vrchat => (tr("Save to VRChat"), tr("Uploads this picture as the avatar's thumbnail on VRChat and keeps the studio's arrangement, then closes")),
+            SaveKind::Project if s.capturing => (tr("Saving…"), ""),
+            SaveKind::Project => (tr("Save to project"), tr("Saves this picture in the project and keeps the studio's arrangement, then closes")),
+            SaveKind::RefSheet if s.capturing => (tr("Rendering ref sheet…"), ""),
+            SaveKind::RefSheet => (tr("Save ref sheet"), tr("Saves the reference sheet in the project and keeps the studio's arrangement, then closes")),
+        };
+        let icon = if kind == SaveKind::Vrchat { icons::CLOUD_ARROW_UP } else { icons::FLOPPY_DISK };
+        let save = Button::new(label).icon(icon).variant(Variant::Primary).size(Size::Md).enabled(!busy).id_salt("ps-save");
+        let w = save.desired_width(ui);
+        let r = Rect::from_min_size(pos2(right - w, y), vec2(w, h));
+        let mut resp = save.show_at(ui, r);
+        if !tip.is_empty() {
+            resp = resp.on_hover_text(tip);
+        }
+        if widgets::activated(&resp) {
+            s.save(kind, upload_request);
+        }
+        right = r.left() - 8.0;
+    }
+    if s.pending() {
+        let discard = Button::new(tr("Discard")).variant(Variant::Secondary).size(Size::Md).enabled(!busy).id_salt("ps-discard");
+        let w = discard.desired_width(ui);
+        let r = Rect::from_min_size(pos2(right - w, y), vec2(w, h));
+        if widgets::activated(&discard.show_at(ui, r).on_hover_text(tr("Closes the studio without keeping this picture or the changes made since the last save"))) {
+            s.close();
+        }
+        right = r.left();
+    } else {
+        let close = Button::new(tr("Close")).variant(Variant::Ghost).size(Size::Md).enabled(!busy).id_salt("ps-close");
+        let w = close.desired_width(ui);
+        let r = Rect::from_min_size(pos2(right - w, y), vec2(w, h));
+        if widgets::activated(&close.show_at(ui, r)) {
+            *want_close = true;
+        }
+        right = r.left();
+    }
+    right
+}
+
+/// Whether the footer has anything to say: the studio's own lines (the sign-in, the copy in the project, an upload, a notice).
+fn footer_shown(cx: &Cx, s: &PhotoshootSession) -> bool {
+    // Ready, the thumbnail's footer has its sign-in line or its "Also save PNG in project"; the ref sheet's has nothing of its own.
+    (matches!(s.phase, WorkerPhase::Ready { .. }) && !s.state.ref_sheet_open)
+        || s.custom_image_path.is_some()
+        || s.banner.is_some()
+        || s.capturing
+        || s.active_upload(cx).is_some()
 }
 
 fn draw_non_ready_body(
@@ -1460,190 +1681,22 @@ fn draw_retry_row(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_footer(
-    ui: &mut Ui,
-    cx: &Cx,
-    s: &mut PhotoshootSession,
-    footer: Rect,
-    want_close: &mut bool,
-    go_sign_in: &mut bool,
-    upload_request: &mut Option<(String, PathBuf)>,
-    open_folder: &mut Option<PathBuf>,
-) {
+fn draw_footer(ui: &mut Ui, cx: &Cx, s: &mut PhotoshootSession, footer: Rect, go_sign_in: &mut bool, open_folder: &mut Option<PathBuf>) {
     let inner = footer.shrink2(vec2(18.0, 12.0));
-
-    // Unsaved arrangement confirmation strip
-    if s.confirm_close {
-        widgets::text(
-            ui.painter(),
-            pos2(inner.left(), inner.center().y),
-            Align2::LEFT_CENTER,
-            &Txt::new(tr("Keep your studio arrangement for next time?"), 13.0).weight(weight::MEDIUM),
-        );
-        let keep = Button::new(tr("Keep & close")).variant(Variant::Primary).size(Size::Md).id_salt("ps-keep-close");
-        let kw = keep.desired_width(ui);
-        let discard = Button::new(tr("Discard")).variant(Variant::Secondary).size(Size::Md).id_salt("ps-discard-close");
-        let dw = discard.desired_width(ui);
-        let back = Button::new(tr("Back")).variant(Variant::Ghost).size(Size::Md).id_salt("ps-back-close");
-        let bw = back.desired_width(ui);
-
-        let kr = Rect::from_min_size(pos2(inner.right() - kw, inner.center().y - 20.0), vec2(kw, 40.0));
-        let dr = Rect::from_min_size(pos2(kr.left() - 8.0 - dw, inner.center().y - 20.0), vec2(dw, 40.0));
-        let br = Rect::from_min_size(pos2(dr.left() - 8.0 - bw, inner.center().y - 20.0), vec2(bw, 40.0));
-
-        if widgets::activated(&back.show_at(ui, br)) {
-            s.confirm_close = false;
-        }
-        if widgets::activated(&discard.show_at(ui, dr)) {
-            s.confirm_close = false;
-            if let Some(w) = &s.worker {
-                w.request_close();
-            }
-            s.morph.close();
-        }
-        if widgets::activated(&keep.show_at(ui, kr)) {
-            s.confirm_close = false;
-            if s.worker.is_some() {
-                let seq = s.next_seq();
-                s.pending_close_after_keep = true;
-                let st = s.state.clone();
-                if let Some(w) = &s.worker {
-                    let _ = w.send(WorkerCommand::KeepArrangement(KeepArrangementPayload { seq, state: st }));
-                }
-            } else {
-                s.morph.close();
-            }
-        }
-        return;
-    }
-
     let signed_in = cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some();
-    let ready = matches!(s.phase, WorkerPhase::Ready { .. }) || s.custom_image_path.is_some();
     let active_upload = s.active_upload(cx);
-    let busy = s.capturing || active_upload.is_some();
-
-    // Right-aligned action buttons
     let mut right = inner.right();
 
-    if s.state.ref_sheet_open {
-        let save = Button::new(if s.capturing { tr("Rendering ref sheet…") } else { tr("Save ref sheet") })
-            .icon(icons::FLOPPY_DISK)
-            .variant(Variant::Primary)
-            .size(Size::Md)
-            .enabled(ready && !busy)
-            .id_salt("ps-save-refsheet");
-        let sw = save.desired_width(ui);
-        let sr = Rect::from_min_size(pos2(right - sw, inner.center().y - 20.0), vec2(sw, 40.0));
-        if widgets::activated(&save.show_at(ui, sr)) && !s.fixture {
-            if s.worker.is_some() {
-                let seq = s.next_seq();
-                s.capturing = true;
-                s.capture_for_vrchat = false;
-                let st = s.state.clone();
-                if let Some(w) = &s.worker {
-                    let _ = w.send(WorkerCommand::Capture(CapturePayload {
-                        seq,
-                        kind: "refSheet".into(), // i18n: not shown (protocol key)
-                        save_to_project: true,
-                        keep_arrangement: true,
-                        state: st,
-                    }));
-                }
-            }
-        }
-        right = sr.left() - 8.0;
-    } else if !signed_in {
-        // Signed out of VRChat: ask to sign in (existing sign-in flow), plus optional local save in project.
-        let sign_in = Button::new(tr("Sign in to VRChat"))
-            .icon(icons::SIGN_IN)
-            .variant(Variant::Primary)
-            .size(Size::Md)
-            .id_salt("ps-sign-in");
+    // Not signed in to VRChat: Save keeps the picture in the project; the way to VRChat is offered here.
+    if !signed_in && !s.state.ref_sheet_open {
+        let sign_in = Button::new(tr("Sign in to VRChat")).icon(icons::SIGN_IN).variant(Variant::Secondary).size(Size::Md).id_salt("ps-sign-in");
         let siw = sign_in.desired_width(ui);
-        let sir = Rect::from_min_size(pos2(right - siw, inner.center().y - 20.0), vec2(siw, 40.0));
+        let sir = Rect::from_min_size(pos2(right - siw, inner.center().y - 18.0), vec2(siw, 36.0));
         if widgets::activated(&sign_in.show_at(ui, sir)) {
             *go_sign_in = true;
         }
-        right = sir.left() - 8.0;
-
-        if matches!(s.phase, WorkerPhase::Ready { .. }) && s.custom_image_path.is_none() {
-            let local = Button::new(if s.capturing { tr("Saving…") } else { tr("Save copy to project") })
-                .icon(icons::FLOPPY_DISK)
-                .variant(Variant::Secondary)
-                .size(Size::Md)
-                .enabled(!busy)
-                .id_salt("ps-save-local");
-            let lw = local.desired_width(ui);
-            let lr = Rect::from_min_size(pos2(right - lw, inner.center().y - 20.0), vec2(lw, 40.0));
-            if widgets::activated(&local.show_at(ui, lr)) && !s.fixture {
-                if s.worker.is_some() {
-                    let seq = s.next_seq();
-                    s.capturing = true;
-                    s.capture_for_vrchat = false;
-                    let st = s.state.clone();
-                    if let Some(w) = &s.worker {
-                        let _ = w.send(WorkerCommand::Capture(CapturePayload {
-                            seq,
-                            kind: "thumbnail".into(), // i18n: not shown (protocol key)
-                            save_to_project: true,
-                            keep_arrangement: true,
-                            state: st,
-                        }));
-                    }
-                }
-            }
-            right = lr.left() - 8.0;
-        }
-    } else {
-        // Signed in to VRChat: primary Save to VRChat button
-        let label = if s.capturing {
-            tr("Rendering 1200 × 900…")
-        } else if active_upload.is_some() {
-            tr("Uploading to VRChat…")
-        } else {
-            tr("Save to VRChat")
-        };
-        let save = Button::new(label)
-            .icon(icons::CLOUD_ARROW_UP)
-            .variant(Variant::Primary)
-            .size(Size::Md)
-            .enabled(ready && !busy)
-            .id_salt("ps-save-vrchat");
-        let sw = save.desired_width(ui);
-        let sr = Rect::from_min_size(pos2(right - sw, inner.center().y - 20.0), vec2(sw, 40.0));
-        if widgets::activated(&save.show_at(ui, sr)) && !s.fixture {
-            s.banner = None;
-            if let Some(ref custom) = s.custom_image_path {
-                s.uploading_for = Some(s.avatar.id.clone());
-                *upload_request = Some((s.avatar.id.clone(), custom.clone()));
-            } else if s.worker.is_some() {
-                let seq = s.next_seq();
-                s.capturing = true;
-                s.capture_for_vrchat = true;
-                let save_copy = s.save_copy_in_project;
-                let st = s.state.clone();
-                if let Some(w) = &s.worker {
-                    let _ = w.send(WorkerCommand::Capture(CapturePayload {
-                        seq,
-                        kind: "thumbnail".into(), // i18n: not shown (protocol key)
-                        save_to_project: save_copy,
-                        keep_arrangement: true,
-                        state: st,
-                    }));
-                }
-            }
-        }
-        right = sr.left() - 8.0;
+        right = sir.left() - 14.0;
     }
-
-    let cancel = Button::new(tr("Close")).variant(Variant::Ghost).size(Size::Md).enabled(!busy).id_salt("ps-footer-close");
-    let cw = cancel.desired_width(ui);
-    let cr = Rect::from_min_size(pos2(right - cw, inner.center().y - 20.0), vec2(cw, 40.0));
-    if widgets::activated(&cancel.show_at(ui, cr)) {
-        *want_close = true;
-    }
-    right = cr.left() - 14.0;
 
     // Left status area
     let left_w = (right - inner.left()).max(0.0);
@@ -1927,5 +1980,55 @@ mod swatch_routing_tests {
         let painted = paint_tab(&ctx, &mut s, style_pane::StyleTab::Pose);
         assert!(!painted.contains(&old), "the default pose card still shows the picture from before");
         assert_eq!(s.swatches.len(), cat.poses.len() + cat.lights.len() + 2);
+    }
+}
+
+#[cfg(test)]
+mod b1213_tests {
+    use super::*;
+
+    /// Batch 1213, the owner: "The refsheet mode image is horizontally stretched". Its live picture was asked at the thumbnail's
+    /// 512 × 384 and shown on a 16:9 stage; every size asked now has the shape of what it shows.
+    #[test]
+    fn the_ref_sheet_is_asked_at_its_own_aspect() {
+        for interactive in [true, false] {
+            let (w, h) = render_size(true, interactive);
+            assert!((w as f32 / h as f32 - 16.0 / 9.0).abs() < 1e-3, "ref sheet {w}×{h}");
+            let (w, h) = render_size(false, interactive);
+            assert!((w as f32 / h as f32 - 4.0 / 3.0).abs() < 1e-3, "thumbnail {w}×{h}");
+        }
+        assert_eq!(render_size(false, false), SETTLED_SIZE, "the thumbnail's sizes are as they were");
+    }
+
+    fn ready_fixture() -> PhotoshootSession {
+        let project = Project { name: "Sample".into(), ..Project::default() };
+        let avatar = Avatar { id: "avtr_00000000-0000-4000-8000-000000000000".into(), name: "Sample".into(), ..Avatar::default() };
+        let mut s = PhotoshootSession::new_fixture(project, avatar, Rect::from_min_size(pos2(0.0, 0.0), vec2(10.0, 10.0)));
+        s.phase = WorkerPhase::Ready { mode: WorkerMode::Player };
+        s
+    }
+
+    /// Batch 1213, the owner: "replace the close button of the modal by the discard / save / close buttons to avoid confusion".
+    /// One set: Save says where the picture goes; Discard only while something is not saved, Close otherwise.
+    #[test]
+    fn the_studio_says_what_happens_to_the_picture() {
+        let mut s = ready_fixture();
+        assert!(!s.pending(), "nothing changed: Close");
+        assert_eq!(s.save_kind(true), Some(SaveKind::Vrchat));
+        assert_eq!(s.save_kind(false), Some(SaveKind::Project), "signed out: into the project");
+        s.state.body_pose_index += 1;
+        assert!(s.pending(), "a change: Discard beside Save");
+        s.state.ref_sheet_open = true;
+        assert_eq!(s.save_kind(true), Some(SaveKind::RefSheet));
+        s.state.ref_sheet_open = false;
+        s.saved_state = s.state.clone();
+        assert!(!s.pending(), "saved: Close again");
+        s.custom_image_path = Some(PathBuf::from("picked.png"));
+        assert!(s.pending(), "a picture chosen from the computer is not saved yet");
+        assert_eq!(s.save_kind(false), None, "signed out, a chosen picture has nowhere to go");
+        let mut loading = ready_fixture();
+        loading.phase = WorkerPhase::Idle;
+        assert_eq!(loading.save_kind(true), None, "nothing to save before the studio shows the avatar");
+        assert!(!loading.pending());
     }
 }

@@ -1,0 +1,17 @@
+{
+  "Save or discard your changes first": "先に変更を保存するか破棄してください",
+  "Uploads this picture as the avatar's thumbnail on VRChat and keeps the studio's arrangement, then closes": "この画像をVRChatのアバターサムネイルとしてアップロードし、スタジオの設定を保存して閉じます",
+  "Save to project": "プロジェクトに保存",
+  "Saves this picture in the project and keeps the studio's arrangement, then closes": "この画像をプロジェクトに保存し、スタジオの設定を保存して閉じます",
+  "Saves the reference sheet in the project and keeps the studio's arrangement, then closes": "三面図をプロジェクトに保存し、スタジオの設定を保存して閉じます",
+  "Closes the studio without keeping this picture or the changes made since the last save": "この画像も前回の保存以降の変更も残さずにスタジオを閉じます",
+  "Save PNG": "PNGで保存",
+  "Saves the reference sheet at full size (1920 × 1080) where you choose": "三面図をフルサイズ（1920 × 1080）で好きな場所に保存します",
+  "Save the ref sheet as PNG": "三面図をPNGで保存",
+  "{avatar} ref sheet": "{avatar} の三面図",
+  "Could not write {path}: {error}": "{path} に書き込めませんでした: {error}",
+  "{count} update": "{count} 件の更新",
+  "{count} updates": "{count} 件の更新",
+  "Opens the project's panel, where each update has its own button": "プロジェクトのパネルを開きます。各更新にそれぞれのボタンがあります",
+  "Update failed": "更新できませんでした"
+}

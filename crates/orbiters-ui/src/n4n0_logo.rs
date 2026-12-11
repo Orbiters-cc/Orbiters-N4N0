@@ -1,11 +1,11 @@
 //! The N4N0 mark: N, 4, N and 0 in a square of four glyphs cut from blocks (straight lines only), rasterised with
-//! tiny-skia at the exact pixel size so it stays crisp; and the app's icon built around it (its rounded square, the
-//! glow, the mark with its cyan and violet echoes), which `examples/n4n0_icon.rs` writes out as the app's PNGs and ICO.
+//! tiny-skia at the exact pixel size so it stays crisp; and the app's icon (`assets/app-icon.svg`, the glyph in a lime-to-mint
+//! gradient on a clear ground, since batch 1213), which `examples/n4n0_icon.rs` writes out as the app's PNGs, ICO and ICNS.
 
 use crate::anim::{self, ease};
 use crate::theme;
 use egui::{pos2, vec2, Color32, ColorImage, Context, Id, Painter, Rect, TextureHandle, TextureOptions, Vec2};
-use tiny_skia::{FillRule, GradientStop, Paint, PathBuilder, Pixmap, Point, RadialGradient, SpreadMode, Transform};
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 /// The mark's glyphs as closed outlines in its view box; holes are outlines inside another (filled even-odd).
 const SHAPES: &[&[(f32, f32)]] = &[
@@ -161,54 +161,71 @@ pub fn paint_zoomed(painter: &Painter, rect: Rect, zoom: f32, glitch: Option<(f6
     draw(painter, rect, shown, theme::mark(), Color32::WHITE);
 }
 
-/// The app's icon, `size` × `size` pixels: a rounded square of the night's violet with a blue glow, the mark in the
-/// interface's white with a cyan echo to its left and a violet one to its right, as the Orbiters icon had them.
+/// The app's icon as drawn (batch 1213, the owner's artwork): the N4N0 glyph in a lime-to-mint gradient with two soft dark
+/// shadows, on a clear ground, in a 690 × 630 canvas. `examples/n4n0_icon.rs` writes the app's PNGs, ICO and ICNS from it.
+pub const APP_ICON_SVG: &str = include_str!("../assets/app-icon.svg");
+/// The glyph's bounds in that canvas: left, top, right, bottom.
+const ICON_GLYPH: [f32; 4] = [105.6, 101.6, 583.6, 519.6];
+/// Below this many pixels the icon is drawn for legibility rather than as the artwork (see [`icon`]).
+pub const ICON_SMALL_BELOW: u32 = 48;
+/// How much of a small icon's width the glyph takes.
+const ICON_SMALL_FILL: f32 = 0.94;
+
+/// The app's icon, `size` × `size` pixels, from [`APP_ICON_SVG`]. From [`ICON_SMALL_BELOW`] pixels up it is the artwork: the
+/// canvas' full height, the glyph about three quarters of the width, its soft shadows. Smaller (the taskbar's 16 to 40), scaling
+/// that down would leave a blurred glyph a few pixels wide: the glyph fills the box instead, and its wide shadows give way to a
+/// tight one, a pixel under it, which keeps its edge on light taskbars.
 pub fn icon(size: u32) -> Pixmap {
-    let mut pixmap = Pixmap::new(size, size).expect("pixmap");
-    let k = size as f32 / 1024.0;
-    // The square: 960 wide in a 1024 box, corners of 230.
-    let (x0, y0, x1, y1, r) = (32.0 * k, 32.0 * k, 992.0 * k, 992.0 * k, 230.0 * k);
-    let square = {
-        let mut pb = PathBuilder::new();
-        let c = 0.5523 * r;
-        pb.move_to(x0 + r, y0);
-        pb.line_to(x1 - r, y0);
-        pb.cubic_to(x1 - r + c, y0, x1, y0 + r - c, x1, y0 + r);
-        pb.line_to(x1, y1 - r);
-        pb.cubic_to(x1, y1 - r + c, x1 - r + c, y1, x1 - r, y1);
-        pb.line_to(x0 + r, y1);
-        pb.cubic_to(x0 + r - c, y1, x0, y1 - r + c, x0, y1 - r);
-        pb.line_to(x0, y0 + r);
-        pb.cubic_to(x0, y0 + r - c, x0 + r - c, y0, x0 + r, y0);
-        pb.close();
-        pb.finish().expect("the icon's square")
+    let size = size.max(1);
+    let small = size < ICON_SMALL_BELOW;
+    let svg = if small { APP_ICON_SVG.replace(r#"filter="url(#filter0_dd_258_6)""#, "") } else { APP_ICON_SVG.to_string() };
+    let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).expect("the app icon's SVG");
+    let [l, t, r, b] = ICON_GLYPH;
+    let (cx, cy) = ((l + r) / 2.0, (t + b) / 2.0);
+    // The square of the canvas shown: centred on the glyph; the artwork's height, or the glyph's width over its fill.
+    let (side, view_cy) = if small { ((r - l) / ICON_SMALL_FILL, cy) } else { (tree.size().height(), tree.size().height() / 2.0) };
+    let k = size as f32 / side;
+    let at = Transform::from_row(k, 0.0, 0.0, k, -(cx - side / 2.0) * k, -(view_cy - side / 2.0) * k);
+    let mut glyph = Pixmap::new(size, size).expect("pixmap");
+    resvg::render(&tree, at, &mut glyph.as_mut());
+    if !small {
+        return glyph;
+    }
+    // The tight shadow: the glyph's own shape, a pixel lower (more from 32 up), blurred over a pixel, a little over half dark.
+    let drop = if size >= 32 { 1.5 } else { 1.0 };
+    let shadow = soft_shadow(&glyph, drop, 0.55);
+    let mut out = shadow;
+    out.draw_pixmap(0, 0, glyph.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+    out
+}
+
+/// `pixmap`'s shape in black at `opacity`, moved `drop` pixels down and blurred by a 3 × 3 box.
+fn soft_shadow(pixmap: &Pixmap, drop: f32, opacity: f32) -> Pixmap {
+    let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
+    let alpha: Vec<f32> = pixmap.pixels().iter().map(|p| f32::from(p.alpha()) / 255.0).collect();
+    let at = |x: i64, y: f32| -> f32 {
+        // Sampled `drop` pixels up, between two rows.
+        let y = y - drop;
+        let (y0, f) = (y.floor() as i64, y - y.floor());
+        let row = |yy: i64| if x < 0 || yy < 0 || x >= w as i64 || yy >= h as i64 { 0.0 } else { alpha[yy as usize * w + x as usize] };
+        row(y0) * (1.0 - f) + row(y0 + 1) * f
     };
-    let gradient = |cx: f32, cy: f32, radius: f32, stops: Vec<GradientStop>| {
-        RadialGradient::new(Point::from_xy(cx, cy), 0.0, Point::from_xy(cx, cy), radius, stops, SpreadMode::Pad, Transform::identity()).expect("gradient")
-    };
-    let rgba = |r: u8, g: u8, b: u8, a: f32| tiny_skia::Color::from_rgba8(r, g, b, (a * 255.0).round() as u8);
-    let mut paint = Paint { anti_alias: true, ..Paint::default() };
-    paint.shader = gradient(
-        x0 + 0.32 * 960.0 * k,
-        y0 + 0.22 * 960.0 * k,
-        0.95 * 960.0 * k,
-        vec![GradientStop::new(0.0, rgba(0x2b, 0x1a, 0x52, 1.0)), GradientStop::new(0.55, rgba(0x12, 0x0e, 0x24, 1.0)), GradientStop::new(1.0, rgba(0x07, 0x07, 0x0b, 1.0))],
-    );
-    pixmap.fill_path(&square, &paint, FillRule::Winding, Transform::identity(), None);
-    paint.shader = gradient(
-        x0 + 0.72 * 960.0 * k,
-        y0 + 0.85 * 960.0 * k,
-        0.6 * 960.0 * k,
-        vec![GradientStop::new(0.0, rgba(0x4f, 0x89, 0xff, 0.45)), GradientStop::new(1.0, rgba(0x4f, 0x89, 0xff, 0.0))],
-    );
-    pixmap.fill_path(&square, &paint, FillRule::Winding, Transform::identity(), None);
-    // The mark, 560 wide in the 1024 box, in its middle; echoes 14 units of the mark's to either side.
-    let scale = 560.0 * k / VIEW.x;
-    let at = |dx: f32| Transform::from_row(scale, 0.0, 0.0, scale, 512.0 * k - VIEW.x * scale / 2.0 + dx * scale, 512.0 * k - VIEW.y * scale / 2.0);
-    fill_mark(&mut pixmap, theme::CYAN, 0.55, at(-14.0));
-    fill_mark(&mut pixmap, theme::VIOLET, 0.55, at(14.0));
-    fill_mark(&mut pixmap, Color32::from_rgb(0xec, 0xec, 0xf4), 1.0, at(0.0));
-    pixmap
+    let mut out = Pixmap::new(w as u32, h as u32).expect("pixmap");
+    let data = out.data_mut();
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = 0.0;
+            for dy in -1..=1_i64 {
+                for dx in -1..=1_i64 {
+                    sum += at(x as i64 + dx, (y as i64 + dy) as f32);
+                }
+            }
+            let a = (sum / 9.0 * opacity).clamp(0.0, 1.0);
+            // Premultiplied black: only alpha.
+            data[(y * w + x) * 4 + 3] = (a * 255.0).round() as u8;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -228,14 +245,59 @@ mod tests {
         }
     }
 
+    /// The glyph's lit pixels (green over 128: the gradient runs lime to mint, the shadows are black): their bounds.
+    fn lit_bounds(icon: &Pixmap) -> (u32, u32, u32, u32) {
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        for y in 0..icon.height() {
+            for x in 0..icon.width() {
+                let p = icon.pixel(x, y).unwrap().demultiply();
+                if p.alpha() > 128 && p.green() > 128 {
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                }
+            }
+        }
+        (x0, y0, x1, y1)
+    }
+
+    /// Batch 1213: the owner's icon replaces the white mark on the violet tile: the glyph in lime to mint on a clear ground.
     #[test]
-    fn the_icon_is_opaque_inside_its_square_and_clear_at_its_corners() {
-        let icon = icon(256);
-        let px = |x: u32, y: u32| icon.pixel(x, y).unwrap();
-        assert_eq!(px(1, 1).alpha(), 0, "the corner outside the rounded square");
-        assert_eq!(px(128, 20).alpha(), 255, "inside the square");
-        // The mark's white over the middle of the bottom right glyph (the 0's block, left of its slots).
-        let mark = px(128 + 24, 128 + 52);
-        assert!(mark.red() > 200 && mark.green() > 200 && mark.blue() > 200, "{mark:?}");
+    fn the_icon_is_the_lime_glyph_on_a_clear_ground() {
+        for size in [16, 20, 24, 32, 40, 48, 64, 128, 256] {
+            let icon = icon(size);
+            assert_eq!((icon.width(), icon.height()), (size, size));
+            assert!(icon.pixel(0, 0).unwrap().alpha() < 40, "{size}: no tile in the corner");
+            for p in icon.pixels() {
+                let p = p.demultiply();
+                if p.alpha() > 128 {
+                    assert!(!(p.blue() as u16 > p.green() as u16 + 30 && p.red() > p.green()), "{size}: nothing violet: {p:?}");
+                }
+            }
+            let (x0, _, x1, _) = lit_bounds(&icon);
+            let fill = (x1 + 1 - x0) as f32 / size as f32;
+            if size < ICON_SMALL_BELOW {
+                assert!(fill > 0.85, "{size}: the glyph fills a small icon ({fill})");
+            } else {
+                assert!((0.65..0.85).contains(&fill), "{size}: the artwork's proportions ({fill})");
+            }
+        }
+        // The top left N's stem, lit; the gap between the two columns of glyphs, not.
+        let big = icon(256);
+        let k = 256.0 / 630.0;
+        let at = |x: f32, y: f32| big.pixel(((x - 29.6) * k) as u32, (y * k) as u32).unwrap().demultiply();
+        let stem = at(125.0, 200.0);
+        assert!(stem.alpha() > 240 && stem.green() > 200 && stem.red() > 100, "{stem:?}");
+        assert!(at(340.0, 140.0).green() < 100, "the gap between the columns is clear");
+    }
+
+    /// At 16 pixels the 0's two slots still show: its block is not one blot.
+    #[test]
+    fn the_small_icon_keeps_the_0_s_slots() {
+        let icon = icon(16);
+        let (x0, y0, x1, y1) = lit_bounds(&icon);
+        // The 0 is the bottom right glyph; down its middle column, lit and unlit alternate (block, slot, bar, slot, block).
+        let x = x0 + (x1 - x0) * 3 / 4;
+        let column: Vec<bool> = (y0 + (y1 - y0) / 2..=y1).map(|y| icon.pixel(x, y).unwrap().demultiply().green() > 150).collect();
+        let changes = column.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(changes >= 2, "{column:?}");
     }
 }

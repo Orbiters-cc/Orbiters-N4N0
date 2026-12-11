@@ -355,7 +355,14 @@ fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, projects: &[&Project]) {
             continue;
         }
         state.anchors.insert(format!("card-{i}"), r);
-        let resp = card(ui, cx, state, i, p, r);
+        // Its avatars' asset updates (batch 1213): a button at the right of its name, the line under it saying how it goes.
+        let update = super::gallery_card::card_update(state, p);
+        let (resp, drawn, opacity) = card(ui, cx, state, i, p, r, update.as_ref());
+        if let Some(update) = update.as_ref().filter(|_| !p.missing) {
+            let mut bu = ui.new_child(UiBuilder::new().max_rect(drawn).id_salt(("card-update-ui", &p.path)));
+            bu.multiply_opacity(opacity);
+            super::gallery_card::card_button(&mut bu, cx, state, p, update, drawn, i);
+        }
         if widgets::activated(&resp) {
             opened = Some(p.path.clone());
         }
@@ -372,14 +379,16 @@ fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, projects: &[&Project]) {
     }
 }
 
-/// One project's card; its response (pressed: opened; a right press: its menu).
-fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect) -> egui::Response {
+/// One project's card; its response (pressed: opened; a right press: its menu), the body as drawn (below its picture) and its
+/// opacity. With `update`, the name and its line keep room at the right for the card's update button, and the line says how
+/// the update goes.
+fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect, update: Option<&super::gallery_card::CardUpdate>) -> (egui::Response, Rect, f32) {
     let ctx = ui.ctx().clone();
     let id = Id::unique(("project-card", &p.path));
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     // A retained cover must be visible on the first frame, including a new window.
     let enter = if !art::pictured(state, p).is_empty() { 1.0 } else { entrance(&ctx, cx, id, i) };
-    let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SOFT);
+    let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered() || resp.contains_pointer(), Spring::SOFT);
     let press = anim::toggle(&ctx, id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
     let selected = state.selected.as_ref() == Some(&p.path) && !state.panel_closing;
     let scale = (0.97 + 0.03 * enter) * (1.0 - 0.035 * press);
@@ -424,16 +433,36 @@ fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect) 
         badge(&pt, ui, pos2(cover.right() - 12.0, cover.top() + 12.0), Some(icons::COPY), tr("Has a Unity 6 trial"), theme::black(0.6), theme::fg_2(), true);
     }
     let x = r.left() + 16.0;
-    widgets::text_truncated(&pt, pos2(x, cover.bottom() + 22.0), Align2::LEFT_CENTER, &Txt::new(&p.name, 15.0).weight(weight::SEMIBOLD), r.width() - 32.0);
-    widgets::text_truncated(
-        &pt,
-        pos2(x, cover.bottom() + 43.0),
-        Align2::LEFT_CENTER,
-        &Txt::new(tr!("Edited {when}", when = crate::pages::ago(ui.ctx(), p.modified, now())), 12.0).color(theme::fg_3()),
-        r.width() - 32.0,
-    );
+    use super::gallery_card::CardUpdate;
+    let keep = if p.missing { 0.0 } else { update.map_or(0.0, |u| super::gallery_card::card_button_width(ui, u)) };
+    widgets::text_truncated(&pt, pos2(x, cover.bottom() + 22.0), Align2::LEFT_CENTER, &Txt::new(&p.name, 15.0).weight(weight::SEMIBOLD), r.width() - 32.0 - keep);
+    let edited = || Txt::new(tr!("Edited {when}", when = crate::pages::ago(ui.ctx(), p.modified, now())), 12.0).color(theme::fg_3());
+    let (line, glyph) = match update {
+        Some(CardUpdate::Working(said)) => (Txt::new(said, 12.0).color(theme::accent()), None),
+        Some(CardUpdate::Done(said)) => (Txt::new(said, 12.0).color(theme::OK), Some((icons::CHECK_CIRCLE, theme::OK))),
+        Some(CardUpdate::Failed(_)) => (Txt::new(tr("Update failed"), 12.0).color(theme::DANGER), Some((icons::WARNING_CIRCLE, theme::DANGER))),
+        _ => (edited(), None),
+    };
+    let mut lx = x;
+    if let Some(CardUpdate::Working(_)) = update {
+        feedback::spinner(&pt, pos2(lx + 5.0, cover.bottom() + 43.0), 5.0, 1.6, theme::accent());
+        lx += 16.0;
+    } else if let Some((g, color)) = glyph {
+        widgets::icon(&pt, pos2(lx + 6.0, cover.bottom() + 43.0), g, 13.0, color);
+        lx += 18.0;
+    }
+    widgets::text_truncated(&pt, pos2(lx, cover.bottom() + 43.0), Align2::LEFT_CENTER, &line, r.right() - 16.0 - keep - lx);
     let mut px = x;
     let py = cover.bottom() + 70.0;
+    // An update that stopped says why in full, two lines where the pills were: the card keeps its size.
+    if let Some(CardUpdate::Failed(why)) = update.filter(|_| !p.missing) {
+        let mut job = Txt::new(why, 12.0).color(theme::fg_2()).line_height(15.0).job(r.width() - 32.0);
+        job.wrap.max_rows = 2;
+        pt.galley(pos2(x, cover.bottom() + 56.0), pt.layout_job(job), theme::fg_2());
+        let body = Rect::from_min_max(pos2(r.left(), cover.bottom()), r.max);
+        let opacity = enter.clamp(0.0, 1.0) * if dim > 0.0 { 1.0 - dim * (0.5 - 0.25 * hover.clamp(0.0, 1.0)) } else { 1.0 };
+        return (resp, body, opacity);
+    }
     let pills = [
         (Some(icons::CUBE), state.u6.standing(&p.path).and_then(super::unity6_card::pill).unwrap_or_else(|| p.unity.clone())),
         if p.avatars.is_empty() {
@@ -449,7 +478,9 @@ fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect) 
         let w = widgets::pill_at(&pt, ui, pos2(px, py), g, &label);
         px += w + 6.0;
     }
-    resp
+    let body = Rect::from_min_max(pos2(r.left(), cover.bottom()), r.max);
+    let opacity = enter.clamp(0.0, 1.0) * if dim > 0.0 { 1.0 - dim * (0.5 - 0.25 * hover.clamp(0.0, 1.0)) } else { 1.0 };
+    (resp, body, opacity)
 }
 
 /// A card's entrance: up and in, 35 ms apart, the first time the window shows it (a card that appears later, a project

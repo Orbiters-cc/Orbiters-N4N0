@@ -380,6 +380,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1201-c5") {
         return orbit::b1201c5_shots(&out);
     }
+    if only.as_deref() == Some("b1213-translate") {
+        return orbit::b1213_footprint_shots(&out);
+    }
     // Batch 1202: All tools, the fused Social screen, the quick menu's row, Settings' FPS booster (made-up people only).
     if only.as_deref() == Some("b1202-overlay") {
         return orbit::b1202_overlay_shots(&out);

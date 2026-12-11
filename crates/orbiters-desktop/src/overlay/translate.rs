@@ -1982,6 +1982,22 @@ fn reading(
             shared.locked().flat = None;
             flat = FlatRead::default();
         }
+        // Between looks too (none while a menu is over the view, or the head turns fast): a line whose words went unread too
+        // long goes now, not at the next look (batch 1213: a notice's line outlived its notice by minutes).
+        let expired = {
+            let mut c = lock();
+            let scene = c.expire(started.elapsed().as_secs_f64());
+            if scene.is_some() {
+                take_logs(&mut c);
+            }
+            scene
+        };
+        if let Some(scene) = expired {
+            let mut s = shared.locked();
+            if s.registration == registration && s.through == Through::World {
+                s.scene = Some(scene);
+            }
+        }
         // Nothing new last time and the head still since: a slower pace until something changes.
         let idle = match (world_looks.quiet, heads.back()) {
             (Some(then), Some((_, now))) => {

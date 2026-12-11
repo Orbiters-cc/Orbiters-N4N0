@@ -1,0 +1,6 @@
+{
+  "Turns live translation off: its reader stops and its model leaves memory.": "ライブ翻訳をオフにします。読み取りが止まり、モデルがメモリから解放されます。",
+  "Turns the AI assistant's speech recognition off: N4N0's ears end and their memory goes back.": "AIアシスタントの音声認識をオフにします。N4N0の耳が止まり、そのメモリが解放されます。",
+  "Cancels the speech models' download.": "音声モデルのダウンロードをキャンセルします。",
+  "Stop translating": "翻訳を止める"
+}

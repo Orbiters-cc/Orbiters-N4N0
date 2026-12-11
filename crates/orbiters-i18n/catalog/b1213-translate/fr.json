@@ -1,0 +1,6 @@
+{
+  "Turns live translation off: its reader stops and its model leaves memory.": "Désactive la traduction en direct : sa lecture s'arrête et son modèle quitte la mémoire.",
+  "Turns the AI assistant's speech recognition off: N4N0's ears end and their memory goes back.": "Désactive la reconnaissance vocale de l'assistant IA : les oreilles de N4N0 s'arrêtent et leur mémoire est rendue.",
+  "Cancels the speech models' download.": "Annule le téléchargement des modèles vocaux.",
+  "Stop translating": "Arrêter la traduction"
+}

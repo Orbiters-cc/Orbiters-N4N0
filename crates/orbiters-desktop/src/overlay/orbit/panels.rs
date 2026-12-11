@@ -503,6 +503,8 @@ pub enum Action {
     /// The status sheet's Open on your computer, and its Retry.
     StatusPage,
     StatusRetry,
+    /// The footprint sheet's Turn off beside a row's reason line ([`footprint_sheet`], batch 1213).
+    FootprintOff(crate::footprint_view::TurnOff),
     /// All tools' VRChat cache tile: measured, then cleaned at the second press while VRChat is closed (controller/vrchat_cache.rs).
     /// All tools' Quit everything: VRChat, then SteamVR, at the second press (controller/quit_all.rs).
     QuitAll,
@@ -1654,6 +1656,8 @@ pub enum Look {
     AvatarGunConnect,
     /// The status sheet's buttons ([`status_sheet`]): Open on your computer, or (true) Retry.
     StatusButton(bool),
+    /// The footprint sheet's Turn off beside a row's reason line ([`footprint_sheet`]).
+    FootprintOff(crate::footprint_view::TurnOff),
     /// Public Avatars ([`public_avatars_sheet`]): an avatar's tile, the search field, a chip, a key, a button (its action
     /// says which).
     PublicAvatarTile(usize),
@@ -2774,7 +2778,8 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::Social => social_sheet::items(facts),
         Sheet::ServiceStatus => status_sheet::items(facts),
         Sheet::FreeSpace => free_space_sheet::items(facts),
-        Sheet::Menu | Sheet::Worlds | Sheet::Footprint => Vec::new(),
+        Sheet::Footprint => footprint_sheet::items(facts),
+        Sheet::Menu | Sheet::Worlds => Vec::new(),
     }
 }
 
@@ -4212,6 +4217,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             tr("Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.").into(),
         ),
         Action::StatusPage | Action::StatusRetry => return status_sheet::caption(action),
+        Action::FootprintOff(off) => (off.label().into(), off.says().into()),
         Action::FreeSpace
         | Action::FreeSpaceTab(_)
         | Action::FreeSpaceSelectAll
@@ -6008,6 +6014,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
+        Look::FootprintOff(_) => footprint_sheet::draw_item(p, item, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) | Look::SocialHeatmapStrip | Look::SocialHeatmapCollapse | Look::SocialHeatmapPeriod(_) | Look::SocialPlayButton | Look::SocialPlayStop | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)

@@ -1588,20 +1588,15 @@ fn draw_heatmap_strip(p: &Painter, rect: Rect, f: &SocialFacts, hovered: bool, p
     let grid_top = rect.center().y - grid_h * 0.5;
     let grid = f.heatmap.as_ref().filter(|h| !h.loading && h.session_count > 0).map(|h| &h.friend);
 
-    for day in 0..DAYS as u8 {
-        let cy = grid_top + day as f32 * (cell_h + gap);
-        for hour in 0..HOURS as u8 {
-            let cx = grid_left + hour as f32 * (cell_w + gap);
-            let cell = Rect::from_min_size(pos2(cx, cy), vec2(cell_w, cell_h));
-            let (fill, stroke) = match grid {
-                Some(g) => ui_hm::cell_style(g, day, hour, false, true),
-                None => (ui_hm::unknown_fill(true), Some(ui_hm::unknown_stroke(true))),
-            };
-            if fill != Color32::TRANSPARENT {
-                p.rect_filled(cell, egui::CornerRadius::same(1), fill);
-            }
-            if stroke.is_some() {
-                p.rect_stroke(cell, egui::CornerRadius::same(1), Stroke::new(0.5, Color32::from_white_alpha(18)), egui::StrokeKind::Inside);
+    if let Some(g) = grid {
+        for day in 0..DAYS as u8 {
+            let cy = grid_top + day as f32 * (cell_h + gap);
+            for hour in 0..HOURS as u8 {
+                if let Some(fill) = ui_hm::cell_fill(g, day, hour, false, true) {
+                    let cx = grid_left + hour as f32 * (cell_w + gap);
+                    let cell = Rect::from_min_size(pos2(cx, cy), vec2(cell_w, cell_h));
+                    p.rect_filled(cell, egui::CornerRadius::same(1), fill);
+                }
             }
         }
     }
@@ -1708,6 +1703,8 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
         let left = grid_rect.left() + OV_HM_LABEL_W;
         let mut hovered_rect = None;
 
+        let dot_r = ui_hm::unknown_dot_radius(cell_side);
+        let dot_col = ui_hm::unknown_dot_color(true);
         for day in 0..DAYS as u8 {
             let cy = grid_rect.top() + day as f32 * (cell_side + OV_HM_GAP);
             let is_today = now_dh.is_some_and(|(d, _)| d == day);
@@ -1717,12 +1714,13 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
             for hour in 0..HOURS as u8 {
                 let cx = left + hour as f32 * (cell_side + OV_HM_GAP);
                 let cell = r(cx, cy, cell_side, cell_side);
-                let (fill, stroke) = ui_hm::cell_style(grid, day, hour, overlap, true);
-                if fill != Color32::TRANSPARENT {
-                    clip.rect_filled(cell, corner, fill);
-                }
-                if let Some(st) = stroke {
-                    clip.rect_stroke(cell, corner, st, egui::StrokeKind::Inside);
+                match ui_hm::cell_fill(grid, day, hour, overlap, true) {
+                    Some(fill) => {
+                        clip.rect_filled(cell, corner, fill);
+                    }
+                    None => {
+                        clip.circle_filled(cell.center(), dot_r, dot_col);
+                    }
                 }
                 if f.heatmap_hover == Some((overlap, day, hour)) {
                     hovered_rect = Some(cell);
@@ -1781,7 +1779,7 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
         clip.text(pos2(lx, cy), Align2::LEFT_CENTER, nd_str, leg_font, theme::fg_3());
         lx -= 5.0 + sw_side;
         let unk = r(lx, cy - sw_side * 0.5, sw_side, sw_side);
-        clip.rect_stroke(unk, sw_r, ui_hm::unknown_stroke(true), egui::StrokeKind::Inside);
+        clip.circle_filled(unk.center(), ui_hm::unknown_dot_radius(sw_side), ui_hm::unknown_dot_color(true));
 
         if let Some((ov, d, h)) = f.heatmap_hover.filter(|(ov, _, _)| *ov == overlap) {
             let readout = ui_hm::cell_tooltip(hm, ov, d, h);

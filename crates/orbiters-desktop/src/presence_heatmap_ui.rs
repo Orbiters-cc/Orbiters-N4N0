@@ -58,39 +58,43 @@ pub fn overlap_color(intensity: u8, known_zero: Color32) -> Color32 {
     }
 }
 
-/// Empty (transparent) fill for an UNKNOWN (never observed) cell so it never blends with observed 0%.
+/// Empty (transparent) fill for an UNKNOWN (never observed) cell so it stays quieter than observed 0%.
 pub fn unknown_fill(_on_overlay: bool) -> Color32 {
     Color32::TRANSPARENT
 }
 
-/// Thin 1 px muted border outline for an UNKNOWN (never observed) cell.
-pub fn unknown_stroke(on_overlay: bool) -> Stroke {
-    let col = if on_overlay {
-        Color32::from_white_alpha(32)
+/// Quiet muted colour for the small centred dot marking an UNKNOWN (never observed) cell.
+pub fn unknown_dot_color(on_overlay: bool) -> Color32 {
+    if on_overlay {
+        Color32::from_white_alpha(38)
     } else {
-        theme::white(0.11)
-    };
-    Stroke::new(1.0, col)
+        theme::white(0.14)
+    }
+}
+
+/// Radius of the centred dot for an UNKNOWN cell (diameter about a fifth of `cell_side`, at least 2 px).
+pub fn unknown_dot_radius(cell_side: f32) -> f32 {
+    (cell_side * 0.20).max(2.0) * 0.5
 }
 
 /// Quiet slightly-lifted surface fill for an OBSERVED ZERO (0% online during observed time) cell.
 pub fn known_zero_fill(on_overlay: bool) -> Color32 {
     if on_overlay {
-        Color32::from_white_alpha(20)
+        Color32::from_white_alpha(30)
     } else {
         theme::white(0.06)
     }
 }
 
-/// Fill and optional stroke for one cell `(day, hour)`, distinguishing unknown, observed zero, and positive shares.
-pub fn cell_style(grid: &HeatmapGrid, day: u8, hour: u8, overlap: bool, on_overlay: bool) -> (Color32, Option<Stroke>) {
+/// Fill colour for an observed cell `(day, hour)`, or `None` when unobserved (drawn as a small centred dot, or omitted
+/// in micro-grids).
+pub fn cell_fill(grid: &HeatmapGrid, day: u8, hour: u8, overlap: bool, on_overlay: bool) -> Option<Color32> {
     if !grid.is_observed(day, hour) {
-        return (unknown_fill(on_overlay), Some(unknown_stroke(on_overlay)));
+        return None;
     }
     let val = grid.intensity_at(day, hour);
     let kz = known_zero_fill(on_overlay);
-    let fill = if overlap { overlap_color(val, kz) } else { friend_color(val, kz) };
-    (fill, None)
+    Some(if overlap { overlap_color(val, kz) } else { friend_color(val, kz) })
 }
 
 /// Five legend swatch intensities from observed 0% ("Less") up to the plain accent ("More").
@@ -713,15 +717,18 @@ fn draw_desktop_grid(
             .weight(if is_today { weight::MEDIUM } else { weight::REGULAR })
             .color(if is_today { theme::fg() } else { theme::fg_3() });
         widgets::text(&p, pos2(grid_left - 8.0, cy + cell_side * 0.5), Align2::RIGHT_CENTER, &day_txt);
+        let dot_r = unknown_dot_radius(cell_side);
+        let dot_col = unknown_dot_color(false);
         for hour in 0..HOURS as u8 {
             let cx = grid_left + hour as f32 * (cell_side + DESK_GAP);
             let cell = Rect::from_min_size(pos2(cx, cy), vec2(cell_side, cell_side));
-            let (fill, stroke) = cell_style(grid, day, hour, overlap, false);
-            if fill != Color32::TRANSPARENT {
-                p.rect_filled(cell, corner, fill);
-            }
-            if let Some(st) = stroke {
-                p.rect_stroke(cell, corner, st, StrokeKind::Inside);
+            match cell_fill(grid, day, hour, overlap, false) {
+                Some(fill) => {
+                    p.rect_filled(cell, corner, fill);
+                }
+                None => {
+                    p.circle_filled(cell.center(), dot_r, dot_col);
+                }
             }
             if pointer.is_some_and(|pt| cell.contains(pt)) {
                 hovered_cell = Some((day, hour, cell));
@@ -752,7 +759,7 @@ fn draw_hour_axis(p: &Painter, r: Rect, gap: f32, now_hour: Option<u8>) {
     }
 }
 
-/// Draws the compact legend (`[outlined] No data   Less [5 swatches] More`) right-aligned at `right_center`.
+/// Draws the compact legend (`[dot] No data   Less [5 swatches] More`) right-aligned at `right_center`.
 fn draw_legend(p: &Painter, ui: &Ui, right_center: Pos2, overlap: bool) {
     let kz = known_zero_fill(false);
     let sw_side = 10.0;
@@ -780,7 +787,7 @@ fn draw_legend(p: &Painter, ui: &Ui, right_center: Pos2, overlap: bool) {
     x -= 6.0 + less_w;
     widgets::text(p, pos2(x, right_center.y), Align2::LEFT_CENTER, &less_txt);
 
-    // Unknown (No data) outlined swatch + label.
+    // Unknown (No data) centred dot in a cell-sized space + label.
     x -= 14.0;
     let nd_txt = Txt::new(tr("No data"), 10.5).color(theme::fg_3());
     let nd_w = widgets::text_size(ui, &nd_txt).x;
@@ -788,7 +795,7 @@ fn draw_legend(p: &Painter, ui: &Ui, right_center: Pos2, overlap: bool) {
     widgets::text(p, pos2(x, right_center.y), Align2::LEFT_CENTER, &nd_txt);
     x -= 5.0 + sw_side;
     let unk = Rect::from_min_size(pos2(x, right_center.y - sw_side * 0.5), vec2(sw_side, sw_side));
-    p.rect_stroke(unk, sw_r, unknown_stroke(false), StrokeKind::Inside);
+    p.circle_filled(unk.center(), unknown_dot_radius(sw_side), unknown_dot_color(false));
 }
 
 #[cfg(test)]
@@ -854,14 +861,17 @@ mod tests {
     }
 
     #[test]
-    fn top_step_is_plain_accent_and_unknown_is_empty_outline() {
+    fn top_step_is_plain_accent_and_unknown_is_empty_dot() {
         let kz = known_zero_fill(false);
         assert_eq!(friend_color(255, kz), friend_accent());
         assert_eq!(overlap_color(255, kz), OVERLAP_ACCENT);
         assert_eq!(unknown_fill(false), Color32::TRANSPARENT);
         assert_eq!(unknown_fill(true), Color32::TRANSPARENT);
-        assert!((unknown_stroke(false).width - 1.0).abs() < 1e-4);
-        assert!((unknown_stroke(true).width - 1.0).abs() < 1e-4);
+        assert!((unknown_dot_radius(16.0) * 2.0 - 3.2).abs() < 1e-4);
+        assert!((unknown_dot_radius(6.0) * 2.0 - 2.0).abs() < 1e-4);
+        let empty = HeatmapGrid::default();
+        assert_eq!(cell_fill(&empty, 0, 0, false, false), None);
+        assert_eq!(cell_fill(&empty, 0, 0, true, true), None);
     }
 
     #[test]

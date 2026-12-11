@@ -1624,6 +1624,138 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
 
+        /// The viewer's player and copies on a real recording, `ORBITERS_LIVE_CLIP=<mp4>` (read only: it is copied into
+        /// `ORBITERS_EDIT_VERIFY_OUT`, or a temporary folder, and the copies are made from there). Plays, seeks to the
+        /// middle, steps a frame on and back, trims from inside a group of frames (the copy starts on the frame shown
+        /// there) and crops to every guide (each copy shows the guide's region, to the pixel, of that frame).
+        #[test]
+        #[ignore = "needs a real recording: ORBITERS_LIVE_CLIP=<mp4>"]
+        fn a_real_recording_plays_steps_trims_and_crops() {
+            use crate::player::{DecodedFrame, VideoPlayer};
+            use std::sync::Arc;
+            use std::time::{Duration, Instant};
+            let src = PathBuf::from(std::env::var_os("ORBITERS_LIVE_CLIP").expect("ORBITERS_LIVE_CLIP"));
+            let dir = std::env::var_os("ORBITERS_EDIT_VERIFY_OUT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join(format!("orbiters-live-{}", std::process::id())));
+            std::fs::create_dir_all(&dir).unwrap();
+            let work = dir.join("live-source.mp4");
+            std::fs::copy(&src, &work).unwrap();
+
+            let mut p = VideoPlayer::open(work.clone(), false, None, Arc::new(|| {})).unwrap();
+            let st = p.wait_ready(Duration::from_secs(20));
+            assert!(st.error.is_none(), "open: {:?}", st.error);
+            let (w, h) = (st.width, st.height);
+            eprintln!("open: {w}x{h}, {:.3} s, {:.2} fps, audio {}", st.duration_s, st.fps, st.has_audio);
+            let next = |p: &VideoPlayer, after: u64| -> Arc<DecodedFrame> {
+                let t0 = Instant::now();
+                loop {
+                    if let Some(f) = p.take_latest_frame(after) {
+                        if f.serial > after {
+                            return f;
+                        }
+                    }
+                    assert!(t0.elapsed() < Duration::from_secs(10), "no frame after serial {after}");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            let first = next(&p, 0);
+            let mut serial = first.serial;
+
+            // Play 2 s.
+            let mut shown = vec![first.pts_s];
+            p.play();
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_secs(2) {
+                if let Some(f) = p.take_latest_frame(serial) {
+                    serial = f.serial;
+                    shown.push(f.pts_s);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            p.pause();
+            std::thread::sleep(Duration::from_millis(200));
+            if let Some(f) = p.take_latest_frame(serial) {
+                serial = f.serial;
+            }
+            let mut gaps: Vec<f64> = shown.windows(2).map(|x| x[1] - x[0]).collect();
+            assert!(gaps.iter().all(|g| *g > 0.0), "playing went backwards: {shown:?}");
+            gaps.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let step = gaps[gaps.len() / 2];
+            eprintln!("played {} frames in 2 s, median step {:.2} ms, to {:.3} s", shown.len(), step * 1e3, shown.last().unwrap());
+            assert!(shown.len() >= 30, "only {} frames in 2 s of play", shown.len());
+
+            // Scrub to the middle, then step on, on, back.
+            let mid = st.duration_s * 0.5;
+            p.seek(mid);
+            let at = next(&p, serial);
+            assert!((at.pts_s - mid).abs() <= step * 2.5, "seek to {mid:.3} showed {:.3}", at.pts_s);
+            p.step_frame(1);
+            let s1 = next(&p, at.serial);
+            p.step_frame(1);
+            let s2 = next(&p, s1.serial);
+            p.step_frame(-1);
+            let back = next(&p, s2.serial);
+            eprintln!("seek {mid:.3} -> {:.4}; steps {:.4} {:.4}, back {:.4}", at.pts_s, s1.pts_s, s2.pts_s, back.pts_s);
+            assert!(s1.pts_s > at.pts_s && s2.pts_s > s1.pts_s, "a step forward did not move on");
+            assert!(s1.pts_s - at.pts_s <= step * 2.5 && s2.pts_s - s1.pts_s <= step * 2.5, "a step skipped frames");
+            assert!((back.pts_s - s1.pts_s).abs() < 1e-3, "a step back from {:.4} showed {:.4}, not {:.4}", s2.pts_s, back.pts_s, s1.pts_s);
+            assert!(back.rgba == s1.rgba, "a step back showed another picture");
+
+            // The frame a trim starts on, a third of a second past the middle (inside a group of frames).
+            p.seek(mid + 0.37);
+            let start = next(&p, back.serial);
+            p.step_frame(-1);
+            let before = next(&p, start.serial);
+            p.step_frame(2);
+            let after = next(&p, before.serial);
+            p.close_with_timeout(Duration::from_secs(2));
+            let diff = |a: &[u8], b: &[u8]| a.iter().zip(b).step_by(7).map(|(x, y)| (*x as i64 - *y as i64).abs()).sum::<i64>() as f64 / (a.len() / 7) as f64;
+            let t_start = (start.pts_s * 1e7).round() as i64;
+            let r = export(&work, t_start, t_start + 30_000_000, FramingGuide::None, true);
+            let (ow, oh, out) = shown_first(&r.path);
+            assert_eq!((ow, oh), (w, h));
+            let (d0, dp, dn) = (diff(&out, &start.rgba), diff(&out, &before.rgba), diff(&out, &after.rgba));
+            eprintln!("trim from {:.4}: copied {}, {:.3} s, {} frames; first frame differs {d0:.2} from it, {dp:.2} from the one before, {dn:.2} after", start.pts_s, r.stream_copied, r.duration_s, r.frames);
+            assert!(!r.stream_copied, "a trim inside a group of frames is re-encoded");
+            assert!((r.duration_s - 3.0).abs() <= step * 2.5, "trim of 3 s lasts {:.3}", r.duration_s);
+            assert!(d0 < dp && d0 < dn || d0 < 2.0, "the copy does not start on the frame shown");
+
+            // Every guide crops that frame's region of the guide.
+            let luma = |buf: &[u8], stride: u32, x: u32, y: u32| {
+                let i = ((y * stride + x) * 4) as usize;
+                (buf[i] as i64 * 54 + buf[i + 1] as i64 * 183 + buf[i + 2] as i64 * 19) >> 8
+            };
+            let mut wrong = Vec::new();
+            for guide in FramingGuide::SOCIAL.into_iter().chain(FramingGuide::FILM) {
+                let want = guide.pixel_crop(w, h);
+                if want.width >= w - 2 && want.height >= h - 2 {
+                    continue;
+                }
+                let r = export(&work, t_start, t_start + 10_000_000, guide, true);
+                assert_eq!((r.width, r.height), (want.width, want.height), "{guide:?}");
+                let (cw, ch, c) = shown_first(&r.path);
+                assert!(cw >= want.width && ch >= want.height);
+                let cost = |dx: u32, dy: u32| -> i64 {
+                    let mut sum = 0;
+                    for y in (4..want.height - 4).step_by(3) {
+                        for x in (4..want.width - 4).step_by(3) {
+                            sum += (luma(&start.rgba, w, dx + x, dy + y) - luma(&c, cw, x, y)).abs();
+                        }
+                    }
+                    sum
+                };
+                let xs = want.x.saturating_sub(12)..=(want.x + 12).min(w - want.width);
+                let ys: Vec<u32> = (want.y.saturating_sub(12)..=(want.y + 12).min(h - want.height)).collect();
+                let best = xs.flat_map(|x| ys.iter().map(move |&y| (x, y))).min_by_key(|&(x, y)| cost(x, y)).unwrap();
+                eprintln!("{guide:?}: {}x{} at ({}, {}), best match ({}, {}), cost there {} / at the guide {}", want.width, want.height, want.x, want.y, best.0, best.1, cost(best.0, best.1), cost(want.x, want.y));
+                if best != (want.x, want.y) {
+                    wrong.push(format!("{guide:?}: shows ({}, {}), guide ({}, {})", best.0, best.1, want.x, want.y));
+                }
+            }
+            assert!(wrong.is_empty(), "crops away from their guide: {wrong:#?}");
+        }
+
         /// Each of the ten framing guides on an even and an uneven size: the copy has the guide's exact size and shows
         /// the guide's exact region (read from the ramps below the bars).
         /// Read from steep patterns: with a shallow ramp this test once blamed the crop for 4 px it could not see.

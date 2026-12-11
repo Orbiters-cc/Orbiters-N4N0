@@ -253,6 +253,19 @@ pub struct Needs {
 const SOUNDS: &str = mark("Sounds");
 const SOUND_WORDS: &str = mark("sound audio notification volume boop invite chime mute");
 
+/// Settings › About › Get every nightly shows in builds that update themselves, on the Nightly channel (or while it is
+/// on, so it can be turned off after a move to Stable), as the page draws it.
+fn every_nightly_unmet(s: &crate::state::Snapshot) -> Option<&'static str> {
+    let nightly = s.settings.update_channel.as_deref().unwrap_or(&s.update.channel) != orbiters_update::STABLE;
+    if !s.update.enabled {
+        Some(mark("Shown in installed builds that update themselves"))
+    } else if !(nightly || s.settings.every_nightly) {
+        Some(mark("Shown on the Nightly update channel"))
+    } else {
+        None
+    }
+}
+
 const fn e(id: &'static str, group: Group, card: &'static str, title: &'static str, about: &'static str, keywords: &'static str) -> Entry {
     Entry { id, group, card, title, rows: &[], about, keywords, context: "", gate: Gate::Always, whole: false, controls: &[], needs: None }
 }
@@ -588,6 +601,9 @@ pub static ENTRIES: &[Entry] = &[
     e("app.updates", App, mark("About"), mark("Updates"), mark("Orbiters - N4N0 looks for a newer version shortly after it starts, then every few hours."), mark("update version upgrade new release restart")).controls(&[mark("Restart now"), mark("Not after all"), mark("Restart when done"), mark("Restart to update"), mark("Look now")]),
     e("app.uninstall", App, mark("About"), super::uninstall_offer::TITLE, super::uninstall_offer::ABOUT, mark("uninstall remove delete data clean")).controls(&[super::uninstall_offer::BUTTON]),
     e("app.development", App, mark("About"), mark("Development environment"), mark("For testing development builds: the Orbiters server running on this computer instead of orbiters.cc, with its own account and updates."), mark("dev server testing builds")).controls(&["development"]),
+    e("app.every_nightly", App, mark("About"), mark("Get every nightly"), mark("Pre-release testing: each nightly as soon as it is published, also those not yet offered to everyone."), mark("nightly pre-release testing newest updates"))
+        .needs("app.updates", every_nightly_unmet)
+        .controls(&["every-nightly"]),
     e("app.log", App, mark("Log"), mark("Log"), mark("Every notice, warning and error N4N0 showed, kept here"), mark("notices errors warnings history messages")).whole(),
     e("app.error-log", App, mark("Log"), mark("Error log"), mark("When and where something went wrong inside the app, with its error codes. No names, no messages, no sign-in details. It stays on this computer, two weeks at most."), mark("diagnostics errors problems support folder copy")),
 ];

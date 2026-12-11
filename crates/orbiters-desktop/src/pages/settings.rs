@@ -1581,6 +1581,19 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
         widgets::field(ui, tr("Development environment"), Some(note), 48.0, |ui| {
             apply |= widgets::toggle(ui, "development", &mut draft.development);
         });
+        // Pre-release testing: the newest nightly, also while orbiters.cc holds other installs on an older one.
+        let nightly = draft.update_channel.as_deref().unwrap_or(&snap.update.channel) != orbiters_update::STABLE;
+        if snap.update.enabled && (nightly || draft.every_nightly) {
+            widgets::separator(ui);
+            let note = if draft.every_nightly {
+                tr("On: each nightly as soon as it is published, also those not yet offered to everyone.")
+            } else {
+                tr("Pre-release testing: each nightly as soon as it is published, also those not yet offered to everyone.")
+            };
+            widgets::field(ui, tr("Get every nightly"), Some(note), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "every-nightly", &mut draft.every_nightly);
+            });
+        }
         // Batch 1203 A: Windows' uninstaller from here, with the sign-outs only the app can do first; a Mac's data.
         if cfg!(any(windows, target_os = "macos")) {
             widgets::separator(ui);

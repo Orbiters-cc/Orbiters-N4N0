@@ -862,7 +862,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 24] = [
+const DEPENDENT: [&str; 25] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
@@ -887,6 +887,7 @@ const DEPENDENT: [&str; 24] = [
     "translate.server",
     "translate.model",
     "translate.orbiters-agreement",
+    "app.every_nightly",
 ];
 
 #[test]
@@ -990,7 +991,25 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 ("this computer", |h| { h.snap.settings.translate.provider = P::ThisComputer; agreed(h, false); }, Some("Shown when Translator is “Orbiters”")),
             ],
         ),
+        (
+            "app.every_nightly",
+            vec![
+                ("nightly, off", |h| updates(h, true, orbiters_update::channels::NIGHTLY, false), None),
+                ("nightly, on", |h| updates(h, true, orbiters_update::channels::NIGHTLY, true), None),
+                // Still there after a move to Stable while on, so it can be turned off.
+                ("stable, on", |h| updates(h, true, orbiters_update::STABLE, true), None),
+                ("stable, off", |h| updates(h, true, orbiters_update::STABLE, false), Some("Shown on the Nightly update channel")),
+                ("a build that does not update itself", |h| updates(h, false, orbiters_update::channels::NIGHTLY, false), Some("Shown in installed builds that update themselves")),
+            ],
+        ),
     ]
+}
+
+fn updates(h: &mut Harness, enabled: bool, channel: &str, every_nightly: bool) {
+    h.snap.update.enabled = enabled;
+    h.snap.update.channel = channel.to_string();
+    h.snap.settings.update_channel = Some(channel.to_string());
+    h.snap.settings.every_nightly = every_nightly;
 }
 
 fn models(h: &mut Harness, some: bool) {

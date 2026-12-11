@@ -151,6 +151,9 @@ pub fn run(config: &Config, asked: &Asked) -> anyhow::Result<()> {
         anyhow::ensure!(release.version == *good, "{archived} names {}, not {good}", release.version);
         feed.write(&format!("{platform}{channel}.json"), &bytes)?;
         println!("{channel}.json names {good} again (its release file of {}).", release.released);
+        if channel == channels::NIGHTLY {
+            println!("While the website holds nightly installs on a version (Admin → N4N0, Nightly offered to users), it serves that version's file instead: choose {good} there, or turn automatic back on.");
+        }
     }
     if needs_writing(had_one, &current, &policy) {
         // One more than the policy it replaces: installs never take one of a lower serial (review CH-03).

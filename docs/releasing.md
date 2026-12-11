@@ -52,6 +52,17 @@ cargo xtask release --nightly --notes notes.md   # --reuse-dist, --unsigned as f
 `publish`). A desktop on main may call anything the server's main has. `--server-behind` publishes anyway, for when every
 route the build needs that production lacks reads a 404 as "not available yet".
 
+**Which nightly installs are offered.** The website's Admin → N4N0, *Nightly offered to users*, decides: with *Offer every
+new nightly automatically* on (the default), each nightly `release` publishes is offered at once; off, installs stay on
+the version chosen there while newer nightlies are published and listed, not offered. orbiters.cc's backend answers
+`<feed>/nightly.json` (Caddy hands it that one path) with the chosen version's own kept release file,
+`<feed>/<version>/nightly.json`, byte for byte as it was signed: the server holds no key and signs nothing. A chosen
+version whose folder is gone gives the newest again, and the admin section says so. `release` and `publish` write what
+they always wrote and read back `nightly.json?newest=1`, the newest whatever is chosen, and say when installs are held on
+another version. An install already on a newer nightly than the one offered stays where it is. Settings › About, *Get
+every nightly* (shown on the nightly channel), makes an install read `?newest=1` too: pre-release testing, every nightly
+as it comes out. The development environment's backend does the same with its own feed.
+
 **Which channel an install follows.** First the person's choice in Settings, Updates; then the choice made in the setup
 (`--channel nightly|stable` for silent installs). An install that chose neither follows `default_channel` of the signed
 `<feed>/channels.json`, or `orbiters_update::channels::DEFAULT_CHANNEL` (nightly) while that file does not exist.
@@ -253,7 +264,7 @@ mount: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --
 
 | Address | What it is | Cache |
 |---|---|---|
-| `/downloads/desktop/stable.json`, `nightly.json` | The signed releases that installed apps read, one per channel | `no-cache` |
+| `/downloads/desktop/stable.json`, `nightly.json` | The signed releases that installed apps read, one per channel (`nightly.json` from the backend: the newest, or the version Admin → N4N0 holds installs on; `?newest=1` the newest) | `no-cache` |
 | `/downloads/desktop/channels.json` | The signed channel policy (default channel, withdrawn versions), for every platform | `no-cache` |
 | `/downloads/desktop/<version>/<channel>.json` | Each version's release file, kept for `channels --back-to` | |
 | `/downloads/desktop/<version>/OrbitersSetup-<version>.exe` | Each version's setup | a year, immutable |

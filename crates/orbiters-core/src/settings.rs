@@ -102,6 +102,9 @@ pub struct Settings {
     /// The update channel the person chose in Settings › About (`nightly` or `stable`); `None`: the setup's choice, else
     /// the channel the feed names for installs that chose none (`orbiters_update::channels`).
     pub update_channel: Option<String>,
+    /// On the nightly channel: every nightly as soon as it is published (`?newest=1` of the feed), also while the
+    /// website holds other installs on an older one (Admin → N4N0, "Nightly offered to users"). Pre-release testing.
+    pub every_nightly: bool,
     /// SteamVR's tracking smoothed by Orbiters - N4N0's driver (its Tracking page).
     pub tracking: TrackingSettings,
     /// While recording, N4N0's camera rig (contracts' `Docs/rig-frames.md`) turns on for a moment this often, wherever
@@ -1223,6 +1226,7 @@ impl Default for Settings {
             startup: StartupSettings::default(),
             development: false,
             update_channel: None,
+            every_nightly: false,
             tracking: TrackingSettings::default(),
             rig_views: RigViews::default(),
             coverage_overlay: CoverageOverlay::default(),

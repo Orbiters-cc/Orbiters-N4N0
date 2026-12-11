@@ -858,7 +858,11 @@ pub fn show_pill_on_screen(client: Vec2, width: f32, height: f32) -> Option<Plac
         units = units.translate(vec2(min_x - units.left(), 0.0));
     }
     let rect = Rect::from_min_max(center + units.min.to_vec2() * unit, center + units.max.to_vec2() * unit);
-    let rect = Rect::from_min_max(rect.min.round(), rect.max.round());
+    let mut rect = Rect::from_min_max(rect.min.round(), rect.max.round());
+    // Hidden, this pill is the only way back: in a window too short for it above VRChat's menu it still shows, at the window's top.
+    if rect.top() < window.top() {
+        rect = rect.translate(vec2(0.0, (window.top() - rect.top()).ceil()));
+    }
     window.contains_rect(rect).then_some(Placed { zone: Zone::SheetPeek, rect, center, unit })
 }
 

@@ -1308,6 +1308,8 @@ pub struct Panels {
     /// after a background measure/clean completes, or on user selection change (never per frame).
     free_space_bytes: u64,
     free_space_clean_key: Option<(crate::parts::quick_clean::State, bool, u64, usize)>,
+    /// The saved choice `free_space_bytes` was counted with: one made in the window counts again here too.
+    free_space_choice_seen: Option<Option<crate::parts::quick_clean::Choice>>,
     free_space_measure_asked: bool,
 }
 
@@ -1539,6 +1541,7 @@ impl Panels {
             free_space_move_choice: None,
             free_space_bytes: 0,
             free_space_clean_key: None,
+            free_space_choice_seen: None,
             free_space_measure_asked: false,
         }
     }
@@ -3308,7 +3311,7 @@ impl Panels {
                 0
             };
             let key = (snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept);
-            if self.free_space_clean_key != Some(key) {
+            if self.free_space_clean_key != Some(key) || self.free_space_choice_seen.as_ref() != Some(&snap.settings.quick_clean_choice) {
                 self.refresh_free_space_bytes(snap);
             }
         }
@@ -4511,6 +4514,7 @@ impl Panels {
             0
         };
         self.free_space_clean_key = Some((snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept));
+        self.free_space_choice_seen = Some(snap.settings.quick_clean_choice.clone());
         let prev_text = panels::free_space_chip_words(self.free_space_bytes);
         let next_text = panels::free_space_chip_words(bytes);
         self.free_space_bytes = bytes;

@@ -5,9 +5,11 @@
 
 mod canvas;
 pub(super) mod fixtures;
+mod live_stage;
+mod orbit_sphere;
 mod style_pane;
 
-use self::canvas::{CanvasState, show_stage_and_framing};
+use self::canvas::{show_stage_and_framing, CanvasState};
 use self::style_pane::StyleUiState;
 use super::state::State;
 use super::vrchat_picture;
@@ -20,10 +22,10 @@ use orbiters_i18n::{mark, tr};
 use orbiters_projects::avatars::Avatar;
 use orbiters_projects::discovery::Project;
 use orbiters_projects::photoshoot::{
-    same_arrangement, ApplyPresetPayload, AssetPathPayload, AvatarTarget, CapturePayload, CatalogPayload, DecodedImage,
-    KeepArrangementPayload, PackageStatus, PathPayload, PhotoshootWorker, RenderPayload, ResetFramingPayload,
-    SeqPayload, StartupStage, StateDto, WorkerCommand, WorkerMode, WorkerPhase, WorkerUpdate, MY_AVATAR_PACKAGE,
-    TOOLKIT_PACKAGE,
+    avatar_cache_id, default_cache_dir, same_arrangement, ApplyPresetPayload, AssetPathPayload, AvatarTarget,
+    CapturePayload, CatalogPayload, DecodedImage, KeepArrangementPayload, PackageStatus, PathPayload,
+    PhotoshootWorker, RenderPayload, ResetFramingPayload, SeqPayload, StartupStage, StateDto, SwatchKey, SwatchKind,
+    SwatchLoader, WorkerCommand, WorkerMode, WorkerPhase, WorkerUpdate, MY_AVATAR_PACKAGE, TOOLKIT_PACKAGE,
 };
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::viewer::{self, Morph};
@@ -64,7 +66,7 @@ impl Photoshoot {
         };
         let wake = ctx.clone();
         let worker = PhotoshootWorker::start(target, move || wake.request_repaint());
-        let mut s = PhotoshootSession::new_live(project, avatar, origin, worker);
+        let mut s = PhotoshootSession::new_live(ctx, project, avatar, origin, worker);
         s.phase = WorkerPhase::StartingBatch { stage: StartupStage::StartingUnity };
         self.session = Some(s);
     }
@@ -78,6 +80,11 @@ impl Photoshoot {
     }
 
     pub(super) fn stage(&mut self, ctx: &egui::Context, project: &Project, avatar: &Avatar, name: &str) {
+        // A developer's check against a real Unity (`live_stage`): the same scenes on a real session.
+        if let Some(live) = live_stage::stage(ctx, name) {
+            self.session = live.session;
+            return;
+        }
         if let Some(staged) = fixtures::stage_session(ctx, project, avatar, name) {
             self.session = staged.session;
         }
@@ -101,7 +108,9 @@ pub(super) struct PhotoshootSession {
     style: StyleUiState,
 
     pub(super) preview: Option<TextureHandle>,
-    pub(super) swatches: HashMap<String, TextureHandle>,
+    pub(super) swatches: HashMap<SwatchKey, TextureHandle>,
+    swatch_loader: Option<SwatchLoader>,
+    last_prioritized: Option<(SwatchKind, Vec<SwatchKey>)>,
     pub(super) shot_colors: Vec<[f32; 3]>,
     placement_per_frame: [f32; 2],
     ref_sheet_lift_per_view: f32,
@@ -122,6 +131,8 @@ pub(super) struct PhotoshootSession {
     pick_bg: Job<Option<PathBuf>>,
     pick_custom: Job<Option<(PathBuf, ColorImage)>>,
     install_pkg: Job<Result<(), String>>,
+    /// The catalog's text fonts, read from the project for the font cards ([`read_fonts`]).
+    font_job: Job<Vec<(String, Vec<u8>)>>,
 
     /// Status / error / success notices inside the modal.
     banner: Option<(Tone, String)>,
@@ -139,9 +150,12 @@ pub(super) struct PhotoshootSession {
 }
 
 impl PhotoshootSession {
-    fn new_live(project: Project, avatar: Avatar, origin: Rect, worker: PhotoshootWorker) -> Self {
+    fn new_live(ctx: &egui::Context, project: Project, avatar: Avatar, origin: Rect, worker: PhotoshootWorker) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let n = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let avatar_id = avatar_cache_id(&project.path, &avatar.id, &avatar.scene, &avatar.path, &avatar.name);
+        let wake = ctx.clone();
+        let loader = SwatchLoader::start(default_cache_dir(), project.path.clone(), avatar_id, move || wake.request_repaint());
         Self {
             project,
             avatar,
@@ -158,6 +172,8 @@ impl PhotoshootSession {
             style: StyleUiState::default(),
             preview: None,
             swatches: HashMap::new(),
+            swatch_loader: Some(loader),
+            last_prioritized: None,
             shot_colors: Vec::new(),
             placement_per_frame: [0.8, 0.6],
             ref_sheet_lift_per_view: 1.0,
@@ -173,6 +189,7 @@ impl PhotoshootSession {
             pick_bg: Job::default(),
             pick_custom: Job::default(),
             install_pkg: Job::default(),
+            font_job: Job::default(),
             banner: None,
             saved_local_folder: None,
             uploading_for: None,
@@ -201,6 +218,8 @@ impl PhotoshootSession {
             style: StyleUiState::default(),
             preview: None,
             swatches: HashMap::new(),
+            swatch_loader: None,
+            last_prioritized: None,
             shot_colors: Vec::new(),
             placement_per_frame: [0.8, 0.6],
             ref_sheet_lift_per_view: 1.0,
@@ -216,6 +235,7 @@ impl PhotoshootSession {
             pick_bg: Job::default(),
             pick_custom: Job::default(),
             install_pkg: Job::default(),
+            font_job: Job::default(),
             banner: None,
             saved_local_folder: None,
             uploading_for: None,
@@ -273,6 +293,10 @@ impl PhotoshootSession {
         };
         let wake = ctx.clone();
         self.worker = Some(PhotoshootWorker::start(target, move || wake.request_repaint()));
+        let avatar_id = avatar_cache_id(&self.project.path, &self.avatar.id, &self.avatar.scene, &self.avatar.path, &self.avatar.name);
+        let wake_sw = ctx.clone();
+        self.swatch_loader = Some(SwatchLoader::start(default_cache_dir(), self.project.path.clone(), avatar_id, move || wake_sw.request_repaint()));
+        self.last_prioritized = None;
         self.phase = WorkerPhase::StartingBatch { stage: StartupStage::StartingUnity };
         self.opened_at = Instant::now();
         self.catalog = None;
@@ -343,7 +367,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let Some(s) = state.photoshoot.session.as_mut() else { return };
 
     let screen = ctx.content_rect();
-    let area = Rect::from_min_max(pos2(screen.left(), screen.top() + crate::app::TITLE_H), screen.max);
+    let area = Rect::from_min_max(pos2(screen.left(), screen.top() + crate::pages::TITLE_H), screen.max);
     let max_size = vec2((area.width() - 40.0).max(640.0), (area.height() - 28.0).max(520.0));
     let target_size = vec2(1060.0_f32.min(max_size.x), 748.0_f32.min(max_size.y));
     let target = Rect::from_center_size(area.center(), target_size);
@@ -438,120 +462,196 @@ fn poll_session(
     s: &mut PhotoshootSession,
     upload_request: &mut Option<(String, PathBuf)>,
 ) {
+    drain_worker(ctx, s, upload_request);
+    after_drain(ctx, cx, s);
+}
+
+/// What Unity and the card-picture loader sent since the last frame: phase, catalog, frames, card pictures. Returns how
+/// many card pictures came from Unity and how many from the loader (light spheres, backgrounds, pose pictures kept on disk).
+fn drain_worker(ctx: &egui::Context, s: &mut PhotoshootSession, upload_request: &mut Option<(String, PathBuf)>) -> (usize, usize) {
+    let mut from_unity = 0;
+    let mut from_loader = 0;
     // Drain worker updates
     let updates: Vec<WorkerUpdate> = s.worker.as_ref().map(|w| w.drain()).unwrap_or_default();
     for u in updates {
-        match u {
-            WorkerUpdate::Phase(phase) => {
-                if matches!(phase, WorkerPhase::StartingBatch { .. } | WorkerPhase::Attaching { .. } | WorkerPhase::Connecting { .. } | WorkerPhase::LoadingAvatar { .. }) {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(120));
-                }
-                s.phase = phase;
-                s.leave_lost_session();
-            }
-            WorkerUpdate::LogPath(p) => s.log_path = Some(p),
-            WorkerUpdate::FirstImport => s.first_import = true,
-            WorkerUpdate::Catalog(cat) => {
-                s.state = cat.initial_state.clone();
-                s.saved_state = cat.opened_state.clone();
-                if let Some(ref missing) = cat.missing_arrangement {
-                    s.banner = Some((Tone::Warn, missing.clone()));
-                }
-                s.catalog = Some(cat);
-            }
-            WorkerUpdate::Frame { meta, image } => {
-                s.in_flight_render = false;
-                if let Some(ppf) = meta.placement_per_frame {
-                    s.placement_per_frame = ppf;
-                }
-                if meta.ref_sheet_lift_per_view > 0.001 {
-                    s.ref_sheet_lift_per_view = meta.ref_sheet_lift_per_view;
-                }
-                s.text_bounds = meta.text_bounds;
-                if !meta.shot_colors.is_empty() {
-                    s.shot_colors = meta.shot_colors;
-                }
-                // Sync framing updates from Unity (e.g. after ApplyPreset or ResetFraming).
-                if !s.canvas.dragging_camera && !s.canvas.dragging_text && !s.canvas.resizing_text {
-                    s.state.zoom = meta.state.zoom;
-                    s.state.placement = meta.state.placement;
-                    s.state.framing_preset = meta.state.framing_preset;
-                    s.state.ref_sheet_zoom = meta.state.ref_sheet_zoom;
-                    s.state.ref_sheet_lift = meta.state.ref_sheet_lift;
-                }
-                s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));
-            }
-            WorkerUpdate::Swatch { meta, image } => {
-                let tex = upload_texture(ctx, &format!("photoshoot-swatch-{}", meta.key), &image);
-                s.swatches.insert(meta.key, tex);
-            }
-            WorkerUpdate::StateUpdated(upd) => {
-                if let Some(ppf) = upd.placement_per_frame {
-                    s.placement_per_frame = ppf;
-                }
-                s.state.pivot = upd.state.pivot;
-                s.saved_state = s.state.clone();
-                if s.pending_close_after_keep {
-                    s.pending_close_after_keep = false;
-                    if let Some(w) = s.worker.as_ref() {
-                        w.request_close();
-                    }
-                    s.morph.close();
-                }
-            }
-            WorkerUpdate::Captured { meta, png, image } => {
-                s.capturing = false;
-                s.saved_state = s.state.clone();
-                s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));
-                if let Some(ref lp) = meta.local_path {
-                    s.saved_local_folder = PathBuf::from(lp).parent().map(PathBuf::from);
-                }
-                if meta.kind.eq_ignore_ascii_case("refSheet") {
-                    let msg = match meta.local_path {
-                        Some(ref p) => tr!("Ref sheet saved to {path}", path = p),
-                        None => tr("Ref sheet captured.").into(),
-                    };
-                    s.banner = Some((Tone::Ok, msg));
-                } else if s.capture_for_vrchat {
-                    s.capture_for_vrchat = false;
-                    let upload_path = meta
-                        .local_path
-                        .as_deref()
-                        .map(PathBuf::from)
-                        .filter(|p| p.is_file())
-                        .or_else(|| write_temp_upload_png(&png));
-                    match upload_path {
-                        Some(path) => {
-                            s.uploading_for = Some(s.avatar.id.clone());
-                            s.banner = meta.warning.map(|w| (Tone::Warn, w));
-                            *upload_request = Some((s.avatar.id.clone(), path));
-                        }
-                        None => {
-                            s.banner = Some((Tone::Danger, tr("Could not write the captured thumbnail for upload.").into()));
-                        }
-                    }
-                } else {
-                    let msg = match (meta.local_path, meta.warning) {
-                        (Some(p), None) => tr!("Saved a local copy to {path}", path = p),
-                        (_, Some(w)) => w,
-                        (None, None) => tr("Thumbnail captured.").into(),
-                    };
-                    s.banner = Some((Tone::Ok, msg));
-                }
-            }
-            WorkerUpdate::Error(err) => {
-                s.capturing = false;
-                s.capture_for_vrchat = false;
-                s.in_flight_render = false;
-                if err.code == "avatar_not_found" {
-                    s.phase = WorkerPhase::Failed { message: err.message };
-                } else {
-                    s.banner = Some((Tone::Danger, err.message));
-                }
-            }
+        if absorb(ctx, s, u, upload_request) {
+            from_unity += 1;
         }
     }
 
+    // Drain locally generated light spheres, direct disk backgrounds, and disk-cached pose icons.
+    if let Some(loader) = s.swatch_loader.as_mut() {
+        for (key, img) in loader.drain() {
+            let tex = upload_texture(ctx, &format!("photoshoot-swatch-{}:{}", key.kind.as_str(), key.id), &img);
+            s.swatches.insert(key, tex);
+            from_loader += 1;
+        }
+    }
+    // The text fonts, each its own family, so that a font card shows its own letters as My Avatar's do.
+    if let Some(fonts) = s.font_job.take() {
+        for (asset_path, bytes) in fonts {
+            let name = format!("photoshoot-font:{asset_path}"); // i18n: not shown (a font's name inside the program)
+            let family = egui::FontFamily::Name(name.clone().into());
+            ctx.add_font(egui::epaint::text::FontInsert::new(
+                &name,
+                egui::FontData::from_owned(bytes),
+                vec![egui::epaint::text::InsertFontFamily { family: family.clone(), priority: egui::epaint::text::FontPriority::Highest }],
+            ));
+            s.style.fonts.insert(asset_path, family);
+        }
+    }
+    (from_unity, from_loader)
+}
+
+/// One thing Unity sent, taken in. Returns whether it was a card picture.
+fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, upload_request: &mut Option<(String, PathBuf)>) -> bool {
+    match u {
+        WorkerUpdate::Phase(phase) => {
+            if matches!(phase, WorkerPhase::StartingBatch { .. } | WorkerPhase::Attaching { .. } | WorkerPhase::Connecting { .. } | WorkerPhase::LoadingAvatar { .. }) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            }
+            s.phase = phase;
+            s.leave_lost_session();
+        }
+        WorkerUpdate::LogPath(p) => s.log_path = Some(p),
+        WorkerUpdate::FirstImport => s.first_import = true,
+        WorkerUpdate::Catalog(cat) => {
+            s.state = cat.initial_state.clone();
+            s.saved_state = cat.opened_state.clone();
+            if let Some(ref missing) = cat.missing_arrangement {
+                s.banner = Some((Tone::Warn, missing.clone()));
+            }
+            if let Some(loader) = s.swatch_loader.as_ref() {
+                loader.set_catalog(cat.clone(), s.style.tab.swatch_kind().unwrap_or(SwatchKind::Pose));
+            }
+            if !s.fixture {
+                let project = s.project.path.clone();
+                let paths: Vec<String> = cat.fonts.iter().map(|f| f.asset_path.clone()).collect();
+                s.font_job = Job::spawn(ctx, move || read_fonts(&project, &paths));
+            }
+            s.catalog = Some(cat);
+        }
+        WorkerUpdate::Frame { meta, image } => {
+            s.in_flight_render = false;
+            if let Some(ppf) = meta.placement_per_frame {
+                s.placement_per_frame = ppf;
+            }
+            if meta.ref_sheet_lift_per_view > 0.001 {
+                s.ref_sheet_lift_per_view = meta.ref_sheet_lift_per_view;
+            }
+            s.text_bounds = meta.text_bounds;
+            if !meta.shot_colors.is_empty() {
+                s.shot_colors = meta.shot_colors;
+            }
+            // Sync framing updates from Unity (e.g. after ApplyPreset or ResetFraming).
+            if !s.canvas.dragging_camera && !s.canvas.dragging_text && !s.canvas.resizing_text {
+                s.state.zoom = meta.state.zoom;
+                s.state.placement = meta.state.placement;
+                s.state.framing_preset = meta.state.framing_preset;
+                s.state.ref_sheet_zoom = meta.state.ref_sheet_zoom;
+                s.state.ref_sheet_lift = meta.state.ref_sheet_lift;
+            }
+            s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));
+        }
+        WorkerUpdate::Swatch { meta, image } => {
+            let resolved = if let Some(loader) = s.swatch_loader.as_mut() {
+                loader.ingest_backend_swatch(&meta, image, s.catalog.as_ref())
+            } else {
+                SwatchKey::resolve_meta(&meta, s.catalog.as_ref()).map(|k| (k, image))
+            };
+            if let Some((key, img)) = resolved {
+                let tex = upload_texture(ctx, &format!("photoshoot-swatch-{}:{}", key.kind.as_str(), key.id), &img);
+                s.swatches.insert(key, tex);
+                return true;
+            }
+        }
+        WorkerUpdate::StateUpdated(upd) => {
+            if let Some(ppf) = upd.placement_per_frame {
+                s.placement_per_frame = ppf;
+            }
+            s.state.pivot = upd.state.pivot;
+            s.saved_state = s.state.clone();
+            if s.pending_close_after_keep {
+                s.pending_close_after_keep = false;
+                if let Some(w) = s.worker.as_ref() {
+                    w.request_close();
+                }
+                s.morph.close();
+            }
+        }
+        WorkerUpdate::Captured { meta, png, image } => {
+            s.capturing = false;
+            s.saved_state = s.state.clone();
+            s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));
+            if let Some(ref lp) = meta.local_path {
+                s.saved_local_folder = PathBuf::from(lp).parent().map(PathBuf::from);
+            }
+            if meta.kind.eq_ignore_ascii_case("refSheet") {
+                let msg = match meta.local_path {
+                    Some(ref p) => tr!("Ref sheet saved to {path}", path = p),
+                    None => tr("Ref sheet captured.").into(),
+                };
+                s.banner = Some((Tone::Ok, msg));
+            } else if s.capture_for_vrchat {
+                s.capture_for_vrchat = false;
+                let upload_path = meta
+                    .local_path
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_file())
+                    .or_else(|| write_temp_upload_png(&png));
+                match upload_path {
+                    Some(path) => {
+                        s.uploading_for = Some(s.avatar.id.clone());
+                        s.banner = meta.warning.map(|w| (Tone::Warn, w));
+                        *upload_request = Some((s.avatar.id.clone(), path));
+                    }
+                    None => {
+                        s.banner = Some((Tone::Danger, tr("Could not write the captured thumbnail for upload.").into()));
+                    }
+                }
+            } else {
+                let msg = match (meta.local_path, meta.warning) {
+                    (Some(p), None) => tr!("Saved a local copy to {path}", path = p),
+                    (_, Some(w)) => w,
+                    (None, None) => tr("Thumbnail captured.").into(),
+                };
+                s.banner = Some((Tone::Ok, msg));
+            }
+        }
+        WorkerUpdate::Error(err) => {
+            s.capturing = false;
+            s.capture_for_vrchat = false;
+            s.in_flight_render = false;
+            if err.code == "avatar_not_found" {
+                s.phase = WorkerPhase::Failed { message: err.message };
+            } else {
+                s.banner = Some((Tone::Danger, err.message));
+            }
+        }
+    }
+    false
+}
+
+/// The catalog's font files inside the project (`Packages/orbiters.myavatar/Editor/Fonts/…`), read off the UI thread.
+/// Unity's built-in font has no file there: its card keeps the app's own letters.
+fn read_fonts(project: &std::path::Path, asset_paths: &[String]) -> Vec<(String, Vec<u8>)> {
+    asset_paths
+        .iter()
+        .filter_map(|asset_path| {
+            let file = project.join(asset_path);
+            let ext = file.extension()?.to_str()?.to_ascii_lowercase();
+            if ext != "ttf" && ext != "otf" {
+                return None;
+            }
+            let size = std::fs::metadata(&file).ok()?.len();
+            (size <= 8 << 20).then(|| std::fs::read(&file).ok()).flatten().map(|bytes| (asset_path.clone(), bytes))
+        })
+        .collect()
+}
+
+/// The rest of a frame's polling: startup repaints, file pickers, the Toolkit install, the VRChat upload.
+fn after_drain(ctx: &egui::Context, cx: &Cx, s: &mut PhotoshootSession) {
     // Repaint smoothly while waiting for Unity startup so elapsed timer & spinner animate.
     if matches!(
         s.phase,
@@ -638,11 +738,11 @@ fn draw_modal_contents(
     upload_request: &mut Option<(String, PathBuf)>,
     open_folder: &mut Option<PathBuf>,
 ) {
-    let header_h = 60.0;
-    let footer_h = 64.0;
+    let header_h = 56.0;
+    let footer_h = 60.0;
     let header_r = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
     let footer_r = Rect::from_min_max(pos2(rect.left(), rect.bottom() - footer_h), rect.max);
-    let body_r = Rect::from_min_max(pos2(rect.left() + 18.0, header_r.bottom() + 10.0), pos2(rect.right() - 18.0, footer_r.top() - 10.0));
+    let body_r = Rect::from_min_max(pos2(rect.left() + 16.0, header_r.bottom() + 8.0), pos2(rect.right() - 16.0, footer_r.top() - 8.0));
 
     // ---- Header ----
     {
@@ -719,17 +819,14 @@ fn draw_modal_contents(
     // ---- Body ----
     let show_studio = matches!(s.phase, WorkerPhase::Ready { .. }) || s.custom_image_tex.is_some();
     if show_studio {
-        let gap = 16.0;
-        let left_w = ((body_r.width() - gap) * 0.54).clamp(360.0, 560.0);
+        let gap = 14.0;
+        let left_w = ((body_r.width() - gap) * 0.50).clamp(360.0, 560.0);
         let left_r = Rect::from_min_size(body_r.min, vec2(left_w, body_r.height()));
         let right_r = Rect::from_min_max(pos2(left_r.right() + gap, body_r.top()), body_r.max);
 
         // Left column: fixed 4:3 preview stage + Framing card (NO scroll area!)
         let mut lu = ui.new_child(UiBuilder::new().max_rect(left_r).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("ps-left"));
-        // The stage gives way to what sits under it (action strip, Framing card): spacing is counted here, not added by
-        // the layout, so the card always ends inside the studio, down to the smallest window.
         lu.spacing_mut().item_spacing.y = 0.0;
-        let max_stage_h = body_r.height() - canvas::under_stage_height(s.state.ref_sheet_open);
         let text_tab_active = s.style.tab == style_pane::StyleTab::Text;
         let cact = show_stage_and_framing(
             &mut lu,
@@ -742,7 +839,7 @@ fn draw_modal_contents(
             s.text_bounds,
             text_tab_active,
             s.in_flight_render,
-            max_stage_h,
+            body_r.height(),
         );
 
         if cact.begin_turn && s.worker.is_some() {
@@ -809,6 +906,14 @@ fn draw_modal_contents(
                 });
             });
 
+        if let Some((kind, keys)) = sact.visible_swatches {
+            if s.last_prioritized.as_ref() != Some(&(kind, keys.clone())) {
+                if let Some(loader) = s.swatch_loader.as_ref() {
+                    loader.prioritize(kind, keys.clone());
+                }
+                s.last_prioritized = Some((kind, keys));
+            }
+        }
         if let Some((interactive, refit, force_bs)) = sact.render {
             s.send_render(interactive, refit, force_bs);
         }
@@ -1332,4 +1437,185 @@ fn write_temp_upload_png(png: &[u8]) -> Option<PathBuf> {
     let path = dir.join(format!("upload-{}.png", uuid::Uuid::new_v4()));
     std::fs::write(&path, png).ok()?;
     Some(path)
+}
+
+#[cfg(test)]
+mod swatch_routing_tests {
+    use super::*;
+    use orbiters_projects::photoshoot::{BackgroundItemDto, LightItemDto, PoseItemDto, SwatchMetaPayload};
+
+    #[test]
+    fn unity_swatch_updates_match_style_pane_lookup_keys_and_survive_tab_switches() {
+        let cat = CatalogPayload {
+            avatar_name: "Ultirex".into(),
+            poses: vec![
+                PoseItemDto { display_name: "Default Pose".into(), asset_path: String::new(), custom: false },
+                PoseItemDto {
+                    display_name: "Bow".into(),
+                    asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/bow_pose.anim".into(),
+                    custom: false,
+                },
+            ],
+            lights: vec![LightItemDto { display_name: "Studio Soft".into() }],
+            backgrounds: vec![
+                BackgroundItemDto { display_name: "Color".into(), asset_path: String::new(), solid_color: true, custom: false },
+                BackgroundItemDto {
+                    display_name: "Forest".into(),
+                    asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/forest.png".into(),
+                    solid_color: false,
+                    custom: false,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let ctx = egui::Context::default();
+        let img = DecodedImage { width: 2, height: 2, rgba: vec![255; 16] };
+        let mut swatches: HashMap<SwatchKey, TextureHandle> = HashMap::new();
+
+        for meta in [
+            SwatchMetaPayload { kind: "pose".into(), index: 0, key: "__default_pose".into() },
+            SwatchMetaPayload {
+                kind: "pose".into(),
+                index: 1,
+                key: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/bow_pose.anim".into(),
+            },
+            SwatchMetaPayload { kind: "light".into(), index: 0, key: "Studio Soft".into() },
+            SwatchMetaPayload {
+                kind: "background".into(),
+                index: 1,
+                key: "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/forest.png".into(),
+            },
+        ] {
+            let key = SwatchKey::resolve_meta(&meta, Some(&cat)).expect("resolved canonical key");
+            let tex = upload_texture(&ctx, &format!("test-{}:{}", key.kind.as_str(), key.id), &img);
+            swatches.insert(key, tex);
+        }
+
+        // Exact lookups performed by style_pane.rs:
+        assert!(swatches.contains_key(&SwatchKey::pose(&cat.poses[0])));
+        assert!(swatches.contains_key(&SwatchKey::pose(&cat.poses[1])));
+        assert!(swatches.contains_key(&SwatchKey::light(&cat.lights[0], 0)));
+        assert!(swatches.contains_key(&SwatchKey::background(&cat.backgrounds[1], 1)));
+    }
+
+    /// The catalog as Orbiters Toolkit 0.5.15 sends it (`PhotoshootRemote.SendCatalog`): a pose's and a picture's asset
+    /// path, a light's name; the colour background has no picture.
+    fn toolkit_catalog() -> CatalogPayload {
+        let pose = |name: &str, path: &str| PoseItemDto { display_name: name.into(), asset_path: path.into(), custom: false };
+        let bg = |name: &str, path: &str, solid: bool| BackgroundItemDto { display_name: name.into(), asset_path: path.into(), solid_color: solid, custom: false };
+        CatalogPayload {
+            avatar_name: "The 1MB Ultirex".into(),
+            poses: vec![
+                pose("Default Pose", ""),
+                pose("Bow", "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/Bow.anim"),
+                pose("Hero Landing", "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/Hero Landing.anim"),
+                PoseItemDto { display_name: "Wave".into(), asset_path: "Assets/My poses/Wave.anim".into(), custom: true },
+            ],
+            lights: ["Studio Soft", "Warm Sunset", "Neon"].iter().map(|n| LightItemDto { display_name: (*n).into() }).collect(),
+            backgrounds: vec![
+                bg("Color", "", true),
+                bg("Forest", "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/Forest.jpg", false),
+                bg("Beach", "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/Beach.jpg", false),
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// The card pictures as `PhotoshootRemote.QueueAllSwatches` names them on the wire: the default pose
+    /// "__default_pose", poses and pictures by asset path, lights by name, the colour background none.
+    fn toolkit_wire_swatches(cat: &CatalogPayload) -> Vec<SwatchMetaPayload> {
+        let mut metas = Vec::new();
+        for (i, p) in cat.poses.iter().enumerate() {
+            let key = if p.asset_path.is_empty() { "__default_pose".to_string() } else { p.asset_path.clone() };
+            metas.push(SwatchMetaPayload { kind: "pose".into(), index: i, key });
+        }
+        for (i, l) in cat.lights.iter().enumerate() {
+            metas.push(SwatchMetaPayload { kind: "light".into(), index: i, key: l.display_name.clone() });
+        }
+        for (i, b) in cat.backgrounds.iter().enumerate().filter(|(_, b)| !b.solid_color) {
+            metas.push(SwatchMetaPayload { kind: "background".into(), index: i, key: b.asset_path.clone() });
+        }
+        metas
+    }
+
+    fn painted_textures(shapes: &[egui::epaint::ClippedShape]) -> std::collections::HashSet<egui::TextureId> {
+        fn walk(shape: &egui::Shape, out: &mut std::collections::HashSet<egui::TextureId>) {
+            match shape {
+                egui::Shape::Mesh(m) => {
+                    out.insert(m.texture_id);
+                }
+                egui::Shape::Rect(r) => {
+                    if let Some(b) = &r.brush {
+                        out.insert(b.fill_texture_id);
+                    }
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = std::collections::HashSet::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    /// Draws the style pane on `tab` and returns the textures it painted.
+    fn paint_tab(ctx: &egui::Context, s: &mut PhotoshootSession, tab: style_pane::StyleTab) -> std::collections::HashSet<egui::TextureId> {
+        s.style.tab = tab;
+        let catalog = s.catalog.clone().unwrap_or_default();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(520.0, 1400.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            style_pane::show(ui, &catalog, &mut s.state, &mut s.style, &s.swatches, &[], false);
+        });
+        out.textures_delta.clear();
+        painted_textures(&out.shapes)
+    }
+
+    /// Owner's report 2026-12-10: the studio's pose, light and background cards stayed blank. Unity filed each picture
+    /// under its asset path or name and the cards looked for "pose:0", "light:0", "bg:1". The session here takes the
+    /// catalog and the pictures through the same path as from a live Unity (`absorb`), with the names the Toolkit really
+    /// sends, and the real style pane must paint every card's own picture, the default pose's too; a picture Unity sends
+    /// again (the avatar changed) replaces the one on its card.
+    #[test]
+    fn every_card_paints_the_picture_unity_sent_under_its_real_name() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let project = Project { path: std::env::temp_dir().join("orbiters-photoshoot-no-project"), ..Default::default() };
+        let avatar = Avatar { name: "The 1MB Ultirex".into(), ..Default::default() };
+        let mut s = PhotoshootSession::new_fixture(project, avatar, Rect::from_min_size(egui::Pos2::ZERO, vec2(64.0, 64.0)));
+        let cat = toolkit_catalog();
+        assert!(!absorb(&ctx, &mut s, WorkerUpdate::Catalog(cat.clone()), &mut None));
+
+        let mut sent: HashMap<(String, usize), egui::TextureId> = HashMap::new();
+        for (n, meta) in toolkit_wire_swatches(&cat).into_iter().enumerate() {
+            let image = DecodedImage { width: 2, height: 2, rgba: [n as u8, 7, 9, 255].repeat(4) };
+            let (kind, index) = (meta.kind.clone(), meta.index);
+            let before: std::collections::HashSet<egui::TextureId> = s.swatches.values().map(|t| t.id()).collect();
+            assert!(absorb(&ctx, &mut s, WorkerUpdate::Swatch { meta, image }, &mut None), "{kind} {index} taken in");
+            let new: Vec<egui::TextureId> = s.swatches.values().map(|t| t.id()).filter(|id| !before.contains(id)).collect();
+            assert_eq!(new.len(), 1, "{kind} {index}: one new picture");
+            sent.insert((kind, index), new[0]);
+        }
+
+        for (tab, kind, cards) in [
+            (style_pane::StyleTab::Pose, "pose", (0..cat.poses.len()).collect::<Vec<_>>()),
+            (style_pane::StyleTab::Light, "light", (0..cat.lights.len()).collect()),
+            (style_pane::StyleTab::Background, "background", vec![1, 2]),
+        ] {
+            paint_tab(&ctx, &mut s, tab);
+            let painted = paint_tab(&ctx, &mut s, tab);
+            for i in cards {
+                let tex = sent[&(kind.to_string(), i)];
+                assert!(painted.contains(&tex), "{kind} card {i} does not show the picture Unity sent for it");
+            }
+        }
+
+        // The avatar changed: Unity draws the default pose again; its card shows the new picture, not the one before.
+        let old = sent[&("pose".to_string(), 0)];
+        let meta = SwatchMetaPayload { kind: "pose".into(), index: 0, key: "__default_pose".into() };
+        assert!(absorb(&ctx, &mut s, WorkerUpdate::Swatch { meta, image: DecodedImage { width: 2, height: 2, rgba: vec![200; 16] } }, &mut None));
+        let painted = paint_tab(&ctx, &mut s, style_pane::StyleTab::Pose);
+        assert!(!painted.contains(&old), "the default pose card still shows the picture from before");
+        assert_eq!(s.swatches.len(), cat.poses.len() + cat.lights.len() + 2);
+    }
 }

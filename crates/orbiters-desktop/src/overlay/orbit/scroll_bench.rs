@@ -548,14 +548,13 @@ struct BenchRig {
 }
 
 impl BenchRig {
-    fn new(mode: BenchMode, client: Vec2, origin: Pos2, scratch: &Path) -> anyhow::Result<Self> {
+    fn new(mode: BenchMode, client: Vec2, origin: Pos2, scratch: &Path, idle: Idle, backend: crate::backend::Ctl) -> anyhow::Result<Self> {
         let mut settings = Settings { sessions_dir: scratch.join("sessions"), picture_folders: Vec::new(), ..Settings::default() };
         settings.appearance = AppearanceSettings::default();
-        let mut snap = crate::screenshot::idle_snapshot(&settings, &[]);
+        let mut snap = idle(&settings, &[]);
         snap.steamvr.running = mode == BenchMode::Vr;
         snap.steamvr.overlay = mode == BenchMode::Vr;
         populate_friends(&mut snap);
-        let backend: crate::backend::Ctl = Arc::new(crate::screenshot::Still);
         let mut panels = match mode {
             BenchMode::Desktop => desktop::desktop_panels(backend),
             BenchMode::Vr => Panels::new(backend, 2.0, true).with_page_worker(),
@@ -1326,7 +1325,12 @@ fn write_csv(dir: &Path, s: &PhaseSummary) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn run(args: &[String]) -> anyhow::Result<()> {
+/// The made-up moment the bench's sheets show, from its settings (the screenshots' `idle_snapshot`).
+pub type Idle = fn(&Settings, &[orbiters_core::bundle::SessionSummary]) -> Snapshot;
+
+/// `--orbit-scroll-bench`. `idle` and `backend` are the screenshots' made-up moment and their backend that does nothing: `main` hands
+/// them in, the developers' tools being above the overlay.
+pub fn run(args: &[String], idle: Idle, backend: crate::backend::Ctl) -> anyhow::Result<()> {
     desktop::init_dpi_and_winrt();
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let out_dir = value("--out").map(PathBuf::from);
@@ -1381,7 +1385,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if only.as_deref().is_some_and(|o| o != mode.name()) {
             continue;
         }
-        let mut rig = BenchRig::new(mode, client, origin, &scratch)?;
+        let mut rig = BenchRig::new(mode, client, origin, &scratch, idle, backend.clone())?;
         for &sheet in &sheets {
             rig.open_sheet(sheet);
             summaries.push(rig.run_phase_scroll(sheet, seconds, gpu_load.as_ref()));

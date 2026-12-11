@@ -4,7 +4,7 @@
 use crate::backend::Ctl;
 use crate::controller::{Notice, NoticeKind};
 use crate::ipc::UpdateAction;
-use crate::pages::{self, Page};
+use crate::pages::{self, Page, TITLE_H};
 use crate::state::{AccountState, CaptureState, Snapshot, UpdateState};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, ResizeDirection, Sense, Ui, Vec2, ViewportCommand};
 use orbiters_i18n::{mark, tr, tr_n};
@@ -14,7 +14,6 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, n4n0_logo, toast, widgets};
 use std::sync::Arc;
 
-pub(crate) const TITLE_H: f32 = 40.0;
 const SIDEBAR_W: f32 = 232.0;
 /// The splash shows for this long, then fades out over [`SPLASH_FADE`].
 const SPLASH: f64 = 1.9;
@@ -1329,7 +1328,7 @@ impl eframe::App for App {
                 bring_to_front(ctx);
             } else if page == "projects" {
                 self.set_page(Page::Projects, anim::time(ctx));
-            } else if let Some(worn) = pages::projects::add_n4n0_asked(&page) {
+            } else if let Some(worn) = crate::backend::add_n4n0_asked(&page) {
                 // The camera's "Add N4N0 to my avatar" (batch 1209): Unity projects, its dialog that adds N4N0 open on the avatar worn.
                 self.set_page(Page::Projects, anim::time(ctx));
                 self.projects.ask_add_n4n0(ctx, worn);

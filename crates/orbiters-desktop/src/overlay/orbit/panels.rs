@@ -506,7 +506,7 @@ pub enum Action {
     /// The capture opened on the sheet, in Orbiters' own 3D viewer.
     SeeInApp,
     /// No capture kit on this avatar: the Orbiters window to the front on Unity projects, its dialog that adds N4N0 open on the avatar worn
-    /// when a listed project holds it, else asking which (batch 1209, [`crate::pages::projects::add_n4n0_page`]).
+    /// when a listed project holds it, else asking which (batch 1209, [`crate::backend::add_n4n0_page`]).
     AddKit,
     /// Previous instances, an invite only the person's own VRChat account can send: the Orbiters window, at Settings,
     /// VRChat account, to connect it (REQUEST20 4).

@@ -8,37 +8,6 @@ use crate::app::App;
 use crate::appearance::PALETTES;
 use orbiters_core::appearance::{AppearanceSettings, Background};
 
-/// What `--appearance` says.
-pub(crate) fn parse(text: &str) -> Option<AppearanceSettings> {
-    let mut parts = text.split(':');
-    let mut a = AppearanceSettings::default();
-    let palette = parts.next().unwrap_or_default();
-    if !palette.is_empty() {
-        PALETTES.iter().find(|p| p.name.eq_ignore_ascii_case(palette))?.apply(&mut a);
-    }
-    // No font named: the look's own (Nunito); named empty (`aurora::`), Orbiters' own face.
-    if let Some(font) = parts.next() {
-        a.font = font.to_string();
-    }
-    // A background named: drawn in the palette's own colours unless a fourth part names others (the default look's are the accent's).
-    if let Some(id) = parts.next().filter(|b| !b.is_empty()) {
-        a.background = background(id)?;
-        a.background_colors = orbiters_core::appearance::BackgroundColors::Own;
-    }
-    // A fourth part: the colours the background is drawn in, as Settings names them in its file (`accent`, `aurora`...).
-    if let Some(colors) = parts.next().filter(|c| !c.is_empty()) {
-        a.background_colors = serde_json::from_value(serde_json::Value::String(colors.to_string())).ok()?;
-    }
-    Some(a)
-}
-
-fn background(id: &str) -> Option<Background> {
-    if id == "picture" {
-        return Some(Background::Picture);
-    }
-    crate::appearance::BACKGROUNDS.into_iter().find(|b| crate::appearance::scene(*b).id() == id)
-}
-
 /// A made-up picture of one's own (a dusk sky over hills, painted here), kept as the app keeps a chosen one: its name.
 pub(super) fn sample_picture() -> Option<String> {
     let dir = orbiters_core::paths::stand_ins().join("appearance");
@@ -71,7 +40,7 @@ fn look_of(name: &str) -> Option<AppearanceSettings> {
         a.font = font.to_string();
     }
     if let Some((_, id)) = rest.split_once("bg-") {
-        a.background = background(id)?;
+        a.background = crate::appearance::background_named(id)?;
         if a.background == Background::Picture {
             a.picture = sample_picture()?;
         }
@@ -153,20 +122,5 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-home-bg-picture",
     ] {
         add(name, Page::Home);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse;
-    use orbiters_core::appearance::{Background, BackgroundColors, ACCENT};
-
-    #[test]
-    fn a_look_names_its_background_s_colours_too() {
-        let a = parse("orbiters:nunito:pattern-waves:accent").unwrap();
-        assert_eq!((a.accent, a.font.as_str(), a.background, a.background_colors), (ACCENT, "nunito", Background::PatternWaves, BackgroundColors::Accent));
-        // Without the fourth part, the palette's own stay.
-        assert_eq!(parse("orbiters:nunito:pattern-waves").unwrap().background_colors, BackgroundColors::Own);
-        assert!(parse("orbiters:nunito:pattern-waves:no-such-colours").is_none());
     }
 }

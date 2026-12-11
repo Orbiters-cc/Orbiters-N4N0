@@ -233,6 +233,9 @@ pub struct Controller {
     vrchat_login: StartsOver<vrchat_login::Runtime>,
     /// Home's launcher: friends, invites, boops, Play (controller/launcher.rs).
     launcher: Mutex<launcher::Runtime>,
+    /// This computer as Home sees it (its VRChat, Steam, profiles): apart from `launcher`, whose lock is held while a
+    /// state is published, so the state's observers can read it ([`Controller::launcher_machine_now`]).
+    launcher_machine: Mutex<Arc<dyn launcher::Machine>>,
     /// When Play last started VRChat ("starting" until it shows up).
     launcher_started: Mutex<Option<Instant>>,
     /// What the app holds for its add-on, in the tray service once it started.
@@ -755,6 +758,7 @@ pub mod picture_repair;
 mod rig;
 mod scan;
 mod service_accounts;
+pub mod picture_source;
 pub mod shares;
 pub mod update;
 mod videos;
@@ -868,6 +872,7 @@ impl Controller {
             identity_epoch: AtomicU64::new(orbiters_n4n0::FIRST_EPOCH),
             vrchat_login: StartsOver::new("the VRChat sign-in", vrchat_login::Runtime::default(), vrchat_login::Runtime::start_over), // i18n: not shown (the log)
             launcher: Mutex::new(launcher::Runtime::default()),
+            launcher_machine: Mutex::new(launcher::real_machine()),
             launcher_started: Mutex::new(None),
             addon_host: Mutex::new(None),
             addon: Mutex::new(None),

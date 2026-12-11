@@ -21,7 +21,8 @@ impl Source {
         // Capture cancellation before contending for the mutex.
         let direct = self.direct.as_ref().ok_or(Error::Unauthorized)?;
         let operation = self.operation.as_ref().copied().ok_or(Error::Disabled)?;
-        let mut client = direct.locked();
+        // Bounded by the request's own time: another holder (a long read) never makes it wait past what its asker waits.
+        let mut client = direct.locked_until(deadline).ok_or(Error::DeadlineExceeded)?;
         if !client.signed_in() { return Err(Error::Unauthorized); }
         // Cached authenticated identity, no additional HTTP request.
         if client.signed_in_user_id() != Some(user) { return Err(Error::Unauthorized); }

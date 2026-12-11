@@ -7,8 +7,8 @@ use egui::{ColorImage, Rect, TextureHandle, TextureOptions};
 use orbiters_projects::avatars::Avatar;
 use orbiters_projects::discovery::Project;
 use orbiters_projects::photoshoot::{
-    BackgroundItemDto, BlendshapeItemDto, CatalogPayload, FontItemDto, LightItemDto, PackageStatus, PoseItemDto,
-    StartupStage, StateDto, WorkerMode, WorkerPhase, MIN_TOOLKIT_VERSION,
+    render_light_icon, BackgroundItemDto, BlendshapeItemDto, CatalogPayload, FontItemDto, LightItemDto, PackageStatus,
+    PoseItemDto, StartupStage, StateDto, SwatchKey, WorkerMode, WorkerPhase, LIGHT_ICON_SIZE, MIN_TOOLKIT_VERSION,
 };
 use std::collections::HashMap;
 use std::time::Instant;
@@ -28,7 +28,10 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
     state.light_preset_index = 2;
     state.background_index = 1;
     state.framing_preset = Some("Portrait".into());
+    state.rotation_degrees = 35.0;
+    state.tilt_degrees = 10.0;
     state.look_at_camera = true;
+    state.look_with_eyes = 0.5;
     state.selected_face_blendshapes = vec!["Smile".into(), "Wink_L".into()];
 
     match name {
@@ -44,12 +47,38 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
         }
         "projects-thumbshoot-ready" => {
             session.phase = WorkerPhase::Ready { mode: WorkerMode::Batch };
+            session.swatches = make_swatches(ctx, &catalog);
             session.catalog = Some(catalog);
             session.state = state.clone();
             session.saved_state = state;
             session.preview = Some(make_preview_texture(ctx, "ps-fix-ready", [26, 46, 58], [62, 198, 152], false, false));
-            session.swatches = make_swatches(ctx);
             session.shot_colors = vec![[0.24, 0.78, 0.60], [0.95, 0.64, 0.34], [0.42, 0.56, 0.96]];
+        }
+        "projects-thumbshoot-light" => {
+            session.phase = WorkerPhase::Ready { mode: WorkerMode::Batch };
+            state.light_preset_index = 3; // Warm Sunset
+            state.ambient_intensity = 1.15;
+            state.rotation_degrees = -22.0;
+            state.tilt_degrees = 0.0;
+            session.swatches = make_swatches(ctx, &catalog);
+            session.catalog = Some(catalog);
+            session.state = state.clone();
+            session.saved_state = state;
+            session.style.tab = StyleTab::Light;
+            session.preview = Some(make_preview_texture(ctx, "ps-fix-light", [58, 34, 28], [248, 168, 96], false, false));
+            session.shot_colors = vec![[0.97, 0.66, 0.38], [0.40, 0.52, 0.88], [0.92, 0.82, 0.64]];
+        }
+        "projects-thumbshoot-expression" => {
+            session.phase = WorkerPhase::Ready { mode: WorkerMode::Attached };
+            state.rotation_degrees = 12.0;
+            state.tilt_degrees = -6.0;
+            session.swatches = make_swatches(ctx, &catalog);
+            session.catalog = Some(catalog);
+            session.state = state.clone();
+            session.saved_state = state;
+            session.style.tab = StyleTab::Expression;
+            session.preview = Some(make_preview_texture(ctx, "ps-fix-expr", [30, 44, 58], [88, 212, 178], false, false));
+            session.shot_colors = vec![[0.34, 0.83, 0.70], [0.95, 0.64, 0.34]];
         }
         "projects-thumbshoot-effects" => {
             session.phase = WorkerPhase::Ready { mode: WorkerMode::Attached };
@@ -61,12 +90,12 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             state.effects.comic_dot_size = 0.4;
             state.effects.vignette.on = true;
             state.effects.vignette.amount = 0.45;
+            session.swatches = make_swatches(ctx, &catalog);
             session.catalog = Some(catalog);
             session.state = state.clone();
             session.saved_state = state;
             session.style.tab = StyleTab::Effects;
             session.preview = Some(make_preview_texture(ctx, "ps-fix-fx", [44, 24, 56], [238, 120, 178], true, false));
-            session.swatches = make_swatches(ctx);
             session.shot_colors = vec![[0.94, 0.47, 0.70], [0.56, 0.44, 0.96], [0.98, 0.80, 0.32]];
         }
         "projects-thumbshoot-text" => {
@@ -77,6 +106,7 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             state.text.center = [0.5, 0.82];
             state.text.size = 0.16;
             state.text.color = [0.99, 0.82, 0.32, 1.0];
+            session.swatches = make_swatches(ctx, &catalog);
             session.catalog = Some(catalog);
             session.state = state.clone();
             session.saved_state = state;
@@ -84,20 +114,20 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             session.text_bounds = Some([0.28, 0.74, 0.44, 0.16]);
             session.canvas.show_card_guide = true;
             session.preview = Some(make_preview_texture(ctx, "ps-fix-text", [24, 34, 62], [88, 172, 246], false, true));
-            session.swatches = make_swatches(ctx);
             session.shot_colors = vec![[0.35, 0.67, 0.96], [0.99, 0.82, 0.32], [0.30, 0.85, 0.65]];
         }
         "projects-thumbshoot-saving" => {
             session.phase = WorkerPhase::Ready { mode: WorkerMode::Batch };
+            session.swatches = make_swatches(ctx, &catalog);
             session.catalog = Some(catalog);
             session.state = state.clone();
             session.saved_state = state;
             session.uploading_for = Some(avatar.id.clone());
             session.preview = Some(make_preview_texture(ctx, "ps-fix-save", [28, 48, 52], [62, 198, 152], false, false));
-            session.swatches = make_swatches(ctx);
         }
         "projects-thumbshoot-signin" => {
             session.phase = WorkerPhase::Ready { mode: WorkerMode::Batch };
+            session.swatches = make_swatches(ctx, &catalog);
             session.catalog = Some(catalog);
             session.state = state.clone();
             session.saved_state = state;
@@ -105,7 +135,18 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             session.state.background_index = 0;
             session.state.background_color = [0.14, 0.24, 0.28, 1.0];
             session.preview = Some(make_preview_texture(ctx, "ps-fix-signin", [32, 54, 62], [84, 212, 176], false, false));
-            session.swatches = make_swatches(ctx);
+        }
+        "projects-thumbshoot-refsheet" => {
+            session.phase = WorkerPhase::Ready { mode: WorkerMode::Batch };
+            state.ref_sheet_open = true;
+            state.ref_sheet_background = [0.12, 0.13, 0.15, 1.0];
+            state.ref_sheet_zoom = 1.05;
+            session.swatches = make_swatches(ctx, &catalog);
+            session.catalog = Some(catalog);
+            session.state = state.clone();
+            session.saved_state = state;
+            session.style.tab = StyleTab::Background;
+            session.preview = Some(make_refsheet_texture(ctx, "ps-fix-refsheet"));
         }
         _ => return None,
     }
@@ -124,89 +165,254 @@ fn sample_catalog(avatar: &Avatar) -> CatalogPayload {
         initial_state: StateDto::default(),
         opened_state: StateDto::default(),
         poses: vec![
-            PoseItemDto { display_name: "Rest".into(), asset_path: String::new(), custom: false },
-            PoseItemDto { display_name: "Confident".into(), asset_path: "builtin/confident".into(), custom: false },
-            PoseItemDto { display_name: "Peace".into(), asset_path: "builtin/peace".into(), custom: false },
-            PoseItemDto { display_name: "Wave".into(), asset_path: "builtin/wave".into(), custom: false },
-            PoseItemDto { display_name: "Arms crossed".into(), asset_path: "builtin/crossed".into(), custom: false },
+            PoseItemDto { display_name: "Default Pose".into(), asset_path: String::new(), custom: false },
+            PoseItemDto { display_name: "Bow".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/bow_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Cyberpunk".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/cyberpunk_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Dancer Emoji".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/dancerEmoji_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Dynamic".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/dynamic_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Gassyou 100cm".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/gassyou_100cm_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Gassyou 155cm".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/gassyou_155cm_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Hero Landing".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/heroLanding_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Jackochallenge".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/jackochallenge_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Jojo 02".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/jojo02_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Sailo Moon 01".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/SailoMoon01_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Salute".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/salute_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Sleep".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/sleep_pose.anim".into(), custom: false },
+            PoseItemDto { display_name: "Taiyoubanzai".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/taiyoubanzai_pose.anim".into(), custom: false },
             PoseItemDto { display_name: "My custom".into(), asset_path: "Assets/Custom/pose.anim".into(), custom: true },
         ],
         lights: vec![
-            LightItemDto { display_name: "Studio".into() },
-            LightItemDto { display_name: "Soft".into() },
-            LightItemDto { display_name: "Warm".into() },
-            LightItemDto { display_name: "Cool".into() },
-            LightItemDto { display_name: "Backlit".into() },
-            LightItemDto { display_name: "Dramatic".into() },
-            LightItemDto { display_name: "Sunset".into() },
-            LightItemDto { display_name: "Neon".into() },
-            LightItemDto { display_name: "Night".into() },
+            LightItemDto { display_name: "Studio Soft".into() },
+            LightItemDto { display_name: "Product Bright".into() },
+            LightItemDto { display_name: "Dramatic Rim".into() },
+            LightItemDto { display_name: "Warm Sunset".into() },
+            LightItemDto { display_name: "Cool Outdoor".into() },
+            LightItemDto { display_name: "High Key".into() },
+            LightItemDto { display_name: "Low Key".into() },
+            LightItemDto { display_name: "Cinematic Rim".into() },
+            LightItemDto { display_name: "Neon Night".into() },
         ],
         backgrounds: vec![
             BackgroundItemDto { display_name: "Color".into(), asset_path: String::new(), solid_color: true, custom: false },
-            BackgroundItemDto { display_name: "Twilight".into(), asset_path: "builtin/twilight".into(), solid_color: false, custom: false },
-            BackgroundItemDto { display_name: "Cyber Grid".into(), asset_path: "builtin/grid".into(), solid_color: false, custom: false },
-            BackgroundItemDto { display_name: "Sakura".into(), asset_path: "builtin/sakura".into(), solid_color: false, custom: false },
-            BackgroundItemDto { display_name: "Studio Loft".into(), asset_path: "builtin/loft".into(), solid_color: false, custom: false },
+            BackgroundItemDto { display_name: "Forest".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/forest.png".into(), solid_color: false, custom: false },
+            BackgroundItemDto { display_name: "Sea".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/sea.png".into(), solid_color: false, custom: false },
+            BackgroundItemDto { display_name: "Seaborder".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/seaborder.png".into(), solid_color: false, custom: false },
+            BackgroundItemDto { display_name: "Sunset".into(), asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/sunset.png".into(), solid_color: false, custom: false },
         ],
         blendshapes: vec![
             BlendshapeItemDto { name: "Smile".into(), renderer_count: 1 },
-            BlendshapeItemDto { name: "Grin".into(), renderer_count: 1 },
+            BlendshapeItemDto { name: "Grin".into(), renderer_count: 2 },
             BlendshapeItemDto { name: "Wink_L".into(), renderer_count: 1 },
             BlendshapeItemDto { name: "Wink_R".into(), renderer_count: 1 },
-            BlendshapeItemDto { name: "Surprised".into(), renderer_count: 1 },
-            BlendshapeItemDto { name: "Smug".into(), renderer_count: 1 },
-            BlendshapeItemDto { name: "Sleepy".into(), renderer_count: 1 },
-            BlendshapeItemDto { name: "Blush".into(), renderer_count: 1 },
+            BlendshapeItemDto { name: "Happy".into(), renderer_count: 1 },
+            BlendshapeItemDto { name: "Sad".into(), renderer_count: 1 },
+            BlendshapeItemDto { name: "Angry".into(), renderer_count: 1 },
+            BlendshapeItemDto { name: "Blush".into(), renderer_count: 2 },
         ],
         fonts: vec![
+            FontItemDto { asset_path: String::new(), family_name: "Default".into() },
+            FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/Bonbon/Bonbon-Regular.ttf".into(), family_name: "Bonbon".into() },
+            FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/Creepster/Creepster-Regular.ttf".into(), family_name: "Creepster".into() },
+            FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/Diplomata/Diplomata-Regular.ttf".into(), family_name: "Diplomata".into() },
             FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/JetBrains_Mono/JetBrainsMono-Bold.ttf".into(), family_name: "JetBrains Mono".into() },
-            FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/Plaster/Plaster-Regular.ttf".into(), family_name: "Plaster".into() },
+            FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/Matemasie/Matemasie-Regular.ttf".into(), family_name: "Matemasie".into() },
             FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/Monoton/Monoton-Regular.ttf".into(), family_name: "Monoton".into() },
             FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/Pirata_One/PirataOne-Regular.ttf".into(), family_name: "Pirata One".into() },
-            FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/Matemasie/Matemasie-Regular.ttf".into(), family_name: "Matemasie".into() },
-            FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/Creepster/Creepster-Regular.ttf".into(), family_name: "Creepster".into() },
+            FontItemDto { asset_path: "Packages/orbiters.myavatar/Editor/Fonts/Plaster/Plaster-Regular.ttf".into(), family_name: "Plaster".into() },
         ],
     }
 }
 
-fn make_swatches(ctx: &egui::Context) -> HashMap<String, TextureHandle> {
+fn make_swatches(ctx: &egui::Context, catalog: &CatalogPayload) -> HashMap<SwatchKey, TextureHandle> {
     let mut map = HashMap::new();
-    let pose_palettes = [
-        ([34, 42, 54], [110, 198, 170]),
-        ([38, 48, 64], [90, 214, 168]),
-        ([48, 38, 62], [176, 134, 232]),
-        ([34, 52, 58], [98, 198, 224]),
-        ([54, 42, 42], [230, 142, 114]),
-        ([42, 52, 40], [164, 218, 116]),
-    ];
-    for (i, (bg, rim)) in pose_palettes.iter().enumerate() {
-        map.insert(format!("pose:{i}"), make_swatch_texture(ctx, &format!("ps-sw-pose-{i}"), *bg, *rim, true));
+
+    // Poses: white humanoid stick figures on transparent backgrounds, matching PhotoshootIcons.CreatePoseIcon.
+    for (i, pose) in catalog.poses.iter().enumerate() {
+        let key = SwatchKey::pose(pose);
+        let tex = make_pose_stick_figure(ctx, &format!("ps-fix-pose-{i}"), i);
+        map.insert(key, tex);
     }
-    let light_palettes = [
-        ([54, 60, 70], [220, 226, 238]),
-        ([68, 72, 82], [238, 238, 245]),
-        ([78, 56, 42], [250, 196, 132]),
-        ([42, 62, 86], [134, 198, 250]),
-        ([36, 44, 58], [160, 228, 214]),
-        ([34, 30, 42], [220, 148, 246]),
-        ([92, 50, 56], [252, 168, 118]),
-        ([50, 32, 86], [112, 238, 216]),
-        ([24, 30, 50], [108, 146, 236]),
-    ];
-    for (i, (bg, rim)) in light_palettes.iter().enumerate() {
-        map.insert(format!("light:{i}"), make_swatch_texture(ctx, &format!("ps-sw-light-{i}"), *bg, *rim, true));
+
+    // Lights: the exact real procedural 3D-lit spheres from orbiters_projects::photoshoot::render_light_icon!
+    for (i, light) in catalog.lights.iter().enumerate() {
+        let key = SwatchKey::light(light, i);
+        if let Some(img) = render_light_icon(&light.display_name, LIGHT_ICON_SIZE) {
+            let color = ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.rgba);
+            map.insert(key, ctx.load_texture(format!("ps-fix-light-{i}"), color, TextureOptions::LINEAR));
+        }
     }
-    let bg_palettes = [
-        ([38, 46, 78], [134, 102, 224]),
-        ([20, 44, 58], [52, 216, 174]),
-        ([78, 44, 64], [244, 168, 198]),
-        ([54, 48, 44], [224, 198, 162]),
+
+    // Backgrounds: crisp landscape scenes (forest, sea, seaborder, sunset).
+    let bg_scenes: [([u8; 3], [u8; 3], [u8; 3]); 4] = [
+        ([34, 62, 54], [76, 128, 92], [20, 42, 34]),     // Forest
+        ([34, 86, 134], [92, 166, 212], [22, 56, 94]),   // Sea
+        ([58, 92, 124], [142, 186, 206], [84, 72, 62]),  // Seaborder
+        ([88, 46, 76], [244, 146, 84], [46, 28, 52]),    // Sunset
     ];
-    for (i, (c1, c2)) in bg_palettes.iter().enumerate() {
-        map.insert(format!("bg:{}", i + 1), make_swatch_texture(ctx, &format!("ps-sw-bg-{i}"), *c1, *c2, false));
+    for (i, bg) in catalog.backgrounds.iter().enumerate() {
+        if bg.solid_color {
+            continue;
+        }
+        let (sky, horizon, ground) = bg_scenes[(i.saturating_sub(1)) % bg_scenes.len()];
+        let key = SwatchKey::background(bg, i);
+        map.insert(key, make_landscape_bg(ctx, &format!("ps-fix-bg-{i}"), sky, horizon, ground, i));
     }
+
     map
+}
+
+/// Draws a white humanoid stick figure on a transparent 96×96 canvas (matching `PhotoshootIcons.CreatePoseIcon`).
+fn make_pose_stick_figure(ctx: &egui::Context, name: &str, variant: usize) -> TextureHandle {
+    let s = 96usize;
+    let mut rgba = vec![0u8; s * s * 4];
+
+    // Normalized skeleton coordinates (x: 0..1 left->right, y: 0..1 top->bottom) for distinct pose shapes.
+    #[rustfmt::skip]
+    let poses: [([f32; 2], [f32; 2], [f32; 2], [f32; 2], [f32; 2], [f32; 2], [f32; 2], [f32; 2], [f32; 2]); 8] = [
+        // (head, chest, hips, l_elbow, l_hand, r_elbow, r_hand, l_foot, r_foot)
+        ([0.50, 0.18], [0.50, 0.36], [0.50, 0.56], [0.34, 0.44], [0.32, 0.58], [0.66, 0.44], [0.68, 0.58], [0.40, 0.86], [0.60, 0.86]), // Standing
+        ([0.46, 0.28], [0.52, 0.42], [0.54, 0.58], [0.36, 0.48], [0.28, 0.60], [0.64, 0.52], [0.56, 0.64], [0.44, 0.86], [0.62, 0.86]), // Bow
+        ([0.52, 0.18], [0.50, 0.35], [0.48, 0.55], [0.32, 0.32], [0.22, 0.44], [0.68, 0.36], [0.78, 0.24], [0.36, 0.86], [0.64, 0.86]), // Cyberpunk
+        ([0.52, 0.18], [0.50, 0.36], [0.52, 0.56], [0.32, 0.28], [0.22, 0.18], [0.68, 0.44], [0.78, 0.32], [0.36, 0.84], [0.64, 0.82]), // Dancer
+        ([0.46, 0.22], [0.50, 0.38], [0.52, 0.56], [0.30, 0.34], [0.18, 0.26], [0.70, 0.42], [0.82, 0.52], [0.30, 0.84], [0.72, 0.84]), // Dynamic
+        ([0.50, 0.20], [0.50, 0.38], [0.50, 0.58], [0.36, 0.46], [0.48, 0.42], [0.64, 0.46], [0.52, 0.42], [0.42, 0.86], [0.58, 0.86]), // Gassyou
+        ([0.50, 0.18], [0.50, 0.36], [0.50, 0.56], [0.34, 0.46], [0.32, 0.60], [0.68, 0.30], [0.58, 0.20], [0.42, 0.86], [0.58, 0.86]), // Salute
+        ([0.50, 0.20], [0.50, 0.38], [0.50, 0.58], [0.30, 0.28], [0.20, 0.14], [0.70, 0.28], [0.80, 0.14], [0.40, 0.86], [0.60, 0.86]), // Banzai
+    ];
+
+    let (head, chest, hips, le, lh, re, rh, lf, rf) = poses[variant % poses.len()];
+    let p = |v: [f32; 2]| (v[0] * s as f32, v[1] * s as f32);
+    let draw_seg = |buf: &mut [u8], a: [f32; 2], b: [f32; 2], rad: f32| {
+        let (ax, ay) = p(a);
+        let (bx, by) = p(b);
+        let steps = ((bx - ax).hypot(by - ay) * 2.0).ceil().max(1.0) as usize;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            paint_white_disc(buf, s, ax + (bx - ax) * t, ay + (by - ay) * t, rad);
+        }
+    };
+
+    let thick = 3.2;
+    draw_seg(&mut rgba, head, chest, thick);
+    draw_seg(&mut rgba, chest, hips, thick);
+    draw_seg(&mut rgba, chest, le, thick);
+    draw_seg(&mut rgba, le, lh, thick);
+    draw_seg(&mut rgba, chest, re, thick);
+    draw_seg(&mut rgba, re, rh, thick);
+    draw_seg(&mut rgba, hips, lf, thick);
+    draw_seg(&mut rgba, hips, rf, thick);
+    let (hx, hy) = p(head);
+    paint_white_disc(&mut rgba, s, hx, hy, 7.5);
+
+    let img = ColorImage::from_rgba_unmultiplied([s, s], &rgba);
+    ctx.load_texture(name, img, TextureOptions::LINEAR)
+}
+
+fn paint_white_disc(rgba: &mut [u8], size: usize, cx: f32, cy: f32, radius: f32) {
+    let min_x = (cx - radius - 1.5).floor().max(0.0) as usize;
+    let max_x = (cx + radius + 1.5).ceil().min((size - 1) as f32) as usize;
+    let min_y = (cy - radius - 1.5).floor().max(0.0) as usize;
+    let max_y = (cy + radius + 1.5).ceil().min((size - 1) as f32) as usize;
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let d = (x as f32 - cx).hypot(y as f32 - cy);
+            let a = (radius + 0.7 - d).clamp(0.0, 1.0);
+            if a > 0.0 {
+                let idx = (y * size + x) * 4;
+                let next_a = (a * 255.0).round() as u8;
+                if next_a > rgba[idx + 3] {
+                    rgba[idx] = 248;
+                    rgba[idx + 1] = 248;
+                    rgba[idx + 2] = 250;
+                    rgba[idx + 3] = next_a;
+                }
+            }
+        }
+    }
+}
+
+fn make_landscape_bg(
+    ctx: &egui::Context,
+    name: &str,
+    sky: [u8; 3],
+    horizon: [u8; 3],
+    ground: [u8; 3],
+    seed: usize,
+) -> TextureHandle {
+    let (w, h) = (168usize, 116usize);
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let fy = y as f32 / h as f32;
+        for x in 0..w {
+            let fx = x as f32 / w as f32;
+            let ridge = 0.56 + 0.08 * ((fx * 6.5 + seed as f32 * 1.4).sin()) + 0.04 * ((fx * 15.0 + seed as f32).cos());
+            let (mut r, mut g, mut b) = if fy < ridge {
+                let t = (fy / ridge).powf(1.4);
+                (
+                    sky[0] as f32 * (1.0 - t) + horizon[0] as f32 * t,
+                    sky[1] as f32 * (1.0 - t) + horizon[1] as f32 * t,
+                    sky[2] as f32 * (1.0 - t) + horizon[2] as f32 * t,
+                )
+            } else {
+                let t = ((fy - ridge) / (1.0 - ridge)).clamp(0.0, 1.0);
+                (
+                    ground[0] as f32 * (0.7 + 0.3 * (1.0 - t)) + horizon[0] as f32 * 0.14 * (1.0 - t),
+                    ground[1] as f32 * (0.7 + 0.3 * (1.0 - t)) + horizon[1] as f32 * 0.14 * (1.0 - t),
+                    ground[2] as f32 * (0.7 + 0.3 * (1.0 - t)) + horizon[2] as f32 * 0.14 * (1.0 - t),
+                )
+            };
+            // Subtle sun/moon disc on sunset/sea
+            let sx = 0.25 + (seed % 3) as f32 * 0.25;
+            let sy = 0.32;
+            let d = ((fx - sx) * 1.45).hypot(fy - sy);
+            if d < 0.22 && fy < ridge {
+                let glow = (1.0 - d / 0.22).powi(2) * 0.55;
+                r += (255.0 - r) * glow;
+                g += (240.0 - g) * glow;
+                b += (210.0 - b) * glow;
+            }
+            let idx = (y * w + x) * 4;
+            rgba[idx] = r.clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+    ctx.load_texture(name, img, TextureOptions::LINEAR)
+}
+
+fn make_refsheet_texture(ctx: &egui::Context, name: &str) -> TextureHandle {
+    let (w, h) = (384usize, 216usize);
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let fy = y as f32 / h as f32;
+        for x in 0..w {
+            let fx = x as f32 / w as f32;
+            let mut r = 30.0_f32;
+            let mut g = 33.0_f32;
+            let mut b = 38.0_f32;
+            // Three figure silhouettes: Front (0.20), Back (0.50), Side (0.80)
+            for (vi, cx) in [0.20_f32, 0.50, 0.80].iter().enumerate() {
+                let body_w = if vi == 2 { 0.055 } else { 0.075 };
+                let head = ((fx - cx) / 0.042).powi(2) + ((fy - 0.24) / 0.075).powi(2) < 1.0;
+                let torso = ((fx - cx) / body_w).powi(2) + ((fy - 0.50) / 0.19).powi(2) < 1.0 && fy > 0.30;
+                let legs = (fx - cx).abs() < body_w * 0.72 && fy >= 0.64 && fy < 0.86;
+                if head || torso || legs {
+                    r = 68.0 + vi as f32 * 8.0;
+                    g = 112.0 + vi as f32 * 6.0;
+                    b = 104.0 + vi as f32 * 8.0;
+                }
+            }
+            let idx = (y * w + x) * 4;
+            rgba[idx] = r as u8;
+            rgba[idx + 1] = g as u8;
+            rgba[idx + 2] = b as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+    ctx.load_texture(name, img, TextureOptions::LINEAR)
 }
 
 fn make_preview_texture(ctx: &egui::Context, name: &str, bg: [u8; 3], accent: [u8; 3], halftone: bool, with_text: bool) -> TextureHandle {
@@ -224,7 +430,6 @@ fn make_preview_texture(ctx: &egui::Context, name: &str, bg: [u8; 3], accent: [u
             let mut g = bg[1] as f32 * (0.65 + 0.55 * (1.0 - fy)) + accent[1] as f32 * glow * 0.42;
             let mut b = bg[2] as f32 * (0.65 + 0.55 * (1.0 - fy)) + accent[2] as f32 * glow * 0.42;
 
-            // Stylized studio avatar silhouette (head + ears + neck + shoulders)
             let head = ((fx - 0.5) / 0.135).powi(2) + ((fy - 0.37) / 0.17).powi(2) < 1.0;
             let ear_l = ((fx - 0.39) / 0.045).powi(2) + ((fy - 0.21) / 0.085).powi(2) < 1.0 && fy < 0.32;
             let ear_r = ((fx - 0.61) / 0.045).powi(2) + ((fy - 0.21) / 0.085).powi(2) < 1.0 && fy < 0.32;
@@ -235,7 +440,6 @@ fn make_preview_texture(ctx: &egui::Context, name: &str, bg: [u8; 3], accent: [u
                 r = 34.0 * shade + accent[0] as f32 * (0.28 + 0.55 * rim);
                 g = 38.0 * shade + accent[1] as f32 * (0.28 + 0.55 * rim);
                 b = 46.0 * shade + accent[2] as f32 * (0.28 + 0.55 * rim);
-                // Expressive bright eyes
                 let eye_l = ((fx - 0.455) / 0.017).powi(2) + ((fy - 0.365) / 0.022).powi(2) < 1.0;
                 let eye_r = ((fx - 0.545) / 0.017).powi(2) + ((fy - 0.365) / 0.022).powi(2) < 1.0;
                 if eye_l || eye_r {
@@ -269,7 +473,6 @@ fn make_preview_texture(ctx: &egui::Context, name: &str, bg: [u8; 3], accent: [u
 }
 
 fn stamp_fixture_text(rgba: &mut [u8], w: usize, h: usize) {
-    // 5x7 crisp bitmap glyphs for "N4N0 V2" centered inside text_bounds [0.28, 0.74, 0.44, 0.16]
     const GLYPHS: [[&str; 7]; 7] = [
         ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"], // N
         ["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."], // 4
@@ -304,7 +507,6 @@ fn stamp_fixture_text(rgba: &mut [u8], w: usize, h: usize) {
             }
         }
     }
-    // Dark outline first, then warm yellow fill
     for y in 2..h.saturating_sub(2) {
         for x in 2..w.saturating_sub(2) {
             if mask[y * w + x] {
@@ -337,35 +539,4 @@ fn stamp_fixture_text(rgba: &mut [u8], w: usize, h: usize) {
             }
         }
     }
-}
-
-fn make_swatch_texture(ctx: &egui::Context, name: &str, bg: [u8; 3], rim: [u8; 3], silhouette: bool) -> TextureHandle {
-    let (w, h) = (96usize, 72usize);
-    let mut rgba = vec![0u8; w * h * 4];
-    for y in 0..h {
-        let fy = y as f32 / h as f32;
-        for x in 0..w {
-            let fx = x as f32 / w as f32;
-            let t = (fx * 0.4 + (1.0 - fy) * 0.6).clamp(0.0, 1.0);
-            let mut r = bg[0] as f32 * (1.0 - 0.45 * t) + rim[0] as f32 * 0.45 * t;
-            let mut g = bg[1] as f32 * (1.0 - 0.45 * t) + rim[1] as f32 * 0.45 * t;
-            let mut b = bg[2] as f32 * (1.0 - 0.45 * t) + rim[2] as f32 * 0.45 * t;
-            if silhouette {
-                let head = ((fx - 0.5) / 0.16).powi(2) + ((fy - 0.34) / 0.2).powi(2) < 1.0;
-                let body = ((fx - 0.5) / 0.28).powi(2) + ((fy - 0.88) / 0.42).powi(2) < 1.0 && fy > 0.48;
-                if head || body {
-                    r = r * 0.35 + rim[0] as f32 * 0.55;
-                    g = g * 0.35 + rim[1] as f32 * 0.55;
-                    b = b * 0.35 + rim[2] as f32 * 0.55;
-                }
-            }
-            let idx = (y * w + x) * 4;
-            rgba[idx] = r.clamp(0.0, 255.0) as u8;
-            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
-            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
-            rgba[idx + 3] = 255;
-        }
-    }
-    let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-    ctx.load_texture(name, img, TextureOptions::LINEAR)
 }

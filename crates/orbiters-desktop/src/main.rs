@@ -16,6 +16,7 @@ mod appearance;
 mod flight;
 mod footprint_view;
 mod status_view;
+mod states_view;
 mod wallpaper_picture;
 mod chat_bar;
 mod children;
@@ -213,7 +214,7 @@ fn main() -> anyhow::Result<()> {
         #[cfg(windows)]
         Some("--orbit-paint-bench") => overlay::orbit::paint_bench::run(&args[1..]),
         #[cfg(all(windows, feature = "scroll-bench"))]
-        Some("--orbit-scroll-bench") => overlay::orbit::scroll_bench::run(&args[1..]),
+        Some("--orbit-scroll-bench") => overlay::orbit::scroll_bench::run(&args[1..], screenshot::idle_snapshot, std::sync::Arc::new(screenshot::Still)),
         Some("--n4n0-menu") => overlay::menu_pages::run(&args[1..]),
         Some("--world-view") => overlay::worlds::shots::run(&args[1..]),
         Some("--world-timing") => overlay::worlds::timing_lab::run(&args[1..]),

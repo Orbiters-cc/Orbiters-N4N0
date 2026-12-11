@@ -2974,7 +2974,7 @@ impl Panels {
         }
         // What is chosen in Settings: from now on, all of it painted again. A colour held on the bar is what shows until it is let go.
         crate::language::follow(&snap.settings);
-        crate::appearance::follow(&snap.settings, || {});
+        ground::follow_settings(&snap.settings);
         let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in(), ground::generation());
         if self.style_seen.as_ref() != Some(&style) && self.hue_held.is_none() {
             panels::set_style(&style.0);
@@ -3309,7 +3309,7 @@ impl Panels {
                 incident: snap.vrchat_service.incidents.first().cloned(),
                 // The first row is Orbiters - N4N0 as a whole (controller/n4n0.rs, `footprint`): its processor share is of one
                 // core, the pill says it of the whole computer (each read averages the seconds since the last one).
-                cpu_percent: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| r.cpu_percent / crate::footprint_view::cores()),
+                cpu_percent: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| r.cpu_percent / crate::perf::cores()),
                 gpu_percent: snap.n4n0.resources.first().filter(|r| !r.part).and_then(|r| r.gpu_percent),
                 quit: snap.quit_all.state,
                 quit_said: snap.quit_all.said.clone(),
@@ -3392,7 +3392,7 @@ impl Panels {
             n4n0_mic: self.facts.n4n0_mic.clone(),
             can_states: menu.states_ready,
             states_locomotion: (snap.n4n0.states.locomotion.is_some() || snap.n4n0.states.avatar_id.is_some()).then(|| {
-                panels::states_sheet::locomotion_line(snap.n4n0.states.locomotion.as_ref(), snap.n4n0.states.avatar_id.is_some())
+                crate::states_view::locomotion_line(snap.n4n0.states.locomotion.as_ref(), snap.n4n0.states.avatar_id.is_some())
             }),
             keep_pose: self.keep_pose_now(snap),
             can_copy_playing: !layout::target_state(menu, Target::CopyPlaying).hidden,
@@ -4920,7 +4920,7 @@ impl Panels {
             // Orbiters' window on Unity projects, its dialog that adds N4N0 open on the avatar worn (or asking which), and said here: in a
             // headset the window is not in sight (batch 1209).
             Action::AddKit => {
-                self.backend.show_page(&crate::pages::projects::add_n4n0_page(snap.n4n0.avatar_id.as_deref()));
+                self.backend.show_page(&crate::backend::add_n4n0_page(snap.n4n0.avatar_id.as_deref()));
                 self.facts.note = Some((tr(panels::OPENED_ON_DESKTOP).to_string(), tr(panels::OPENED_ON_DESKTOP_WHY).to_string()));
                 self.note.until = Some(Instant::now() + NOTE_FOR);
                 for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {

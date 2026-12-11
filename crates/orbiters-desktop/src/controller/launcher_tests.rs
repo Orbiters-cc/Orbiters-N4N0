@@ -73,7 +73,7 @@ impl Machine for Pretend {
 
 /// No look at this computer's own Steam, VRChat or Obelisk.
 pub(in crate::controller) fn pretend_this_computer(c: &Controller) {
-    c.launcher.lock().unwrap().machine = Arc::new(Pretend::default());
+    *c.launcher_machine.lock().unwrap() = Arc::new(Pretend::default());
 }
 
 /// A press on the list of the test client's account (`usr_test`).
@@ -278,6 +278,46 @@ fn a_pipeline_message_moves_a_friend() {
     assert_eq!(view.launcher.friend(A).unwrap().presence, Presence::InGame);
     assert_eq!(view.launcher.groups.iter().find(|g| g.kind == GroupKind::InGame).unwrap().members, [A]);
     assert_eq!(c.launcher.lock().unwrap().worn[A].nameplate.as_deref(), Some("invt_9"), "its decoration is to be resolved");
+}
+
+/// Batch 1211 timeouts: a live message on a list that is read (not loading) is applied under the launcher's lock, and its
+/// publish records friends' presence, which reads this computer's VRChat roster. That read took the launcher's lock again:
+/// the VRChat pipeline's thread stopped for good, and every request that needed the launcher (the window's link, Play,
+/// making an instance) waited with it until the window gave up after two minutes. A profile opened the same way.
+#[test]
+fn a_live_message_and_a_profile_on_a_read_list_never_stop_the_launcher() {
+    let c = controller(Arc::new(Pretend::default()));
+    let (_, _) = c.test_vrchat(vec![(200, json!({})), (200, json!({})), (200, json!({}))]);
+    signed_in_list(&c);
+    c.update(|s| {
+        s.launcher.loading = false;
+        s.launcher.friends = vec![launcher_feed::friend(&json!({"id": A, "displayName": "Nova", "location": "offline"}), false).unwrap()];
+    });
+    assert!(crate::controller::social::is_live_roster(&c.view()), "the list is read: friends' presence is recorded from it");
+    let within = |what: &'static str, f: Box<dyn FnOnce(&Shared) + Send>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c2 = c.clone();
+        std::thread::spawn(move || {
+            f(&c2);
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(20)).is_ok(), "{what} never finished: the launcher's lock was taken twice");
+        // And the launcher's lock is free again for everyone else (the window's link takes it).
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c3 = c.clone();
+        std::thread::spawn(move || {
+            drop(c3.launcher.lock().unwrap());
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(20)).is_ok(), "after {what} the launcher's lock is still held");
+    };
+    let message = json!({"type": "friend-online", "content": json!({"userId": A, "location": "private", "platform": "standalonewindows", "user": {"id": A, "displayName": "Nova"}}).to_string()}).to_string();
+    within("a friend coming online", Box::new(move |c| c.launcher_message(&message)));
+    assert_eq!(c.view().launcher.friend(A).unwrap().presence, Presence::InGame);
+    within("opening a profile", Box::new(|c| {
+        c.launcher_do(mine(Action::OpenProfile { id: A.into() }));
+    }));
+    assert!(c.view().launcher.profile.is_some());
 }
 
 #[test]

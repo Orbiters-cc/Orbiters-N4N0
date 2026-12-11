@@ -1868,7 +1868,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     // The photo editor on a picture from Orbiters, over the whole window under its title bar.
     if let Some(e) = state.editor.as_mut() {
         let window = ctx.content_rect();
-        let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+        let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
         let mut open = true;
         orbiters_ui::front::area(&ctx, egui::Id::unique("gallery-remote-editor"), egui::Order::Foreground, true).fixed_pos(rect.min).show(&ctx, |ui| {
             ui.set_min_size(rect.size());

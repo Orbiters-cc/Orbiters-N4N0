@@ -481,6 +481,9 @@ pub fn entering(ui: &Ui, cx: &Cx, index: usize, rect: Rect) -> (Rect, f32) {
     (rect.translate(vec2(0.0, dy)), alpha)
 }
 
+/// Height of the window's title bar, above every page (what a page's modal leaves uncovered).
+pub(crate) const TITLE_H: f32 = 40.0;
+
 /// Height of a page heading with a title and subtitle ([`heading`]).
 pub const HEADING_H: f32 = 56.0;
 /// Height of a page heading with a title alone.

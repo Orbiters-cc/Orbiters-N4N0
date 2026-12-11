@@ -1494,6 +1494,66 @@ mod imp {
 
     pub(crate) use read_display_aperture as read_aperture;
     pub(crate) use read_rotation_deg as read_rotation;
+
+    #[cfg(test)]
+    mod fragment_times {
+        use super::*;
+        use crate::encoder::{create_synthetic_bgra_texture, create_video_device, EncoderConfig, MfEncoder};
+        use crate::mixer::{CHUNK_DURATION_100NS, CHUNK_FRAMES};
+        use orbiters_core::video::CropRect;
+
+        /// Without fragment start times Media Foundation read real Source-rate recordings up to 0.3 s off from the
+        /// first fragment holding a key frame on (frame steps skipped and repeated frames; `crate::fmp4`). Every
+        /// fragment of a finished recording has its start time, and Media Foundation reads each frame where written.
+        #[test]
+        fn media_foundation_reads_a_variable_rate_recording_at_its_written_times() {
+            let dir = std::env::temp_dir().join(format!("orbiters-fragment-times-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("uneven.mp4");
+            let (w, h) = (1280u32, 720u32);
+            // On the GPU, as recordings are made, with frames 8 to 33 ms apart.
+            let device = create_video_device().ok();
+            let mut enc = MfEncoder::open(
+                EncoderConfig { path: path.clone(), out_width: w, out_height: h, fps: 60, bitrate_bps: 1_500_000, with_audio: true, fragmented: true },
+                device.clone(),
+            )
+            .unwrap();
+            let crop = CropRect { x: 0, y: 0, width: w, height: h };
+            let mut written = Vec::new();
+            let mut pts = 0i64;
+            let mut audio_at = 0i64;
+            for f in 0..300u32 {
+                let duration = 80_000 + ((f * 7919) % 26) as i64 * 10_000;
+                let pixels: Vec<u8> = (0..w * h).flat_map(|i| [(i + f * 5) as u8, (i / w + f * 3) as u8, f as u8, 255]).collect();
+                match &device {
+                    Some((dev, _)) => enc.write_gpu_frame(&create_synthetic_bgra_texture(dev, w, h, &pixels).unwrap(), crop, pts, duration).unwrap(),
+                    None => enc.write_rgba_frame(&pixels, w, h, (w * 4) as usize, true, crop, pts, duration).unwrap(),
+                }
+                written.push(pts as f64 / 1e7);
+                pts += duration;
+                while audio_at < pts {
+                    let pcm: Vec<u8> = (0..CHUNK_FRAMES).flat_map(|i| (((i as f32 * 0.05).sin() * 8000.0) as i16).to_le_bytes().repeat(2)).collect();
+                    enc.write_audio_pcm(&pcm, audio_at, CHUNK_DURATION_100NS).unwrap();
+                    audio_at += CHUNK_DURATION_100NS;
+                }
+            }
+            enc.finalize().unwrap();
+
+            let times = crate::fmp4::add_fragment_start_times(&path).unwrap();
+            assert!(times.present > 3 && times.written == 0, "every fragment has its start time once finished: {times:?}");
+            let mut reader = MfReader::open(&path).unwrap();
+            let mut read = Vec::new();
+            while let Some(frame) = reader.read_video().unwrap() {
+                read.push(frame.pts_s);
+            }
+            assert_eq!(read.len(), written.len());
+            let worst = read.iter().zip(&written).map(|(r, w)| (r - w).abs()).fold(0.0, f64::max);
+            assert!(worst < 0.001, "Media Foundation reads frames up to {:.1} ms from where they were written", worst * 1000.0);
+            drop(reader);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 #[cfg(windows)]

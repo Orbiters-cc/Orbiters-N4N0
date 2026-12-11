@@ -13,6 +13,7 @@
 //! On macOS and Linux, compiles cleanly as a stub (`is_supported() == false`).
 
 pub mod edit;
+pub mod fmp4;
 pub mod mixer;
 pub mod player;
 

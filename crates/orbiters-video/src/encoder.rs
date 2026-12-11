@@ -640,6 +640,7 @@ impl MfEncoder {
         unsafe {
             self.writer.Finalize().context("IMFSinkWriter::Finalize")?; // i18n: not shown
         }
+        self.add_fragment_start_times();
         Ok(EncodeStats {
             path: self.config.path.clone(),
             video_frames: self.video_frames,
@@ -649,6 +650,14 @@ impl MfEncoder {
             hardware_encoder: self.hardware_encoder,
             fragmented: self.fragmented,
         })
+    }
+
+    /// Media Foundation's own reader mis-times fragments that lack a start time (`crate::fmp4`): written once the
+    /// file is complete. A failure leaves the recording as Media Foundation wrote it, which other players read right.
+    fn add_fragment_start_times(&self) {
+        if self.fragmented {
+            let _ = crate::fmp4::add_fragment_start_times(&self.config.path);
+        }
     }
 
     /// Test-only helper: drops the sink writer WITHOUT calling `Finalize()` to simulate a sudden crash / kill.
@@ -665,6 +674,7 @@ impl Drop for MfEncoder {
             unsafe {
                 let _ = self.writer.Finalize();
             }
+            self.add_fragment_start_times();
         }
     }
 }

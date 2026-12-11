@@ -1687,8 +1687,9 @@ pub enum Look {
     PeekWord,
     /// The head's way to VRChat's own menus: a round button beside its close.
     HeadPeek,
-    /// The head's Free space shortcut: a round icon button beside the eye/Hide button when the head has room.
-    HeadFreeSpace,
+    /// Free space shortcut pill floating above the page's top-right edge beside the status chip (`Zone::SheetCorner`).
+    /// `compact` draws the broom icon alone (when nothing is freeable or the line is narrow).
+    FreeSpacePill { compact: bool },
     /// Controls inside [`Sheet::FreeSpace`].
     FreeSpaceTab(FreeSpaceTab),
     FreeSpaceButton(FreeSpaceBtn),
@@ -1953,9 +1954,6 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
                 Item { action: Action::Back, rect: head.back, look: Look::HeadBack },
                 Item { action: Action::Peek, rect: head.peek, look: Look::HeadPeek },
             ];
-            if let Some(rect) = head.free_space {
-                out.push(Item { action: Action::FreeSpace, rect, look: Look::HeadFreeSpace });
-            }
             // All tools' corner (batch 1201 C), laid before the head's tabs go into the list.
             let corner = if facts.sheet == Some(Sheet::All) { corner_items(facts, &head) } else { Vec::new() };
             out.extend(head.tabs);
@@ -2030,16 +2028,24 @@ fn corner_laid(facts: &Facts, head: &Head, compact_quit: bool) -> Vec<Item> {
         }
     }
     if !corner_floats(facts) {
-        for (action, look, wide) in corner_pills(facts) {
+        for (action, look, wide) in corner_pills(facts, (head.end - title_end).max(0.0)) {
             lay(action, look, wide);
         }
     }
     out
 }
 
-/// All tools' status and usage pills, with their widths, the last laid rightmost: VRChat's servers, then what Orbiters uses when it is measured.
-fn corner_pills(facts: &Facts) -> Vec<(Action, Look, f32)> {
+/// What the Free space chip shows when there is something to free (same formatted bytes as the sheet's footer).
+pub fn free_space_chip_words(bytes: u64) -> Option<String> {
+    (bytes > 0).then(|| crate::controller::vrchat_cache::bytes_said(bytes))
+}
+
+/// Floating pills above the page's top-right edge, laid right-to-left: Orbiters' usage when measured, VRChat's servers status,
+/// and immediately left of status, Free space. When `max_width` is too tight for all chips with the Free space amount,
+/// Free space drops its amount first and keeps its broom icon.
+fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, f32)> {
     let font = head_pill_font(facts);
+    let (_, h) = head_button(facts);
     let mut out = Vec::new();
     if facts.corner.cpu_percent.is_some() {
         // As wide as two-digit figures, whatever they are now: the head does not move as they change.
@@ -2047,6 +2053,16 @@ fn corner_pills(facts: &Facts) -> Vec<(Action, Look, f32)> {
         out.push((Action::Footprint, Look::MemoryPill, (measure(&steady, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
     }
     out.push((Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
+    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+        let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
+        let full = free_space_chip_words(facts.free_space_bytes)
+            .map(|w| (measure(&w, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
+        let (compact, wide) = match full {
+            Some(w) if used + w <= max_width + 0.5 => (false, w),
+            _ => (true, h),
+        };
+        out.push((Action::FreeSpace, Look::FreeSpacePill { compact }, wide));
+    }
     out
 }
 
@@ -2062,23 +2078,23 @@ pub fn corner_floats(facts: &Facts) -> bool {
 pub const CORNER_LIFT: f32 = 10.0;
 const CORNER_GAP: f32 = 6.0;
 
-/// Where All tools' floating pills lie on a sheet's head `head_width` wide, in its units from its top left: their row ends where the head's close does,
+/// Where the floating pills lie above a sheet's head `head_width` wide, in its units from its top left: their row ends where the head's close does,
 /// [`CORNER_LIFT`] over its top edge, as high as its buttons. None where they do not float ([`corner_floats`]).
 pub fn corner_place(facts: &Facts, head_width: f32) -> Option<Rect> {
     if !corner_floats(facts) {
         return None;
     }
-    let pills = corner_pills(facts);
-    let wide = pills.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * (pills.len().max(1) - 1) as f32;
     let close = head(facts, head_width).close;
+    let pills = corner_pills(facts, close.right());
+    let wide = pills.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * (pills.len().max(1) - 1) as f32;
     Some(Rect::from_min_max(pos2(close.right() - wide, -CORNER_LIFT - close.height()), pos2(close.right(), -CORNER_LIFT)))
 }
 
-/// The floating pills on their part `w` x `h`, laid from its right end: what Orbiters uses rightmost, VRChat's servers before it.
+/// The floating pills on their part `w` x `h`, laid from its right end: what Orbiters uses rightmost, VRChat's servers before it, and Free space immediately left of servers.
 pub fn corner_float_items(facts: &Facts, w: f32, h: f32) -> Vec<Item> {
     let mut end = w;
     let mut out = Vec::new();
-    for (action, look, wide) in corner_pills(facts) {
+    for (action, look, wide) in corner_pills(facts, w) {
         out.push(Item { action, rect: r(end - wide, 0.0, wide, h), look });
         end -= wide + CORNER_GAP;
     }
@@ -2271,8 +2287,6 @@ pub struct Head {
     pub back: Rect,
     pub close: Rect,
     pub peek: Rect,
-    /// Free space shortcut button (Quick clean & Move VRC pics), left of `peek` only when the row has room without shrinking tabs.
-    pub free_space: Option<Rect>,
     pub hide_view: Option<Rect>,
     pub small_view: Option<Rect>,
     /// A recording's Stop, while one runs (Enzo, F13): left of Hide 3D and Small here, before the tabs, which make room for it.
@@ -2332,66 +2346,43 @@ pub fn head(facts: &Facts, w: f32) -> Head {
     let back = r(BACK_AT, top, b, b);
     let close = r(w - 10.0 - b, top, b, b);
     let peek = r(close.left() - gap - b, top, b, b);
-    let start = back.right() + 6.0;
-    // ONE row of tabs on every page (Enzo, 2026-11-13: "the page tabs at the top doesn't look the same depending on which page we are on (e.g. youtube vs settings),
-    // unify them"). Tabs are always laid against `peek.left() - gap` so adding the Free space button never shrinks or clips them; Free space hides first when tight.
-    let row_end = peek.left() - gap;
-    let tabs = if facts.sheet == Some(Sheet::All) { Vec::new() } else { tab_row(facts, start, row_end, head_condensed(facts)) };
-    let left_floor = if facts.sheet == Some(Sheet::All) {
-        let name = if look::retro() { sheet_name(&facts.sheet_title).to_uppercase() } else { sheet_name(&facts.sheet_title).to_string() };
-        back.right() + 8.0 + 28.0 + measure(&name, &head_title_font()) + 12.0 + if !facts.desktop && cfg!(windows) { b + 6.0 } else { 0.0 }
-    } else {
-        let after_tabs = tabs.last().map_or(start, |t| t.rect.right() + 6.0);
-        if status_now(facts).is_some() { after_tabs + 88.0 } else { after_tabs }
-    };
-    let lay_right = |with_free_space: bool| -> (Option<Rect>, Option<Rect>, Option<Rect>, Option<Rect>, f32) {
-        let mut end = peek.left();
-        let free_space = with_free_space.then(|| {
-            let rect = r(end - gap - b, top, b, b);
-            end = rect.left();
-            rect
-        });
-        end -= hide_view_gap(facts);
-        let (mut hide_view, mut small_view) = (None, None);
-        if facts.view_showing {
-            let wide = head_pill_width(facts, &[tr("Hide 3D")]);
+    let mut end = peek.left() - hide_view_gap(facts);
+    let (mut hide_view, mut small_view) = (None, None);
+    if facts.view_showing {
+        let wide = head_pill_width(facts, &[tr("Hide 3D")]);
+        let rect = r(end - wide, top, wide, b);
+        end = rect.left() - 6.0;
+        hide_view = Some(rect);
+        if facts.sheet != Some(Sheet::Worlds) {
+            let wide = head_pill_width(facts, &[tr("Around you"), tr_ctx("view", "Small")]);
             let rect = r(end - wide, top, wide, b);
             end = rect.left() - 6.0;
-            hide_view = Some(rect);
-            if facts.sheet != Some(Sheet::Worlds) {
-                let wide = head_pill_width(facts, &[tr("Around you"), tr_ctx("view", "Small")]);
-                let rect = r(end - wide, top, wide, b);
-                end = rect.left() - 6.0;
-                small_view = Some(rect);
-            }
+            small_view = Some(rect);
         }
-        // A recording's Stop, as wide as what it says measures in the language now; with Hide 3D and Small here beside it, a round button with its square.
-        let stop = stop_shown(facts).then(|| {
-            let wide = stop_width(b, !facts.view_showing);
-            let rect = r(end - wide, top, wide, b);
-            end = rect.left() - 6.0;
-            rect
-        });
-        (free_space, hide_view, small_view, stop, end)
-    };
-    let want_free_space = orbiters_core::osc::VRCHAT_RUNS_HERE;
-    let (free_space, hide_view, small_view, stop, mut end) = if want_free_space {
-        let candidate = lay_right(true);
-        let leftmost = [candidate.0, candidate.1, candidate.2, candidate.3]
-            .into_iter()
-            .flatten()
-            .map(|r| r.left())
-            .fold(peek.left(), f32::min);
-        if leftmost >= left_floor { candidate } else { lay_right(false) }
-    } else {
-        lay_right(false)
-    };
-    end -= 6.0;
-    if facts.sheet == Some(Sheet::All) {
-        return Head { back, close, peek, free_space, hide_view, small_view, stop, transport: None, tabs: Vec::new(), title_x: back.right() + 8.0, end };
     }
+    // A recording's Stop, as wide as what it says measures in the language now; with Hide 3D and Small here beside it, a round button with its square.
+    let stop = stop_shown(facts).then(|| {
+        let wide = stop_width(b, !facts.view_showing);
+        let rect = r(end - wide, top, wide, b);
+        end = rect.left() - 6.0;
+        rect
+    });
+    end -= 6.0;
+    let start = back.right() + 6.0;
+    // All tools has the tools as large tiles right under its head: its name after the Back.
+    if facts.sheet == Some(Sheet::All) {
+        return Head { back, close, peek, hide_view, small_view, stop, transport: None, tabs: Vec::new(), title_x: back.right() + 8.0, end };
+    }
+    // ONE row of tabs on every page (Enzo, 2026-11-13: "the page tabs at the top doesn't look the same depending on which page we are on (e.g. youtube vs settings),
+    // unify them"). Until then a page's name, what plays, a status or the pointer each chose between names with icons, names alone and icons alone. Now the row is
+    // laid from the language and the head's width only ([`tab_row`]): the same tabs at the same places on every page, the open one lit. A page that is none of the six
+    // tools (Settings, Smooth tracking, Microphones, FPS booster, a page of N4N0's menu) is one of All tools' and lights All tools.
+    // While the head also holds a running thing's controls or words (a capture showing, a recording, a status), every tab is its icon, the open one lit, and the page's
+    // name follows them: the same on every page. The row's room is the head's without any of those, so that it is the same whatever else the head holds.
+    let row_end = peek.left() - head_gap(facts);
+    let tabs = tab_row(facts, start, row_end, head_condensed(facts));
     let title_x = tabs.last().map_or(start, |t| t.rect.right() + 6.0);
-    Head { back, close, peek, free_space, hide_view, small_view, stop, transport: None, tabs, title_x, end }
+    Head { back, close, peek, hide_view, small_view, stop, transport: None, tabs, title_x, end }
 }
 
 /// Whether the head holds more than its tabs, Back, its close and the way to VRChat's menus: what is running, the same on every page.
@@ -2400,9 +2391,13 @@ pub fn head_condensed(facts: &Facts) -> bool {
 }
 
 /// The tab that is lit: the open tool's, and All tools' for a page reached from it.
+/// Free space is opened from its floating chip above the page, so no head tab is lit while it is open.
 pub fn tab_lit(facts: &Facts, action: Action) -> bool {
     if tool_is_open(facts, action) {
         return true;
+    }
+    if facts.sheet == Some(Sheet::FreeSpace) {
+        return false;
     }
     let a_tools_page = facts.sheet.is_some() && !HEAD_TOOLS.iter().any(|t| tool_is_open(facts, t.0));
     a_tools_page && action == Action::All
@@ -6440,6 +6435,32 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             };
             p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
+        Look::FreeSpacePill { compact } => {
+            let active = facts.sheet == Some(Sheet::FreeSpace);
+            let radius = look::radius(rect.height() / 2.0);
+            let ink = if active {
+                if look::retro() {
+                    p.tile_filled(rect, radius, theme::alpha(look::accent(), 0.3));
+                    p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(look::accent(), 0.8)), egui::StrokeKind::Inside);
+                    look::label()
+                } else {
+                    p.tile_filled(rect, radius, look::solid(look::accent(), look::tone(hovered, pressed)));
+                    look::on(look::accent())
+                }
+            } else {
+                p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+                look::label()
+            };
+            let words = (!compact).then(|| free_space_chip_words(facts.free_space_bytes)).flatten();
+            if let Some(words) = words {
+                let font = head_pill_font(facts);
+                let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
+                widgets::icon(p, lead, icons::BROOM, 15.0, ink);
+                p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+            } else {
+                widgets::icon(p, rect.center(), icons::BROOM, 15.0, ink);
+            }
+        }
         Look::PlayingChip => {
             let drawn = if pressed { rect.shrink(1.5) } else { rect };
             let fill = if facts.playing_link_copied { look::accent() } else if hovered { look::tile_hover() } else { theme::mix(look::tile(), Color32::BLACK, 0.25) };
@@ -6559,21 +6580,6 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::HeadPeek => {
             p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::EYE_SLASH, rect.width() * 0.5, look::label());
-        }
-        Look::HeadFreeSpace => {
-            let open = facts.sheet == Some(Sheet::FreeSpace);
-            let fill = if open {
-                if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.12) } else { look::accent() }
-            } else if pressed {
-                look::tile_down()
-            } else if hovered {
-                look::tile_hover()
-            } else {
-                look::tile()
-            };
-            let ink = if open { look::on_accent() } else { look::label() };
-            p.circle_filled(rect.center(), rect.width() / 2.0, fill);
-            widgets::icon(p, rect.center(), icons::BROOM, rect.width() * 0.5, ink);
         }
         Look::FreeSpaceTab(_)
         | Look::FreeSpaceButton(_)
@@ -8341,15 +8347,9 @@ mod tests {
 {tabs:?}"),
                                 }
                                 let head = head(&facts, size.x);
-                                let others: Vec<Rect> = [Some(head.close), Some(head.peek), head.free_space, head.hide_view, head.small_view, head.stop].into_iter().flatten().collect();
+                                let others: Vec<Rect> = [Some(head.close), Some(head.peek), head.hide_view, head.small_view, head.stop].into_iter().flatten().collect();
                                 for t in &tabs {
                                     assert!(t.1.left() > head.back.right() && others.iter().all(|o| !o.intersects(t.1)), "{what}: {t:?} clear of the head's buttons {others:?}");
-                                }
-                                // Right-hand buttons never overlap each other either.
-                                for (i, a) in others.iter().enumerate() {
-                                    for b in &others[i + 1..] {
-                                        assert!(!a.intersects(*b), "{what}: head buttons overlap {a:?} and {b:?}");
-                                    }
                                 }
                                 if !condensed {
                                     // Every name whole at its size, the least of which is still a laser's read.
@@ -8365,6 +8365,9 @@ mod tests {
                 }
             });
         }
+        // Free space opens from the floating chip above the page: no tab in the head row is lit.
+        let free_space = Facts { sheet: Some(Sheet::FreeSpace), sheet_title: free_space_sheet::TITLE.into(), ..facts() };
+        assert!(HEAD_TOOLS.iter().all(|t| !tab_lit(&free_space, t.0)), "no tab lit while Free space is open");
         // A page reached from All tools lights All tools, and its tab there goes to All tools rather than closing the page; the tool's own tab closes its page.
         let settings = Facts { sheet: Some(Sheet::Settings), sheet_title: "Settings".into(), ..facts() };
         assert!(tab_lit(&settings, Action::All) && !tool_is_open(&settings, Action::All));
@@ -9254,7 +9257,7 @@ mod tests {
                         let at = |what: &str| format!("{look:?} {} desktop {desktop} {pointed:?} {what}", language.tag());
                         let vr = Facts { desktop, sheet: Some(Sheet::All), sheet_title: "All tools".into(), pointed: Some(pointed), corner: Corner { cpu_percent: cpu, gpu_percent: cpu.map(|c| c * 2.0), ..Default::default() }, ..facts() };
                         let head_items = items(Zone::SheetBack, size, &vr);
-                        if head_items.iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill)) {
+                        if head_items.iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill | Look::FreeSpacePill { .. })) {
                             failures.push(at("a pill is still in the head"));
                         }
                         // Floating: over the top edge, ending at the close's right, its pills whole and apart inside it.
@@ -9268,8 +9271,17 @@ mod tests {
                         }
                         let pills = corner_float_items(&vr, place.width(), place.height());
                         let whole = Rect::from_min_size(pos2(0.0, 0.0), place.size());
-                        if pills.len() != 1 + usize::from(cpu.is_some()) || pills.iter().any(|p| !whole.expand(0.01).contains_rect(p.rect)) || pills.windows(2).any(|w| w[0].rect.intersects(w[1].rect)) {
+                        let expected = 1 + usize::from(cpu.is_some()) + usize::from(orbiters_core::osc::VRCHAT_RUNS_HERE);
+                        if pills.len() != expected || pills.iter().any(|p| !whole.expand(0.01).contains_rect(p.rect)) || pills.windows(2).any(|w| w[0].rect.intersects(w[1].rect)) {
                             failures.push(at(&format!("its pills {:?} in {whole:?}", pills.iter().map(|p| p.rect).collect::<Vec<_>>())));
+                        }
+                        if orbiters_core::osc::VRCHAT_RUNS_HERE {
+                            let status = pills.iter().find(|p| p.look == Look::ServicePill);
+                            let free = pills.iter().find(|p| matches!(p.look, Look::FreeSpacePill { .. }));
+                            match (status, free) {
+                                (Some(s), Some(f)) if (s.rect.left() - f.rect.right() - CORNER_GAP).abs() <= 0.05 => {}
+                                pair => failures.push(at(&format!("Free space chip not immediately left of status chip: {pair:?}"))),
+                            }
                         }
                         // The pointed tile's words lie before every button left in the head (Quit everything, the way to VRChat's menus, close). On a screen
                         // they are said in the band under the tabs.
@@ -9308,7 +9320,7 @@ mod tests {
                                 Some(place) if place.bottom() <= -CORNER_LIFT + 0.01 && (place.right() - close.right()).abs() < 0.01 && place.left() >= 0.0 => {}
                                 place => failures.push(format!("{look:?} {} desktop {desktop} {sheet:?}: floats at {place:?}", language.tag())),
                             }
-                            if items(Zone::SheetBack, vec2(width, 445.5), &other).iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill)) {
+                            if items(Zone::SheetBack, vec2(width, 445.5), &other).iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill | Look::FreeSpacePill { .. })) {
                                 failures.push(format!("{look:?} {} desktop {desktop} {sheet:?}: a pill in the head", language.tag()));
                             }
                         }
@@ -9841,5 +9853,71 @@ mod squircle_tests {
                 let _ = painted(|p| paint(p, Zone::CameraGuide, vec2(320.0, 180.0), &f, None, None));
             }
         }
+    }
+
+    /// Batch 1212 item 1: Free space chip sits in Zone::SheetCorner immediately left of the status chip,
+    /// shows formatted bytes when non-zero (icon-only when zero), drops its amount first on a narrow line
+    /// while keeping the icon, and paints cleanly in rest/hover/active states in both Modern and Retro looks.
+    #[test]
+    fn free_space_chip_above_page_narrow_fallback_and_active_state() {
+        if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+            return;
+        }
+        use orbiters_core::settings::MenuLook;
+        use orbiters_i18n::{in_language, Language};
+        let _alone = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        for lang in Language::ALL {
+            in_language(lang, || {
+                for desktop in [false, true] {
+                    // Normal width with freeable bytes: full pill with amount immediately left of status chip.
+                    let f = Facts {
+                        desktop,
+                        sheet: Some(Sheet::Pictures),
+                        sheet_title: "Pictures".into(),
+                        free_space_bytes: 2_362_232_013, // ~2.2 GB
+                        corner: Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
+                        ..Facts::default()
+                    };
+                    let place = corner_place(&f, 704.0).expect("corner floats");
+                    let pills = corner_float_items(&f, place.width(), place.height());
+                    let fs = pills.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
+                    let status = pills.iter().find(|i| i.action == Action::ServiceStatus).expect("status chip");
+                    assert_eq!(fs.look, Look::FreeSpacePill { compact: false }, "{lang:?} desktop={desktop}");
+                    assert!((status.rect.left() - fs.rect.right() - CORNER_GAP).abs() < 0.1);
+                    assert!(fs.rect.width() > fs.rect.height() + 4.0, "shows formatted amount");
+
+                    // Zero bytes: icon-only pill.
+                    let zero = Facts { free_space_bytes: 0, ..f.clone() };
+                    let place_z = corner_place(&zero, 704.0).expect("corner floats");
+                    let pills_z = corner_float_items(&zero, place_z.width(), place_z.height());
+                    let fs_z = pills_z.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
+                    assert_eq!(fs_z.look, Look::FreeSpacePill { compact: true }, "{lang:?} desktop={desktop}");
+                    assert!((fs_z.rect.width() - fs_z.rect.height()).abs() < 0.1);
+
+                    // Narrow head width (too short for status + usage + full amount, fits icon-only): drops amount first.
+                    let status_w = status.rect.width();
+                    let mem_w = pills.iter().find(|i| i.action == Action::Footprint).map_or(0.0, |p| p.rect.width() + CORNER_GAP);
+                    let h = head_button(&f).1;
+                    let narrow_head = mem_w + status_w + CORNER_GAP + h + 14.0 + head_button(&f).1;
+                    let place_n = corner_place(&f, narrow_head).expect("narrow corner floats");
+                    let pills_n = corner_float_items(&f, place_n.width(), place_n.height());
+                    let fs_n = pills_n.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip kept");
+                    assert_eq!(fs_n.look, Look::FreeSpacePill { compact: true }, "{lang:?} desktop={desktop}: drops amount when narrow");
+                    let status_n = pills_n.iter().find(|i| i.action == Action::ServiceStatus).expect("status chip kept");
+                    assert!(!fs_n.rect.intersects(status_n.rect));
+                }
+            });
+        }
+        // Paints cleanly in rest, hover, and active (Sheet::FreeSpace) states in both Modern and Retro looks.
+        for look in [MenuLook::Modern, MenuLook::Retro] {
+            set_style(&OrbitSettings { theme: look, ..Default::default() });
+            for sheet in [Sheet::Pictures, Sheet::FreeSpace] {
+                let f = Facts { desktop: true, sheet: Some(sheet), sheet_title: "Free space".into(), free_space_bytes: 2_362_232_013, ..Facts::default() };
+                let place = corner_place(&f, 704.0).unwrap();
+                let _ = painted(|p| paint(p, Zone::SheetCorner, place.size(), &f, None, None));
+                let _ = painted(|p| paint(p, Zone::SheetCorner, place.size(), &f, Some(1), None));
+            }
+        }
+        set_style(&OrbitSettings::default());
     }
 }

@@ -1302,6 +1302,11 @@ pub struct Panels {
     free_space_choice_snap: Option<Option<crate::parts::quick_clean::Choice>>,
     free_space_captures_open: bool,
     free_space_move_choice: Option<usize>,
+    /// Cached freeable bytes shown on the floating Free space chip: refreshed on page open,
+    /// after a background measure/clean completes, or on user selection change (never per frame).
+    free_space_bytes: u64,
+    free_space_clean_key: Option<(crate::parts::quick_clean::State, bool, u64, usize)>,
+    free_space_measure_asked: bool,
 }
 
 /// How long Stop says Stopping after a press while the service has not said so yet; how long the camera says the demo avatar was put on.
@@ -1485,6 +1490,9 @@ impl Panels {
             free_space_choice_snap: None,
             free_space_captures_open: false,
             free_space_move_choice: None,
+            free_space_bytes: 0,
+            free_space_clean_key: None,
+            free_space_measure_asked: false,
         }
     }
 
@@ -2111,7 +2119,20 @@ impl Panels {
         self.stage.sheet_picture = None;
         self.stage.navigation = None;
         self.stage.restore = true;
+        let prev_sheet = self.facts.sheet;
         self.facts.sheet = Some(sheet);
+        if orbiters_core::osc::VRCHAT_RUNS_HERE {
+            if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown && !self.free_space_measure_asked && !cfg!(test) {
+                self.free_space_measure_asked = true;
+                self.backend.quick_clean(crate::parts::quick_clean::Ask::Measure);
+            }
+            self.refresh_free_space_bytes(snap);
+        }
+        if (prev_sheet == Some(Sheet::FreeSpace)) != (sheet == Sheet::FreeSpace) {
+            for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetCorner) {
+                panel.dirty = true;
+            }
+        }
         if sheet == Sheet::Menu {
             self.menu_typing = true;
         }
@@ -3232,6 +3253,18 @@ impl Panels {
         if self.keep_pose_held.is_some_and(|(on, at)| on == snap.settings.n4n0.keep_pose() || at.elapsed() >= ASSISTANT_HELD_FOR) {
             self.keep_pose_held = None;
         }
+        // Refresh cached Free space chip bytes only when a background measure/clean completes (never per frame).
+        if self.takeover.is_some() && orbiters_core::osc::VRCHAT_RUNS_HERE {
+            let kept = if self.facts.sheet == Some(Sheet::FreeSpace) {
+                snap.quick_clean.captures.iter().filter(|c| c.kept).count()
+            } else {
+                0
+            };
+            let key = (snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept);
+            if self.free_space_clean_key != Some(key) {
+                self.refresh_free_space_bytes(snap);
+            }
+        }
         let facts_at = Instant::now();
         let facts = self.facts_of(snap);
         super::record_phase(4, facts_at.elapsed());
@@ -3244,21 +3277,34 @@ impl Panels {
                 self.stage.host.dirty = true;
             }
             // Only dirty non-sheet parts (`self.list`: SheetBack, wings, strip, captions) when facts visible
-            // outside `Zone::Takeover` changed. Scrolling `Pictures`, `VideoHistory`, or `Social` updates only
-            // Takeover-exclusive fields (`gallery_scroll`, `recent_words`, `history`, `social` row window/scroll).
-            let list_dirty = {
+            // outside `Zone::Takeover` changed. Scrolling `Pictures`, `VideoHistory`, `Social`, or editing `FreeSpace`
+            // updates only Takeover-exclusive fields. `Zone::SheetCorner` repaints only when its own chips change.
+            let (list_dirty, corner_dirty) = {
                 let mut old = std::mem::replace(&mut self.facts, facts);
+                let corner_dirty = (old.sheet == Some(Sheet::FreeSpace)) != (self.facts.sheet == Some(Sheet::FreeSpace))
+                    || old.corner.service != self.facts.corner.service
+                    || old.corner.cpu_percent != self.facts.corner.cpu_percent
+                    || old.corner.gpu_percent != self.facts.corner.gpu_percent
+                    || panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes)
+                    || old.desktop != self.facts.desktop;
                 old.gallery_scroll = self.facts.gallery_scroll;
                 old.recent_words = self.facts.recent_words.clone();
                 old.history = self.facts.history.clone();
                 old.social.rows = self.facts.social.rows.clone();
                 old.social.list_scroll = self.facts.social.list_scroll;
                 old.social.talk_from_end = self.facts.social.talk_from_end;
-                old != self.facts
+                old.free_space = self.facts.free_space.clone();
+                (old != self.facts, corner_dirty)
             };
-            if list_dirty {
+            if list_dirty || corner_dirty {
                 for panel in &mut self.list {
-                    panel.dirty = true;
+                    if panel.zone == Zone::SheetCorner {
+                        if corner_dirty {
+                            panel.dirty = true;
+                        }
+                    } else if list_dirty {
+                        panel.dirty = true;
+                    }
                 }
             }
             if let Some(panel) = self.takeover.as_mut() {
@@ -3622,13 +3668,7 @@ impl Panels {
             } else {
                 Default::default()
             },
-            free_space_bytes: if self.facts.pointed == Some(Action::FreeSpace) || self.facts.sheet == Some(Sheet::FreeSpace) {
-                let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
-                let choice = self.free_space_choice_now(snap);
-                snap.quick_clean.total(&choice, now_day_secs)
-            } else {
-                0
-            },
+            free_space_bytes: self.free_space_bytes,
             translate: panels::TranslateFacts {
                 // On the desktop it is on once turned on there (verify2-r15 S3).
                 enabled: snap.settings.translate.enabled && (!self.facts.desktop || snap.settings.translate.window_on),
@@ -4400,10 +4440,32 @@ impl Panels {
         snap.settings.quick_clean_choice.clone().unwrap_or_else(|| snap.quick_clean.default_choice())
     }
 
+    fn refresh_free_space_bytes(&mut self, snap: &Snapshot) {
+        let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
+        let choice = self.free_space_choice_now(snap);
+        let bytes = snap.quick_clean.total(&choice, now_day_secs);
+        let kept = if self.facts.sheet == Some(Sheet::FreeSpace) {
+            snap.quick_clean.captures.iter().filter(|c| c.kept).count()
+        } else {
+            0
+        };
+        self.free_space_clean_key = Some((snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept));
+        let prev_text = panels::free_space_chip_words(self.free_space_bytes);
+        let next_text = panels::free_space_chip_words(bytes);
+        self.free_space_bytes = bytes;
+        self.facts.free_space_bytes = bytes;
+        if prev_text != next_text {
+            for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetCorner) {
+                panel.dirty = true;
+            }
+        }
+    }
+
     fn set_free_space_choice(&mut self, snap: &Snapshot, choice: crate::parts::quick_clean::Choice) {
         self.free_space_choice_snap = Some(snap.settings.quick_clean_choice.clone());
         self.free_space_choice = Some(choice.clone());
         self.backend.patch_settings(serde_json::json!({ "quick_clean_choice": choice }));
+        self.refresh_free_space_bytes(snap);
         self.dirty_takeover();
     }
 
@@ -7841,7 +7903,14 @@ fn day_and_time(at: u64, now: u64) -> String {
 /// wherever it goes, moved or of another size.
 pub(super) fn corner_placed(facts: &Facts, back: Placed) -> Option<Placed> {
     let at = panels::corner_place(facts, back.logical().x)?;
-    Some(Placed { zone: Zone::SheetCorner, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit })
+    let raw = egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit);
+    let rect = if facts.desktop {
+        // Whole pixels on desktop so the layered window's integer origin/size matches `placed.rect` for hit testing.
+        egui::Rect::from_min_size(raw.min.round(), raw.size().ceil())
+    } else {
+        raw
+    };
+    Some(Placed { zone: Zone::SheetCorner, rect, center: back.center, unit: back.unit })
 }
 
 /// The name a page of N4N0's menu has on the sheet, as [`Panels::open_page`] opens it.

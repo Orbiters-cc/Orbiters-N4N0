@@ -813,6 +813,10 @@ impl Controller {
             self.notify_video_start_issue(&mut active, NoticeKind::Info, tr("Video recording needs a single running VRChat game."));
             return;
         }
+        // In VR the desktop's panels do not run (`overlay::orbit::wanted_on_desktop`), so nothing on the desktop can show a
+        // recording's badge, and a recording nobody shows never starts: a press from the window is shown, and counted as
+        // seen, in VR, by the camera's Video tile (with the camera closed: the notice to open it, as a press in VR gets).
+        let from_vr = from_vr || (snap.steamvr.running && !snap.n4n0.desktop_mode);
         let now = orbiters_core::clock::now_ns();
         let desktop_panel_recent = snap.orbit.camera_panel_seen_ns.is_some_and(|seen| now.saturating_sub(seen) < 2_000_000_000);
         let spout_live = has_live_spout_camera(&snap.settings.spout_sender);
@@ -1129,6 +1133,50 @@ mod tests {
             "notices: {notices:?}"
         );
         ctl.shutdown();
+    }
+
+    /// In VR nothing on the desktop shows a recording's badge (its panels do not run), and a recording nobody shows never
+    /// starts: live, a press from the window waited 3 s and said "Video recording did not start in time.", with the camera
+    /// out as with it closed. It is shown in VR instead: with the camera out it starts as a press in VR does, with it
+    /// closed it says to open the camera and sends VRChat nothing. With VRChat on the desktop beside SteamVR, the window
+    /// is still recorded.
+    #[test]
+    fn a_press_from_the_window_in_vr_is_shown_in_vr() {
+        let (ctl, _) = osc_controller();
+        ctl.update(|s| s.steamvr.running = true);
+        ctl.start_video_recording(false, true);
+        let status = ctl.view().video_rec.clone();
+        assert_eq!(status.state, VideoRecState::Starting);
+        assert!(status.from_vr, "shown, and counted as seen, by the camera's Video tile in VR");
+        assert!(!status.desktop_badge && !status.window_mode, "no badge on a desktop whose panels do not run");
+        ctl.stop_video_recording_now();
+        ctl.shutdown();
+
+        let (ctl, vrchat) = osc_controller();
+        ctl.update(|s| {
+            s.steamvr.running = true;
+            s.camera_open_said = Some(false);
+        });
+        ctl.start_video_recording(false, true);
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+        assert!(recv_osc(&vrchat, Duration::from_millis(200)).is_empty(), "must never send OSC to open VRChat's camera");
+        let notices = ctl.take_notices();
+        assert!(
+            notices.iter().any(|n| matches!(n, Notice::Toast { message, .. } if message.contains("Open VRChat's camera first"))),
+            "notices: {notices:?}"
+        );
+        ctl.shutdown();
+
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.update(|s| {
+            s.vrchat.pid = Some(std::process::id());
+            s.camera_open_said = Some(false);
+            s.steamvr.running = true;
+            s.n4n0.desktop_mode = true;
+        });
+        ctl.start_video_recording(false, true);
+        assert!(ctl.view().video_rec.window_mode, "VRChat on the desktop: its window is recorded");
+        ctl.stop_video_recording_now();
     }
 
     #[test]
@@ -1741,6 +1789,34 @@ mod tests {
             .filter(|i| std::ffi::OsStr::new(&i.name) == local.file_name().unwrap())
             .collect();
         assert_eq!(binned.len(), 1, "the recycled video must be in the Recycle Bin");
+        trash::os_limited::purge_all(binned).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The viewer's Delete on a copy of a real recording, `ORBITERS_LIVE_RECYCLE=<mp4>` (a throwaway copy: it is moved):
+    /// the file, its thumbnail and its entry go, and the file is in the Recycle Bin (taken out again at the end).
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "moves ORBITERS_LIVE_RECYCLE=<mp4> to the Recycle Bin"]
+    fn a_real_recording_copy_goes_to_the_recycle_bin() {
+        let video = PathBuf::from(std::env::var_os("ORBITERS_LIVE_RECYCLE").expect("ORBITERS_LIVE_RECYCLE"));
+        let size = std::fs::metadata(&video).unwrap().len();
+        let root = std::env::temp_dir().join(format!("orbiters-video-live-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let thumbs = root.join("thumbs");
+        let index = root.join("index.json");
+        std::fs::create_dir_all(&thumbs).unwrap();
+        remember_video_at(&index, VideoMeta { path: video.clone(), notes: "Throwaway".into(), ..Default::default() }).unwrap();
+        delete_video_with_recycler(&index, &thumbs, &video, recycle).expect("Delete");
+        assert!(!video.exists(), "the copy is gone from its folder");
+        assert!(load_index_at(&index).is_empty(), "and from the list");
+        let binned: Vec<_> = trash::os_limited::list()
+            .unwrap()
+            .into_iter()
+            .filter(|i| std::ffi::OsStr::new(&i.name) == video.file_name().unwrap() && i.original_parent == video.parent().unwrap())
+            .collect();
+        eprintln!("in the Recycle Bin: {} item(s) named {:?} from {:?} ({size} bytes)", binned.len(), video.file_name().unwrap(), video.parent().unwrap());
+        assert_eq!(binned.len(), 1, "the deleted copy must be in the Recycle Bin");
         trash::os_limited::purge_all(binned).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -419,6 +419,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1212-ui-overlay") {
         return orbit::b1212_ui_overlay_shots(&out);
     }
+    // Batch 1213: the wheel's Show along its top, the wheel's and the Quick Menu's Hide on their own, tiles' own colours whatever the accent.
+    if only.as_deref() == Some("b1213-tools") {
+        return orbit::b1213_tools_shots(&out);
+    }
 
     let sessions = controller::list_sessions(&settings.sessions_dir);
     let trail = sessions.first().and_then(|s| controller::session_trail(&s.dir).ok()).unwrap_or_else(spiral);

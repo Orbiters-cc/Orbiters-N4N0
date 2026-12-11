@@ -4654,3 +4654,86 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
     qm_scene("04-all-tools-no-video", out, hd, &all_f, None, Some(Sheet::All))?;
     Ok(())
 }
+
+/// The wheel as a headset has it, flat at `k` pixels a unit over a stand-in of VRChat's wheel: hidden, only its Show bent along VRChat's wheel's top; shown, the
+/// ring with its one head (the caption, Hide at its right end). `hover` points at the first part's first item.
+fn vr_wheel_flat(name: &str, out: &Path, facts: &Facts, hidden: bool, hover: bool) -> anyhow::Result<()> {
+    use crate::overlay::orbit::vr;
+    let k = 2.0;
+    let parts: Vec<Placed> = if hidden {
+        zones::wheel_show(None).into_iter().collect()
+    } else {
+        Zone::around(Around::Wheel).iter().filter(|z| z.group().is_none() && **z != Zone::WheelVeil).map(|z| vr::wheel_place(*z)).chain([vr::wheel_place(Zone::WheelHide)]).collect()
+    };
+    let mut bounds = egui::Rect::from_min_max(pos2(-200.0, -200.0), pos2(200.0, 200.0));
+    for p in &parts {
+        bounds = bounds.union(p.rect);
+    }
+    let bounds = bounds.expand(24.0);
+    let to = |r: egui::Rect| egui::Rect::from_min_max(((r.min - bounds.min) * k).to_pos2().round(), ((r.max - bounds.min) * k).to_pos2().round());
+    let (w, h) = ((bounds.width() * k).ceil() as u32, (bounds.height() * k).ceil() as u32);
+    let mut ground = Canvas::new(w, h);
+    let center = ((pos2(0.0, 0.0) - bounds.min) * k).to_pos2();
+    ground.paint(0.0, |p| {
+        p.rect_filled(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32)), 0.0, Color32::from_rgb(14, 40, 48));
+        p.circle_filled(center, 100.0 * k, Color32::from_rgb(7, 85, 80));
+        for t in 0..6 {
+            let way = zones::polar(100.0 * k, 30.0 + t as f32 * 60.0);
+            p.line_segment([center, center + way], egui::Stroke::new(1.0, Color32::from_rgb(15, 117, 112)));
+        }
+        p.circle_filled(center, 40.0 * k, Color32::from_rgb(12, 34, 38));
+        p.text(center + zones::polar(74.0 * k, 0.0), egui::Align2::CENTER_CENTER, "Back", egui::FontId::proportional(11.0 * k), Color32::WHITE);
+    });
+    let mut image = ground.pixels().to_vec();
+    for (i, placed) in parts.into_iter().enumerate() {
+        let at = Placed { zone: placed.zone, rect: to(placed.rect), center: pos2(0.0, 0.0), unit: k };
+        let (pixels, px) = picture(&at, facts, (hover && i == 0).then_some(0), None);
+        blit(&mut image, w, &pixels, px, at.rect.min);
+    }
+    let path = out.join(format!("{name}.png"));
+    save_png(&path, &over_ground(&image, w, h))?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+/// `--only b1213-tools`: batch 1213's overlay tools. The wheel's Show bent along the top of VRChat's wheel while its ring is hidden, in each language, at rest and
+/// pointed at, and the ring shown with its Hide, in a headset and on a screen; the Quick Menu's tiles with a purple accent (Worlds in 3D and Fast walk keep their
+/// green) and All tools with it.
+pub fn b1213_tools_shots(out: &Path) -> anyhow::Result<()> {
+    let base = Facts { recent: recent(), timer: 3, n4n0: true, ..Default::default() };
+    let hidden = Facts { hidden: true, peek: true, ..base.clone() };
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            let tag = language.tag();
+            vr_wheel_flat(&format!("b1213-wheel-show-vr-{tag}"), out, &hidden, true, false)?;
+            vr_wheel_flat(&format!("b1213-wheel-hide-vr-{tag}"), out, &base, false, false)?;
+            Ok(())
+        })?;
+    }
+    vr_wheel_flat("b1213-wheel-show-vr-en-pointed", out, &hidden, true, true)?;
+    // On a screen: the wheel's Show alone over VRChat's wheel.
+    for client in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0)] {
+        let desk = Facts { desktop: true, ..hidden.clone() };
+        let (w, h) = (client.x as u32, client.y as u32);
+        let mut ground = Canvas::new(w, h);
+        stand_in_menu(Around::Wheel, client, &mut ground);
+        let mut image = ground.pixels().to_vec();
+        let placed = zones::wheel_show(Some(client)).expect("it fits");
+        let (pixels, px) = picture(&placed, &desk, None, None);
+        blit(&mut image, w, &pixels, px, placed.rect.min);
+        let path = out.join(format!("b1213-wheel-show-desk-{w}x{h}.png"));
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+    }
+    // A purple accent: the tiles keep their own colours, Worlds in 3D and Fast walk their green.
+    let purple = Facts { orbit: orbiters_core::settings::OrbitSettings { accent: [0xbd, 0x4b, 0xf0], ..base.orbit }, ..base.clone() };
+    vr_wing_flat("b1213-tiles-purple-accent", out, &purple, |_, _| None)?;
+    vr_wing_flat("b1213-tiles-green-accent", out, &base, |_, _| None)?;
+    let all = Facts { sheet: Some(panels::Sheet::All), ..purple.clone() };
+    let px = [1024, 576];
+    let pixels = sheet_picture(panels::Sheet::All, &all, px);
+    let path = out.join("b1213-all-tools-purple-accent.png");
+    save_png(&path, &over_ground(&pixels, px[0], px[1]))?;
+    println!("{}", path.display());
+    Ok(())
+}

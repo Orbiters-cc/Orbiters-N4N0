@@ -1,0 +1,2 @@
+# Batch 1212, the nightly offered to users: Settings › About, Get every nightly (pre-release testing). Its strings live in
+# pages/settings.rs and pages/settings_registry.rs, covered by their areas.

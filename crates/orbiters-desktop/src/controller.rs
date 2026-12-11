@@ -3108,6 +3108,9 @@ impl Controller {
             // then its releases are asked.
             self.revalidate_ready(settings.update_channel.as_deref(), settings.development);
             self.update_action(crate::ipc::UpdateAction::Check);
+        } else if previous.every_nightly != settings.every_nightly {
+            // Every nightly, or the one offered to everyone: asked now. A build already downloaded stays good (newer).
+            self.update_action(crate::ipc::UpdateAction::Check);
         }
         let (osc_changed, sessions_changed) = (previous.osc != settings.osc, previous.sessions_dir != settings.sessions_dir);
         if osc_changed || sessions_changed {

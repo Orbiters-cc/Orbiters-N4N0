@@ -169,6 +169,35 @@ pub fn release_url(feed: &str, channel: &str) -> String {
     format!("{}/{PLATFORM_FOLDER}{channel}.json", feed.trim_end_matches('/'))
 }
 
+/// What asks the feed for its newest nightly. orbiters.cc may offer installs an older nightly than the newest published
+/// (the website's Admin → N4N0, "Nightly offered to users": its server sends that version's own signed release file at
+/// `nightly.json`); with this query it sends the newest. A feed of static files ignores it and sends the newest anyway.
+pub const NEWEST_QUERY: &str = "newest=1";
+
+static EVERY_NIGHTLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reads the newest nightly from now on, not the one the feed offers everyone ([`NEWEST_QUERY`]): the app's "Get every
+/// nightly" setting, and `cargo xtask`, which checks what it publishes.
+pub fn set_every_nightly(on: bool) {
+    EVERY_NIGHTLY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the newest nightly is read ([`set_every_nightly`]).
+pub fn every_nightly() -> bool {
+    EVERY_NIGHTLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Where an install reads a channel's release: [`release_url`], asking for the newest nightly when `every_nightly` (only the
+/// nightly channel's file has a choice made on the server).
+pub fn offer_url(feed: &str, channel: &str, every_nightly: bool) -> String {
+    let url = release_url(feed, channel);
+    if every_nightly && channel == channels::NIGHTLY {
+        format!("{url}?{NEWEST_QUERY}")
+    } else {
+        url
+    }
+}
+
 /// The application on the Mac, as the disk image and the update archive hold it.
 pub const MAC_APP: &str = "Orbiters - N4N0.app"; // i18n: not shown (a file name)
 /// The Mac application's bundle identifier.
@@ -559,6 +588,11 @@ mod tests {
         let b = Artifact { url: "https://cdn.example/x.exe".into(), ..a };
         assert_eq!(b.resolve("https://orbiters.cc/downloads/desktop"), "https://cdn.example/x.exe");
         assert_eq!(release_url("https://orbiters.cc/downloads/desktop/", STABLE), format!("https://orbiters.cc/downloads/desktop/{PLATFORM_FOLDER}stable.json"));
+        // The newest nightly is asked for only on the nightly channel, and only when wanted.
+        let feed = "https://orbiters.cc/downloads/desktop";
+        assert_eq!(offer_url(feed, channels::NIGHTLY, true), format!("{feed}/{PLATFORM_FOLDER}nightly.json?newest=1"));
+        assert_eq!(offer_url(feed, channels::NIGHTLY, false), format!("{feed}/{PLATFORM_FOLDER}nightly.json"));
+        assert_eq!(offer_url(feed, STABLE, true), format!("{feed}/{PLATFORM_FOLDER}stable.json"));
     }
 
     #[test]

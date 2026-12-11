@@ -3670,7 +3670,8 @@ fn now_playing_controls(panel: Rect, facts: &Facts) -> Vec<Item> {
 /// next to each other differ.
 fn tool_tint(action: Action) -> Color32 {
     match action {
-        Action::Worlds | Action::Talk | Action::FastWalk => look::accent(),
+        // Their own green, whatever accent was chosen in Settings (batch 1213: Worlds in 3D and Fast walk turned the accent's colour, as if chosen).
+        Action::Worlds | Action::Talk | Action::FastWalk => theme::OK,
         Action::Page(Target::Instances) | Action::Page(Target::Call) | Action::Page(Target::Tracking) => theme::BLUE,
         Action::Page(Target::YouTube) | Action::Page(Target::WorldFeedback) => theme::DANGER,
         Action::Page(Target::Music) => theme::VIOLET,
@@ -4990,6 +4991,98 @@ fn arc_places(centers: &[f32], total: f32, radius: f32, middle: f32) -> Vec<(f32
             }
         })
         .collect()
+}
+
+/// What the wheel's "Show Orbiters" says, and how large, in the wheel's units: as long as the words need, never more than [`zones::WHEEL_SHOW`] (the longest of
+/// its five languages fits at the first size; a smaller one is there for anything longer, then words cut with an ellipsis rather than out of the band).
+pub(crate) fn wheel_show_text(p: &Painter) -> (String, f32, f32) {
+    let ring = zones::WHEEL_SHOW;
+    let radius = (ring.inner + ring.outer) / 2.0;
+    let most = radius * (ring.to - ring.from).to_radians() - WHEEL_SHOW_ENDS;
+    let words = tr("Show Orbiters");
+    for size in [12.0, 11.0, 10.0] {
+        let wide = p.layout_no_wrap(words.to_string(), look::font(size, weight::SEMIBOLD), Color32::WHITE).size().x;
+        if wide + size + WHEEL_SHOW_GAP <= most {
+            return (words.to_string(), size, wide + size + WHEEL_SHOW_GAP);
+        }
+    }
+    let font = look::font(10.0, weight::SEMIBOLD);
+    let cut = fit(p, words, &font, most - 10.0 - WHEEL_SHOW_GAP);
+    let wide = p.layout_no_wrap(cut.clone(), font, Color32::WHITE).size().x;
+    (cut, 10.0, wide + 10.0 + WHEEL_SHOW_GAP)
+}
+/// Between the eye and the words of the wheel's Show, and its round ends' room beyond them, in the wheel's units.
+const WHEEL_SHOW_GAP: f32 = 5.0;
+const WHEEL_SHOW_ENDS: f32 = 26.0;
+
+/// The wheel's "Show Orbiters" while its ring is hidden (batch 1213): a short band bent along the top of VRChat's wheel, just off its rim as the ring's cells
+/// are, round at both ends, with the eye and the words along it. The same ground, ink and eye as its Hide, which says "Hide" with the eye struck through.
+fn draw_wheel_show(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
+    let ring = zones::WHEEL_SHOW;
+    let bounds = ring.bounds();
+    let scale = rect.width() / bounds.width();
+    let center = rect.min + (-bounds.min.to_vec2()) * scale;
+    let (inner, outer) = (ring.inner * scale, ring.outer * scale);
+    let radius = (inner + outer) / 2.0;
+    let half_depth = (outer - inner) / 2.0;
+    let (words, size, content) = wheel_show_text(p);
+    // Its length along the band's middle, its round ends included, as an angle either side of the top.
+    let half = (((content * scale + WHEEL_SHOW_ENDS * scale) / radius).to_degrees() / 2.0).min(ring.to);
+    let cap = (half_depth / radius).to_degrees();
+    let fill = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() };
+    // The straight of it (bent), then its round ends.
+    let mut mesh = Mesh::default();
+    let steps = 24u32;
+    for i in 0..=steps {
+        let angle = -half + cap + 2.0 * (half - cap) * i as f32 / steps as f32;
+        for r in [inner, outer] {
+            mesh.vertices.push(Vertex { pos: center + zones::polar(r, angle), uv: WHITE_UV, color: fill });
+        }
+    }
+    for i in 0..steps {
+        let (a, b, c, d) = (2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3);
+        mesh.indices.extend_from_slice(&[a, b, c, b, d, c]);
+    }
+    p.add(Shape::mesh(mesh));
+    for end in [-half + cap, half - cap] {
+        p.circle_filled(center + zones::polar(radius, end), half_depth, fill);
+    }
+    // Its outline as the pills have it.
+    let steps = 32;
+    let along = |r: f32, t: f32| center + zones::polar(r, -half + cap + (2.0 * (half - cap)) * t);
+    let mut line: Vec<Pos2> = (0..=steps).map(|i| along(outer, i as f32 / steps as f32)).collect();
+    let right = center + zones::polar(radius, half - cap);
+    let out_dir = zones::polar(1.0, half - cap);
+    line.extend((1..steps / 2).map(|i| right + egui::emath::Rot2::from_angle(std::f32::consts::PI * i as f32 / (steps / 2) as f32) * out_dir * half_depth));
+    line.extend((0..=steps).rev().map(|i| along(inner, i as f32 / steps as f32)));
+    let left = center + zones::polar(radius, -half + cap);
+    let in_dir = -zones::polar(1.0, -half + cap);
+    line.extend((1..steps / 2).map(|i| left + egui::emath::Rot2::from_angle(std::f32::consts::PI * i as f32 / (steps / 2) as f32) * in_dir * half_depth));
+    p.add(Shape::closed_line(line, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 120 } else { 54 }))));
+    // The eye first, then the words, along the band's middle, upright to the wheel.
+    let font = look::font(size * scale, weight::SEMIBOLD);
+    let eye = FontId::new(size * 1.25 * scale, orbiters_ui::fonts::icons());
+    let ink = look::label();
+    let mut glyphs: Vec<(String, FontId, f32)> = vec![(icons::EYE.to_string(), eye.clone(), size * scale / 2.0)];
+    let start = size * scale + WHEEL_SHOW_GAP * scale;
+    let letters: Vec<char> = words.chars().collect();
+    let wide = |t: String| p.layout_no_wrap(t, font.clone(), Color32::WHITE).size().x;
+    let edges: Vec<f32> = (0..=letters.len()).map(|i| wide(letters[..i].iter().collect())).collect();
+    for (i, letter) in letters.iter().enumerate() {
+        glyphs.push((letter.to_string(), font.clone(), start + (edges[i] + edges[i + 1]) / 2.0));
+    }
+    let total = start + edges.last().copied().unwrap_or(0.0);
+    let centers: Vec<f32> = glyphs.iter().map(|g| g.2).collect();
+    for ((glyph, font, _), (degrees, turn)) in glyphs.into_iter().zip(arc_places(&centers, total, radius, 0.0)) {
+        if glyph.trim().is_empty() {
+            continue;
+        }
+        let galley = p.layout_no_wrap(glyph, font, ink);
+        let half = galley.size() / 2.0;
+        let (sin, cos) = turn.sin_cos();
+        let corner = center + zones::polar(radius, degrees) - vec2(half.x * cos - half.y * sin, half.x * sin + half.y * cos);
+        p.add(egui::epaint::TextShape::new(corner, galley, ink).with_angle(turn));
+    }
 }
 
 /// A line of words bent along a ring, centred on the angle `middle`, its letters' middles at `radius`.
@@ -6588,6 +6681,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         | Look::FreeSpaceAge(_)
         | Look::FreeSpaceCapture(_)
         | Look::FreeSpaceFolder(_) => {}
+        Look::HideWord if zone == Zone::WheelHide && facts.hidden => draw_wheel_show(p, rect, hovered, pressed),
         Look::HideWord => {
             // In a headset the wheel's Hide is the right end of its one head: the caption's ground, a line between them, round at its right.
             if zone == Zone::WheelHide && !facts.desktop && !facts.hidden {
@@ -9919,5 +10013,85 @@ mod squircle_tests {
             }
         }
         set_style(&OrbitSettings::default());
+    }
+
+    /// Batch 1213: with a purple accent chosen, Worlds in 3D and Fast walk turned purple beside the other tiles, which keep their colours. Every tile, tab and
+    /// sheet head that is a tool's keeps its own colour whatever the accent: only what is lit or chosen takes the accent.
+    #[test]
+    fn a_tools_colour_does_not_follow_the_accent() {
+        let tools = [
+            Action::Worlds, Action::Talk, Action::FastWalk, Action::Pictures, Action::Social, Action::PublicAvatars, Action::Translate, Action::CameraVideo,
+            Action::QuitAll, Action::All, Action::Page(Target::Instances), Action::Page(Target::YouTube), Action::Page(Target::Music), Action::Page(Target::Qr),
+            Action::Page(Target::States), Action::Page(Target::Tracking), Action::Page(Target::Light), Action::Page(Target::Call),
+        ];
+        let under = |accent: [u8; 3]| {
+            look::choose(accent, false, false);
+            let tints: Vec<Color32> = tools.iter().map(|&a| tool_tint(a)).collect();
+            let heads: Vec<Color32> = [Sheet::Worlds, Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::Tracking, Sheet::All]
+                .into_iter()
+                .map(|sheet| sheet_mark(&Facts { sheet: Some(sheet), ..Default::default() }).1)
+                .collect();
+            (tints, heads)
+        };
+        let green = under([0x00, 0xda, 0x6d]);
+        let purple = under([0xbd, 0x4b, 0xf0]);
+        look::choose([0x00, 0xda, 0x6d], false, false);
+        for (i, (a, b)) in green.0.iter().zip(&purple.0).enumerate() {
+            assert_eq!(a, b, "{:?} took the accent's colour", tools[i]);
+        }
+        assert_eq!(green.1, purple.1, "a sheet's head took the accent's colour");
+        assert_eq!(tool_tint(Action::Worlds), theme::OK, "Worlds in 3D is green");
+        assert_eq!(tool_tint(Action::FastWalk), theme::OK, "Fast walk is green");
+    }
+
+    /// Batch 1213 item 3 (Enzo: "a huge button with overflowing text [...] put this button [...] with smaller text and bending a bit around the top of the wheel"):
+    /// hidden, the wheel's Show is a short band along the top of VRChat's wheel, just off its rim where the ring's cells start, centred on its top; its words whole
+    /// in every language, smaller than the pill's, within the band; and what is painted stays on the band, nothing in its corners.
+    #[test]
+    fn the_wheels_show_bends_along_the_top_of_the_wheel_in_every_language() {
+        let ring = zones::WHEEL_SHOW;
+        assert_eq!(ring.inner, zones::RING_INNER, "attached to the wheel as the ring's cells are");
+        assert!(ring.from == -ring.to, "centred on the wheel's top");
+        let show = zones::wheel_show(None).expect("in a headset");
+        assert!(zones::is_wheel_show(&show));
+        assert!(show.rect.bottom() < 0.0 && show.rect.top() > -(zones::RING_OUTER), "over the wheel's top, nearer it than the ring's outer edge: {:?}", show.rect);
+        for client in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0), vec2(1000.0, 1000.0)] {
+            let placed = zones::wheel_show(Some(client)).expect("on a screen");
+            assert!(zones::is_wheel_show(&placed), "{client:?}: {:?}", placed.logical());
+        }
+        let size = show.logical();
+        let (w, h) = (size.x as u32, size.y as u32);
+        let facts = Facts { hidden: true, peek: true, ..Default::default() };
+        let center = -ring.bounds().min.to_vec2();
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let mut canvas = crate::overlay::Canvas::new(w, h);
+                let mut said = None;
+                let pixels = canvas
+                    .paint(0.0, |p| {
+                        said = Some(wheel_show_text(p));
+                        paint(p, Zone::WheelHide, size, &facts, None, None)
+                    })
+                    .to_vec();
+                let (words, font, long) = said.unwrap();
+                assert_eq!(words, tr("Show Orbiters"), "{language:?}: whole");
+                assert!(font < 13.0, "{language:?}: smaller than the pill's 13");
+                let radius = (ring.inner + ring.outer) / 2.0;
+                assert!(long + 26.0 <= radius * (ring.to - ring.from).to_radians() + 0.5, "{language:?}: within the band");
+                // Nothing painted off the band: off its radii (a pixel of soft edge allowed), or past its ends.
+                let mut stray = 0;
+                for y in 0..h {
+                    for x in 0..w {
+                        let a = pixels[((y * w + x) * 4 + 3) as usize];
+                        let r = (vec2(x as f32 + 0.5, y as f32 + 0.5) - center).length();
+                        if a > 8 && (r < ring.inner - 2.0 || r > ring.outer + 2.0) {
+                            stray += 1;
+                        }
+                    }
+                }
+                assert_eq!(stray, 0, "{language:?}: painted off the band");
+                assert!(pixels.chunks_exact(4).filter(|px| px[3] > 200).count() > 1000, "{language:?}: painted");
+            });
+        }
     }
 }

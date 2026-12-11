@@ -5186,3 +5186,216 @@ fn a_visible_change_reaches_steamvr_on_the_next_turn() {
         assert_eq!((after, person.panels.drawn.take()), (0, 0), "page worker {worker}: lit, then at rest");
     }
 }
+
+/// Batch 1213 (Enzo: "when having a world selected with 3D capture shown in 'small here' mode and going back to the list of world or elsewhere, the 3D capture
+/// appears behind the menu instead of just turning off"): a capture lying small in its world's page goes when that page does, back to the list, to another
+/// sheet or with the menu closed; it does not come back by itself. One taken in a hand, or shown around the person, stays; the world's own pages keep it.
+#[test]
+fn a_small_capture_in_its_world_s_page_goes_with_the_page() {
+    use crate::overlay::worlds::{panel::{Action as ViewAction, Status}, Relayed};
+    let hides = |asked: &[Relayed]| asked.iter().filter(|a| matches!(a, Relayed::View(ViewAction::Hide))).count();
+    let found = orbiters_core::maps::FoundWorld { world: orbiters_core::maps::World { world_id: "wrld_small_here".into(), name: "Small here".into(), ..Default::default() }, ..Default::default() };
+    let entry = crate::overlay::worlds::catalog::Entry::world(&found, None, Default::default());
+    let id = entry.id;
+    let docked = Status { headset: true, small: true, small_docked: true, shown: true, current: Some(id), ..Default::default() };
+    // On its page, small in its hole: shown, then left in each way.
+    let on_its_page = || {
+        let mut person = Person::new();
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Worlds);
+        person.turns(2);
+        person.panels.stage.worlds.as_mut().unwrap().pick_for_test(entry.clone());
+        person.turn();
+        for _ in 0..3 {
+            assert_eq!(hides(&person.panels.world_relay(docked.clone())), 0, "small in its world's page, it stays");
+            person.turn();
+        }
+        person
+    };
+    // Back to the list.
+    let mut person = on_its_page();
+    assert!(person.panels.stage.worlds.as_mut().unwrap().back_within(), "back to the list of worlds");
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(docked.clone())), 1, "back to the list: it goes");
+    let gone = Status { small: true, current: None, ..docked.clone() };
+    for _ in 0..3 {
+        assert_eq!(hides(&person.panels.world_relay(gone.clone())), 0, "asked once");
+        person.turn();
+    }
+    // That world opened again: nothing comes back by itself.
+    person.panels.stage.worlds.as_mut().unwrap().pick_for_test(entry.clone());
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(gone.clone())), 0);
+    // Another sheet.
+    drop(person);
+    let mut person = on_its_page();
+    person.press(Action::Page(Target::Instances));
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(docked.clone())), 1, "another page: it goes");
+    // The menu closed.
+    drop(person);
+    let mut person = on_its_page();
+    person.around = None;
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(docked.clone())), 1, "the menu closed: it goes");
+    // Its world's own page (its comments): still its world.
+    drop(person);
+    let mut person = on_its_page();
+    person.panels.stage.worlds.as_mut().unwrap().panel.page = crate::overlay::worlds::panel::Page::Comments;
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(docked.clone())), 0, "its world's comments: it stays");
+    // Taken in a hand, then the page left: it is the person's, it stays.
+    drop(person);
+    let mut person = on_its_page();
+    let taken = Status { small_taken: true, ..docked.clone() };
+    let _ = person.panels.world_relay(taken.clone());
+    person.around = None;
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(taken)), 0, "in a hand it stays");
+    // Shown around the person from its page: it stays as they look around.
+    drop(person);
+    let mut person = on_its_page();
+    let around = Status { small: false, small_docked: false, ..docked.clone() };
+    let _ = person.panels.world_relay(around.clone());
+    person.around = None;
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(around)), 0, "around the person it stays");
+}
+
+/// Batch 1213 item 2 (Enzo: "Make the 'Hide tiles' of the radial wheel separated to the 'Hide tiles' of the quick menu"): the wheel's ring and the Quick Menu's
+/// tiles are hidden each on its own, each saved on its own (`orbit.hidden_wheel`, `orbit.hidden`), across openings and a restart. Hidden, the wheel shows only its
+/// Show, bent along the top of VRChat's wheel.
+#[test]
+fn the_wheel_and_the_quick_menu_hide_each_on_their_own() {
+    let hide = |person: &mut Person| {
+        let snap = person.snap.clone();
+        person.panels.act(Action::Hide, &snap, &mut super::Pressed::default());
+        person.turns(2);
+    };
+    let shown = |person: &Person| person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect::<Vec<Zone>>();
+    let (mut person, heard) = Person::heard();
+    // Hidden around the wheel.
+    person.around = Some(Around::Wheel);
+    person.turns(3);
+    assert!(shown(&person).contains(&Zone::WheelWorlds), "the ring shows");
+    hide(&mut person);
+    assert!(person.panels.hidden(), "the wheel's ring hidden");
+    assert_eq!(shown(&person), vec![Zone::WheelHide], "only the wheel's Show");
+    let show = person.panels.all().find(|p| p.zone == Zone::WheelHide).unwrap();
+    assert!(zones::is_wheel_show(&show.placed), "bent along the top of the wheel, not the head's pill: {:?}", show.placed.rect);
+    assert_eq!(heard.patches.lock().unwrap().last(), Some(&serde_json::json!({ "orbit": { "hidden_wheel": true } })), "saved as the wheel's");
+    // The Quick Menu's tiles are not.
+    person.around = None;
+    person.turns(2);
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    assert!(!person.panels.hidden(), "the Quick Menu's tiles are not hidden by the wheel's Hide");
+    assert!(shown(&person).contains(&Zone::WingWorlds), "its tiles show");
+    // Hidden around the Quick Menu: the wheel's state is its own.
+    hide(&mut person);
+    assert!(person.panels.hidden());
+    assert_eq!(heard.patches.lock().unwrap().last(), Some(&serde_json::json!({ "orbit": { "hidden": true } })), "saved as the Quick Menu's");
+    // Shown again around the wheel: the Quick Menu stays hidden.
+    person.around = Some(Around::Wheel);
+    person.turns(3);
+    assert!(person.panels.hidden(), "still hidden around the wheel");
+    hide(&mut person);
+    assert!(!person.panels.hidden() && shown(&person).contains(&Zone::WheelWorlds), "the ring back");
+    assert_eq!(heard.patches.lock().unwrap().last(), Some(&serde_json::json!({ "orbit": { "hidden_wheel": false } })));
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    assert!(person.panels.hidden(), "the Quick Menu's tiles stay hidden");
+    assert_eq!(shown(&person), vec![Zone::SheetPeek], "only its own Show pill, where it was");
+    // A restart with only the wheel's saved hidden (one person at a time).
+    drop(person);
+    let mut restarted = Person::new();
+    let mut snap = (*restarted.snap).clone();
+    snap.settings.orbit = serde_json::from_str(&serde_json::to_string(&orbiters_core::settings::OrbitSettings { hidden_wheel: true, ..Default::default() }).unwrap()).unwrap();
+    restarted.snap = Arc::new(snap);
+    restarted.around = Some(Around::QuickMenu);
+    restarted.turns(3);
+    assert!(!restarted.panels.hidden() && shown(&restarted).contains(&Zone::WingWorlds), "the Quick Menu's tiles show after a restart");
+    restarted.around = Some(Around::Wheel);
+    restarted.turns(3);
+    assert!(restarted.panels.hidden(), "the wheel's ring stays hidden after a restart");
+    assert_eq!(shown(&restarted), vec![Zone::WheelHide]);
+    // Settings saved before the split read as they did for the Quick Menu.
+    let old: orbiters_core::settings::OrbitSettings = serde_json::from_str(r#"{"hidden":true}"#).unwrap();
+    assert!(old.hidden && !old.hidden_wheel);
+}
+
+/// Batch 1213 item 1 (Enzo: "I clicked the 'drop in world' button while wearing the sample n4n0 demo avatar and nothing happened"): YouTube's results' Drop in
+/// world drops in one press, with nothing copied before (N4N0's menu dropped only the row copied first: the press did nothing at all), and what comes of every
+/// Drop is said in the caption: the card out, out with VRChat sending nothing, none coming out, Orbiters' OSC off, or no N4N0 on the avatar worn.
+#[test]
+fn drop_in_world_drops_at_once_and_never_says_nothing() {
+    use crate::ipc::N4n0Command;
+    use orbiters_i18n::tr;
+    use orbiters_n4n0_core::menu::Page;
+    let on_results = |can_drop: bool, osc: bool| {
+        let (mut person, heard) = Person::heard();
+        let mut snap = (*person.snap).clone();
+        snap.n4n0.can_drop = can_drop;
+        snap.n4n0.avatar_id = Some("avtr_demo".into());
+        snap.n4n0.avatar_read = true;
+        snap.n4n0.prop_sync = can_drop.then_some(1);
+        snap.osc = crate::state::OscStatus { enabled: osc, receiving: true, ..Default::default() }.into();
+        person.snap = Arc::new(snap);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Page(Target::YouTube));
+        person.turns(2);
+        person.panels.stage.host.menu.results = crate::overlay::menu_pages::sample_videos();
+        person.panels.stage.host.menu.page = Page::Results;
+        person.turns(2);
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::Results));
+        assert_eq!(person.panels.stage.host.menu.copied, None, "nothing copied before");
+        (person, heard)
+    };
+    let drops = |heard: &Heard| heard.n4n0.lock().unwrap().iter().filter(|c| matches!(c, N4n0Command::Drop { .. })).count();
+    let note = |person: &Person| person.panels.facts.note.clone().map(|(title, _)| title);
+    // The avatar's N4N0 can drop: one press, a card asked for; out, said.
+    let (mut person, heard) = on_results(true, true);
+    person.press(Action::VideoDrop(0));
+    assert_eq!(drops(&heard), 1, "dropped at the first press: {:?}", heard.said());
+    let link = person.panels.drop_sent.as_ref().map(|(link, _)| link.clone()).expect("its outcome is followed");
+    let mut snap = (*person.snap).clone();
+    snap.n4n0.card = Some(orbiters_n4n0::status::CardView { title: "t".into(), link: link.clone(), left: 30 });
+    person.snap = Arc::new(snap);
+    person.turns(2);
+    assert_eq!(note(&person).as_deref(), Some(tr("Dropped in the world")));
+    // Out, but VRChat sends nothing (its OSC off): said, with how to turn it on.
+    drop(person);
+    let (mut person, _heard) = on_results(true, true);
+    person.press(Action::VideoDrop(1));
+    let link = person.panels.drop_sent.as_ref().map(|(link, _)| link.clone()).unwrap();
+    let mut snap = (*person.snap).clone();
+    snap.n4n0.card = Some(orbiters_n4n0::status::CardView { title: "t".into(), link, left: 30 });
+    snap.osc = crate::state::OscStatus { enabled: true, receiving: false, ..Default::default() }.into();
+    person.snap = Arc::new(snap);
+    person.turns(2);
+    assert_eq!(note(&person).as_deref(), Some(tr("The card is out, but VRChat sends nothing")));
+    // None comes out in time: said.
+    drop(person);
+    let (mut person, _heard) = on_results(true, true);
+    person.press(Action::VideoDrop(0));
+    if let Some((_, at)) = person.panels.drop_sent.as_mut() {
+        *at -= super::DROP_WAIT + Duration::from_millis(100);
+    }
+    person.turns(2);
+    assert_eq!(note(&person).as_deref(), Some(tr("No card came out")));
+    assert!(person.panels.drop_sent.is_none());
+    // Orbiters' OSC off: nothing asked, said why.
+    drop(person);
+    let (mut person, heard) = on_results(true, false);
+    person.press(Action::VideoDrop(0));
+    assert_eq!(drops(&heard), 0);
+    assert_eq!(note(&person).as_deref(), Some(tr("OSC is off in Orbiters")));
+    // No N4N0 on the avatar worn: nothing asked, said why (and the way to add it opens on the computer).
+    drop(person);
+    let (mut person, heard) = on_results(false, true);
+    person.press(Action::VideoDrop(0));
+    assert_eq!(drops(&heard), 0);
+    assert_eq!(person.panels.facts.note.clone().map(|(_, line)| line).as_deref(), Some(tr(crate::drop_link::NEEDS_N4N0)));
+}

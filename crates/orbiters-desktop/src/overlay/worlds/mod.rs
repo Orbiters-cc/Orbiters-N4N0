@@ -1924,6 +1924,11 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.panel.small_place(&self.status())
     }
 
+    /// Whether the page is on the capture `id`'s world now: its page or one of its own (its labels, comments, pictures, instances), not the list.
+    pub fn on_world(&self, id: u64) -> bool {
+        self.panel.selected == Some(id) && !matches!(self.panel.page, panel::Page::Browse | panel::Page::Typing | panel::Page::Filter)
+    }
+
     /// The hole in the panel it shows through, when it lies there now.
     pub fn small_hole(&self) -> Option<egui::Rect> {
         self.panel.hole(&self.status())

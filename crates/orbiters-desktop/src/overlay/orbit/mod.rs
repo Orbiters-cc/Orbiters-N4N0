@@ -1029,6 +1029,18 @@ impl Stage {
     }
 }
 
+/// How long a card asked of the avatar may take to come out before that is said ([`Panels::follow_drop`]).
+const DROP_WAIT: Duration = Duration::from_secs(4);
+/// The caption's title for why Drop in world could not drop.
+const DROP_TITLE: &str = mark("Drop in world");
+
+/// What is hidden around each of VRChat's menus ([`Panels::hidden_for`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HiddenMenus {
+    quick_menu: bool,
+    wheel: bool,
+}
+
 /// The parts of whichever menu is open, and what they do. The platform says what is open, where the pointer is and when it presses; it takes the pictures.
 pub struct Panels {
     backend: Ctl,
@@ -1216,8 +1228,16 @@ pub struct Panels {
     mac: bool,
     /// World search is the platform's in VR (where its 3D view lives), here on the desktop.
     worlds_here: bool,
-    /// The person's Hide: nothing shows for this opening.
+    /// The capture shown "Small here", lying in its world's page (batch 1213): when that page goes (back to the list, another world, another page, the menu
+    /// closed) it goes too, instead of standing on where the page was, behind the menu.
+    small_here: Option<u64>,
+    /// A link card asked of the avatar's N4N0 (Drop in world), and when: its outcome is said in the caption, whatever it is (batch 1213).
+    drop_sent: Option<(String, Instant)>,
+    /// The person's Hide: nothing shows for this opening. What is hidden around the menu open ([`Panels::hidden_for`]).
     hidden: bool,
+    /// Hidden around each of VRChat's menus, on its own (batch 1213, Enzo: "Make the 'Hide tiles' of the radial wheel separated to the 'Hide tiles' of the quick
+    /// menu"): the Quick Menu's (and the camera's, which open with it), and the wheel's. Each is saved: `orbit.hidden` and `orbit.hidden_wheel`.
+    hidden_menus: HiddenMenus,
     /// Talk is held.
     talking: bool,
     /// The press this page holds, by its stamp's number.
@@ -1294,8 +1314,8 @@ pub struct Panels {
     /// The links the desktop sent to the browser, in tests.
     #[cfg(test)]
     pub opened_in_browser: Vec<String>,
-    /// Last persisted `orbit.hidden` seen in `Snapshot`, to sync on startup/reload without clobbering local toggles.
-    hidden_from_snap: Option<bool>,
+    /// Last persisted `orbit.hidden` and `orbit.hidden_wheel` seen in `Snapshot`, to sync on startup/reload without clobbering local toggles.
+    hidden_from_snap: Option<HiddenMenus>,
     /// Desktop window client size when placing `Zone::SheetPeek` on screen (`None` in VR).
     peek_client: Option<egui::Vec2>,
     /// Overlay Free space sheet state (batch 1212).
@@ -1488,6 +1508,9 @@ impl Panels {
             mac: false,
             worlds_here,
             hidden: false,
+            drop_sent: None,
+            small_here: None,
+            hidden_menus: HiddenMenus::default(),
             talking: false,
             ask_press: None,
             asked_shown: None,
@@ -1738,15 +1761,25 @@ impl Panels {
         self.peek_client = client;
     }
 
-    /// Syncs hidden mode from `snap.settings.orbit.hidden` on startup or external settings change.
+    /// Syncs hidden mode from `snap.settings.orbit.hidden` (the Quick Menu's) and `hidden_wheel` on startup or external settings change.
     fn sync_hidden(&mut self, snap: &Snapshot) {
-        let want = snap.settings.orbit.hidden;
+        let want = HiddenMenus { quick_menu: snap.settings.orbit.hidden, wheel: snap.settings.orbit.hidden_wheel };
         if self.hidden_from_snap != Some(want) {
             self.hidden_from_snap = Some(want);
-            self.hidden = want;
-            self.peek = want;
-            self.facts.hidden = want;
-            self.facts.peek = want;
+            self.hidden_menus = want;
+            let now = self.hidden_for(self.open);
+            self.hidden = now;
+            self.peek = now;
+            self.facts.hidden = now;
+            self.facts.peek = now;
+        }
+    }
+
+    /// Whether what is ours around `menu` is hidden: the wheel's ring has its own Hide, the Quick Menu's (with the camera's, and with no menu up) another.
+    fn hidden_for(&self, menu: Option<Around>) -> bool {
+        match menu {
+            Some(Around::Wheel) => self.hidden_menus.wheel,
+            _ => self.hidden_menus.quick_menu,
         }
     }
 
@@ -1759,9 +1792,11 @@ impl Panels {
         }
     }
 
-    /// Switches persistent hidden mode and saves it to `settings.orbit.hidden`.
+    /// Switches persistent hidden mode around the menu open and saves it: `settings.orbit.hidden_wheel` for the wheel's ring, `settings.orbit.hidden` for the rest.
     fn set_hidden(&mut self, hidden: bool) {
-        let changed = self.hidden != hidden || self.peek != hidden;
+        let changed = self.hidden != hidden || self.peek != hidden || self.hidden_for(self.open) != hidden;
+        let wheel = self.open == Some(Around::Wheel);
+        if wheel { self.hidden_menus.wheel = hidden } else { self.hidden_menus.quick_menu = hidden }
         self.hidden = hidden;
         self.peek = hidden;
         self.facts.hidden = hidden;
@@ -1787,7 +1822,8 @@ impl Panels {
             }
         }
         if changed {
-            self.backend.patch_settings(serde_json::json!({ "orbit": { "hidden": hidden } }));
+            let key = if wheel { "hidden_wheel" } else { "hidden" }; // i18n: not shown (a setting's name)
+            self.backend.patch_settings(serde_json::json!({ "orbit": { key: hidden } }));
         }
     }
 
@@ -1801,21 +1837,13 @@ impl Panels {
     /// Hidden, all that shows around VRChat's menu `menu`: the one button that brings the rest back. Only the person's own Hide does this, never a page opening: the side
     /// tiles stay while a page is up (OWNER DECISION, Enzo repeatedly, latest 2026-11-13; AGENTS.md, "Owner decisions").
     pub fn way_back(&self, menu: Option<Around>, places: &mut Vec<Placed>) {
-        if !self.hidden {
+        if !self.hidden_for(menu) {
             return;
         }
         match menu {
             Some(Around::Wheel) if self.takeover.is_none() => {
-                places.retain(|p| p.zone == Zone::WheelHide);
-                if places.is_empty() {
-                    if let Some(client) = self.peek_client {
-                        if let Some(p) = zones::place(Zone::WheelHide, client) {
-                            places.push(p);
-                        }
-                    } else {
-                        places.push(zones::in_units(Zone::WheelHide));
-                    }
-                }
+                places.clear();
+                places.extend(zones::wheel_show(self.peek_client));
             }
             Some(Around::QuickMenu) if self.takeover.is_none() => {
                 places.clear();
@@ -1958,7 +1986,8 @@ impl Panels {
                     self.resume = Some((sheet, self.facts.sheet_title.clone(), self.facts.gallery_scroll));
                 }
             }
-            // Persisted hidden mode survives across menu openings until "Show Orbiters" is pressed or a page is explicitly requested.
+            // Persisted hidden mode survives across menu openings until "Show Orbiters" is pressed or a page is explicitly requested: the one of the menu opening.
+            self.hidden = self.hidden_for(around);
             self.peek = self.hidden;
             self.facts.hidden = self.hidden;
             self.facts.peek = self.hidden;
@@ -2010,15 +2039,10 @@ impl Panels {
             match around {
                 Some(Around::QuickMenu) => places.clear(),
                 Some(Around::Wheel) => {
-                    places.retain(|p| p.zone == Zone::WheelHide);
+                    // Only its Show, bent along the top of VRChat's wheel (batch 1213).
+                    places.retain(|p| p.zone == Zone::WheelHide && zones::is_wheel_show(p));
                     if places.is_empty() {
-                        if let Some(client) = self.peek_client {
-                            if let Some(p) = zones::place(Zone::WheelHide, client) {
-                                places.push(p);
-                            }
-                        } else {
-                            places.push(zones::in_units(Zone::WheelHide));
-                        }
+                        places.extend(zones::wheel_show(self.peek_client));
                     }
                 }
                 _ => {}
@@ -2123,8 +2147,47 @@ impl Panels {
         } else {
             host.menu.notice = Some(why.says().to_string());
         }
-        if let Some(panel) = self.takeover.as_mut() {
+        // Said in the caption too, on every page that has a Drop (batch 1213: All tools' Drop link had no line of its own).
+        self.drop_said(tr(DROP_TITLE), why.says());
+    }
+
+    /// What a Drop in world came to, in the caption for a while.
+    fn drop_said(&mut self, title: &str, line: &str) {
+        self.facts.note = Some((title.to_string(), line.to_string()));
+        self.note.until = Some(Instant::now() + NOTE_FOR);
+        for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
             panel.dirty = true;
+        }
+    }
+
+    /// Before a card is asked of the avatar: Orbiters' own OSC off, nothing can reach VRChat, and that is said instead.
+    fn drop_blocked(&mut self, snap: &Snapshot) -> bool {
+        if snap.osc.enabled {
+            return false;
+        }
+        self.drop_said(tr("OSC is off in Orbiters"), tr("Turn on OSC in Orbiters' Settings to drop cards in the world."));
+        true
+    }
+
+    /// A card was asked of the avatar's N4N0 for `link`: what comes of it is said ([`Panels::follow_drop`]).
+    fn drop_asked(&mut self, link: String) {
+        self.drop_sent = Some((link, Instant::now()));
+    }
+
+    /// What became of the card asked for: out, out where VRChat may not see it (its OSC sends nothing), or none came out in time. Batch 1213 (Enzo: "I clicked the
+    /// 'drop in world' button [...] and nothing happened"): Drop never ends in silence.
+    fn follow_drop(&mut self, snap: &Snapshot, now: Instant) {
+        let Some((link, at)) = self.drop_sent.as_ref() else { return };
+        if snap.n4n0.card.as_ref().is_some_and(|card| card.link == *link) {
+            self.drop_sent = None;
+            if !snap.osc.receiving {
+                self.drop_said(tr("The card is out, but VRChat sends nothing"), tr("If it does not show, turn on OSC in VRChat: Action Menu, Options, OSC."));
+            } else {
+                self.drop_said(tr("Dropped in the world"), tr("Grab the card to copy its link."));
+            }
+        } else if now.saturating_duration_since(*at) >= DROP_WAIT {
+            self.drop_sent = None;
+            self.drop_said(tr("No card came out"), tr("The avatar's N4N0 did not take it. Try again in a moment."));
         }
     }
 
@@ -2486,6 +2549,7 @@ impl Panels {
     /// What stopped a 3D picture: said whether a menu is up or not, as with the camera open none can be.
     pub fn follow_note(&mut self, snap: &Snapshot) {
         let now = Instant::now();
+        self.follow_drop(snap, now);
         let mut said = self.note.follow(&snap.n4n0.photo_note, now);
         // Several VRChats on this computer: the camera to open is the one pictures are taken in, named.
         if let (Some(Some((title, _))), Some(target)) = (said.as_mut(), snap.vrchat.several_target()) {
@@ -2699,7 +2763,36 @@ impl Panels {
             }
         }
         asked.append(&mut self.local_asked);
+        asked.extend(self.small_here_left(&status));
         asked
+    }
+
+    /// What shows "Small here" in its world's page goes with the page (batch 1213, Enzo: "going back to the list of world or elsewhere, the 3D capture appears
+    /// behind the menu instead of just turning off"). Shown small and lying in the page's hole, it is remembered; when that world's page is no longer up (the list,
+    /// another world, another sheet, the menu closed) and it is still small, in nobody's hand, it is hidden. Taken in a hand, set to stand in the room, or shown
+    /// around the person, it is theirs and stays. Hidden, it does not come back by itself when that world is opened again.
+    fn small_here_left(&mut self, status: &super::worlds::panel::Status) -> Option<super::worlds::Relayed> {
+        let on_sheet = self.open.is_some() && self.facts.sheet == Some(Sheet::Worlds);
+        let worlds = self.stage.worlds.as_ref();
+        let in_hand = status.small_taken || status.small_held;
+        if status.small && status.small_docked && !in_hand && on_sheet && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
+            self.small_here = status.current;
+            return None;
+        }
+        let id = self.small_here?;
+        if status.current != Some(id) || !status.small || in_hand {
+            self.small_here = None;
+            return None;
+        }
+        if on_sheet && worlds.is_some_and(|w| w.on_world(id)) {
+            // Still its world (one of its own pages). On its page, out of the hole by the person's hand, it is theirs.
+            if !status.small_docked && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
+                self.small_here = None;
+            }
+            return None;
+        }
+        self.small_here = None;
+        Some(super::worlds::Relayed::View(super::worlds::panel::Action::Hide))
     }
 
     /// What is submitted at the hole a capture shows through, read back: how solid the sheet's page and its back are at its middle and just outside it. Both must be 0 at its middle.
@@ -4563,6 +4656,7 @@ impl Panels {
             // Greyed where the avatar cannot drop a card (F3): pointed at, it says why; pressed, it does nothing, and above all does not mark the link copied
             // when the clipboard never had it.
             Action::PlayingLink(Target::DropPlaying) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
+            Action::PlayingLink(Target::DropPlaying) if self.drop_blocked(snap) => {}
             Action::PlayingLink(target) => {
                 let host = &mut self.stage.host;
                 // Drop link is beside Copy link on All tools: it drops in one press, as the menu's own Drop does once copied (without touching the clipboard).
@@ -4572,9 +4666,15 @@ impl Panels {
                     }
                 }
                 let effects = host.press(target);
+                let dropped = effects.iter().find_map(|e| if let Effect::Drop { link, .. } = e { Some(link.clone()) } else { None });
                 host.effects(effects, snap, &self.backend);
                 if let Some(panel) = self.takeover.as_mut() {
                     panel.dirty = true;
+                }
+                if let Some(link) = dropped {
+                    self.drop_asked(link);
+                } else if target == Target::DropPlaying {
+                    self.drop_said(tr("No card came out"), tr("Nothing from YouTube plays now."));
                 }
             }
             Action::MicDefault(i) => self.mic_default(i),
@@ -5223,9 +5323,15 @@ impl Panels {
             }
             Action::ScrollBar => {}
             Action::VideoDrop(_) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
+            Action::VideoDrop(_) if self.drop_blocked(snap) => {}
             Action::Video(i) | Action::VideoDrop(i) => {
                 let Some(id) = self.action_facts().videos.get(i).map(|v| v.id.clone()) else { return };
                 let Some(i) = self.stage.host.menu.results.iter().position(|v| v.id == id) else { return };
+                // Drop in world is beside Copy link on every row: it drops in one press. N4N0's menu drops only the row copied before (on the avatar's screen
+                // Drop shows once copied), so pressed first here it did nothing at all (batch 1213, Enzo: "nothing happened"). As All tools' Drop link does.
+                if matches!(action, Action::VideoDrop(_)) {
+                    self.stage.host.menu.copied = Some(id.clone());
+                }
 
                 if matches!(action, Action::Video(_)) {
                     self.copied = Some((i, Instant::now()));
@@ -5235,7 +5341,13 @@ impl Panels {
                 host.menu.result_page = i / orbiters_n4n0_core::menu::RESULTS_PER_PAGE;
                 let row = (i % orbiters_n4n0_core::menu::RESULTS_PER_PAGE) as u8;
                 let effects = host.press(if matches!(action, Action::Video(_)) { Target::Copy(row) } else { Target::Drop(row) });
+                let dropped = effects.iter().find_map(|e| if let Effect::Drop { link, .. } = e { Some(link.clone()) } else { None });
                 host.effects(effects, snap, &self.backend);
+                if let Some(link) = dropped {
+                    self.drop_asked(link);
+                } else if matches!(action, Action::VideoDrop(_)) {
+                    self.drop_said(tr("No card came out"), tr("This video is no longer in the list. Search again."));
+                }
             }
             Action::ResultsBack => {
                 let host = &mut self.stage.host;
@@ -5269,12 +5381,14 @@ impl Panels {
             }
             // Greyed where the avatar cannot drop a card: its caption says why, and nothing is sent.
             Action::HistoryDrop(_) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
+            Action::HistoryDrop(_) if self.drop_blocked(snap) => {}
             Action::HistoryDrop(i) => {
                 let shown = self.action_facts().history.rows.iter().find(|r| r.index == i).map(|r| r.url.clone());
                 let Some((link, title, video)) = self.history.video(i, shown.as_deref()) else { return };
                 let host = &mut self.stage.host;
                 host.menu.notice = Some(mark("Dropped: grab the card to copy its link").into());
-                host.effects(vec![Effect::Drop { link, title, video }], snap, &self.backend);
+                host.effects(vec![Effect::Drop { link: link.clone(), title, video }], snap, &self.backend);
+                self.drop_asked(link);
             }
             // Orbiters' window on Unity projects, its dialog that adds N4N0 open on the avatar worn (or asking which), and said here: in a
             // headset the window is not in sight (batch 1209).

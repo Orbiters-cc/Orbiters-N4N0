@@ -126,7 +126,11 @@ fn step_in(s: &mut PhotoshootSession, verb: &str, arg: &str, first: bool, since:
                 return true;
             }
             if let WorkerPhase::Failed { message } | WorkerPhase::Crashed { message, .. } | WorkerPhase::TimedOut { message, .. } = &s.phase {
-                note(&format!("script: the studio failed: {message}"));
+                // Once, not each frame while the step waits.
+                static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    note(&format!("script: the studio failed: {message}"));
+                }
             }
             false
         }

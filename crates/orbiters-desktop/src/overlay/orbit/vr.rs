@@ -2177,6 +2177,19 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("sandbox press: typed {} letters and Search", words.chars().count())); // i18n: not shown (a log's line)
             return true;
         }
+        // `world <target>`: a target of the Worlds in 3D sheet (`Card(0)`, `ShowSmall`, `Back`), where it is now.
+        if let Some(target) = name.strip_prefix("world ") {
+            let sheet = self.panels.list.len();
+            let Some((x, y)) = self.panels.stage.worlds.as_ref().and_then(|w| w.target_spot(target)) else {
+                super::super::vr_log::line(&format!("sandbox press: world {target} is not shown")); // i18n: not shown (a log's line)
+                return false;
+            };
+            self.panels.hover(Some((sheet, Pos2::new(x, y))));
+            let pressed = self.panels.press(snap);
+            self.panels.release();
+            super::super::vr_log::line(&format!("sandbox press: world {target} at ({x:.0}, {y:.0}), {}", if pressed.clicked { "taken" } else { "nothing under it" })); // i18n: not shown (a log's line)
+            return pressed.clicked;
+        }
         let found = self.panels.all().enumerate().find_map(|(i, p)| {
             p.items.iter().find(|item| format!("{:?}", item.action) == name).map(|item| (i, p.zone, item.rect.center()))
         });

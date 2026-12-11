@@ -2167,6 +2167,16 @@ fn camera_takeover_view(turn: &mut Turn, menu_view: &mut bool, held: bool) {
 impl OrbitVr {
     /// A press of the VR sandbox's inlet ([`SANDBOX_PRESS_PORT`]): the first shown item whose action reads `name`, at its middle.
     fn sandbox_press(&mut self, name: &str, snap: &Snapshot) -> bool {
+        // `type <words>`: N4N0's search page's keys, one action a letter as its keyboard sends them, then Search.
+        if let Some(words) = name.strip_prefix("type ") {
+            let mut out = super::Pressed::default();
+            for c in words.chars() {
+                self.panels.act(super::panels::Action::Page(orbiters_n4n0_core::menu::Target::Key(c)), snap, &mut out);
+            }
+            self.panels.act(super::panels::Action::Page(orbiters_n4n0_core::menu::Target::Search), snap, &mut out);
+            super::super::vr_log::line(&format!("sandbox press: typed {} letters and Search", words.chars().count())); // i18n: not shown (a log's line)
+            return true;
+        }
         let found = self.panels.all().enumerate().find_map(|(i, p)| {
             p.items.iter().find(|item| format!("{:?}", item.action) == name).map(|item| (i, p.zone, item.rect.center()))
         });

@@ -30,6 +30,8 @@ pub(super) struct CanvasActions {
     pub reset_framing: bool,
     pub browse_image: bool,
     pub clear_custom_image: bool,
+    /// Save PNG of the ref sheet (a save dialog, then the full-size sheet written there).
+    pub save_png: bool,
 }
 
 /// Interactive drag state kept across frames on the canvas.
@@ -96,8 +98,9 @@ pub(super) fn show_stage_and_framing(
 
     let shown_tex = custom_tex.or(preview_tex);
     if let Some(tex) = shown_tex {
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        paint::squircle_texture(&p, stage_rect.shrink(1.0), [theme::squircle(15.0); 4], tex.id(), uv, Color32::WHITE);
+        // At the picture's own aspect: a picture of another shape (one asked before the mode changed) is fitted, never stretched.
+        let (uv, at) = true_aspect(stage_rect.shrink(1.0), tex.size_vec2());
+        paint::squircle_texture(&p, at, [theme::squircle(15.0); 4], tex.id(), uv, Color32::WHITE);
     } else {
         feedback::shimmer(&p, stage_rect.shrink(1.0), 15.0);
         feedback::spinner(&p, stage_rect.center(), 14.0, 2.5, theme::accent());
@@ -183,13 +186,14 @@ pub(super) fn show_stage_and_framing(
         }
         bx += gw + 10.0;
     } else {
-        widgets::text(
-            ui.painter(),
-            pos2(bx + 2.0, bar.center().y),
-            Align2::LEFT_CENTER,
-            &Txt::new(tr("Ref sheet"), 12.5).weight(weight::SEMIBOLD).color(theme::fg()),
-        );
-        bx += 90.0;
+        // Batch 1213: the ref sheet, full size, to a file of the person's choice.
+        let b = Button::new(tr("Save PNG")).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Secondary).size(Size::Sm).id_salt("ps-save-png");
+        let bw = b.desired_width(ui).min(avail_w * 0.45);
+        let resp = b.show_at(ui, Rect::from_min_size(pos2(bx, bar.top()), vec2(bw, 30.0)));
+        if widgets::activated(&resp.on_hover_text(tr("Saves the reference sheet at full size (1920 × 1080) where you choose"))) {
+            act.save_png = true;
+        }
+        bx += bw + 8.0;
     }
 
     // Right side of bar: calm status dot + resolution readout matching My Avatar's `Live · 1200×900` / `Live · 1920×1080`.
@@ -216,6 +220,21 @@ pub(super) fn show_stage_and_framing(
     }
 
     act
+}
+
+/// Where a picture of `size` pixels is drawn in `stage`, and which part of it: the whole of it, centred at its own aspect, when it
+/// is a little narrower or wider than the stage (what was cropped would be the avatar); the stage filled when the shapes match.
+pub(super) fn true_aspect(stage: Rect, size: Vec2) -> (Rect, Rect) {
+    let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    if size.x <= 0.0 || size.y <= 0.0 || stage.height() <= 0.0 {
+        return (full, stage);
+    }
+    let (pic, room) = (size.x / size.y, stage.width() / stage.height());
+    if (pic / room - 1.0).abs() < 0.01 {
+        return (full, stage);
+    }
+    let fitted = if pic > room { vec2(stage.width(), stage.width() / pic) } else { vec2(stage.height() * pic, stage.height()) };
+    (full, Rect::from_center_size(stage.center(), fitted))
 }
 
 fn draw_card_guide(p: &egui::Painter, rect: Rect) {
@@ -375,20 +394,14 @@ fn handle_stage_camera(
         let delta = resp.drag_delta();
         if delta.length_sq() > 0.01 {
             if state.ref_sheet_open {
-                let scale = if ref_sheet_lift_per_view > 0.001 { ref_sheet_lift_per_view } else { 1.0 };
-                let dl = (delta.y / stage.height()) * scale;
-                state.ref_sheet_lift = (state.ref_sheet_lift + dl).clamp(-1.5, 1.5);
+                state.ref_sheet_lift = lifted(state.ref_sheet_lift, delta.y, stage.height(), ref_sheet_lift_per_view);
                 act.render = Some(true);
             } else if canvas.turning_camera {
-                state.rotation_degrees = wrap_degrees(state.rotation_degrees - delta.x * 0.5);
-                state.tilt_degrees = (state.tilt_degrees + delta.y * 0.5).clamp(-MAX_TILT, MAX_TILT);
+                (state.rotation_degrees, state.tilt_degrees) = turned(state.rotation_degrees, state.tilt_degrees, delta);
                 act.render = Some(true);
             } else {
-                let sx = if placement_per_frame[0].abs() > 1e-4 { placement_per_frame[0] } else { 1.0 };
-                let sy = if placement_per_frame[1].abs() > 1e-4 { placement_per_frame[1] } else { 1.0 };
                 state.framing_preset = None;
-                state.placement[0] = (state.placement[0] - (delta.x / stage.width()) * sx).clamp(-MAX_PLACEMENT, MAX_PLACEMENT);
-                state.placement[1] = (state.placement[1] + (delta.y / stage.height()) * sy).clamp(-MAX_PLACEMENT, MAX_PLACEMENT);
+                state.placement = moved(state.placement, delta, stage.size(), placement_per_frame);
                 act.render = Some(true);
             }
         }
@@ -424,6 +437,33 @@ fn handle_stage_camera(
     let hovered = resp.hovered();
     let _ = resp.on_hover_cursor(cursor);
     hovered
+}
+
+// The drags on the preview, in the Toolkit engine's terms (`PhotoshootService.ConfigureCamera`, `PhotoshootPanel.MoveBy`/`TurnBy`,
+// `PhotoshootPanel.RefSheet`): the avatar is grabbed and follows the pointer. A placement pans the camera the other way, so a
+// greater `placement.x` shows the avatar further right and a greater `placement.y` higher; the ref sheet's lift adds to the views'
+// `placement.y`. Batch 1213: N4N0 had both pans and the lift the other way round, so the avatar went against the mouse.
+
+/// The placement after a drag of `delta` points on a stage of `stage` points: the avatar moves with the pointer.
+pub(super) fn moved(placement: [f32; 2], delta: Vec2, stage: Vec2, per_frame: [f32; 2]) -> [f32; 2] {
+    let sx = if per_frame[0].abs() > 1e-4 { per_frame[0] } else { 1.0 };
+    let sy = if per_frame[1].abs() > 1e-4 { per_frame[1] } else { 1.0 };
+    [
+        (placement[0] + delta.x / stage.x.max(1.0) * sx).clamp(-MAX_PLACEMENT, MAX_PLACEMENT),
+        (placement[1] - delta.y / stage.y.max(1.0) * sy).clamp(-MAX_PLACEMENT, MAX_PLACEMENT),
+    ]
+}
+
+/// The ref sheet's lift after a vertical drag of `dy` points on a stage `stage_h` high: the views move with the pointer.
+pub(super) fn lifted(lift: f32, dy: f32, stage_h: f32, per_view: f32) -> f32 {
+    let scale = if per_view > 0.001 { per_view } else { 1.0 };
+    (lift - dy / stage_h.max(1.0) * scale).clamp(-MAX_PLACEMENT, MAX_PLACEMENT)
+}
+
+/// Yaw and tilt after a turning drag (Shift or the right button): the avatar's front, facing the camera, follows the pointer
+/// (a positive yaw turns it to the left of the picture; a positive tilt brings its head towards the camera).
+pub(super) fn turned(yaw: f32, tilt: f32, delta: Vec2) -> (f32, f32) {
+    (wrap_degrees(yaw - delta.x * 0.5), (tilt + delta.y * 0.5).clamp(-MAX_TILT, MAX_TILT))
 }
 
 fn draw_framing_card(ui: &mut Ui, width: f32, compact: bool, state: &mut StateDto, act: &mut CanvasActions) {
@@ -730,6 +770,73 @@ fn fitting_parts(hint: &str, fits: impl Fn(&str) -> bool) -> String {
         .map(|n| parts[..n].join(" · "))
         .find(|s| fits(s))
         .unwrap_or_else(|| parts[0].to_string())
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::{lifted, moved, true_aspect, turned};
+    use egui::{pos2, vec2, Rect};
+
+    /// Batch 1213: a 4:3 picture on the ref sheet's 16:9 stage was stretched sideways; it is drawn at its own aspect, and a 16:9
+    /// one fills the stage.
+    #[test]
+    fn a_picture_is_never_stretched_on_the_stage() {
+        let stage = Rect::from_min_size(pos2(10.0, 20.0), vec2(512.0, 288.0));
+        let (_, at) = true_aspect(stage, vec2(960.0, 540.0));
+        assert_eq!(at, stage, "16:9 on 16:9 fills");
+        let (_, at) = true_aspect(stage, vec2(512.0, 384.0));
+        assert!((at.width() / at.height() - 4.0 / 3.0).abs() < 1e-3, "4:3 stays 4:3: {at:?}");
+        assert_eq!(at.center(), stage.center());
+        assert!(stage.contains_rect(at));
+    }
+
+    /// The Toolkit engine's camera (`PhotoshootService.ConfigureCamera`): the camera looks along -Z, so screen right is world -X,
+    /// and a placement moves the look point by `-right * x - up * y`. Where a point of the avatar at the target lands on the
+    /// picture, in frame widths and heights (right and up positive), for a placement.
+    fn on_screen(placement: [f32; 2]) -> (f32, f32) {
+        let right = [-1.0_f32, 0.0, 0.0];
+        let look = [-right[0] * placement[0], -placement[1]];
+        // The avatar's point relative to the look point, read along the camera's right and up.
+        let rel = [0.0 - look[0], 0.0 - look[1]];
+        (rel[0] * right[0], rel[1])
+    }
+
+    /// Batch 1213, the owner: "the drag direction is inverted compared to the mouse direction". A drag right and down moves the
+    /// avatar right and down on the picture, whatever the scale the player gives.
+    #[test]
+    fn the_avatar_follows_the_pointer_when_dragged() {
+        let stage = vec2(400.0, 300.0);
+        for per_frame in [[0.8, 0.6], [1.25, 1.25], [0.0, 0.0]] {
+            let before = on_screen([0.0, 0.0]);
+            let after = on_screen(moved([0.0, 0.0], vec2(40.0, 30.0), stage, per_frame));
+            assert!(after.0 > before.0, "a drag right moves the avatar right ({per_frame:?})");
+            assert!(after.1 < before.1, "a drag down moves the avatar down ({per_frame:?})");
+            let back = moved(moved([0.3, -0.2], vec2(40.0, 30.0), stage, per_frame), vec2(-40.0, -30.0), stage, per_frame);
+            assert!((back[0] - 0.3).abs() < 1e-5 && (back[1] + 0.2).abs() < 1e-5, "the way back undoes it");
+        }
+        // As the Toolkit's own panel does it (`MoveBy`: `+dx / w * perFrame.x`, `-dy / h * perFrame.y`).
+        assert_eq!(moved([0.0, 0.0], vec2(100.0, 75.0), vec2(400.0, 300.0), [0.8, 0.6]), [0.2, -0.15]);
+        assert_eq!(moved([1.9, -1.9], vec2(400.0, 300.0), vec2(400.0, 300.0), [1.0, 1.0]), [2.0, -2.0], "held to the engine's range");
+    }
+
+    /// The ref sheet's lift is added to the views' `placement.y`: a drag down moves the views down (the Toolkit's
+    /// `RefSheetLift -= pixels / viewHeight * perView`).
+    #[test]
+    fn the_ref_sheet_follows_the_pointer_up_and_down() {
+        assert!(on_screen([0.0, lifted(0.0, 30.0, 300.0, 1.0)]).1 < 0.0, "a drag down moves the views down");
+        assert!((lifted(0.0, 30.0, 300.0, 2.0) + 0.2).abs() < 1e-6);
+        assert!((lifted(0.0, -30.0, 300.0, 0.0) - 0.1).abs() < 1e-6, "no scale given: one view per stage height");
+    }
+
+    /// Turning (Shift-drag or the right button) was already the right way: the front of the avatar, facing the camera, goes with
+    /// the pointer. A positive yaw (`AngleAxis(yaw, up)`) carries the front (+Z) to +X, the picture's left.
+    #[test]
+    fn turning_keeps_the_front_under_the_pointer() {
+        let (yaw, tilt) = turned(0.0, 0.0, vec2(20.0, 10.0));
+        let front_x_on_screen = -(yaw.to_radians().sin());
+        assert!(front_x_on_screen > 0.0, "a drag right turns the front to the right of the picture");
+        assert!(tilt > 0.0, "a drag down tilts the head towards the camera (`AngleAxis(tilt, right)` takes +Z down)");
+    }
 }
 
 #[cfg(test)]

@@ -1138,6 +1138,11 @@ pub(super) fn asktoggle_shots(out: &Path) -> anyhow::Result<()> {
 }
 
 fn qm_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<usize>, sheet: Option<panels::Sheet>) -> anyhow::Result<()> {
+    qm_scene_pointed(name, out, client, facts, hover, sheet, None)
+}
+
+/// [`qm_scene`], the sheet's item `pointed` under the pointer (batch 1213).
+fn qm_scene_pointed(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<usize>, sheet: Option<panels::Sheet>, pointed: Option<usize>) -> anyhow::Result<()> {
     let (w, h) = (client.x as u32, client.y as u32);
     let mut ground = Canvas::new(w, h);
     stand_in_menu(Around::QuickMenu, client, &mut ground);
@@ -1153,7 +1158,7 @@ fn qm_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<u
         let (pixels, px) = picture(&back, facts, None, None);
         blit(&mut image, w, &pixels, px, back.rect.min);
         let page = zones::place(Zone::Takeover, client).expect("it fits");
-        let pixels = sheet_picture(sheet, facts, [page.rect.width() as u32, page.rect.height() as u32]);
+        let pixels = sheet_picture_pointed(sheet, facts, [page.rect.width() as u32, page.rect.height() as u32], pointed);
         blit(&mut image, w, &pixels, [page.rect.width() as u32, page.rect.height() as u32], page.rect.min);
         // The status and usage pills, floating over the window's top-right edge on every page, as the app places them (batch 1206).
         if let Some(at) = panels::corner_place(facts, back.logical().x) {
@@ -1874,6 +1879,10 @@ fn round_18_over_the_game(out: &Path, idle: &Facts) -> anyhow::Result<()> {
 }
 
 fn sheet_picture(sheet: panels::Sheet, facts: &Facts, px: [u32; 2]) -> Vec<u8> {
+    sheet_picture_pointed(sheet, facts, px, None)
+}
+
+fn sheet_picture_pointed(sheet: panels::Sheet, facts: &Facts, px: [u32; 2], pointed: Option<usize>) -> Vec<u8> {
     let mut canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / 1024.0).in_orbit_look();
     let textures: Vec<_> = (0..4).map(|i| canvas.ctx().load_texture("recent", stand_in(i), TextureOptions::LINEAR)).collect();
     let mut facts = facts.clone();
@@ -1886,7 +1895,7 @@ fn sheet_picture(sheet: panels::Sheet, facts: &Facts, px: [u32; 2]) -> Vec<u8> {
         video.picture = Some(textures[n % textures.len()].id());
     }
     for _ in 0..2 {
-        canvas.paint(0.0, |p| panels::paint_sheet(p, sheet, &facts, None, None));
+        canvas.paint(0.0, |p| panels::paint_sheet(p, sheet, &facts, pointed, None));
     }
     let from = canvas.pixels().to_vec();
     let mut out = from.clone();
@@ -4652,5 +4661,70 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
     // 4. All tools without the Video tile (and with the Free space button in the head).
     let all_f = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..base };
     qm_scene("04-all-tools-no-video", out, hd, &all_f, None, Some(Sheet::All))?;
+    Ok(())
+}
+
+/// Batch 1213 (social and media): the Media page's head buttons under the pointer (their light in their own outline), its name in the tabs, on the
+/// wing and in All tools; Only friends with N4N0 in Social (off, on, nobody); Now playing's copy-link button; a friend's activity in their head row.
+/// `--only b1213-social-media`: `b1213-*.png`, in English, French and Japanese.
+pub(super) fn b1213_social_media_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::parts::social::PlayIntents;
+    use orbiters_i18n::Language;
+    use panels::{Sheet, SocialKey, SocialState};
+    let hd = vec2(1280.0, 720.0);
+    let now = orbiters_core::launcher_seen::now();
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, ..Default::default() };
+    for language in [Language::En, Language::Fr, Language::Ja] {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            let tag = language.tag();
+            // Items 2 and 4: the Media page, at rest and each head button under the pointer.
+            let media = Facts { sheet: Some(Sheet::Pictures), sheet_title: panels::MEDIA.into(), ..idle.clone() };
+            qm_scene(&format!("b1213-media-{tag}"), out, hd, &media, None, Some(Sheet::Pictures))?;
+            let head: Vec<usize> = panels::sheet_items(Sheet::Pictures, &media)
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.rect.top() < panels::GALLERY_TOP)
+                .map(|(n, _)| n)
+                .collect();
+            for (k, n) in head.iter().enumerate() {
+                qm_scene_pointed(&format!("b1213-media-head-hover-{k}-{tag}"), out, hd, &media, None, Some(Sheet::Pictures), Some(*n))?;
+            }
+            qm_scene(&format!("b1213-media-wing-{tag}"), out, hd, &Facts { music: Some(("Sample Band - Night Drive".into(), true)), can_copy_playing: true, ..idle.clone() }, None, None)?;
+            qm_scene(&format!("b1213-media-all-tools-{tag}"), out, hd, &Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..idle.clone() }, None, Some(Sheet::All))?;
+            // Item 6: Now playing's copy-link button, then copied.
+            qm_scene(&format!("b1213-playing-copy-{tag}"), out, hd, &Facts { music: Some(("Sample Band - Night Drive".into(), true)), can_copy_playing: true, playing_link_copied: true, ..idle.clone() }, None, None)?;
+
+            // Item 5: Only friends with N4N0.
+            let base = social_snap(&SocialWorld { online: 6, offline: 4, long: false, signed_in: true, room: false, n4n0: true });
+            let with = |eligible: &[usize]| {
+                let mut snap = base.clone();
+                let mut social = (*snap.social).clone();
+                social.play_intents = PlayIntents { open: true, eligible: eligible.iter().map(|i| person_id(*i)).collect(), ..Default::default() };
+                snap.social.set(social);
+                snap
+            };
+            let some = with(&[0, 2, 7]);
+            for (name, snap, only) in [("off", &some, false), ("on", &some, true), ("on-nobody", &with(&[]), true)] {
+                let state = SocialState { with_n4n0: Some(only), ..Default::default() };
+                let f = Facts { sheet: Some(Sheet::Social), sheet_title: "Social".into(), ..social_facts(snap, &state, true, &idle) };
+                qm_scene(&format!("b1213-social-only-n4n0-{name}-{tag}"), out, hd, &f, None, Some(Sheet::Social))?;
+            }
+
+            // Item 7: a friend's activity in their head row, collapsed; then expanded as before.
+            let friend = person_id(0);
+            let mut snap = some.clone();
+            let mut social = (*snap.social).clone();
+            social.heatmap_overlay = Some(orbiters_core::presence_history::sample_heatmap(&friend, orbiters_core::presence_history::Period::Days90, now));
+            snap.social.set(social);
+            let open = SocialKey::Person(panels::share_sheet::person_key(&friend));
+            for (name, expanded) in [("collapsed", false), ("expanded", true)] {
+                let state = SocialState { open: open.clone(), heatmap_expanded: expanded, scroll_on: panels::SocialList::Talk, talk_from_end: if expanded { f32::MAX } else { 0.0 }, ..Default::default() };
+                let mut f = Facts { sheet: Some(Sheet::Social), sheet_title: "Social".into(), ..social_facts(&snap, &state, true, &idle) };
+                f.gallery_scroll = 0.0;
+                qm_scene(&format!("b1213-social-activity-{name}-{tag}"), out, hd, &f, None, Some(Sheet::Social))?;
+            }
+            Ok(())
+        })?;
+    }
     Ok(())
 }

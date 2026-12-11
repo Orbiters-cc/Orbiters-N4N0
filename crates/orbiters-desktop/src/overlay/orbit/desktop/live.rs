@@ -533,7 +533,7 @@ fn live_sheets_over_vrchat() {
     rec.burst(&out, 800);
     out.ev("phase", serde_json::json!({"name": "panels"}));
     rig.turns_for(true, Duration::from_secs(3));
-    let titles = [(Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Pictures, "Pictures"), (Sheet::Settings, "Settings"), (Sheet::VideoHistory, "Video history")];
+    let titles = [(Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Pictures, "Media"), (Sheet::Settings, "Settings"), (Sheet::VideoHistory, "Video history")];
     for (sheet, title) in titles {
         let name = format!("{sheet:?}");
         rec.burst(&out, 900);

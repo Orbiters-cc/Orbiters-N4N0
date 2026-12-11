@@ -651,6 +651,8 @@ pub enum Action {
     /// Social presence heatmap (batch 1211): expand/collapse under a friend's head, and switch its period.
     SocialHeatmapToggle,
     SocialHeatmapPeriod(orbiters_core::presence_history::Period),
+    /// Social's friends list: only the friends with N4N0, or all of them (batch 1213).
+    SocialWithN4n0,
     /// "Want to play with you" (batch 1211): activate/refresh for the open friend, stop, or silently dismiss a grid tile.
     SocialPlayIntentSet,
     SocialPlayIntentStop,
@@ -840,6 +842,8 @@ pub enum RecentKind {
     NoView,
     /// One of VRChat's pictures.
     Picture,
+    /// A video recorded by N4N0 (batch 1213): it plays in the Orbiters window.
+    Video,
 }
 
 /// What the gallery shows, of what is on this computer.
@@ -1638,6 +1642,8 @@ pub enum Look {
     SocialReportButton(bool),
     SocialHeatmapStrip,
     SocialHeatmapCollapse,
+    /// "Only friends with N4N0" under Social's search (batch 1213).
+    SocialWithN4n0,
     SocialHeatmapPeriod(orbiters_core::presence_history::Period),
     /// "Want to play with you" (batch 1211): button under the 5 head actions, subtle stop circle, grid avatar, hover `×`.
     SocialPlayButton,
@@ -1853,7 +1859,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WheelAll => cell(Action::All, icons::SQUARES_FOUR, tr("All tools"), false),
         Zone::WheelInstances => cell(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false),
         // While a picture waits, this cell is what calls it off.
-        Zone::WheelPictures => cell(if facts.picture_wait.is_some() { Action::Picture(facts.picture_mode.unwrap_or(PhotoMode::World)) } else { Action::Pictures }, icons::IMAGES, tr("Pictures"), false),
+        Zone::WheelPictures => cell(if facts.picture_wait.is_some() { Action::Picture(facts.picture_mode.unwrap_or(PhotoMode::World)) } else { Action::Pictures }, icons::IMAGES, tr(MEDIA), false),
         Zone::BloomPeople => vec![Item { action: Action::Picture(PhotoMode::People), rect: whole, look: Look::Picture(PhotoMode::People) }],
         Zone::BloomWorld => vec![Item { action: Action::Picture(PhotoMode::World), rect: whole, look: Look::Picture(PhotoMode::World) }],
         Zone::BloomPrevious => vec![Item { action: Action::Previous, rect: whole, look: Look::Transport(icons::SKIP_BACK) }],
@@ -1926,7 +1932,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingWorlds => tile(Action::Worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), true),
         Zone::WingYouTube => tile(Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube", false),
         Zone::WingInstances => tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false),
-        Zone::WingPictures => tile(Action::Pictures, icons::IMAGES, tr("Pictures"), false),
+        Zone::WingPictures => tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false),
         // In a headset, Fast walk (Enzo, 2026-12-01: "replace the 'Assistant' tile by a 'fast walk' tile"; Ask N4N0 stays on the head's tabs and in All tools).
         // On the desktop, where Fast walk cannot work, Ask N4N0 as before.
         Zone::WingTalk if !facts.desktop => tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false),
@@ -2315,11 +2321,14 @@ pub fn peek_place(facts: &Facts, _head_width: f32) -> Rect {
 }
 
 /// The tools named on the tabs, and which is open.
+/// The page of pictures, 3D pictures and recordings, its tile and its tab (batch 1213: was "Pictures"; the owner's "Medias").
+pub const MEDIA: &str = mark("Media");
+
 const HEAD_TOOLS: [(Action, &str, &str); 6] = [
     (Action::Worlds, icons::GLOBE_HEMISPHERE_WEST, mark("Worlds")),
     (Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube"),
     (Action::Page(Target::Instances), icons::CLOCK, mark("Instances")),
-    (Action::Pictures, icons::IMAGES, mark("Pictures")),
+    (Action::Pictures, icons::IMAGES, MEDIA),
     (Action::Social, icons::USERS, mark("Socials")),
     (Action::All, icons::SQUARES_FOUR, mark("All tools")),
 ];
@@ -2465,7 +2474,7 @@ fn strip(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         tile(Action::Worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), true, at(0.0)),
         tile(Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube", false, at(1.0)),
         tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false, at(2.0)),
-        tile(Action::Pictures, icons::IMAGES, tr("Pictures"), false, at(3.0)),
+        tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false, at(3.0)),
         // The wing's fifth tile: Fast walk in a headset, Ask N4N0 on the desktop ([`items`], `Zone::WingTalk`).
         if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
         tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false, at(5.0)),
@@ -2606,7 +2615,7 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             let playing = r(x0, row2, first_w + gap + tube_w, second_h);
             out.push(Item { action: Action::Idle, rect: playing, look: Look::NowPlaying });
             out.extend(now_playing_controls(playing, facts));
-            out.push(hero(Action::Pictures, r(playing.right() + gap, row2, rest_w, second_h), icons::IMAGES, tr("Pictures"), tr("Your pictures and 3D captures"), false));
+            out.push(hero(Action::Pictures, r(playing.right() + gap, row2, rest_w, second_h), icons::IMAGES, tr(MEDIA), tr("Your pictures and 3D captures"), false));
             let top = row2 + second_h + gap;
             let columns = per_row + 2;
             let w = (width - small_gap * (columns as f32 - 1.0)) / columns as f32;
@@ -4007,8 +4016,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::VolumeBar => (tr("Volume").into(), tr("Your computer's volume.").into()),
         Action::Volume(up) => (if up { tr("Louder") } else { tr("Quieter") }.into(), tr("Your computer's volume.").into()),
         Action::Mute => (tr("Mute").into(), tr("Your computer's sound, on or off.").into()),
-        Action::Pictures if facts.no_camera() => (tr("Pictures").into(), tr("Your pictures and 3D captures.").into()),
-        Action::Pictures => (tr("Pictures").into(), tr("Take a 3D picture, record a scene, see your captures.").into()),
+        Action::Pictures if facts.no_camera() => (tr(MEDIA).into(), tr("Your pictures and 3D captures.").into()),
+        Action::Pictures => (tr(MEDIA).into(), tr("Take a 3D picture, record a scene, see your captures.").into()),
         Action::All => (tr("All tools").into(), tr("Everything Orbiters can do from here.").into()),
         Action::PictureTimer => timer_words(facts.timer),
         Action::PictureLength => (
@@ -4145,6 +4154,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 RecentKind::Capture => tr("Press to see it in 3D around you."),
                 RecentKind::NoView => tr("It has no 3D yet. The Orbiters window can make it."),
                 RecentKind::Picture => tr("Press to see it large."),
+                RecentKind::Video => tr("Press to watch it in the Orbiters window."),
             };
             (recent.title.clone(), says.into())
         }
@@ -4192,6 +4202,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::SocialWith(_)
         | Action::SocialHeatmapToggle
         | Action::SocialHeatmapPeriod(_)
+        | Action::SocialWithN4n0
         | Action::SocialPlayIntentSet
         | Action::SocialPlayIntentStop
         | Action::SocialPlayIntentDismiss(_) => return social_sheet::caption(if let Action::SocialOpen(key) = action { Action::SocialPick(key) } else { action }, facts),
@@ -4477,7 +4488,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         let mut words: String = (' '..='~').chain("…".chars()).collect();
         for (_, _, label) in HEAD_TOOLS { words.push_str(tr_ctx("tile", label)); }
         let mut labels: Vec<&str> = HEAD_TOOLS.iter().map(|t| tr_ctx("tile", t.2)).collect();
-        labels.extend(["Settings", "Smooth tracking", "Microphones", "Boost FPS", "Avatar state", "All tools", "Instances", "Pictures", "Worlds", "Ask N4N0", "YouTube"].map(sheet_name)); // i18n: not shown (benchmark glyph corpus)
+        labels.extend(["Settings", "Smooth tracking", "Microphones", "Boost FPS", "Avatar state", "All tools", "Instances", "Media", "Worlds", "Ask N4N0", "YouTube"].map(sheet_name)); // i18n: not shown (benchmark glyph corpus)
         for (size, weight) in [(13.5, weight::MEDIUM), (13.5, weight::BOLD), (15.5, weight::SEMIBOLD), (15.5, weight::BOLD), (18.0, weight::SEMIBOLD), (14.5, weight::BOLD), (12.5, weight::MEDIUM), (12.0, weight::SEMIBOLD), (13.5, weight::SEMIBOLD)] {
             let _ = p.layout_no_wrap(words.clone(), look::font(size, weight), Color32::WHITE);
             // Glyph keys also include subpixel shaping bins: allocate each real label at
@@ -6009,7 +6020,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
-        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) | Look::SocialHeatmapStrip | Look::SocialHeatmapCollapse | Look::SocialHeatmapPeriod(_) | Look::SocialPlayButton | Look::SocialPlayStop | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_) => {
+        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) | Look::SocialHeatmapStrip | Look::SocialHeatmapCollapse | Look::SocialHeatmapPeriod(_) | Look::SocialWithN4n0 | Look::SocialPlayButton | Look::SocialPlayStop | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)
         }
         Look::SocialLive | Look::SocialLiveFace(_) => social_sheet::draw_tile(p, item, facts, hovered, pressed),
@@ -6468,8 +6479,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             if hovered {
                 p.circle_stroke(drawn.center(), drawn.width() / 2.0 - 0.75, Stroke::new(1.5, Color32::WHITE));
             }
-            // YouTube's mark while the link waits to be copied; a tick once it is.
-            let (glyph, ink) = if facts.playing_link_copied { (icons::CHECK, look::on_accent()) } else { (icons::YOUTUBE_LOGO, Color32::from_rgb(255, 78, 69)) };
+            // What a press does, a copy (batch 1213: YouTube's mark read as "open YouTube"); a tick once it is copied.
+            let (glyph, ink) = if facts.playing_link_copied { (icons::CHECK, look::on_accent()) } else { (PLAYING_CHIP_GLYPH, look::label()) };
             widgets::icon(p, drawn.center(), glyph, drawn.width() * 0.56, ink);
         }
         Look::Transport(glyph) => {
@@ -6970,6 +6981,14 @@ fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, side: O
 
 /// A 3D picture's button: says "3D picture" on itself, a 3D badge on its icon, and what of. Under way, it is the countdown.
 #[allow(clippy::too_many_arguments)]
+/// A picture button's outline off the ring: a pill in the gallery's thin row (as its neighbours Record and the filter), a row's squircle as a tile.
+fn picture_button_radius(rect: Rect) -> egui::CornerRadius {
+    if rect.height() < 60.0 { look::radius(rect.height() / 2.0) } else { look::radius(look::ROW_RADIUS) }
+}
+
+/// The glyph of the wing's chip that copies what plays's link: a copy, never the site's mark (batch 1213).
+pub const PLAYING_CHIP_GLYPH: &str = icons::COPY;
+
 fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: PhotoMode, facts: &Facts, hovered: bool, pressed: bool) {
     let mine = facts.picture_mode == Some(mode);
     let busy = facts.countdown.is_some() || facts.picture_flying;
@@ -6995,10 +7014,10 @@ fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: Phot
             }
         }
         None => {
+            // Lit in its own outline: the thin row's pill, a tile's squircle. Unlit it draws its own surface below, in that same outline: a tile's back under it
+            // had another corner, and its accent ring showed round the pill when pointed (batch 1213, the owner's picture of the gallery's head).
             if lit {
-                p.tile_filled(rect, look::radius(look::RADIUS), look::accent());
-            } else {
-                tile_back(p, rect, hovered, pressed, false);
+                p.tile_filled(rect, picture_button_radius(rect), look::accent());
             }
         }
     }
@@ -7013,9 +7032,13 @@ fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: Phot
         // On the sheet, a coloured tile as All tools': the two kinds of picture told apart, as on the app's own 3D capture page. In the gallery's
         // thin row, its icon alone is: what is under it comes first.
         let tint = if mode == PhotoMode::People { theme::VIOLET } else { look::accent() };
-        let radius = look::radius(look::ROW_RADIUS);
+        // One outline for its rest, its hover and its press (batch 1213: the gallery's thin row was a pill with a row's squircle ring over it when pointed).
+        let radius = picture_button_radius(rect);
         if !lit && rect.height() < 60.0 {
-            p.tile_filled(rect, look::radius(rect.height() / 2.0), if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { theme::alpha(look::tile(), 0.7) });
+            p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { theme::alpha(look::tile(), 0.7) });
+            if hovered {
+                p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(1.5, tint), egui::StrokeKind::Middle);
+            }
         } else if !lit {
             p.tile_filled(rect, radius, theme::mix(look::tile(), tint, if pressed { 0.28 } else if hovered { 0.22 } else if dim { 0.04 } else { 0.14 }));
             if hovered {
@@ -7128,7 +7151,11 @@ fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hovered: bool,
         }
         None => {
             orbiters_ui::paint::fill_convex(&clip, &points, |_| theme::ink_750());
-            let glyph = if recent.kind == RecentKind::Picture { icons::IMAGE } else { icons::CUBE };
+            let glyph = match recent.kind {
+                RecentKind::Picture => icons::IMAGE,
+                RecentKind::Video => icons::PLAY,
+                _ => icons::CUBE,
+            };
             widgets::icon(&clip, rect.center() - vec2(0.0, 14.0), glyph, 36.0, look::muted());
         }
     }
@@ -7168,6 +7195,7 @@ fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hovered: bool,
         // A recording with no 3D made of it yet is no photo: its own word (round 10's live gallery called it Photo).
         RecentKind::NoView => (icons::FILM_STRIP, tr_ctx("a kind of picture", "Recording"), theme::fg_2()),
         RecentKind::Picture => (icons::IMAGE, tr_ctx("a kind of picture", "Photo"), theme::fg_2()),
+        RecentKind::Video => (icons::PLAY, tr_ctx("a kind of picture", "Video"), theme::fg_2()),
     };
     let font = look::font(16.0, weight::BOLD);
     let wide = clip.layout_no_wrap(word.to_string(), font.clone(), Color32::WHITE).size().x;
@@ -7524,9 +7552,9 @@ fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
 fn wait_off(facts: &Facts) -> &'static str {
     match facts.sheet {
         Some(Sheet::Pictures) => tr("Press its button again to call it off"),
-        Some(_) => tr("Pictures calls it off"),
+        Some(_) => tr("Media calls it off"),
         None if facts.digits => tr("Press 6 again to call it off"),
-        None => tr("Press Pictures again to call it off"),
+        None => tr("Press Media again to call it off"),
     }
 }
 
@@ -8103,7 +8131,7 @@ mod tests {
         for absent in ["Call", "Avatar state", "Light", "Fast walk", "Smooth tracking"] {
             assert!(!on.contains(&absent), "{absent} on a desktop with none of it");
         }
-        for present in ["Worlds in 3D", "YouTube", "Instances", "Now playing", "Pictures", "Settings"] {
+        for present in ["Worlds in 3D", "YouTube", "Instances", "Now playing", "Media", "Settings"] {
             assert!(on.contains(&present), "{present}");
         }
         let vr = names(&Facts { desktop: false, can_call: true, can_states: true, can_light: true, ..facts() });
@@ -8311,7 +8339,7 @@ mod tests {
     fn one_tab_row_on_every_page() {
         use orbiters_i18n::{in_language, Language};
         let pages: Vec<(Sheet, &str)> = vec![
-            (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Pictures"),
+            (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Media"),
             (Sheet::Social, "Socials"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
             (Sheet::Menu, "Avatar state"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
         ];
@@ -8458,7 +8486,7 @@ mod tests {
         };
         let facts = Facts { desktop: true, ..facts() };
         assert!(area(&facts, "Worlds in 3D") > area(&facts, "YouTube"), "the first thing of all");
-        for main in ["YouTube", "Instances", "Pictures"] {
+        for main in ["YouTube", "Instances", "Media"] {
             // No QR code among them since REQUEST15 (a tile beside VRChat's camera alone).
             for accessory in ["Settings", "Suggest", "World feedback", "Translation"].into_iter().filter(|a| *a != "Translation" || orbiters_core::here::HERE.reads()) {
                 assert!(area(&facts, main) > area(&facts, accessory) * 1.1, "{main} against {accessory}");
@@ -9239,7 +9267,7 @@ mod tests {
     fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_is_pointed_at() {
         // Every sheet, with a name it opens with.
         const EVERY_SHEET: &[(Sheet, &str)] = &[
-            (Sheet::All, "All tools"), (Sheet::Pictures, "Pictures"), (Sheet::Menu, "YouTube"), (Sheet::Worlds, "Worlds in 3D"), (Sheet::Instances, "Instances"),
+            (Sheet::All, "All tools"), (Sheet::Pictures, "Media"), (Sheet::Menu, "YouTube"), (Sheet::Worlds, "Worlds in 3D"), (Sheet::Instances, "Instances"),
             (Sheet::Results, "YouTube"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Your microphones"), (Sheet::Booster, "FPS booster"),
             (Sheet::Translate, "Translation"), (Sheet::VideoHistory, "History"), (Sheet::AvatarGun, "Avatar gun"), (Sheet::PublicAvatars, "Public Avatars"), (Sheet::Social, "Social"),
             (Sheet::ServiceStatus, "VRChat servers"), (Sheet::Footprint, "Footprint"),
@@ -9366,7 +9394,7 @@ mod tests {
                         let sheets = [
                             (Sheet::All, "All tools"),
                             (Sheet::Worlds, "Worlds in 3D"),
-                            (Sheet::Pictures, "Pictures"),
+                            (Sheet::Pictures, "Media"),
                             (Sheet::Instances, "Instances"),
                             (Sheet::Social, "Ask N4N0"),
                             (Sheet::Results, "YouTube"),
@@ -9873,7 +9901,7 @@ mod squircle_tests {
                     let f = Facts {
                         desktop,
                         sheet: Some(Sheet::Pictures),
-                        sheet_title: "Pictures".into(),
+                        sheet_title: "Media".into(),
                         free_space_bytes: 2_362_232_013, // ~2.2 GB
                         corner: Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
                         ..Facts::default()
@@ -9919,5 +9947,105 @@ mod squircle_tests {
             }
         }
         set_style(&OrbitSettings::default());
+    }
+}
+
+#[cfg(test)]
+mod b1213_tests {
+    use super::*;
+
+    /// The alpha of what `item` paints at rest, pointed at and pressed, alone on a clear part a little larger than it, two pixels a unit.
+    fn states(zone: Zone, item: &Item, facts: &Facts) -> ([Vec<u8>; 3], usize) {
+        let pad = 6.0;
+        let moved = Item { rect: Rect::from_min_size(pos2(pad, pad), item.rect.size()), ..*item };
+        let (w, h) = (((item.rect.width() + pad * 2.0) * 2.0).ceil() as u32, ((item.rect.height() + pad * 2.0) * 2.0).ceil() as u32);
+        let mut canvas = crate::overlay::Canvas::zoomed(w, h, 2.0);
+        let mut paint = |hovered: bool, pressed: bool| -> Vec<u8> { canvas.paint(0.0, |p| draw(p, zone, &moved, facts, hovered, pressed)).chunks_exact(4).map(|px| px[3]).collect() };
+        ([paint(false, false), paint(true, false), paint(true, true)], w as usize)
+    }
+
+    /// The owner, nightly.48 ("when hovering the top buttons it looks like the hover layers squircle doesn't match the button squircle borders"): the
+    /// gallery's thin row drew a tile's back (its squircle, its accent ring when pointed) under its own pill. A page's head buttons, on every page and in the
+    /// sheet's head, light and press inside the very outline they rest in: nothing pointed or pressed shows where the button at rest is clear.
+    #[test]
+    fn a_head_button_lights_and_presses_in_its_own_outline() {
+        let base = Facts {
+            recent: (0..4).map(|i| Recent { dir: PathBuf::from(format!("s{i}")), title: format!("World {i}"), state: String::new(), progress: None, picture: None, ..Default::default() }).collect(),
+            n4n0: true,
+            ..Default::default()
+        };
+        let sheets = [
+            Sheet::All, Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::Social, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster,
+            Sheet::Translate, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::PublicAvatars, Sheet::FreeSpace, Sheet::ServiceStatus,
+        ];
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for desktop in [false, true] {
+            let mut cases: Vec<(String, Zone, Item, Facts)> = Vec::new();
+            for sheet in sheets {
+                let facts = Facts { sheet: Some(sheet), desktop, ..base.clone() };
+                for item in sheet_items(sheet, &facts).into_iter().filter(|i| i.rect.top() < GALLERY_TOP) {
+                    cases.push((format!("{sheet:?}"), Zone::Takeover, item, facts.clone()));
+                }
+                let head = Zone::SheetBack;
+                for item in items(head, head.units().size(), &facts).into_iter().filter(|i| i.action != Action::Idle) {
+                    cases.push((format!("{sheet:?}'s head"), head, item, facts.clone()));
+                }
+            }
+            // The gallery's row as it also is: without the kit, and one of its buttons lit by its countdown.
+            for facts in [Facts { no_kit: true, ..base.clone() }, Facts { countdown: Some(3), picture_mode: Some(PhotoMode::World), ..base.clone() }] {
+                let facts = Facts { sheet: Some(Sheet::Pictures), desktop, ..facts };
+                for item in sheet_items(Sheet::Pictures, &facts).into_iter().filter(|i| i.rect.top() < GALLERY_TOP) {
+                    cases.push(("Pictures, another state".into(), Zone::Takeover, item, facts.clone()));
+                }
+            }
+            for (on, zone, item, facts) in cases {
+                let ([rest, pointed, pressed], _) = states(zone, &item, &facts);
+                // A button with a surface at rest: most of its rectangle covered.
+                let covered = rest.iter().filter(|a| **a > 100).count();
+                if covered * 2 < rest.len() / 2 {
+                    continue;
+                }
+                checked += 1;
+                for (state, px) in [("pointed", &pointed), ("pressed", &pressed)] {
+                    let outside = rest.iter().zip(px.iter()).filter(|(r, s)| **r < 8 && **s > 64).count();
+                    if outside > 0 {
+                        wrong.push(format!("{on} ({}), {:?} {state}: {outside} pixels outside its outline", if desktop { "desktop" } else { "headset" }, item.look));
+                    }
+                }
+            }
+        }
+        assert!(checked >= 20, "head buttons with a surface checked: {checked}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The owner, nightly.48: the wing's Now playing had YouTube's mark on its Copy link chip, which read as "open YouTube". It is a copy, and a tick once copied.
+    #[test]
+    fn the_copy_link_chip_shows_a_copy() {
+        let glyphs = |facts: &Facts| -> Vec<String> {
+            let ctx = egui::Context::default();
+            orbiters_ui::install(&ctx);
+            let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(64.0, 64.0))), ..Default::default() };
+            ctx.run_ui(input(), |_| {}).textures_delta.clear();
+            orbiters_ui::follow(&ctx);
+            let item = Item { action: Action::PlayingLink(Target::CopyPlaying), rect: Rect::from_min_size(pos2(8.0, 8.0), vec2(40.0, 40.0)), look: Look::PlayingChip };
+            let mut out = ctx.run_ui(input(), |ui| draw(ui.painter(), Zone::WingPlaying, &item, facts, false, false));
+            out.textures_delta.clear();
+            fn walk(shape: &Shape, out: &mut Vec<String>) {
+                match shape {
+                    Shape::Vec(list) => list.iter().for_each(|s| walk(s, out)),
+                    Shape::Text(t) => out.push(t.galley.job.text.clone()),
+                    _ => {}
+                }
+            }
+            let mut found = Vec::new();
+            out.shapes.iter().for_each(|s| walk(&s.shape, &mut found));
+            found
+        };
+        let waiting = glyphs(&Facts::default());
+        assert!(waiting.iter().any(|t| t == icons::COPY), "{waiting:?}");
+        assert!(!waiting.iter().any(|t| t.contains(icons::YOUTUBE_LOGO)), "{waiting:?}");
+        let copied = glyphs(&Facts { playing_link_copied: true, ..Facts::default() });
+        assert!(copied.iter().any(|t| t == icons::CHECK), "{copied:?}");
     }
 }

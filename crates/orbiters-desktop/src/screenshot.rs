@@ -328,6 +328,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("orbit-camera-b1209") {
         return orbit::b1209_kit_shots(&out);
     }
+    if only.as_deref() == Some("b1213-social-media") {
+        return orbit::b1213_social_media_shots(&out);
+    }
     if only.as_deref() == Some("b1211-social") {
         return orbit::b1211_social_shots(&out);
     }

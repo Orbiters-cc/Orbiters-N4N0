@@ -182,6 +182,49 @@ pub fn title_bar_shortcut(
     Some(rect)
 }
 
+/// Measures the exact vertical height needed by [`clean_panel_content`] at `width` so the title bar popup
+/// follows its content with no empty band above the footer buttons, then scrolls once content exceeds `max_h`.
+fn clean_panel_desired_height(
+    ctx: &egui::Context,
+    snap: &crate::state::Snapshot,
+    width: f32,
+    choice: &Choice,
+    recordings_open: bool,
+) -> f32 {
+    let status = &snap.quick_clean;
+    let inner_w = (width - 40.0).max(1.0);
+    let row_w = (inner_w - 14.0).max(60.0);
+    let vrchat_waits = status.vrchat_running && status.rows.iter().any(|r| r.vrchat && choice.ticked.contains(&r.id));
+    let foot_h = 34.0 + if status.said.is_some() { 24.0 } else { 0.0 } + if vrchat_waits { 22.0 } else { 0.0 };
+    let rows_h: f32 = if status.rows.is_empty() {
+        30.0
+    } else {
+        ctx.fonts_mut(|fonts| {
+            status
+                .rows
+                .iter()
+                .map(|row| {
+                    let job = Txt::new(tr(&row.cost), 12.0).color(theme::fg_3()).line_height(16.0).job((row_w - 28.0).max(40.0));
+                    let cost_h = fonts.layout_job(job).size().y + 2.0;
+                    let mut rh = 8.0 + 26.0 + cost_h + 8.0 + 1.0;
+                    if row.outcome.is_some() {
+                        rh += 20.0;
+                    }
+                    if row.id == RECORDINGS && !status.captures.is_empty() {
+                        rh += 30.0;
+                        if recordings_open {
+                            rh += 4.0 + 30.0 + 4.0 + status.captures.len() as f32 * 28.0;
+                        }
+                    }
+                    rh
+                })
+                .sum()
+        })
+    };
+    // 40 px outer padding (20 top + 20 bottom), 38 px header, rows_h (+2 px rounding margin), foot_h + 10 px gap.
+    (40.0 + 38.0 + rows_h + 2.0 + foot_h + 10.0).ceil()
+}
+
 /// Anchored popup under the title bar's Free space button, reusing the exact same Quick clean content as Home's modal.
 pub fn title_bar_popup(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state::Snapshot) {
     if !orbiters_core::osc::VRCHAT_RUNS_HERE {
@@ -195,32 +238,14 @@ pub fn title_bar_popup(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &cr
     let width = 480.0_f32.min(screen.width() - 32.0).max(260.0);
     let x = (anchor.right() - width).clamp(screen.left() + 16.0, (screen.right() - width - 16.0).max(screen.left() + 16.0));
     let y = anchor.bottom() + 6.0;
-    let max_h = (screen.bottom() - y - 16.0).min(600.0).max(240.0);
+    let max_h = (screen.bottom() - y - 16.0).min(600.0).max(160.0);
     let recordings_open = ctx.data(|d| d.get_temp::<bool>(Id::unique("quick-clean-recordings-open")).unwrap_or(false));
-    let status = &snap.quick_clean;
-    let rows_h: f32 = if status.rows.is_empty() {
-        48.0
-    } else {
-        status
-            .rows
-            .iter()
-            .map(|r| {
-                let mut rh = 96.0;
-                if r.outcome.is_some() {
-                    rh += 20.0;
-                }
-                if r.id == RECORDINGS && !status.captures.is_empty() {
-                    rh += 30.0;
-                    if recordings_open {
-                        rh += 38.0 + status.captures.len() as f32 * 28.0;
-                    }
-                }
-                rh
-            })
-            .sum()
-    };
-    let foot_extra = if status.said.is_some() { 24.0 } else { 0.0 } + if status.vrchat_running { 22.0 } else { 0.0 };
-    let wanted_h = (40.0 + 38.0 + rows_h + 50.0 + foot_extra).clamp(240.0, max_h);
+    let working = Id::unique("quick-clean-choice");
+    let choice = ctx
+        .data(|d| d.get_temp::<Option<Choice>>(working))
+        .flatten()
+        .unwrap_or_else(|| choice_from(snap, &snap.quick_clean));
+    let wanted_h = clean_panel_desired_height(ctx, snap, width, &choice, recordings_open).min(max_h);
     let base = Rect::from_min_size(pos2(x, y), vec2(width, wanted_h));
     let pop = orbiters_ui::popup::popover(ctx, title_popup_id(), anchor, base, open);
     if !open && pop.gone {
@@ -696,5 +721,51 @@ mod tests {
         snap.quick_clean.rows[0].bytes = 2_100_000_000;
         let label = short_amount(&snap).expect("nonzero bytes shows short amount");
         assert_eq!(label, bytes_said(2_100_000_000));
+    }
+
+    #[test]
+    fn title_bar_popup_height_follows_content_then_caps_for_scroll() {
+        let ctx = egui::Context::default();
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.quick_clean = Status {
+            state: State::Measured,
+            rows: vec![Row {
+                id: "vrchat-downloads".into(),
+                title: "VRChat downloads".into(),
+                cost: "Re-downloaded next time you visit.".into(),
+                bytes: 500_000_000,
+                default_on: true,
+                vrchat: true,
+                outcome: None,
+            }],
+            ..Default::default()
+        };
+        let choice = choice_from(&snap, &snap.quick_clean);
+        let mut one_row_h = 0.0;
+        let mut empty_h = 0.0;
+        let mut tall_h = 0.0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
+            one_row_h = clean_panel_desired_height(ctx, &snap, 480.0, &choice, false);
+            let empty_snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+            empty_h = clean_panel_desired_height(ctx, &empty_snap, 480.0, &Choice::default(), false);
+            let mut tall_snap = snap.clone();
+            for i in 0..12 {
+                tall_snap.quick_clean.rows.push(Row {
+                    id: format!("row-{i}"),
+                    title: format!("Cache {i}"),
+                    cost: "Re-downloaded next time you visit.".into(),
+                    bytes: 100_000_000,
+                    default_on: false,
+                    vrchat: false,
+                    outcome: None,
+                });
+            }
+            tall_h = clean_panel_desired_height(ctx, &tall_snap, 480.0, &choice, false);
+        });
+        out.textures_delta.clear();
+        assert!(empty_h < one_row_h, "empty state ({empty_h}) must be shorter than one row ({one_row_h})");
+        assert!(one_row_h < 220.0, "one short row should not leave a blank band (got {one_row_h})");
+        assert!(tall_h > 600.0, "many rows ({tall_h}) should exceed max_h so the popup caps and scrolls");
     }
 }

@@ -1429,12 +1429,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                         if let (None, Some(t)) = (e.size, tex.as_ref()) {
                             state.aspects.learn(&ctx, e, t);
                         }
+                        let person_scope = crate::controller::vrchat_data::Scope::of(cx.snap);
                         let from_tex = e.remote.as_ref().and_then(|i| i.from.as_ref()).and_then(|from| {
-                            if state.fixture {
-                                return None;
-                            }
-                            let url = from.avatar_url.clone()?;
-                            state.pictures.as_mut()?.get(&ctx, &crate::worlds::Picture::Remote { world_id: format!("person-{}", from.id), url, large: false })
+                            load_person_texture(&ctx, state, &person_scope, cx.snap, e, None, from.shown_name())
                         });
                         let shown = if open_key.as_ref() == Some(&e.key) { 0.0 } else { state.community.card_shown(&e.key) };
                         let about = if assets::owns(&e.key) { state.assets.labels(e) } else { None };
@@ -1822,7 +1819,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         state.dialog = None;
         state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, next_video, false));
     }
-    if let Some(v) = state.video_viewer.as_mut() {
+    if let Some(mut v) = state.video_viewer.take() {
         let own = |e: &&Entry| !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
         let pos = entries.iter().position(|e| e.key == v.entry.key && own(&e));
         let before = pos.and_then(|i| entries[..i].iter().rev().find(own)).cloned();
@@ -1830,7 +1827,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         if !state.fixture {
             v.neighbours = (before.is_some(), after.is_some());
         }
-        let out = v.show(ui, cx);
+        let viewer_scope = crate::controller::vrchat_data::Scope::of(cx.snap);
+        let viewer_entry = v.entry.clone();
+        let out = v.show(ui, cx, &mut |uid, name| {
+            load_person_texture(&ctx, state, &viewer_scope, cx.snap, &viewer_entry, uid, name)
+        });
+        state.video_viewer = Some(v);
         if let Some(copy_p) = out.copy_file {
             state.select.copy_paths(&ctx, &[copy_p]);
         }
@@ -2994,7 +2996,7 @@ fn empty_state(ui: &mut Ui, cx: &Cx, filter: Filter, searching: bool, height: f3
 }
 
 /// Merges two `(user_id, display_name)` rosters, deduplicating by `user_id` or display name and keeping any known id.
-fn merge_instance_roster(
+pub(super) fn merge_instance_roster(
     primary: Vec<(Option<String>, String)>,
     secondary: Vec<(Option<String>, String)>,
 ) -> Vec<(Option<String>, String)> {
@@ -3017,18 +3019,32 @@ fn merge_instance_roster(
     out
 }
 
-/// Resolves what the app already knows about a person in an instance: `(user_id, picture_url)`.
-/// Uses the signed-in user, Home's friends list, recent invites, and shared-capture author without extra VRChat requests.
-fn resolve_person_picture(
+/// Resolved source for a person's profile picture from already-known app state (zero extra VRChat requests).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PersonPicture {
+    /// A VRChat profile picture URL loaded through the shared `Picture::Profile` cache/loader.
+    Vrchat { user: Option<String>, url: String },
+    /// An Orbiters remote avatar URL loaded through `Picture::Remote`.
+    Remote { key: String, url: String },
+    /// Only a VRChat user id is known (used for local `profile_pictures::kept_of` cache lookup).
+    UserOnly(String),
+}
+
+/// Resolves what the app already knows about a person's picture without making new VRChat requests.
+/// Uses the signed-in user, Home's friends list, recent invites, shared-capture author, or known user id.
+pub(super) fn resolve_person_picture(
     snap: &crate::state::Snapshot,
     entry: &Entry,
     id: Option<&str>,
     name: &str,
-) -> (Option<String>, Option<String>) {
+) -> Option<PersonPicture> {
     let matches_person = |cand_id: &str, cand_name: &str| {
         id.is_some_and(|want| !cand_id.is_empty() && want == cand_id)
             || (!cand_name.is_empty() && cand_name.eq_ignore_ascii_case(name))
     };
+    let mut found_uid: Option<String> = id
+        .filter(|u| orbiters_core::vrchat_accounts::is_user_id(u))
+        .map(str::to_owned);
     // 1. The signed-in / local VRChat user themselves.
     if let Some(me) = snap.launcher.me.as_ref().filter(|m| matches_person(&m.id, &m.name)) {
         let url = (!me.look.icon.is_empty()).then(|| me.look.icon.clone()).or_else(|| {
@@ -3039,30 +3055,90 @@ fn resolve_person_picture(
                 .filter(|u| u.id == me.id && !u.picture().is_empty())
                 .map(|u| u.picture().to_owned())
         });
-        return (Some(me.id.clone()), url);
+        if let Some(url) = url {
+            return Some(PersonPicture::Vrchat { user: Some(me.id.clone()), url });
+        }
+        if orbiters_core::vrchat_accounts::is_user_id(&me.id) {
+            found_uid.get_or_insert_with(|| me.id.clone());
+        }
     }
     if let Some(u) = snap.vrchat_login.user.as_ref().or(snap.vrchat_login.known.as_ref()).filter(|u| matches_person(&u.id, &u.display_name)) {
-        let url = (!u.picture().is_empty()).then(|| u.picture().to_owned());
-        return (Some(u.id.clone()), url);
+        if !u.picture().is_empty() {
+            return Some(PersonPicture::Vrchat { user: Some(u.id.clone()), url: u.picture().to_owned() });
+        }
+        if orbiters_core::vrchat_accounts::is_user_id(&u.id) {
+            found_uid.get_or_insert_with(|| u.id.clone());
+        }
     }
     // 2. Friends list (same data Home's friends list and friend modal use).
     if let Some(f) = snap.launcher.friends.iter().find(|f| matches_person(&f.id, &f.name)) {
-        let url = (!f.look.icon.is_empty()).then(|| f.look.icon.clone());
-        return (Some(f.id.clone()), url);
+        if !f.look.icon.is_empty() {
+            return Some(PersonPicture::Vrchat { user: Some(f.id.clone()), url: f.look.icon.clone() });
+        }
+        if orbiters_core::vrchat_accounts::is_user_id(&f.id) {
+            found_uid.get_or_insert_with(|| f.id.clone());
+        }
     }
     // 3. Recent invites (may include icon even while friends list is still syncing).
     if let Some(inv) = snap.launcher.invites.iter().find(|i| matches_person(&i.from_id, &i.from_name)) {
-        let url = (!inv.from_icon.is_empty()).then(|| inv.from_icon.clone());
-        let uid = orbiters_core::vrchat_accounts::is_user_id(&inv.from_id).then(|| inv.from_id.clone()).or_else(|| id.map(str::to_owned));
-        return (uid, url);
+        let uid = orbiters_core::vrchat_accounts::is_user_id(&inv.from_id)
+            .then(|| inv.from_id.clone())
+            .or_else(|| found_uid.clone());
+        if !inv.from_icon.is_empty() {
+            return Some(PersonPicture::Vrchat { user: uid, url: inv.from_icon.clone() });
+        }
+        if found_uid.is_none() {
+            found_uid = uid;
+        }
     }
     // 4. Shared capture's author, if this entry came from Orbiters.
     if let Some(from) = entry.remote.as_ref().and_then(|i| i.from.as_ref()).filter(|f| f.shown_name().eq_ignore_ascii_case(name)) {
         if let Some(url) = from.avatar_url.as_ref().filter(|u| !u.is_empty()) {
-            return (id.map(str::to_owned), Some(url.clone()));
+            return Some(PersonPicture::Remote { key: format!("person-{}", from.id), url: url.clone() });
         }
     }
-    (id.map(str::to_owned), None)
+    found_uid.map(PersonPicture::UserOnly)
+}
+
+/// Loads a person's profile picture texture through the gallery's shared picture cache and local disk cache.
+fn load_person_texture(
+    ctx: &egui::Context,
+    state: &mut State,
+    scope: &crate::controller::vrchat_data::Scope,
+    snap: &crate::state::Snapshot,
+    entry: &Entry,
+    id: Option<&str>,
+    name: &str,
+) -> Option<TextureHandle> {
+    if let Some(t) = state.instance_fixture_people.get(name) {
+        return Some(t.clone());
+    }
+    if state.fixture {
+        return None;
+    }
+    match resolve_person_picture(snap, entry, id, name)? {
+        PersonPicture::Vrchat { user, url } => {
+            let live = url
+                .starts_with("https://")
+                .then(|| {
+                    state.pictures.as_mut()?.get(
+                        ctx,
+                        &crate::worlds::Picture::Profile {
+                            scope: scope.clone(),
+                            url,
+                            user: user.clone(),
+                        },
+                    )
+                })
+                .flatten();
+            live.or_else(|| user.as_deref().and_then(|u| kept_face(ctx, state, scope, snap, u)))
+        }
+        PersonPicture::Remote { key, url } => url
+            .starts_with("https://")
+            .then(|| state.pictures.as_mut()?.get(ctx, &crate::worlds::Picture::Remote { world_id: key, url, large: false }))
+            .flatten(),
+        PersonPicture::UserOnly(user) => kept_face(ctx, state, scope, snap, &user),
+    }
 }
 
 /// Resolves the world's thumbnail picture for `entry`, matching Visited worlds and Home's launcher.
@@ -3209,30 +3285,7 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
     };
     let people_tex: Vec<Option<TextureHandle>> = people
         .iter()
-        .map(|(uid, name)| {
-            if let Some(t) = state.instance_fixture_people.get(name) {
-                return Some(t.clone());
-            }
-            if state.fixture {
-                return None;
-            }
-            let (resolved_id, url) = resolve_person_picture(cx.snap, &e, uid.as_deref(), name);
-            let live = url.and_then(|u| {
-                if u.starts_with("https://") {
-                    state.pictures.as_mut()?.get(
-                        ctx,
-                        &crate::worlds::Picture::Profile {
-                            scope: scope.clone(),
-                            url: u,
-                            user: resolved_id.clone(),
-                        },
-                    )
-                } else {
-                    None
-                }
-            });
-            live.or_else(|| resolved_id.as_deref().and_then(|u| kept_face(ctx, state, &scope, cx.snap, u)))
-        })
+        .map(|(uid, name)| load_person_texture(ctx, state, &scope, cx.snap, &e, uid.as_deref(), name))
         .collect();
     let width = 380.0;
     let painter = ctx.layer_painter(egui::LayerId::new(Order::Foreground, id));
@@ -4592,21 +4645,48 @@ mod tests {
         // Resolves signed-in self by display name (even without id).
         assert_eq!(
             resolve_person_picture(&snap, &entry, None, "blackorbit"),
-            (Some(me_id.clone()), Some("https://api.vrchat.cloud/api/1/file/file_me/1/file".into()))
+            Some(PersonPicture::Vrchat {
+                user: Some(me_id.clone()),
+                url: "https://api.vrchat.cloud/api/1/file/file_me/1/file".into(),
+            })
         );
         // Resolves friend by id or case-insensitive display name.
         assert_eq!(
             resolve_person_picture(&snap, &entry, Some(&friend_id), "EmberBeard"),
-            (Some(friend_id.clone()), Some("https://api.vrchat.cloud/api/1/file/file_friend/1/file".into()))
+            Some(PersonPicture::Vrchat {
+                user: Some(friend_id.clone()),
+                url: "https://api.vrchat.cloud/api/1/file/file_friend/1/file".into(),
+            })
         );
         assert_eq!(
             resolve_person_picture(&snap, &entry, None, "emberbeard"),
-            (Some(friend_id), Some("https://api.vrchat.cloud/api/1/file/file_friend/1/file".into()))
+            Some(PersonPicture::Vrchat {
+                user: Some(friend_id),
+                url: "https://api.vrchat.cloud/api/1/file/file_friend/1/file".into(),
+            })
         );
         // Non-friend keeps their user_id for local kept_face fallback, without inventing a URL.
         assert_eq!(
             resolve_person_picture(&snap, &entry, Some(&stranger_id), "Stranger"),
-            (Some(stranger_id), None)
+            Some(PersonPicture::UserOnly(stranger_id))
+        );
+        // Shared capture author resolves to their Orbiters remote avatar when not in VRChat friends.
+        let mut shared_entry = entry.clone();
+        shared_entry.remote = Some(orbiters_core::shares::Item {
+            from: Some(orbiters_core::shares::Person {
+                id: 42,
+                name: "Mika".into(),
+                avatar_url: Some("https://orbiters.cc/avatars/mika.png".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            resolve_person_picture(&snap, &shared_entry, None, "Mika"),
+            Some(PersonPicture::Remote {
+                key: "person-42".into(),
+                url: "https://orbiters.cc/avatars/mika.png".into(),
+            })
         );
         // World thumbnail resolves from launcher's known world picture.
         let scope = crate::controller::vrchat_data::Scope::of(&snap);

@@ -96,8 +96,8 @@ pub struct VideoViewer {
     notes_draft: String,
     notes_saved: String,
     favorite: bool,
-    people: Vec<String>,
-    people_job: Job<Vec<String>>,
+    people: Vec<(Option<String>, String)>,
+    people_job: Job<Vec<(Option<String>, String)>>,
     /// Off-thread PNG save job for the displayed frame.
     save_frame_job: Job<Result<(), String>>,
     /// Delete two-step confirmation.
@@ -136,10 +136,10 @@ impl VideoViewer {
             meta.as_ref().map(|m| m.notes.clone()).unwrap_or_default()
         };
         let favorite = entry.video_favorite() || meta.as_ref().is_some_and(|m| m.favorite);
-        let people = if !entry.people.is_empty() {
-            entry.people.clone()
+        let people: Vec<(Option<String>, String)> = if !entry.people.is_empty() {
+            entry.people.iter().map(|n| (None, n.clone())).collect()
         } else {
-            meta.as_ref().map(|m| m.people.clone()).unwrap_or_default()
+            meta.as_ref().map(|m| m.people.iter().map(|n| (None, n.clone())).collect()).unwrap_or_default()
         };
         let name_draft = path
             .file_stem()
@@ -147,17 +147,23 @@ impl VideoViewer {
             .unwrap_or("")
             .to_string();
 
-        // Spawn async lookup of who was in the instance if we didn't have cached people.
-        let people_job = if people.is_empty() && !entry.world_id.is_empty() && entry.taken > 0 {
+        // Spawn async lookup of who was in the instance (or enrich cached display names with user_ids for profile pictures).
+        let people_job = if !entry.world_id.is_empty() && entry.taken > 0 {
             let wid = entry.world_id.clone();
             let inst = entry.instance.clone();
+            let location = inst.as_ref().map(|i| format!("{wid}:{i}"));
             let taken = entry.taken;
             Job::spawn(ctx, move || {
-                let logs = if cfg!(test) { None } else { orbiters_core::paths::vrchat_log_dir() };
-                orbiters_core::visited::who_was_there(None, &wid, inst.as_deref(), taken, logs.as_deref())
+                if cfg!(test) {
+                    return Vec::new();
+                }
+                let from_vrcx = location.map(|l| orbiters_core::vrchat_accounts::instance_roster(&l, taken)).unwrap_or_default();
+                let logs = orbiters_core::paths::vrchat_log_dir();
+                let from_local: Vec<(Option<String>, String)> = orbiters_core::visited::who_was_there(None, &wid, inst.as_deref(), taken, logs.as_deref())
                     .into_iter()
-                    .map(|p| p.name)
-                    .collect()
+                    .map(|p| (p.id, p.name))
+                    .collect();
+                super::gallery::merge_instance_roster(from_vrcx, from_local)
             })
         } else {
             Job::default()
@@ -239,7 +245,7 @@ impl VideoViewer {
         let name_draft = path.file_stem().and_then(|s| s.to_str()).unwrap_or("video").to_string(); // i18n: not shown (fallback stem in screenshot fixture)
         let notes = entry.video_notes().to_string();
         Self {
-            people: entry.people.clone(),
+            people: entry.people.iter().map(|n| (None, n.clone())).collect(),
             favorite: entry.video_favorite(),
             entry,
             path,
@@ -344,8 +350,18 @@ impl VideoViewer {
     /// Updates state and texture from the background decoder without blocking the UI thread.
     fn poll(&mut self, ctx: &egui::Context, outcome: &mut ViewerOutcome) {
         if let Some(found) = self.people_job.take() {
-            if self.people.is_empty() && !found.is_empty() {
-                self.people = found;
+            if !found.is_empty() {
+                if self.people.is_empty() {
+                    self.people = found;
+                } else {
+                    for (uid, name) in &mut self.people {
+                        if uid.is_none() {
+                            if let Some((Some(found_id), _)) = found.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)) {
+                                *uid = Some(found_id.clone());
+                            }
+                        }
+                    }
+                }
             }
         }
         if let Some(res) = self.save_frame_job.take() {
@@ -644,7 +660,12 @@ impl VideoViewer {
     }
 
     /// Draws the video lightbox over the page and returns actions for `gallery.rs`.
-    pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx) -> ViewerOutcome {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Cx,
+        person_picture: &mut dyn FnMut(Option<&str>, &str) -> Option<TextureHandle>,
+    ) -> ViewerOutcome {
         let mut outcome = ViewerOutcome::default();
         let ctx = ui.ctx().clone();
         self.poll(&ctx, &mut outcome);
@@ -720,7 +741,7 @@ impl VideoViewer {
 
                 // Right side: pinned header + single scrollable inspector body so controls stay reachable at 1040x700.
                 let mut side = ui.new_child(UiBuilder::new().max_rect(right_rect).id_salt("video-viewer-side"));
-                self.show_inspector(&mut side, cx, &mut outcome);
+                self.show_inspector(&mut side, cx, &mut outcome, person_picture);
             });
 
         if outcome.closed {
@@ -1039,7 +1060,13 @@ impl VideoViewer {
         });
     }
 
-    fn show_inspector(&mut self, ui: &mut Ui, cx: &mut Cx, outcome: &mut ViewerOutcome) {
+    fn show_inspector(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Cx,
+        outcome: &mut ViewerOutcome,
+        person_picture: &mut dyn FnMut(Option<&str>, &str) -> Option<TextureHandle>,
+    ) {
         let ctx = ui.ctx().clone();
         let can_play = self.can_play();
 
@@ -1134,12 +1161,13 @@ impl VideoViewer {
                 // People present in the instance at recording time.
                 if !self.people.is_empty() {
                     ui.add_space(8.0);
-                    let shown_people: Vec<&str> = self.people.iter().take(6).map(String::as_str).collect();
+                    let shown_people: Vec<(Option<&str>, &str)> = self.people.iter().take(6).map(|(id, n)| (id.as_deref(), n.as_str())).collect();
                     let extra = self.people.len().saturating_sub(shown_people.len());
+                    let people_tex: Vec<Option<TextureHandle>> = shown_people.iter().map(|(id, name)| person_picture(*id, name)).collect();
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        for person in shown_people {
-                            let chip = Chip::new(person).icon(icons::USER);
+                        for ((_, person), tex) in shown_people.iter().zip(&people_tex) {
+                            let chip = Chip::new(person).person(tex.as_ref());
                             let cw = chip.width(ui).min(w);
                             let (cr, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
                             chip.show_at(ui, cr);
@@ -1596,7 +1624,7 @@ mod tests {
                 };
                 let mut out = ctx.run_ui(input, |ui| {
                     let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-                    let _ = viewer.show(ui, &mut cx);
+                    let _ = viewer.show(ui, &mut cx, &mut |_, _| None);
                 });
                 out.textures_delta.clear();
             });
@@ -1628,7 +1656,7 @@ mod tests {
                     };
                     let mut o = ctx.run_ui(input, |ui| {
                         let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-                        let _ = viewer.show(ui, &mut cx);
+                        let _ = viewer.show(ui, &mut cx, &mut |_, _| None);
                     });
                     o.textures_delta.clear();
                     out = Some(o);

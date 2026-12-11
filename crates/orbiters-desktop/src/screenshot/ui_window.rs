@@ -144,7 +144,7 @@ pub(super) fn stage_gallery(ctx: &egui::Context, gallery: &mut crate::pages::gal
         gallery.stage_extra(entries(&dir));
         gallery.stage_made_up_only();
         gallery.stage_layout(GalleryLayout::Rows);
-        if name == "gallery-instance-pictures" {
+        if matches!(name, "gallery-instance-pictures" | "gallery-video-modal") {
             gallery.stage_instance_pictures(
                 world_thumb(ctx),
                 vec![

@@ -249,6 +249,7 @@ impl OverlaySide {
             }
             self.context.Flush();
         }
+        orbiters_openvr::calls::count(orbiters_openvr::calls::Call::Flush);
         self.signalled
     }
 

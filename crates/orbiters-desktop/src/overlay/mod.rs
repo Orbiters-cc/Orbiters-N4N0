@@ -548,6 +548,7 @@ impl Canvas {
     /// Runs egui layout and tessellation without invoking CPU rasterization (used by the Windows D3D11 sheet renderer).
     #[cfg(windows)]
     pub(crate) fn tessellate_frame(&mut self, time: f64, mut draw: impl FnMut(&egui::Painter)) -> TessellatedFrame {
+        crate::perf::egui_pass();
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(time), ..Default::default() };
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(self.zoom), ..Default::default() });
         let (restyle, size) = (self.restyle.filter(|_| !self.restyle_off), self.size);
@@ -595,6 +596,7 @@ impl Canvas {
     /// Paints a frame (RGBA, premultiplied, transparent where nothing was drawn): only what changed is painted again,
     /// and [`Canvas::damage`] says where.
     pub fn paint(&mut self, time: f64, draw: impl FnMut(&egui::Painter)) -> &[u8] {
+        crate::perf::egui_pass();
         #[cfg(test)] { self.direct_paints += 1; }
         let mut draw = draw;
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(time), ..Default::default() };
@@ -1321,6 +1323,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             if let Some(paint_took) = turn.sheet_presented {
                 meter.presented(Instant::now(), paint_took);
             }
+            let (passes, drawn) = orbit.take_drawn();
+            meter.drawn(passes, drawn, !turn.menus_up.is_empty());
             if turn.clicked {
                 sounds.click();
             }

@@ -98,6 +98,13 @@ pub fn elsewhere(part: Part, took: Duration) {
     ELSEWHERE[part as usize].fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
 }
 
+static EGUI_PASSES: AtomicU64 = AtomicU64::new(0);
+
+/// An egui pass of an overlay canvas (any part of the headset's or the desktop panels' pictures, on any thread of this process).
+pub fn egui_pass() {
+    EGUI_PASSES.fetch_add(1, Ordering::Relaxed);
+}
+
 static UPLOADS: AtomicU64 = AtomicU64::new(0);
 static UPLOAD_PIXELS: AtomicU64 = AtomicU64::new(0);
 
@@ -124,6 +131,13 @@ pub struct TurnMeter {
     frames: Vec<Frame>,
     refresh_hz: Option<f32>,
     headset: Option<String>,
+    /// SteamVR's calls counted when the window began ([`orbiters_openvr::calls`]), and this process's egui passes.
+    calls: [u64; orbiters_openvr::calls::Call::ALL.len()],
+    egui_passes: u64,
+    /// The menus' egui passes, the pictures each of their parts handed SteamVR, and the turns with a part of theirs up.
+    passes: u64,
+    drawn: std::collections::BTreeMap<String, u32>,
+    up_turns: u32,
     /// The current second, for the N4N0 page's Live view ([`live`]): fed by the same calls.
     live: live::LiveMeter,
 }
@@ -133,7 +147,34 @@ impl TurnMeter {
     const FRAMES_KEPT: usize = 2000;
 
     pub fn new(process: &'static str, now: Instant) -> Self {
-        Self { process, since: now, turns: 0, busy: Duration::ZERO, longest: Duration::ZERO, slow: 0, parts: [Duration::ZERO; Part::ALL.len()], uploads: uploads_now(), frames: Vec::new(), refresh_hz: None, headset: None, live: live::LiveMeter::new(now) }
+        Self {
+            process,
+            since: now,
+            turns: 0,
+            busy: Duration::ZERO,
+            longest: Duration::ZERO,
+            slow: 0,
+            parts: [Duration::ZERO; Part::ALL.len()],
+            uploads: uploads_now(),
+            frames: Vec::new(),
+            refresh_hz: None,
+            headset: None,
+            calls: orbiters_openvr::calls::now(),
+            egui_passes: EGUI_PASSES.load(Ordering::Relaxed),
+            passes: 0,
+            drawn: Default::default(),
+            up_turns: 0,
+            live: live::LiveMeter::new(now),
+        }
+    }
+
+    /// What the menus around VRChat's drew this turn ([`crate::overlay::orbit::vr::OrbitVr::take_drawn`]), and whether a part of theirs was up.
+    pub fn drawn(&mut self, passes: u64, zones: Vec<(String, u32)>, up: bool) {
+        self.passes += passes;
+        for (zone, n) in zones {
+            *self.drawn.entry(zone).or_default() += n;
+        }
+        self.up_turns += u32::from(up);
     }
 
     /// The headset's model, as SteamVR names it.
@@ -199,6 +240,14 @@ impl TurnMeter {
             headset: self.headset.clone(),
             vrchat,
             holds: Vec::new(),
+            calls: {
+                let now = orbiters_openvr::calls::now();
+                orbiters_openvr::calls::Call::ALL.iter().zip(now.iter().zip(self.calls.iter())).map(|(c, (n, was))| (c.key().to_string(), round2(n.wrapping_sub(*was) as f32 / seconds))).filter(|(_, n)| *n > 0.0).collect()
+            },
+            passes_per_s: round2(self.passes as f32 / seconds),
+            egui_passes_per_s: round2(EGUI_PASSES.load(Ordering::Relaxed).wrapping_sub(self.egui_passes) as f32 / seconds),
+            drawn: std::mem::take(&mut self.drawn).into_iter().map(|(zone, n)| (zone, round2(n as f32 / seconds))).collect(),
+            up_share: round2(self.up_turns as f32 / self.turns.max(1) as f32),
         };
         let live = std::mem::replace(&mut self.live, live::LiveMeter::new(now));
         *self = Self { refresh_hz: self.refresh_hz, headset: self.headset.take(), live, ..Self::new(self.process, now) };
@@ -240,6 +289,17 @@ pub struct ProcessTurns {
     pub vrchat: Option<Summary>,
     /// What its caches hold, each by its name, in megabytes (VR only).
     pub holds: Vec<(String, f32)>,
+    /// What this process asked of SteamVR a second, by kind ([`orbiters_openvr::calls::Call::key`]): pictures, show and hide, placement,
+    /// waits on the compositor's frame, uploads, renders and flushes of the overlays' graphics device, pose reads. Only kinds that happened.
+    pub calls: Vec<(String, f32)>,
+    /// The egui passes of the menus around VRChat's (their parts and pages), a second: none while what shows is at rest.
+    pub passes_per_s: f32,
+    /// Each part of those menus that handed SteamVR a new picture, and how many a second: what was drawn, by its name.
+    pub drawn: Vec<(String, f32)>,
+    /// The share of turns with a part of those menus up (shown, drawn or not).
+    pub up_share: f32,
+    /// Every egui pass of this process's overlay canvases a second (the menus', the tab's, the floating panel's, the lasers'...).
+    pub egui_passes_per_s: f32,
 }
 
 /// Bytes as the memory log has them.

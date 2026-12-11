@@ -39,6 +39,9 @@ pub struct Laser {
 struct Shown {
     device: u32,
     beam: Matrix34,
+    /// The dot's pose in the room (sent again only when it moved by more than a fifth of a millimetre or turned: a
+    /// still hand pointing at a still panel tells SteamVR nothing).
+    dot: Matrix34,
     aspect: f32,
     pressed: bool,
 }
@@ -114,7 +117,10 @@ impl Lasers {
         let mut dot = laser.surface;
         let at = space::add(laser.end, space::scale(normal, 0.002 * side));
         (0..3).for_each(|i| dot.m[i][3] = at[i]);
-        let _ = overlay.set_transform_absolute(self.dots[hand], &dot);
+        let send_dot = sends_dot(was.as_ref(), &dot);
+        if send_dot {
+            let _ = overlay.set_transform_absolute(self.dots[hand], &dot);
+        }
         if was.is_none() {
             let _ = overlay.show(self.beams[hand]);
             let _ = overlay.show(self.dots[hand]);
@@ -123,7 +129,11 @@ impl Lasers {
             Some(w) => (if send_beam { beam } else { w.beam }, if send_aspect { aspect } else { w.aspect }),
             None => (beam, aspect),
         };
-        self.shown[hand] = Some(Shown { device: laser.device, beam, aspect, pressed: laser.pressed });
+        let dot = match was {
+            Some(w) if !send_dot => w.dot,
+            _ => dot,
+        };
+        self.shown[hand] = Some(Shown { device: laser.device, beam, dot, aspect, pressed: laser.pressed });
     }
 
     /// The beam's and the dot's pictures, the same for both hands, painted whenever the accent changes.
@@ -137,6 +147,11 @@ impl Lasers {
             presenter.show(overlay, self.dots[hand], &dot_pixels, DOT_PX, DOT_PX);
         }
     }
+}
+
+/// Whether the dot's pose `dot` goes to SteamVR, given what it was last told.
+fn sends_dot(was: Option<&Shown>, dot: &Matrix34) -> bool {
+    was.is_none_or(|w| !space::near(dot, &w.dot, 0.0002, 0.00001))
 }
 
 /// The texel aspect that stretches the beam's picture to `length` metres at its width.
@@ -186,6 +201,18 @@ pub fn paint_dot_in(p: &egui::Painter, accent: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_still_dot_is_not_sent_again() {
+        let mut dot = Matrix34 { m: [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.2], [0.0, 0.0, 1.0, -0.5]] };
+        assert!(sends_dot(None, &dot), "the first pose is sent");
+        let shown = Shown { device: 1, beam: dot, dot, aspect: 1.0, pressed: false };
+        assert!(!sends_dot(Some(&shown), &dot), "the same pose is not sent again");
+        dot.m[0][3] += 0.0001;
+        assert!(!sends_dot(Some(&shown), &dot), "a tenth of a millimetre is not sent");
+        dot.m[0][3] += 0.0005;
+        assert!(sends_dot(Some(&shown), &dot), "a moved dot is sent");
+    }
 
     #[test]
     fn the_beam_stretches_to_its_length() {

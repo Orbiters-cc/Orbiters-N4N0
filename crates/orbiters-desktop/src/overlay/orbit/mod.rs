@@ -7904,9 +7904,10 @@ fn day_and_time(at: u64, now: u64) -> String {
 pub(super) fn corner_placed(facts: &Facts, back: Placed) -> Option<Placed> {
     let at = panels::corner_place(facts, back.logical().x)?;
     let raw = egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit);
-    let rect = if facts.desktop {
-        // Whole pixels on desktop so the layered window's integer origin/size matches `placed.rect` for hit testing.
-        egui::Rect::from_min_size(raw.min.round(), raw.size().ceil())
+    let rect = if back.center != egui::pos2(0.0, 0.0) {
+        // Whole pixels on screen (as `zones::place_in` does), so the layered window's integer origin and size
+        // match `placed.rect` for hit testing even when SteamVR is also running.
+        egui::Rect::from_min_max(raw.min.round(), raw.max.round())
     } else {
         raw
     };

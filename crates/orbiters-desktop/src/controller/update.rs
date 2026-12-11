@@ -428,6 +428,8 @@ impl Controller {
         // What is ready may not be any more (another channel, a withdrawal): it goes first.
         let settings = self.view().settings.clone();
         self.revalidate_ready(settings.update_channel.as_deref(), settings.development);
+        // Settings › About, Get every nightly: the newest nightly, not the one orbiters.cc offers everyone.
+        orbiters_update::set_every_nightly(settings.every_nightly);
         let ready = matches!(self.snapshot.locked().update.state, UpdateState::Ready { .. });
         let mut offered = Vec::new();
         let mut failure = None;

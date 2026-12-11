@@ -3,7 +3,7 @@
 //! `orbiters_core::http_tls` there); plain HTTP is allowed to this computer only (a test feed). The release is trusted
 //! for its signature, the setup for the size and SHA-256 the release gives.
 
-use crate::{feed, release_url, Artifact, Release, SignedRelease};
+use crate::{every_nightly, feed, offer_url, release_url, Artifact, Release, SignedRelease};
 use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -41,9 +41,20 @@ fn allowed(url: &str) -> bool {
     ["localhost", "127.0.0.1", "[::1]"].iter().any(|host| rest.strip_prefix(host).is_some_and(|after| after.is_empty() || after.starts_with([':', '/'])))
 }
 
-/// The current release of `channel` on [`feed`], once its signature checks out against `key`.
+/// The current release of `channel` on [`feed`], once its signature checks out against `key`: the one offered to every
+/// install, or the newest nightly once [`crate::set_every_nightly`].
 pub fn fetch_release(channel: &str, key: &[u8; 32]) -> anyhow::Result<Release> {
-    let url = release_url(&feed(), channel);
+    fetch_release_at(&offer_url(&feed(), channel, every_nightly()), channel, key)
+}
+
+/// The release of `channel` that [`feed`] offers every install, whatever [`crate::set_every_nightly`] says (`cargo xtask`
+/// saying what users get).
+pub fn fetch_offered_release(channel: &str, key: &[u8; 32]) -> anyhow::Result<Release> {
+    fetch_release_at(&release_url(&feed(), channel), channel, key)
+}
+
+fn fetch_release_at(url: &str, channel: &str, key: &[u8; 32]) -> anyhow::Result<Release> {
+    let url = url.to_string();
     anyhow::ensure!(allowed(&url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
     let response = agent().get(&url).header("Cache-Control", "no-cache").call().with_context(|| url.clone())?;
     let bytes = response.into_body().with_config().limit(MAX_RELEASE).read_to_vec().with_context(|| url.clone())?;
@@ -90,7 +101,7 @@ pub fn fetch_file(relative: &str) -> anyhow::Result<Option<Vec<u8>>> {
 /// A channel's release as [`fetch_release`] checks it, with the signed file it came in (kept with a download, so that the
 /// hand-over to the setup can check it again: review CH-02).
 pub fn fetch_signed_release(channel: &str, key: &[u8; 32]) -> anyhow::Result<(Release, SignedRelease)> {
-    let url = release_url(&feed(), channel);
+    let url = offer_url(&feed(), channel, every_nightly());
     anyhow::ensure!(allowed(&url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
     let response = agent().get(&url).header("Cache-Control", "no-cache").call().with_context(|| url.clone())?;
     let bytes = response.into_body().with_config().limit(MAX_RELEASE).read_to_vec().with_context(|| url.clone())?;
@@ -270,13 +281,28 @@ mod tests {
         };
         let signed = serde_json::to_vec(&SignedRelease::sign(&release, &private).unwrap()).unwrap();
         let feed_file: &'static str = format!("/desktop/{}stable.json", crate::PLATFORM_FOLDER).leak();
-        let base = serve(vec![(feed_file, signed), ("/desktop/1.2.3/OrbitersSetup-1.2.3.exe", setup.clone())]);
+        // The nightly channel as orbiters.cc serves it while the website holds installs on an older nightly: nightly.json
+        // is the held version's file, ?newest=1 the newest one's.
+        let nightly = |version: &str| Release { channel: crate::channels::NIGHTLY.into(), version: version.into(), ..release.clone() };
+        let (held, newest) = (nightly("1.2.4-nightly.2"), nightly("1.2.4-nightly.3"));
+        let held_file: &'static str = format!("/desktop/{}nightly.json", crate::PLATFORM_FOLDER).leak();
+        let newest_file: &'static str = format!("{held_file}?{}", crate::NEWEST_QUERY).leak();
+        let sign = |r: &Release| serde_json::to_vec(&SignedRelease::sign(r, &private).unwrap()).unwrap();
+        let base = serve(vec![(feed_file, signed), ("/desktop/1.2.3/OrbitersSetup-1.2.3.exe", setup.clone()), (held_file, sign(&held)), (newest_file, sign(&newest))]);
         // The only test here that reads the feed.
         std::env::set_var("ORBITERS_UPDATE_FEED", format!("{base}/desktop"));
 
         assert_eq!(fetch_release(STABLE, &public).unwrap(), release);
         let (_, stranger) = generate_key().unwrap();
         assert!(fetch_release(STABLE, &stranger).is_err(), "signed with another key");
+        // What every install is offered, and the newest nightly once asked for (the "Get every nightly" setting, xtask).
+        assert_eq!(fetch_release(crate::channels::NIGHTLY, &public).unwrap(), held);
+        crate::set_every_nightly(true);
+        assert_eq!(fetch_release(crate::channels::NIGHTLY, &public).unwrap(), newest);
+        assert_eq!(fetch_signed_release(crate::channels::NIGHTLY, &public).unwrap().0, newest);
+        assert_eq!(fetch_offered_release(crate::channels::NIGHTLY, &public).unwrap(), held);
+        assert_eq!(fetch_release(STABLE, &public).unwrap(), release, "stable has no choice made on the server");
+        crate::set_every_nightly(false);
 
         // A download cut short goes on from where it stopped.
         let dir = std::env::temp_dir().join(format!("orbiters-update-net-{}", std::process::id()));

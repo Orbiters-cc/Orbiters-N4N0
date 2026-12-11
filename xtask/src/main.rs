@@ -488,6 +488,9 @@ fn main() {
 }
 
 fn run_command(args: &[String]) -> anyhow::Result<()> {
+    // What is published is what xtask checks against (the version before, the one served back): the newest nightly, not
+    // the one the website may hold installs on (Admin → N4N0, "Nightly offered to users").
+    orbiters_update::set_every_nightly(true);
     command(args, &release_version)
 }
 

@@ -90,10 +90,11 @@ pub struct Published(Result<(), String>);
 
 impl Published {
     fn seen(version: &str, channel: &str, seen: anyhow::Result<Release>) -> Self {
-        let url = orbiters_update::release_url(&orbiters_update::feed(), channel);
+        let url = orbiters_update::offer_url(&orbiters_update::feed(), channel, orbiters_update::every_nightly());
         Self(match seen {
             Ok(seen) if seen.version == version => {
                 println!("\n{url} now serves {version} on {channel}.");
+                offered_now(version, channel);
                 Ok(())
             }
             Ok(seen) => Err(format!("{version} was put out, but {url} still serves {} on {channel} (a cache, or the folder is not the one served)", seen.version)),
@@ -103,6 +104,22 @@ impl Published {
 
     pub fn served(self) -> anyhow::Result<()> {
         self.0.map_err(anyhow::Error::msg)
+    }
+}
+
+/// Says which nightly installs are offered when the website holds them on another one than `version`, the newest (Admin →
+/// N4N0, "Nightly offered to users"): the release is out and listed there, and offered once chosen or set back to automatic.
+fn offered_now(version: &str, channel: &str) {
+    if channel != orbiters_update::channels::NIGHTLY {
+        return;
+    }
+    match key().and_then(|key| orbiters_update::net::fetch_offered_release(channel, &key)) {
+        Ok(offered) if offered.version != version => println!(
+            "Installs on nightly are held on {} (the website's Admin → N4N0, Nightly offered to users): {version} is listed there and offered once chosen, or with every new nightly again.",
+            offered.version
+        ),
+        Ok(_) => {}
+        Err(e) => println!("What installs on nightly are offered could not be read: {e:#}"),
     }
 }
 

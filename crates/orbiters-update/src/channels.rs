@@ -644,4 +644,46 @@ mod tests {
         assert!(SignedPolicy::open(&serde_json::to_vec(&release).unwrap(), &public).is_err());
         assert!(crate::SignedRelease::open(&bytes, &public, STABLE).is_err());
     }
+
+    /// The website can hold installs on an older nightly than the newest published (Admin → N4N0, "Nightly offered to
+    /// users"): orbiters.cc then answers `nightly.json` with that version's own kept release file, byte for byte as it was
+    /// signed (`<version>/nightly.json`), and `nightly.json?newest=1` with the newest. Here are those files as the server
+    /// sends them, read and chosen with the app's own code: an install on a newer nightly stays where it is (no older build,
+    /// no error), an older one takes the held version, withdrawals still hold, stable is not touched.
+    #[cfg(feature = "signing")]
+    #[test]
+    fn a_nightly_held_back_by_the_server_never_moves_an_install_backwards() {
+        let (private, public) = crate::generate_key().unwrap();
+        // What `cargo xtask dist` signs, and the bytes kept in `<feed>/<version>/nightly.json`.
+        let kept = |version: &str| serde_json::to_vec_pretty(&crate::SignedRelease::sign(&release(NIGHTLY, version, DATA_FORMAT), &private).unwrap()).unwrap();
+        let served = |bytes: Vec<u8>| crate::SignedRelease::open(&bytes, &public, NIGHTLY).unwrap();
+        let (n1, n2, n3, n4) = ("0.3.14-nightly.1", "0.3.14-nightly.2", "0.3.14-nightly.3", "0.3.14-nightly.4");
+        let stable = crate::SignedRelease::open(&serde_json::to_vec(&crate::SignedRelease::sign(&release(STABLE, "0.3.13", DATA_FORMAT), &private).unwrap()).unwrap(), &public, STABLE).unwrap();
+        let p = policy(NIGHTLY, &[]);
+        // Held on n2 while n3 and n4 are published: nightly.json is n2's kept file.
+        let offered = [served(kept(n2)), stable.clone()];
+        assert_eq!(choose(NIGHTLY, n1, DATA_FORMAT, &offered, &p), Choice::Update(offered[0].clone()), "an older install takes the held version");
+        assert_eq!(choose(NIGHTLY, n2, DATA_FORMAT, &offered, &p), Choice::Stay);
+        for newer in [n3, n4] {
+            assert_eq!(choose(NIGHTLY, newer, DATA_FORMAT, &offered, &p), Choice::Stay, "{newer} stays: no older build is offered");
+            let at = Install { current: newer, format: DATA_FORMAT, channel: NIGHTLY, chosen: true, policy: &p };
+            assert!(authorize(&offered[0], Purpose::Update, &at).is_err(), "nor installed if it were downloaded");
+        }
+        // Even when the held build keeps an older data format than the install's: it stays, without a refusal to show.
+        let older_format = [served(serde_json::to_vec(&crate::SignedRelease::sign(&release(NIGHTLY, n2, DATA_FORMAT - 1), &private).unwrap()).unwrap())];
+        assert_eq!(choose(NIGHTLY, n4, DATA_FORMAT, &older_format, &p), Choice::Stay);
+        // "Get every nightly": nightly.json?newest=1 is the newest one's file.
+        assert_eq!(choose(NIGHTLY, n2, DATA_FORMAT, &[served(kept(n4)), stable.clone()], &p), Choice::Update(served(kept(n4))));
+        // The held version withdrawn: nobody takes it.
+        let withdrawn = policy(NIGHTLY, &[n2]);
+        assert_eq!(choose(NIGHTLY, n1, DATA_FORMAT, &offered, &withdrawn), Choice::Stay);
+        // Installs of a withdrawn n4 go back to the build the signed policy names once the website offers that build.
+        let rollback = back(policy(NIGHTLY, &[n4]), n4, n3);
+        assert_eq!(choose(NIGHTLY, n4, DATA_FORMAT, &[served(kept(n3)), stable.clone()], &rollback), Choice::Rollback(served(kept(n3))));
+        assert_eq!(choose(NIGHTLY, n4, DATA_FORMAT, &offered, &rollback), Choice::Stay, "held on another build: nothing older than the policy names");
+        // Stable installs never read nightly.json: the hold changes nothing for them.
+        assert_eq!(feeds_of(STABLE), &[STABLE]);
+        assert_eq!(choose(STABLE, "0.3.12", DATA_FORMAT, &[offered[0].clone(), stable.clone()], &p), Choice::Update(stable.clone()));
+        assert_eq!(choose(STABLE, "0.3.13", DATA_FORMAT, &[served(kept(n4)), stable], &p), Choice::Stay);
+    }
 }

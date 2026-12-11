@@ -3095,6 +3095,28 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             library: None,
         });
     }
+    // Batch 1212: Settings, About, "Get every nightly" on an installed app of the nightly channel, off and on.
+    for (name, on) in [("settings-every-nightly", false), ("settings-every-nightly-on", true)] {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        snapshot.update.enabled = true;
+        snapshot.update.channel = orbiters_update::channels::NIGHTLY.into();
+        snapshot.update.chosen = true;
+        snapshot.settings.every_nightly = on;
+        scenarios.push(Scenario {
+            name,
+            page: Page::Settings,
+            snapshot,
+            frames: 170,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Batch 1208: the Footprint card's switches and the Live card's graphs.
     usage_live::append(&mut scenarios);
     // Batch 1210: Avatar state renamed section, detected locomotion system, and "Keep my pose when I change avatar".
@@ -3634,6 +3656,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         // Settings opened on About's Uninstall row (batch 1203 A); in the second, its button pressed where it was drawn.
         if sc.name.starts_with("settings-uninstall") && f == 10 {
             app.open_settings("app.uninstall", t);
+        }
+        if sc.name.starts_with("settings-every-nightly") && f == 10 {
+            app.open_settings("app.every_nightly", t);
         }
         if sc.name.starts_with("settings-uninstall-dialog") {
             if f == 0 {

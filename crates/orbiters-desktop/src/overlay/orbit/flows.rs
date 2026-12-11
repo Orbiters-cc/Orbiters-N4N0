@@ -4904,3 +4904,128 @@ fn the_avatar_state_sheet_empty_save_and_keep_pose_switch_stay_in_sync() {
     person.turns(2);
     assert_eq!(person.panels.stage.host.menu.page, orbiters_n4n0_core::menu::Page::NewState);
 }
+
+
+/// The states a person leaves the menus in without touching them (batch 1212): nothing up, VRChat's Quick Menu with our side tiles, the wheel, and a page open
+/// beside the side tiles (All tools, Photos & captures, N4N0's YouTube page).
+const LEFT_AT_REST: [(&str, Option<Around>, Option<Action>); 6] = [
+    ("nothing up", None, None),
+    ("the Quick Menu's side tiles", Some(Around::QuickMenu), None),
+    ("the wheel", Some(Around::Wheel), None),
+    ("All tools beside the side tiles", Some(Around::QuickMenu), Some(Action::All)),
+    ("Photos & captures beside the side tiles", Some(Around::QuickMenu), Some(Action::Pictures)),
+    ("YouTube beside the side tiles", Some(Around::QuickMenu), Some(Action::Page(Target::YouTube))),
+];
+
+/// Batch 1212 (an idle panel costs the headset nothing): with every part up at rest, turn after turn of the overlay's loop (the panels' own turn, as `vr.rs`
+/// takes it, the page worker's way and the processor's) runs no egui pass and hands SteamVR no picture, while the service publishes its state anew each turn
+/// (a fresh snapshot whose menus' facts did not change, as VRChat's wrists and OSC move it many times a second). Each picture handed over is
+/// `SetOverlayTexture` for the compositor and a copy and a flush on our device: at the headset's rate, for nothing seen to change, that is what must never
+/// come back.
+#[test]
+fn an_idle_menu_draws_nothing_and_hands_steamvr_nothing() {
+    const IDLE_TURNS: usize = 300;
+    for worker in [false, true] {
+        for (name, around, page) in LEFT_AT_REST {
+            let mut person = Person::new();
+            person.panels.stage.async_pages = worker;
+            person.around = around;
+            person.turns(3);
+            if let Some(page) = page {
+                person.press(page);
+            }
+            // A first reading of what Orbiters uses (the pill over a sheet comes with it), in before counting starts.
+            let mut published = (*person.snap).clone();
+            published.n4n0.resources = usage(0);
+            person.snap = Arc::new(published);
+            person.turns_until_at_rest(name);
+            // What arrives late (the gallery's pictures, a worker's last part) is in before counting starts.
+            let began = Instant::now();
+            while person.panels.stage.painter.busy() {
+                assert!(began.elapsed() < AT_REST_HANG, "{name}: the page worker never went idle");
+                std::thread::sleep(Duration::from_millis(2));
+                person.turn();
+            }
+            person.turns(20);
+            person.panels.drawn.take();
+            let mut handed: Vec<Zone> = Vec::new();
+            for i in 0..IDLE_TURNS {
+                let mut published = (*person.snap).clone();
+                published.vrchat_wrists_ns = [i as u64 + 1; 2];
+                published.vrchat_world_moved_ns = i as u64 + 1;
+                // What Orbiters uses, read about every second and never quite the same, though the pill over a sheet says the
+                // same whole percents (b1212: with the side tiles up, every reading painted every part again, to the same pixels).
+                published.n4n0.resources = usage(i);
+                person.snap = Arc::new(published);
+                std::thread::sleep(Duration::from_micros(200));
+                handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).into_iter().map(|(zone, _, _)| zone));
+            }
+            let passes = person.panels.drawn.take();
+            assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}");
+            assert!(!person.panels.animating(), "{name}: nothing moves, so the loop is not paced as if it did");
+        }
+    }
+}
+
+/// What Orbiters uses, at reading `i`: never quite the same, though the usage pill over a sheet says the same whole percents.
+fn usage(i: usize) -> orbiters_core::slice::Slice<Vec<orbiters_n4n0::status::ProcessUsage>> {
+    orbiters_core::slice::Slice::new(vec![orbiters_n4n0::status::ProcessUsage {
+        name: "Orbiters - N4N0".into(),
+        cpu_percent: (3.0 + (i % 7) as f32 * 0.05) * crate::perf::cores(),
+        memory_mb: 180.0 + i as f32,
+        gpu_percent: Some(0.6 + (i % 5) as f32 * 0.05),
+        ..Default::default()
+    }])
+}
+
+/// Batch 1212, the other half: what a person sees change reaches the headset at once. A laser coming onto a side tile lights it in the next turn's picture
+/// (processor's way), or in the turn the page worker hands its picture back, with no turn between (worker's way); each part it changed drawn, and those parts alone.
+#[test]
+fn a_visible_change_reaches_steamvr_on_the_next_turn() {
+    for worker in [false, true] {
+        let mut person = Person::new();
+        person.panels.stage.async_pages = worker;
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.turns_until_at_rest("the side tiles");
+        let began = Instant::now();
+        while person.panels.stage.painter.busy() {
+            assert!(began.elapsed() < AT_REST_HANG, "the page worker never went idle");
+            std::thread::sleep(Duration::from_millis(2));
+            person.turn();
+        }
+        person.turns(5);
+        person.panels.drawn.take();
+        let (part, at) = person.find(Action::Pictures).expect("the side tiles' Photos & captures");
+        let zone = person.panels.all().nth(part).map(|p| p.zone).unwrap();
+        person.panels.hover(Some((part, at)));
+        let mut turns = 0;
+        let mut handed = Vec::new();
+        let handed = loop {
+            handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0));
+            turns += 1;
+            if handed.iter().any(|(z, _, _)| *z == zone) {
+                break handed;
+            }
+            assert!(worker, "the processor's way: in the very next turn");
+            // The worker's way: only while the worker paints it, never a turn after it is done.
+            let began = Instant::now();
+            while person.panels.stage.painter.paint_pending() && began.elapsed() < AT_REST_HANG {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            assert!(turns <= 2, "the worker had its picture and the next turn did not hand it over ({turns} turns)");
+        };
+        // The lit tile, and the caption that names what is pointed at: what changed on screen, nothing else.
+        let zones: Vec<_> = handed.iter().map(|(z, _, _)| *z).collect();
+        assert!(zones.contains(&zone), "page worker {worker}: the lit tile is handed over: {zones:?}");
+        assert!(zones.iter().all(|z| *z == zone || *z == Zone::QmCaption), "page worker {worker}: only what changed: {zones:?}");
+        for (z, _, changed) in &handed {
+            assert!(changed[2] > changed[0] && changed[3] > changed[1], "a part of {z:?} changed: {changed:?}");
+        }
+        let passes = person.panels.drawn.take();
+        assert!(passes >= zones.len() as u64, "page worker {worker}: each handed part was drawn ({passes} passes)");
+        // And once lit, nothing more: no pass, no picture.
+        let after: usize = (0..50).map(|_| turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).len()).sum();
+        assert_eq!((after, person.panels.drawn.take()), (0, 0), "page worker {worker}: lit, then at rest");
+    }
+}

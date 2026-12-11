@@ -4035,6 +4035,8 @@ pub fn compose_sheet(back: &[u8], back_px: [u32; 2], page: &[u8], page_px: [u32;
 pub struct OrbitVr {
     key: String,
     panels: Panels,
+    /// The pictures each part handed SteamVR since the performance record last took them ([`OrbitVr::take_drawn`]).
+    handed: HashMap<Zone, u32>,
     tune: Tune,
     tune_seen: Option<std::time::SystemTime>,
     tune_read: Instant,
@@ -4263,6 +4265,7 @@ impl OrbitVr {
         Ok(Self {
             key: format!("{key}.orbit"),
             panels: Panels::new(backend, 2.0, true).with_page_worker(),
+            handed: Default::default(),
             tune: Tune::read().unwrap_or_default(),
             tune_seen: None,
             tune_read: now,
@@ -4542,6 +4545,14 @@ impl OrbitVr {
     /// Whether the camera scanner is active for this turn.
     pub fn qr_scanning(&self) -> bool {
         self.panels.facts.camera.qr != super::panels::CameraQr::Off
+    }
+
+    /// What was drawn since the last take, for the performance record: the egui passes of the parts and pages, and each part that handed SteamVR a
+    /// new picture with how many. Both nothing while what shows is at rest.
+    pub fn take_drawn(&mut self) -> (u64, Vec<(String, u32)>) {
+        let mut zones: Vec<(String, u32)> = std::mem::take(&mut self.handed).into_iter().map(|(zone, n)| (format!("{zone:?}"), n)).collect();
+        zones.sort();
+        (self.panels.drawn.take(), zones)
     }
 
     /// The page painter panicked too often: the session is to end (verify2).
@@ -5782,7 +5793,7 @@ impl OrbitVr {
             if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
                 let sheet_began = Instant::now();
                 let mut not_shown = Vec::new();
-                let (handles, refused, key) = (&mut self.handles, &mut self.refused, &self.key);
+                let (handles, refused, key, handed) = (&mut self.handles, &mut self.refused, &self.key, &mut self.handed);
                 let painted = self.panels.paint_vr_gpu(
                     cx.snap,
                     top,
@@ -5790,6 +5801,7 @@ impl OrbitVr {
                         if matches!(panel.zone, Zone::SheetBack | Zone::Takeover) {
                             return;
                         }
+                        *handed.entry(panel.zone).or_default() += 1;
                         let handle = part_handle(&mut *handles, &mut *refused, overlay, key, panel.zone, &mut short);
                         if handle == 0 || !presenter.show_part(overlay, handle, panel.pixels(), panel.px[0], panel.px[1], changed) {
                             not_shown.push(panel.zone);
@@ -5815,6 +5827,7 @@ impl OrbitVr {
                                     gpu.compose_vr_sheet(dst, compose_top)
                                 }) == Some(true);
                             self.sheet_unshown = !shown;
+                            *self.handed.entry(Zone::SheetBack).or_default() += 1;
                             if shown {
                                 sheet_presented = Some(sheet_began.elapsed());
                             }
@@ -5839,7 +5852,7 @@ impl OrbitVr {
         }
 
         if !handled_by_gpu {
-            let (handles, refused, key) = (&mut self.handles, &mut self.refused, &self.key);
+            let (handles, refused, key, handed) = (&mut self.handles, &mut self.refused, &self.key, &mut self.handed);
             let worker_sheet = self.panels.stage.async_pages && page_at.is_some();
             let sheet = &mut self.sheet;
             let mut not_shown = Vec::new();
@@ -5856,6 +5869,7 @@ impl OrbitVr {
                 // A newly opened sheet gets its back on the next layout turn; wait for that
                 // rather than submitting its page as a second, overlapping overlay.
                 if panel.zone == Zone::Takeover { return; }
+                *handed.entry(panel.zone).or_default() += 1;
                 let handle = part_handle(&mut *handles, &mut *refused, overlay, key, panel.zone, &mut short);
                 if handle == 0 || !presenter.show_part(overlay, handle, panel.pixels(), panel.px[0], panel.px[1], changed) {
                     not_shown.push(panel.zone);
@@ -5872,6 +5886,7 @@ impl OrbitVr {
             }
             if let Some(changed) = self.sheet.changed.take() {
                 let handle = part_handle(&mut self.handles, &mut self.refused, overlay, &self.key, Zone::SheetBack, &mut short);
+                *self.handed.entry(Zone::SheetBack).or_default() += 1;
                 let shown = handle != 0 && presenter.show_part(overlay, handle, self.sheet.pixels(), self.sheet.px[0], self.sheet.px[1], changed);
                 // Not taken: what changed is kept and handed over again next turn, and until it shows the sheet takes no press (its
                 // controls are the new picture's, what shows is the old one: verify2).

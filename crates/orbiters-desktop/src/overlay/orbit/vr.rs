@@ -1621,6 +1621,28 @@ fn parts_feed() -> Option<&'static std::net::UdpSocket> {
     .as_ref()
 }
 
+/// Where a build the VR sandbox started listens for presses (batch 1213): the sandbox's emulated laser cannot press our own parts
+/// (b1212 ui-verify, about 30 aims), so a test names one instead. A datagram is an item's action as `{:?}` writes it (`Hide`,
+/// `VideoDrop(0)`); a name not shown writes every shown part to `vr-test.log`. No other build binds it.
+pub const SANDBOX_PRESS_PORT: u16 = 47632;
+
+fn sandbox_press_asked() -> Option<String> {
+    static INLET: std::sync::OnceLock<Option<std::net::UdpSocket>> = std::sync::OnceLock::new();
+    let socket = INLET
+        .get_or_init(|| {
+            crate::steamvr_start::sandbox_test_app()
+                .then(|| std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, SANDBOX_PRESS_PORT)).ok())
+                .flatten()
+                .inspect(|s| {
+                    let _ = s.set_nonblocking(true);
+                })
+        })
+        .as_ref()?;
+    let mut buf = [0u8; 256];
+    let (n, _) = socket.recv_from(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf[..n]).trim().to_owned())
+}
+
 fn parts_line_every() -> Duration {
     static SANDBOX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *SANDBOX.get_or_init(crate::steamvr_start::sandbox_test_app) { PARTS_LINE_EVERY_SANDBOX } else { PARTS_LINE_EVERY }
@@ -2143,6 +2165,23 @@ fn camera_takeover_view(turn: &mut Turn, menu_view: &mut bool, held: bool) {
 }
 
 impl OrbitVr {
+    /// A press of the VR sandbox's inlet ([`SANDBOX_PRESS_PORT`]): the first shown item whose action reads `name`, at its middle.
+    fn sandbox_press(&mut self, name: &str, snap: &Snapshot) -> bool {
+        let found = self.panels.all().enumerate().find_map(|(i, p)| {
+            p.items.iter().find(|item| format!("{:?}", item.action) == name).map(|item| (i, p.zone, item.rect.center()))
+        });
+        let Some((panel, zone, at)) = found else {
+            let shown: Vec<String> = self.panels.all().flat_map(|p| p.items.iter().map(move |item| format!("{:?}:{:?}", p.zone, item.action))).collect();
+            super::super::vr_log::line(&format!("sandbox press: {name} is not shown; shown: {}", shown.join(" "))); // i18n: not shown (a log's line)
+            return false;
+        };
+        self.panels.hover(Some((panel, at)));
+        let pressed = self.panels.press(snap);
+        self.panels.release();
+        super::super::vr_log::line(&format!("sandbox press: {name} on {zone:?} at ({:.0}, {:.0}), {}", at.x, at.y, if pressed.clicked { "taken" } else { "nothing under it" })); // i18n: not shown (a log's line)
+        pressed.clicked
+    }
+
     /// Called for tracking-space resets and device-role changes, including while the camera is closed.
     pub fn invalidate_camera_tracking(&mut self) {
         self.camera_reopen.invalidate();
@@ -5437,6 +5476,10 @@ impl OrbitVr {
         }
         let mut turn = Turn::default();
         turn.stick_spots = stick_spots;
+        // The VR sandbox's press inlet (`SANDBOX_PRESS_PORT`): a part named by a datagram is pressed as a laser would.
+        if let Some(name) = sandbox_press_asked() {
+            turn.clicked |= self.sandbox_press(&name, cx.snap);
+        }
         // A stick taken on the carousel flips its captures, side to side (its up and down does nothing there).
         if cx.input_read {
             let taken = cx.actions.sticks_taken();

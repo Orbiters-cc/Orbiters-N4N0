@@ -258,10 +258,11 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
                         .or_else(|| cx.snap.social.heatmap(crate::ipc::PresenceSurface::Desktop))
                         .filter(|h| h.person == friend.id && h.period == selected_period)
                         .cloned();
-                    let hm_h = crate::presence_heatmap_ui::modal_card_height(hm.as_ref());
+                    let hm_h = crate::presence_heatmap_ui::modal_card_height(hm.as_ref(), ui.available_width());
+                    let now_unix = state.now();
                     let mut picked_period = None;
                     section(ui, hm_h, &mut |ui, r| {
-                        if let Some(p) = crate::presence_heatmap_ui::show_modal_card(ui, r, hm.as_ref(), selected_period) {
+                        if let Some(p) = crate::presence_heatmap_ui::show_modal_card(ui, r, hm.as_ref(), selected_period, now_unix) {
                             picked_period = Some(p);
                         }
                     });

@@ -4633,7 +4633,7 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
     }
     if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() && !facts.social_picking {
         let track = filter_track();
-        p.tile_filled(track, look::radius(track.height() / 2.0), look::tile());
+        draw_segmented_track(p, track);
         p.text(pos2(track.left() - 10.0, track.center().y), Align2::RIGHT_CENTER, tr_ctx("gallery filter", "Show"), look::font(17.5, weight::MEDIUM), look::muted());
         let line = track.left() - 62.0;
         p.line_segment([pos2(line, track.top() + 6.0), pos2(line, track.bottom() - 6.0)], Stroke::new(1.5, Color32::from_white_alpha(44)));
@@ -6573,13 +6573,33 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::Filter(filter) => {
             let on = facts.gallery_filter == filter;
-            // As the world lists' choice is shown.
-            let fill = if on { Color32::WHITE } else if hovered { look::tile_hover() } else { theme::alpha(look::tile(), 0.7) };
-            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
             let words = if filter == GalleryFilter::All { tr_ctx("gallery filter", "All") } else { tr("Only 3D") };
-            p.text(rect.center(), Align2::CENTER_CENTER, words, look::font(15.0, weight::SEMIBOLD), if on { theme::ink_900() } else { look::label() });
+            draw_segmented_option(p, rect, words, look::font(15.0, weight::SEMIBOLD), on, hovered);
         }
     }
+}
+
+/// The overlay's pill track behind a segmented selector (shared by Pictures' filter and Social's period selector).
+pub(super) fn draw_segmented_track(p: &Painter, track: Rect) {
+    p.tile_filled(track, look::radius(track.height() / 2.0), look::tile());
+}
+
+/// One segment inside [`draw_segmented_track`]: white pill with dark ink when selected, hover tile under the pointer,
+/// plain track otherwise.
+pub(super) fn draw_segmented_option(p: &Painter, rect: Rect, label: &str, font: FontId, on: bool, hovered: bool) {
+    if on {
+        p.tile_filled(rect, look::radius(rect.height() / 2.0), Color32::WHITE);
+    } else if hovered {
+        p.tile_filled(rect, look::radius(rect.height() / 2.0), look::tile_hover());
+    }
+    let ink = if on {
+        theme::ink_900()
+    } else if hovered {
+        look::label()
+    } else {
+        look::muted()
+    };
+    p.text(rect.center(), Align2::CENTER_CENTER, fit(p, label, &font, (rect.width() - 8.0).max(8.0)), font, ink);
 }
 
 /// A tile beside VRChat's camera: solid, as the wing's are in a headset; lit in its colour while what it started runs; greyed when it cannot work.

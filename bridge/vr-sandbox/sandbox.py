@@ -914,12 +914,31 @@ def restore_contents(j):
         try:atomic_json(copy,{k:v for k,v in j.items() if k!='token'})   # the folder says it was restored (prune_backups)
         except OSError:pass
     if j.get('app_restore_exe'):
-        args=[j['app_restore_exe']]+([] if j.get('app_was_visible') else ['--hidden'])
-        subprocess.Popen(args,creationflags=subprocess.CREATE_NO_WINDOW)
+        for args in restart_commands(j):
+            subprocess.Popen(args,creationflags=subprocess.CREATE_NO_WINDOW)
+            time.sleep(2)   # `--show` asks the service just started
     # Do not release somebody else's lock.
     if LOCK.exists() and json.loads(LOCK.read_text())['session'] == j['session']:
         LOCK.unlink()
     return {'restored': True, 'verified_files': len(j['files']), 'leftover_dead_pids': warnings, 'client_files': clients, 'kept': kept, 'vrchat_window': window}
+
+def service_args(cmdlines):
+    """The installed service's own arguments among its processes' command lines (its `--window`/`--overlay`/`--orbit-desktop`
+    children left out), or None. A plain start opens its window and `--hidden` does not, and an update's relaunch keeps
+    whichever it was (relaunch.rs): the restore starts it exactly so (2026-12-10: it came back `--hidden`, started plainly before)."""
+    for cmd in cmdlines:
+        args=list(cmd[1:])
+        if not any(a in args for a in ('--window','--overlay','--orbit-desktop')):return args
+    return None
+
+def restart_commands(j):
+    """What restore runs to start the person's app again: the service with its recorded arguments, then `--show` where its
+    window was open and those arguments hide it. A journal from before `app_restore_args`: the earlier rule."""
+    exe=j['app_restore_exe'];recorded=j.get('app_restore_args')
+    if not isinstance(recorded,list):return [[exe]+([] if j.get('app_was_visible') else ['--hidden'])]
+    commands=[[exe]+recorded]
+    if j.get('app_was_visible') and '--hidden' in recorded:commands.append([exe,'--show'])
+    return commands
 
 def note_unrestored(session, why, by):
     """A dead session could not be restored: a dated line in orphan.log and RESTORE-NEEDED.txt saying why and what heals
@@ -1216,8 +1235,12 @@ class Session:
                 if p.info['name']==install.name and Path(p.exe()).resolve()==install.resolve():previous.append(p)
             except psutil.Error:pass
         visible=any('--window' in p.cmdline() for p in previous if p.is_running())
-        # Restarted at the end only if it was running now.
-        self.j.update(app_restore_exe=str(install) if previous else None,app_was_visible=visible)
+        cmdlines=[]
+        for p in previous:
+            try:cmdlines.append(p.cmdline())
+            except psutil.Error:pass
+        # Restarted at the end only if it was running now, with the service's own arguments (service_args).
+        self.j.update(app_restore_exe=str(install) if previous else None,app_was_visible=visible,app_restore_args=service_args(cmdlines))
         atomic_json(JOURNAL,self.j)
         # --quit only signals the service. Wait for its existing processes to exit before anything else, or
         # single-instance arbitration can silently discard a test program while the installed one shuts down.

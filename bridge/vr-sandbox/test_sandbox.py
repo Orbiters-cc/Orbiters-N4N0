@@ -8,6 +8,24 @@ from unittest.mock import patch
 import sandbox_testbase  # first: every machine path into a temp folder
 import sandbox
 
+class RestartTests(unittest.TestCase):
+    EXE='C:/P/orbiters-desktop.exe'
+    def test_the_service_comes_back_with_its_own_arguments(self):
+        plain=sandbox.service_args([[self.EXE,'--window','--parent','4'],[self.EXE]])
+        self.assertEqual(plain,[])
+        self.assertEqual(sandbox.restart_commands({'app_restore_exe':self.EXE,'app_restore_args':plain,'app_was_visible':False}),[[self.EXE]])
+        hidden=sandbox.service_args([[self.EXE,'--hidden']])
+        self.assertEqual(sandbox.restart_commands({'app_restore_exe':self.EXE,'app_restore_args':hidden,'app_was_visible':False}),[[self.EXE,'--hidden']])
+
+    def test_a_hidden_service_with_its_window_open_gets_its_window_back(self):
+        j={'app_restore_exe':self.EXE,'app_restore_args':['--hidden'],'app_was_visible':True}
+        self.assertEqual(sandbox.restart_commands(j),[[self.EXE,'--hidden'],[self.EXE,'--show']])
+
+    def test_a_journal_without_recorded_arguments_keeps_the_earlier_rule(self):
+        self.assertEqual(sandbox.restart_commands({'app_restore_exe':self.EXE,'app_was_visible':False}),[[self.EXE,'--hidden']])
+        self.assertEqual(sandbox.restart_commands({'app_restore_exe':self.EXE,'app_was_visible':True}),[[self.EXE]])
+        self.assertIsNone(sandbox.service_args([[self.EXE,'--window']]))
+
 class JournalTests(unittest.TestCase):
     def test_temporary_windows_reader_does_not_abort_the_session(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -87,13 +87,23 @@ fn left(row: &Row) -> f32 {
 /// The names' room: up to the RAM column.
 const NAME_RIGHT: f32 = COLUMNS[0] - 110.0;
 const OFF_W: f32 = 112.0;
-const OFF_H: f32 = 30.0;
+const OFF_H: f32 = 26.0;
+/// The reason line's font, and the gap between it and its Turn off.
+fn note_font() -> egui::FontId {
+    look::font(13.5, weight::MEDIUM)
+}
+const OFF_GAP: f32 = 12.0;
 
-/// The Turn off beside a reason line: on its line, at the end of the names' room.
+/// The reason line's room: the whole line under the row's figures (they are on the name's line), its Turn off after it.
+fn note_room(row: &Row) -> f32 {
+    1024.0 - X - left(row) - if row.off.is_some() { OFF_W + OFF_GAP } else { 0.0 }
+}
+
+/// The Turn off beside a reason line: on its line, right after its words (as long as they are, in the language now).
 fn off_rect(row: &Row, at: &Placed) -> Rect {
-    let _ = row;
-    let line = at.mid(true) + 19.0;
-    r(NAME_RIGHT - OFF_W, line - OFF_H / 2.0, OFF_W, OFF_H)
+    let line = at.mid(true) + 20.0;
+    let words = row.note.as_deref().map_or(0.0, |n| super::measure(n, &note_font()).min(note_room(row)));
+    r(left(row) + words + OFF_GAP, line - OFF_H / 2.0, OFF_W, OFF_H)
 }
 
 /// Its presses: a Turn off per row whose reason line names what can be turned off.
@@ -148,10 +158,9 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
         let name = if row.part { look::font(16.0, weight::MEDIUM) } else { look::font(18.0, weight::SEMIBOLD) };
         p.text(pos2(left, mid), Align2::LEFT_CENTER, fit(p, &row.name, &name, name_w), name, if row.part { look::muted() } else { look::label() });
         if let Some(note) = &row.note {
-            let small = look::font(13.5, weight::MEDIUM);
-            // Its Turn off right after it, on its line ([`items`]).
-            let room = if row.off.is_some() { off_rect(row, &at).left() - 12.0 - left } else { name_w };
-            p.text(pos2(left, off_rect(row, &at).center().y), Align2::LEFT_CENTER, fit(p, note, &small, room), small, theme::WARN);
+            let small = note_font();
+            // Its whole line under the figures, its Turn off right after it ([`items`]).
+            p.text(pos2(left, at.mid(true) + 20.0), Align2::LEFT_CENTER, fit(p, note, &small, note_room(row)), small, theme::WARN);
         }
         let value = look::font(if row.part { 15.0 } else { 16.5 }, weight::SEMIBOLD);
         for (text, x) in [&row.ram, &row.cpu, &row.gpu, &row.vram, &row.shared].into_iter().zip(COLUMNS) {
@@ -173,5 +182,25 @@ mod tests {
     #[test]
     fn its_columns_stay_on_the_page() {
         assert!(COLUMNS.windows(2).all(|w| w[0] < w[1]) && COLUMNS[4] <= 1024.0 && COLUMNS[0] - 110.0 - X > 300.0);
+    }
+
+    /// Batch 1213: each reason line is whole in every language, its Turn off right after its words on the same line, inside the
+    /// page, under the row's figures and clear of them.
+    #[test]
+    fn each_turn_off_sits_right_after_its_whole_reason_line() {
+        use crate::footprint_view::{TurnOff, SPEECH_LOADED, TRANSLATION_LOADED};
+        for lang in [orbiters_i18n::Language::En, orbiters_i18n::Language::Es, orbiters_i18n::Language::Fr, orbiters_i18n::Language::Ja, orbiters_i18n::Language::PtBr] {
+            orbiters_i18n::set_language(lang);
+            let row = |note: &str, off| Row { name: "x".into(), note: Some(tr(note).to_string()), off: Some(off), part: true, ..Default::default() };
+            let rows = vec![row(TRANSLATION_LOADED, TurnOff::Translation), row(SPEECH_LOADED, TurnOff::Speech)];
+            for (row, at) in rows.iter().zip(placed(&rows)) {
+                let b = off_rect(row, &at);
+                let words = super::super::measure(row.note.as_deref().unwrap(), &note_font());
+                assert!(words <= note_room(row), "{lang:?}: {:?} is whole", row.note);
+                assert!((b.left() - (left(row) + words + OFF_GAP)).abs() < 0.5, "{lang:?}: right after its words");
+                assert!(b.right() <= 1024.0 - X && b.top() >= at.mid(true) + 6.0 && b.bottom() <= at.top + at.tall, "{lang:?}: inside its row, under the figures: {b:?}");
+            }
+        }
+        orbiters_i18n::set_language(orbiters_i18n::Language::En);
     }
 }

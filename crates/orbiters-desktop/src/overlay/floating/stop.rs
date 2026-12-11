@@ -16,8 +16,8 @@ use orbiters_ui::{icons, widgets};
 
 /// What it says.
 pub const WORDS: &str = orbiters_i18n::mark("Stop translating");
-/// Its size in the play space and its picture's: about 9° wide at its distance, a laser's easy mark.
-pub const WIDTH_M: f32 = 0.17;
+/// Its size in the play space and its picture's: about 11° wide at its distance, a laser's easy mark.
+pub const WIDTH_M: f32 = 0.22;
 pub const PX: [u32; 2] = [440, 96];
 /// How far before the eyes, and how far over their line (radians): near the top of a headset's view, clear of its edge.
 pub const DISTANCE_M: f32 = 1.1;

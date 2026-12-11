@@ -809,10 +809,7 @@ impl VideoViewer {
 
             // Centered play disc while paused — hidden during Edit mode so it never obscures the crop preview.
             if !self.state.playing && !self.edit_open && can_play {
-                let c = fit.center();
-                ui.painter().circle_filled(c, 28.0, Color32::from_black_alpha(150));
-                ui.painter().circle_stroke(c, 28.0, Stroke::new(1.5, theme::white(0.28)));
-                widgets::icon(ui.painter(), c + vec2(2.0, 0.0), icons::PLAY, 22.0, Color32::WHITE);
+                super::gallery::paint_play_badge(ui.painter(), fit, 28.0, 0.0);
             }
         } else {
             widgets::text(

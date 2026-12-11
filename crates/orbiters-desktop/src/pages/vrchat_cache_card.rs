@@ -11,10 +11,11 @@ use super::Cx;
 use crate::controller::vrchat_cache::bytes_said;
 use crate::parts::move_pictures::State as MoveState;
 use crate::parts::quick_clean::{Ask, Choice, State, RECORDINGS};
-use egui::{pos2, vec2, Align2, Id, Rect, Sense, Stroke, Ui};
-use orbiters_i18n::{tr, tr_n};
-use orbiters_ui::icons;
+use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, Sense, Stroke, Ui};
 use orbiters_core::locks::Locked as _;
+use orbiters_i18n::{tr, tr_n};
+use orbiters_ui::anim::{self, Spring};
+use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
 use std::path::PathBuf;
@@ -31,6 +32,218 @@ enum Dialog {
 
 fn dialog_id() -> Id {
     Id::unique("home-free-space-dialog")
+}
+
+fn title_popup_id() -> Id {
+    Id::unique("title-free-space-popup")
+}
+
+fn title_popup_open_id() -> Id {
+    title_popup_id().with("open")
+}
+
+fn title_popup_anchor_id() -> Id {
+    title_popup_id().with("anchor")
+}
+
+/// Triggers the one-time Quick clean measurement when its state is still unknown.
+pub fn ensure_measured(ctx: &egui::Context, ctl: &crate::backend::Ctl, status: &crate::parts::quick_clean::Status) {
+    let asked = Id::unique("home-quick-clean-asked");
+    if status.state == State::Unknown && !ctx.data(|d| d.get_temp::<bool>(asked).unwrap_or(false)) {
+        ctx.data_mut(|d| d.insert_temp(asked, true));
+        ctl.quick_clean(Ask::Measure);
+    }
+}
+
+/// The person's choice: theirs from the settings, else the rows ticked by default.
+fn choice_from(snap: &crate::state::Snapshot, status: &crate::parts::quick_clean::Status) -> Choice {
+    snap.settings.quick_clean_choice.clone().unwrap_or_else(|| status.default_choice())
+}
+
+/// Short amount string shown in the title bar shortcut when there is something to free (same number as Home's card).
+pub fn short_amount(snap: &crate::state::Snapshot) -> Option<String> {
+    let status = &snap.quick_clean;
+    if status.state != State::Measured {
+        return None;
+    }
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let total = status.total(&choice_from(snap, status), now);
+    (total > 0).then(|| bytes_said(total))
+}
+
+/// Where the title bar's Free space shortcut sits when there is room, or `None` when the bar is too narrow.
+/// Never overlaps the assistant bar (or forces it to shrink/collapse) or the right-hand controls, and leaves a clear drag gap.
+pub fn shortcut_rect(title_rect: Rect, base_strip: &crate::chat_bar::layout::Strip, right_edge: f32, wanted_w: f32) -> Option<Rect> {
+    if !matches!(base_strip.bar, crate::chat_bar::layout::Bar::Full(_)) {
+        return None;
+    }
+    const RIGHT_GAP: f32 = 8.0;
+    const MIN_DRAG_GAP: f32 = 20.0;
+    let right = right_edge - RIGHT_GAP;
+    let left = right - wanted_w;
+    let min_left = base_strip.bar.rect().right() + crate::chat_bar::layout::GAP + MIN_DRAG_GAP;
+    if left < min_left {
+        return None;
+    }
+    Some(Rect::from_min_size(pos2(left, title_rect.top() + crate::chat_bar::layout::BAR_TOP), vec2(wanted_w, crate::chat_bar::layout::BAR_H)))
+}
+
+/// Opens the title bar's Free space popup anchored under its button (screenshots and tests).
+pub fn open_title_popup(ctx: &egui::Context) {
+    close(ctx);
+    ctx.data_mut(|d| d.insert_temp(title_popup_open_id(), true));
+}
+
+/// Closes the title bar's Free space popup.
+pub fn close_title_popup(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(title_popup_open_id(), false));
+}
+
+/// Whether the title bar's Free space popup is currently open.
+pub fn title_popup_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(title_popup_open_id()).unwrap_or(false))
+}
+
+/// Draws the title bar's Free space shortcut if there is room, returning its rect when shown (so the title bar can
+/// mark it as kept and preserve the drag area everywhere else).
+pub fn title_bar_shortcut(
+    ui: &mut Ui,
+    ctl: &crate::backend::Ctl,
+    snap: &crate::state::Snapshot,
+    title_rect: Rect,
+    base_strip: &crate::chat_bar::layout::Strip,
+    right_edge: f32,
+) -> Option<Rect> {
+    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+        return None;
+    }
+    let ctx = ui.ctx().clone();
+    ensure_measured(&ctx, ctl, &snap.quick_clean);
+    let amount = short_amount(snap);
+    let label_txt = amount.as_deref().map(|s| Txt::new(s, 11.5).weight(weight::MEDIUM));
+    let wanted_w = match &label_txt {
+        Some(t) => (10.0 + 14.0 + 6.0 + widgets::text_size(ui, t).x + 10.0).ceil(),
+        None => 32.0,
+    };
+    let Some(rect) = shortcut_rect(title_rect, base_strip, right_edge, wanted_w) else {
+        // Window narrowed so the shortcut no longer fits: close its popup too.
+        if title_popup_open(&ctx) {
+            close_title_popup(&ctx);
+        }
+        return None;
+    };
+    ctx.data_mut(|d| d.insert_temp(title_popup_anchor_id(), rect));
+    let id = title_popup_id().with("btn");
+    let open = title_popup_open(&ctx);
+    let tip = match amount.as_deref() {
+        Some(size) => tr!("{size} to free with your choice", size = size),
+        None => tr("Free space").to_string(),
+    };
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+    widgets::note_control(&ctx, tr("Free space"), rect, true);
+    if widgets::activated(&resp) {
+        if open {
+            close_title_popup(&ctx);
+        } else {
+            open_title_popup(&ctx);
+        }
+    }
+    let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered() || open, Spring::SNAPPY);
+    let press = anim::toggle(&ctx, id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
+    let br = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.05 * press) * orbiters_ui::morph::bounce(&ctx, rect));
+    let p = ui.painter();
+    let radius = theme::radius(br.height() * 0.5);
+    let bg = if open {
+        theme::alpha(theme::BLUE, 0.18)
+    } else if label_txt.is_some() {
+        theme::white(0.05 + 0.07 * hover)
+    } else {
+        theme::white(0.08 * hover)
+    };
+    p.rect_filled(br, radius, bg);
+    if open || label_txt.is_some() {
+        let stroke = if open { theme::alpha(theme::BLUE, 0.42) } else { theme::white(0.08 + 0.08 * hover) };
+        p.rect_stroke(br, radius, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    }
+    let icon_color = if open {
+        theme::BLUE
+    } else if label_txt.is_some() {
+        theme::mix(theme::BLUE, theme::fg(), 0.2 * (1.0 - hover))
+    } else {
+        theme::mix(theme::fg_3(), theme::fg(), hover)
+    };
+    if let Some(t) = &label_txt {
+        widgets::icon(p, pos2(br.left() + 17.0, br.center().y), icons::BROOM, 14.0, icon_color);
+        let t = Txt::new(t.text.clone(), 11.5).weight(weight::MEDIUM).color(theme::mix(theme::fg_2(), theme::fg(), hover.max(f32::from(open))));
+        widgets::text(p, pos2(br.left() + 30.0, br.center().y), Align2::LEFT_CENTER, &t);
+    } else {
+        widgets::icon(p, br.center(), icons::BROOM, 15.0, icon_color);
+    }
+    Some(rect)
+}
+
+/// Anchored popup under the title bar's Free space button, reusing the exact same Quick clean content as Home's modal.
+pub fn title_bar_popup(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state::Snapshot) {
+    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+        return;
+    }
+    let open = title_popup_open(ctx);
+    let Some(anchor) = ctx.data(|d| d.get_temp::<Rect>(title_popup_anchor_id())) else {
+        return;
+    };
+    let screen = ctx.content_rect();
+    let width = 480.0_f32.min(screen.width() - 32.0).max(260.0);
+    let x = (anchor.right() - width).clamp(screen.left() + 16.0, (screen.right() - width - 16.0).max(screen.left() + 16.0));
+    let y = anchor.bottom() + 6.0;
+    let max_h = (screen.bottom() - y - 16.0).min(600.0).max(240.0);
+    let recordings_open = ctx.data(|d| d.get_temp::<bool>(Id::unique("quick-clean-recordings-open")).unwrap_or(false));
+    let status = &snap.quick_clean;
+    let rows_h: f32 = if status.rows.is_empty() {
+        48.0
+    } else {
+        status
+            .rows
+            .iter()
+            .map(|r| {
+                let mut rh = 96.0;
+                if r.outcome.is_some() {
+                    rh += 20.0;
+                }
+                if r.id == RECORDINGS && !status.captures.is_empty() {
+                    rh += 30.0;
+                    if recordings_open {
+                        rh += 38.0 + status.captures.len() as f32 * 28.0;
+                    }
+                }
+                rh
+            })
+            .sum()
+    };
+    let foot_extra = if status.said.is_some() { 24.0 } else { 0.0 } + if status.vrchat_running { 22.0 } else { 0.0 };
+    let wanted_h = (40.0 + 38.0 + rows_h + 50.0 + foot_extra).clamp(240.0, max_h);
+    let base = Rect::from_min_size(pos2(x, y), vec2(width, wanted_h));
+    let pop = orbiters_ui::popup::popover(ctx, title_popup_id(), anchor, base, open);
+    if !open && pop.gone {
+        return;
+    }
+    let mut done = false;
+    orbiters_ui::front::area(ctx, title_popup_id(), egui::Order::Foreground, open)
+        .fixed_pos(pop.rect.min)
+        .fade_in(false)
+        .interactable(open)
+        .show(ctx, |ui| {
+            ui.set_min_size(pop.rect.size());
+            ui.multiply_opacity(pop.opacity);
+            widgets::panel(ui.painter(), pop.rect, 16.0);
+            done = clean_panel_content(ui, ctl, snap, pop.rect);
+        });
+    if open {
+        let pressed_outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !pop.rect.contains(p) && !anchor.contains(p)));
+        if done || pressed_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.data_mut(|d| d.insert_temp(Id::unique("quick-clean-choice"), None::<Choice>));
+            close_title_popup(ctx);
+        }
+    }
 }
 
 fn picked_id() -> Id {
@@ -51,11 +264,7 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
     let ctx = ui.ctx().clone();
     let status = cx.snap.quick_clean.clone();
     // Measured once when the tile first shows (a walk of the folders: never on every frame).
-    let asked = Id::unique("home-quick-clean-asked");
-    if status.state == State::Unknown && !ctx.data(|d| d.get_temp::<bool>(asked).unwrap_or(false)) {
-        ctx.data_mut(|d| d.insert_temp(asked, true));
-        cx.ctl.quick_clean(Ask::Measure);
-    }
+    ensure_measured(&ctx, &cx.ctl, &status);
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
     let (rect, alpha) = super::entering(ui, cx, index, rect);
@@ -78,6 +287,7 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
     let cw = clean_button.desired_width(ui);
     x -= cw + 8.0;
     if clean_button.show_at(ui, Rect::from_min_size(pos2(x, rect.center().y - 16.0), vec2(cw, 32.0))).clicked() {
+        close_title_popup(&ctx);
         ctx.data_mut(|d| d.insert_temp(dialog_id(), Dialog::Clean));
     }
     let room = x - chip.right() - 24.0;
@@ -135,7 +345,7 @@ fn words(p: &egui::Painter, at: egui::Pos2, text: &str, size: f32, color: egui::
 
 /// The person's choice: theirs from the settings, else the rows ticked by default.
 fn choice_of(cx: &Cx, status: &crate::parts::quick_clean::Status) -> Choice {
-    cx.snap.settings.quick_clean_choice.clone().unwrap_or_else(|| status.default_choice())
+    choice_from(cx.snap, status)
 }
 
 /// A box that is ticked or not, in `rect`.
@@ -161,162 +371,159 @@ fn age(at: i64, now: i64) -> String {
 /// Round 6 (Enzo: "make it possible to choose what we clean in a more granular way"): a checklist, each row with its size and
 /// what removing it costs, the recordings chosen one by one or by age, "Select all" and "None", the total as chosen, the choice
 /// kept for next time, one confirming press, and each row's result afterwards. The list is the dialog's one scroll.
-fn clean_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
+/// Shared by both Home's Free space modal and the title bar's Free space popup so they stay identical.
+/// Returns `true` when Close was pressed.
+fn clean_panel_content(ui: &mut Ui, ctl: &crate::backend::Ctl, snap: &crate::state::Snapshot, rect: Rect) -> bool {
     let ctx = ui.ctx().clone();
-    let status = cx.snap.quick_clean.clone();
+    let status = snap.quick_clean.clone();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     // The choice being made, held here while the dialog shows (the settings answer a moment later).
     let working = Id::unique("quick-clean-choice");
-    let mut choice = ctx.data(|d| d.get_temp::<Option<Choice>>(working)).flatten().unwrap_or_else(|| choice_of(cx, &status));
+    let mut choice = ctx.data(|d| d.get_temp::<Option<Choice>>(working)).flatten().unwrap_or_else(|| choice_from(snap, &status));
     let before = choice.clone();
     let open_id = Id::unique("quick-clean-recordings-open");
     let mut open = ctx.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-    let screen = ctx.content_rect();
-    let rect = panel_rect(&ctx, tile, (screen.height() - 32.0).min(660.0));
     let busy = matches!(status.state, State::Measuring | State::Cleaning);
     let mut done = false;
     let mut clean = false;
-    orbiters_ui::front::area(&ctx, dialog_id(), egui::Order::Foreground, true).fixed_pos(rect.min).interactable(true).show(&ctx, |ui| {
-        ui.set_min_size(rect.size());
-        widgets::panel(ui.painter(), rect, 18.0);
-        let inner = rect.shrink(20.0);
-        let p = ui.painter().clone();
-        // The head: its name, Select all and None.
-        widgets::text(&p, pos2(inner.left(), inner.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(tr("Quick clean"), 16.0).weight(weight::SEMIBOLD));
-        let none = Button::new(tr("None")).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("quick-clean-none");
-        let nw = none.desired_width(ui);
-        if none.show_at(ui, Rect::from_min_size(pos2(inner.right() - nw, inner.top()), vec2(nw, 26.0))).clicked() {
-            choice.ticked.clear();
+
+    let inner = rect.shrink(20.0);
+    let p = ui.painter().clone();
+    // The head: its name, Select all and None.
+    widgets::text(&p, pos2(inner.left(), inner.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(tr("Quick clean"), 16.0).weight(weight::SEMIBOLD));
+    let none = Button::new(tr("None")).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("quick-clean-none");
+    let nw = none.desired_width(ui);
+    if none.show_at(ui, Rect::from_min_size(pos2(inner.right() - nw, inner.top()), vec2(nw, 26.0))).clicked() {
+        choice.ticked.clear();
+    }
+    let all = Button::new(tr("Select all")).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("quick-clean-all");
+    let aw = all.desired_width(ui);
+    if all.show_at(ui, Rect::from_min_size(pos2(inner.right() - nw - 4.0 - aw, inner.top()), vec2(aw, 26.0))).clicked() {
+        choice.ticked = status.rows.iter().map(|r| r.id.clone()).collect();
+    }
+    // The foot, from the bottom: the buttons, what the last clean did, why VRChat's rows wait.
+    let vrchat_waits = status.vrchat_running && status.rows.iter().any(|r| r.vrchat && choice.ticked.contains(&r.id));
+    let foot_h = 34.0 + if status.said.is_some() { 24.0 } else { 0.0 } + if vrchat_waits { 22.0 } else { 0.0 };
+    let mut fy = inner.bottom() - foot_h;
+    if vrchat_waits {
+        widgets::text_truncated(&p, pos2(inner.left(), fy + 9.0), Align2::LEFT_CENTER, &Txt::new(tr("VRChat is running: its rows are left until it is closed."), 12.0).color(theme::WARN), inner.width());
+        fy += 22.0;
+    }
+    if let Some(said) = &status.said {
+        widgets::text_truncated(&p, pos2(inner.left(), fy + 10.0), Align2::LEFT_CENTER, &Txt::new(said, 12.5).color(if status.cleaned { theme::accent() } else { theme::fg_2() }), inner.width());
+    }
+    let buttons = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(inner.width(), 32.0));
+    let total = status.total(&choice, now);
+    let label = if status.state == State::Cleaning { tr("Cleaning…").to_string() } else { tr!("Clean {size}", size = bytes_said(total)) };
+    let yes = Button::new(&label).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy && total > 0).id_salt("quick-clean-yes");
+    let yw = yes.desired_width(ui);
+    // A press of its own: the press that opened the dialog never cleans.
+    if widgets::activated_fresh(&yes.show_at(ui, Rect::from_min_size(pos2(buttons.right() - yw, buttons.top()), vec2(yw, 32.0)))) {
+        clean = true;
+    }
+    let close_b = Button::new(tr("Close")).variant(Variant::Ghost).size(Size::Sm).id_salt("quick-clean-close");
+    let cw = close_b.desired_width(ui);
+    if close_b.show_at(ui, Rect::from_min_size(pos2(buttons.right() - yw - 8.0 - cw, buttons.top()), vec2(cw, 32.0))).clicked() {
+        done = true;
+    }
+    // The rows: the dialog's one scroll.
+    let body = Rect::from_min_max(pos2(inner.left(), inner.top() + 38.0), pos2(inner.right(), inner.bottom() - foot_h - 10.0));
+    p.line_segment([pos2(body.left(), body.top() - 4.0), pos2(body.right(), body.top() - 4.0)], Stroke::new(1.0, theme::white(0.06)));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+    egui::ScrollArea::vertical().id_salt("quick-clean-rows").max_height(body.height()).auto_shrink([false, false]).show(&mut child, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if status.rows.is_empty() {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            widgets::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &Txt::new(tr("Measuring…"), 12.5).color(theme::fg_3()));
         }
-        let all = Button::new(tr("Select all")).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("quick-clean-all");
-        let aw = all.desired_width(ui);
-        if all.show_at(ui, Rect::from_min_size(pos2(inner.right() - nw - 4.0 - aw, inner.top()), vec2(aw, 26.0))).clicked() {
-            choice.ticked = status.rows.iter().map(|r| r.id.clone()).collect();
-        }
-        // The foot, from the bottom: the buttons, what the last clean did, why VRChat's rows wait.
-        let vrchat_waits = status.vrchat_running && status.rows.iter().any(|r| r.vrchat && choice.ticked.contains(&r.id));
-        let foot_h = 34.0 + if status.said.is_some() { 24.0 } else { 0.0 } + if vrchat_waits { 22.0 } else { 0.0 };
-        let mut fy = inner.bottom() - foot_h;
-        if vrchat_waits {
-            widgets::text_truncated(&p, pos2(inner.left(), fy + 9.0), Align2::LEFT_CENTER, &Txt::new(tr("VRChat is running: its rows are left until it is closed."), 12.0).color(theme::WARN), inner.width());
-            fy += 22.0;
-        }
-        if let Some(said) = &status.said {
-            widgets::text_truncated(&p, pos2(inner.left(), fy + 10.0), Align2::LEFT_CENTER, &Txt::new(said, 12.5).color(if status.cleaned { theme::accent() } else { theme::fg_2() }), inner.width());
-        }
-        let buttons = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(inner.width(), 32.0));
-        let total = status.total(&choice, now);
-        let label = if status.state == State::Cleaning { tr("Cleaning…").to_string() } else { tr!("Clean {size}", size = bytes_said(total)) };
-        let yes = Button::new(&label).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy && total > 0).id_salt("quick-clean-yes");
-        let yw = yes.desired_width(ui);
-        // A press of its own: the press that opened the dialog never cleans.
-        if widgets::activated_fresh(&yes.show_at(ui, Rect::from_min_size(pos2(buttons.right() - yw, buttons.top()), vec2(yw, 32.0)))) {
-            clean = true;
-        }
-        let close_b = Button::new(tr("Close")).variant(Variant::Ghost).size(Size::Sm).id_salt("quick-clean-close");
-        let cw = close_b.desired_width(ui);
-        if close_b.show_at(ui, Rect::from_min_size(pos2(buttons.right() - yw - 8.0 - cw, buttons.top()), vec2(cw, 32.0))).clicked() {
-            done = true;
-        }
-        // The rows: the dialog's one scroll.
-        let body = Rect::from_min_max(pos2(inner.left(), inner.top() + 38.0), pos2(inner.right(), inner.bottom() - foot_h - 10.0));
-        p.line_segment([pos2(body.left(), body.top() - 4.0), pos2(body.right(), body.top() - 4.0)], Stroke::new(1.0, theme::white(0.06)));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
-        egui::ScrollArea::vertical().id_salt("quick-clean-rows").max_height(body.height()).auto_shrink([false, false]).show(&mut child, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if status.rows.is_empty() {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-                widgets::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &Txt::new(tr("Measuring…"), 12.5).color(theme::fg_3()));
-            }
-            for row in &status.rows {
-                // Clear of the scroll bar on the right.
-                let w = ui.available_width() - 14.0;
-                let on = choice.ticked.contains(&row.id);
-                let waits = row.vrchat && status.vrchat_running;
-                ui.add_space(8.0);
-                let (head, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                let painter = ui.painter().clone();
-                tick(&painter, Rect::from_center_size(pos2(head.left() + 9.0, head.center().y), vec2(18.0, 18.0)), on, resp.hovered());
-                let size = if waits {
-                    Txt::new(tr("Waits for VRChat to close"), 12.0).color(theme::fg_3())
+        for row in &status.rows {
+            // Clear of the scroll bar on the right.
+            let w = ui.available_width() - 14.0;
+            let on = choice.ticked.contains(&row.id);
+            let waits = row.vrchat && status.vrchat_running;
+            ui.add_space(8.0);
+            let (head, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+            let painter = ui.painter().clone();
+            tick(&painter, Rect::from_center_size(pos2(head.left() + 9.0, head.center().y), vec2(18.0, 18.0)), on, resp.hovered());
+            let size = if waits {
+                Txt::new(tr("Waits for VRChat to close"), 12.0).color(theme::fg_3())
+            } else {
+                let bytes = if row.id == RECORDINGS { status.chosen_captures(&choice, now).map(|c| c.bytes).sum() } else { row.bytes };
+                Txt::new(bytes_said(bytes), 13.0).color(if on { theme::fg_2() } else { theme::fg_3() }).mono()
+            };
+            let size_rect = widgets::text_truncated(&painter, pos2(head.right(), head.center().y), Align2::RIGHT_CENTER, &size, 170.0);
+            let title = Txt::new(tr(&row.title), 13.5).weight(weight::MEDIUM).color(if on { theme::fg() } else { theme::fg_2() });
+            widgets::text_truncated(&painter, pos2(head.left() + 28.0, head.center().y), Align2::LEFT_CENTER, &title, size_rect.left() - head.left() - 40.0);
+            if resp.clicked() && !busy {
+                if on {
+                    choice.ticked.retain(|id| id != &row.id);
                 } else {
-                    let bytes = if row.id == RECORDINGS { status.chosen_captures(&choice, now).map(|c| c.bytes).sum() } else { row.bytes };
-                    Txt::new(bytes_said(bytes), 13.0).color(if on { theme::fg_2() } else { theme::fg_3() }).mono()
-                };
-                let size_rect = widgets::text_truncated(&painter, pos2(head.right(), head.center().y), Align2::RIGHT_CENTER, &size, 170.0);
-                let title = Txt::new(tr(&row.title), 13.5).weight(weight::MEDIUM).color(if on { theme::fg() } else { theme::fg_2() });
-                widgets::text_truncated(&painter, pos2(head.left() + 28.0, head.center().y), Align2::LEFT_CENTER, &title, size_rect.left() - head.left() - 40.0);
-                if resp.clicked() && !busy {
-                    if on {
-                        choice.ticked.retain(|id| id != &row.id);
-                    } else {
-                        choice.ticked.push(row.id.clone());
-                    }
+                    choice.ticked.push(row.id.clone());
                 }
-                // What removing it costs.
-                let job = Txt::new(tr(&row.cost), 12.0).color(theme::fg_3()).line_height(16.0).job(w - 28.0);
-                let galley = ui.painter().layout_job(job);
-                let (cost, _) = ui.allocate_exact_size(vec2(w, galley.size().y + 2.0), Sense::hover());
-                ui.painter().galley(pos2(cost.left() + 28.0, cost.top()), galley, theme::fg_3());
-                // What the last clean did of it.
-                if let Some(o) = &row.outcome {
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-                    let ink = if o.whole { theme::accent() } else { theme::WARN };
-                    widgets::text_truncated(ui.painter(), pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(&o.said, 12.0).color(ink), w - 28.0);
-                }
-                // The recordings: chosen by age, or one by one (a capture unticked is kept).
-                if row.id == RECORDINGS && !status.captures.is_empty() {
-                    let count = status.chosen_captures(&choice, now).count();
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
-                    let words = if open { tr("Hide the captures") } else { tr("Choose captures") };
-                    let more = Button::new(words).icon(if open { icons::CARET_UP } else { icons::CARET_DOWN }).variant(Variant::Ghost).size(Size::Sm).id_salt("quick-clean-recordings-more");
-                    let mw = more.desired_width(ui);
-                    if more.show_at(ui, Rect::from_min_size(pos2(r.left() + 22.0, r.top() + 2.0), vec2(mw, 26.0))).clicked() {
-                        open = !open;
-                    }
-                    widgets::text_truncated(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &Txt::new(tr_n("{count} capture chosen", "{count} captures chosen", count as u64), 12.0).color(theme::fg_3()), w - mw - 40.0);
-                    if open {
-                        ui.add_space(4.0);
-                        let options = [
-                            widgets::SegOption::new(0u32, tr("Any age")),
-                            widgets::SegOption::new(7u32, tr("Older than a week")),
-                            widgets::SegOption::new(30u32, tr("Older than a month")),
-                        ];
-                        let mut age_days = choice.age_days;
-                        let seg_w = widgets::segmented_width(ui, &options, true);
-                        let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
-                        let mut seg = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.left() + 28.0, r.top()), vec2(seg_w.min(w - 28.0), 30.0))));
-                        if widgets::segmented(&mut seg, "quick-clean-age", &mut age_days, &options, true) {
-                            choice.age_days = age_days;
-                        }
-                        ui.add_space(4.0);
-                        for c in &status.captures {
-                            let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
-                            let chosen = !c.kept;
-                            let fits = c.older_than(choice.age_days, now);
-                            // Ticked but outside the age chosen: dimmed, it stays as it is.
-                            let mut box_painter = ui.painter().clone();
-                            if chosen && !fits {
-                                box_painter.multiply_opacity(0.4);
-                            }
-                            tick(&box_painter, Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(16.0, 16.0)), chosen, resp.hovered());
-                            let ink = if chosen && fits { theme::fg() } else { theme::fg_3() };
-                            let size_rect = widgets::text_truncated(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &Txt::new(bytes_said(c.bytes), 12.0).color(theme::fg_3()).mono(), 90.0);
-                            let when = age(c.made_at, now);
-                            let when_rect = widgets::text_truncated(ui.painter(), pos2(size_rect.left() - 12.0, r.center().y), Align2::RIGHT_CENTER, &Txt::new(&when, 12.0).color(theme::fg_3()), 110.0);
-                            widgets::text_truncated(ui.painter(), pos2(r.left() + 54.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(&c.title, 12.5).color(ink), when_rect.left() - r.left() - 66.0);
-                            if resp.clicked() && !busy {
-                                cx.ctl.quick_clean(Ask::Keep { dir: c.dir.clone(), keep: chosen });
-                            }
-                        }
-                    }
-                }
-                ui.add_space(8.0);
-                let (line, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
-                ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, theme::white(0.05)));
             }
-        });
+            // What removing it costs.
+            let job = Txt::new(tr(&row.cost), 12.0).color(theme::fg_3()).line_height(16.0).job(w - 28.0);
+            let galley = ui.painter().layout_job(job);
+            let (cost, _) = ui.allocate_exact_size(vec2(w, galley.size().y + 2.0), Sense::hover());
+            ui.painter().galley(pos2(cost.left() + 28.0, cost.top()), galley, theme::fg_3());
+            // What the last clean did of it.
+            if let Some(o) = &row.outcome {
+                let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+                let ink = if o.whole { theme::accent() } else { theme::WARN };
+                widgets::text_truncated(ui.painter(), pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(&o.said, 12.0).color(ink), w - 28.0);
+            }
+            // The recordings: chosen by age, or one by one (a capture unticked is kept).
+            if row.id == RECORDINGS && !status.captures.is_empty() {
+                let count = status.chosen_captures(&choice, now).count();
+                let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+                let words = if open { tr("Hide the captures") } else { tr("Choose captures") };
+                let more = Button::new(words).icon(if open { icons::CARET_UP } else { icons::CARET_DOWN }).variant(Variant::Ghost).size(Size::Sm).id_salt("quick-clean-recordings-more");
+                let mw = more.desired_width(ui);
+                if more.show_at(ui, Rect::from_min_size(pos2(r.left() + 22.0, r.top() + 2.0), vec2(mw, 26.0))).clicked() {
+                    open = !open;
+                }
+                widgets::text_truncated(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &Txt::new(tr_n("{count} capture chosen", "{count} captures chosen", count as u64), 12.0).color(theme::fg_3()), w - mw - 40.0);
+                if open {
+                    ui.add_space(4.0);
+                    let options = [
+                        widgets::SegOption::new(0u32, tr("Any age")),
+                        widgets::SegOption::new(7u32, tr("Older than a week")),
+                        widgets::SegOption::new(30u32, tr("Older than a month")),
+                    ];
+                    let mut age_days = choice.age_days;
+                    let seg_w = widgets::segmented_width(ui, &options, true);
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+                    let mut seg = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.left() + 28.0, r.top()), vec2(seg_w.min(w - 28.0), 30.0))));
+                    if widgets::segmented(&mut seg, "quick-clean-age", &mut age_days, &options, true) {
+                        choice.age_days = age_days;
+                    }
+                    ui.add_space(4.0);
+                    for c in &status.captures {
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+                        let chosen = !c.kept;
+                        let fits = c.older_than(choice.age_days, now);
+                        // Ticked but outside the age chosen: dimmed, it stays as it is.
+                        let mut box_painter = ui.painter().clone();
+                        if chosen && !fits {
+                            box_painter.multiply_opacity(0.4);
+                        }
+                        tick(&box_painter, Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(16.0, 16.0)), chosen, resp.hovered());
+                        let ink = if chosen && fits { theme::fg() } else { theme::fg_3() };
+                        let size_rect = widgets::text_truncated(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &Txt::new(bytes_said(c.bytes), 12.0).color(theme::fg_3()).mono(), 90.0);
+                        let when = age(c.made_at, now);
+                        let when_rect = widgets::text_truncated(ui.painter(), pos2(size_rect.left() - 12.0, r.center().y), Align2::RIGHT_CENTER, &Txt::new(&when, 12.0).color(theme::fg_3()), 110.0);
+                        widgets::text_truncated(ui.painter(), pos2(r.left() + 54.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(&c.title, 12.5).color(ink), when_rect.left() - r.left() - 66.0);
+                        if resp.clicked() && !busy {
+                            ctl.quick_clean(Ask::Keep { dir: c.dir.clone(), keep: chosen });
+                        }
+                    }
+                }
+            }
+            ui.add_space(8.0);
+            let (line, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+            ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, theme::white(0.05)));
+        }
     });
     ctx.data_mut(|d| {
         d.insert_temp(open_id, open);
@@ -324,13 +531,26 @@ fn clean_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
     });
     // The choice is kept for next time, as soon as it changes.
     if choice != before {
-        cx.ctl.patch_settings(serde_json::json!({ "quick_clean_choice": choice.clone() }));
+        ctl.patch_settings(serde_json::json!({ "quick_clean_choice": choice.clone() }));
     }
     if clean {
-        cx.ctl.quick_clean(Ask::Clean { plan: status.cache_plan, choice });
+        ctl.quick_clean(Ask::Clean { plan: status.cache_plan, choice });
     }
+    done
+}
+
+fn clean_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
+    let ctx = ui.ctx().clone();
+    let screen = ctx.content_rect();
+    let rect = panel_rect(&ctx, tile, (screen.height() - 32.0).min(660.0));
+    let mut done = false;
+    orbiters_ui::front::area(&ctx, dialog_id(), egui::Order::Foreground, true).fixed_pos(rect.min).interactable(true).show(&ctx, |ui| {
+        ui.set_min_size(rect.size());
+        widgets::panel(ui.painter(), rect, 18.0);
+        done = clean_panel_content(ui, &cx.ctl, cx.snap, rect);
+    });
     if done || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        ctx.data_mut(|d| d.insert_temp(working, None::<Choice>));
+        ctx.data_mut(|d| d.insert_temp(Id::unique("quick-clean-choice"), None::<Choice>));
         close(&ctx);
     }
 }
@@ -423,5 +643,58 @@ fn move_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
     ctx.data_mut(|d| d.insert_temp(choice_id(), choice));
     if done || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         close(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat_bar::layout::{Hit, Strip};
+    use crate::parts::quick_clean::{Row, Status};
+
+    #[test]
+    fn title_bar_shortcut_fits_on_wide_window_and_hides_when_narrow() {
+        let left_end = 180.0;
+        let buttons_w = 4.0 + 44.0 * 3.0;
+        // Wide window (1280px): fits with a clear drag gap and does not shrink or shift N4N0's bar.
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        let title = Rect::from_min_size(wide.min, vec2(wide.width(), 40.0));
+        let right_edge = wide.right() - buttons_w;
+        let base = Strip::new(wide, 40.0, left_end, right_edge);
+        let btn = shortcut_rect(title, &base, right_edge, 88.0).expect("fits at 1280px");
+        assert!(btn.left() > base.bar.rect().right() + crate::chat_bar::layout::GAP);
+        assert!(btn.right() < right_edge);
+        let with_btn = Strip::new(wide, 40.0, left_end, btn.left());
+        assert_eq!(with_btn.bar, base.bar, "shortcut must never shrink or move the assistant bar");
+        assert_eq!(with_btn.hit(btn.center()), Hit::Kept);
+        assert_eq!(with_btn.hit(pos2((base.bar.rect().right() + btn.left()) * 0.5, 20.0)), Hit::Drag);
+
+        // Narrow window (760px): hides before crowding the assistant bar.
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0, 600.0));
+        let narrow_title = Rect::from_min_size(narrow.min, vec2(narrow.width(), 40.0));
+        let narrow_right = narrow.right() - buttons_w;
+        let narrow_base = Strip::new(narrow, 40.0, left_end, narrow_right);
+        assert!(shortcut_rect(narrow_title, &narrow_base, narrow_right, 88.0).is_none(), "amount pill hides at 760px");
+        // Very narrow (680px): even icon-only hides cleanly.
+        let tiny = Rect::from_min_size(pos2(0.0, 0.0), vec2(680.0, 600.0));
+        let tiny_title = Rect::from_min_size(tiny.min, vec2(tiny.width(), 40.0));
+        let tiny_right = tiny.right() - buttons_w;
+        let tiny_base = Strip::new(tiny, 40.0, left_end, tiny_right);
+        assert!(shortcut_rect(tiny_title, &tiny_base, tiny_right, 32.0).is_none(), "icon-only hides at 680px");
+    }
+
+    #[test]
+    fn short_amount_matches_freeable_total_and_omits_zero() {
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        assert_eq!(short_amount(&snap), None, "unknown state shows icon only");
+        snap.quick_clean = Status {
+            state: State::Measured,
+            rows: vec![Row { id: "vrchat-downloads".into(), bytes: 0, default_on: true, vrchat: true, ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(short_amount(&snap), None, "0 bytes shows icon only");
+        snap.quick_clean.rows[0].bytes = 2_100_000_000;
+        let label = short_amount(&snap).expect("nonzero bytes shows short amount");
+        assert_eq!(label, bytes_said(2_100_000_000));
     }
 }

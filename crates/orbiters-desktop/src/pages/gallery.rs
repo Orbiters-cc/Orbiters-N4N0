@@ -105,6 +105,8 @@ impl Filter {
 /// The instance popover of a group: what it was, who was there, and joining it again while it is open.
 struct Instance {
     entry: Entry,
+    /// People in the instance as `(user_id, display_name)` so profile pictures load by id or name.
+    roster: Vec<(Option<String>, String)>,
     /// The group's Instance button (the popover grows out of it).
     anchor: Rect,
     serial: u64,
@@ -154,11 +156,16 @@ pub struct State {
     query_changed: f64,
     error: Option<String>,
     pictures: Option<crate::worlds::Pictures>,
+    infos: Option<crate::worlds::Infos>,
+    kept_faces: HashMap<String, Option<TextureHandle>>,
+    kept_faces_scope: Option<crate::controller::vrchat_data::Scope>,
+    instance_fixture_world: Option<TextureHandle>,
+    instance_fixture_people: HashMap<String, TextureHandle>,
     pub dialog: Option<Dialog>,
     pub video_viewer: Option<super::video_viewer::VideoViewer>,
     instance: Option<Instance>,
     fixture: bool,
-    roster_job: Job<Vec<String>>,
+    roster_job: Job<Vec<(Option<String>, String)>>,
     instance_job: Job<Result<Option<bool>, String>>,
     instance_scope: Option<crate::controller::vrchat_data::Scope>,
     instance_checked: bool,
@@ -572,6 +579,16 @@ impl State {
     /// Opens the window of the `n`th card as if it was clicked (screenshots).
     pub fn open_card(&mut self, ctx: &egui::Context, n: usize) {
         let Some(e) = self.shown.get(n).cloned() else { return };
+        if e.is_video() {
+            self.dialog = None;
+            self.video_viewer = Some(if self.fixture {
+                super::video_viewer::VideoViewer::staged(ctx, e, false, orbiters_core::video::FramingGuide::None)
+            } else {
+                super::video_viewer::VideoViewer::open(ctx, e, false)
+            });
+            self.from_card = false;
+            return;
+        }
         let origin = self.cards.get(&e.key).copied().unwrap_or(Rect::from_min_size(pos2(264.0, 260.0), vec2(317.0, 178.0)));
         self.dialog = Some(Dialog::new(ctx, e, false).from(origin, picture_radius(self.layout)));
         self.from_card = true;
@@ -704,6 +721,12 @@ impl State {
     /// Opens the requests window out of its button (screenshots).
     pub fn open_requests(&mut self) {
         self.requests.open = true;
+    }
+
+    /// Provides deterministic world and profile textures for the Instance popover (screenshots).
+    pub fn stage_instance_pictures(&mut self, world: TextureHandle, people: Vec<(String, TextureHandle)>) {
+        self.instance_fixture_world = Some(world);
+        self.instance_fixture_people = people.into_iter().collect();
     }
 
     /// Closes the instance popover back into its button (screenshots).
@@ -1079,7 +1102,13 @@ fn asked_picture(state: &mut State, ctx: &egui::Context, now: f64) {
         Some(entry) => {
             state.n4n0_asked = None;
             match ask {
+                PictureAsk::Open if entry.is_video() => {
+                    state.dialog = None;
+                    state.video_viewer = Some(super::video_viewer::VideoViewer::open(ctx, entry, false));
+                    state.from_card = false;
+                }
                 PictureAsk::Open => {
+                    state.video_viewer = None;
                     state.dialog = Some(Dialog::new(ctx, entry, false));
                     state.from_card = false;
                 }
@@ -1112,7 +1141,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     let tiles = arrangement::tiles(layout);
     follow_locals(state, ui, cx, server);
     if state.pictures.is_none() {
-        state.pictures = Some(crate::worlds::Pictures::new(&ctx));
+        state.pictures = Some(crate::worlds::Pictures::with_backend(&ctx, Some(cx.ctl.clone())));
     }
     follow_lists(state, &ctx, cx, server);
     if state.devices.poll(&ctx, cx) {
@@ -1912,20 +1941,43 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     }
     if let Some((e, anchor)) = instance_clicked {
         state.serial += 1;
-        state.instance = Some(Instance { entry: e.clone(), anchor, serial: state.serial, closing: false });
+        let initial_roster: Vec<(Option<String>, String)> = e.people.iter().map(|n| (None, n.clone())).collect();
+        state.instance = Some(Instance { entry: e.clone(), roster: initial_roster, anchor, serial: state.serial, closing: false });
         state.instance_checked = false;
         state.instance_alive = None;
         state.instance_error = None;
         state.instance_job = Job::default();
         let location = e.instance.as_ref().map(|i| format!("{}:{i}", e.world_id));
+        let world_id = e.world_id.clone();
+        let inst_id = e.instance.clone();
+        let shot_path = match &e.local {
+            Some(controller::Local::Picture(p)) => Some(p.clone()),
+            _ => None,
+        };
         let taken = e.taken;
         // Another device's picture: who was there as that device recorded it (its index), else as this one did.
         let recorded = if devices::owns(&e.key) { e.people.clone() } else { Vec::new() };
+        let fixture = state.fixture;
         state.roster_job = Job::spawn(&ctx, move || {
             if !recorded.is_empty() {
-                return recorded;
+                return recorded.into_iter().map(|n| (None, n)).collect();
             }
-            location.map(|l| orbiters_core::vrchat_accounts::instance_people(&l, taken)).unwrap_or_default()
+            if fixture || cfg!(test) {
+                return Vec::new();
+            }
+            let from_vrcx = location.map(|l| orbiters_core::vrchat_accounts::instance_roster(&l, taken)).unwrap_or_default();
+            let logs = orbiters_core::paths::vrchat_log_dir();
+            let from_local: Vec<(Option<String>, String)> = orbiters_core::visited::who_was_there(
+                shot_path.as_deref(),
+                &world_id,
+                inst_id.as_deref(),
+                taken,
+                logs.as_deref(),
+            )
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect();
+            merge_instance_roster(from_vrcx, from_local)
         });
     }
     if state.stage_instance && state.instance.is_none() {
@@ -1934,8 +1986,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                 let mut entry = first;
                 entry.instance = Some("12345~friends(usr_11111111-1111-1111-1111-111111111111)~region(eu)".into());
                 entry.people = vec!["Alex".into(), "Mika".into(), "Robin".into()];
+                let roster = entry.people.iter().map(|n| (None, n.clone())).collect();
                 state.serial += 1;
-                state.instance = Some(Instance { entry, anchor, serial: state.serial, closing: false });
+                state.instance = Some(Instance { entry, roster, anchor, serial: state.serial, closing: false });
             }
         }
     }
@@ -2660,11 +2713,9 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
         ("3D", theme::accent())
     };
     if e.is_video() {
-        // Centered play glyph over video cards so they stand out from still photos at a glance.
+        // Centered play badge over video cards so they stand out from still photos at a glance.
         let play_r = if tile { 18.0 } else { 22.0 };
-        p.circle_filled(thumb.center(), play_r, theme::black(0.52 + 0.18 * hover));
-        p.circle_stroke(thumb.center(), play_r, egui::Stroke::new(1.25, theme::white(0.32 + 0.25 * hover)));
-        widgets::icon(&p, thumb.center() + vec2(1.5, 0.0), icons::PLAY, play_r * 0.95, Color32::WHITE);
+        paint_play_badge(&p, thumb, play_r, hover);
     }
     // The check on its corner; the badges step aside for it.
     let card_radius = if tile { TILE_RADIUS } else { theme::CARD_RADIUS };
@@ -2793,6 +2844,46 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     (thumb, resp.filter(|_| look.interactive))
 }
 
+/// Computed geometry for the centered play badge over a video picture rect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlayBadge {
+    /// Bounding rect of the circular badge (exact center == visible picture rect's center).
+    pub rect: Rect,
+    /// Circle radius.
+    pub radius: f32,
+    /// Right-pointing play triangle vertices `[top_left, bottom_left, tip]`, optically centered inside `rect`.
+    pub triangle: [egui::Pos2; 3],
+}
+
+/// Computes the circular play badge and optically centered play triangle for `thumb`.
+///
+/// The circle sits at the exact center of `thumb` regardless of tile size or aspect, clamped so it never
+/// overflows narrow or short tiles. Inside the circle, the triangle is optically centered with exact
+/// vertical symmetry (shifted slightly right of geometric center to balance its vertical left edge).
+pub(crate) fn video_play_badge(thumb: Rect, preferred_radius: f32) -> PlayBadge {
+    let min_side = thumb.width().min(thumb.height()).max(1.0);
+    let radius = preferred_radius.min(min_side * 0.28).max((min_side * 0.16).min(preferred_radius));
+    let c = thumb.center();
+    let rect = Rect::from_center_size(c, vec2(radius * 2.0, radius * 2.0));
+    let h = radius * 0.84;
+    let w = h * 0.866_025_4;
+    let x_left = c.x - 0.42 * w;
+    let x_right = c.x + 0.58 * w;
+    let half_h = h * 0.5;
+    let triangle = [pos2(x_left, c.y - half_h), pos2(x_left, c.y + half_h), pos2(x_right, c.y)];
+    PlayBadge { rect, radius, triangle }
+}
+
+/// Paints the circular play badge and optically centered play triangle over `thumb`.
+pub(crate) fn paint_play_badge(painter: &egui::Painter, thumb: Rect, preferred_radius: f32, hover: f32) -> PlayBadge {
+    let badge = video_play_badge(thumb, preferred_radius);
+    let c = badge.rect.center();
+    painter.circle_filled(c, badge.radius, theme::black(0.52 + 0.18 * hover));
+    painter.circle_stroke(c, badge.radius, egui::Stroke::new(1.25, theme::white(0.32 + 0.25 * hover)));
+    painter.add(egui::epaint::PathShape::convex_polygon(badge.triangle.to_vec(), Color32::WHITE, egui::Stroke::NONE));
+    badge
+}
+
 /// Over a tile's bottom: who shared it with you (always), its kind and time (on hover).
 fn tile_caption(p: &egui::Painter, ui: &Ui, thumb: Rect, title: &str, time: &str, from: Option<(&str, Option<&TextureHandle>)>, hover: f32) {
     let y = thumb.bottom() - 12.0 - 11.0;
@@ -2902,11 +2993,160 @@ fn empty_state(ui: &mut Ui, cx: &Cx, filter: Filter, searching: bool, height: f3
     p.galley(pos2(rect.center().x, rect.center().y + 34.0), g, theme::fg_3());
 }
 
+/// Merges two `(user_id, display_name)` rosters, deduplicating by `user_id` or display name and keeping any known id.
+fn merge_instance_roster(
+    primary: Vec<(Option<String>, String)>,
+    secondary: Vec<(Option<String>, String)>,
+) -> Vec<(Option<String>, String)> {
+    let mut out = primary;
+    for (id, name) in secondary {
+        if name.is_empty() {
+            continue;
+        }
+        let same = |o: &(Option<String>, String)| match (&o.0, &id) {
+            (Some(a), Some(b)) => a == b,
+            _ => o.1.eq_ignore_ascii_case(&name),
+        };
+        match out.iter_mut().find(|o| same(o)) {
+            Some(existing) if existing.0.is_none() => existing.0 = id,
+            Some(_) => {}
+            None => out.push((id, name)),
+        }
+    }
+    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.1.cmp(&b.1)));
+    out
+}
+
+/// Resolves what the app already knows about a person in an instance: `(user_id, picture_url)`.
+/// Uses the signed-in user, Home's friends list, recent invites, and shared-capture author without extra VRChat requests.
+fn resolve_person_picture(
+    snap: &crate::state::Snapshot,
+    entry: &Entry,
+    id: Option<&str>,
+    name: &str,
+) -> (Option<String>, Option<String>) {
+    let matches_person = |cand_id: &str, cand_name: &str| {
+        id.is_some_and(|want| !cand_id.is_empty() && want == cand_id)
+            || (!cand_name.is_empty() && cand_name.eq_ignore_ascii_case(name))
+    };
+    // 1. The signed-in / local VRChat user themselves.
+    if let Some(me) = snap.launcher.me.as_ref().filter(|m| matches_person(&m.id, &m.name)) {
+        let url = (!me.look.icon.is_empty()).then(|| me.look.icon.clone()).or_else(|| {
+            snap.vrchat_login
+                .user
+                .as_ref()
+                .or(snap.vrchat_login.known.as_ref())
+                .filter(|u| u.id == me.id && !u.picture().is_empty())
+                .map(|u| u.picture().to_owned())
+        });
+        return (Some(me.id.clone()), url);
+    }
+    if let Some(u) = snap.vrchat_login.user.as_ref().or(snap.vrchat_login.known.as_ref()).filter(|u| matches_person(&u.id, &u.display_name)) {
+        let url = (!u.picture().is_empty()).then(|| u.picture().to_owned());
+        return (Some(u.id.clone()), url);
+    }
+    // 2. Friends list (same data Home's friends list and friend modal use).
+    if let Some(f) = snap.launcher.friends.iter().find(|f| matches_person(&f.id, &f.name)) {
+        let url = (!f.look.icon.is_empty()).then(|| f.look.icon.clone());
+        return (Some(f.id.clone()), url);
+    }
+    // 3. Recent invites (may include icon even while friends list is still syncing).
+    if let Some(inv) = snap.launcher.invites.iter().find(|i| matches_person(&i.from_id, &i.from_name)) {
+        let url = (!inv.from_icon.is_empty()).then(|| inv.from_icon.clone());
+        let uid = orbiters_core::vrchat_accounts::is_user_id(&inv.from_id).then(|| inv.from_id.clone()).or_else(|| id.map(str::to_owned));
+        return (uid, url);
+    }
+    // 4. Shared capture's author, if this entry came from Orbiters.
+    if let Some(from) = entry.remote.as_ref().and_then(|i| i.from.as_ref()).filter(|f| f.shown_name().eq_ignore_ascii_case(name)) {
+        if let Some(url) = from.avatar_url.as_ref().filter(|u| !u.is_empty()) {
+            return (id.map(str::to_owned), Some(url.clone()));
+        }
+    }
+    (id.map(str::to_owned), None)
+}
+
+/// Resolves the world's thumbnail picture for `entry`, matching Visited worlds and Home's launcher.
+fn resolve_world_picture(
+    snap: &crate::state::Snapshot,
+    scope: &crate::controller::vrchat_data::Scope,
+    entry: &Entry,
+    infos: Option<&mut crate::worlds::Infos>,
+    fixture: bool,
+) -> Option<crate::worlds::Picture> {
+    use crate::worlds::{Info, Picture};
+    if let Some(url) = entry.remote.as_ref().and_then(|i| i.world.thumbnail_url.as_ref()).filter(|u| u.starts_with("https://")) {
+        return Some(Picture::Remote { world_id: entry.world_id.clone(), url: url.clone(), large: false });
+    }
+    if entry.world_id.starts_with("wrld_") {
+        // Known from Home's launcher (a friend currently there, or an invite to that world).
+        let from_launcher = snap
+            .launcher
+            .friends
+            .iter()
+            .filter_map(|f| match &f.whereabouts {
+                orbiters_core::launcher::Whereabouts::World(p) if p.world_id == entry.world_id && !p.world_picture.is_empty() => Some(p.world_picture.clone()),
+                _ => None,
+            })
+            .chain(
+                snap.launcher
+                    .invites
+                    .iter()
+                    .filter_map(|i| i.place.as_ref().filter(|p| p.world_id == entry.world_id && !p.world_picture.is_empty()).map(|p| p.world_picture.clone())),
+            )
+            .next();
+        if let Some(url) = from_launcher.filter(|u| u.starts_with("https://")) {
+            return Some(Picture::World { scope: scope.clone(), world_id: entry.world_id.clone(), url });
+        }
+        // Visited worlds' Map Explorer thumbnail (cached on disk for 3 days).
+        if !fixture {
+            if let Some(infos) = infos {
+                if let Some(Info::Listed(page)) = infos.get(&entry.world_id) {
+                    if let Some(url) = page.world.thumbnail_url.clone().or_else(|| page.world.image_url.clone()).filter(|u| u.starts_with("https://")) {
+                        return Some(Picture::Remote { world_id: entry.world_id.clone(), url, large: false });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Cached disk fallback for a person's previously loaded profile picture (zero network requests).
+fn kept_face(
+    ctx: &egui::Context,
+    state: &mut State,
+    scope: &crate::controller::vrchat_data::Scope,
+    snap: &crate::state::Snapshot,
+    user: &str,
+) -> Option<TextureHandle> {
+    if !orbiters_core::vrchat_accounts::is_user_id(user) {
+        return None;
+    }
+    if state.kept_faces_scope.as_ref() != Some(scope) {
+        state.kept_faces.clear();
+        state.kept_faces_scope = Some(scope.clone());
+    }
+    if let Some(cached) = state.kept_faces.get(user) {
+        return cached.clone();
+    }
+    let copy = match &snap.launcher.source {
+        orbiters_core::launcher::Source::Database { account, .. } => Some(account.as_str()),
+        _ => None,
+    };
+    let tex = crate::worlds::profile_pictures::kept_of(scope.account(), copy, user)
+        .map(|img| ctx.load_texture(format!("instance-kept-face:{user}"), img, egui::TextureOptions::LINEAR));
+    state.kept_faces.insert(user.to_string(), tex.clone());
+    tex
+}
+
 /// The instance a group was taken in, in a popover that grows out of its button.
 fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
-    if let Some(people) = state.roster_job.take() {
+    if let Some(roster) = state.roster_job.take() {
         if let Some(i) = state.instance.as_mut() {
-            i.entry.people = people;
+            if !roster.is_empty() {
+                i.entry.people = roster.iter().map(|(_, n)| n.clone()).collect();
+                i.roster = roster;
+            }
         }
     }
     let Some(inst) = state.instance.as_ref() else { return };
@@ -2924,9 +3164,10 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
         if let Some(instance) = e.instance.clone() {
             let backend = cx.ctl.clone();
             let world = e.world_id.clone();
+            let req_scope = scope.clone();
             state.instance_job = Job::spawn(ctx, move || {
                 use crate::controller::vrchat_data::{Request, Response};
-                match backend.vrchat_data(scope, Request::Instance { world, instance })? {
+                match backend.vrchat_data(req_scope, Request::Instance { world, instance })? {
                     Response::Instance(alive) => Ok(alive),
                     _ => Err(tr("Unexpected instance response.").into()),
                 }
@@ -2943,15 +3184,67 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
     let id = Id::unique(("instance-popover", inst.serial));
     let (anchor, closing) = (inst.anchor, inst.closing);
     let current = cx.snap.vrchat.running && is_current(&cx.snap.vrchat.world, &e);
-    let people = if current { cx.snap.vrchat.world.players.values().cloned().collect::<Vec<_>>() } else { e.people.clone() };
+    let people: Vec<(Option<String>, String)> = if current {
+        cx.snap
+            .vrchat
+            .world
+            .players
+            .iter()
+            .map(|(k, name)| (orbiters_core::vrchat_accounts::is_user_id(k).then(|| k.clone()), name.clone()))
+            .collect()
+    } else if !inst.roster.is_empty() {
+        inst.roster.clone()
+    } else {
+        e.people.iter().map(|n| (None, n.clone())).collect()
+    };
+    // Resolve world thumbnail and per-person profile textures using the app's shared caches and loaders.
+    let world_tex: Option<TextureHandle> = if let Some(t) = state.instance_fixture_world.clone() {
+        Some(t)
+    } else {
+        if !state.fixture && state.infos.is_none() && e.world_id.starts_with("wrld_") {
+            state.infos = Some(crate::worlds::Infos::new(ctx));
+        }
+        let pic = resolve_world_picture(cx.snap, &scope, &e, state.infos.as_mut(), state.fixture);
+        pic.and_then(|p| state.pictures.as_mut()?.get(ctx, &p))
+    };
+    let people_tex: Vec<Option<TextureHandle>> = people
+        .iter()
+        .map(|(uid, name)| {
+            if let Some(t) = state.instance_fixture_people.get(name) {
+                return Some(t.clone());
+            }
+            if state.fixture {
+                return None;
+            }
+            let (resolved_id, url) = resolve_person_picture(cx.snap, &e, uid.as_deref(), name);
+            let live = url.and_then(|u| {
+                if u.starts_with("https://") {
+                    state.pictures.as_mut()?.get(
+                        ctx,
+                        &crate::worlds::Picture::Profile {
+                            scope: scope.clone(),
+                            url: u,
+                            user: resolved_id.clone(),
+                        },
+                    )
+                } else {
+                    None
+                }
+            });
+            live.or_else(|| resolved_id.as_deref().and_then(|u| kept_face(ctx, state, &scope, cx.snap, u)))
+        })
+        .collect();
     let width = 380.0;
     let painter = ctx.layer_painter(egui::LayerId::new(Order::Foreground, id));
-    let widths: Vec<f32> = people.iter().map(|n| 34.0 + painter.layout_job(person_txt(n).job(f32::INFINITY)).size().x + 14.0).collect();
+    let widths: Vec<f32> = people.iter().map(|(_, n)| 34.0 + painter.layout_job(person_txt(n).job(f32::INFINITY)).size().x + 14.0).collect();
     let inner = width - 40.0;
     let (at, people_h) = widgets::flow(&widths, inner, widgets::CHIP_H, 8.0);
     let join = join_available(current, state.instance_alive) && e.instance.is_some();
     let h = 20.0 + 44.0 + 16.0 + 14.0 + 10.0 + people_h.max(20.0) + 18.0 + 22.0 + 16.0 + 40.0 + 20.0 + if state.instance_error.is_some() { 40.0 } else { 0.0 };
-    let base = Rect::from_min_size(pos2(anchor.right() - width, anchor.bottom() + 8.0), vec2(width, h));
+    let screen = ctx.content_rect();
+    let base_x = (anchor.right() - width).clamp(screen.left() + 16.0, (screen.right() - width - 16.0).max(screen.left() + 16.0));
+    let base_y = (anchor.bottom() + 8.0).clamp(screen.top() + 16.0, (screen.bottom() - h - 16.0).max(screen.top() + 16.0));
+    let base = Rect::from_min_size(pos2(base_x, base_y), vec2(width, h));
     // Grows from the button's corner, and back into it.
     let pop = orbiters_ui::popup::popover(ctx, id, anchor, base, !closing);
     if pop.gone {
@@ -2971,8 +3264,13 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
         let x = rect.left() + 20.0;
         let (number, kind, region) = e.instance.as_deref().map(instance_parts).unwrap_or(("", mark("Instance not recorded"), ""));
         let tile = Rect::from_min_size(pos2(x, y + 2.0), vec2(40.0, 40.0));
-        p.rect_filled(tile, theme::radius(12.0), theme::alpha(theme::accent(), 0.12));
-        widgets::icon(&p, tile.center(), instance_glyph(kind), 19.0, theme::accent());
+        if let Some(tex) = world_tex.as_ref() {
+            super::sessions::thumb_shape(&p, tile, CornerRadius::same(12), Some(tex), 1.0);
+            p.rect_stroke(tile, theme::radius(12.0), egui::Stroke::new(1.0, theme::white(0.08)), egui::StrokeKind::Inside);
+        } else {
+            p.rect_filled(tile, theme::radius(12.0), theme::alpha(theme::accent(), 0.12));
+            widgets::icon(&p, tile.center(), instance_glyph(kind), 19.0, theme::accent());
+        }
         widgets::text_truncated(
             &p,
             pos2(tile.right() + 14.0, y + 12.0),
@@ -3000,10 +3298,10 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
         if people.is_empty() {
             widgets::text(&p, pos2(x, y + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Not recorded: VRCX or VRCX-0 keeps who was there"), 12.5).color(theme::fg_3()));
         } else {
-            for (n, name) in people.iter().enumerate() {
+            for (n, (_, name)) in people.iter().enumerate() {
                 let cr = Rect::from_min_size(pos2(x, y) + at[n], vec2(widths[n].min(inner), widgets::CHIP_H));
                 p.rect_filled(cr, theme::radius(cr.height() * 0.5), theme::control());
-                widgets::avatar(&p, Rect::from_center_size(pos2(cr.left() + 16.0, cr.center().y), vec2(24.0, 24.0)), None, name);
+                widgets::avatar(&p, Rect::from_center_size(pos2(cr.left() + 16.0, cr.center().y), vec2(24.0, 24.0)), people_tex[n].as_ref(), name);
                 widgets::text_truncated(&p, pos2(cr.left() + 34.0, cr.center().y), Align2::LEFT_CENTER, &person_txt(name), cr.width() - 46.0);
             }
         }
@@ -4052,5 +4350,279 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "fresh press + release on Confirm must call recycler once");
         assert!(state.delete_video_confirm.is_none());
         assert!(state.local_dirty);
+    }
+
+    #[test]
+    fn video_play_badge_is_exact_center_of_visible_picture_rect_at_every_size_and_aspect() {
+        let cases = [
+            // Wide landscape tile (16:9)
+            (Rect::from_min_size(pos2(47.0, 98.0), vec2(373.0, 210.0)), 18.0),
+            // Ultrawide panorama tile
+            (Rect::from_min_size(pos2(12.0, 40.0), vec2(600.0, 140.0)), 18.0),
+            // Tall portrait tile (9:16)
+            (Rect::from_min_size(pos2(120.0, 30.0), vec2(150.0, 266.0)), 18.0),
+            // Square tile
+            (Rect::from_min_size(pos2(20.0, 20.0), vec2(220.0, 220.0)), 18.0),
+            // Grid card picture area (16:9 above body)
+            (Rect::from_min_size(pos2(32.0, 120.0), vec2(270.0, 270.0 * 9.0 / 16.0)), 22.0),
+            // Small narrow tile (badge clamps cleanly inside)
+            (Rect::from_min_size(pos2(0.0, 0.0), vec2(48.0, 48.0)), 22.0),
+        ];
+        for (thumb, preferred_r) in cases {
+            let badge = video_play_badge(thumb, preferred_r);
+            assert!(
+                (badge.rect.center().x - thumb.center().x).abs() < 1e-4
+                    && (badge.rect.center().y - thumb.center().y).abs() < 1e-4,
+                "badge center {:?} must match thumb center {:?} for thumb {:?}",
+                badge.rect.center(),
+                thumb.center(),
+                thumb
+            );
+            assert!(thumb.contains_rect(badge.rect), "badge {:?} must stay within thumb {:?}", badge.rect, thumb);
+            let [tl, bl, tip] = badge.triangle;
+            // Exact vertical symmetry around the circle center.
+            assert!(((tl.y + bl.y) * 0.5 - badge.rect.center().y).abs() < 1e-4);
+            assert!((tip.y - badge.rect.center().y).abs() < 1e-4);
+            // Optically centered horizontally: right of geometric center, centroid slightly left, all vertices inside circle.
+            let geom_cx = (tl.x + tip.x) * 0.5;
+            assert!(geom_cx > badge.rect.center().x, "play triangle geometric center should sit slightly right for optical balance");
+            assert!(geom_cx - badge.rect.center().x < badge.radius * 0.12, "optical shift must stay subtle");
+            for v in badge.triangle {
+                assert!(v.distance(badge.rect.center()) < badge.radius * 0.7, "triangle vertex must sit well inside circle");
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_video_tile_opens_in_app_viewer_and_closing_keeps_scroll_position() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl: crate::backend::Ctl =
+            std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let snap = ctl.view();
+        let mut state = State::default();
+        state.stage(&ctx, "gallery-video-tiles");
+        state.layout = GalleryLayout::Rows;
+        // Enough entries so the gallery can scroll before opening a video.
+        let mut entries = Vec::new();
+        for i in 0..16 {
+            let key = format!("fixture-video-{i}.mp4");
+            entries.push(Entry {
+                key,
+                world_id: format!("wrld_00000000-0000-4000-8000-{i:012}"),
+                world_name: format!("World {i}"),
+                taken: 1_765_300_000 - i as u64 * 1000,
+                instance: Some(format!("{i}000~hidden(usr_test)~region(eu)")),
+                source_key: None,
+                people: vec![],
+                local: Some(controller::Local::Video {
+                    path: std::path::PathBuf::from(format!("nonexistent-test-{i}.mp4")),
+                    duration_s: 12.0,
+                    notes: String::new(),
+                    favorite: false,
+                }),
+                remote: None,
+                content: Default::default(),
+                ready: true,
+                no_keyframes: false,
+                picture_mode: None,
+                no_depth: false,
+                trimmed: false,
+                result: None,
+                picture: None,
+                size: Some([1920, 1080]),
+                layers: Vec::new(),
+                edits: None,
+                uploaded_edits: None,
+            });
+        }
+        state.stage_extra(entries);
+        state.stage_made_up_only();
+
+        let mut capture = super::super::capture::State::default();
+        let mut projects = super::super::projects::State::default();
+        let mut time = 0.0f64;
+        let run_frame = |state: &mut State, capture: &mut super::super::capture::State, projects: &mut super::super::projects::State, events: Vec<Event>, time: &mut f64| {
+            *time += 0.05;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 720.0))),
+                time: Some(*time),
+                events,
+                ..Default::default()
+            };
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
+                    let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: -5.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
+                    show(ui, &mut cx, state, capture, projects);
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        // Initial settle + scroll down.
+        for _ in 0..8 {
+            run_frame(&mut state, &mut capture, &mut projects, vec![], &mut time);
+        }
+        run_frame(
+            &mut state,
+            &mut capture,
+            &mut projects,
+            vec![
+                Event::PointerMoved(pos2(400.0, 400.0)),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -320.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+            &mut time,
+        );
+        for _ in 0..4 {
+            run_frame(&mut state, &mut capture, &mut projects, vec![], &mut time);
+        }
+        let scrolled = state.scroll_offset;
+        assert!(scrolled > 50.0, "gallery should have scrolled down (got {scrolled})");
+
+        // Find a visible video card rect and click it.
+        let visible_card = state
+            .cards
+            .iter()
+            .find(|(_, r)| r.top() >= 180.0 && r.bottom() <= 680.0)
+            .map(|(k, r)| (k.clone(), *r))
+            .expect("a visible video card");
+        let click_at = visible_card.1.center();
+        run_frame(
+            &mut state,
+            &mut capture,
+            &mut projects,
+            vec![
+                Event::PointerMoved(click_at),
+                Event::PointerButton { pos: click_at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        run_frame(
+            &mut state,
+            &mut capture,
+            &mut projects,
+            vec![
+                Event::PointerMoved(click_at),
+                Event::PointerButton { pos: click_at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        assert!(state.video_viewer.is_some(), "clicking a video tile must open the in-app VideoViewer");
+        assert!(state.dialog.is_none(), "clicking a video tile must not open the still-photo Dialog");
+        assert_eq!(state.video_viewer.as_ref().unwrap().entry.key, visible_card.0);
+
+        // Close with Escape and verify scroll position is preserved.
+        run_frame(
+            &mut state,
+            &mut capture,
+            &mut projects,
+            vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+            &mut time,
+        );
+        run_frame(&mut state, &mut capture, &mut projects, vec![], &mut time);
+        assert!(state.video_viewer.is_none(), "Escape must close the video viewer");
+        assert!(
+            (state.scroll_offset - scrolled).abs() < 2.0,
+            "closing the video viewer must return to the same scroll position (was {scrolled}, now {})",
+            state.scroll_offset
+        );
+    }
+
+    #[test]
+    fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        let me_id = "usr_00000000-0000-4000-8000-000000000001".to_string();
+        let friend_id = "usr_00000000-0000-4000-8000-000000000002".to_string();
+        let stranger_id = "usr_00000000-0000-4000-8000-000000000003".to_string();
+        let world_id = "wrld_00000000-0000-4000-8000-000000000099".to_string();
+        snap.launcher.set(orbiters_core::launcher::LauncherState {
+            me: Some(orbiters_core::launcher::Friend {
+                id: me_id.clone(),
+                name: "blackorbit".into(),
+                look: orbiters_core::launcher::Look { icon: "https://api.vrchat.cloud/api/1/file/file_me/1/file".into(), ..Default::default() },
+                ..Default::default()
+            }),
+            friends: vec![orbiters_core::launcher::Friend {
+                id: friend_id.clone(),
+                name: "EmberBeard".into(),
+                look: orbiters_core::launcher::Look { icon: "https://api.vrchat.cloud/api/1/file/file_friend/1/file".into(), ..Default::default() },
+                whereabouts: orbiters_core::launcher::Whereabouts::World(orbiters_core::launcher::Place {
+                    world_id: world_id.clone(),
+                    world_name: "New Kyoto".into(),
+                    world_picture: "https://api.vrchat.cloud/api/1/file/file_world/1/file".into(),
+                    instance_id: "58066~hidden(usr_test)~region(eu)".into(),
+                    access: orbiters_core::launcher::InstanceAccess::FriendsPlus,
+                    region: "eu".into(),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let entry = Entry {
+            key: "shot.png".into(),
+            world_id: world_id.clone(),
+            world_name: "New Kyoto".into(),
+            taken: 1_765_000_000,
+            instance: Some("58066~hidden(usr_test)~region(eu)".into()),
+            source_key: None,
+            people: vec![],
+            local: None,
+            remote: None,
+            content: Default::default(),
+            ready: true,
+            no_keyframes: false,
+            picture_mode: None,
+            no_depth: false,
+            trimmed: false,
+            result: None,
+            picture: None,
+            size: None,
+            layers: Vec::new(),
+            edits: None,
+            uploaded_edits: None,
+        };
+        // Resolves signed-in self by display name (even without id).
+        assert_eq!(
+            resolve_person_picture(&snap, &entry, None, "blackorbit"),
+            (Some(me_id.clone()), Some("https://api.vrchat.cloud/api/1/file/file_me/1/file".into()))
+        );
+        // Resolves friend by id or case-insensitive display name.
+        assert_eq!(
+            resolve_person_picture(&snap, &entry, Some(&friend_id), "EmberBeard"),
+            (Some(friend_id.clone()), Some("https://api.vrchat.cloud/api/1/file/file_friend/1/file".into()))
+        );
+        assert_eq!(
+            resolve_person_picture(&snap, &entry, None, "emberbeard"),
+            (Some(friend_id), Some("https://api.vrchat.cloud/api/1/file/file_friend/1/file".into()))
+        );
+        // Non-friend keeps their user_id for local kept_face fallback, without inventing a URL.
+        assert_eq!(
+            resolve_person_picture(&snap, &entry, Some(&stranger_id), "Stranger"),
+            (Some(stranger_id), None)
+        );
+        // World thumbnail resolves from launcher's known world picture.
+        let scope = crate::controller::vrchat_data::Scope::of(&snap);
+        assert_eq!(
+            resolve_world_picture(&snap, &scope, &entry, None, true),
+            Some(crate::worlds::Picture::World {
+                scope: scope.clone(),
+                world_id: world_id.clone(),
+                url: "https://api.vrchat.cloud/api/1/file/file_world/1/file".into(),
+            })
+        );
+        // Merge roster deduplicates and keeps any known user_id.
+        let merged = merge_instance_roster(
+            vec![(None, "EmberBeard".into())],
+            vec![(Some("usr_1".into()), "EmberBeard".into()), (Some("usr_2".into()), "Alex".into())],
+        );
+        assert_eq!(merged, vec![(Some("usr_2".into()), "Alex".into()), (Some("usr_1".into()), "EmberBeard".into())]);
     }
 }

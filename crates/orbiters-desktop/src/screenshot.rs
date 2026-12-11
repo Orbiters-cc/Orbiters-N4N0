@@ -66,6 +66,7 @@ mod usage_live;
 mod public_avatars;
 mod social;
 mod photos_capture;
+mod ui_window;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -3291,6 +3292,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
+    // Batch 1212: title bar Free space shortcut & popup, narrow title bar, video tiles/modal, Instance popup with pictures.
+    ui_window::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3342,6 +3345,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         }
         vrchat_kept::prepare(&mut sc);
         let mut size = vec2(width, height);
+        if sc.name == "title-free-space-narrow" {
+            size.x = 760.0;
+        }
         if layers.is_some() {
             // The narrow windows' scenes, in one.
             match sc.name {
@@ -3665,6 +3671,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if sc.page == Page::Sessions && (f == 0 || f == 45) {
             app.sessions_mut().stage_gallery(&ctx, sc.name);
         }
+        ui_window::stage_app(&ctx, sc.name, f);
         // A card growing into its window (a twelfth of a second in, or settled), the window landing back on its card,
         // the requests window growing out of its button.
         if sc.page == Page::Sessions {
@@ -3709,6 +3716,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             gallery_assets::stage(&ctx, gallery, sc.name, f, &sc.snapshot.settings.sessions_dir);
             gallery_talk::stage(&ctx, gallery, sc.name, f);
+            ui_window::stage_gallery(&ctx, gallery, sc.name, f);
         }
         // The photo editor over a picture window, its preview made before each frame.
         if sc.name.starts_with("editor-") {

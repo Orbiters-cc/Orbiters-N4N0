@@ -114,6 +114,11 @@ pub enum Request {
     Image {
         url: String,
     },
+    /// The Windows build of the account's own avatar `id`, written into the instant studio's downloads
+    /// (`orbiters_projects::photoshoot::builds::downloads_dir`), answered as [`Response::AvatarBuild`].
+    OwnAvatarBuild {
+        id: String,
+    },
     /// Which of these avatars and worlds (at most [`OWNED_BATCH`]) the signed-in VRChat account uploaded, answered as
     /// [`Response::Owned`]: none without a personal session.
     Owned {
@@ -235,6 +240,8 @@ pub enum Response {
     InstanceSeen { open: Option<bool>, age_ms: u64 },
     /// The file's bytes, as base64 on the link (CTL2-1).
     Image(#[serde(with = "super::vrchat_login::bytes_b64")] Vec<u8>),
+    /// Where an own avatar's build was written, and with which Unity it was built.
+    AvatarBuild { file: std::path::PathBuf, unity_version: String },
     Owned(Vec<String>),
     Authors(std::collections::HashMap<String, String>),
     Worlds(orbiters_core::maps::FoundWorlds),
@@ -514,6 +521,10 @@ impl Controller {
                     Response::InstanceSeen { open, age_ms: age.as_millis() as u64 }
                 }
                 Request::Image { url } => Response::Image(source.image(&url)?),
+                Request::OwnAvatarBuild { id } => {
+                    let (file, unity_version) = own_avatar_build(&source, &id, &orbiters_projects::photoshoot::builds::downloads_dir())?;
+                    Response::AvatarBuild { file, unity_version }
+                }
                 Request::Owned { ids } => {
                     anyhow::ensure!(ids.len() <= OWNED_BATCH, "{}", tr("Too many avatars and worlds asked about."));
                     Response::Owned(source.owned(&ids)?)
@@ -1664,4 +1675,33 @@ mod tests {
         assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")));
     }
 
+}
+
+/// Downloads the account's own avatar `id` into `folder` (kept by file and version: a build downloaded before is not
+/// read again), then forgets the older downloads of that avatar. Gives the file and the Unity it was built with.
+pub(crate) fn own_avatar_build(source: &orbiters_core::vrchat_source::Source, id: &str, folder: &std::path::Path) -> anyhow::Result<(std::path::PathBuf, String)> {
+    anyhow::ensure!(id.starts_with("avtr_") && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{}", tr("That is not an avatar."));
+    std::fs::create_dir_all(folder)?;
+    let part = folder.join(format!("{id}.{}.part", uuid::Uuid::new_v4().simple()));
+    let written = (|| {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        let build = source.own_avatar_build(id, &mut out, &mut |_, _| true)?;
+        std::io::Write::flush(&mut out)?;
+        drop(out);
+        let file = orbiters_projects::photoshoot::builds::download_path(folder, id, &build.file, build.version);
+        std::fs::rename(&part, &file)?;
+        anyhow::Ok((file, build.unity_version))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    let (file, unity) = written?;
+    let prefix = format!("{id}-");
+    for old in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = old.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&prefix) && old.path() != file && name.ends_with(".vrca") {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    Ok((file, unity))
 }

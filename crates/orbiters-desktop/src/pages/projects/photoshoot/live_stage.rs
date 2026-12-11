@@ -62,6 +62,7 @@ pub(super) fn stage(ctx: &egui::Context, name: &str) -> Option<Photoshoot> {
     let mut half: Option<Duration> = None;
     let mut sent_sheet = false;
     while t0.elapsed() < Duration::from_secs(600) {
+        super::poll_route(ctx, s);
         let (u, l) = drain_worker(ctx, s, &mut None);
         unity += u;
         local += l;

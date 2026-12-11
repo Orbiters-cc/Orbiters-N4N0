@@ -303,6 +303,17 @@ impl Source {
     pub fn current_user(&self) -> anyhow::Result<Option<User>> {
         self.direct(Client::current_user).transpose()
     }
+    /// The Windows build of the signed-in account's own avatar `id`, written into `to` (with progress as
+    /// `progress(read, total)`, which stops it by answering false): which file it is. Only VRChat's own session is
+    /// asked; the file itself is read without the session's cookie and without holding the client.
+    pub fn own_avatar_build(&self, id: &str, to: &mut dyn std::io::Write, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> anyhow::Result<crate::vrchat_api::OwnBuild> {
+        let (build, download) = match self.direct(|c| c.own_avatar_build(id).map(|b| (b, c.build_download()))) {
+            Some(r) => r?,
+            None => return Err(Error::Unauthorized.into()),
+        };
+        download.write(&build, to, progress)?;
+        Ok(build)
+    }
     pub fn image(&self, url: &str) -> anyhow::Result<Vec<u8>> {
         if let Some(r) = self.direct(|c| c.image(url)) {
             return r;

@@ -222,6 +222,14 @@ pub(super) fn avatar_thumbnail(
     }
     let busy = running.is_some() || p.picking.is_some() || !p.sent.is_empty();
     let resp = ui.interact(rect, id, Sense::click());
+    // The instant studio readies itself for an avatar that has a build, and readies that build when the pointer rests on it.
+    if !state.fixture && !state.photoshoot.is_open() {
+        let target = super::photoshoot::studio_target(project, a);
+        crate::studio_player::shown(&target);
+        if resp.hovered() {
+            crate::studio_player::hovered(&target);
+        }
+    }
     let k = anim::toggle(&ctx, id.with("hover"), resp.hovered() && !busy, Spring::SNAPPY).clamp(0.0, 1.0);
     if k > 0.01 {
         let painter = ui.painter();

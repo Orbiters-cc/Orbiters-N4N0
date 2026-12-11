@@ -32,6 +32,10 @@ pub enum FrameType {
     KeepArrangement = 12,
     Ping = 13,
     Bye = 14,
+    /// The studio player reads its pose and background library again ([`ReloadLibraryPayload`]).
+    ReloadLibrary = 15,
+    /// The studio player readies an avatar's build ahead of opening it ([`PrepareBundlePayload`]).
+    PrepareBundle = 16,
 
     // Unity -> Client
     Welcome = 101,
@@ -42,6 +46,10 @@ pub enum FrameType {
     StateUpdated = 106,
     Error = 107,
     Pong = 108,
+    /// The studio player asks N4N0 to add or remove library files ([`LibraryChangePayload`]).
+    LibraryChange = 109,
+    /// A build readied ([`PreparedPayload`]).
+    Prepared = 110,
 }
 
 impl FrameType {
@@ -61,6 +69,8 @@ impl FrameType {
             12 => Some(Self::KeepArrangement),
             13 => Some(Self::Ping),
             14 => Some(Self::Bye),
+            15 => Some(Self::ReloadLibrary),
+            16 => Some(Self::PrepareBundle),
             101 => Some(Self::Welcome),
             102 => Some(Self::Catalog),
             103 => Some(Self::Frame),
@@ -69,6 +79,8 @@ impl FrameType {
             106 => Some(Self::StateUpdated),
             107 => Some(Self::Error),
             108 => Some(Self::Pong),
+            109 => Some(Self::LibraryChange),
+            110 => Some(Self::Prepared),
             _ => None,
         }
     }
@@ -497,6 +509,94 @@ pub struct OpenAvatarPayload {
     pub scene: String,
     pub path: String,
     pub name: String,
+    /// The studio player: the avatar's built bundle, the avatar's object in it (empty: the first), its project.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bundle: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub object_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_path: String,
+    /// Card pictures N4N0 keeps for this avatar already: the renderer does not render or send them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cached_swatches: Vec<SwatchRefDto>,
+}
+
+/// One card picture, by its kind (`pose`, `light`, `background`) and its key as a Swatch frame names it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SwatchRefDto {
+    pub kind: String,
+    pub key: String,
+}
+
+/// `null` read as the default: a Toolkit's editor sends `"staged": null` (Newtonsoft writes an unset object so).
+fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// Files the studio player leaves for N4N0 to put in place (it writes only into its own cache): each `from` copied to
+/// its `to`, then each of `remove` deleted.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StagedFiles {
+    pub copy: Vec<StagedCopy>,
+    pub remove: Vec<String>,
+}
+impl StagedFiles {
+    pub fn is_empty(&self) -> bool {
+        self.copy.is_empty() && self.remove.is_empty()
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StagedCopy {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReloadLibraryPayload {
+    pub kind: String,
+    #[serde(default)]
+    pub select: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareBundlePayload {
+    pub bundle: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryChangePayload {
+    pub kind: String,
+    #[serde(default)]
+    pub select: String,
+    #[serde(default)]
+    pub files: StagedFiles,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedPayload {
+    pub bundle: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub cached: bool,
+    /// How long the copy took: a fraction, as the player measures it.
+    #[serde(default)]
+    pub milliseconds: f64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub error: String,
+    /// The names of the assets in the build (an SDK build's avatar is told by its id in one).
+    #[serde(default)]
+    pub assets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -578,6 +678,9 @@ pub struct WelcomePayload {
     pub unity_version: String,
     #[serde(default)]
     pub project_path: String,
+    /// `staged` from the studio player: project and library files come back as [`StagedFiles`].
+    #[serde(default)]
+    pub writes: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -695,6 +798,8 @@ pub struct CapturedMetaPayload {
     pub arrangement_saved: bool,
     #[serde(default)]
     pub warning: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub staged: StagedFiles,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -704,6 +809,8 @@ pub struct StateUpdatedPayload {
     pub state: StateDto,
     #[serde(default)]
     pub placement_per_frame: Option<[f32; 2]>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub staged: StagedFiles,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -805,5 +912,35 @@ mod tests {
         let mut c = b.clone();
         c.zoom = 5.0; // Zoom derived from preset does not count as different arrangement.
         assert!(same_arrangement(&b, &c));
+    }
+}
+
+#[cfg(test)]
+mod staged_null_tests {
+    use super::*;
+
+    #[test]
+    fn an_editors_capture_and_kept_arrangement_with_staged_null_are_read() {
+        let meta: CapturedMetaPayload = serde_json::from_str(r#"{"seq":3,"kind":"thumbnail","width":1200,"height":900,"localPath":null,"arrangementSaved":false,"warning":null,"staged":null}"#).unwrap();
+        assert_eq!((meta.seq, meta.staged), (3, StagedFiles::default()));
+        let upd: StateUpdatedPayload = serde_json::from_str(&format!(r#"{{"seq":4,"state":{},"placementPerFrame":null,"staged":null}}"#, serde_json::to_string(&StateDto::default()).unwrap())).unwrap();
+        assert_eq!(upd.staged, StagedFiles::default());
+    }
+}
+
+#[cfg(test)]
+mod prepared_tests {
+    use super::*;
+
+    /// The player's own answer, as it sends it (batch 1211: a fraction of a millisecond made every prepared build look
+    /// like no build at all in the real window).
+    #[test]
+    fn a_players_prepared_answer_with_a_fraction_of_a_millisecond_is_read() {
+        let json = r#"{"bundle":"C:/p/Library/Orbiters/Studio/obj-1-pc.vrca","ok":true,"cached":false,"milliseconds":240.7612,"error":null,"assets":["assets/x/avatar.prefab"]}"#;
+        let p: PreparedPayload = serde_json::from_str(json).expect("the player's answer is read");
+        assert!(p.ok && !p.cached);
+        assert!((p.milliseconds - 240.7612).abs() < 1e-9);
+        assert_eq!(p.error, "");
+        assert_eq!(p.assets, vec!["assets/x/avatar.prefab".to_string()]);
     }
 }

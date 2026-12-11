@@ -275,6 +275,11 @@ impl Gate {
         if let Some(vis) = *self.test_visibility.locked() {
             return vis;
         }
+        // A developer's timing of the thumbnail studio (pages/projects/photoshoot/dev_click.rs) runs in a window under
+        // other programs: drawn as a window in view is, or the studio's pictures would wait for it to uncover.
+        if std::env::var_os("ORBITERS_STUDIO_CLICK").is_some() { // i18n: not shown (a developer's variable)
+            return Visibility::Visible;
+        }
         #[cfg(windows)]
         {
             let raw = self.hwnd.load(Ordering::Acquire);

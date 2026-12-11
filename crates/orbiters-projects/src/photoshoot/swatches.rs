@@ -579,6 +579,71 @@ impl SwatchDiskCache {
         self.root.join("backgrounds").join(format!("{hash}.png"))
     }
 
+    fn catalog_path(&self, avatar_id: &str) -> PathBuf {
+        self.root.join("poses").join(avatar_id).join("catalog.json")
+    }
+
+    /// The card part of the catalog `avatar_id` had last (its poses, lights and backgrounds), when one was kept.
+    pub fn read_catalog(&self, avatar_id: &str) -> Option<CatalogPayload> {
+        serde_json::from_slice(&std::fs::read(self.catalog_path(avatar_id)).ok()?).ok()
+    }
+
+    /// Keeps the card part of `catalog` for the next opening (only when it changed).
+    pub fn keep_catalog(&self, avatar_id: &str, catalog: &CatalogPayload) {
+        let cards = CatalogPayload {
+            poses: catalog.poses.clone(),
+            lights: catalog.lights.clone(),
+            backgrounds: catalog.backgrounds.clone(),
+            ..Default::default()
+        };
+        let Ok(bytes) = serde_json::to_vec(&cards) else { return };
+        let path = self.catalog_path(avatar_id);
+        if std::fs::read(&path).ok().as_deref() != Some(&bytes[..]) {
+            if let Some(parent) = path.parent() {
+                let _ = crate::disk::create_dir_all(parent);
+            }
+            let _ = crate::disk::write(&path, bytes);
+        }
+    }
+
+    /// The list of pose keys kept for `avatar_id` (one a line), beside their pictures.
+    fn pose_keys_path(&self, avatar_id: &str) -> PathBuf {
+        self.root.join("poses").join(avatar_id).join("keys.txt")
+    }
+
+    /// Notes that the picture of pose `key` is kept for `avatar_id`, so the renderer need not send it again.
+    pub fn remember_pose(&self, avatar_id: &str, key: &SwatchKey) {
+        let file = self.pose_keys_path(avatar_id);
+        let mut keys: Vec<String> = std::fs::read_to_string(&file).map(|s| s.lines().map(str::to_string).collect()).unwrap_or_default();
+        if keys.iter().any(|k| k.eq_ignore_ascii_case(&key.id)) {
+            return;
+        }
+        keys.push(key.id.clone());
+        let _ = crate::disk::write(&file, keys.join("\n"));
+    }
+
+    /// The poses whose pictures are kept for `avatar_id` and still current: the picture is there, made after `avatar_since`
+    /// (when the avatar shown was last changed: its build's time), and the pose's file in `project` (when it is one there)
+    /// did not change after it was kept. Sent with OpenAvatar: these are not rendered again.
+    pub fn kept_poses(&self, project: &Path, avatar_id: &str, avatar_since: std::time::SystemTime) -> Vec<String> {
+        let Ok(text) = std::fs::read_to_string(self.pose_keys_path(avatar_id)) else { return Vec::new() };
+        text.lines()
+            .filter(|k| !k.trim().is_empty())
+            .filter(|k| {
+                let key = SwatchKey::new(SwatchKind::Pose, *k);
+                let Ok(kept) = std::fs::metadata(self.pose_path(avatar_id, &key)).and_then(|m| m.modified()) else { return false };
+                if kept <= avatar_since {
+                    return false;
+                }
+                match std::fs::metadata(project.join(k)).and_then(|m| m.modified()) {
+                    Ok(changed) => changed <= kept,
+                    Err(_) => true,
+                }
+            })
+            .map(str::to_string)
+            .collect()
+    }
+
     pub fn read_png(&self, path: &Path) -> Option<DecodedImage> {
         let bytes = std::fs::read(path).ok()?;
         let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
@@ -736,8 +801,14 @@ fn run_loader(
     let mut pending: VecDeque<LocalTask> = VecDeque::new();
     let mut done: HashSet<SwatchKey> = HashSet::new();
     let mut pending_keys: HashSet<SwatchKey> = HashSet::new();
-    let mut active_tab;
+    let mut active_tab = SwatchKind::Pose;
     let mut visible_order: HashMap<SwatchKey, usize> = HashMap::new();
+    // The catalog this avatar had last time: its kept pictures are read before the renderer sends its own catalog, so they
+    // are in with the first picture.
+    if let Some(saved) = cache.read_catalog(&avatar_id) {
+        enqueue_catalog(&saved, &done, &mut pending_keys, &mut pending);
+        sort_pending(&mut pending, active_tab, &visible_order);
+    }
 
     loop {
         // When idle, block until new work arrives; when busy, drain control messages first.
@@ -760,10 +831,13 @@ fn run_loader(
                     LoaderMsg::Stop => return,
                     LoaderMsg::CachePose { key, image } => {
                         let path = cache.pose_path(&avatar_id, &key);
-                        let _ = cache.write_png(&path, &image);
+                        if cache.write_png(&path, &image).is_ok() {
+                            cache.remember_pose(&avatar_id, &key);
+                        }
                         done.insert(key);
                     }
                     LoaderMsg::SetCatalog { catalog, active } => {
+                        cache.keep_catalog(&avatar_id, &catalog);
                         active_tab = active;
                         enqueue_catalog(&catalog, &done, &mut pending_keys, &mut pending);
                         sort_pending(&mut pending, active_tab, &visible_order);
@@ -967,6 +1041,48 @@ mod tests {
         let cool = center_pixels.iter().find(|(n, _)| *n == "Cool Outdoor").unwrap().1;
         assert!(warm[0] > warm[2], "Warm Sunset should be warm: {warm:?}");
         assert!(cool[2] >= cool[0], "Cool Outdoor should be cool: {cool:?}");
+    }
+
+    #[test]
+    fn kept_pose_pictures_are_named_at_the_next_opening_and_shown_before_the_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("AvatarProj");
+        let pose_file = project.join("Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/bow_pose.anim");
+        std::fs::create_dir_all(pose_file.parent().unwrap()).unwrap();
+        std::fs::write(&pose_file, "pose").unwrap();
+        let cache_dir = tmp.path().join("cache");
+        let avatar_id = avatar_cache_id(&project, "avtr_123", "Assets/Main.unity", "Ultirex", "Ultirex");
+        let cat = sample_catalog();
+        let bow_key = SwatchKey::pose(&cat.poses[1]);
+
+        // First opening: the renderer sends the pose picture, which is kept with the catalog's cards.
+        let mut first = SwatchLoader::start(cache_dir.clone(), project.clone(), avatar_id.clone(), || {});
+        first.set_catalog(cat.clone(), SwatchKind::Pose);
+        let meta = SwatchMetaPayload { kind: "pose".into(), index: 1, key: bow_key.id.clone() };
+        first.ingest_backend_swatch(&meta, DecodedImage { width: 4, height: 4, rgba: vec![200; 64] }, Some(&cat)).unwrap();
+        first.stop_and_wait();
+        let cache = SwatchDiskCache::new(cache_dir.clone());
+        let before = std::time::UNIX_EPOCH;
+        assert_eq!(cache.kept_poses(&project, &avatar_id, before), vec![bow_key.id.clone()], "named so the renderer leaves it out");
+        // The avatar built again after the picture was made: it is pictured again (a new outfit shows on the cards).
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(cache.kept_poses(&project, &avatar_id, std::time::SystemTime::now()).is_empty(), "a newer build is pictured again");
+
+        // Next opening: the kept picture comes before any catalog is sent (in with the first picture).
+        let mut second = SwatchLoader::start(cache_dir.clone(), project.clone(), avatar_id.clone(), || {});
+        let start = Instant::now();
+        let mut got = None;
+        while start.elapsed() < Duration::from_secs(4) && got.is_none() {
+            got = second.drain().into_iter().find(|(k, _)| *k == bow_key);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(got.is_some(), "the kept pose picture is read without waiting for the catalog");
+        second.stop_and_wait();
+
+        // The pose file changed after its picture was kept: it is asked for again.
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(&pose_file, "pose, changed").unwrap();
+        assert!(cache.kept_poses(&project, &avatar_id, before).is_empty(), "a changed pose is rendered again");
     }
 
     #[test]

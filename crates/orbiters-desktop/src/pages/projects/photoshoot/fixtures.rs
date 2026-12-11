@@ -148,6 +148,16 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             session.style.tab = StyleTab::Background;
             session.preview = Some(make_refsheet_texture(ctx, "ps-fix-refsheet"));
         }
+        // How the studio reaches the avatar, when it cannot show it yet (appended, batch 1211).
+        "projects-thumbshoot-no-build" => {
+            session.route = super::Route::NoBuild { why: None, old_toolkit: false };
+        }
+        "projects-thumbshoot-no-build-old-toolkit" => {
+            session.route = super::Route::NoBuild { why: None, old_toolkit: true };
+        }
+        "projects-thumbshoot-install-failed" => {
+            session.route = super::Route::InstallFailed(orbiters_i18n::tr("The studio's download was not the expected file. Try again later.").into());
+        }
         _ => return None,
     }
 

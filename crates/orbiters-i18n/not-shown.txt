@@ -166,3 +166,5 @@ crates/orbiters-desktop/src/pages/projects/photoshoot/fixtures.rs
 crates/orbiters-desktop/src/overlay/orbit/desktop/live.rs
 # The sheets as SteamVR overlays in the VR sandbox (batch 1211, ignored live test): event and file names of a developer's harness.
 crates/orbiters-desktop/src/overlay/orbit/vr/live.rs
+# A developer's walk through a studio session in a real window (batch 1211 verification): log lines only.
+crates/orbiters-desktop/src/pages/projects/photoshoot/dev_script.rs

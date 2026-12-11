@@ -168,6 +168,8 @@ pub struct ProjectProbe {
 pub enum WorkerMode {
     Batch,
     Attached,
+    /// N4N0's studio player, from the avatar's build (no Unity).
+    Player,
 }
 
 /// Lifecycle phase of a photoshoot worker.

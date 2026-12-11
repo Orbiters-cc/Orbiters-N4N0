@@ -32,6 +32,8 @@ pub mod states_sheet;
 pub mod avatar_gun_sheet;
 pub mod footprint_sheet;
 pub mod status_sheet;
+pub mod free_space_sheet;
+pub use free_space_sheet::{FreeSpaceBtn, FreeSpaceFacts, FreeSpaceTab};
 pub mod social_sheet;
 pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialList, SocialSel, SocialState};
 pub use avatar_gun_sheet::GunFacts;
@@ -486,6 +488,18 @@ pub enum Action {
     /// press opens their sheet (round 5: [`status_sheet`], [`footprint_sheet`]).
     ServiceStatus,
     Footprint,
+    /// Free space shortcut in the sheet's head row (batch 1212): Quick clean and Move VRC pics.
+    FreeSpace,
+    FreeSpaceTab(FreeSpaceTab),
+    FreeSpaceSelectAll,
+    FreeSpaceSelectNone,
+    FreeSpaceToggleRow(usize),
+    FreeSpaceToggleCaptures,
+    FreeSpaceAge(u32),
+    FreeSpaceToggleCapture(usize),
+    FreeSpaceClean,
+    FreeSpaceMovePick(usize),
+    FreeSpaceMoveGo,
     /// The status sheet's Open on your computer, and its Retry.
     StatusPage,
     StatusRetry,
@@ -680,6 +694,8 @@ pub enum Sheet {
     ServiceStatus,
     /// What Orbiters takes of the computer, from All tools' memory pill (batch 1201 C round 5).
     Footprint,
+    /// Free space (Quick clean and Move VRC pics), from the sheet's head row (batch 1212).
+    FreeSpace,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -1180,6 +1196,10 @@ pub struct Facts {
     pub smoothing_held: Option<(Smoothed, u16)>,
     /// The FPS booster's sheet, made only while it shows.
     pub booster: BoosterFacts,
+    /// Free space sheet (Quick clean & Move VRC pics), populated while it shows.
+    pub free_space: FreeSpaceFacts,
+    /// Total bytes Quick clean would free with the current choice (for the head button's hover caption).
+    pub free_space_bytes: u64,
     /// Live translation, for its sheet.
     pub translate: TranslateFacts,
     pub n4n0_says: Option<String>,
@@ -1667,6 +1687,16 @@ pub enum Look {
     PeekWord,
     /// The head's way to VRChat's own menus: a round button beside its close.
     HeadPeek,
+    /// The head's Free space shortcut: a round icon button beside the eye/Hide button when the head has room.
+    HeadFreeSpace,
+    /// Controls inside [`Sheet::FreeSpace`].
+    FreeSpaceTab(FreeSpaceTab),
+    FreeSpaceButton(FreeSpaceBtn),
+    FreeSpaceRow(usize),
+    FreeSpaceCapturesToggle,
+    FreeSpaceAge(u32),
+    FreeSpaceCapture(usize),
+    FreeSpaceFolder(usize),
     /// One of the tools, in a sheet's head: from any sheet to any other, with or without the wing.
     /// One of the six tools along a sheet's head, the same on every page ([`tab_row`]): `named` with its name after its icon at `size`, else its icon alone; `on`, lit.
     HeadTab { icon: &'static str, label: &'static str, on: bool, named: bool, size: f32 },
@@ -1923,6 +1953,9 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
                 Item { action: Action::Back, rect: head.back, look: Look::HeadBack },
                 Item { action: Action::Peek, rect: head.peek, look: Look::HeadPeek },
             ];
+            if let Some(rect) = head.free_space {
+                out.push(Item { action: Action::FreeSpace, rect, look: Look::HeadFreeSpace });
+            }
             // All tools' corner (batch 1201 C), laid before the head's tabs go into the list.
             let corner = if facts.sheet == Some(Sheet::All) { corner_items(facts, &head) } else { Vec::new() };
             out.extend(head.tabs);
@@ -2108,10 +2141,6 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     if facts.can_avatar_gun && orbiters_core::osc::VRCHAT_RUNS_HERE {
         small.push((Action::AvatarGun, icons::CROSSHAIR, tr(avatar_gun_sheet::TITLE)));
     }
-    // Quick desktop video recording (works even when VRChat's camera is not out).
-    if facts.desktop && orbiters_core::here::HERE.video_recording {
-        small.push((Action::CameraVideo, icons::FILM_STRIP, tr("Video")));
-    }
     small.push((Action::Settings, icons::GEAR_SIX, tr("Settings")));
     // Quit everything is in the head's corner (`corner_items`): the accessories keep their room.
     small
@@ -2242,6 +2271,8 @@ pub struct Head {
     pub back: Rect,
     pub close: Rect,
     pub peek: Rect,
+    /// Free space shortcut button (Quick clean & Move VRC pics), left of `peek` only when the row has room without shrinking tabs.
+    pub free_space: Option<Rect>,
     pub hide_view: Option<Rect>,
     pub small_view: Option<Rect>,
     /// A recording's Stop, while one runs (Enzo, F13): left of Hide 3D and Small here, before the tabs, which make room for it.
@@ -2254,13 +2285,19 @@ pub struct Head {
     pub end: f32,
 }
 
-/// The way to VRChat's own menus on the head of a sheet `head_width` wide: its button there, and, while those menus are reached, a pill saying how to come back that
-/// ends where the button does, its eye where the button's was.
-pub fn peek_place(facts: &Facts, head_width: f32) -> Rect {
-    let button = head(facts, head_width).peek;
+/// Measured size of the "Show Orbiters" pill in Quick Menu units for the active language and surface.
+pub fn show_pill_size(facts: &Facts) -> Vec2 {
+    let (_, h) = head_button(facts);
     let font = head_pill_font(facts);
-    let wide = (measure(tr("Show Orbiters"), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
-    Rect::from_min_max(pos2(button.right() - wide.max(button.width()), button.top()), button.max)
+    let wide = (measure(tr("Show Orbiters"), &font) + h * 0.9 + HEAD_PILL_PAD + 2.0).ceil().max(h * 3.5);
+    vec2(wide, h)
+}
+
+/// The way to VRChat's own menus: its pill rect in Quick Menu units (above the top-right of VRChat's Quick Menu group,
+/// clear of the Quick Menu, its header, and both wings).
+pub fn peek_place(facts: &Facts, _head_width: f32) -> Rect {
+    let size = show_pill_size(facts);
+    zones::show_pill_units(size.x, size.y)
 }
 
 /// The tools named on the tabs, and which is open.
@@ -2295,43 +2332,66 @@ pub fn head(facts: &Facts, w: f32) -> Head {
     let back = r(BACK_AT, top, b, b);
     let close = r(w - 10.0 - b, top, b, b);
     let peek = r(close.left() - gap - b, top, b, b);
-    let mut end = peek.left() - hide_view_gap(facts);
-    let (mut hide_view, mut small_view) = (None, None);
-    if facts.view_showing {
-        let wide = head_pill_width(facts, &[tr("Hide 3D")]);
-        let rect = r(end - wide, top, wide, b);
-        end = rect.left() - 6.0;
-        hide_view = Some(rect);
-        if facts.sheet != Some(Sheet::Worlds) {
-            let wide = head_pill_width(facts, &[tr("Around you"), tr_ctx("view", "Small")]);
+    let start = back.right() + 6.0;
+    // ONE row of tabs on every page (Enzo, 2026-11-13: "the page tabs at the top doesn't look the same depending on which page we are on (e.g. youtube vs settings),
+    // unify them"). Tabs are always laid against `peek.left() - gap` so adding the Free space button never shrinks or clips them; Free space hides first when tight.
+    let row_end = peek.left() - gap;
+    let tabs = if facts.sheet == Some(Sheet::All) { Vec::new() } else { tab_row(facts, start, row_end, head_condensed(facts)) };
+    let left_floor = if facts.sheet == Some(Sheet::All) {
+        let name = if look::retro() { sheet_name(&facts.sheet_title).to_uppercase() } else { sheet_name(&facts.sheet_title).to_string() };
+        back.right() + 8.0 + 28.0 + measure(&name, &head_title_font()) + 12.0 + if !facts.desktop && cfg!(windows) { b + 6.0 } else { 0.0 }
+    } else {
+        let after_tabs = tabs.last().map_or(start, |t| t.rect.right() + 6.0);
+        if status_now(facts).is_some() { after_tabs + 88.0 } else { after_tabs }
+    };
+    let lay_right = |with_free_space: bool| -> (Option<Rect>, Option<Rect>, Option<Rect>, Option<Rect>, f32) {
+        let mut end = peek.left();
+        let free_space = with_free_space.then(|| {
+            let rect = r(end - gap - b, top, b, b);
+            end = rect.left();
+            rect
+        });
+        end -= hide_view_gap(facts);
+        let (mut hide_view, mut small_view) = (None, None);
+        if facts.view_showing {
+            let wide = head_pill_width(facts, &[tr("Hide 3D")]);
             let rect = r(end - wide, top, wide, b);
             end = rect.left() - 6.0;
-            small_view = Some(rect);
+            hide_view = Some(rect);
+            if facts.sheet != Some(Sheet::Worlds) {
+                let wide = head_pill_width(facts, &[tr("Around you"), tr_ctx("view", "Small")]);
+                let rect = r(end - wide, top, wide, b);
+                end = rect.left() - 6.0;
+                small_view = Some(rect);
+            }
         }
-    }
-    // A recording's Stop, as wide as what it says measures in the language now; with Hide 3D and Small here beside it, a round button with its square.
-    let stop = stop_shown(facts).then(|| {
-        let wide = stop_width(b, !facts.view_showing);
-        let rect = r(end - wide, top, wide, b);
-        end = rect.left() - 6.0;
-        rect
-    });
+        // A recording's Stop, as wide as what it says measures in the language now; with Hide 3D and Small here beside it, a round button with its square.
+        let stop = stop_shown(facts).then(|| {
+            let wide = stop_width(b, !facts.view_showing);
+            let rect = r(end - wide, top, wide, b);
+            end = rect.left() - 6.0;
+            rect
+        });
+        (free_space, hide_view, small_view, stop, end)
+    };
+    let want_free_space = orbiters_core::osc::VRCHAT_RUNS_HERE;
+    let (free_space, hide_view, small_view, stop, mut end) = if want_free_space {
+        let candidate = lay_right(true);
+        let leftmost = [candidate.0, candidate.1, candidate.2, candidate.3]
+            .into_iter()
+            .flatten()
+            .map(|r| r.left())
+            .fold(peek.left(), f32::min);
+        if leftmost >= left_floor { candidate } else { lay_right(false) }
+    } else {
+        lay_right(false)
+    };
     end -= 6.0;
-    let start = back.right() + 6.0;
-    // All tools has the tools as large tiles right under its head: its name after the Back.
     if facts.sheet == Some(Sheet::All) {
-        return Head { back, close, peek, hide_view, small_view, stop, transport: None, tabs: Vec::new(), title_x: back.right() + 8.0, end };
+        return Head { back, close, peek, free_space, hide_view, small_view, stop, transport: None, tabs: Vec::new(), title_x: back.right() + 8.0, end };
     }
-    // ONE row of tabs on every page (Enzo, 2026-11-13: "the page tabs at the top doesn't look the same depending on which page we are on (e.g. youtube vs settings),
-    // unify them"). Until then a page's name, what plays, a status or the pointer each chose between names with icons, names alone and icons alone. Now the row is
-    // laid from the language and the head's width only ([`tab_row`]): the same tabs at the same places on every page, the open one lit. A page that is none of the six
-    // tools (Settings, Smooth tracking, Microphones, FPS booster, a page of N4N0's menu) is one of All tools' and lights All tools.
-    // While the head also holds a running thing's controls or words (a capture showing, a recording, a status), every tab is its icon, the open one lit, and the page's
-    // name follows them: the same on every page. The row's room is the head's without any of those, so that it is the same whatever else the head holds.
-    let row_end = peek.left() - head_gap(facts);
-    let tabs = tab_row(facts, start, row_end, head_condensed(facts));
     let title_x = tabs.last().map_or(start, |t| t.rect.right() + 6.0);
-    Head { back, close, peek, hide_view, small_view, stop, transport: None, tabs, title_x, end }
+    Head { back, close, peek, free_space, hide_view, small_view, stop, transport: None, tabs, title_x, end }
 }
 
 /// Whether the head holds more than its tabs, Back, its close and the way to VRChat's menus: what is running, the same on every page.
@@ -2718,6 +2778,7 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::PublicAvatars => public_avatars_sheet::items(facts),
         Sheet::Social => social_sheet::items(facts),
         Sheet::ServiceStatus => status_sheet::items(facts),
+        Sheet::FreeSpace => free_space_sheet::items(facts),
         Sheet::Menu | Sheet::Worlds | Sheet::Footprint => Vec::new(),
     }
 }
@@ -3279,6 +3340,7 @@ pub fn snap_scroll(sheet: Sheet, facts: &Facts, to: f32) -> f32 {
         Sheet::VideoHistory => nearest(&mut history_sheet::row_tops(facts)),
         Sheet::AvatarGun => nearest(&mut avatar_gun_sheet::row_tops(&facts.avatar_gun).into_iter()),
         Sheet::PublicAvatars => nearest(&mut public_avatars_sheet::row_tops(&facts.public_avatars).into_iter()),
+        Sheet::FreeSpace => nearest(&mut free_space_sheet::row_tops(facts).into_iter()),
         _ => to,
     }
 }
@@ -3298,13 +3360,14 @@ pub fn max_scroll(sheet: Sheet, facts: &Facts) -> f32 {
         Sheet::AvatarGun => avatar_gun_sheet::max_scroll(&facts.avatar_gun),
         Sheet::PublicAvatars => public_avatars_sheet::max_scroll(&facts.public_avatars),
         Sheet::Social => social_sheet::scroll_span(facts).0,
+        Sheet::FreeSpace => free_space_sheet::max_scroll(facts),
         _ => 0.0,
     }
 }
 
 /// Whether a sheet's list scrolls by [`Facts::gallery_scroll`] (whether or not it is long enough to): what a trackpad stretches past its ends.
 pub fn scrolls(sheet: Sheet) -> bool {
-    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::Social)
+    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::Social | Sheet::FreeSpace)
 }
 
 /// How long a sheet's list shows, in its page's units: what its give past an end is measured against (Apple's rubber band: the view's length).
@@ -3317,6 +3380,7 @@ pub fn list_length(sheet: Sheet, facts: &Facts) -> f32 {
         Sheet::AvatarGun => avatar_gun_sheet::TOP,
         Sheet::PublicAvatars => public_avatars_sheet::TOP,
         Sheet::Social => return social_sheet::scroll_span(facts).2.max(100.0),
+        Sheet::FreeSpace => return (free_space_sheet::BODY_BOTTOM - free_space_sheet::BODY_TOP).max(100.0),
         _ => 0.0,
     };
     (576.0 - top).max(100.0)
@@ -3327,6 +3391,11 @@ pub fn scroll_bar(sheet: Sheet, facts: &Facts) -> Option<(f32, f32, f32)> {
     let max = max_scroll(sheet, facts);
     if sheet == Sheet::Social {
         let (_, top, track, _) = social_sheet::scroll_span(facts);
+        return (max > 0.0).then(|| (top, track, (track * track / (track + max)).max(48.0)));
+    }
+    if sheet == Sheet::FreeSpace {
+        let top = free_space_sheet::BODY_TOP;
+        let track = free_space_sheet::BODY_BOTTOM - top;
         return (max > 0.0).then(|| (top, track, (track * track / (track + max)).max(48.0)));
     }
     (max > 0.0).then(|| {
@@ -3361,8 +3430,8 @@ pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
                 | Look::SocialPlayTile(_)
                 | Look::SocialPlayDismiss(_)
         ))
-        || matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars)
-        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_))
+        || matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::FreeSpace)
+        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_) | Look::FreeSpaceRow(_) | Look::FreeSpaceCapturesToggle | Look::FreeSpaceAge(_) | Look::FreeSpaceCapture(_) | Look::FreeSpaceFolder(_))
 }
 
 /// Where what plays's timeline lies on its panel, tall enough for a laser to find.
@@ -3476,12 +3545,6 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::PublicAvatars => tr(public_avatars_sheet::TILE_LINE),
         Action::Social => tr(social_sheet::TILE_LINE),
         Action::Translate => tr("Signs and chat in your language"),
-        Action::CameraVideo => match facts.camera.video_state {
-            crate::state::VideoRecState::Recording => return Some(tr!("Recording · {time} · press to stop", time = clock(facts.camera.video_seconds as u32))),
-            crate::state::VideoRecState::Starting => tr("Starting…"),
-            crate::state::VideoRecState::Stopping => tr("Saving your video."),
-            crate::state::VideoRecState::Idle => tr("Records VRChat's camera, or its window when the camera is closed."),
-        },
         Action::Settings => tr("These menus' look and sound"),
         Action::QuitAll => return corner_tile_line(action, facts),
         _ => return None,
@@ -3498,12 +3561,6 @@ pub fn corner_tile_name(action: Action, label: &str, facts: &Facts) -> String {
         Action::QuitAll if c.quit == crate::controller::quit_all::State::Starting => tr("Quitting VR…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
-        Action::CameraVideo => match facts.camera.video_state {
-            crate::state::VideoRecState::Recording => tr!("Stop · {time}", time = clock(facts.camera.video_seconds as u32)),
-            crate::state::VideoRecState::Starting => tr("Starting…").to_string(),
-            crate::state::VideoRecState::Stopping => tr("Stopping…").to_string(),
-            crate::state::VideoRecState::Idle => label.to_string(),
-        },
         _ => label.to_string(),
     }
 }
@@ -3843,6 +3900,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Translate) => tr("Signs and chat in your language, where they are."),
         Some(Sheet::ServiceStatus) => tr(status_sheet::OPEN_WHY),
         Some(Sheet::Footprint) => tr(footprint_sheet::OPEN_WHY),
+        Some(Sheet::FreeSpace) => tr(free_space_sheet::OPEN_WHY),
         Some(Sheet::All) => tr("Everything Orbiters can do from here."),
         _ => tr("Orbiters, beside VRChat's menu."),
     }
@@ -3865,6 +3923,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Translate) => (icons::GLOBE, look::label()),
         Some(Sheet::ServiceStatus) => (icons::CHART_LINE, crate::appearance::service_tone(facts.status.health).color()),
         Some(Sheet::Footprint) => (icons::CPU, look::label()),
+        Some(Sheet::FreeSpace) => (icons::BROOM, theme::BLUE),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
         Some(Sheet::All) => (icons::SQUARES_FOUR, theme::INDIGO),
         Some(Sheet::Menu) if facts.sheet_title == "YouTube" => (icons::YOUTUBE_LOGO, tool_tint(Action::Page(Target::YouTube))),
@@ -4158,6 +4217,17 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             tr("Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.").into(),
         ),
         Action::StatusPage | Action::StatusRetry => return status_sheet::caption(action),
+        Action::FreeSpace
+        | Action::FreeSpaceTab(_)
+        | Action::FreeSpaceSelectAll
+        | Action::FreeSpaceSelectNone
+        | Action::FreeSpaceToggleRow(_)
+        | Action::FreeSpaceToggleCaptures
+        | Action::FreeSpaceAge(_)
+        | Action::FreeSpaceToggleCapture(_)
+        | Action::FreeSpaceClean
+        | Action::FreeSpaceMovePick(_)
+        | Action::FreeSpaceMoveGo => return free_space_sheet::caption(action, facts),
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
         Action::SeeInApp => (tr("See it in 3D, in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
@@ -4173,7 +4243,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::PlayingLink(_) => (tr("Copy link").into(), tr("The link of what plays, to paste anywhere.").into()),
         Action::CloseSheet => (tr("Close").into(), tr("Back to VRChat's menu.").into()),
-        Action::Hide => (tr_ctx("menu tiles", "Hide").into(), tr("Hides these until VRChat's menu opens again.").into()),
+        Action::Hide => (tr_ctx("menu tiles", "Hide").into(), tr("Hides Orbiters until you press Show Orbiters.").into()),
         Action::Idle => return None,
     };
     Some((a, b))
@@ -4649,6 +4719,9 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
     }
     if sheet == Sheet::Footprint {
         footprint_sheet::draw_page(p, facts);
+    }
+    if sheet == Sheet::FreeSpace {
+        free_space_sheet::draw_page(p, facts, hover, pressed);
     }
     if sheet == Sheet::Tracking {
         draw_tracking(p, facts);
@@ -5195,7 +5268,6 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let tint = if soon { theme::fg_4() } else { tint };
             let name_ink = if soon { theme::mix(look::muted(), Color32::WHITE, 0.35) } else { Color32::WHITE };
             let on = (item.action == Action::FastWalk && facts.fast_walk)
-                || (item.action == Action::CameraVideo && facts.camera.video_state != crate::state::VideoRecState::Idle)
                 || (facts.corner.armed == Some(item.action));
             // Ask N4N0's: room left for the assistant's switch on its corner, and grey while the assistant is off.
             let switch_room = if item.action == Action::Talk && facts.n4n0 { assistant_switch_rect(rect).width() + 2.0 } else { 0.0 };
@@ -6475,7 +6547,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let radius = look::radius(rect.height() / 2.0);
             p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() });
             p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 120 } else { 54 })), egui::StrokeKind::Inside);
-            let (icon, words) = if facts.peek { (icons::EYE, tr("Show Orbiters")) } else { (icons::EYE_SLASH, tr("Hide Orbiters")) };
+            let (icon, words) = if facts.peek || facts.hidden { (icons::EYE, tr("Show Orbiters")) } else { (icons::EYE_SLASH, tr("Hide Orbiters")) };
             let eye = pos2(rect.right() - rect.height() / 2.0, rect.center().y);
             widgets::icon(p, eye, icon, rect.height() * 0.5, look::label());
             let font = head_pill_font(facts);
@@ -6488,6 +6560,28 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::EYE_SLASH, rect.width() * 0.5, look::label());
         }
+        Look::HeadFreeSpace => {
+            let open = facts.sheet == Some(Sheet::FreeSpace);
+            let fill = if open {
+                if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.12) } else { look::accent() }
+            } else if pressed {
+                look::tile_down()
+            } else if hovered {
+                look::tile_hover()
+            } else {
+                look::tile()
+            };
+            let ink = if open { look::on_accent() } else { look::label() };
+            p.circle_filled(rect.center(), rect.width() / 2.0, fill);
+            widgets::icon(p, rect.center(), icons::BROOM, rect.width() * 0.5, ink);
+        }
+        Look::FreeSpaceTab(_)
+        | Look::FreeSpaceButton(_)
+        | Look::FreeSpaceRow(_)
+        | Look::FreeSpaceCapturesToggle
+        | Look::FreeSpaceAge(_)
+        | Look::FreeSpaceCapture(_)
+        | Look::FreeSpaceFolder(_) => {}
         Look::HideWord => {
             // In a headset the wheel's Hide is the right end of its one head: the caption's ground, a line between them, round at its right.
             if zone == Zone::WheelHide && !facts.desktop && !facts.hidden {
@@ -6509,8 +6603,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let words = match (zone == Zone::WheelHide, facts.hidden) {
                 (true, false) => tr("Hide ring"),
                 (false, false) => tr("Hide tiles"),
-                (true, true) => tr("Show ring"),
-                (false, true) => tr("Show tiles"),
+                (_, true) => tr("Show Orbiters"),
             };
             let font = look::font(13.0, weight::SEMIBOLD);
             let wide = p.layout_no_wrap(words.to_string(), font.clone(), look::label()).size().x;
@@ -7968,10 +8061,10 @@ mod tests {
                 let f = Facts { desktop, calls_soon: soon, can_call: !soon, can_states: true, can_light: true, sheet: Some(Sheet::All), ..facts() };
                 let laid = sheet_items(Sheet::All, &f);
                 let actions: Vec<Action> = laid.iter().map(|i| i.action).collect();
-                for gone in [Action::Talk, Action::Page(Target::Call), Action::Booster, Action::AssistantSwitch] {
+                for gone in [Action::Talk, Action::Page(Target::Call), Action::Booster, Action::AssistantSwitch, Action::CameraVideo] {
                     assert!(!actions.contains(&gone), "desktop {desktop}: {gone:?}");
                 }
-                assert!(!laid.iter().any(|i| matches!(i.look, Look::Small { label: "VRChat cache" | "Ask N4N0" | "Call" | "FPS booster" | "Open Orbiters", .. })));
+                assert!(!laid.iter().any(|i| matches!(i.look, Look::Small { label: "VRChat cache" | "Ask N4N0" | "Call" | "FPS booster" | "Open Orbiters" | "Video", .. })));
                 // Beside them, REQUEST15 item 2 stays as merged: Translation on the desktop too, no QR code tile.
                 assert_eq!(actions.contains(&Action::Translate), orbiters_core::here::HERE.reads(), "desktop {desktop}");
                 assert!(!actions.contains(&Action::Page(Target::Qr)), "desktop {desktop}");
@@ -8248,9 +8341,15 @@ mod tests {
 {tabs:?}"),
                                 }
                                 let head = head(&facts, size.x);
-                                let others: Vec<Rect> = [Some(head.close), Some(head.peek), head.hide_view, head.small_view, head.stop].into_iter().flatten().collect();
+                                let others: Vec<Rect> = [Some(head.close), Some(head.peek), head.free_space, head.hide_view, head.small_view, head.stop].into_iter().flatten().collect();
                                 for t in &tabs {
                                     assert!(t.1.left() > head.back.right() && others.iter().all(|o| !o.intersects(t.1)), "{what}: {t:?} clear of the head's buttons {others:?}");
+                                }
+                                // Right-hand buttons never overlap each other either.
+                                for (i, a) in others.iter().enumerate() {
+                                    for b in &others[i + 1..] {
+                                        assert!(!a.intersects(*b), "{what}: head buttons overlap {a:?} and {b:?}");
+                                    }
                                 }
                                 if !condensed {
                                     // Every name whole at its size, the least of which is still a laser's read.

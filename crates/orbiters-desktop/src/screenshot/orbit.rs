@@ -436,24 +436,25 @@ pub(super) fn vr_shots(out: &Path, refs: &Path) -> anyhow::Result<()> {
             // Where the headset has them: their gap from My Profile, as the app lays them (the renders had none, and judges saw it touch); with a page up, stood off it
             // at the page's depth, as `vr::near` has them.
             let sheet_up = sheet.is_some();
-            let parts = side_tiles(side);
-            let shown: Vec<Zone> = parts.iter().map(|p| p.zone).filter(|z| *z != Zone::QmStop || facts.recording).collect();
-            for zone in shown {
-                let placed = parts.iter().copied().find(|p| p.zone == zone).unwrap_or_else(|| zones::in_units(zone));
-                let hovered = hover.filter(|_| zone == Zone::WingWorlds).map(|_| 0);
-                let (pixels, px) = sharp_picture(&placed, facts, hovered, 2.0);
-                eye.quad(&plane.quad(&vr::clear_of_sheet(placed, sheet_up), 0.0, if sheet_up { 0.02 } else { 0.004 }), &pixels, px, 1.0);
-                if let Some(i) = hovered {
-                    let item = panels::items(zone, placed.logical(), facts)[i].rect.center().to_vec2() + placed.rect.min.to_vec2();
-                    end = Some(space::apply(&plane.frame, [item.x * plane.unit, -item.y * plane.unit, 0.01]));
+            if !facts.peek && !facts.hidden {
+                let parts = side_tiles(side);
+                let shown: Vec<Zone> = parts.iter().map(|p| p.zone).filter(|z| *z != Zone::QmStop || facts.recording).collect();
+                for zone in shown {
+                    let placed = parts.iter().copied().find(|p| p.zone == zone).unwrap_or_else(|| zones::in_units(zone));
+                    let hovered = hover.filter(|_| zone == Zone::WingWorlds).map(|_| 0);
+                    let (pixels, px) = sharp_picture(&placed, facts, hovered, 2.0);
+                    eye.quad(&plane.quad(&vr::clear_of_sheet(placed, sheet_up), 0.0, if sheet_up { 0.02 } else { 0.004 }), &pixels, px, 1.0);
+                    if let Some(i) = hovered {
+                        let item = panels::items(zone, placed.logical(), facts)[i].rect.center().to_vec2() + placed.rect.min.to_vec2();
+                        end = Some(space::apply(&plane.frame, [item.x * plane.unit, -item.y * plane.unit, 0.01]));
+                    }
                 }
             }
             match sheet {
-                // VRChat's own menus reached: only the way back, where the head's button was.
-                Some(_) if facts.peek => {
-                    let back = vr::clear_of_sheet(vr::sheet_place(Zone::SheetBack), true);
-                    let at = panels::peek_place(facts, back.logical().x);
-                    let pill = zones::Placed { zone: Zone::SheetPeek, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit };
+                // Hidden / VRChat's own menus reached: only the "Show Orbiters" pill, above the top-right of the Quick Menu group.
+                _ if facts.peek || facts.hidden => {
+                    let size = panels::show_pill_size(facts);
+                    let pill = vr::clear_of_sheet(zones::Placed { zone: Zone::SheetPeek, rect: zones::show_pill_units(size.x, size.y), center: pos2(0.0, 0.0), unit: 1.0 }, true);
                     let (pixels, px) = sharp_picture(&pill, facts, None, 2.0);
                     eye.quad(&plane.quad(&pill, 0.0, 0.02), &pixels, px, 1.0);
                 }
@@ -4530,5 +4531,126 @@ pub(super) fn b1210_window_review_shots(out: &Path) -> anyhow::Result<()> {
         };
         qm_scene("07-social-attached-rounded", out, hd, &social_f, None, Some(Sheet::Social))?;
     }
+    Ok(())
+}
+
+/// Batch 1212: Free space head button and native overlay sheet, persistent Hide with safe Show Orbiters pill
+/// placement across wing configurations, and All tools without the Video tile (rendered for the active language).
+pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::controller::quick_clean::rows_of;
+    use crate::controller::vrchat_cache::Kind;
+    use crate::parts::quick_clean::{Capture, State as CleanState, Status as CleanStatus};
+    use egui::{Align2, Rect};
+    use panels::{FreeSpaceFacts, FreeSpaceTab, Sheet};
+    let hd = vec2(1280.0, 720.0);
+    let now = 200 * 86_400_i64;
+    let captures = vec![
+        Capture { dir: PathBuf::from("sunset"), title: "Sunset Rooftop".into(), bytes: 1_150_000_000, kept: false, made_at: now - 3 * 86_400 },
+        Capture { dir: PathBuf::from("cabin"), title: "Forest Cabin".into(), bytes: 1_200_000_000, kept: false, made_at: now - 42 * 86_400 },
+    ];
+    let sizes = [212_000_000u64, 380_000_000, 96_000_000, 1_400_000_000, 31_000_000];
+    let parts: Vec<(&str, &str, &str, u64)> = crate::controller::cleanable::PARTS.iter().zip(sizes).map(|(p, b)| (p.id(), p.title(), p.cost(), b)).collect();
+    let rows = rows_of(Some(&[(Kind::WorldsAndAvatars, 8_400_000_000), (Kind::Pictures, 640_000_000), (Kind::Web, 120_000_000)]), &captures, &parts);
+    let status = CleanStatus {
+        state: CleanState::Measured,
+        cache_plan: 1,
+        rows,
+        captures,
+        vrchat_running: true,
+        said: None,
+        cleaned: false,
+    };
+    let choice = status.default_choice();
+    let base = Facts {
+        desktop: true,
+        n4n0: true,
+        can_states: true,
+        can_light: true,
+        recent: recent(),
+        music: Some(("The Weeknd - Moth to a Flame".into(), true)),
+        free_space_bytes: status.total(&choice, now),
+        ..Default::default()
+    };
+
+    // 1. Head row with Free space button (Pictures sheet with full tab row, desktop + VR).
+    let head_desk = Facts { sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), ..base.clone() };
+    qm_scene("01-head-row-desktop", out, hd, &head_desk, None, Some(Sheet::Pictures))?;
+    let head_vr = Facts { desktop: false, vr_close: true, ..head_desk.clone() };
+    qm_scene("01-head-row-vr", out, hd, &head_vr, None, Some(Sheet::Pictures))?;
+
+    // 2. Free space sheet open (Quick clean with captures expanded, and Move VRC pics tab).
+    let fs_clean = Facts {
+        sheet: Some(Sheet::FreeSpace),
+        sheet_title: panels::free_space_sheet::TITLE.into(),
+        free_space: FreeSpaceFacts {
+            tab: FreeSpaceTab::Clean,
+            status: status.clone(),
+            choice: choice.clone(),
+            captures_open: true,
+            now_day_secs: now,
+            picture_folders: vec![PathBuf::from("D:/VRChat Pictures"), PathBuf::from("E:/Archives/VRChat")],
+            move_source: Some(PathBuf::from("C:/Users/Player/Pictures/VRChat")),
+            move_choice: Some(0),
+            ..Default::default()
+        },
+        ..base.clone()
+    };
+    qm_scene("02-free-space-clean", out, hd, &fs_clean, None, Some(Sheet::FreeSpace))?;
+    let mut fs_move = fs_clean.clone();
+    fs_move.free_space.tab = FreeSpaceTab::Move;
+    qm_scene("02-free-space-move", out, hd, &fs_move, None, Some(Sheet::FreeSpace))?;
+
+    // 3. Hidden mode: ONLY the "Show Orbiters" pill over VRChat Quick Menu (no wing / right wing / both wings).
+    let hidden_facts = Facts { hidden: true, peek: true, ..base.clone() };
+    let pill_size = panels::show_pill_size(&hidden_facts);
+    let pill_placed = zones::show_pill_on_screen(hd, pill_size.x, pill_size.y).expect("pill fits HD");
+    let (pill_px_data, pill_px) = picture(&pill_placed, &hidden_facts, None, None);
+    for (tag, left_wing, right_wing) in [
+        ("03-hidden-no-wing", false, false),
+        ("03-hidden-right-wing", false, true),
+        ("03-hidden-both-wings", true, true),
+    ] {
+        let (w, h) = (hd.x as u32, hd.y as u32);
+        let mut ground = Canvas::new(w, h);
+        let (center, unit) = zones::quick_menu(hd);
+        let to_px = |u: Rect| Rect::from_min_max(center + u.min.to_vec2() * unit, center + u.max.to_vec2() * unit);
+        ground.paint(0.0, |p| {
+            let hdr = to_px(zones::VRCHAT_QM_HEADER);
+            let main = to_px(zones::VRCHAT_QM_MAIN);
+            let bot = to_px(zones::VRCHAT_QM_BOTTOM);
+            p.rect_filled(hdr, 6.0, Color32::from_rgb(20, 31, 40));
+            p.rect_stroke(hdr, 6.0, egui::Stroke::new(1.0, Color32::from_rgb(45, 78, 92)), egui::StrokeKind::Inside);
+            p.text(pos2(hdr.left() + 12.0, hdr.center().y), Align2::LEFT_CENTER, "FPS: 61  PING: 32", egui::FontId::proportional(13.0), Color32::from_gray(210));
+            p.text(pos2(hdr.right() - 12.0, hdr.center().y), Align2::RIGHT_CENTER, "V0", egui::FontId::proportional(14.0), Color32::from_rgb(100, 220, 220));
+            p.rect_filled(main, 8.0, Color32::from_rgb(22, 34, 43));
+            p.rect_stroke(main, 8.0, egui::Stroke::new(1.0, Color32::from_rgb(48, 84, 98)), egui::StrokeKind::Inside);
+            p.text(pos2(main.left() + 16.0, main.top() + 24.0), Align2::LEFT_CENTER, "Launch Pad", egui::FontId::proportional(18.0), Color32::from_rgb(120, 220, 235));
+            if left_wing {
+                let lw = to_px(zones::VRCHAT_QM_LEFT_WING);
+                p.rect_filled(lw, 8.0, Color32::from_rgb(25, 34, 42));
+                p.rect_stroke(lw, 8.0, egui::Stroke::new(1.0, Color32::from_rgb(48, 84, 98)), egui::StrokeKind::Inside);
+                p.text(pos2(lw.center().x, lw.top() + 20.0), Align2::CENTER_CENTER, "Left Wing", egui::FontId::proportional(14.0), Color32::from_gray(210));
+            }
+            if right_wing {
+                let rw = to_px(zones::VRCHAT_QM_RIGHT_WING);
+                p.rect_filled(rw, 8.0, Color32::from_rgb(25, 34, 42));
+                p.rect_stroke(rw, 8.0, egui::Stroke::new(1.0, Color32::from_rgb(48, 84, 98)), egui::StrokeKind::Inside);
+                p.text(pos2(rw.center().x, rw.top() + 20.0), Align2::CENTER_CENTER, "My Profile", egui::FontId::proportional(14.0), Color32::from_gray(210));
+            }
+            p.rect_filled(bot, 8.0, Color32::from_rgb(18, 28, 36));
+            for x in zones::QM_ICONS_X {
+                p.circle_filled(center + vec2(x, zones::QM_ICONS_Y) * unit, 13.0 * unit, Color32::from_rgb(30, 90, 95));
+            }
+        });
+        let mut image = ground.pixels().to_vec();
+        blit(&mut image, w, &pill_px_data, pill_px, pill_placed.rect.min);
+        let path = out.join(format!("{tag}.png"));
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+    }
+
+    // 4. All tools without the Video tile (and with the Free space button in the head).
+    let all_f = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..base };
+    qm_scene("04-all-tools-no-video", out, hd, &all_f, None, Some(Sheet::All))?;
     Ok(())
 }

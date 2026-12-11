@@ -877,6 +877,7 @@ impl Desk {
         // The page at its size chosen in Settings (batch 1202 round 3).
         (self.panels.takeover_place, self.panels.back_place) = zones::sheet_places(size, snap.settings.orbit.page_size(true));
         self.panels.hint_place = zones::place(Zone::SheetHint, size);
+        self.panels.set_peek_client(Some(size));
         self.panels.set_open(open, places, &snap);
         self.panels.serve_menu(&snap);
         self.panels.serve_assistant(&snap);

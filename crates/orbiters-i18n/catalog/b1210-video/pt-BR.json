@@ -66,8 +66,6 @@
   "Turning on VRChat's camera stream for this recording.": "Ativando a transmissão da câmera do VRChat para esta gravação.",
   "Orbiters turned on VRChat's camera stream for this recording.": "O Orbiters ativou a transmissão da câmera do VRChat para esta gravação.",
   "Per-app audio isn't available on this Windows version: other apps' sound will be in the video.": "O áudio por aplicativo não está disponível nesta versão do Windows: o som de outros aplicativos entrará no vídeo.",
-  "Recording · {time} · press to stop": "Gravando · {time} · pressione para parar",
-  "Stop · {time}": "Parar · {time}",
   "Records VRChat's camera, or its window when the camera is closed.": "Grava a imagem da câmera do VRChat ou, se ela estiver fechada, a janela do jogo.",
   "Recording VRChat's window. Press to save.": "Gravando a janela do VRChat. Pressione para salvar.",
   "Record a quick MP4 video from VRChat's camera.": "Grave um vídeo em MP4 com a câmera do VRChat.",

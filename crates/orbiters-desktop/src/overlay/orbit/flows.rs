@@ -3543,8 +3543,9 @@ fn the_open_tool_pressed_again_closes_its_page() {
     assert_eq!(person.panels.facts.sheet, None);
 }
 
-/// The way to VRChat's own menus has one place: a button on the sheet's head, beside its close, inside the frame (IMG1 had its words float off the frame's right). Pressed,
-/// everything goes but a pill in the same place, its eye where the button was, which brings it all back.
+/// Batch 1212 items 2 & 3: the Hide button hides Orbiters into persistent hidden mode, leaving ONLY the "Show Orbiters" pill
+/// positioned above the top-right of VRChat's Quick Menu group (clear of the Quick Menu, its header, and both wings).
+/// Pressing "Show Orbiters" brings the menus back.
 #[test]
 fn the_way_to_vrchat_s_menus_keeps_its_place_on_the_head() {
     let mut person = Person::new();
@@ -3552,22 +3553,178 @@ fn the_way_to_vrchat_s_menus_keeps_its_place_on_the_head() {
     person.turns(3);
     person.press(Action::Pictures);
     person.turns(2);
-    let back = person.panels.all().find(|p| p.zone == Zone::SheetBack).map(|p| p.placed).expect("the back");
     let button = person.panels.all().find(|p| p.zone == Zone::SheetBack).and_then(|p| p.items.iter().find(|i| i.action == Action::Peek)).map(|i| i.rect).expect("on the head");
     assert!(button.top() >= 0.0 && button.bottom() <= super::panels::SHEET_HEAD, "in the head: {button:?}");
     let pill = person.panels.all().find(|p| p.zone == Zone::SheetPeek).map(|p| (p.placed, p.shown)).expect("the pill");
-    assert!(!pill.1, "the pill shows only while VRChat's menus are reached");
-    assert!(back.rect.contains_rect(pill.0.rect), "inside the frame: {:?} in {:?}", pill.0.rect, back.rect);
-    let button_right = back.rect.left() + button.right() * back.unit;
-    assert!((pill.0.rect.right() - button_right).abs() < 0.01, "it ends where the button does");
+    assert!(!pill.1, "the pill shows only while hidden");
+    for vrc in [zones::VRCHAT_QM_MAIN, zones::VRCHAT_QM_HEADER, zones::VRCHAT_QM_LEFT_WING, zones::VRCHAT_QM_RIGHT_WING, zones::VRCHAT_QM_BOTTOM] {
+        assert!(!pill.0.rect.intersects(vrc), "pill {:?} must not overlap VRChat {vrc:?}", pill.0.rect);
+    }
     person.press(Action::Peek);
     person.turns(2);
     let shown: Vec<Zone> = person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
-    assert_eq!(shown, vec![Zone::SheetPeek], "only the way back");
+    assert_eq!(shown, vec![Zone::SheetPeek], "only the Show Orbiters pill");
     person.press(Action::Peek);
     person.turns(2);
     assert!(person.panels.all().all(|p| p.shown != (p.zone == Zone::SheetPeek)), "all back, the pill away");
     assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
+}
+
+/// Batch 1212 item 2: Hide persists across VRChat Quick Menu close/reopen and across app/settings reload
+/// (drawing only the "Show Orbiters" pill), until "Show Orbiters" is pressed; an explicit request to open
+/// an Orbiters page unhides and counts as Show.
+#[test]
+fn hide_persists_across_menu_openings_and_reloads_and_explicit_page_shows() {
+    {
+        let mut person = Person::new();
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Pictures);
+        person.turns(2);
+        // Click Hide ("Hide Orbiters" eye button in the head).
+        person.press(Action::Peek);
+        person.turns(2);
+        assert!(person.panels.hidden(), "hidden after pressing Hide");
+        let shown: Vec<Zone> = person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
+        assert_eq!(shown, vec![Zone::SheetPeek], "only Show Orbiters pill while hidden");
+        // Close VRChat's Quick Menu, then reopen it: stays hidden, drawing only the Show Orbiters pill.
+        person.around = None;
+        person.turns(2);
+        person.around = Some(Around::QuickMenu);
+        person.turns(2);
+        assert!(person.panels.hidden(), "hidden survives Quick Menu close and reopen");
+        let shown: Vec<Zone> = person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
+        assert_eq!(shown, vec![Zone::SheetPeek], "still only Show Orbiters pill on next opening");
+        // Pressing Show Orbiters from hidden state unhides and restores the Quick Menu tiles.
+        person.press(Action::Peek);
+        person.turns(2);
+        assert!(!person.panels.hidden(), "Show Orbiters clears hidden");
+        assert!(person.panels.all().any(|p| p.zone == Zone::WingWorlds && p.shown), "side tiles return");
+    }
+    // Simulate app restart / settings reload with `orbit.hidden = true` saved on disk.
+    let saved = serde_json::to_string(&orbiters_core::settings::OrbitSettings { hidden: true, ..Default::default() }).unwrap();
+    let loaded: orbiters_core::settings::OrbitSettings = serde_json::from_str(&saved).unwrap();
+    assert!(loaded.hidden, "OrbitSettings round-trips hidden=true");
+    let mut restarted = Person::new();
+    let mut snap = (*restarted.snap).clone();
+    snap.settings.orbit = loaded;
+    restarted.snap = Arc::new(snap);
+    restarted.around = Some(Around::QuickMenu);
+    restarted.turns(3);
+    assert!(restarted.panels.hidden(), "restarted overlay honors persisted hidden=true");
+    let shown: Vec<Zone> = restarted.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
+    assert_eq!(shown, vec![Zone::SheetPeek], "only Show Orbiters pill after restart");
+    // Explicit request to open an Orbiters page unhides and counts as Show.
+    restarted.panels.open_all_tools(&restarted.snap.clone());
+    restarted.turns(2);
+    assert!(!restarted.panels.hidden(), "explicit page request counts as Show");
+    assert_eq!(restarted.panels.facts.sheet, Some(Sheet::All));
+    assert!(restarted.panels.all().any(|p| p.zone == Zone::Takeover && p.shown), "requested sheet is visible");
+}
+
+/// Batch 1212 item 1: Free space chip floats above every page in Zone::SheetCorner (both VR laser and desktop mouse),
+/// opens Sheet::FreeSpace with no head tab lit, hides in hidden mode, and never repaints on idle turns.
+#[test]
+fn free_space_chip_opens_sheet_in_vr_and_desktop_without_idle_repaints() {
+    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+        return;
+    }
+    use crate::parts::quick_clean::{Row, State as CleanState, Status as CleanStatus};
+    for desktop in [false, true] {
+        let mut person = Person::new();
+        let mut snap = (*person.snap).clone();
+        snap.steamvr.running = !desktop;
+        snap.n4n0.desktop_mode = desktop;
+        snap.quick_clean = CleanStatus {
+            state: CleanState::Measured,
+            cache_plan: 1,
+            rows: vec![Row { id: "cache".into(), title: "Worlds & avatars".into(), cost: "".into(), bytes: 2_362_232_013, default_on: true, vrchat: false, outcome: None }],
+            captures: Vec::new(),
+            vrchat_running: false,
+            said: None,
+            cleaned: false,
+        };
+        person.snap = Arc::new(snap);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+
+        // Open a tabbed page (Pictures) — works in both VR and desktop in every language.
+        person.press(Action::Pictures);
+        person.turns(3);
+        // Head row has NO Free space button (it lives in Zone::SheetCorner above the page).
+        let head = person.panels.all().find(|p| p.zone == Zone::SheetBack).expect("head");
+        assert!(!head.items.iter().any(|i| i.action == Action::FreeSpace), "desktop={desktop}: Free space is not in head row");
+
+        // Zone::SheetCorner has the Free space chip immediately left of the status chip, with the cached amount.
+        let (corner_idx, fs_center) = person
+            .panels
+            .all()
+            .enumerate()
+            .find_map(|(i, p)| {
+                (p.zone == Zone::SheetCorner)
+                    .then(|| p.items.iter().find(|it| it.action == Action::FreeSpace).map(|it| (i, it.rect.center())))
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("desktop={desktop}: Free space chip missing in Zone::SheetCorner"));
+        assert_eq!(person.panels.facts.free_space_bytes, 2_362_232_013);
+
+        // Laser/mouse hover hits the chip cleanly.
+        person.panels.hover(Some((corner_idx, fs_center)));
+        person.turn();
+        let corner_panel = person.panels.all().nth(corner_idx).expect("corner");
+        assert_eq!(
+            corner_panel.hover.and_then(|h| corner_panel.items.get(h)).map(|it| it.action),
+            Some(Action::FreeSpace),
+            "desktop={desktop}: hover hits Free space chip"
+        );
+
+        // Click opens Sheet::FreeSpace, lights NO tab in the head row.
+        person.panels.press(&person.snap.clone());
+        person.turn();
+        person.panels.release();
+        person.panels.hover(None);
+        person.turns(2);
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::FreeSpace), "desktop={desktop}: opens Free space sheet");
+        let head_items = person.panels.all().find(|p| p.zone == Zone::SheetBack).unwrap().items.clone();
+        assert!(
+            head_items.iter().all(|it| !matches!(it.look, super::panels::Look::HeadTab { on: true, .. })),
+            "desktop={desktop}: no head tab lit while Free space sheet is open"
+        );
+
+        // Idle turns do NOT repaint Zone::SheetCorner while nothing on it changes.
+        let mut corner_paints = 0usize;
+        for _ in 0..10 {
+            person.panels.follow(&person.snap, 0);
+            person.panels.step_springs(0.05);
+            person.panels.paint(&person.snap, |panel, _| {
+                if panel.zone == Zone::SheetCorner {
+                    corner_paints += 1;
+                }
+            });
+        }
+        assert_eq!(corner_paints, 0, "desktop={desktop}: Zone::SheetCorner never repaints at rest");
+
+        // After a clean finishes, the chip refreshes its amount and repaints once.
+        let mut cleaned_snap = (*person.snap).clone();
+        cleaned_snap.quick_clean.rows[0].bytes = 0;
+        cleaned_snap.quick_clean.cleaned = true;
+        person.snap = Arc::new(cleaned_snap);
+        person.turn();
+        assert_eq!(person.panels.facts.free_space_bytes, 0, "desktop={desktop}: amount refreshed after clean");
+
+        // Hidden mode hides Zone::SheetCorner (only Show Orbiters pill stays).
+        person.press(Action::Peek);
+        person.turns(2);
+        let shown: Vec<Zone> = person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
+        assert_eq!(shown, vec![Zone::SheetPeek], "desktop={desktop}: hidden mode hides Free space chip");
+
+        // Unhide and Back returns to Pictures.
+        person.press(Action::Peek);
+        person.turns(2);
+        person.press(Action::Back);
+        person.turns(2);
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures), "desktop={desktop}: Back returns to Pictures");
+    }
 }
 
 /// Enzo's IMG6 (F25): one silhouette whatever the page, in either look. The page as submitted lies inside its sheet's shape: nothing of it outside the back's corners,

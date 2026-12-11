@@ -1375,7 +1375,7 @@ impl Dialog {
         let text_w = if beside { w - actions_w - 24.0 } else { w };
         let p = ui.painter().clone();
         widgets::text_truncated(&p, pos2(head.left(), head.top() + 12.0), Align2::LEFT_CENTER, &title, text_w);
-        self.subline(ui, pos2(head.left(), head.top() + 37.0), text_w, mine, item.as_ref());
+        self.subline(ui, cx, pos2(head.left(), head.top() + 37.0), text_w, mine, item.as_ref());
         let row = if beside {
             Rect::from_min_size(pos2(head.right() - actions_w, head.top() + 8.0), vec2(actions_w, 32.0))
         } else {
@@ -1584,7 +1584,7 @@ impl Dialog {
     }
 
     /// "3D capture · 28 Oct 2026, 22:00 · ⊕ Public", or who shared it.
-    fn subline(&mut self, ui: &Ui, at: egui::Pos2, max_w: f32, mine: bool, item: Option<&shares::Item>) {
+    fn subline(&mut self, ui: &Ui, cx: &Cx, at: egui::Pos2, max_w: f32, mine: bool, item: Option<&shares::Item>) {
         let p = ui.painter().clone();
         let kind = if self.entry.is_picture() { tr("VRChat picture") } else { tr("3D capture") };
         let date = super::local_time(&controller::iso(self.entry.taken));
@@ -1599,9 +1599,20 @@ impl Dialog {
             Some(i) if !mine => {
                 if let Some(from) = &i.from {
                     let ar = Rect::from_center_size(pos2(x + 9.0, at.y), vec2(18.0, 18.0));
-                    let tex = from.avatar_url.as_ref().filter(|_| !self.fixture_active).and_then(|url| {
-                        self.pictures.get(ui.ctx(), &crate::worlds::Picture::Remote { world_id: format!("person-{}", from.id), url: url.clone(), large: false })
-                    });
+                    let tex = (!self.fixture_active)
+                        .then(|| {
+                            let scope = crate::controller::vrchat_data::Scope::of(cx.snap);
+                            match super::gallery::resolve_person_picture(cx.snap, &self.entry, None, from.shown_name())? {
+                                super::gallery::PersonPicture::Vrchat { user, url } if url.starts_with("https://") => {
+                                    self.pictures.get(ui.ctx(), &crate::worlds::Picture::Profile { scope, url, user })
+                                }
+                                super::gallery::PersonPicture::Remote { key, url } if url.starts_with("https://") => {
+                                    self.pictures.get(ui.ctx(), &crate::worlds::Picture::Remote { world_id: key, url, large: false })
+                                }
+                                _ => None,
+                            }
+                        })
+                        .flatten();
                     widgets::avatar(&p, ar, tex.as_ref(), from.shown_name());
                     let t = Txt::new(tr!("from {name}", name = from.shown_name()), 12.5).weight(weight::MEDIUM).color(theme::fg_2());
                     widgets::text_truncated(&p, pos2(ar.right() + 6.0, at.y), Align2::LEFT_CENTER, &t, (at.x + max_w - ar.right() - 6.0).max(10.0));
@@ -1649,13 +1660,27 @@ impl Dialog {
         }
         let names: Vec<(String, String)> =
             item.grants.iter().map(|g| (g.vrchat_user_id.clone(), g.display_name.clone().unwrap_or_else(|| g.vrchat_user_id.clone()))).collect();
+        let scope = crate::controller::vrchat_data::Scope::of(cx.snap);
         let pictures: Vec<Option<egui::TextureHandle>> = names
             .iter()
-            .map(|(id, _)| {
-                let url = self.friends_list.iter().find(|f| &f.id == id).and_then(|f| f.image.clone())?;
-                // Kept by its address (`user: None`): this list's picture of someone may not be the one the friends list
-                // keeps for them, and a person has one picture kept.
-                self.pictures.get(ui.ctx(), &crate::worlds::Picture::Profile { scope: crate::controller::vrchat_data::Scope::of(cx.snap), url, user: None })
+            .map(|(id, name)| {
+                if let Some(url) = self.friends_list.iter().find(|f| &f.id == id).and_then(|f| f.image.clone()) {
+                    // Kept by its address (`user: None`): this list's picture of someone may not be the one the friends list
+                    // keeps for them, and a person has one picture kept.
+                    return self.pictures.get(ui.ctx(), &crate::worlds::Picture::Profile { scope: scope.clone(), url, user: None });
+                }
+                if self.fixture_active {
+                    return None;
+                }
+                match super::gallery::resolve_person_picture(cx.snap, &self.entry, Some(id), name)? {
+                    super::gallery::PersonPicture::Vrchat { user, url } if url.starts_with("https://") => {
+                        self.pictures.get(ui.ctx(), &crate::worlds::Picture::Profile { scope: scope.clone(), url, user })
+                    }
+                    super::gallery::PersonPicture::Remote { key, url } if url.starts_with("https://") => {
+                        self.pictures.get(ui.ctx(), &crate::worlds::Picture::Remote { world_id: key, url, large: false })
+                    }
+                    _ => None,
+                }
             })
             .collect();
         for ((id, name), tex) in names.iter().zip(&pictures) {

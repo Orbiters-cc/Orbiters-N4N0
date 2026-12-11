@@ -653,33 +653,57 @@ pub fn friends(log_account: Option<&str>) -> Vec<Friend> {
 
 /// Reconstruct the roster at the picture's timestamp from VRCX's and VRCX-0's recorded joins/leaves, when retained locally.
 pub fn instance_people(location: &str, taken: u64) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    for (_, path) in vrcx_dbs() {
-        if let Some(db) = open(&path) {
-            seen.extend(instance_people_in(&db, location, taken));
-        }
-    }
+    let seen: BTreeSet<String> = instance_roster(location, taken).into_iter().map(|(_, name)| name).collect();
     seen.into_iter().collect()
 }
 
-/// [`instance_people`] in VRCX's or VRCX-0's database `db`: each person's last join or leave there before `taken`
-/// (however many events the instance had before it), those whose last one is a join.
+/// [`instance_people`], keeping each person's VRChat `user_id` (`usr_…`) when the database recorded it.
+pub fn instance_roster(location: &str, taken: u64) -> Vec<(Option<String>, String)> {
+    let mut out: Vec<(Option<String>, String)> = Vec::new();
+    for (_, path) in vrcx_dbs() {
+        if let Some(db) = open(&path) {
+            for (id, name) in instance_roster_in(&db, location, taken) {
+                let same = |o: &(Option<String>, String)| match (&o.0, &id) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => o.1 == name,
+                };
+                match out.iter_mut().find(|o| same(o)) {
+                    Some(existing) if existing.0.is_none() => existing.0 = id,
+                    Some(_) => {}
+                    None => out.push((id, name)),
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.1.cmp(&b.1)));
+    out
+}
+
+/// [`instance_people`] in VRCX's or VRCX-0's database `db`.
+#[cfg(test)]
 fn instance_people_in(db: &Connection, location: &str, taken: u64) -> Vec<String> {
+    instance_roster_in(db, location, taken).into_iter().map(|(_, name)| name).collect()
+}
+
+/// [`instance_roster`] in VRCX's or VRCX-0's database `db`: each person's last join or leave there before `taken`
+/// (however many events the instance had before it), those whose last one is a join.
+fn instance_roster_in(db: &Connection, location: &str, taken: u64) -> Vec<(Option<String>, String)> {
     let Ok(mut q) = db.prepare(
         "SELECT type,display_name,user_id FROM (SELECT type,display_name,user_id,ROW_NUMBER() OVER (PARTITION BY COALESCE(user_id,display_name) ORDER BY created_at DESC,id DESC) AS latest FROM gamelog_join_leave WHERE location=?1 AND type IN ('OnPlayerJoined','OnPlayerLeft') AND CAST(strftime('%s',created_at) AS INTEGER)<=?2) WHERE latest=1 LIMIT 20000", // i18n: not shown (SQL)
     ) else {
         return Vec::new();
     };
-    let mut roster = std::collections::BTreeMap::new();
+    let mut roster: std::collections::BTreeMap<String, (Option<String>, String)> = std::collections::BTreeMap::new();
     if let Ok(rows) =
         q.query_map(rusqlite::params![location, taken as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))
     {
-        for (kind, name, id) in rows.flatten() {
-            let id = id.unwrap_or_else(|| name.clone());
+        for (kind, name, raw_id) in rows.flatten() {
+            let key = raw_id.clone().unwrap_or_else(|| name.clone());
+            let user_id = raw_id.filter(|s| is_user_id(s));
             if kind == "OnPlayerJoined" {
-                roster.insert(id, name);
+                roster.insert(key, (user_id, name));
             } else if kind == "OnPlayerLeft" {
-                roster.remove(&id);
+                roster.remove(&key);
             }
         }
     }
@@ -1017,6 +1041,31 @@ mod tests {
         writer.execute_batch("COMMIT;").unwrap();
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instance_roster_preserves_user_ids_beside_display_names() {
+        let db = Connection::open_in_memory().unwrap();
+        let uid = "usr_11111111-1111-1111-1111-111111111111";
+        let left_uid = "usr_22222222-2222-2222-2222-222222222222";
+        db.execute_batch(&format!(
+            "CREATE TABLE gamelog_join_leave (id INTEGER PRIMARY KEY, created_at TEXT, type TEXT, display_name TEXT, location TEXT, user_id TEXT);
+             INSERT INTO gamelog_join_leave VALUES (1, '2026-12-03T01:20:00Z', 'OnPlayerJoined', 'EmberBeard', 'wrld_x:1', '{uid}');
+             INSERT INTO gamelog_join_leave VALUES (2, '2026-12-03T01:21:00Z', 'OnPlayerJoined', 'GuestNoId', 'wrld_x:1', NULL);
+             INSERT INTO gamelog_join_leave VALUES (3, '2026-12-03T01:22:00Z', 'OnPlayerJoined', 'LeftEarly', 'wrld_x:1', '{left_uid}');
+             INSERT INTO gamelog_join_leave VALUES (4, '2026-12-03T01:25:00Z', 'OnPlayerLeft', 'LeftEarly', 'wrld_x:1', '{left_uid}');"
+        ))
+        .unwrap();
+        let taken = 1_796_261_220; // 2026-12-03T01:27:00Z
+        let mut got = instance_roster_in(&db, "wrld_x:1", taken);
+        got.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(
+            got,
+            vec![
+                (Some(uid.to_string()), "EmberBeard".to_string()),
+                (None, "GuestNoId".to_string()),
+            ]
+        );
     }
 
     #[test]

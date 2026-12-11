@@ -511,6 +511,8 @@ impl App {
             if let Some(handoff) = self.chat.take_handoff() {
                 self.chat_handoff(&ctx, handoff, now);
             }
+            // Title bar Free space shortcut's anchored popup, reusing Home's Quick clean content on any page.
+            pages::vrchat_cache_card::title_bar_popup(&ctx, &self.ctl, &snap);
             // A message's report dialog (Social's bubbles, N4N0's chat): over everything while it is up.
             pages::message_actions::show(&ctx, &self.ctl, &snap);
         }
@@ -638,7 +640,14 @@ impl App {
         let stop_at = Rect::from_min_size(pos2(rect.right() - if cfg!(target_os = "macos") { 12.0 } else { 4.0 + 44.0 * 3.0 + 12.0 } - stop_w, rect.top() + 6.0), vec2(stop_w, 28.0));
         // N4N0's bar takes the middle of what is left between the name and the buttons.
         let buttons_start = if cfg!(target_os = "macos") { rect.right() - 12.0 } else { rect.right() - 4.0 - 44.0 * 3.0 };
-        let strip = crate::chat_bar::layout::Strip::new(Rect::from_min_max(rect.min, pos2(rect.right(), ui.max_rect().bottom())), TITLE_H, r.right(), if live { stop_at.left() } else { buttons_start });
+        let right_edge = if live { stop_at.left() } else { buttons_start };
+        let window_rect = Rect::from_min_max(rect.min, pos2(rect.right(), ui.max_rect().bottom()));
+        let base_strip = crate::chat_bar::layout::Strip::new(window_rect, TITLE_H, r.right(), right_edge);
+        let free_space_at = pages::vrchat_cache_card::title_bar_shortcut(ui, &self.ctl, snap, rect, &base_strip, right_edge);
+        let strip = match free_space_at {
+            Some(fs) => crate::chat_bar::layout::Strip::new(window_rect, TITLE_H, r.right(), fs.left()),
+            None => base_strip,
+        };
         let subtitle = match snap.capture.state {
             CaptureState::Recording => Some(tr("Recording").to_string()),
             CaptureState::Importing => Some(tr("Importing").to_string()),

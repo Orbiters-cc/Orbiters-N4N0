@@ -1032,6 +1032,8 @@ impl Stage {
 /// The parts of whichever menu is open, and what they do. The platform says what is open, where the pointer is and when it presses; it takes the pictures.
 pub struct Panels {
     backend: Ctl,
+    /// The egui passes its parts and pages took (here or on the page worker), for the performance record and the idle tests.
+    pub drawn: Drawn,
     /// What reads the computer's music for the menu on the sheet: this process's own ([`crate::media::watcher`]), but in a test, which says what plays.
     media: std::sync::Arc<crate::media::Watcher>,
     stage: Stage,
@@ -1294,6 +1296,45 @@ pub struct Panels {
     pub opened_in_browser: Vec<String>,
 }
 
+/// What the panels drew since it was last taken: each egui pass of a part or a page (asked of the page worker or run here). Nothing at rest:
+/// a part at rest is not drawn again, and what is not drawn is not handed to SteamVR (`vr::tests`, `flows::an_idle_*`).
+#[derive(Default)]
+pub struct Drawn {
+    passes: std::cell::Cell<u64>,
+    /// When the facts that redraw every part were last named in the log (at most once a minute).
+    noted: std::cell::Cell<Option<Instant>>,
+}
+
+/// The names of `Facts`' own fields that differ between `old` and `new` (names only: values may hold friends' names).
+fn changed_facts(old: &panels::Facts, new: &panels::Facts) -> Vec<String> {
+    let (a, b) = (format!("{old:#?}"), format!("{new:#?}"));
+    let field = |line: &str| line.strip_prefix("    ").filter(|l| !l.starts_with(' ')).and_then(|l| l.split_once(':')).map(|(name, _)| name.to_string());
+    let (mut at_a, mut at_b) = (String::new(), String::new());
+    let mut names: Vec<String> = Vec::new();
+    for (la, lb) in a.lines().zip(b.lines()) {
+        if let Some(n) = field(la) { at_a = n; }
+        if let Some(n) = field(lb) { at_b = n; }
+        if la != lb {
+            let name = if at_a == at_b { at_a.clone() } else { format!("{at_a}/{at_b}") };
+            if !names.contains(&name) { names.push(name); }
+            if at_a != at_b { break; }
+        }
+    }
+    if names.is_empty() && a != b { names.push("(length)".to_string()); }
+    names
+}
+
+impl Drawn {
+    fn pass(&self) {
+        self.passes.set(self.passes.get() + 1);
+    }
+
+    /// The passes since the last take.
+    pub fn take(&self) -> u64 {
+        self.passes.replace(0)
+    }
+}
+
 /// How long Stop says Stopping after a press while the service has not said so yet; how long the camera says the demo avatar was put on.
 const STOP_SAID_FOR: Duration = Duration::from_secs(4);
 const DEMO_DONE_SAID_FOR: Duration = Duration::from_secs(20);
@@ -1317,6 +1358,7 @@ impl Panels {
         let media = std::sync::Arc::new(crate::media::Watcher::new(|| Box::new(orbiters_n4n0::media::NoMedia)));
         Self {
             backend,
+            drawn: Drawn::default(),
             stage: Stage::new([1, 1], false, &media),
             media,
             list: Vec::new(),
@@ -3119,7 +3161,7 @@ impl Panels {
             // Only dirty non-sheet parts (`self.list`: SheetBack, wings, strip, captions) when facts visible
             // outside `Zone::Takeover` changed. Scrolling `Pictures`, `VideoHistory`, or `Social` updates only
             // Takeover-exclusive fields (`gallery_scroll`, `recent_words`, `history`, `social` row window/scroll).
-            let list_dirty = {
+            let (old_facts, list_dirty) = {
                 let mut old = std::mem::replace(&mut self.facts, facts);
                 old.gallery_scroll = self.facts.gallery_scroll;
                 old.recent_words = self.facts.recent_words.clone();
@@ -3127,8 +3169,13 @@ impl Panels {
                 old.social.rows = self.facts.social.rows.clone();
                 old.social.list_scroll = self.facts.social.list_scroll;
                 old.social.talk_from_end = self.facts.social.talk_from_end;
-                old != self.facts
+                let dirty = old != self.facts;
+                (old, dirty)
             };
+            if list_dirty && !self.list.is_empty() && self.drawn.noted.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+                self.drawn.noted.set(Some(Instant::now()));
+                log_info!("orbit: facts changed under up parts: {names}", names = changed_facts(&old_facts, &self.facts).join(", ")); // i18n: not shown (a log's line)
+            }
             if list_dirty {
                 for panel in &mut self.list {
                     panel.dirty = true;
@@ -5863,6 +5910,7 @@ impl Panels {
             }
             let spec = Self::paint_spec(panel);
             panel.dirty = false;
+            self.drawn.pass();
             self.stage.painter.submit_part(page_painter::PartRequest { spec, facts, time, language: orbiters_i18n::language() });
         }
     }
@@ -5945,6 +5993,7 @@ impl Panels {
         let request = page_painter::Request { px: self.stage.px, epoch: self.stage.epoch, sheet, facts, hover: page.hover, pressed: page.pressed, pointer: self.sheet_pointer, scene, header: Some(header), top, time, language: orbiters_i18n::language() };
         page.dirty = false;
         if let Some(back) = self.list.iter_mut().find(|p| p.zone == Zone::SheetBack) { back.dirty = false; }
+        self.drawn.pass();
         self.stage.painter.submit(request);
     }
 
@@ -6010,6 +6059,7 @@ impl Panels {
             }
             orbiters_ui::anim::set_live(panel.canvas.ctx(), live);
             let (zone, size, hover, pressed) = (panel.zone, panel.logical, panel.hover, panel.pressed);
+            self.drawn.pass();
             panel.canvas.paint(time, |p| panels::paint(p, zone, size, &facts, hover, pressed));
             if let Some(changed) = panel.take_picture() {
                 if zone == Zone::CameraVideo { panel.displayed = Some(facts); }
@@ -6054,6 +6104,7 @@ impl Panels {
                     return None;
                 }
                 let worlds = self.stage.worlds.as_mut()?;
+                self.drawn.pass();
                 let (frame, hole) = worlds.tessellate(&mut self.stage.canvas);
                 let post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
                 if let Some(panel) = self.takeover.as_mut() {
@@ -6099,6 +6150,7 @@ impl Panels {
                 let host = &stage.host;
                 let picture = |id: &str| -> Option<TextureId> { host.picture(id, retro && !retro_here) };
                 let view = View { menu: &host.menu, hover, pressed, picture: &picture, time, skin: &stage.skin };
+                self.drawn.pass();
                 let frame = stage.canvas.tessellate_frame(time, |p| {
                     if retro {
                         menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
@@ -6213,6 +6265,7 @@ impl Panels {
                 panel.items = items;
                 panel.hover = self.sheet_pointer.and_then(|p| panels::hit(&panel.items, p)).or(hover);
                 let hover = panel.hover;
+                self.drawn.pass();
                 let frame = self.stage.canvas.tessellate_frame(time, |p| panels::paint_sheet(p, sheet, &facts, hover, pressed));
                 let post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
                 panel.painted = true;
@@ -6300,6 +6353,7 @@ impl Panels {
                 orbiters_ui::anim::set_live(back.canvas.ctx(), live);
                 let (zone, size, hover, pressed) = (back.zone, back.logical, back.hover, back.pressed);
                 let facts = &self.facts;
+                self.drawn.pass();
                 let frame = back.canvas.tessellate_frame(time, |p| panels::paint(p, zone, size, facts, hover, pressed));
                 let back_post = gpu_sheet::PostSpec::plain(back.px[0] as f32 / back.logical.x, 255, self.facts.orbit.retro_color);
                 back_updated = gpu.update_vr_back(&back.canvas, frame, &back_post)?;
@@ -6398,6 +6452,7 @@ impl Panels {
             Some(Sheet::Worlds) => {
                 if let Some(worlds) = stage.worlds.as_mut() {
                     if worlds.wants_paint() || !panel.painted {
+                        self.drawn.pass();
                         worlds.paint(&mut stage.canvas);
                         stage.canvas_to(panel, &mut show);
                     }
@@ -6417,6 +6472,7 @@ impl Panels {
                     let recent_copied = self.facts.history.copied;
                     let states_loco = self.facts.states_locomotion.as_ref();
                     let keep_pose = self.facts.keep_pose;
+                    self.drawn.pass();
                     stage.canvas.paint(time, |p| {
                         if panels::states_sheet::on_states(&host.menu) {
                             panels::states_sheet::draw(p, &host.menu, states_loco, keep_pose, hover, pressed);
@@ -6545,9 +6601,11 @@ impl Panels {
                             if !visible.contains(&i) { tile.picture = None; continue; }
                             tile.picture = stage.host.image(&result.id).map(|image| panel.pictures.entry(format!("video {}", result.id)).or_insert_with(|| ctx.load_texture("video", image, TextureOptions::LINEAR)).id()); // i18n: not shown (texture cache keys)
                         }
+                        self.drawn.pass();
                         stage.painter.submit(page_painter::Request { px: stage.px, epoch: stage.epoch, sheet, facts, hover, pressed, time, language: orbiters_i18n::language(), scene: page_painter::Scene::Native, header: None, top: None, pointer: self.sheet_pointer });
                     } else {
                         panel.items = items;
+                        self.drawn.pass();
                         stage.canvas.paint(time, |p| panels::paint_sheet(p, sheet, &facts, hover, pressed));
                         stage.canvas_to(panel, &mut show);
                         // What a press on the Ask page answers: the picture's, as the worker's pages have it.
@@ -6568,6 +6626,7 @@ impl Panels {
                 back.hover = self.header_pointer.and_then(|p| panels::hit(&back.items, p));
                 back.pressed = pressed.and_then(|a| back.items.iter().position(|i| i.action == a));
                 orbiters_ui::anim::set_live(back.canvas.ctx(), live);
+                self.drawn.pass();
                 back.canvas.paint(*shown_at, |p| panels::paint(p, back.zone, back.logical, facts, back.hover, back.pressed));
                 if let Some(changed) = back.take_picture() { back.painted = true; show(back, changed); }
                 back.dirty = false;

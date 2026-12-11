@@ -176,6 +176,8 @@ impl OverlayTextures {
                 self.context.UpdateSubresource(&texture, 0, Some(std::ptr::from_ref(&part)), rgba[first..].as_ptr().cast(), width * 4, 0);
                 self.context.Flush();
             }
+            crate::calls::count(crate::calls::Call::Upload);
+            crate::calls::count(crate::calls::Call::Flush);
         }
         slot.next ^= 1;
         Ok(texture)
@@ -200,6 +202,8 @@ impl OverlayTextures {
         render(&self.device, &self.context, &texture).map_err(PresentError::Refused)?;
         // SAFETY: flush rendered commands before SteamVR's compositor samples the texture.
         unsafe { self.context.Flush() };
+        crate::calls::count(crate::calls::Call::Render);
+        crate::calls::count(crate::calls::Call::Flush);
         // If CPU `write_part` is ever used later on this slot, force a full upload rather than trusting old diffs.
         slot.behind = Behind::whole(width, height);
         slot.next ^= 1;

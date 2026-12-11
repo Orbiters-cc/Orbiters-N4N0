@@ -218,7 +218,10 @@ pub fn active(snap: &crate::state::Snapshot, line: &Line, open: &BTreeMap<String
                 "view3d" => "drawing_3d_view",
                 "translate" => "drawing_translation",
                 "floating" => "drawing_floating_panel",
-                "orbit" => "drawing_menu_panels",
+                // The overlay loop's part for the menus around VRChat's runs every turn VRChat shows a world with those menus on, whether
+                // anything of theirs shows or not: it watches the menu buttons, VRChat's log and the hands (batch 1212). Until 0.3.14-nightly.45
+                // it was sent as `drawing_menu_panels`, which then meant "in a world with the menus on" (88 % of the VR hours), not drawing.
+                "orbit" => "watching_vrchat_menus",
                 "menu" => "drawing_n4n0_menu",
                 "capture" => "reading_vrchat_window",
                 "walk" => "fast_walk_moving",
@@ -226,6 +229,9 @@ pub fn active(snap: &crate::state::Snapshot, line: &Line, open: &BTreeMap<String
             };
             add(*ms >= 0.5, key);
         }
+        // What the menus around VRChat's showed and drew, from what reached SteamVR: a part of theirs up, and a new picture of one handed over.
+        add(turns.up_share > 0.0, "menu_panels_up");
+        add(turns.drawn.iter().any(|(_, per_s)| *per_s > 0.0), "drawing_menu_panels");
     }
     on.sort();
     on.dedup();
@@ -439,8 +445,19 @@ mod tests {
         let snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
         let open: BTreeMap<String, String> = [("vr".to_string(), "closed".to_string())].into();
         let keys = active(&snap, &line(10.0, 1.0, None), &open);
-        assert!(keys.contains(&"drawing_menu_panels".to_string()));
         assert!(!keys.contains(&"drawing_3d_view".to_string()), "0.1 ms/s is not at work");
         assert!(keys.contains(&"menus_hidden".to_string()));
+        // Batch 1212: the menus' loop part at work is watching VRChat's menus, which it does every turn in a world: not drawing.
+        assert!(keys.contains(&"watching_vrchat_menus".to_string()));
+        assert!(!keys.contains(&"drawing_menu_panels".to_string()) && !keys.contains(&"menu_panels_up".to_string()), "nothing up, nothing drawn: {keys:?}");
+        // A part up and at rest: up, not drawn.
+        let mut up = line(10.0, 1.0, None);
+        up.turns[0].up_share = 0.8;
+        let keys = active(&snap, &up, &open);
+        assert!(keys.contains(&"menu_panels_up".to_string()) && !keys.contains(&"drawing_menu_panels".to_string()), "{keys:?}");
+        // A picture handed to SteamVR in the window: drawn.
+        up.turns[0].drawn = vec![("WingSocial".into(), 0.1)];
+        let keys = active(&snap, &up, &open);
+        assert!(keys.contains(&"drawing_menu_panels".to_string()), "{keys:?}");
     }
 }

@@ -13,7 +13,20 @@ use std::path::PathBuf;
 pub fn watch(name: &str, folders: Vec<PathBuf>, changed: impl Fn() + Send + 'static) -> bool {
     #[cfg(windows)]
     {
-        windows_watch::watch(name, folders, changed)
+        windows_watch::watch(name, folders, false, changed)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (name, folders, changed);
+        false
+    }
+}
+
+/// [`watch`], with what changes in the folders' folders too, at any depth (batch 1213: VRChat sorts its pictures in a folder for each month).
+pub fn watch_tree(name: &str, folders: Vec<PathBuf>, changed: impl Fn() + Send + 'static) -> bool {
+    #[cfg(windows)]
+    {
+        windows_watch::watch(name, folders, true, changed)
     }
     #[cfg(not(windows))]
     {
@@ -87,24 +100,25 @@ mod windows_watch {
         Some((info.dwVolumeSerialNumber, (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
     }
 
-    fn notice(folder: &Path, what: FILE_NOTIFY_CHANGE) -> Option<HANDLE> {
+    fn notice(folder: &Path, what: FILE_NOTIFY_CHANGE, tree: bool) -> Option<HANDLE> {
         let path = wide(folder);
         // SAFETY: a path ending in zero, alive for the call.
-        unsafe { FindFirstChangeNotificationW(PCWSTR(path.as_ptr()), false, what) }.ok()
+        unsafe { FindFirstChangeNotificationW(PCWSTR(path.as_ptr()), tree, what) }.ok()
     }
 
-    fn open(wanted: &Path) -> Option<Watched> {
+    fn open(wanted: &Path, tree: bool) -> Option<Watched> {
         let folder = wanted.ancestors().find(|f| f.is_dir())?;
         let there = folder == wanted;
         // The folder above first: a folder put in its place from now on is told there, even before its own notice is open.
-        let above = there.then(|| wanted.parent().and_then(|p| notice(p, FILE_NOTIFY_CHANGE_DIR_NAME))).flatten().map(|h| (Notice(h), identity(wanted)));
+        let above = there.then(|| wanted.parent().and_then(|p| notice(p, FILE_NOTIFY_CHANGE_DIR_NAME, false))).flatten().map(|h| (Notice(h), identity(wanted)));
         let what = if there { FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE } else { FILE_NOTIFY_CHANGE_DIR_NAME };
-        let handle = notice(folder, what)?;
+        // What is below it too, once it is there (and only then: from a folder above it, all of that folder's would wake it).
+        let handle = notice(folder, what, tree && there)?;
         Some(Watched { wanted: wanted.to_path_buf(), there, handle, above })
     }
 
-    pub fn watch(name: &str, folders: Vec<PathBuf>, changed: impl Fn() + Send + 'static) -> bool {
-        let opened: Option<Vec<Watched>> = folders.iter().map(|f| open(f)).collect();
+    pub fn watch(name: &str, folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static) -> bool {
+        let opened: Option<Vec<Watched>> = folders.iter().map(|f| open(f, tree)).collect();
         // (Two notices each at most: what one wait can hold.)
         let Some(mut watched) = opened.filter(|w| !w.is_empty() && w.len() <= 32) else { return false };
         std::thread::Builder::new()
@@ -139,7 +153,7 @@ mod windows_watch {
                     let wanted: Vec<PathBuf> = watched.iter().map(|w| w.wanted.clone()).collect();
                     watched.clear();
                     loop {
-                        match wanted.iter().map(|f| open(f)).collect::<Option<Vec<Watched>>>() {
+                        match wanted.iter().map(|f| open(f, tree)).collect::<Option<Vec<Watched>>>() {
                             Some(opened) => {
                                 watched = opened;
                                 break;
@@ -193,6 +207,35 @@ mod tests {
         assert!(told(), "in the folder that came later");
         std::fs::write(root.join("beside"), "x").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "what is beside them is not theirs");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Batch 1213: VRChat saves each picture in a folder of its month, made the first time that month: a whole tree is followed, and a picture in a month
+    /// folder made after the watch began is told; one folder's watch alone (`watch`) does not see it.
+    #[test]
+    fn a_tree_is_followed_at_any_depth() {
+        let root = std::env::temp_dir().join(format!("orbiters-watch-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pictures = root.join("VRChat");
+        std::fs::create_dir_all(pictures.join("2026-11")).unwrap();
+        let (tree_tx, tree_rx) = mpsc::channel();
+        let (flat_tx, flat_rx) = mpsc::channel();
+        assert!(super::watch_tree("watch-tree-test", vec![pictures.clone()], move || {
+            let _ = tree_tx.send(());
+        }));
+        assert!(super::watch("watch-flat-test", vec![pictures.clone()], move || {
+            let _ = flat_tx.send(());
+        }));
+        let drain = |rx: &mpsc::Receiver<()>| while rx.recv_timeout(Duration::from_millis(300)).is_ok() {};
+        std::fs::write(pictures.join("2026-11").join("VRChat_1.png"), "one").unwrap();
+        assert!(tree_rx.recv_timeout(Duration::from_secs(10)).is_ok(), "a picture in a month's folder");
+        assert!(flat_rx.recv_timeout(Duration::from_millis(500)).is_err(), "one folder's watch does not see below it");
+        drain(&tree_rx);
+        std::fs::create_dir(pictures.join("2026-12")).unwrap();
+        drain(&tree_rx);
+        drain(&flat_rx);
+        std::fs::write(pictures.join("2026-12").join("VRChat_2.png"), "two").unwrap();
+        assert!(tree_rx.recv_timeout(Duration::from_secs(10)).is_ok(), "a picture in a month's folder made since");
         let _ = std::fs::remove_dir_all(&root);
     }
 

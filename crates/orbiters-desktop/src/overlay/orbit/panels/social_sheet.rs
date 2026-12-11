@@ -521,6 +521,8 @@ pub struct SocialFacts {
     pub heatmap_period: orbiters_core::presence_history::Period,
     /// Cell currently pointed at in the expanded heatmap `(is_overlap, day, hour)`.
     pub heatmap_hover: Option<(bool, u8, u8)>,
+    /// Local `(weekday 0=Mon..6=Sun, hour 0..23)` for highlighting the current weekday and hour axis labels.
+    pub heatmap_now: Option<(u8, u8)>,
     /// "Want to play with you" button state for the currently selected friend (`None` if not eligible).
     pub play_intent: Option<PlayButtonFacts>,
     /// "Want to play with you" grid header position & count in the People list (if visible).
@@ -795,6 +797,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         heatmap_expanded: state.heatmap_expanded,
         heatmap_period: state.heatmap_period,
         heatmap_hover: state.heatmap_hover,
+        heatmap_now: (now > 0).then(|| crate::presence_heatmap_ui::local_day_hour(now)).flatten(),
         play_head,
         play_grid,
         play_reduce_motion: snap.settings.reduce_motion,
@@ -1034,49 +1037,169 @@ fn strip_rect(f: &SocialFacts) -> Rect {
 /// Geometry of the expanded heatmap view inside the single right-pane scroll.
 struct ExpandedGeom {
     collapse: Rect,
+    period_track: Rect,
     periods: [(orbiters_core::presence_history::Period, Rect); 6],
-    friend_readout: Rect,
+    facts_y: f32,
+    short_y: Option<f32>,
     friend_grid: Rect,
-    overlap_readout: Option<Rect>,
+    friend_axis_y: f32,
+    friend_readout: Rect,
+    overlap_head_y: f32,
+    overlap_bar: Option<Rect>,
+    overlap_headline_y: f32,
+    overlap_summary_y: Option<f32>,
     overlap_grid: Option<Rect>,
+    overlap_axis_y: Option<f32>,
+    overlap_readout: Option<Rect>,
+    footer_y: Option<f32>,
     total_h: f32,
 }
 
+const OV_HM_LABEL_W: f32 = 40.0;
+const OV_HM_GAP: f32 = 3.0;
+const OV_HM_HEAD_H: f32 = 50.0;
+const OV_HM_AXIS_H: f32 = 18.0;
+const OV_HM_READOUT_H: f32 = 22.0;
+
 fn expanded_geom(f: &SocialFacts, offset: f32) -> ExpandedGeom {
+    use crate::presence_heatmap_ui as ui_hm;
     use orbiters_core::presence_history::Period;
+
     let top = pane_top(f) + 4.0 - offset;
     let w = TALK_R - PANE_X;
-    let collapse = r(TALK_R - 134.0, top, 134.0, BUTTON_H);
-    let gap = 6.0;
-    let pw = (w - gap * 5.0) / 6.0;
-    let periods = [
-        (Period::Days7, r(PANE_X + 0.0 * (pw + gap), top + 52.0, pw, BUTTON_H)),
-        (Period::Days30, r(PANE_X + 1.0 * (pw + gap), top + 52.0, pw, BUTTON_H)),
-        (Period::Days90, r(PANE_X + 2.0 * (pw + gap), top + 52.0, pw, BUTTON_H)),
-        (Period::Days180, r(PANE_X + 3.0 * (pw + gap), top + 52.0, pw, BUTTON_H)),
-        (Period::Days365, r(PANE_X + 4.0 * (pw + gap), top + 52.0, pw, BUTTON_H)),
-        (Period::All, r(PANE_X + 5.0 * (pw + gap), top + 52.0, pw, BUTTON_H)),
-    ];
-    let friend_readout = r(PANE_X, top + 134.0, w, 22.0);
-    let friend_grid = r(PANE_X, top + 160.0, w, 140.0);
-    let has_data = f.heatmap.as_ref().is_some_and(|h| !h.loading && h.session_count > 0);
-    let has_overlap = f.heatmap.as_ref().is_some_and(|h| !h.loading && h.session_count > 0 && h.has_owner_data && !h.overlap.is_empty());
-    let overlap_readout = has_overlap.then(|| r(PANE_X, top + 410.0, w, 22.0));
-    let overlap_grid = has_overlap.then(|| r(PANE_X, top + 436.0, w, 140.0));
-    let total_h = if !has_data {
-        212.0
-    } else if has_overlap {
-        638.0
+
+    // Row 0: "Activity" title on the left, one segmented period control and normal small Collapse button on the right.
+    let title_w = measure(tr("Activity"), &look::font(18.0, weight::BOLD));
+    let collapse_font = look::font(14.0, weight::SEMIBOLD);
+    let collapse_w = (measure(tr("Collapse"), &collapse_font) + 44.0).ceil().clamp(96.0, 152.0);
+    let collapse = r(TALK_R - collapse_w, top + (OV_HM_HEAD_H - BUTTON_H) * 0.5, collapse_w, BUTTON_H);
+
+    // Measure the 6 period segments inside one pill track (44 px high segments, laser-sized).
+    let seg_font = look::font(13.5, weight::BOLD);
+    let pad_x = 12.0;
+    let mut seg_ws: [f32; 6] = Period::ALL.map(|per| (measure(ui_hm::period_short(per), &seg_font) + pad_x * 2.0).max(48.0));
+    let max_track_w = (collapse.left() - 8.0 - (PANE_X + title_w + 12.0)).max(240.0);
+    let natural_track = seg_ws.iter().sum::<f32>() + 8.0;
+    if natural_track > max_track_w {
+        let less = (natural_track - max_track_w).min(6.0 * 2.0 * (pad_x - 5.0)) / 6.0;
+        for sw in &mut seg_ws {
+            *sw = (*sw - less).max(28.0);
+        }
+        let inner_sum: f32 = seg_ws.iter().sum();
+        if inner_sum + 8.0 > max_track_w {
+            let k = ((max_track_w - 8.0).max(120.0) / inner_sum).min(1.0);
+            for sw in &mut seg_ws {
+                *sw *= k;
+            }
+        }
+    }
+    let track_w = seg_ws.iter().sum::<f32>() + 8.0;
+    let period_track = r(collapse.left() - 8.0 - track_w, top, track_w, OV_HM_HEAD_H);
+    let mut sx = period_track.left() + 4.0;
+    let mut periods = [(Period::Days7, Rect::NOTHING); 6];
+    for (i, per) in Period::ALL.into_iter().enumerate() {
+        let sw = seg_ws[i];
+        periods[i] = (per, r(sx, period_track.top() + (OV_HM_HEAD_H - BUTTON_H) * 0.5, sw, BUTTON_H));
+        sx += sw;
+    }
+
+    let hm = f.heatmap.as_ref();
+    let has_data = hm.is_some_and(|h| !h.loading && h.session_count > 0);
+    let has_owner = hm.is_some_and(|h| !h.loading && h.session_count > 0 && h.has_owner_data);
+    let has_overlap = has_owner && hm.is_some_and(|h| !h.overlap.is_empty());
+    let has_short = hm.is_some_and(|h| !h.loading && h.session_count > 0 && h.partial_history && h.collecting_since.is_some());
+    let has_footer = hm.is_some_and(|h| !h.loading && h.session_count > 0 && !ui_hm::coverage_note(h).is_empty());
+
+    let (_, grid_h, _) = ui_hm::grid_metrics(w, OV_HM_LABEL_W, OV_HM_GAP);
+
+    let mut y = top + OV_HM_HEAD_H + 8.0;
+    let facts_y = y;
+    y += 20.0;
+
+    let short_y = if has_short {
+        let sy = y;
+        y += 18.0;
+        Some(sy)
     } else {
-        446.0
+        None
     };
+
+    y += 10.0;
+    let friend_grid = r(PANE_X, y, w, grid_h);
+    y += grid_h;
+    let friend_axis_y = y;
+    y += OV_HM_AXIS_H;
+    let friend_readout = r(PANE_X, y, w, OV_HM_READOUT_H);
+    y += OV_HM_READOUT_H;
+
+    // Common presence section, separated by spacing only (no hairline rule).
+    y += 22.0;
+    let overlap_head_y = y;
+    y += 28.0;
+    let overlap_bar = if has_owner {
+        y += 6.0;
+        let bar = r(PANE_X, y, w, 6.0);
+        y += 6.0 + 8.0;
+        Some(bar)
+    } else {
+        y += 4.0;
+        None
+    };
+    let overlap_headline_y = y;
+    y += 20.0;
+    let overlap_summary_y = if has_owner {
+        let sy = y;
+        y += 18.0;
+        Some(sy)
+    } else {
+        None
+    };
+
+    let (overlap_grid, overlap_axis_y, overlap_readout) = if has_overlap {
+        y += 12.0;
+        let og = r(PANE_X, y, w, grid_h);
+        y += grid_h;
+        let oay = y;
+        y += OV_HM_AXIS_H;
+        let or = r(PANE_X, y, w, OV_HM_READOUT_H);
+        y += OV_HM_READOUT_H;
+        (Some(og), Some(oay), Some(or))
+    } else {
+        (None, None, None)
+    };
+
+    let footer_y = if has_footer {
+        y += 10.0;
+        let fy = y + 9.0;
+        y += 20.0;
+        Some(fy)
+    } else {
+        None
+    };
+
+    let total_h = if !has_data {
+        168.0
+    } else {
+        (y + 12.0) - (top - 4.0)
+    };
+
     ExpandedGeom {
         collapse,
+        period_track,
         periods,
-        friend_readout,
+        facts_y,
+        short_y,
         friend_grid,
-        overlap_readout,
+        friend_axis_y,
+        friend_readout,
+        overlap_head_y,
+        overlap_bar,
+        overlap_headline_y,
+        overlap_summary_y,
         overlap_grid,
+        overlap_axis_y,
+        overlap_readout,
+        footer_y,
         total_h,
     }
 }
@@ -1087,23 +1210,20 @@ pub fn heatmap_cell_at(facts: &Facts, p: Pos2) -> Option<(bool, u8, u8)> {
     if !(has_heatmap(f) && f.heatmap_expanded) {
         return None;
     }
-    let hm = f.heatmap.as_ref().filter(|h| !h.loading && h.session_count > 0)?;
-    let _ = hm;
+    let _hm = f.heatmap.as_ref().filter(|h| !h.loading && h.session_count > 0)?;
     if !talk_view(f).contains(p) {
         return None;
     }
     let geom = expanded_geom(f, talk_offset(facts));
     let hit_grid = |grid: Rect| -> Option<(u8, u8)> {
-        let label_w = 44.0;
-        let gap = 2.0;
-        let left = grid.left() + label_w;
+        let (cell, _, _) = crate::presence_heatmap_ui::grid_metrics(grid.width(), OV_HM_LABEL_W, OV_HM_GAP);
+        let left = grid.left() + OV_HM_LABEL_W;
         if p.x < left || p.x > grid.right() || p.y < grid.top() || p.y > grid.bottom() {
             return None;
         }
-        let cell_w = (grid.width() - label_w - gap * 23.0) / 24.0;
-        let cell_h = (grid.height() - gap * 6.0) / 7.0;
-        let col = ((p.x - left) / (cell_w + gap)).floor() as i32;
-        let row = ((p.y - grid.top()) / (cell_h + gap)).floor() as i32;
+        let step = cell + OV_HM_GAP;
+        let col = ((p.x - left) / step).floor() as i32;
+        let row = ((p.y - grid.top()) / step).floor() as i32;
         if (0..24).contains(&col) && (0..7).contains(&row) {
             Some((row as u8, col as u8))
         } else {
@@ -1437,28 +1557,65 @@ fn draw_heatmap_strip(p: &Painter, rect: Rect, f: &SocialFacts, hovered: bool, p
         look::tile()
     };
     p.tile_filled(rect, look::radius(12.0), bg);
-    if hovered {
-        p.tile_stroke(
-            rect.shrink(0.5),
-            look::radius(12.0),
-            Stroke::new(1.5, theme::alpha(ui_hm::FRIEND_ACCENT, 0.7)),
-            egui::StrokeKind::Inside,
-        );
+
+    // Expand caret as the app's normal circular icon button on the right.
+    let btn_d = 32.0;
+    let btn_c = pos2(rect.right() - 10.0 - btn_d * 0.5, rect.center().y);
+    let btn_bg = if pressed {
+        look::tile_down()
+    } else if hovered {
+        theme::white(0.12)
+    } else {
+        theme::white(0.06)
+    };
+    p.circle_filled(btn_c, btn_d * 0.5, btn_bg);
+    widgets::icon(
+        p,
+        btn_c,
+        icons::CARET_DOWN,
+        15.0,
+        if hovered { look::label() } else { look::muted() },
+    );
+
+    // Compressed 7×24 friend-only heatmap micro-grid, right-aligned beside the caret button.
+    let gap = 1.6;
+    let cell_h = 4.2;
+    let cell_w = 6.5;
+    let grid_w = cell_w * HOURS as f32 + gap * (HOURS - 1) as f32;
+    let grid_h = cell_h * DAYS as f32 + gap * (DAYS - 1) as f32;
+    let grid_right = btn_c.x - btn_d * 0.5 - 14.0;
+    let grid_left = grid_right - grid_w;
+    let grid_top = rect.center().y - grid_h * 0.5;
+    let grid = f.heatmap.as_ref().filter(|h| !h.loading && h.session_count > 0).map(|h| &h.friend);
+
+    for day in 0..DAYS as u8 {
+        let cy = grid_top + day as f32 * (cell_h + gap);
+        for hour in 0..HOURS as u8 {
+            let cx = grid_left + hour as f32 * (cell_w + gap);
+            let cell = Rect::from_min_size(pos2(cx, cy), vec2(cell_w, cell_h));
+            let (fill, stroke) = match grid {
+                Some(g) => ui_hm::cell_style(g, day, hour, false, true),
+                None => (ui_hm::unknown_fill(true), Some(ui_hm::unknown_stroke(true))),
+            };
+            if fill != Color32::TRANSPARENT {
+                p.rect_filled(cell, egui::CornerRadius::same(1), fill);
+            }
+            if stroke.is_some() {
+                p.rect_stroke(cell, egui::CornerRadius::same(1), Stroke::new(0.5, Color32::from_white_alpha(18)), egui::StrokeKind::Inside);
+            }
+        }
     }
 
-    // Left text column: title + period badge, and compact peak summary.
-    let left_x = rect.left() + 12.0;
+    // Left text column: title + peak summary strictly in the two text colours.
+    let left_x = rect.left() + 14.0;
+    let text_room = (grid_left - left_x - 14.0).max(80.0);
     let title_font = look::font(13.5, weight::BOLD);
-    let title = tr("Activity");
-    let title_w = p.layout_no_wrap(title.to_string(), title_font.clone(), look::label()).size().x;
-    p.text(pos2(left_x, rect.top() + 15.0), Align2::LEFT_CENTER, title, title_font, look::label());
-    let per_font = look::font(11.5, weight::SEMIBOLD);
     p.text(
-        pos2(left_x + title_w + 7.0, rect.top() + 15.0),
+        pos2(left_x, rect.top() + 15.0),
         Align2::LEFT_CENTER,
-        ui_hm::period_short(f.heatmap_period),
-        per_font,
-        ui_hm::FRIEND_ACCENT,
+        fit(p, tr("Activity"), &title_font, text_room),
+        title_font,
+        look::label(),
     );
 
     let sub = match &f.heatmap {
@@ -1472,47 +1629,10 @@ fn draw_heatmap_strip(p: &Painter, rect: Rect, f: &SocialFacts, hovered: bool, p
         None => tr("Loading…").to_string(),
     };
     let sub_font = look::font(12.0, weight::MEDIUM);
-    p.text(pos2(left_x, rect.bottom() - 14.0), Align2::LEFT_CENTER, fit(p, &sub, &sub_font, 158.0), sub_font, look::muted());
-
-    // Compressed 7×24 friend-only heatmap grid in the middle (no common presence).
-    let grid_left = rect.left() + 178.0;
-    let grid_right = rect.right() - 38.0;
-    let grid_top = rect.top() + 6.0;
-    let grid_h = rect.height() - 12.0;
-    let grid_w = (grid_right - grid_left).max(48.0);
-    let col_gap = 1.5;
-    let row_gap = 1.2;
-    let cell_w = (grid_w - col_gap * (HOURS - 1) as f32) / HOURS as f32;
-    let cell_h = (grid_h - row_gap * (DAYS - 1) as f32) / DAYS as f32;
-    let grid = f.heatmap.as_ref().filter(|h| !h.loading && h.session_count > 0).map(|h| &h.friend);
-
-    for day in 0..DAYS as u8 {
-        let cy = grid_top + day as f32 * (cell_h + row_gap);
-        for hour in 0..HOURS as u8 {
-            let cx = grid_left + hour as f32 * (cell_w + col_gap);
-            let cell = Rect::from_min_size(pos2(cx, cy), vec2(cell_w, cell_h));
-            let (fill, stroke) = match grid {
-                Some(g) => ui_hm::cell_style(g, day, hour, false, true),
-                None => (ui_hm::unknown_fill(true), Some(ui_hm::unknown_stroke(true))),
-            };
-            p.rect_filled(cell, egui::CornerRadius::same(1), fill);
-            if let Some(st) = stroke {
-                p.rect_stroke(cell, egui::CornerRadius::same(1), st, egui::StrokeKind::Inside);
-            }
-        }
-    }
-
-    // Expand caret on the right.
-    widgets::icon(
-        p,
-        pos2(rect.right() - 19.0, rect.center().y),
-        icons::CARET_DOWN,
-        16.0,
-        if hovered { look::label() } else { look::muted() },
-    );
+    p.text(pos2(left_x, rect.bottom() - 14.0), Align2::LEFT_CENTER, fit(p, &sub, &sub_font, text_room), sub_font, look::muted());
 }
 
-/// Full expanded presence + common-presence view inside the single right-pane scroll.
+/// Full expanded presence + common-presence view inside the single right-pane scroll, sitting directly on the sheet.
 fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32) {
     use crate::presence_heatmap_ui as ui_hm;
     use orbiters_core::presence_history::{DAYS, HOURS};
@@ -1522,128 +1642,87 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
     let top = pane_top(f) + 4.0 - offset;
     let w = TALK_R - PANE_X;
 
-    // Row 0: title + session count (Collapse pill is drawn as an Item on the right).
+    // Line 1: "Activity" title on the left, segmented period track (its segments and Collapse are drawn via draw_item).
     let title_font = look::font(18.0, weight::BOLD);
-    let title = tr("Activity");
-    let title_w = p.layout_no_wrap(title.to_string(), title_font.clone(), look::label()).size().x;
-    clip.text(pos2(PANE_X, top + 22.0), Align2::LEFT_CENTER, title, title_font, look::label());
-    if let Some(hm) = f.heatmap.as_ref().filter(|h| !h.loading && h.session_count > 0) {
-        let cnt_font = look::font(13.5, weight::MEDIUM);
-        let mut cnt = ui_hm::sessions_label(hm.session_count);
-        if hm.partial_history {
-            if let Some(since) = hm.collecting_since {
-                let col = orbiters_i18n::tr!("Collecting since {date}", date = ui_hm::fmt_date(since));
-                cnt = format!("{cnt} · {col}");
-            }
-        }
-        let room = (geom.collapse.left() - (PANE_X + title_w + 22.0)).max(20.0);
-        clip.text(pos2(PANE_X + title_w + 12.0, top + 23.0), Align2::LEFT_CENTER, fit(p, &cnt, &cnt_font, room), cnt_font, look::muted());
-    }
+    clip.text(pos2(PANE_X, top + OV_HM_HEAD_H * 0.5), Align2::LEFT_CENTER, tr("Activity"), title_font, look::label());
+    draw_segmented_track(clip, geom.period_track);
 
-    // Row 1 (period buttons) is drawn via draw_item.
     let Some(hm) = f.heatmap.as_ref() else {
-        let card = r(PANE_X, top + 108.0, w, 72.0);
-        clip.tile_filled(card, look::radius(12.0), look::tile());
-        clip.text(card.center(), Align2::CENTER_CENTER, tr("Loading…"), look::font(15.0, weight::MEDIUM), look::muted());
+        clip.text(pos2(PANE_X, top + OV_HM_HEAD_H + 26.0), Align2::LEFT_CENTER, tr("Loading…"), look::font(14.5, weight::MEDIUM), look::muted());
         return;
     };
     if hm.loading {
-        let card = r(PANE_X, top + 108.0, w, 72.0);
-        clip.tile_filled(card, look::radius(12.0), look::tile());
-        clip.text(card.center(), Align2::CENTER_CENTER, tr("Loading…"), look::font(15.0, weight::MEDIUM), look::muted());
+        clip.text(pos2(PANE_X, top + OV_HM_HEAD_H + 26.0), Align2::LEFT_CENTER, tr("Loading…"), look::font(14.5, weight::MEDIUM), look::muted());
         return;
     }
     if hm.session_count == 0 {
-        let card = r(PANE_X, top + 108.0, w, 92.0);
-        clip.tile_filled(card, look::radius(12.0), look::tile());
         let font = look::font(15.0, weight::SEMIBOLD);
-        clip.text(pos2(card.left() + 16.0, card.top() + 26.0), Align2::LEFT_CENTER, fit(p, tr("No online activity recorded in this period yet."), &font, card.width() - 32.0), font, look::label());
+        clip.text(
+            pos2(PANE_X, top + OV_HM_HEAD_H + 24.0),
+            Align2::LEFT_CENTER,
+            fit(p, tr("No online activity recorded in this period yet."), &font, w),
+            font,
+            look::label(),
+        );
         let sub = if let Some(since) = hm.collecting_since {
             orbiters_i18n::tr!("Collecting since {date}. VRCX, VRCX-0, and VRCNext history are read automatically when installed.", date = ui_hm::fmt_date(since))
         } else {
             tr("Orbiters records when friends come online from now on, and reads VRCX, VRCX-0, or VRCNext history automatically when installed.").to_string()
         };
-        let mut job = egui::text::LayoutJob::simple(sub, look::font(13.0, weight::MEDIUM), look::muted(), card.width() - 32.0);
-        job.wrap.max_rows = 2;
-        clip.galley(pos2(card.left() + 16.0, card.top() + 44.0), p.layout_job(job), look::muted());
+        let mut job = egui::text::LayoutJob::simple(sub, look::font(13.0, weight::MEDIUM), look::muted(), w);
+        job.wrap.max_rows = 3;
+        clip.galley(pos2(PANE_X, top + OV_HM_HEAD_H + 42.0), p.layout_job(job), look::muted());
         return;
     }
 
-    // Row 2: Friend summary + recency weight badge.
-    let badge_w = if hm.weighted_recent {
-        let bfont = look::font(12.0, weight::SEMIBOLD);
-        let btxt = tr("Past 30 days weigh 2×");
-        let bw = p.layout_no_wrap(btxt.to_string(), bfont.clone(), ui_hm::FRIEND_ACCENT).size().x + 18.0;
-        let br = r(TALK_R - bw, top + 106.0, bw, 22.0);
-        clip.tile_filled(br, look::radius(11.0), theme::alpha(ui_hm::FRIEND_ACCENT, 0.16));
-        clip.text(br.center(), Align2::CENTER_CENTER, btxt, bfont, ui_hm::FRIEND_ACCENT);
-        bw + 10.0
-    } else {
-        0.0
+    // Line 2: plain text in muted colour with values in normal colour; recency weighting appended inline.
+    let muted_fmt = egui::text::TextFormat {
+        font_id: look::font(13.0, weight::MEDIUM),
+        color: theme::fg_3(),
+        valign: egui::Align::Center,
+        ..Default::default()
     };
-    let sum_font = look::font(14.0, weight::SEMIBOLD);
-    let summary = ui_hm::friend_summary(hm);
-    clip.text(pos2(PANE_X, top + 117.0), Align2::LEFT_CENTER, fit(p, &summary, &sum_font, (w - badge_w).max(80.0)), sum_font, look::label());
-
-    // Row 3: Stationary frameless readout on left + absolute legend on right (strictly above each grid; never over cells).
-    let kz = ui_hm::known_zero_fill(true);
-    let draw_readout_and_legend = |row: Rect, overlap: bool| {
-        let leg_font = look::font(11.0, weight::MEDIUM);
-        let cy = row.center().y;
-        let max_w = p.layout_no_wrap("100%".into(), leg_font.clone(), look::muted()).size().x;
-        let mut lx = row.right() - max_w;
-        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, "100%", leg_font.clone(), look::muted());
-        lx -= 5.0;
-        for &lvl in ui_hm::LEGEND_LEVELS.iter().rev() {
-            lx -= 10.0;
-            let fill = if overlap { ui_hm::overlap_color(lvl, kz) } else { ui_hm::friend_color(lvl, kz) };
-            clip.rect_filled(r(lx, cy - 5.0, 10.0, 10.0), egui::CornerRadius::same(2), fill);
-            lx -= 2.5;
-        }
-        let zero_w = p.layout_no_wrap("0%".into(), leg_font.clone(), look::muted()).size().x;
-        lx -= 2.5 + zero_w;
-        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, "0%", leg_font.clone(), look::muted());
-        lx -= 10.0;
-        let nd_str = tr("No data");
-        let nd_w = p.layout_no_wrap(nd_str.to_string(), leg_font.clone(), look::muted()).size().x;
-        lx -= nd_w;
-        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, nd_str, leg_font, look::muted());
-        lx -= 4.0 + 10.0;
-        let unk = r(lx, cy - 5.0, 10.0, 10.0);
-        clip.rect_filled(unk, egui::CornerRadius::same(2), ui_hm::unknown_fill(true));
-        clip.rect_stroke(unk, egui::CornerRadius::same(2), ui_hm::unknown_stroke(true), egui::StrokeKind::Inside);
-
-        let readout = match f.heatmap_hover {
-            Some((ov, d, h)) if ov == overlap => (ui_hm::cell_tooltip(hm, ov, d, h), look::label()),
-            _ => (tr("Point at a cell for details").to_string(), look::muted()),
-        };
-        let ro_font = look::font(12.0, weight::SEMIBOLD);
-        let max_w = (lx - row.left() - 10.0).max(80.0);
-        clip.text(pos2(row.left(), cy), Align2::LEFT_CENTER, fit(p, &readout.0, &ro_font, max_w), ro_font, readout.1);
+    let value_fmt = egui::text::TextFormat {
+        font_id: look::font(13.0, weight::SEMIBOLD),
+        color: look::label(),
+        valign: egui::Align::Center,
+        ..Default::default()
     };
+    let facts_galley = p.layout_job(ui_hm::facts_line_job(hm, muted_fmt.clone(), value_fmt.clone(), w));
+    let fy = geom.facts_y + (20.0 - facts_galley.size().y) * 0.5;
+    clip.galley(pos2(PANE_X, fy), facts_galley, theme::fg_3());
 
-    draw_readout_and_legend(geom.friend_readout, false);
+    // Short-history notice: one plain muted line under Line 2, no coloured banner.
+    if let (Some(sy), Some(since)) = (geom.short_y, hm.collecting_since) {
+        let line = orbiters_i18n::tr!("Collecting since {date}", date = ui_hm::fmt_date(since));
+        let sfont = look::font(12.0, weight::MEDIUM);
+        clip.text(pos2(PANE_X, sy + 9.0), Align2::LEFT_CENTER, fit(p, &line, &sfont, w), sfont, theme::fg_3());
+    }
 
-    // Helper to draw a 7×24 grid with distinct unknown vs observed-zero vs positive styling.
-    let draw_grid = |grid_rect: Rect, overlap: bool| {
+    // Helper to draw a square 7×24 grid + sparse 00/06/12/18 hour axis.
+    let now_dh = f.heatmap_now;
+    let draw_grid = |grid_rect: Rect, axis_y: f32, overlap: bool| {
         let grid = if overlap { &hm.overlap } else { &hm.friend };
-        let label_w = 44.0;
-        let gap = 2.0;
-        let left = grid_rect.left() + label_w;
-        let cell_w = (grid_rect.width() - label_w - gap * (HOURS - 1) as f32) / HOURS as f32;
-        let cell_h = (grid_rect.height() - gap * (DAYS - 1) as f32) / DAYS as f32;
-        let day_font = look::font(12.0, weight::SEMIBOLD);
+        let (cell_side, _, cell_r) = ui_hm::grid_metrics(grid_rect.width(), OV_HM_LABEL_W, OV_HM_GAP);
+        let corner = look::radius(cell_r);
+        let left = grid_rect.left() + OV_HM_LABEL_W;
         let mut hovered_rect = None;
+
         for day in 0..DAYS as u8 {
-            let cy = grid_rect.top() + day as f32 * (cell_h + gap);
-            clip.text(pos2(left - 8.0, cy + cell_h * 0.5), Align2::RIGHT_CENTER, ui_hm::day_short(day), day_font.clone(), look::muted());
+            let cy = grid_rect.top() + day as f32 * (cell_side + OV_HM_GAP);
+            let is_today = now_dh.is_some_and(|(d, _)| d == day);
+            let day_font = look::font(11.5, if is_today { weight::SEMIBOLD } else { weight::MEDIUM });
+            let day_col = if is_today { look::label() } else { theme::fg_3() };
+            clip.text(pos2(left - 8.0, cy + cell_side * 0.5), Align2::RIGHT_CENTER, ui_hm::day_short(day), day_font, day_col);
             for hour in 0..HOURS as u8 {
-                let cx = left + hour as f32 * (cell_w + gap);
-                let cell = r(cx, cy, cell_w, cell_h);
+                let cx = left + hour as f32 * (cell_side + OV_HM_GAP);
+                let cell = r(cx, cy, cell_side, cell_side);
                 let (fill, stroke) = ui_hm::cell_style(grid, day, hour, overlap, true);
-                clip.rect_filled(cell, egui::CornerRadius::same(3), fill);
+                if fill != Color32::TRANSPARENT {
+                    clip.rect_filled(cell, corner, fill);
+                }
                 if let Some(st) = stroke {
-                    clip.rect_stroke(cell, egui::CornerRadius::same(3), st, egui::StrokeKind::Inside);
+                    clip.rect_stroke(cell, corner, st, egui::StrokeKind::Inside);
                 }
                 if f.heatmap_hover == Some((overlap, day, hour)) {
                     hovered_rect = Some(cell);
@@ -1651,63 +1730,128 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
             }
         }
         if let Some(cell) = hovered_rect {
-            clip.rect_stroke(cell.expand(0.5), egui::CornerRadius::same(3), Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Outside);
+            clip.rect_stroke(cell.expand(0.5), corner, Stroke::new(1.5, look::label()), egui::StrokeKind::Outside);
         }
-        // Hour axis ticks below grid.
-        let axis_y = grid_rect.bottom() + 10.0;
-        let axis_font = look::font(11.0, weight::MEDIUM);
-        for h in (0..HOURS).step_by(3) {
-            let x = left + h as f32 * (cell_w + gap) + cell_w * 0.5;
-            clip.text(pos2(x, axis_y), Align2::CENTER_CENTER, format!("{h:02}:00"), axis_font.clone(), look::muted());
+
+        // Hour axis ticks below grid: 00, 06, 12, 18 only; current 6-hour bucket in normal text colour.
+        let current_bucket = now_dh.map(|(_, h)| (h / 6) * 6);
+        let ay = axis_y + OV_HM_AXIS_H * 0.5 + 1.0;
+        for h in ui_hm::AXIS_HOURS {
+            let x = left + h as f32 * (cell_side + OV_HM_GAP);
+            let is_now = current_bucket == Some(h);
+            let axis_font = look::font(11.0, if is_now { weight::SEMIBOLD } else { weight::MEDIUM });
+            let axis_col = if is_now { look::label() } else { theme::fg_3() };
+            clip.text(pos2(x, ay), Align2::LEFT_CENTER, ui_hm::fmt_hour(h), axis_font, axis_col);
         }
     };
 
-    draw_grid(geom.friend_grid, false);
+    // Legend row under the grid, right-aligned; aimed cell readout sits frameless on the left only while hovering.
+    let kz = ui_hm::known_zero_fill(true);
+    let draw_legend_and_readout = |row: Rect, overlap: bool| {
+        let leg_font = look::font(11.0, weight::MEDIUM);
+        let cy = row.center().y;
+        let sw_side = 10.0;
+        let sw_gap = 3.0;
+        let sw_r = look::radius(sw_side * 0.25);
 
-    // Divider + Common presence section.
-    clip.line_segment([pos2(PANE_X, top + 328.0), pos2(TALK_R, top + 328.0)], Stroke::new(1.0, Color32::from_white_alpha(26)));
-    let ov_title_font = look::font(16.0, weight::BOLD);
-    let ov_title = tr("Common presence");
-    let ov_title_w = p.layout_no_wrap(ov_title.to_string(), ov_title_font.clone(), look::label()).size().x;
-    clip.text(pos2(PANE_X, top + 350.0), Align2::LEFT_CENTER, ov_title, ov_title_font, look::label());
+        let more = ui_hm::legend_more();
+        let more_w = p.layout_no_wrap(more.to_string(), leg_font.clone(), theme::fg_3()).size().x;
+        let mut lx = row.right() - more_w;
+        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, more, leg_font.clone(), theme::fg_3());
+        lx -= 6.0;
+
+        for (idx, &lvl) in ui_hm::LEGEND_LEVELS.iter().rev().enumerate() {
+            if idx > 0 {
+                lx -= sw_gap;
+            }
+            lx -= sw_side;
+            let fill = if overlap { ui_hm::overlap_color(lvl, kz) } else { ui_hm::friend_color(lvl, kz) };
+            clip.rect_filled(r(lx, cy - sw_side * 0.5, sw_side, sw_side), sw_r, fill);
+        }
+
+        let less = ui_hm::legend_less();
+        let less_w = p.layout_no_wrap(less.to_string(), leg_font.clone(), theme::fg_3()).size().x;
+        lx -= 6.0 + less_w;
+        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, less, leg_font.clone(), theme::fg_3());
+
+        lx -= 14.0;
+        let nd_str = tr("No data");
+        let nd_w = p.layout_no_wrap(nd_str.to_string(), leg_font.clone(), theme::fg_3()).size().x;
+        lx -= nd_w;
+        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, nd_str, leg_font, theme::fg_3());
+        lx -= 5.0 + sw_side;
+        let unk = r(lx, cy - sw_side * 0.5, sw_side, sw_side);
+        clip.rect_stroke(unk, sw_r, ui_hm::unknown_stroke(true), egui::StrokeKind::Inside);
+
+        if let Some((ov, d, h)) = f.heatmap_hover.filter(|(ov, _, _)| *ov == overlap) {
+            let readout = ui_hm::cell_tooltip(hm, ov, d, h);
+            let ro_font = look::font(11.5, weight::SEMIBOLD);
+            let max_w = (lx - row.left() - 10.0).max(60.0);
+            clip.text(pos2(row.left(), cy), Align2::LEFT_CENTER, fit(p, &readout, &ro_font, max_w), ro_font, look::label());
+        }
+    };
+
+    draw_grid(geom.friend_grid, geom.friend_axis_y, false);
+    draw_legend_and_readout(geom.friend_readout, false);
+
+    // Common presence section: separated by spacing only (no hairline rule).
+    let ov_cy = geom.overlap_head_y + 14.0;
+    let ov_title_font = look::font(18.0, weight::BOLD);
+    clip.text(pos2(PANE_X, ov_cy), Align2::LEFT_CENTER, tr("Common presence"), ov_title_font, look::label());
     if hm.has_owner_data {
-        let pct_font = look::font(15.0, weight::BOLD);
+        let pct_font = look::font(22.0, weight::BOLD);
         let pct_s = format!("{}%", hm.overlap_percent);
-        let pct_col = if hm.overlap_percent > 0 { ui_hm::OVERLAP_ACCENT } else { look::muted() };
-        let pct_w = p.layout_no_wrap(pct_s.clone(), pct_font.clone(), pct_col).size().x;
-        let pct_x = PANE_X + ov_title_w + 12.0;
-        clip.text(pos2(pct_x, top + 350.0), Align2::LEFT_CENTER, pct_s, pct_font, pct_col);
-        let bar_x = pct_x + pct_w + 12.0;
-        let bar_w = (TALK_R - bar_x).max(40.0);
-        let bar = r(bar_x, top + 346.0, bar_w, 8.0);
-        clip.tile_filled(bar, look::radius(4.0), Color32::from_white_alpha(24));
-        if hm.overlap_percent > 0 {
-            let fill_w = (bar_w * hm.overlap_percent as f32 / 100.0).max(8.0).min(bar_w);
-            clip.tile_filled(r(bar_x, top + 346.0, fill_w, 8.0), look::radius(4.0), ui_hm::OVERLAP_ACCENT);
+        let pct_col = if hm.overlap_percent > 0 { ui_hm::OVERLAP_ACCENT } else { theme::fg_3() };
+        clip.text(pos2(TALK_R, ov_cy), Align2::RIGHT_CENTER, pct_s, pct_font, pct_col);
+        if let Some(bar) = geom.overlap_bar {
+            let bar_r = look::radius(bar.height() * 0.5);
+            clip.rect_filled(bar, bar_r, kz);
+            if hm.overlap_percent > 0 {
+                let fill_w = (bar.width() * hm.overlap_percent as f32 / 100.0).max(bar.height()).min(bar.width());
+                clip.rect_filled(r(bar.left(), bar.top(), fill_w, bar.height()), bar_r, ui_hm::OVERLAP_ACCENT);
+            }
         }
     }
 
     let ov_head_font = look::font(13.0, weight::MEDIUM);
-    let ov_line = {
-        let head = ui_hm::overlap_headline(hm);
-        let sub = ui_hm::overlap_summary(hm);
-        if sub.is_empty() { head } else { format!("{head} · {sub}") }
-    };
-    clip.text(pos2(PANE_X, top + 378.0), Align2::LEFT_CENTER, fit(p, &ov_line, &ov_head_font, w), ov_head_font, look::muted());
+    clip.text(
+        pos2(PANE_X, geom.overlap_headline_y + 10.0),
+        Align2::LEFT_CENTER,
+        fit(p, &ui_hm::overlap_headline(hm), &ov_head_font, w),
+        ov_head_font,
+        theme::fg_3(),
+    );
+    if let Some(sy) = geom.overlap_summary_y {
+        let ov_muted = egui::text::TextFormat {
+            font_id: look::font(12.5, weight::MEDIUM),
+            color: theme::fg_3(),
+            valign: egui::Align::Center,
+            ..Default::default()
+        };
+        let ov_val = egui::text::TextFormat {
+            font_id: look::font(12.5, weight::SEMIBOLD),
+            color: look::label(),
+            valign: egui::Align::Center,
+            ..Default::default()
+        };
+        if let Some(job) = ui_hm::overlap_summary_job(hm, ov_muted, ov_val, w) {
+            let g = p.layout_job(job);
+            clip.galley(pos2(PANE_X, sy + (18.0 - g.size().y) * 0.5), g, theme::fg_3());
+        }
+    }
 
-    let footer_y = if let (Some(ov_readout), Some(ov_rect)) = (geom.overlap_readout, geom.overlap_grid) {
-        draw_readout_and_legend(ov_readout, true);
-        draw_grid(ov_rect, true);
-        top + 614.0
-    } else {
-        top + 416.0
-    };
+    if let (Some(ov_rect), Some(ov_axis_y), Some(ov_readout)) = (geom.overlap_grid, geom.overlap_axis_y, geom.overlap_readout) {
+        draw_grid(ov_rect, ov_axis_y, true);
+        draw_legend_and_readout(ov_readout, true);
+    }
 
-    let note = ui_hm::coverage_note(hm);
-    if !note.is_empty() {
-        let note_font = look::font(12.5, weight::MEDIUM);
-        widgets::icon(clip, pos2(PANE_X + 7.0, footer_y), icons::INFO, 14.0, look::muted());
-        clip.text(pos2(PANE_X + 20.0, footer_y), Align2::LEFT_CENTER, fit(p, &note, &note_font, w - 22.0), note_font, look::muted());
+    if let Some(footer_y) = geom.footer_y {
+        let note = ui_hm::coverage_note(hm);
+        if !note.is_empty() {
+            let note_font = look::font(12.0, weight::MEDIUM);
+            widgets::icon(clip, pos2(PANE_X + 7.0, footer_y), icons::INFO, 13.0, theme::fg_3());
+            clip.text(pos2(PANE_X + 20.0, footer_y), Align2::LEFT_CENTER, fit(p, &note, &note_font, w - 22.0), note_font, theme::fg_3());
+        }
     }
 }
 
@@ -2383,23 +2527,8 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let Some((_, rect)) = geom.periods.into_iter().find(|(per, _)| *per == period) else { return };
             let p = p.with_clip_rect(talk_view(f));
             let active = f.heatmap_period == period;
-            let bg = if active {
-                theme::alpha(crate::presence_heatmap_ui::FRIEND_ACCENT, 0.24)
-            } else {
-                fill(false)
-            };
-            p.tile_filled(rect, look::radius(12.0), bg);
-            if active {
-                p.tile_stroke(
-                    rect.shrink(1.0),
-                    look::radius(12.0),
-                    Stroke::new(1.5, crate::presence_heatmap_ui::FRIEND_ACCENT),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            let font = look::font(14.5, if active { weight::BOLD } else { weight::SEMIBOLD });
-            let words = fit(&p, crate::presence_heatmap_ui::period_short(period), &font, rect.width() - 12.0);
-            p.text(rect.center(), Align2::CENTER_CENTER, words, font, if active { look::label() } else { look::muted() });
+            let font = look::font(13.5, if active { weight::BOLD } else { weight::SEMIBOLD });
+            draw_segmented_option(&p, rect, crate::presence_heatmap_ui::period_short(period), font, active, hovered || pressed);
         }
         Look::SocialKeyCap(c) => {
             let rect = item.rect;
@@ -3269,13 +3398,16 @@ mod tests {
 
         // Cell hit-testing hits friend grid cell at top scroll and overlap grid cell when scrolled down.
         let geom = expanded_geom(&expanded.social, 0.0);
-        let friend_probe = pos2(geom.friend_grid.left() + 60.0, geom.friend_grid.top() + 10.0);
+        for (_, prect) in geom.periods {
+            assert!(geom.period_track.contains_rect(prect), "each period segment sits inside the single segmented track");
+        }
+        let friend_probe = pos2(geom.friend_grid.left() + OV_HM_LABEL_W + 6.0, geom.friend_grid.top() + 6.0);
         assert_eq!(heatmap_cell_at(&expanded, friend_probe), Some((false, 0, 0)));
 
         let scrolled = Facts { gallery_scroll: 260.0, ..expanded };
         let geom_s = expanded_geom(&scrolled.social, 260.0);
         let ov_rect = geom_s.overlap_grid.expect("overlap grid present");
-        let ov_probe = pos2(ov_rect.left() + 60.0, ov_rect.top() + 10.0);
+        let ov_probe = pos2(ov_rect.left() + OV_HM_LABEL_W + 6.0, ov_rect.top() + 6.0);
         assert_eq!(heatmap_cell_at(&scrolled, ov_probe), Some((true, 0, 0)));
 
         // N4N0 conversation never shows the friend heatmap strip.
@@ -3318,7 +3450,7 @@ mod tests {
         assert!(first_top >= view.top(), "first line ({first_top}) must not clip under strip ({})", view.top());
         assert!(last_bottom <= view.bottom(), "last line ({last_bottom}) must not clip above composer ({})", view.bottom());
 
-        // 2. Expanded: hover the last column (hour 23) on both grids; stationary readout never intersects chart or scrollbar.
+        // 2. Expanded: hover the last column (hour 23) on both grids; stationary readout under each grid never intersects chart or scrollbar.
         let expanded = Facts {
             gallery_scroll: 0.0,
             ..of(&s, &SocialState { open: key, heatmap_expanded: true, scroll_on: SocialList::Talk, ..Default::default() })
@@ -3328,10 +3460,10 @@ mod tests {
         let last_col_friend = pos2(geom.friend_grid.right() - 4.0, geom.friend_grid.center().y);
         assert_eq!(heatmap_cell_at(&expanded, last_col_friend).map(|(ov, _, h)| (ov, h)), Some((false, 23)));
         assert!(!geom.friend_readout.intersects(geom.friend_grid), "friend readout must not intersect friend grid");
-        assert!(geom.friend_readout.bottom() < geom.friend_grid.top(), "friend readout sits above friend grid");
+        assert!(geom.friend_readout.top() > geom.friend_grid.bottom(), "friend readout/legend sits below friend grid");
         assert!(geom.friend_readout.right() <= TALK_R && geom.friend_readout.right() < scrollbar_x, "friend readout clears scrollbar");
-        let ov_ro0 = geom.overlap_readout.expect("overlap readout at rest");
-        assert!(ov_ro0.top() >= TALK_BOTTOM, "overlap readout ({}) must not slice across the bottom edge ({TALK_BOTTOM}) at scroll=0", ov_ro0.top());
+        let ov_grid0 = geom.overlap_grid.expect("overlap grid at rest");
+        assert!(ov_grid0.top() >= TALK_BOTTOM, "overlap grid ({}) must not slice across the bottom edge ({TALK_BOTTOM}) at scroll=0", ov_grid0.top());
 
         let scrolled = Facts { gallery_scroll: 260.0, ..expanded };
         let geom_s = expanded_geom(&scrolled.social, 260.0);
@@ -3340,7 +3472,7 @@ mod tests {
         let last_col_ov = pos2(ov_grid.right() - 4.0, ov_grid.center().y);
         assert_eq!(heatmap_cell_at(&scrolled, last_col_ov).map(|(ov, _, h)| (ov, h)), Some((true, 23)));
         assert!(!ov_readout.intersects(ov_grid), "overlap readout must not intersect overlap grid");
-        assert!(ov_readout.bottom() < ov_grid.top(), "overlap readout sits above overlap grid");
+        assert!(ov_readout.top() > ov_grid.bottom(), "overlap readout/legend sits below overlap grid");
         assert!(ov_readout.right() <= TALK_R && ov_readout.right() < scrollbar_x, "overlap readout clears scrollbar");
     }
 

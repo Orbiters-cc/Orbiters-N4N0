@@ -421,7 +421,8 @@ pub(super) fn card_update(state: &State, project: &Project) -> Option<CardUpdate
             }
             Stage::Gone => return Some(CardUpdate::Failed(tr("The request was taken back").to_string())),
             Stage::Lost => tr("Unity's question was not answered").to_string(),
-            Stage::Working => tr!("My Avatar is updating {asset} in Unity", asset = item.name),
+            // Short enough for the card beside its Details (the dialog says who does it, and where).
+            Stage::Working => tr!("Updating {package} to {version}…", package = item.name, version = item.to),
             Stage::Confirm => tr("Confirm in Unity").to_string(),
             Stage::OpenUnity => tr("Open the project to continue").to_string(),
             Stage::Installing | Stage::Installed => tr("Updating My Avatar and Toolkit").to_string(),

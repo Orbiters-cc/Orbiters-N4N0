@@ -25,8 +25,9 @@ pub(super) enum Choice {
     Player { route: PlayerRoute, build: AvatarBuild },
     /// A build is there, the player is not installed yet.
     Install,
-    /// No build to show: the person chooses. `why` says what was found and could not be used.
-    NoBuild { why: Option<String> },
+    /// No build to show: the person chooses. `why` says what was found and could not be used; `old_toolkit`, that the
+    /// project's Orbiters Toolkit keeps no build for the studio (older than 0.5.16).
+    NoBuild { why: Option<String>, old_toolkit: bool },
 }
 
 pub(super) fn target(project: &Project, avatar: &Avatar) -> AvatarTarget {
@@ -54,10 +55,21 @@ pub(super) fn choose(project: &Project, avatar: &Avatar) -> Choice {
         return Choice::Editor;
     }
     if !studio_player::SUPPORTED {
-        return Choice::NoBuild { why: None };
+        return Choice::NoBuild { why: None, old_toolkit: false };
     }
     let found = builds::find(&target(project, avatar), &BuildPlaces::here());
-    choose_among(found, &avatar.id, studio_player::config(), &|config, bundle| studio_player::ready_now(config, bundle))
+    match choose_among(found, &avatar.id, studio_player::config(), &|config, bundle| studio_player::ready_now(config, bundle)) {
+        Choice::NoBuild { why, .. } => Choice::NoBuild { why, old_toolkit: !keeps_builds(&project.path) },
+        chosen => chosen,
+    }
+}
+
+/// Whether the project's Orbiters Toolkit keeps each avatar build for the studio (0.5.16 and later: its build keeper).
+pub(super) fn keeps_builds(project: &std::path::Path) -> bool {
+    use orbiters_projects::photoshoot::lifecycle::{check_toolkit_package, version_at_least, PackageStatus};
+    let toolkit = project.join("Packages").join("orbiters.toolkit");
+    toolkit.join("Editor").join("VRChat").join("StudioBuildKeeper.cs").is_file()
+        || matches!(check_toolkit_package(project), PackageStatus::Ready { version } if version_at_least(&version, "0.5.16"))
 }
 
 type Ready<'a> = &'a dyn Fn(&orbiters_projects::photoshoot::PlayerConfig, &std::path::Path) -> Result<Vec<String>, String>;
@@ -65,7 +77,7 @@ type Ready<'a> = &'a dyn Fn(&orbiters_projects::photoshoot::PlayerConfig, &std::
 /// The first of `found` the player can show as this avatar; why none could, else.
 pub(super) fn choose_among(found: Vec<AvatarBuild>, blueprint_id: &str, config: Option<orbiters_projects::photoshoot::PlayerConfig>, ready: Ready) -> Choice {
     if found.is_empty() {
-        return Choice::NoBuild { why: None };
+        return Choice::NoBuild { why: None, old_toolkit: false };
     }
     let Some(config) = config else { return Choice::Install };
     let mut why = None;
@@ -80,7 +92,7 @@ pub(super) fn choose_among(found: Vec<AvatarBuild>, blueprint_id: &str, config: 
             Err(e) => why = Some(player_words(&e)),
         }
     }
-    Choice::NoBuild { why }
+    Choice::NoBuild { why, old_toolkit: false }
 }
 
 /// Which build the picture comes from, for the studio's header: a short label, and what more it says on hover.
@@ -188,9 +200,27 @@ mod tests {
         }
         // Only builds of other avatars and one that can't be opened: nothing to show, and why.
         let found = vec![build("other", BuildFrom::SdkLast, true), build("quest", BuildFrom::Kept, false)];
-        assert!(matches!(choose_among(found, "avtr_a", config(), ready), Choice::NoBuild { why: Some(w) } if w.contains("another platform")));
-        assert!(matches!(choose_among(vec![], "avtr_a", config(), ready), Choice::NoBuild { why: None }));
+        assert!(matches!(choose_among(found, "avtr_a", config(), ready), Choice::NoBuild { why: Some(w), .. } if w.contains("another platform")));
+        assert!(matches!(choose_among(vec![], "avtr_a", config(), ready), Choice::NoBuild { why: None, .. }));
         assert!(matches!(choose_among(vec![build("mine", BuildFrom::Kept, false)], "avtr_a", None, ready), Choice::Install));
+    }
+
+    /// The no-build card tells to update the Toolkit only where it keeps no build: a Build & Test there would not open
+    /// the studio for an avatar never uploaded.
+    #[test]
+    fn a_project_whose_toolkit_keeps_no_build_is_told_so() {
+        let dir = std::env::temp_dir().join(format!("orbiters-route-keeper-{}", uuid::Uuid::new_v4().simple()));
+        let toolkit = dir.join("Packages/orbiters.toolkit");
+        std::fs::create_dir_all(&toolkit).unwrap();
+        std::fs::write(toolkit.join("package.json"), r#"{"name":"orbiters.toolkit","version":"0.5.15"}"#).unwrap();
+        assert!(!keeps_builds(&dir), "0.5.15 keeps no build");
+        std::fs::write(toolkit.join("package.json"), r#"{"name":"orbiters.toolkit","version":"0.5.16"}"#).unwrap();
+        assert!(keeps_builds(&dir));
+        std::fs::write(toolkit.join("package.json"), r#"{"name":"orbiters.toolkit","version":"0.5.15"}"#).unwrap();
+        std::fs::create_dir_all(toolkit.join("Editor/VRChat")).unwrap();
+        std::fs::write(toolkit.join("Editor/VRChat/StudioBuildKeeper.cs"), "// keeper").unwrap();
+        assert!(keeps_builds(&dir), "a development copy with the keeper");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

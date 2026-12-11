@@ -95,12 +95,16 @@ pub fn download_path(downloads: &Path, avatar: &str, file: &str, version: u64) -
 pub fn find(target: &AvatarTarget, places: &BuildPlaces) -> Vec<AvatarBuild> {
     let mut found = Vec::new();
     found.extend(kept(&target.project, target));
+    // The SDK's two folders, newest first: the studio shows the avatar's latest build.
+    let mut sdk: Vec<AvatarBuild> = Vec::new();
     if let Some(temp) = &places.temp {
-        found.extend(sdk_last(temp, &target.project));
+        sdk.extend(sdk_last(temp, &target.project));
     }
     if let Some(dir) = &places.test_avatars {
-        found.extend(sdk_test(dir, &target.name));
+        sdk.extend(sdk_test(dir, &target.name));
     }
+    sdk.sort_by(|a, b| b.built.cmp(&a.built));
+    found.extend(sdk);
     if let Some(dir) = &places.downloads {
         found.extend(downloaded(dir, &target.blueprint_id));
     }
@@ -135,6 +139,8 @@ struct KeptSource {
     full: String,
     bytes: u64,
     modified: i64,
+    /// Its content's SHA-256 (Toolkit 0.5.16 and later; empty for large files).
+    sha256: String,
 }
 
 /// The Toolkit's copy of `target`'s newest Windows build in `project`.
@@ -186,8 +192,11 @@ fn changed_since(project: &Path, sources: &[KeptSource]) -> Changed {
     for s in sources {
         let full = if s.full.is_empty() { project.join(&s.path) } else { PathBuf::from(&s.full) };
         let now = std::fs::metadata(&full).ok().map(|m| (m.len(), m.modified().ok().map(millis)));
-        let same = now.is_some_and(|(bytes, modified)| bytes == s.bytes && modified.is_some_and(|m| (m - s.modified).abs() <= 2));
-        if !same {
+        let same_size = now.is_some_and(|(bytes, _)| bytes == s.bytes);
+        let same_time = now.is_some_and(|(_, modified)| modified.is_some_and(|m| (m - s.modified).abs() <= 2));
+        // Saved again with the same bytes (Unity does it to some assets right after a build): its content says it is the same.
+        let same_content = || !s.sha256.is_empty() && orbiters_update::sha256_file(&full).is_ok_and(|h| h.eq_ignore_ascii_case(&s.sha256));
+        if !(same_size && (same_time || same_content())) {
             return Changed::Yes(s.path.clone());
         }
     }
@@ -326,6 +335,33 @@ mod tests {
     }
 
     #[test]
+    fn an_asset_saved_again_with_the_same_bytes_is_not_a_change() {
+        let project = dir("resaved");
+        std::fs::create_dir_all(project.join("Assets")).unwrap();
+        let mesh = project.join("Assets/N4N0 screen mesh.asset");
+        std::fs::write(&mesh, b"mesh bytes").unwrap();
+        let modified = millis(std::fs::metadata(&mesh).unwrap().modified().unwrap());
+        let sha = orbiters_update::sha256_file(&mesh).unwrap();
+        let full = mesh.to_string_lossy().replace('\\', "/");
+        let sources = serde_json::json!([{"path": "Assets/N4N0 screen mesh.asset", "full": full, "bytes": 10, "modified": modified, "sha256": sha}]);
+        keep(&project, "avtr_a-pc", "avtr_a", "pc", "2026-12-10T10:00:00.000Z", sources);
+        // Unity saves it again a moment after the build: same bytes, a new time.
+        let later = std::fs::OpenOptions::new().write(true).open(&mesh).unwrap();
+        later.set_modified(SystemTime::now() + Duration::from_secs(30)).unwrap();
+        drop(later);
+        assert_eq!(kept(&project, &target(&project, "avtr_a")).unwrap().changed, Changed::No);
+        // The same size, other bytes: a change.
+        std::fs::write(&mesh, b"MESH BYTES").unwrap();
+        assert_eq!(kept(&project, &target(&project, "avtr_a")).unwrap().changed, Changed::Yes("Assets/N4N0 screen mesh.asset".into()));
+        // Without a hash (an older Toolkit), a new time is a change, as before.
+        std::fs::write(&mesh, b"mesh bytes").unwrap();
+        let sources = serde_json::json!([{"path": "Assets/N4N0 screen mesh.asset", "full": full, "bytes": 10, "modified": modified}]);
+        keep(&project, "avtr_a-pc", "avtr_a", "pc", "2026-12-10T10:00:00.000Z", sources);
+        assert_eq!(kept(&project, &target(&project, "avtr_a")).unwrap().changed, Changed::Yes("Assets/N4N0 screen mesh.asset".into()));
+        let _ = std::fs::remove_dir_all(project);
+    }
+
+    #[test]
     fn the_toolkits_copy_says_whether_the_project_changed_since() {
         let project = dir("kept");
         std::fs::create_dir_all(project.join("Assets")).unwrap();
@@ -367,10 +403,19 @@ mod tests {
         std::fs::write(tests.join("Pebble.vrca"), b"UnityFS").unwrap();
         std::fs::write(tests.join("Other.vrca"), b"UnityFS").unwrap();
         let places = BuildPlaces { temp: Some(temp.clone()), test_avatars: Some(tests.clone()), downloads: None };
+        let aged = |path: PathBuf, secs: u64| {
+            let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+        };
+        aged(temp.join("DefaultCompany/My Avatars/custom.vrca"), 600);
+        aged(tests.join("Pebble.vrca"), 60);
         let found = find(&target(&project, "avtr_a"), &places);
         let from: Vec<_> = found.iter().map(|b| (b.from, b.unconfirmed)).collect();
-        assert_eq!(from, [(BuildFrom::SdkLast, true), (BuildFrom::SdkTest, true)]);
-        assert!(found[1].bundle.ends_with("Pebble.vrca"));
+        assert_eq!(from, [(BuildFrom::SdkTest, true), (BuildFrom::SdkLast, true)], "the newest build first");
+        assert!(found[0].bundle.ends_with("Pebble.vrca"));
+        aged(temp.join("DefaultCompany/My Avatars/custom.vrca"), 5);
+        let from: Vec<_> = find(&target(&project, "avtr_a"), &places).iter().map(|b| b.from).collect();
+        assert_eq!(from, [BuildFrom::SdkLast, BuildFrom::SdkTest]);
         assert!(AvatarBuild::confirm("avtr_A", &["assets/prefab-id-v1_avtr_a_123.prefab".into()]));
         assert!(!AvatarBuild::confirm("avtr_a", &["assets/prefab-id-v1_avtr_b_123.prefab".into()]));
         assert!(!AvatarBuild::confirm("", &["assets/x.prefab".into()]), "an avatar with no id is never confirmed");

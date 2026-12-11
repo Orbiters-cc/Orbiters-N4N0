@@ -622,15 +622,19 @@ impl SwatchDiskCache {
         let _ = crate::disk::write(&file, keys.join("\n"));
     }
 
-    /// The poses whose pictures are kept for `avatar_id` and still current: the picture is there, and the pose's file in
-    /// `project` (when it is one there) did not change after it was kept. Sent with OpenAvatar: these are not rendered again.
-    pub fn kept_poses(&self, project: &Path, avatar_id: &str) -> Vec<String> {
+    /// The poses whose pictures are kept for `avatar_id` and still current: the picture is there, made after `avatar_since`
+    /// (when the avatar shown was last changed: its build's time), and the pose's file in `project` (when it is one there)
+    /// did not change after it was kept. Sent with OpenAvatar: these are not rendered again.
+    pub fn kept_poses(&self, project: &Path, avatar_id: &str, avatar_since: std::time::SystemTime) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(self.pose_keys_path(avatar_id)) else { return Vec::new() };
         text.lines()
             .filter(|k| !k.trim().is_empty())
             .filter(|k| {
                 let key = SwatchKey::new(SwatchKind::Pose, *k);
                 let Ok(kept) = std::fs::metadata(self.pose_path(avatar_id, &key)).and_then(|m| m.modified()) else { return false };
+                if kept <= avatar_since {
+                    return false;
+                }
                 match std::fs::metadata(project.join(k)).and_then(|m| m.modified()) {
                     Ok(changed) => changed <= kept,
                     Err(_) => true,
@@ -1058,7 +1062,11 @@ mod tests {
         first.ingest_backend_swatch(&meta, DecodedImage { width: 4, height: 4, rgba: vec![200; 64] }, Some(&cat)).unwrap();
         first.stop_and_wait();
         let cache = SwatchDiskCache::new(cache_dir.clone());
-        assert_eq!(cache.kept_poses(&project, &avatar_id), vec![bow_key.id.clone()], "named so the renderer leaves it out");
+        let before = std::time::UNIX_EPOCH;
+        assert_eq!(cache.kept_poses(&project, &avatar_id, before), vec![bow_key.id.clone()], "named so the renderer leaves it out");
+        // The avatar built again after the picture was made: it is pictured again (a new outfit shows on the cards).
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(cache.kept_poses(&project, &avatar_id, std::time::SystemTime::now()).is_empty(), "a newer build is pictured again");
 
         // Next opening: the kept picture comes before any catalog is sent (in with the first picture).
         let mut second = SwatchLoader::start(cache_dir.clone(), project.clone(), avatar_id.clone(), || {});
@@ -1074,7 +1082,7 @@ mod tests {
         // The pose file changed after its picture was kept: it is asked for again.
         std::thread::sleep(Duration::from_millis(30));
         std::fs::write(&pose_file, "pose, changed").unwrap();
-        assert!(cache.kept_poses(&project, &avatar_id).is_empty(), "a changed pose is rendered again");
+        assert!(cache.kept_poses(&project, &avatar_id, before).is_empty(), "a changed pose is rendered again");
     }
 
     #[test]

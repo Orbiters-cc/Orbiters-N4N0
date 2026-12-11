@@ -6,6 +6,7 @@
 mod canvas;
 pub(super) mod fixtures;
 mod dev_click;
+mod dev_script;
 mod live_stage;
 mod orbit_sphere;
 mod route;
@@ -169,8 +170,11 @@ pub(super) enum Route {
     Choosing(Job<route::Choice>),
     /// The studio player is being downloaded.
     Installing,
-    /// Nothing to show from: the person chooses. With what was found and could not be used.
-    NoBuild { why: Option<String> },
+    /// Nothing to show from: the person chooses. With what was found and could not be used, and whether the project's
+    /// Toolkit keeps no build for the studio.
+    NoBuild { why: Option<String>, old_toolkit: bool },
+    /// The avatar has a build, and the studio could not be downloaded: why.
+    InstallFailed(String),
     /// Unity is opening the project; the studio uses it once it is open.
     WaitingForEditor,
     /// The version uploaded to VRChat is being downloaded.
@@ -375,7 +379,7 @@ impl PhotoshootSession {
                 crate::studio_player::start_install(move || wake.request_repaint());
                 self.route = Route::Installing;
             }
-            route::Choice::NoBuild { why } => self.route = Route::NoBuild { why },
+            route::Choice::NoBuild { why, old_toolkit } => self.route = Route::NoBuild { why, old_toolkit },
         }
     }
 
@@ -428,6 +432,7 @@ impl PhotoshootSession {
 /// Renders and drives the Photoshoot modal if open. Called from `pages/projects/ui.rs` beside `preview::window`.
 pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     dev_click::tick(ui.ctx(), state);
+    dev_script::tick(ui.ctx(), state);
     if !state.photoshoot.is_open() {
         return;
     }
@@ -586,19 +591,19 @@ fn poll_route(ctx: &egui::Context, s: &mut PhotoshootSession) {
             if let Some(choice) = job.take() {
                 s.follow(ctx, choice);
             } else if job.died() {
-                s.route = Route::NoBuild { why: None };
+                s.route = Route::NoBuild { why: None, old_toolkit: false };
             }
         }
         Route::Installing => match crate::studio_player::install_status() {
             crate::studio_player::Install::Ready => s.choose_route(ctx),
-            crate::studio_player::Install::Failed(why) => s.route = Route::NoBuild { why: Some(why) },
+            crate::studio_player::Install::Failed(why) => s.route = Route::InstallFailed(why),
             _ => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
         },
         Route::Downloading(job) => {
             if let Some(done) = job.take() {
                 match done {
                     Ok(()) => s.choose_route(ctx),
-                    Err(why) => s.route = Route::NoBuild { why: Some(why) },
+                    Err(why) => s.route = Route::NoBuild { why: Some(why), old_toolkit: false },
                 }
             }
         }
@@ -616,7 +621,7 @@ fn poll_route(ctx: &egui::Context, s: &mut PhotoshootSession) {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
-        Route::NoBuild { .. } | Route::Started => {}
+        Route::NoBuild { .. } | Route::InstallFailed(_) | Route::Started => {}
     }
 }
 
@@ -1280,9 +1285,12 @@ fn draw_calm_card(ui: &mut Ui, w: f32, label: &str) {
 /// The studio's way to the avatar while it is not started: deciding, downloading, waiting for Unity, or what the person
 /// may do when the avatar has no build.
 fn draw_route_body(ui: &mut Ui, ctx: &egui::Context, s: &mut PhotoshootSession, body_r: Rect, route_ask: &mut Option<RouteAsk>) {
-    let no_build = matches!(s.route, Route::NoBuild { .. });
+    let no_build = matches!(s.route, Route::NoBuild { .. } | Route::InstallFailed(_));
     let card_w = 580.0_f32.min(body_r.width() - 24.0);
-    let card_h = if no_build { 400.0_f32 } else { 150.0 }.min(body_r.height() - 24.0);
+    // A card with choices is as tall as what it said last frame (its text wraps differently in each language).
+    let measured = Id::new("ps-route-card-h");
+    let fits = ui.ctx().data(|d| d.get_temp::<f32>(measured)).filter(|_| no_build);
+    let card_h = if no_build { fits.unwrap_or(400.0_f32) } else { 150.0 }.min(body_r.height() - 24.0);
     let card = Rect::from_center_size(body_r.center(), vec2(card_w, card_h));
     widgets::frame(ui.painter(), card, 18.0, theme::surface());
     let inner = card.shrink2(vec2(26.0, 24.0));
@@ -1317,14 +1325,23 @@ fn draw_route_body(ui: &mut Ui, ctx: &egui::Context, s: &mut PhotoshootSession, 
             cu.add_space(6.0);
             draw_wrapped(&mut cu, w, tr("The studio uses it as soon as it is open."), theme::fg_3());
         }
-        Route::NoBuild { why } => {
-            let why = why.clone();
-            draw_icon_heading(&mut cu, icons::CUBE, theme::accent(), tr("Build this avatar once in Unity"));
-            let body = if crate::studio_player::SUPPORTED {
-                tr("The studio shows your avatar from its last build, without opening Unity. This avatar has none yet: in Unity, open the VRChat SDK panel and choose Build & Test, or upload it. Then come back here.")
-            } else {
-                tr("On this computer the studio uses Unity: open the project in Unity and the studio uses it, or start Unity in the background.")
+        Route::NoBuild { .. } | Route::InstallFailed(_) => {
+            let (why, old_toolkit, install_failed) = match &s.route {
+                Route::NoBuild { why, old_toolkit } => (why.clone(), *old_toolkit, false),
+                Route::InstallFailed(why) => (Some(why.clone()), false, true),
+                _ => (None, false, false),
             };
+            let (heading, body) = if install_failed {
+                // The avatar has a build: only the studio is missing.
+                (tr("The studio could not be downloaded"), tr("Try again in a moment, or open the project in Unity: the studio then uses it."))
+            } else if !crate::studio_player::SUPPORTED {
+                (tr("Build this avatar once in Unity"), tr("On this computer the studio uses Unity: open the project in Unity and the studio uses it, or start Unity in the background."))
+            } else if old_toolkit {
+                (tr("Build this avatar once in Unity"), tr("The studio shows your avatar from its last build, without opening Unity. This avatar has none yet, and this project's Orbiters Toolkit is too old to keep one: update it to 0.5.16 or newer, then in Unity open the VRChat SDK panel and choose Build & Test. Then come back here."))
+            } else {
+                (tr("Build this avatar once in Unity"), tr("The studio shows your avatar from its last build, without opening Unity. This avatar has none yet: in Unity, open the VRChat SDK panel and choose Build & Test, or upload it. Then come back here."))
+            };
+            draw_icon_heading(&mut cu, if install_failed { icons::WARNING } else { icons::CUBE }, if install_failed { theme::WARN } else { theme::accent() }, heading);
             draw_wrapped(&mut cu, w, body, theme::fg_2());
             if let Some(why) = why {
                 cu.add_space(6.0);
@@ -1341,7 +1358,7 @@ fn draw_route_body(ui: &mut Ui, ctx: &egui::Context, s: &mut PhotoshootSession, 
             }
             draw_wrapped(&mut cu, w, tr("The studio uses it as soon as it is open."), theme::fg_4());
             cu.add_space(8.0);
-            if crate::studio_player::SUPPORTED && s.own_avatar && !s.avatar.id.is_empty() {
+            if crate::studio_player::SUPPORTED && !install_failed && s.own_avatar && !s.avatar.id.is_empty() {
                 if row(&mut cu, Button::new(tr("Use the version on VRChat")).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Secondary).size(Size::Md).id_salt("ps-route-vrchat")) && !s.fixture {
                     *route_ask = Some(RouteAsk::FromVrchat);
                 }
@@ -1358,6 +1375,11 @@ fn draw_route_body(ui: &mut Ui, ctx: &egui::Context, s: &mut PhotoshootSession, 
             let sw = slow.desired_width(&cu).min((w - aw - 8.0).max(80.0));
             if widgets::activated(&slow.show_at(&mut cu, Rect::from_min_size(pos2(r.left() + aw + 8.0, r.top()), vec2(sw, 36.0)))) && !s.fixture {
                 *route_ask = Some(RouteAsk::BackgroundUnity);
+            }
+            let used = cu.min_rect().height() + 48.0;
+            if fits.is_none_or(|h| (h - used).abs() > 0.5) {
+                ui.ctx().data_mut(|d| d.insert_temp(measured, used));
+                ui.ctx().request_repaint();
             }
         }
     }

@@ -51,5 +51,9 @@
   "The avatar's build could not be kept: {why}": "Não foi possível guardar a compilação do avatar: {why}",
   "The photoshoot arrangement could not be saved: {why}": "Não foi possível salvar a composição da sessão de fotos: {why}",
   "{name} is not a humanoid animation (a model's needs its rig set to Humanoid).": "{name} não é uma animação humanoide (a de um modelo precisa do rig em Humanoid).",
-  "{name} is saved in binary: set the project's Asset Serialization to Force Text, or add it with Unity open.": "{name} está salvo em binário: defina o Asset Serialization do projeto como Force Text, ou adicione com o Unity aberto."
+  "{name} is saved in binary: set the project's Asset Serialization to Force Text, or add it with Unity open.": "{name} está salvo em binário: defina o Asset Serialization do projeto como Force Text, ou adicione com o Unity aberto.",
+  "The studio stopped unexpectedly. Try again.": "O estúdio parou inesperadamente. Tente de novo.",
+  "The studio could not be downloaded": "Não foi possível baixar o estúdio",
+  "Try again in a moment, or open the project in Unity: the studio then uses it.": "Tente de novo daqui a pouco, ou abra o projeto no Unity: o estúdio passa a usá-lo.",
+  "The studio shows your avatar from its last build, without opening Unity. This avatar has none yet, and this project's Orbiters Toolkit is too old to keep one: update it to 0.5.16 or newer, then in Unity open the VRChat SDK panel and choose Build & Test. Then come back here.": "O estúdio mostra seu avatar a partir da última compilação, sem abrir o Unity. Este avatar ainda não tem nenhuma, e o Orbiters Toolkit deste projeto é antigo demais para guardá-la: atualize-o para a 0.5.16 ou mais recente e, no Unity, abra o painel do SDK do VRChat e escolha Build & Test. Depois volte aqui."
 }

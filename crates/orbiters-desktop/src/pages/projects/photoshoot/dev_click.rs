@@ -57,6 +57,23 @@ fn target() -> Option<&'static (Project, Avatar, Duration, Instant)> {
         .as_ref()
 }
 
+/// Whether the developer's click has opened the studio.
+pub(super) fn clicked() -> bool {
+    DONE.load(Ordering::Relaxed) && target().is_some()
+}
+
+/// Opens the studio again for the same avatar, as a second click does (`dev_script`'s `reopen`).
+pub(super) fn reopen(ctx: &egui::Context, state: &mut State) -> bool {
+    let Some((project, avatar, _, _)) = target() else { return false };
+    if state.photoshoot.is_open() {
+        return false;
+    }
+    note(&format!("studio: click on {} (again)", avatar.name)); // i18n: not shown (a developer's line)
+    let origin = Rect::from_center_size(ctx.content_rect().center(), egui::vec2(64.0, 64.0));
+    state.photoshoot.open(ctx, project.clone(), avatar.clone(), origin);
+    true
+}
+
 /// Each frame of the Projects page, before the studio draws.
 pub(super) fn tick(ctx: &egui::Context, state: &mut State) {
     if DONE.load(Ordering::Relaxed) {

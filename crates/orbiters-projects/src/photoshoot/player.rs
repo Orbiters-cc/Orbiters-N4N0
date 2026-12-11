@@ -134,8 +134,15 @@ pub fn stop() -> bool {
     true
 }
 
+/// One readying at a time. The player takes one connection, a new one replacing the one before, and while it makes a
+/// copy it answers nothing else (not even a new connection's hello): a click on an avatar whose build the pointer's rest
+/// began readying waits here for that copy, instead of cutting it off and failing its own hello after a few seconds
+/// (batch 1211 verification: a heavy first build takes 5-7 s to copy).
+static PREPARING: Mutex<()> = Mutex::new(());
+
 /// Readies `bundle` in the player (its LZ4 copy made once), starting the player if needed. Not while a studio uses it.
 pub fn prepare(config: &PlayerConfig, bundle: &Path) -> anyhow::Result<PreparedPayload> {
+    let _one = PREPARING.lock().unwrap_or_else(|e| e.into_inner());
     if in_session() {
         bail!("the studio uses the player"); // i18n: not shown (internal)
     }

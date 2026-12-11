@@ -103,6 +103,8 @@ pub enum WorkerUpdate {
 enum ReaderSignal {
     CatalogLoaded,
     Disconnected(String),
+    /// The player refused the build (another platform, a newer Unity), in these words: the session ends with them.
+    Refused(String),
     /// The player's library files were put in place: it reads them again.
     LibraryChanged(ReloadLibraryPayload),
 }
@@ -618,6 +620,16 @@ fn run_connected_session(
 
     let mut phase_start = Instant::now();
     let mut last_phase = machine.phase.clone();
+    // The studio player is not Unity to the person: its end is said in the studio's words (the cause goes to the log).
+    let via_player = target.player.is_some();
+    let lost = |why: String| -> String {
+        if via_player {
+            orbiters_core::log_warn!("photoshoot: the studio player's link ended: {why}", why = why); // i18n: not shown (a log's line)
+            tr("The studio stopped unexpectedly. Try again.").into()
+        } else {
+            why
+        }
+    };
     // A Unity window opening this project while the hidden worker holds it only says "another Unity instance is running
     // with this project open": the studio says it is that instance (once per such Unity).
     let mut editor_look = Instant::now();
@@ -654,7 +666,12 @@ fn run_connected_session(
                 ReaderSignal::LibraryChanged(reload) => {
                     let _ = write_json_frame(&mut stream, FrameType::ReloadLibrary, &endpoint.token, &reload);
                 }
-                ReaderSignal::Disconnected(why) => {
+                ReaderSignal::Disconnected(_) | ReaderSignal::Refused(_) => {
+                    let why = match sig {
+                        ReaderSignal::Refused(words) => words,
+                        ReaderSignal::Disconnected(why) => lost(why),
+                        _ => unreachable!(),
+                    };
                     if let Some(ref mut c) = child {
                         // Give the child a moment to report an exit code if it crashed.
                         for _ in 0..5 {
@@ -754,7 +771,7 @@ fn run_connected_session(
             }
             if let Err(e) = send_command(&mut stream, &endpoint.token, cmd) {
                 temp.keep_log = true;
-                let _ = machine.step(WorkerEvent::TransportError(tr!("Lost connection to Unity: {why}", why = e)));
+                let _ = machine.step(WorkerEvent::TransportError(lost(tr!("Lost connection to Unity: {why}", why = e))));
                 emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
                 stopping.store(true, Ordering::Release);
                 let _ = stream.shutdown(Shutdown::Both);
@@ -961,7 +978,7 @@ fn reader_loop(
                     let refused = (err.code == "bundle_refused").then(|| err.message.clone()); // i18n: not shown (protocol key)
                     emit(&update_tx, &repaint, WorkerUpdate::Error(err));
                     if let Some(why) = refused {
-                        let _ = signal_tx.send(ReaderSignal::Disconnected(why));
+                        let _ = signal_tx.send(ReaderSignal::Refused(why));
                         return;
                     }
                 }
@@ -1205,11 +1222,17 @@ fn terminate_child(child: &mut Option<Child>, wait_gracefully: bool) {
     let _ = c.wait();
 }
 
-/// The pose pictures N4N0 keeps for `target` (the studio's card cache): the renderer leaves them out.
+/// The pose pictures N4N0 keeps for `target` (the studio's card cache) that show the avatar as it is now: the renderer
+/// leaves them out. Through the player, those made after its build was written (a new build is pictured again); through
+/// Unity none, as before (the scene may have changed in any of its files: the editor sends them again, and the kept
+/// ones show meanwhile).
 fn kept_card_pictures(target: &AvatarTarget) -> Vec<super::protocol::SwatchRefDto> {
+    let Some(built) = target.player.as_ref().and_then(|p| std::fs::metadata(&p.bundle).and_then(|m| m.modified()).ok()) else {
+        return Vec::new();
+    };
     let id = super::swatches::avatar_cache_id(&target.project, &target.blueprint_id, &target.scene, &target.path, &target.name);
     super::swatches::SwatchDiskCache::new(super::swatches::default_cache_dir())
-        .kept_poses(&target.project, &id)
+        .kept_poses(&target.project, &id, built)
         .into_iter()
         .map(|key| super::protocol::SwatchRefDto { kind: "pose".into(), key }) // i18n: not shown (protocol key)
         .collect()

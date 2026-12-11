@@ -109,6 +109,21 @@ fn main() -> anyhow::Result<()> {
         false
     }));
     anyhow::ensure!(got, "no first picture");
+    // `--swatches`: every card picture the route sends, until none came for ten seconds (compared between routes).
+    if args.iter().any(|a| a == "--swatches") {
+        let mut last = Instant::now();
+        while last.elapsed() < Duration::from_secs(10) && opened.elapsed() < Duration::from_secs(600) {
+            for u in worker.drain() {
+                if let WorkerUpdate::Swatch { meta, image } = u {
+                    swatches += 1;
+                    last = Instant::now();
+                    save(&out.join(format!("swatch-{}.png", meta.key.replace(['/', '\\', ':'], "_"))), image.width, image.height, &image.rgba);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("{route}: {swatches} card pictures in {} ms", opened.elapsed().as_millis());
+    }
     let (catalog, catalog_at) = catalog.ok_or_else(|| anyhow::anyhow!("no catalog"))?;
     let (w, h, first_at) = first.unwrap();
     println!("{route}: catalog {} ms, first picture {w}x{h} {} ms", catalog_at.as_millis(), first_at.as_millis());

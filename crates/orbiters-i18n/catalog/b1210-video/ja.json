@@ -66,8 +66,6 @@
   "Turning on VRChat's camera stream for this recording.": "録画のため、VRChat のカメラ配信をオンにしています。",
   "Orbiters turned on VRChat's camera stream for this recording.": "録画のため、Orbiters が VRChat のカメラ配信をオンにしました。",
   "Per-app audio isn't available on this Windows version: other apps' sound will be in the video.": "このWindowsのバージョンではアプリ別音声録音に対応していないため、他のアプリの音声も動画に入ります。",
-  "Recording · {time} · press to stop": "録画中 · {time} · 押して停止",
-  "Stop · {time}": "停止 · {time}",
   "Records VRChat's camera, or its window when the camera is closed.": "VRChat のカメラ映像を録画します。カメラが閉じているときはゲームのウィンドウを録画します。",
   "Recording VRChat's window. Press to save.": "VRChatのウィンドウを録画中です。押すと保存します。",
   "Record a quick MP4 video from VRChat's camera.": "VRChat のカメラで手軽に MP4 動画を録画できます。",

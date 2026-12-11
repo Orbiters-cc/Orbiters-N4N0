@@ -456,6 +456,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // The page at its size chosen in Settings (batch 1202 round 3).
         (panels.takeover_place, panels.back_place) = zones::sheet_places(size, snap.settings.orbit.page_size(true));
         panels.hint_place = zones::place(Zone::SheetHint, size);
+        panels.set_peek_client(Some(size));
         panels.set_open(open, places, &snap);
         // The service's request for N4N0's menu, on the desktop with no avatar screen for it: All tools on the sheet (REQUEST15 item 3 fix B1).
         panels.serve_menu(&snap);

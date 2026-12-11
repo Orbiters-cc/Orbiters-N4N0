@@ -5033,6 +5033,10 @@ impl OrbitVr {
         if let (true, Some(camera), Some(menu_plane)) = (camera_too, self.camera_plane_now, self.plane) {
             places.retain(|p| !Zone::CAMERA.contains(&p.zone) || !over_the_quick_menu(&camera_part_quad(p, &camera, hand_plane.as_ref(), &head, eye_positions), &menu_plane));
         }
+        // Explicit standalone request (watch or menu shortcut) leaves hidden mode before layout.
+        if standalone && !self.standalone.homed {
+            self.panels.unhide();
+        }
         // Hidden: only the way back, and nothing else, whatever VRChat's menu does.
         self.panels.way_back(menu, &mut places);
         self.panels.takeover_place = Some(sheet_place_at(Zone::Takeover, page));

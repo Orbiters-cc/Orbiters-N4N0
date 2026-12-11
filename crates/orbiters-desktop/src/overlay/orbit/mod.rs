@@ -1292,6 +1292,21 @@ pub struct Panels {
     /// The links the desktop sent to the browser, in tests.
     #[cfg(test)]
     pub opened_in_browser: Vec<String>,
+    /// Last persisted `orbit.hidden` seen in `Snapshot`, to sync on startup/reload without clobbering local toggles.
+    hidden_from_snap: Option<bool>,
+    /// Desktop window client size when placing `Zone::SheetPeek` on screen (`None` in VR).
+    peek_client: Option<egui::Vec2>,
+    /// Overlay Free space sheet state (batch 1212).
+    free_space_tab: panels::FreeSpaceTab,
+    free_space_choice: Option<crate::parts::quick_clean::Choice>,
+    free_space_choice_snap: Option<Option<crate::parts::quick_clean::Choice>>,
+    free_space_captures_open: bool,
+    free_space_move_choice: Option<usize>,
+    /// Cached freeable bytes shown on the floating Free space chip: refreshed on page open,
+    /// after a background measure/clean completes, or on user selection change (never per frame).
+    free_space_bytes: u64,
+    free_space_clean_key: Option<(crate::parts::quick_clean::State, bool, u64, usize)>,
+    free_space_measure_asked: bool,
 }
 
 /// How long Stop says Stopping after a press while the service has not said so yet; how long the camera says the demo avatar was put on.
@@ -1468,6 +1483,16 @@ impl Panels {
             demo_done: None,
             #[cfg(test)]
             opened_in_browser: Vec::new(),
+            hidden_from_snap: None,
+            peek_client: None,
+            free_space_tab: panels::FreeSpaceTab::Clean,
+            free_space_choice: None,
+            free_space_choice_snap: None,
+            free_space_captures_open: false,
+            free_space_move_choice: None,
+            free_space_bytes: 0,
+            free_space_clean_key: None,
+            free_space_measure_asked: false,
         }
     }
 
@@ -1590,10 +1615,11 @@ impl Panels {
 
     /// The mouse points at the parts rather than at VRChat's wheel: the veil comes over the wheel. Nothing changes for what is not on the wheel.
     pub fn set_pointing(&mut self, pointing: bool, live: bool) {
+        let show = pointing && !self.hidden && !self.peek;
         for panel in self.list.iter_mut().filter(|p| p.zone == Zone::WheelVeil) {
-            if panel.shown != pointing {
-                panel.shown = pointing;
-                if pointing {
+            if panel.shown != show {
+                panel.shown = show;
+                if show {
                     panel.appear = Appear::new(0, live);
                 }
             }
@@ -1657,20 +1683,94 @@ impl Panels {
         format!("sheet {:?}, page {:?}, parts {}", self.facts.sheet, self.stage.host.menu.page, self.list.len()) // i18n: not shown (a note in the log)
     }
 
+    /// Sets the desktop window client size used to place the "Show Orbiters" pill (`None` in VR).
+    pub fn set_peek_client(&mut self, client: Option<egui::Vec2>) {
+        self.peek_client = client;
+    }
+
+    /// Syncs hidden mode from `snap.settings.orbit.hidden` on startup or external settings change.
+    fn sync_hidden(&mut self, snap: &Snapshot) {
+        let want = snap.settings.orbit.hidden;
+        if self.hidden_from_snap != Some(want) {
+            self.hidden_from_snap = Some(want);
+            self.hidden = want;
+            self.peek = want;
+            self.facts.hidden = want;
+            self.facts.peek = want;
+        }
+    }
+
+    /// Where the "Show Orbiters" pill goes: above the top-right of VRChat's Quick Menu group, never over any VRChat UI.
+    fn peek_placed(&self) -> Option<Placed> {
+        let size = panels::show_pill_size(&self.facts);
+        match self.peek_client {
+            Some(client) => zones::show_pill_on_screen(client, size.x, size.y),
+            None => Some(Placed { zone: Zone::SheetPeek, rect: zones::show_pill_units(size.x, size.y), center: egui::pos2(0.0, 0.0), unit: 1.0 }),
+        }
+    }
+
+    /// Switches persistent hidden mode and saves it to `settings.orbit.hidden`.
+    fn set_hidden(&mut self, hidden: bool) {
+        let changed = self.hidden != hidden || self.peek != hidden;
+        self.hidden = hidden;
+        self.peek = hidden;
+        self.facts.hidden = hidden;
+        self.facts.peek = hidden;
+        for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+            panel.shown = if hidden {
+                matches!(panel.zone, Zone::SheetPeek | Zone::WheelHide)
+            } else {
+                panel.zone != Zone::SheetPeek
+                    && panel.zone.group().is_none()
+                    && panel.zone != Zone::WheelVeil
+                    && panel.zone != Zone::SheetHint
+            };
+            if matches!(panel.zone, Zone::SheetPeek | Zone::SheetBack | Zone::WheelHide | Zone::WingName) {
+                panel.dirty = true;
+            }
+        }
+        if hidden && self.open == Some(Around::QuickMenu) && !self.list.iter().any(|p| p.zone == Zone::SheetPeek) {
+            if let Some(placed) = self.peek_placed() {
+                let mut part = self.part(placed, 0, false);
+                part.shown = true;
+                self.list.push(part);
+            }
+        }
+        if changed {
+            self.backend.patch_settings(serde_json::json!({ "orbit": { "hidden": hidden } }));
+        }
+    }
+
+    /// Leaves hidden mode (e.g. when an explicit request opens a standalone or overlay page).
+    pub fn unhide(&mut self) {
+        if self.hidden || self.peek {
+            self.set_hidden(false);
+        }
+    }
+
     /// Hidden, all that shows around VRChat's menu `menu`: the one button that brings the rest back. Only the person's own Hide does this, never a page opening: the side
     /// tiles stay while a page is up (OWNER DECISION, Enzo repeatedly, latest 2026-11-13; AGENTS.md, "Owner decisions").
     pub fn way_back(&self, menu: Option<Around>, places: &mut Vec<Placed>) {
-        let zone = match menu {
-            Some(Around::Wheel) => Zone::WheelHide,
-            Some(Around::QuickMenu) => Zone::WingName,
-            _ => return,
-        };
-        if self.hidden {
-            places.retain(|p| p.zone == zone);
-            // A strip has it inside itself.
-            if places.is_empty() {
-                places.push(zones::in_units(zone));
+        if !self.hidden {
+            return;
+        }
+        match menu {
+            Some(Around::Wheel) if self.takeover.is_none() => {
+                places.retain(|p| p.zone == Zone::WheelHide);
+                if places.is_empty() {
+                    if let Some(client) = self.peek_client {
+                        if let Some(p) = zones::place(Zone::WheelHide, client) {
+                            places.push(p);
+                        }
+                    } else {
+                        places.push(zones::in_units(Zone::WheelHide));
+                    }
+                }
             }
+            Some(Around::QuickMenu) if self.takeover.is_none() => {
+                places.clear();
+            }
+            _ => {}
         }
     }
 
@@ -1800,6 +1900,7 @@ impl Panels {
 
     /// What is open: parts for it in the places `places` gives, or none. Whatever was held lets go.
     pub fn set_open(&mut self, around: Option<Around>, places: Vec<Placed>, snap: &Snapshot) {
+        self.sync_hidden(snap);
         if around != self.open {
             // Enzo: a view held in a hand stays, and the menu comes back where it was, to go on through the worlds or the pictures.
             if self.open.is_some() && self.view_taken {
@@ -1807,7 +1908,10 @@ impl Panels {
                     self.resume = Some((sheet, self.facts.sheet_title.clone(), self.facts.gallery_scroll));
                 }
             }
-            self.peek = false;
+            // Persisted hidden mode survives across menu openings until "Show Orbiters" is pressed or a page is explicitly requested.
+            self.peek = self.hidden;
+            self.facts.hidden = self.hidden;
+            self.facts.peek = self.hidden;
             self.share_asking = None;
             self.stop_talking();
             self.facts.pointed = None;
@@ -1840,7 +1944,7 @@ impl Panels {
             return;
         }
         // What has nothing to do now is not there: a Stop with no recording, the camera's scanning corners, its page, its button.
-        let places: Vec<Placed> = places.into_iter().filter(|p| !p.zone.only_while_needed() || self.needed(p.zone)).collect();
+        let mut places: Vec<Placed> = places.into_iter().filter(|p| !p.zone.only_while_needed() || self.needed(p.zone)).collect();
         let live = !snap.settings.reduce_motion;
         // OWNER DECISION, DO NOT REMOVE: the Quick Menu's side tiles (the wing, or the strip in that layout, its caption and Stop) STAY while a page is open, on either
         // hand, to see and to point at. Enzo asked for this repeatedly (2026-11-09; again 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay
@@ -1848,13 +1952,36 @@ impl Panels {
         // closes its page. See AGENTS.md, "Owner decisions". Tests: `flows::the_side_tiles_stay_while_a_page_is_up`, `vr::tests::side_tiles_stay_beside_a_page`.
         // Opened from the wheel, the sheet is all that shows: the ring's cut-off cells would stick out from under it (those are not the Quick Menu's side tiles).
         // Around VRChat's camera its tiles stay: what it reads is beside them.
-        let places: Vec<Placed> = if self.takeover.is_some() && around == Some(Around::Wheel) { Vec::new() } else { places };
+        if self.takeover.is_some() && around == Some(Around::Wheel) {
+            places.clear();
+        }
+        // In hidden mode with no sheet open, only the "Show Orbiters" pill is drawn around VRChat's menu.
+        if self.hidden && self.takeover.is_none() {
+            match around {
+                Some(Around::QuickMenu) => places.clear(),
+                Some(Around::Wheel) => {
+                    places.retain(|p| p.zone == Zone::WheelHide);
+                    if places.is_empty() {
+                        if let Some(client) = self.peek_client {
+                            if let Some(p) = zones::place(Zone::WheelHide, client) {
+                                places.push(p);
+                            }
+                        } else {
+                            places.push(zones::in_units(Zone::WheelHide));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let back = self.takeover.is_some().then_some(self.back_place).flatten();
-        // The way to VRChat's own menus and back is on the sheet's head; while they are reached it is all that shows, where it was.
-        let peek = back.map(|back| {
-            let at = panels::peek_place(&self.facts, back.logical().x);
-            Placed { zone: Zone::SheetPeek, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit }
-        });
+        // The "Show Orbiters" pill sits above the top-right of VRChat's Quick Menu group (never over any VRChat surface),
+        // present whenever a sheet is open (ready to show on Hide) or whenever the Quick Menu opens in hidden mode.
+        let peek = if back.is_some() || (self.hidden && around == Some(Around::QuickMenu)) {
+            self.peek_placed()
+        } else {
+            None
+        };
         // In a headset All tools' status and usage pills float over its top edge, out of its head (batch 1205): placed from the head, as the way back is.
         let corner = back.and_then(|back| corner_placed(&self.facts, back));
         // On the desktop VRChat lights what lies under the pointer, sheet or no sheet. Where the wing leaves the row under its tabs free.
@@ -1893,10 +2020,14 @@ impl Panels {
                 self.rest(panel);
             }
         }
-        // The way back from VRChat's own menus shows only while they are reached: the head has its button the rest of the time.
-        let peek = self.peek;
-        for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetPeek) {
-            panel.shown = peek;
+        // In hidden mode only the "Show Orbiters" pill is shown; otherwise SheetPeek stays hidden.
+        let hidden = self.hidden || self.peek;
+        for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+            if hidden {
+                panel.shown = matches!(panel.zone, Zone::SheetPeek | Zone::WheelHide);
+            } else if panel.zone == Zone::SheetPeek {
+                panel.shown = false;
+            }
         }
         // The Quick Menu again, with a view still in a hand: where it was.
         if around == Some(Around::QuickMenu) && self.takeover.is_none() {
@@ -1964,6 +2095,10 @@ impl Panels {
 
     fn open_sheet(&mut self, sheet: Sheet, title: &str, snap: &Snapshot) {
         let Some(place) = self.takeover_place else { return };
+        // Any explicit request to open an Orbiters page leaves hidden mode and counts as Show.
+        if self.hidden || self.peek {
+            self.set_hidden(false);
+        }
         // N4N0's conversation in Social is the old Ask page (batch 1202): the service hears it open and close.
         let ask_enter = sheet == Sheet::Social && self.social.open == panels::SocialKey::N4n0 && !self.ask_open;
         if self.ask_open && !(sheet == Sheet::Social && self.social.open == panels::SocialKey::N4n0) { self.stop_talking(); }
@@ -1984,7 +2119,20 @@ impl Panels {
         self.stage.sheet_picture = None;
         self.stage.navigation = None;
         self.stage.restore = true;
+        let prev_sheet = self.facts.sheet;
         self.facts.sheet = Some(sheet);
+        if orbiters_core::osc::VRCHAT_RUNS_HERE {
+            if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown && !self.free_space_measure_asked && !cfg!(test) {
+                self.free_space_measure_asked = true;
+                self.backend.quick_clean(crate::parts::quick_clean::Ask::Measure);
+            }
+            self.refresh_free_space_bytes(snap);
+        }
+        if (prev_sheet == Some(Sheet::FreeSpace)) != (sheet == Sheet::FreeSpace) {
+            for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetCorner) {
+                panel.dirty = true;
+            }
+        }
         if sheet == Sheet::Menu {
             self.menu_typing = true;
         }
@@ -3105,6 +3253,18 @@ impl Panels {
         if self.keep_pose_held.is_some_and(|(on, at)| on == snap.settings.n4n0.keep_pose() || at.elapsed() >= ASSISTANT_HELD_FOR) {
             self.keep_pose_held = None;
         }
+        // Refresh cached Free space chip bytes only when a background measure/clean completes (never per frame).
+        if self.takeover.is_some() && orbiters_core::osc::VRCHAT_RUNS_HERE {
+            let kept = if self.facts.sheet == Some(Sheet::FreeSpace) {
+                snap.quick_clean.captures.iter().filter(|c| c.kept).count()
+            } else {
+                0
+            };
+            let key = (snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept);
+            if self.free_space_clean_key != Some(key) {
+                self.refresh_free_space_bytes(snap);
+            }
+        }
         let facts_at = Instant::now();
         let facts = self.facts_of(snap);
         super::record_phase(4, facts_at.elapsed());
@@ -3117,21 +3277,34 @@ impl Panels {
                 self.stage.host.dirty = true;
             }
             // Only dirty non-sheet parts (`self.list`: SheetBack, wings, strip, captions) when facts visible
-            // outside `Zone::Takeover` changed. Scrolling `Pictures`, `VideoHistory`, or `Social` updates only
-            // Takeover-exclusive fields (`gallery_scroll`, `recent_words`, `history`, `social` row window/scroll).
-            let list_dirty = {
+            // outside `Zone::Takeover` changed. Scrolling `Pictures`, `VideoHistory`, `Social`, or editing `FreeSpace`
+            // updates only Takeover-exclusive fields. `Zone::SheetCorner` repaints only when its own chips change.
+            let (list_dirty, corner_dirty) = {
                 let mut old = std::mem::replace(&mut self.facts, facts);
+                let corner_dirty = (old.sheet == Some(Sheet::FreeSpace)) != (self.facts.sheet == Some(Sheet::FreeSpace))
+                    || old.corner.service != self.facts.corner.service
+                    || old.corner.cpu_percent != self.facts.corner.cpu_percent
+                    || old.corner.gpu_percent != self.facts.corner.gpu_percent
+                    || panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes)
+                    || old.desktop != self.facts.desktop;
                 old.gallery_scroll = self.facts.gallery_scroll;
                 old.recent_words = self.facts.recent_words.clone();
                 old.history = self.facts.history.clone();
                 old.social.rows = self.facts.social.rows.clone();
                 old.social.list_scroll = self.facts.social.list_scroll;
                 old.social.talk_from_end = self.facts.social.talk_from_end;
-                old != self.facts
+                old.free_space = self.facts.free_space.clone();
+                (old != self.facts, corner_dirty)
             };
-            if list_dirty {
+            if list_dirty || corner_dirty {
                 for panel in &mut self.list {
-                    panel.dirty = true;
+                    if panel.zone == Zone::SheetCorner {
+                        if corner_dirty {
+                            panel.dirty = true;
+                        }
+                    } else if list_dirty {
+                        panel.dirty = true;
+                    }
                 }
             }
             if let Some(panel) = self.takeover.as_mut() {
@@ -3475,6 +3648,27 @@ impl Panels {
                 Default::default()
             },
             booster: if self.facts.sheet == Some(Sheet::Booster) { panels::BoosterFacts::of(snap, self.booster_details, self.booster_asking, self.booster_held) } else { Default::default() },
+            free_space: if self.facts.sheet == Some(Sheet::FreeSpace) {
+                let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
+                let choice = self.free_space_choice_now(snap);
+                let move_choice = self.free_space_move_choice.filter(|i| *i < snap.settings.picture_folders.len())
+                    .or_else(|| (!snap.settings.picture_folders.is_empty()).then_some(0));
+                panels::FreeSpaceFacts {
+                    tab: self.free_space_tab,
+                    status: snap.quick_clean.clone(),
+                    choice,
+                    captures_open: self.free_space_captures_open,
+                    now_day_secs,
+                    picture_move: snap.picture_move.clone(),
+                    picture_folders: snap.settings.picture_folders.clone(),
+                    move_source: if cfg!(test) { None } else { crate::controller::move_pictures::vrchat_pictures() },
+                    move_choice,
+                    move_unfinished: snap.picture_move.unfinished || (!cfg!(test) && crate::controller::move_pictures::journal_file().is_file()),
+                }
+            } else {
+                Default::default()
+            },
+            free_space_bytes: self.free_space_bytes,
             translate: panels::TranslateFacts {
                 // On the desktop it is on once turned on there (verify2-r15 S3).
                 enabled: snap.settings.translate.enabled && (!self.facts.desktop || snap.settings.translate.window_on),
@@ -4233,7 +4427,46 @@ impl Panels {
             Sheet::Social => Action::SocialOpen(self.social.open),
             Sheet::ServiceStatus => Action::ServiceStatus,
             Sheet::Footprint => Action::Footprint,
+            Sheet::FreeSpace => Action::FreeSpace,
         })
+    }
+
+    fn free_space_choice_now(&self, snap: &Snapshot) -> crate::parts::quick_clean::Choice {
+        if self.free_space_choice_snap.as_ref() == Some(&snap.settings.quick_clean_choice) {
+            if let Some(c) = &self.free_space_choice {
+                return c.clone();
+            }
+        }
+        snap.settings.quick_clean_choice.clone().unwrap_or_else(|| snap.quick_clean.default_choice())
+    }
+
+    fn refresh_free_space_bytes(&mut self, snap: &Snapshot) {
+        let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
+        let choice = self.free_space_choice_now(snap);
+        let bytes = snap.quick_clean.total(&choice, now_day_secs);
+        let kept = if self.facts.sheet == Some(Sheet::FreeSpace) {
+            snap.quick_clean.captures.iter().filter(|c| c.kept).count()
+        } else {
+            0
+        };
+        self.free_space_clean_key = Some((snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept));
+        let prev_text = panels::free_space_chip_words(self.free_space_bytes);
+        let next_text = panels::free_space_chip_words(bytes);
+        self.free_space_bytes = bytes;
+        self.facts.free_space_bytes = bytes;
+        if prev_text != next_text {
+            for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetCorner) {
+                panel.dirty = true;
+            }
+        }
+    }
+
+    fn set_free_space_choice(&mut self, snap: &Snapshot, choice: crate::parts::quick_clean::Choice) {
+        self.free_space_choice_snap = Some(snap.settings.quick_clean_choice.clone());
+        self.free_space_choice = Some(choice.clone());
+        self.backend.patch_settings(serde_json::json!({ "quick_clean_choice": choice }));
+        self.refresh_free_space_bytes(snap);
+        self.dirty_takeover();
     }
 
     /// After a press: the screen that was goes on the way back when another one shows now (or the press opened another of the same sheet, as Social's
@@ -4318,6 +4551,74 @@ impl Panels {
             Action::Footprint => {
                 self.open_sheet(Sheet::Footprint, mark("Footprint"), snap);
                 panels::footprint_sheet::watch(&*self.backend);
+            }
+            Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
+            Action::FreeSpace => {
+                self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);
+                if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown {
+                    self.backend.quick_clean(crate::parts::quick_clean::Ask::Measure);
+                }
+            }
+            Action::FreeSpaceTab(tab) => {
+                if self.free_space_tab != tab {
+                    self.free_space_tab = tab;
+                    self.facts.gallery_scroll = 0.0;
+                    self.gallery_to = 0.0;
+                    self.throw = 0.0;
+                    self.dirty_takeover();
+                }
+            }
+            Action::FreeSpaceSelectAll => {
+                let mut choice = self.free_space_choice_now(snap);
+                choice.ticked = snap.quick_clean.rows.iter().map(|r| r.id.clone()).collect();
+                self.set_free_space_choice(snap, choice);
+            }
+            Action::FreeSpaceSelectNone => {
+                let mut choice = self.free_space_choice_now(snap);
+                choice.ticked.clear();
+                self.set_free_space_choice(snap, choice);
+            }
+            Action::FreeSpaceToggleRow(i) => {
+                if let Some(row) = snap.quick_clean.rows.get(i) {
+                    let mut choice = self.free_space_choice_now(snap);
+                    if choice.ticked.contains(&row.id) {
+                        choice.ticked.retain(|id| id != &row.id);
+                    } else {
+                        choice.ticked.push(row.id.clone());
+                    }
+                    self.set_free_space_choice(snap, choice);
+                }
+            }
+            Action::FreeSpaceToggleCaptures => {
+                self.free_space_captures_open = !self.free_space_captures_open;
+                self.dirty_takeover();
+            }
+            Action::FreeSpaceAge(days) => {
+                let mut choice = self.free_space_choice_now(snap);
+                choice.age_days = days;
+                self.set_free_space_choice(snap, choice);
+            }
+            Action::FreeSpaceToggleCapture(i) => {
+                if let Some(c) = snap.quick_clean.captures.get(i) {
+                    self.backend.quick_clean(crate::parts::quick_clean::Ask::Keep { dir: c.dir.clone(), keep: !c.kept });
+                }
+            }
+            Action::FreeSpaceClean => {
+                let choice = self.free_space_choice_now(snap);
+                self.backend.quick_clean(crate::parts::quick_clean::Ask::Clean { plan: snap.quick_clean.cache_plan, choice });
+            }
+            Action::FreeSpaceMovePick(i) => {
+                if i < snap.settings.picture_folders.len() {
+                    self.free_space_move_choice = Some(i);
+                    self.dirty_takeover();
+                }
+            }
+            Action::FreeSpaceMoveGo => {
+                let idx = self.free_space_move_choice.filter(|i| *i < snap.settings.picture_folders.len())
+                    .or_else(|| (!snap.settings.picture_folders.is_empty()).then_some(0));
+                if let Some(dest) = idx.and_then(|i| snap.settings.picture_folders.get(i)).cloned() {
+                    self.backend.move_pictures(dest);
+                }
             }
             Action::StatusPage => self.open_in_browser(crate::controller::vrchat_service::PAGE),
             Action::StatusRetry => self.backend.vrchat_status(true),
@@ -4843,14 +5144,7 @@ impl Panels {
                 }
             }
             Action::Peek => {
-                self.peek = !self.peek;
-                let peek = self.peek;
-                for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
-                    // Those that say when they show say so again next turn. The way back takes the place of the head's button, alone.
-                    panel.shown = if peek { panel.zone == Zone::SheetPeek } else { panel.zone != Zone::SheetPeek };
-                    panel.dirty |= matches!(panel.zone, Zone::SheetPeek | Zone::SheetBack);
-                }
-                self.facts.peek = peek;
+                self.set_hidden(!self.hidden);
             }
             Action::SmallView(on) => {
                 if let Some(worlds) = self.stage.worlds.as_mut() {
@@ -5315,14 +5609,9 @@ impl Panels {
             Action::Translate => self.open_sheet(Sheet::Translate, mark("Translation"), snap),
             Action::Set(pick) => self.set(pick, snap),
             Action::CloseSheet => self.close_sheet(),
-            // Enzo: hidden until shown again, whatever VRChat's menu does meanwhile. It said nothing was open before, which turned what follows the button upside down: closing VRChat's menu opened the tiles.
+            // Enzo: hidden across menu openings and restarts until "Show Orbiters" is pressed.
             Action::Hide => {
-                self.hidden = !self.hidden;
-                self.facts.hidden = self.hidden;
-                for panel in &mut self.list {
-                    panel.dirty = true;
-                }
-                out.hide = self.hidden;
+                self.set_hidden(!self.hidden);
                 self.cancel();
             }
             // Asked for, never by itself: it waits for VRChat to have put it on and for the kit to be seen (camera-core).
@@ -7079,6 +7368,7 @@ impl Panels {
             if menu_sheet(self.facts.sheet) && snap.n4n0.menu_toggle {
                 self.close_sheet();
             } else if menu_sheet(self.facts.sheet) {
+                self.unhide();
                 self.serving = true;
             } else if self.open.is_some() && self.takeover_place.is_some() {
                 self.open_sheet(Sheet::All, mark("All tools"), snap);
@@ -7120,6 +7410,8 @@ impl Panels {
         if self.facts.sheet != Some(Sheet::AvatarGun) {
             let mut out = Pressed::default();
             self.act(Action::AvatarGun, snap, &mut out);
+        } else {
+            self.unhide();
         }
     }
 
@@ -7611,7 +7903,15 @@ fn day_and_time(at: u64, now: u64) -> String {
 /// wherever it goes, moved or of another size.
 pub(super) fn corner_placed(facts: &Facts, back: Placed) -> Option<Placed> {
     let at = panels::corner_place(facts, back.logical().x)?;
-    Some(Placed { zone: Zone::SheetCorner, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit })
+    let raw = egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit);
+    let rect = if back.center != egui::pos2(0.0, 0.0) {
+        // Whole pixels on screen (as `zones::place_in` does), so the layered window's integer origin and size
+        // match `placed.rect` for hit testing even when SteamVR is also running.
+        egui::Rect::from_min_max(raw.min.round(), raw.max.round())
+    } else {
+        raw
+    };
+    Some(Placed { zone: Zone::SheetCorner, rect, center: back.center, unit: back.unit })
 }
 
 /// The name a page of N4N0's menu has on the sheet, as [`Panels::open_page`] opens it.

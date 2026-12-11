@@ -135,7 +135,13 @@ fn knows_presence(state: &LauncherState) -> bool {
 
 /// The rows of the list for `query` with the sections in `folded` closed.
 pub fn rows(state: &LauncherState, query: &str, folded: &HashSet<String>) -> Vec<Row> {
+    rows_kept(state, query, folded, &|_| true)
+}
+
+/// [`rows`] of the friends `keep` keeps alone (batch 1213: those with Orbiters - N4N0), each section counting them alone and none left empty.
+pub fn rows_kept(state: &LauncherState, query: &str, folded: &HashSet<String>, keep: &dyn Fn(&Friend) -> bool) -> Vec<Row> {
     let query = query.trim().to_lowercase();
+    let matches = |f: &Friend, query: &str| keep(f) && matches(f, query);
     let searching = !query.is_empty();
     let is_folded = |key: &str| !searching && folded.contains(key);
     let index: HashMap<&str, usize> = state.friends.iter().enumerate().map(|(i, f)| (f.id.as_str(), i)).collect();

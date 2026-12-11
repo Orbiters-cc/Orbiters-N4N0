@@ -1,0 +1,7 @@
+# Batch 1213, the desktop window: the quieter Free space shortcut, the studio's Save / Discard / Close, the ref sheet's Save PNG,
+# the project cards' Update.
+crates/orbiters-desktop/src/pages/vrchat_cache_card.rs
+crates/orbiters-desktop/src/pages/projects/photoshoot/mod.rs
+crates/orbiters-desktop/src/pages/projects/photoshoot/canvas.rs
+crates/orbiters-desktop/src/pages/projects/gallery_card.rs
+crates/orbiters-desktop/src/pages/projects/ui.rs

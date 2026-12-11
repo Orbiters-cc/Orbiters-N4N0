@@ -4934,6 +4934,10 @@ fn an_idle_menu_draws_nothing_and_hands_steamvr_nothing() {
             if let Some(page) = page {
                 person.press(page);
             }
+            // A first reading of what Orbiters uses (the pill over a sheet comes with it), in before counting starts.
+            let mut published = (*person.snap).clone();
+            published.n4n0.resources = usage(0);
+            person.snap = Arc::new(published);
             person.turns_until_at_rest(name);
             // What arrives late (the gallery's pictures, a worker's last part) is in before counting starts.
             let began = Instant::now();
@@ -4949,6 +4953,9 @@ fn an_idle_menu_draws_nothing_and_hands_steamvr_nothing() {
                 let mut published = (*person.snap).clone();
                 published.vrchat_wrists_ns = [i as u64 + 1; 2];
                 published.vrchat_world_moved_ns = i as u64 + 1;
+                // What Orbiters uses, read about every second and never quite the same, though the pill over a sheet says the
+                // same whole percents (b1212: with the side tiles up, every reading painted every part again, to the same pixels).
+                published.n4n0.resources = usage(i);
                 person.snap = Arc::new(published);
                 std::thread::sleep(Duration::from_micros(200));
                 handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).into_iter().map(|(zone, _, _)| zone));
@@ -4960,8 +4967,19 @@ fn an_idle_menu_draws_nothing_and_hands_steamvr_nothing() {
     }
 }
 
+/// What Orbiters uses, at reading `i`: never quite the same, though the usage pill over a sheet says the same whole percents.
+fn usage(i: usize) -> orbiters_core::slice::Slice<Vec<orbiters_n4n0::status::ProcessUsage>> {
+    orbiters_core::slice::Slice::new(vec![orbiters_n4n0::status::ProcessUsage {
+        name: "Orbiters - N4N0".into(),
+        cpu_percent: (3.0 + (i % 7) as f32 * 0.05) * crate::perf::cores(),
+        memory_mb: 180.0 + i as f32,
+        gpu_percent: Some(0.6 + (i % 5) as f32 * 0.05),
+        ..Default::default()
+    }])
+}
+
 /// Batch 1212, the other half: what a person sees change reaches the headset at once. A laser coming onto a side tile lights it in the next turn's picture
-/// (processor's way), or in the turn the page worker hands its picture back, with no turn between (worker's way); one egui pass for it, and that tile alone.
+/// (processor's way), or in the turn the page worker hands its picture back, with no turn between (worker's way); each part it changed drawn, and those parts alone.
 #[test]
 fn a_visible_change_reaches_steamvr_on_the_next_turn() {
     for worker in [false, true] {

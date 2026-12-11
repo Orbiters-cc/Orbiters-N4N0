@@ -1305,6 +1305,11 @@ pub struct Drawn {
     noted: std::cell::Cell<Option<Instant>>,
 }
 
+/// A share in percent as the usage pill says it (`panels::usage_words`: whole percents, never below 0).
+fn as_said(percent: f32) -> f32 {
+    format!("{:.0}", percent.max(0.0)).parse().unwrap_or(0.0)
+}
+
 /// The names of `Facts`' own fields that differ between `old` and `new` (names only: values may hold friends' names).
 fn changed_facts(old: &panels::Facts, new: &panels::Facts) -> Vec<String> {
     let (a, b) = (format!("{old:#?}"), format!("{new:#?}"));
@@ -3169,6 +3174,13 @@ impl Panels {
                 old.social.rows = self.facts.social.rows.clone();
                 old.social.list_scroll = self.facts.social.list_scroll;
                 old.social.talk_from_end = self.facts.social.talk_from_end;
+                // What Orbiters uses is said in the pills over a sheet alone (`panels::corner_floats`): with no sheet open, no part
+                // shows it, and its readings (every second or so) painted every part up again, to the same pixels (b1212: 2-4
+                // passes a second with the Quick Menu's side tiles up, nothing moving).
+                if self.facts.sheet.is_none() {
+                    old.corner.cpu_percent = self.facts.corner.cpu_percent;
+                    old.corner.gpu_percent = self.facts.corner.gpu_percent;
+                }
                 let dirty = old != self.facts;
                 (old, dirty)
             };
@@ -3356,8 +3368,10 @@ impl Panels {
                 incident: snap.vrchat_service.incidents.first().cloned(),
                 // The first row is Orbiters - N4N0 as a whole (controller/n4n0.rs, `footprint`): its processor share is of one
                 // core, the pill says it of the whole computer (each read averages the seconds since the last one).
-                cpu_percent: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| r.cpu_percent / crate::perf::cores()),
-                gpu_percent: snap.n4n0.resources.first().filter(|r| !r.part).and_then(|r| r.gpu_percent),
+                // As the pill says them (whole percents, `panels::usage_words`): a reading that changes no word changes no fact, and
+                // so paints nothing again.
+                cpu_percent: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| as_said(r.cpu_percent / crate::perf::cores())),
+                gpu_percent: snap.n4n0.resources.first().filter(|r| !r.part).and_then(|r| r.gpu_percent).map(as_said),
                 quit: snap.quit_all.state,
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),

@@ -832,7 +832,8 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
                 f.heatmap = snap
                     .social
                     .heatmap(crate::ipc::PresenceSurface::Overlay)
-                    .filter(|h| h.person == id && h.period == state.heatmap_period)
+                    // Another period of the same friend stays on show while the new one comes (milliseconds).
+                    .filter(|h| h.person == id && (h.period == state.heatmap_period || !h.loading))
                     .cloned();
             }
             f.can_boop = f.friend && signed;

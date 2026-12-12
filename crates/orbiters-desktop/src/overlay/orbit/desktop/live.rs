@@ -760,21 +760,23 @@ fn live_looks_over_vrchat() {
             let from = out.t();
             rig.turns_for(true, Duration::from_secs(4));
             out.ev("frame_times", serde_json::json!({"sheet": name, "how": "rest", "times": rig.frame_times(from, out.t())}));
-            if sheet == Sheet::Settings && rendering == MenuRendering::Optimized {
+            if sheet == Sheet::Settings {
+                // The other look pressed on the page, then this one again: both ways, in each look's round, with the frames around each press.
                 use super::super::panels::{Action, Pick};
-                phase(&out, "settings-press-best-look");
-                rec.burst(&out, 3000);
-                let free = rig.press_target(|a| matches!(a, Action::Set(Pick::Rendering(MenuRendering::BestLook))));
-                assert!(free.is_some(), "Best look is on the Settings page");
-                assert_eq!(rig.snap.settings.orbit.rendering, MenuRendering::BestLook, "the press chose Best look");
-                rig.turns_for(true, Duration::from_secs(2));
-                rig.still("settings-pressed-best-look");
-                // Back to Optimized for the rest of this look's round, by the page again.
-                let free = rig.press_target(|a| matches!(a, Action::Set(Pick::Rendering(MenuRendering::Optimized))));
-                assert!(free.is_some() && rig.snap.settings.orbit.rendering == MenuRendering::Optimized, "the press chose Optimized");
-                rig.turns_for(true, Duration::from_secs(1));
-                rig.still("settings-pressed-optimized");
-                phase(&out, "settings-pressed");
+                let other = if rendering == MenuRendering::BestLook { MenuRendering::Optimized } else { MenuRendering::BestLook };
+                for (to, tag) in [(other, "other"), (rendering, "back")] {
+                    let what = if to == MenuRendering::BestLook { "best-look" } else { "optimized" };
+                    phase(&out, &format!("{look}-settings-press-{what}"));
+                    rec.burst(&out, 3000);
+                    let from = out.t();
+                    let free = rig.press_target(|a| matches!(a, Action::Set(Pick::Rendering(r)) if *r == to));
+                    assert!(free.is_some(), "{what} is on the Settings page");
+                    assert_eq!(rig.snap.settings.orbit.rendering, to, "the press chose {what}");
+                    rig.turns_for(true, Duration::from_secs(2));
+                    out.ev("frame_times", serde_json::json!({"sheet": name, "how": format!("press {what} ({tag})"), "times": rig.frame_times(from, out.t())}));
+                    rig.still(&format!("{look}-settings-pressed-{what}"));
+                }
+                phase(&out, &format!("{look}-settings-pressed"));
             }
         }
         if rendering == MenuRendering::Optimized {
@@ -789,6 +791,29 @@ fn live_looks_over_vrchat() {
         rig.panels.close_sheet();
         rig.turns_until(Duration::from_secs(3), |r| r.panels.takeover.is_none());
         rig.turns_for(true, Duration::from_secs(1));
+        // The Quick Menu closed and opened again, and a page from it, in this look.
+        phase(&out, &format!("{look}-menu-closed"));
+        rig.turns_for(false, Duration::from_secs(2));
+        phase(&out, &format!("{look}-menu-reopened"));
+        rig.turns_for(true, Duration::from_secs(1));
+        rec.burst(&out, 4000);
+        rig.panels.open_sheet(Sheet::All, "All tools", &rig.snap);
+        let ready = rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
+        out.ev("shown", serde_json::json!({"sheet": format!("{look}-All-reopened"), "ready": ready, "playing": super::super::ground::playing()}));
+        let from = out.t();
+        rig.turns_for(true, Duration::from_secs(5));
+        out.ev("frame_times", serde_json::json!({"sheet": format!("{look}-All-reopened"), "how": "opening", "times": rig.frame_times(from, out.t())}));
+        rig.still(&format!("{look}-All-reopened-rest"));
+        rig.panels.close_sheet();
+        rig.turns_until(Duration::from_secs(3), |r| r.panels.takeover.is_none());
+        // Two minutes at rest with the menus closed: the memory of ours then (the sampler's file, between these two marks, has the helper too).
+        phase(&out, &format!("{look}-closed-rest"));
+        rig.turns_for(false, Duration::from_secs(120));
+        let own = crate::perf::own::now();
+        out.ev("memory", serde_json::json!({"look": look, "after_s": 120, "private_working_mb": own.private_working, "commit_mb": own.commit}));
+        phase(&out, &format!("{look}-closed-rest-end"));
+        // The menu up again for the next look's round.
+        rig.turns_for(true, Duration::from_secs(2));
     }
     phase(&out, "closed");
     rig.turns_for(false, Duration::from_secs(25));

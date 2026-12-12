@@ -624,10 +624,11 @@ fn uuid_piece(s: &str) -> anyhow::Result<&str> {
 }
 
 /// The website's form's requests, as the member (`routes/community/communityEventsRouter.js`, "organiser").
+// Each request names the app's language (`Accept-Language`): the server then says its refusals in it, as to the website.
 impl crate::account::Api {
     /// The communities the member can create events for.
     pub fn event_communities(&self, token: &str) -> anyhow::Result<Communities> {
-        crate::community::answer(self.agent().get(&self.url("community-events/communities")).header("Authorization", &format!("Bearer {token}")).call()?)
+        crate::community::answer(self.agent().get(&self.url("community-events/communities")).header("Authorization", &format!("Bearer {token}")).header("Accept-Language", orbiters_i18n::language().tag()).call()?)
     }
 
     /// A Discord server's channels and roles; `fresh` asks Discord again (the website's refresh button).
@@ -636,28 +637,28 @@ impl crate::account::Api {
         let auth = format!("Bearer {token}"); // i18n: not shown
         if fresh {
             let url = self.url(&format!("community-events/communities/{community}/channels/refresh"));
-            crate::community::answer(self.agent().post(&url).header("Authorization", &auth).send_empty()?)
+            crate::community::answer(self.agent().post(&url).header("Authorization", &auth).header("Accept-Language", orbiters_i18n::language().tag()).send_empty()?)
         } else {
             let url = self.url(&format!("community-events/communities/{community}/channels"));
-            crate::community::answer(self.agent().get(&url).header("Authorization", &auth).call()?)
+            crate::community::answer(self.agent().get(&url).header("Authorization", &auth).header("Accept-Language", orbiters_i18n::language().tag()).call()?)
         }
     }
 
     /// VRChat worlds found by `query`, 12 a page, through the VRChat group's account.
     pub fn event_worlds(&self, token: &str, community: &str, query: &str, page: u32) -> anyhow::Result<Worlds> {
         let body = json!({ "communityId": uuid_piece(community)?, "query": query, "page": page });
-        crate::community::answer(self.agent().post(&self.url("community-events/worlds/search")).header("Authorization", &format!("Bearer {token}")).send_json(&body)?)
+        crate::community::answer(self.agent().post(&self.url("community-events/worlds/search")).header("Authorization", &format!("Bearer {token}")).header("Accept-Language", orbiters_i18n::language().tag()).send_json(&body)?)
     }
 
     /// Saves a new event as a draft ([`Form::request`]).
     pub fn create_event(&self, token: &str, request: &Value) -> anyhow::Result<Saved> {
-        crate::community::answer(self.agent().post(&self.url("community-events")).header("Authorization", &format!("Bearer {token}")).send_json(request)?)
+        crate::community::answer(self.agent().post(&self.url("community-events")).header("Authorization", &format!("Bearer {token}")).header("Accept-Language", orbiters_i18n::language().tag()).send_json(request)?)
     }
 
     /// Publishes a saved draft: Discord, the VRChat calendar and the group get it.
     pub fn publish_event(&self, token: &str, id: &str, revision: i64) -> anyhow::Result<Saved> {
         let url = self.url(&format!("community-events/{}/publish", uuid_piece(id)?));
-        crate::community::answer(self.agent().post(&url).header("Authorization", &format!("Bearer {token}")).send_json(json!({ "revision": revision }))?)
+        crate::community::answer(self.agent().post(&url).header("Authorization", &format!("Bearer {token}")).header("Accept-Language", orbiters_i18n::language().tag()).send_json(json!({ "revision": revision }))?)
     }
 }
 

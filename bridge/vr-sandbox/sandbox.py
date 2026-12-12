@@ -138,6 +138,22 @@ def process_names():
 # ~40 bridge launches in a morning. The only lever is the number of launches, so they are budgeted per boot and per day.
 LAUNCH_BUDGET_BOOT=20   # EAC driver installs since Windows started (all launches: the sandbox's, the bridge's, the owner's)
 LAUNCH_BUDGET_DAY=8     # this sandbox's own VRChat launches per calendar day (eac-log.jsonl)
+# The orchestrator's own numbers (2026-12-12), read at every check: ROOT/launch-budget.json, e.g.
+#   {"day": 10, "date": "2026-12-13", "why": "four streams after the reboot"}
+# "day" replaces LAUNCH_BUDGET_DAY; "boot" may LOWER LAUNCH_BUDGET_BOOT, never raise it (34 installs set DeleteFlag);
+# with "date" the file counts only on that local date (the defaults again the next day). An unreadable file: the defaults.
+LAUNCH_BUDGET_FILE=ROOT/'launch-budget.json'
+
+def launch_budgets(path=None,today=None):
+    """(boot, day) budgets: the defaults, or the orchestrator's launch-budget.json where it applies today."""
+    boot,day=LAUNCH_BUDGET_BOOT,LAUNCH_BUDGET_DAY
+    try:wanted=json.loads(Path(path or LAUNCH_BUDGET_FILE).read_text(encoding='utf-8'))
+    except (OSError,ValueError):return boot,day
+    if not isinstance(wanted,dict):return boot,day
+    if wanted.get('date') and wanted['date']!=(today or time.strftime('%Y-%m-%d')):return boot,day
+    if isinstance(wanted.get('day'),int) and 0<=wanted['day']<=LAUNCH_BUDGET_BOOT:day=wanted['day']
+    if isinstance(wanted.get('boot'),int) and 0<=wanted['boot']<LAUNCH_BUDGET_BOOT:boot=wanted['boot']
+    return boot,day
 
 class EacBlocked(RuntimeError):
     """No VRChat can start (EAC marked for deletion, or the launch budget spent): nothing is started."""
@@ -185,13 +201,15 @@ def launch_refusal(launches=1):
     """Why `launches` more VRChat launches must not happen now, or None."""
     if eac_marked_for_deletion():
         return 'EAC marked for deletion (DeleteFlag 1): reboot needed; every VRChat launch would fail 30005. Nothing was started.'
+    budget_boot,budget_day=launch_budgets()
     since_boot=eac_installs_since_boot()
-    if since_boot is not None and since_boot+launches>LAUNCH_BUDGET_BOOT:
-        return (f'launch budget spent: {since_boot} EAC driver installs since Windows started (budget {LAUNCH_BUDGET_BOOT}; '
+    if since_boot is not None and since_boot+launches>budget_boot:
+        return (f'launch budget spent: {since_boot} EAC driver installs since Windows started (budget {budget_boot}; '
                 'the flag set after 34 on 2026-12-06). Use the running VRChat; a reboot resets the count.')
     today=sandbox_launches_today()
-    if today+launches>LAUNCH_BUDGET_DAY:
-        return f'launch budget spent: {today} sandbox VRChat launches today (budget {LAUNCH_BUDGET_DAY}). Use the running VRChat.'
+    if today+launches>budget_day:
+        return (f'launch budget spent: {today} sandbox VRChat launches today (budget {budget_day}; the orchestrator sets it in '
+                f'{LAUNCH_BUDGET_FILE}). Use the running VRChat.')
     return None
 
 # ---- the test app's stand-in account (2026-12-06) -------------------------------------------------------------------

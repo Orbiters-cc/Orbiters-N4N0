@@ -155,3 +155,39 @@ class SessionGuards(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BudgetFileTests(unittest.TestCase):
+    """2026-12-12: the orchestrator sets the day's budget in launch-budget.json; the boot budget can only go down."""
+    def budgets(self, text, today='2026-12-13'):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'launch-budget.json')
+            if text is not None:
+                open(path, 'w', encoding='utf-8').write(text)
+            return sandbox.launch_budgets(path, today)
+
+    def test_no_file_or_a_bad_one_keeps_the_defaults(self):
+        defaults = (sandbox.LAUNCH_BUDGET_BOOT, sandbox.LAUNCH_BUDGET_DAY)
+        for text in (None, '', '{', '[1]', '{"day": "ten"}', '{"day": 99}', '{"boot": 40}'):
+            self.assertEqual(self.budgets(text), defaults, text)
+
+    def test_the_day_budget_is_the_orchestrator_s(self):
+        self.assertEqual(self.budgets('{"day": 10}'), (sandbox.LAUNCH_BUDGET_BOOT, 10))
+        self.assertEqual(self.budgets('{"day": 10, "boot": 16}'), (16, 10))
+
+    def test_a_dated_file_counts_on_its_date_only(self):
+        self.assertEqual(self.budgets('{"day": 10, "date": "2026-12-13"}')[1], 10)
+        self.assertEqual(self.budgets('{"day": 10, "date": "2026-12-12"}')[1], sandbox.LAUNCH_BUDGET_DAY)
+
+    def test_the_refusal_follows_the_file(self):
+        with patch.object(sandbox, 'eac_marked_for_deletion', return_value=False), \
+                patch.object(sandbox, 'eac_installs_since_boot', return_value=0), \
+                patch.object(sandbox, 'sandbox_launches_today', return_value=8), \
+                patch.object(sandbox, 'launch_budgets', return_value=(20, 10)):
+            self.assertIsNone(sandbox.launch_refusal(1))
+        with patch.object(sandbox, 'eac_marked_for_deletion', return_value=False), \
+                patch.object(sandbox, 'eac_installs_since_boot', return_value=0), \
+                patch.object(sandbox, 'sandbox_launches_today', return_value=8), \
+                patch.object(sandbox, 'launch_budgets', return_value=(20, 8)):
+            self.assertIn('launch-budget.json', sandbox.launch_refusal(1))

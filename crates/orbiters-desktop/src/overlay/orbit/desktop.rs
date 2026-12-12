@@ -5222,12 +5222,65 @@ mod tests {
             cycle(&mut gpu);
         }
         let before = count();
+        let types_before = handle_types();
         for _ in 0..200 {
             cycle(&mut gpu);
         }
         let after = count();
         assert!(gpu.window().is_none(), "the window stays while the sheet is closed");
-        assert!(after.0 <= before.0 + 8 && after.1 <= before.1 + 2 && after.2 <= before.2 + 2, "handles, windows, GDI objects grew: {before:?} -> {after:?}");
+        let grown = |before: &std::collections::BTreeMap<String, i64>| {
+            let now = handle_types();
+            now.iter().map(|(k, v)| (k.clone(), v - before.get(k).copied().unwrap_or(0))).filter(|(_, d)| *d != 0).collect::<Vec<_>>()
+        };
+        assert!(after.0 <= before.0 + 8 && after.1 <= before.1 + 2 && after.2 <= before.2 + 2, "handles, windows, GDI objects grew: {before:?} -> {after:?}; by type: {:?}", grown(&types_before));
+    }
+
+    /// This process's handles counted by their type's name (a failing count says what grew).
+    fn handle_types() -> std::collections::BTreeMap<String, i64> {
+        #[repr(C)]
+        struct Entry {
+            object: usize,
+            pid: usize,
+            handle: usize,
+            access: u32,
+            backtrace: u16,
+            type_index: u16,
+            attributes: u32,
+            reserved: u32,
+        }
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn NtQuerySystemInformation(class: u32, info: *mut u8, len: u32, needed: *mut u32) -> i32;
+            fn NtQueryObject(handle: isize, class: u32, info: *mut u8, len: u32, needed: *mut u32) -> i32;
+        }
+        let me = std::process::id() as usize;
+        let mut out = std::collections::BTreeMap::new();
+        let mut buffer = vec![0u64; 1 << 21];
+        // SAFETY: the system fills a buffer of the size said; entries are read within what it says it wrote, and a type is asked of this process's own handles.
+        unsafe {
+            let mut needed = 0u32;
+            for _ in 0..4 {
+                if NtQuerySystemInformation(64, buffer.as_mut_ptr().cast(), (buffer.len() * 8) as u32, &mut needed) >= 0 {
+                    break;
+                }
+                buffer = vec![0u64; needed as usize / 8 + (1 << 18)];
+            }
+            let count = *(buffer.as_ptr() as *const usize);
+            let entries = std::slice::from_raw_parts((buffer.as_ptr() as *const u8).add(16).cast::<Entry>(), count.min((buffer.len() * 8 - 16) / std::mem::size_of::<Entry>()));
+            let mut info = vec![0u64; 512];
+            for e in entries.iter().filter(|e| e.pid == me) {
+                let mut needed = 0u32;
+                let name = if NtQueryObject(e.handle as isize, 2, info.as_mut_ptr().cast(), (info.len() * 8) as u32, &mut needed) >= 0 {
+                    let len = *(info.as_ptr() as *const u16) as usize / 2;
+                    let ptr = *((info.as_ptr() as *const u8).add(8) as *const *const u16);
+                    if ptr.is_null() { format!("#{}", e.type_index) } else { String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)) }
+                } else {
+                    format!("#{}", e.type_index)
+                };
+                *out.entry(name).or_insert(0) += 1;
+            }
+        }
+        out
     }
 
     /// The sheet drawn through DirectComposition is one of ours like the others: a window video leaves it out while it records, from the

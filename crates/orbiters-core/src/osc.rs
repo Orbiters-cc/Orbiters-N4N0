@@ -996,7 +996,19 @@ impl OscService {
                         (Some(d), Some(announcement), None)
                     }
                     Err(e) => {
-                        eprintln!("OSCQuery browsing failed: {e}");
+                        match handed_query_file() {
+                            // The VR sandbox browses for this test app, which must not (see `handed_sightings`).
+                            Some(path) => {
+                                eprintln!("OSCQuery: VRChat's service is read from {}", path.display()); // i18n: not shown (a log line)
+                                let (stop, found, a, route) = (stop.clone(), vrchat_query.clone(), announcement.clone(), route.clone());
+                                threads.push(
+                                    std::thread::Builder::new()
+                                        .name("oscquery-browse".into())
+                                        .spawn(move || watch_vrchat(handed_sightings(path), &stop, &found, &a, wanted.as_ref(), &route))?,
+                                );
+                            }
+                            None => eprintln!("OSCQuery browsing failed: {e}"),
+                        }
                         (None, Some(announcement), None)
                     }
                 }
@@ -1145,6 +1157,57 @@ fn told_sent(packet: &OscPacket) {
 /// or agent gets the focus. mDNS is what listens: a test run has nothing to find on the network anyway.
 pub fn no_network_listening() -> bool {
     std::env::var_os("ORBITERS_NO_NETWORK_LISTENING").is_some()
+}
+
+/// Where the VR sandbox writes the VRChat OSCQuery service it found for a test app (`ORBITERS_VRCHAT_OSCQUERY_FILE`), read
+/// only by a run under [`no_network_listening`]: such an app cannot browse mDNS (that listens on the network), so without
+/// it the app never reads VRChat's tree (camera values, the worn avatar's parameters, an N4N0 kit). Batch 1213.
+fn handed_query_file() -> Option<std::path::PathBuf> {
+    no_network_listening().then(|| std::env::var_os("ORBITERS_VRCHAT_OSCQUERY_FILE")).flatten().map(Into::into)
+}
+
+/// The service in a handed file: one line, `VRChat-Client-ABCDEF 127.0.0.1:54321`. Anything else is no service.
+fn handed_query(text: &str) -> Option<(String, std::net::SocketAddrV4)> {
+    let mut words = text.split_whitespace();
+    let (name, addr) = (words.next()?, words.next()?.parse().ok()?);
+    (words.next().is_none() && name.starts_with("VRChat-Client-")).then(|| (name.to_string(), addr))
+}
+
+/// How often a handed file is read, and how often the service in it is told again (as mDNS repeats an announcement: one
+/// refused while VRChat was still starting is tried again once [`REFUSED_FOR`] is over).
+const HANDED_LOOK: Duration = Duration::from_millis(250);
+const HANDED_AGAIN: Duration = Duration::from_secs(5);
+
+/// The sightings of a handed file, as [`watch_vrchat`] takes them from mDNS: the service written there is found, the one
+/// it replaces (VRChat started again) or that is no longer written is gone. Never waits longer than [`HANDED_LOOK`], so
+/// the service's end does not wait for it.
+fn handed_sightings(path: std::path::PathBuf) -> impl FnMut(Duration) -> Option<Option<Sighting>> {
+    let mut known: Option<(String, std::net::SocketAddrV4)> = None;
+    let mut told = Instant::now();
+    let mut then: Option<Sighting> = None;
+    move |most| {
+        if let Some(sighting) = then.take() {
+            return Some(Some(sighting));
+        }
+        let now = std::fs::read_to_string(&path).ok().and_then(|t| handed_query(&t));
+        let found = |(name, addr): &(String, std::net::SocketAddrV4)| Sighting::Found { name: name.clone(), addresses: vec![*addr.ip()], port: addr.port() };
+        if now != known {
+            let gone = known.take().map(|(name, _)| Sighting::Gone { name });
+            known = now;
+            told = Instant::now();
+            then = known.as_ref().map(found);
+            if let Some(gone) = gone {
+                return Some(Some(gone));
+            }
+            return Some(then.take());
+        }
+        if known.is_some() && told.elapsed() >= HANDED_AGAIN {
+            told = Instant::now();
+            return Some(known.as_ref().map(found));
+        }
+        std::thread::sleep(most.min(HANDED_LOOK));
+        Some(None)
+    }
 }
 
 /// The address this machine reaches the network from (no packet is sent: connecting a UDP socket only picks the
@@ -1616,6 +1679,60 @@ mod platform_tests {
         );
         assert!(asked[0] <= RECHECK, "{asked:?}");
         assert!(asked[1] <= RECHECK - Duration::from_millis(300), "the next look stays where it was: {asked:?}");
+    }
+
+    #[test]
+    fn a_handed_file_holds_one_vrchat_service() {
+        let addr = std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 54321);
+        assert_eq!(handed_query("VRChat-Client-ABCDEF 127.0.0.1:54321\n"), Some(("VRChat-Client-ABCDEF".into(), addr)));
+        assert_eq!(handed_query(""), None);
+        assert_eq!(handed_query("VRChat-Client-ABCDEF"), None, "no address");
+        assert_eq!(handed_query("VRChat-Client-ABCDEF 127.0.0.1"), None, "no port");
+        assert_eq!(handed_query("VRCFT 127.0.0.1:54321"), None, "another OSC app");
+        assert_eq!(handed_query("VRChat-Client-ABCDEF 127.0.0.1:54321 more"), None);
+    }
+
+    /// The VR sandbox's test app reads VRChat's service from the file the sandbox writes (it cannot browse mDNS): the one
+    /// written is found and used, one written in its place (VRChat started again) replaces it, and the file going takes it
+    /// away once it no longer answers.
+    #[test]
+    fn a_service_handed_in_a_file_is_found_replaced_and_gone() {
+        let dir = std::env::temp_dir().join(format!("orbiters-handed-{}-{}", std::process::id(), crate::clock::now_ns()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vrchat-oscquery.txt");
+        let mut next = handed_sightings(path.clone());
+        let look = |next: &mut dyn FnMut(Duration) -> Option<Option<Sighting>>| next(Duration::from_millis(10)).unwrap();
+        assert!(look(&mut next).is_none(), "no file, nothing seen");
+        std::fs::write(&path, "VRChat-Client-AAAAAA 127.0.0.1:50001").unwrap();
+        assert!(matches!(look(&mut next), Some(Sighting::Found { name, addresses, port: 50001 }) if name == "VRChat-Client-AAAAAA" && addresses == vec![Ipv4Addr::LOCALHOST]));
+        assert!(look(&mut next).is_none(), "the same is not told again at once");
+        std::fs::write(&path, "VRChat-Client-BBBBBB 127.0.0.1:50002").unwrap();
+        assert!(matches!(look(&mut next), Some(Sighting::Gone { name }) if name == "VRChat-Client-AAAAAA"));
+        assert!(matches!(look(&mut next), Some(Sighting::Found { name, port: 50002, .. }) if name == "VRChat-Client-BBBBBB"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(look(&mut next), Some(Sighting::Gone { name }) if name == "VRChat-Client-BBBBBB"));
+        assert!(look(&mut next).is_none());
+
+        // Through the watcher, as the app's browsing thread runs it: the VRChat answering at the handed address is used.
+        let vrchat = vrchat(VRCHAT_OSC_PORT);
+        std::fs::write(&path, format!("VRChat-Client-CCCCCC {vrchat}")).unwrap();
+        let (stop, found) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+        let route = Route::of(&Network::Loopback { vrchat_port: VRCHAT_OSC_PORT });
+        let a = Announcement { interface: None, instance: "Test-1".into(), host: "test-1.local".into(), address: Ipv4Addr::LOCALHOST, osc_port: 1, query_port: 2, direct: None };
+        let watcher = {
+            let (stop, found, path) = (stop.clone(), found.clone(), path.clone());
+            std::thread::spawn(move || watch_vrchat(handed_sightings(path), &stop, &found, &a, None, &route))
+        };
+        let begin = Instant::now();
+        while *found.lock().unwrap() != Some(vrchat) {
+            assert!(begin.elapsed() < Duration::from_secs(30), "the handed VRChat was never used");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let ending = Instant::now();
+        watcher.join().unwrap();
+        assert!(ending.elapsed() < Duration::from_secs(2), "the watcher ends without waiting for its next look");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `next` as the mdns-sd and system-Bonjour paths both drive it. (127.0.0.1 is no address of the local network, so

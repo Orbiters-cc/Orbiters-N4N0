@@ -24,6 +24,9 @@ use orbiters_i18n::{fill, mark, tr};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+/// The avatar gun's event stream, opened again quietly ([`super::streak::Quiet`]).
+static AVATAR_GUN_EVENTS: super::streak::Quiet = super::streak::Quiet::new("avatar gun events"); // i18n: not shown (the log)
+
 /// How often the thread looks; while desktop mode's trigger is read, faster.
 const TURN: Duration = Duration::from_millis(100);
 const TRIGGER_TURN: Duration = Duration::from_millis(33);
@@ -735,8 +738,13 @@ impl Controller {
                 }
                 true
             });
-            if let Err(e) = &result {
-                log_warn!("avatar gun events: {e:#}", e = e); // i18n: not shown (a log's line)
+            // Opened again quietly, as the other live streams (batch 1214, production 580: a warning at every end).
+            match &result {
+                Ok(true) => {
+                    AVATAR_GUN_EVENTS.answered();
+                }
+                Err(e) if !super::account::refused_credential(e) => AVATAR_GUN_EVENTS.failed(e),
+                _ => {}
             }
             ctl.avatar_gun_stream_ended(number, matches!(result, Ok(true)));
         }).or_log("a thread could not be started");

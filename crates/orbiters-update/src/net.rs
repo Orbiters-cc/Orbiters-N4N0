@@ -100,6 +100,38 @@ pub fn head(url: &str) -> anyhow::Result<(u16, Option<u64>)> {
     }
 }
 
+/// A file read whole and hashed as it comes, never kept: its HTTP status, how many bytes came (at most `most` + 1: a larger
+/// file is not read on) and their SHA-256 (lowercase hex). `cargo xtask` checks Orbiters' copies of the speech models with it
+/// before a release: the bytes served, not only the size a server says.
+pub fn digest(url: &str, most: u64) -> anyhow::Result<(u16, u64, String)> {
+    anyhow::ensure!(allowed(url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+    let response = match agent().get(url).header("Cache-Control", "no-cache").call() {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(status)) => return Ok((status, 0, String::new())),
+        Err(e) => return Err(anyhow::Error::new(e).context(url.to_string())),
+    };
+    let status = response.status().as_u16();
+    let mut reader = response.into_body().into_with_config().limit(most + 1).reader();
+    let (mut hasher, mut read, mut buf) = (Sha256::new(), 0u64, vec![0u8; 1 << 20]);
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            // Past the limit: larger than `most`, said as one byte more.
+            Err(_) if read >= most => {
+                read = most + 1;
+                break;
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context(url.to_string())),
+        };
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        read += n as u64;
+    }
+    Ok((status, read, format!("{:x}", hasher.finalize())))
+}
+
 /// A file of the feed (`relative` to it), as served; `None` when the feed has none (404). Checking it is the caller's
 /// (`cargo xtask simulate`).
 pub fn fetch_file(relative: &str) -> anyhow::Result<Option<Vec<u8>>> {

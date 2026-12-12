@@ -41,6 +41,9 @@ pub enum InstallCause {
     Http { file: String, host: String, source: Source, status: u16 },
     /// The connection failed or stopped (the next try goes on from what came).
     Network { file: String, host: String, source: Source, have: u64, expected: u64 },
+    /// The server sent nothing for a while (no answer, or the body stopped without the connection closing): the next source
+    /// is tried, and the next try goes on from what came.
+    Silent { file: String, host: String, source: Source, have: u64, expected: u64 },
     /// The pinned archive did not unpack as it should.
     Archive,
     /// Writing the models to the disk failed (`code`: the system's error number, if any).
@@ -85,6 +88,7 @@ impl crate::app_log::Plain for InstallCause {
             InstallCause::Digest { file, host, source, size } => format!("SHA-256 mismatch: {}: {size} bytes of other content", at(file, host, source)), // i18n: not shown (the log)
             InstallCause::Http { file, host, source, status } => format!("HTTP {status}: {}", at(file, host, source)), // i18n: not shown (the log)
             InstallCause::Network { file, host, source, have, expected } => format!("connection failed: {} at {have} of {expected} bytes", at(file, host, source)), // i18n: not shown (the log)
+            InstallCause::Silent { file, host, source, have, expected } => format!("server went silent: {} at {have} of {expected} bytes", at(file, host, source)), // i18n: not shown (the log)
             InstallCause::Archive => "the pinned archive did not unpack".into(), // i18n: not shown (the log)
             InstallCause::Disk { code } => format!("disk error (os {})", code.map_or("none".into(), |c| c.to_string())), // i18n: not shown (the log)
             InstallCause::Stalled => "the download stalled (nothing for a minute)".into(), // i18n: not shown (the log)
@@ -120,40 +124,108 @@ impl crate::app_log::Plain for Causes<'_> {
 /// Audio the worker works on.
 pub const SAMPLE_RATE: u32 = 16_000;
 
-/// Whether the models are complete in `models`: every file there, of its size (a cut download or a truncated copy
-/// is not installed, and the installer repairs it). The recogniser's files are whole when all four are of one set of
-/// [`ASR_SIZE_SETS`].
+/// The joiner's SHA-256 in each set of [`ASR_SIZE_SETS`] (in that order): the joiners of the two sets are of one size, so
+/// only their content tells them apart (an old joiner beside the new encoder and decoder is damaged).
+pub const ASR_JOINER_SHA256: [&str; 2] = [
+    "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+    "3164c13fc2821009440d20fcb5fdc78bff28b4db2f8d0f0b329101719c0948b3",
+];
+
+/// What the installed files must be: the VAD, and each set of the recogniser's files with its joiner's SHA-256.
+struct InstalledPins<'a> {
+    vad: Expected,
+    sets: &'a [[u64; 4]],
+    joiners: &'a [&'a str],
+}
+
+const INSTALLED_PINS: InstalledPins<'static> = InstalledPins { vad: VAD, sets: &ASR_SIZE_SETS, joiners: &ASR_JOINER_SHA256 };
+
+/// Whether the models are complete in `models`: every file there, of its size, the VAD and the recogniser's joiner of
+/// their pinned content (a cut download, a truncated copy or a file of another set is not installed, and the installer
+/// repairs it). The recogniser's files are whole when all four are of one set of [`ASR_SIZE_SETS`].
+///
+/// The first look at a file hashes it (8.4 MB in all, some 30 ms): call it off threads that must answer at once. Later
+/// looks at a file of the same size and times take the digest from memory.
 pub fn installed(models: &Path) -> bool {
     damaged(models).is_empty()
 }
 
-/// The model files missing from `models`, or not of their size.
+/// The model files missing from `models`, not of their size, or (the VAD and the joiner) not of their pinned content.
 pub fn damaged(models: &Path) -> Vec<String> {
-    damaged_against(models, VAD.size, &ASR_SIZE_SETS)
+    damaged_against(models, &INSTALLED_PINS)
 }
 
-/// [`damaged`] for the VAD's size `vad` and the recogniser's sets `sets` (the first is the pinned one).
-fn damaged_against(models: &Path, vad: u64, sets: &[[u64; 4]]) -> Vec<String> {
+/// [`installed`] by the files' sizes alone, at once (no hashing): what a start shows until [`installed`] has answered.
+pub fn installed_by_sizes(models: &Path) -> bool {
+    damaged_by_sizes(models, INSTALLED_PINS.vad.size, INSTALLED_PINS.sets).0.is_empty()
+}
+
+/// A file's SHA-256, remembered by its path, size and times (a file replaced or rewritten is hashed again).
+fn digest_of(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Key = (u64, Option<std::time::SystemTime>, Option<std::time::SystemTime>);
+    static SEEN: Mutex<Option<HashMap<PathBuf, (Key, String)>>> = Mutex::new(None);
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let key: Key = (meta.len(), meta.modified().ok(), meta.created().ok());
+    if let Some((k, digest)) = SEEN.lock().ok()?.as_ref().and_then(|m| m.get(path)) {
+        if *k == key {
+            return Some(digest.clone());
+        }
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    let digest = format!("{:x}", hasher.finalize());
+    SEEN.lock().ok()?.get_or_insert_with(HashMap::new).insert(path.to_path_buf(), (key, digest.clone()));
+    Some(digest)
+}
+
+/// [`damaged`] against `pins`.
+fn damaged_against(models: &Path, pins: &InstalledPins) -> Vec<String> {
+    let (mut out, set) = damaged_by_sizes(models, pins.vad.size, pins.sets);
+    if !out.iter().any(|f| f == VAD_FILE) && pins.vad.sha256.is_some_and(|pinned| digest_of(&models.join(VAD_FILE)).as_deref() != Some(pinned)) {
+        out.push(VAD_FILE.to_string());
+    }
+    let joiner = format!("{ASR_DIR}/{}", ASR_FILES[2]);
+    if !out.contains(&joiner) {
+        if let Some(pinned) = pins.joiners.get(set) {
+            if digest_of(&models.join(ASR_DIR).join(ASR_FILES[2])).as_deref() != Some(*pinned) {
+                out.push(joiner);
+            }
+        }
+    }
+    out
+}
+
+/// The files of `models` missing or not of their size for the VAD's size `vad` and the recogniser's sets `sets` (the first is
+/// the pinned one), and the set the recogniser's files were measured against: the one whose encoder and decoder they have
+/// (those differ between the sets), else the one they are closest to (the pinned one when as close to both).
+fn damaged_by_sizes(models: &Path, vad: u64, sets: &[[u64; 4]]) -> (Vec<String>, usize) {
     let size = |p: PathBuf| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len());
     let mut out = Vec::new();
     if size(models.join(VAD_FILE)) != Some(vad) {
         out.push(VAD_FILE.to_string());
     }
     let found: Vec<Option<u64>> = ASR_FILES.iter().map(|name| size(models.join(ASR_DIR).join(name))).collect();
-    // The set the files are closest to (the pinned one when as close to both): the files that differ from it.
     let matching = |set: &[u64; 4]| set.iter().zip(&found).filter(|(e, f)| Some(**e) == **f).count();
-    let mut closest = &sets[0];
-    for set in &sets[1..] {
-        if matching(set) > matching(closest) {
-            closest = set;
+    let generation = sets.iter().position(|set| found[0] == Some(set[0]) && found[1] == Some(set[1]));
+    let closest = generation.unwrap_or_else(|| {
+        let mut closest = 0;
+        for (i, set) in sets.iter().enumerate().skip(1) {
+            if matching(set) > matching(&sets[closest]) {
+                closest = i;
+            }
         }
-    }
-    for ((name, expected), found) in ASR_FILES.iter().zip(closest).zip(&found) {
+        closest
+    });
+    for ((name, expected), found) in ASR_FILES.iter().zip(&sets[closest]).zip(&found) {
         if *found != Some(*expected) {
             out.push(format!("{ASR_DIR}/{name}"));
         }
     }
-    out
+    (out, closest)
 }
 
 /// [`VoiceCommand::Listen`]'s `live` in lines that lack it.
@@ -266,11 +338,20 @@ pub enum VoiceEvent {
         fraction: f32,
     },
     Installed,
+    /// A model came whole from a later source after an earlier one sent other bytes than the pinned ones (`causes`, of that
+    /// earlier source): the install goes on, and the app reports it once, so a damaged copy of Orbiters' is known.
+    Recovered {
+        causes: Vec<InstallCause>,
+    },
     Error {
         message: String,
         /// Why an install failed, one cause per source tried (none for other errors, and in lines from before them).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         causes: Vec<InstallCause>,
+        /// The installed models did not load (the voice detector, or the recogniser): counted like a worker that stopped
+        /// while loading them, twice asks for a repair.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        load: bool,
     },
 }
 
@@ -321,12 +402,14 @@ mod tests {
         assert!(damaged(&dir).contains(&VAD_FILE.to_string()));
         vad.set_len(VAD.size).unwrap();
         drop(vad);
+        // Of its size, and zeros: not the pinned content either (batch 1214, Astra #3).
         let left = damaged(&dir);
-        assert_eq!(left.len(), 4);
-        assert!(left.iter().all(|f| f.starts_with(ASR_DIR)), "{left:?}");
+        assert_eq!(left.len(), 5);
+        assert!(left.contains(&VAD_FILE.to_string()) && installed_by_sizes(&dir) == false, "{left:?}");
+        assert!(damaged_by_sizes(&dir, VAD.size, &ASR_SIZE_SETS).0.iter().all(|f| f.starts_with(ASR_DIR)), "by sizes, only the recogniser's");
         // A folder where a file belongs is not one.
         std::fs::create_dir_all(dir.join(ASR_DIR).join("tokens.txt")).unwrap();
-        assert_eq!(damaged(&dir).len(), 4);
+        assert_eq!(damaged(&dir).len(), 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -376,6 +459,8 @@ mod tests {
         // Orbiters' copy is said by the model's name (its own is a hash, which a report's masking hides).
         let mirror = InstallCause::Network { file: ASR_MODEL.mirror_file.into(), host: "orbiters.cc".into(), source: Source::Mirror, have: 0, expected: 9 };
         assert_eq!(mirror.plain(), "connection failed: sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2 from orbiters.cc (mirror) at 0 of 9 bytes");
+        let silent = InstallCause::Silent { file: VAD_MODEL.mirror_file.into(), host: "orbiters.cc".into(), source: Source::Mirror, have: 5, expected: 9 };
+        assert_eq!(silent.plain(), "server went silent: silero_vad_v5.onnx from orbiters.cc (mirror) at 5 of 9 bytes");
         // The worker's line reads back as it was written.
         let line = serde_json::to_string(&both[1]).unwrap();
         assert_eq!(serde_json::from_str::<InstallCause>(&line).unwrap(), both[1]);
@@ -383,29 +468,60 @@ mod tests {
 
     #[test]
     fn either_set_of_recogniser_files_is_installed_but_never_a_mix() {
+        use sha2::{Digest, Sha256};
         let dir = std::env::temp_dir().join(format!("orbiters-voice-sets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(ASR_DIR)).unwrap();
-        // Small stand-ins for the two sets (pinned first), with the VAD of 3 bytes.
+        let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        // Small stand-ins for the two sets (pinned first): the joiners of one size and other content, as the real ones.
         let sets = [[10, 20, 30, 40], [11, 19, 30, 40]];
-        let write = |sizes: [u64; 4]| {
+        let joiners = [vec![b'n'; 30], vec![b'o'; 30]];
+        let (vad, other_vad) = (b"vad".to_vec(), b"VAD".to_vec());
+        let (vad_pin, joiner_pins) = (sha(&vad), [sha(&joiners[0]), sha(&joiners[1])]);
+        let pins = InstalledPins { vad: Expected { size: 3, sha256: Some(Box::leak(vad_pin.into_boxed_str())) }, sets: &sets, joiners: &[&joiner_pins[0], &joiner_pins[1]] };
+        let write = |sizes: [u64; 4], joiner: &[u8]| {
             for (name, size) in ASR_FILES.iter().zip(sizes) {
-                std::fs::File::create(dir.join(ASR_DIR).join(name)).unwrap().set_len(size).unwrap();
+                let path = dir.join(ASR_DIR).join(name);
+                if *name == ASR_FILES[2] {
+                    std::fs::write(&path, joiner).unwrap();
+                } else {
+                    std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+                }
             }
+            // A rewrite within the timestamps' resolution is a new file all the same.
+            std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        std::fs::File::create(dir.join(VAD_FILE)).unwrap().set_len(3).unwrap();
-        write(sets[0]);
-        assert!(damaged_against(&dir, 3, &sets).is_empty());
+        std::fs::write(dir.join(VAD_FILE), &vad).unwrap();
+        write(sets[0], &joiners[0]);
+        assert!(damaged_against(&dir, &pins).is_empty());
         // An install of before the re-export keeps its files: nothing to download again.
-        write(sets[1]);
-        assert!(damaged_against(&dir, 3, &sets).is_empty());
+        write(sets[1], &joiners[1]);
+        assert!(damaged_against(&dir, &pins).is_empty());
         // The new encoder over the old decoder is neither.
-        write([10, 19, 30, 40]);
-        let left = damaged_against(&dir, 3, &sets);
+        write([10, 19, 30, 40], &joiners[0]);
+        let left = damaged_against(&dir, &pins);
         assert_eq!(left.len(), 1, "{left:?}");
         // A cut encoder of the old set: that one file.
-        write([5, 19, 30, 40]);
-        assert_eq!(damaged_against(&dir, 3, &sets), vec![format!("{ASR_DIR}/encoder.int8.onnx")]);
+        write([5, 19, 30, 40], &joiners[1]);
+        assert_eq!(damaged_against(&dir, &pins), vec![format!("{ASR_DIR}/encoder.int8.onnx")]);
+        // Swapped joiners: the sizes say whole, the content does not (Astra #3).
+        write(sets[0], &joiners[1]);
+        assert_eq!(damaged_against(&dir, &pins), vec![format!("{ASR_DIR}/joiner.int8.onnx")]);
+        write(sets[1], &joiners[0]);
+        assert_eq!(damaged_against(&dir, &pins), vec![format!("{ASR_DIR}/joiner.int8.onnx")]);
+        assert!(damaged_by_sizes(&dir, 3, &sets).0.is_empty(), "by sizes alone it passes");
+        // A VAD of its size and other content.
+        write(sets[1], &joiners[1]);
+        std::fs::write(dir.join(VAD_FILE), &other_vad).unwrap();
+        assert_eq!(damaged_against(&dir, &pins), vec![VAD_FILE.to_string()]);
+        std::fs::write(dir.join(VAD_FILE), &vad).unwrap();
+        assert!(damaged_against(&dir, &pins).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_installed_pins_are_the_two_sets_joiners() {
+        assert_eq!(ASR_JOINER_SHA256.len(), ASR_SIZE_SETS.len());
+        assert_eq!(INSTALLED_PINS.vad, VAD);
     }
 }

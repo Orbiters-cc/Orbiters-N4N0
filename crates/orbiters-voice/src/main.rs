@@ -55,6 +55,10 @@ const MEMORY_EVERY: Duration = Duration::from_secs(30);
 const PREFIX: usize = RATE * 5 / 2;
 /// An install whose download or unpacking does not move for this long is given up (what came is kept).
 const STALL: Duration = Duration::from_secs(60);
+/// A source that sends nothing for this long (no answer to the request, or no byte of its body while the connection stays
+/// open) is left for the next one, what came kept: well under [`STALL`] (with the 20 s to connect too), so a silent mirror
+/// never ends the install before the publisher is asked. A slow line that keeps sending has no time limit.
+const SILENT: Duration = Duration::from_secs(20);
 /// The share of the progress bar the downloads take; unpacking (15 to 30 s) the rest.
 const DOWNLOAD_SHARE: f32 = 0.9;
 /// Microphone packets the capture thread may have waiting for the loop (one every 10 ms or so): more are dropped.
@@ -490,7 +494,7 @@ impl Worker {
         self.reopen_at = Some(Instant::now() + pause);
         if let Some(message) = error {
             let message = orbiters_i18n::tr!("The microphone could not be opened: {error}", error = message);
-            emit(&VoiceEvent::Error { message, causes: Vec::new() });
+            emit(&VoiceEvent::Error { message, causes: Vec::new(), load: false });
             // Whoever listened hears nothing: say so instead of waiting.
             if let Some(listen) = self.listen.take() {
                 self.held.clear();
@@ -530,7 +534,8 @@ impl Worker {
                         self.vad = Some(vad);
                         emit(&VoiceEvent::Ready { engine: "Parakeet TDT 0.6B v3 (int8, sherpa-onnx)".into() /* i18n: not shown */, load_ms: started.elapsed().as_millis() as u32 });
                     }
-                    Err(e) => emit(&VoiceEvent::Error { message: format!("{e:#}"), causes: Vec::new() }),
+                    // The voice detector did not load: the service counts it toward a repair.
+                    Err(e) => emit(&VoiceEvent::Error { message: format!("{e:#}"), causes: Vec::new(), load: true }),
                 }
                 self.models = Some(models);
                 self.mic_id = mic;
@@ -659,7 +664,7 @@ impl Worker {
                 self.recognizer = Recognizer::Unloaded;
                 emit(&VoiceEvent::Recognizer { loaded: false });
                 let message = orbiters_i18n::tr!("N4N0's speech recogniser did not load: {error}", error = e);
-                emit(&VoiceEvent::Error { message, causes: Vec::new() });
+                emit(&VoiceEvent::Error { message, causes: Vec::new(), load: true });
                 while let Some(s) = self.waiting.pop_front() {
                     if s.for_n4n0 {
                         emit(&VoiceEvent::Heard { text: String::new(), for_n4n0: true, seconds: 0.0, decode_ms: 0, listen: s.listen });
@@ -873,7 +878,7 @@ impl Worker {
                     Ok(()) => emit(&VoiceEvent::Installed),
                     Err((e, causes)) => {
                         let message = orbiters_i18n::tr!("Could not install N4N0's speech models: {error}", error = e);
-                        emit(&VoiceEvent::Error { message, causes })
+                        emit(&VoiceEvent::Error { message, causes, load: false })
                     }
                 }
                 return false;
@@ -905,6 +910,7 @@ impl Worker {
                 emit(&VoiceEvent::Error {
                     message: orbiters_i18n::tr("The download of N4N0's speech models stalled (nothing came for a minute). Try again: it goes on from where it stopped.").into(),
                     causes: vec![InstallCause::Stalled],
+                    load: false,
                 });
                 return false;
             }
@@ -1004,11 +1010,41 @@ fn file_size(p: &Path) -> Option<u64> {
 }
 
 /// A client for the models: HTTPS only (GitHub sends them on to its own storage, over HTTPS too), but for the development
-/// server's mirror on this computer. Stalls are the watchdog's business: reads have no overall time limit, a slow line may
-/// take an hour.
-fn download_agent(url: &str) -> ureq::Agent {
+/// server's mirror on this computer, which is never followed elsewhere (no redirects over plain HTTP). An answer must come
+/// within `silent`; the body's reads have no overall time limit (a slow line may take an hour), only one for each byte
+/// ([`download`]).
+fn download_agent(url: &str, silent: Duration) -> ureq::Agent {
     let local = ["http://127.0.0.1:", "http://localhost:"].iter().any(|p| url.starts_with(p));
-    ureq::Agent::config_builder().tls_config(orbiters_core::http_tls()).https_only(!local).timeout_connect(Some(Duration::from_secs(20))).build().new_agent()
+    let config = ureq::Agent::config_builder().tls_config(orbiters_core::http_tls()).https_only(!local).timeout_connect(Some(Duration::from_secs(20))).timeout_recv_response(Some(silent));
+    let config = if local { config.max_redirects(0) } else { config };
+    config.build().new_agent()
+}
+
+/// Reads `reader` on a thread of its own, in chunks (an empty one at its end), so that a read that never returns (a server
+/// silent without closing) can be left: that thread then ends when the server closes, at its next chunk (nobody takes it),
+/// or with the worker.
+fn pumped(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    let (tx, rx) = mpsc::sync_channel(4);
+    let _ = std::thread::Builder::new().name("download".into()).spawn(move || loop {
+        let mut buf = vec![0u8; 256 * 1024];
+        match reader.read(&mut buf) {
+            Ok(0) => {
+                let _ = tx.send(Ok(Vec::new()));
+                return;
+            }
+            Ok(n) => {
+                buf.truncate(n);
+                if tx.send(Ok(buf)).is_err() {
+                    return;
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        }
+    });
+    rx
 }
 
 /// Why an install failed: the causes the app reports (one per source tried) and the words shown to the person.
@@ -1030,6 +1066,12 @@ impl Failed {
     fn disk(e: std::io::Error) -> Self {
         let shown = orbiters_i18n::tr!("the models could not be written to the disk ({error}). Check that there is space free and try again.", error = e);
         Failed { causes: vec![InstallCause::Disk { code: e.raw_os_error() }], shown }
+    }
+
+    /// The same, of the system's error number `code` (lost when an error is wrapped again).
+    fn with_code(mut self, code: Option<i32>) -> Self {
+        self.causes = vec![InstallCause::Disk { code }];
+        self
     }
 }
 
@@ -1065,10 +1107,12 @@ fn shown_for(causes: &[InstallCause]) -> String {
     match causes.last() {
         Some(InstallCause::Http { status, .. }) => tr!("the download servers did not send the speech models (HTTP {status}). Try again later.", status = status),
         // Nothing came from any of them: no connection.
-        Some(InstallCause::Network { .. }) if causes.iter().all(|c| matches!(c, InstallCause::Network { have: 0, .. })) => {
+        Some(InstallCause::Network { .. } | InstallCause::Silent { .. })
+            if causes.iter().all(|c| matches!(c, InstallCause::Network { have: 0, .. } | InstallCause::Silent { have: 0, .. })) =>
+        {
             tr("the download servers could not be reached. Check the internet connection and try again.").to_string()
         }
-        Some(InstallCause::Network { have, expected, .. }) => tr!("the download stopped at {have} of {expected} bytes. Try again: it goes on from there.", have = have, expected = expected),
+        Some(InstallCause::Network { have, expected, .. } | InstallCause::Silent { have, expected, .. }) => tr!("the download stopped at {have} of {expected} bytes. Try again: it goes on from there.", have = have, expected = expected),
         _ => tr("the download failed. Try again later.").to_string(),
     }
 }
@@ -1099,16 +1143,7 @@ fn install(models: &Path, repair: bool, progress: &Progress) -> anyhow::Result<(
     if repair || damaged.iter().any(|f| f.starts_with(voice::ASR_DIR)) {
         fetch(&voice::ASR_MODEL, &mirror, &archive, progress)?;
         let unpack = models.join(format!("{}.part", voice::ASR_DIR));
-        if let Err(e) = unpack_archive(&archive, &unpack, progress) {
-            let _ = std::fs::remove_dir_all(&unpack);
-            // A whole archive of the pinned bytes that does not unpack as it should: it goes.
-            let _ = std::fs::remove_file(&archive);
-            let causes = match e.downcast_ref::<std::io::Error>() {
-                Some(io) => vec![InstallCause::Disk { code: io.raw_os_error() }],
-                None => vec![InstallCause::Archive],
-            };
-            return Err(anyhow::Error::new(Failed { causes, shown: format!("{e:#}") }));
-        }
+        unpack_or_keep(&archive, &unpack, &voice::ASR_SIZES, progress)?;
         let target = models.join(voice::ASR_DIR);
         let _ = std::fs::remove_dir_all(&target);
         orbiters_core::rename_retrying(&unpack, &target).map_err(Failed::disk)?;
@@ -1118,6 +1153,24 @@ fn install(models: &Path, repair: bool, progress: &Progress) -> anyhow::Result<(
     anyhow::ensure!(left.is_empty(), Failed { causes: vec![InstallCause::Other], shown: orbiters_i18n::tr!("the models are still incomplete ({files})", files = left.join(", ")) });
     progress.unpacking(1.0);
     Ok(())
+}
+
+/// Unpacks `archive` into `unpack` ([`unpack_archive`] for the files' `sizes`). What could not be written (a full disk) leaves
+/// no half-unpacked folder and keeps the archive, checked already: the next try unpacks it again without downloading a byte.
+/// An archive that does not unpack as it should goes.
+fn unpack_or_keep(archive: &Path, unpack: &Path, sizes: &[u64; 4], progress: &Progress) -> Result<(), Failed> {
+    let Err(e) = unpack_archive(archive, unpack, sizes, progress) else { return Ok(()) };
+    let _ = std::fs::remove_dir_all(unpack);
+    match e.chain().find_map(|c| c.downcast_ref::<std::io::Error>()) {
+        Some(io) => {
+            eprintln!("voice: unpacking stopped, the archive is kept: {io}");
+            Err(Failed::disk(std::io::Error::new(io.kind(), io.to_string())).with_code(io.raw_os_error()))
+        }
+        None => {
+            let _ = std::fs::remove_file(archive);
+            Err(Failed { causes: vec![InstallCause::Archive], shown: format!("{e:#}") })
+        }
+    }
 }
 
 /// Removes the recogniser's archive downloads in `models` other than `keep` (the pinned one's).
@@ -1136,12 +1189,25 @@ fn forget_other_archives(models: &Path, keep: &Path) {
 /// Downloads `model` into `to` from each of its sources in turn ([`voice::Model::sources`] with `mirror`) until one sends the
 /// pinned bytes. A disk that cannot be written to ends it at once; anything else goes on to the next source.
 fn fetch(model: &voice::Model, mirror: &str, to: &Path, progress: &Progress) -> anyhow::Result<()> {
+    fetch_within(model, mirror, to, progress, SILENT)
+}
+
+/// [`fetch`], each source left after `silent` without a byte.
+fn fetch_within(model: &voice::Model, mirror: &str, to: &Path, progress: &Progress, silent: Duration) -> anyhow::Result<()> {
     let mut causes = Vec::new();
     for (source, url) in model.sources(mirror) {
-        match download(&download_agent(&url), &url, source, to, model.expected, progress) {
+        // Each source has its own time: the watchdog's clock starts again with it.
+        progress.moved();
+        match download(&download_agent(&url, silent), &url, source, to, model.expected, progress, silent) {
             Ok(()) => {
                 if !causes.is_empty() {
                     eprintln!("voice: {} came from {source:?} after: {}", model.mirror_file, orbiters_core::app_log::Plain::plain(&voice::Causes(&causes)));
+                    // A source that sent other bytes than the pinned ones (Orbiters' copy damaged, or replaced): the app
+                    // reports it once, though the install goes on.
+                    let wrong = wrong_bytes(&causes);
+                    if !wrong.is_empty() {
+                        emit(&VoiceEvent::Recovered { causes: wrong });
+                    }
                 }
                 return Ok(());
             }
@@ -1157,6 +1223,11 @@ fn fetch(model: &voice::Model, mirror: &str, to: &Path, progress: &Progress) -> 
     }
     let shown = shown_for(&causes);
     Err(anyhow::Error::new(Failed { causes, shown }))
+}
+
+/// The causes of `causes` that say a source sent other bytes than the pinned ones (another size, or other content).
+fn wrong_bytes(causes: &[InstallCause]) -> Vec<InstallCause> {
+    causes.iter().filter(|c| matches!(c, InstallCause::Size { .. } | InstallCause::Digest { .. })).cloned().collect()
 }
 
 /// Where a part (HTTP 206) starts in the file, as its `Content-Range` says.
@@ -1178,7 +1249,26 @@ fn announced_size(response: &ureq::http::Response<ureq::Body>, partial: bool) ->
 /// Downloads `url` into `to` (a temporary file, kept between tries): it goes on from what `to` holds when the server
 /// allows it, and must end at `expected`. A server that says the file is of another size is left before anything of it is
 /// written; a file that turns out not to be the expected one is deleted.
-fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected: voice::Expected, progress: &Progress) -> Result<(), Failed> {
+///
+/// A source that answers nothing, or stops sending without closing, for `silent` is left (what came kept). A download that
+/// went on from an earlier part and turns out not to be the pinned file is asked once more, whole, from the same source,
+/// before that source is blamed: the earlier part may be what was wrong.
+fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected: voice::Expected, progress: &Progress, silent: Duration) -> Result<(), Failed> {
+    match download_once(agent, url, source, to, expected, progress, silent)? {
+        None => Ok(()),
+        Some(_) => {
+            eprintln!("voice: {}: other content after going on from an earlier part: asked again whole", to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            match download_once(agent, url, source, to, expected, progress, silent)? {
+                None => Ok(()),
+                Some(failed) => Err(failed),
+            }
+        }
+    }
+}
+
+/// One request of [`download`]: `Ok(Some(..))` when it went on from an earlier part and the whole is not the pinned file
+/// (deleted then: [`download`] asks again, whole), with what it would say.
+fn download_once(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected: voice::Expected, progress: &Progress, silent: Duration) -> Result<Option<Failed>, Failed> {
     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // What a report names: the model's file there (never the folder it is downloaded to) and the server.
     let file = url.rsplit('/').next().unwrap_or_default().split(['?', '#']).next().unwrap_or_default().to_string();
@@ -1224,7 +1314,15 @@ fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected:
         let shown = shown_for(std::slice::from_ref(&cause));
         Failed { causes: vec![cause], shown }
     };
+    let quiet = |have: u64| {
+        uncount();
+        let cause = InstallCause::Silent { file: file.clone(), host: host.clone(), source, have, expected: expected.size };
+        let shown = shown_for(std::slice::from_ref(&cause));
+        Failed { causes: vec![cause], shown }
+    };
     let size_mismatch = |actual: Option<u64>| InstallCause::Size { file: file.clone(), host: host.clone(), source, expected: expected.size, actual };
+    // Whether this request goes on from an earlier part (a wrong whole is then asked again: [`download`]).
+    let mut joined = false;
     if have < expected.size {
         let mut request = agent.get(url);
         if have > 0 {
@@ -1239,6 +1337,7 @@ fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected:
                     shown: orbiters_i18n::tr!("the download servers did not send the speech models (HTTP {status}). Try again later.", status = status),
                 });
             }
+            Err(ureq::Error::Timeout(_)) => return Err(quiet(have)),
             Err(_) => return Err(network(have)),
         };
         let status = response.status().as_u16();
@@ -1250,6 +1349,7 @@ fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected:
             });
         }
         let resumed = have > 0 && status == 206;
+        joined = resumed;
         // A part must start where it was asked to; one that does not cannot be joined to what came before.
         if resumed && part_start(&response) != Some(have) {
             drop(response);
@@ -1272,22 +1372,29 @@ fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected:
         let file_out = std::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(to)?;
         let mut out = std::io::BufWriter::with_capacity(1 << 20, file_out);
         // At most what is left, and a byte more to see a larger file.
-        let mut reader = response.into_body().into_with_config().limit(expected.size - have + 1).reader();
-        let mut buf = vec![0u8; 256 * 1024];
+        let chunks = pumped(response.into_body().into_with_config().limit(expected.size - have + 1).reader());
         let mut longer = false;
         loop {
-            let n = match reader.read(&mut buf) {
-                Ok(n) => n,
+            let chunk = match chunks.recv_timeout(silent) {
+                Ok(Ok(chunk)) => chunk,
                 // The body went past what is left: it is longer than the pinned file.
-                Err(_) if have >= expected.size => {
+                Ok(Err(_)) if have >= expected.size => {
                     longer = true;
                     break;
                 }
-                Err(_) => {
-                    let _ = out.flush();
+                // Cut, or silent with the connection open: what came is written and kept for the next source (a disk that
+                // cannot take it is said as such).
+                Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    out.flush()?;
                     return Err(network(have));
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    out.flush()?;
+                    eprintln!("voice: {name}: nothing came for {} s at {have} bytes", silent.as_secs());
+                    return Err(quiet(have));
+                }
             };
+            let n = chunk.len();
             if n == 0 {
                 break;
             }
@@ -1296,8 +1403,8 @@ fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected:
                 break;
             }
             have += n as u64;
-            hasher.update(&buf[..n]);
-            out.write_all(&buf[..n])?;
+            hasher.update(&chunk);
+            out.write_all(&chunk)?;
             add(n as i64);
         }
         if longer {
@@ -1321,18 +1428,19 @@ fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected:
             uncount();
             let cause = InstallCause::Digest { file: file.clone(), host: host.clone(), source, size: have };
             let shown = shown_for(std::slice::from_ref(&cause));
-            return Err(Failed { causes: vec![cause], shown });
+            let failed = Failed { causes: vec![cause], shown };
+            return if joined { Ok(Some(failed)) } else { Err(failed) };
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Unpacks the recogniser's own files from `archive` into `into`: regular files of their size, flattened, each flushed
 /// to the disk. An entry that would land outside the archive's folder, or any link, refuses the whole archive.
-fn unpack_archive(archive: &Path, into: &Path, progress: &Progress) -> anyhow::Result<()> {
+fn unpack_archive(archive: &Path, into: &Path, sizes: &[u64; 4], progress: &Progress) -> anyhow::Result<()> {
     let _ = std::fs::remove_dir_all(into);
     std::fs::create_dir_all(into)?;
-    let total: u64 = voice::ASR_SIZES.iter().sum();
+    let total: u64 = sizes.iter().sum();
     let mut written = 0u64;
     let mut found = [false; voice::ASR_FILES.len()];
     let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(std::io::BufReader::new(std::fs::File::open(archive)?)));
@@ -1355,7 +1463,7 @@ fn unpack_archive(archive: &Path, into: &Path, progress: &Progress) -> anyhow::R
         };
         let Some(index) = voice::ASR_FILES.iter().position(|f| *f == name) else { continue };
         anyhow::ensure!(kind.is_file(), "{}", orbiters_i18n::tr!("{name} is not a file in the archive", name = name));
-        let size = voice::ASR_SIZES[index];
+        let size = sizes[index];
         anyhow::ensure!(entry.size() == size, "{}", orbiters_i18n::tr!("{name} is {found} bytes in the archive, not the {size} Orbiters knows", name = name, found = entry.size(), size = size));
         anyhow::ensure!(!found[index], "{}", orbiters_i18n::tr!("{name} is twice in the archive", name = name));
         let mut file = std::fs::File::create(into.join(&name))?;
@@ -1365,6 +1473,11 @@ fn unpack_archive(archive: &Path, into: &Path, progress: &Progress) -> anyhow::R
         while left > 0 {
             let n = limited.read(&mut buf)?;
             anyhow::ensure!(n > 0, "{}", orbiters_i18n::tr!("{name} is cut short in the archive", name = name));
+            #[cfg(test)]
+            if tests::DISK_FULL.with(|full| full.get()) {
+                // ERROR_DISK_FULL, as Windows says it.
+                return Err(std::io::Error::from_raw_os_error(112).into());
+            }
             file.write_all(&buf[..n])?;
             left -= n as u64;
             written += n as u64;
@@ -1448,6 +1561,11 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Unpacking on this thread finds the disk full (a test's).
+        pub(super) static DISK_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 
     /// A worker whose microphone (capture `generation` 1) is "open", without a device: only the loop is exercised.
     fn listening_worker() -> (Worker, mpsc::Receiver<Input>) {
@@ -1676,19 +1794,19 @@ mod tests {
         let progress = Progress::new();
         let into = dir.join("out");
         let link = archive(&dir, &[(&format!("{}/encoder.int8.onnx", voice::ASR_DIR), b"", tar::EntryType::Symlink)]);
-        let e = unpack_archive(&link, &into, &progress).unwrap_err();
+        let e = unpack_archive(&link, &into, &voice::ASR_SIZES, &progress).unwrap_err();
         assert!(e.to_string().contains("link"), "{e}");
         let hard = archive(&dir, &[("tokens.txt", b"", tar::EntryType::Link)]);
-        assert!(unpack_archive(&hard, &into, &progress).unwrap_err().to_string().contains("link"));
+        assert!(unpack_archive(&hard, &into, &voice::ASR_SIZES, &progress).unwrap_err().to_string().contains("link"));
         let outside = archive(&dir, &[("../tokens.txt", b"x", tar::EntryType::Regular)]);
-        assert!(unpack_archive(&outside, &into, &progress).unwrap_err().to_string().contains("outside"));
+        assert!(unpack_archive(&outside, &into, &voice::ASR_SIZES, &progress).unwrap_err().to_string().contains("outside"));
         assert!(!dir.join("tokens.txt").exists(), "nothing was written outside");
         // A model file of another size than the one known is refused before anything of it is written.
         let small = archive(&dir, &[(&format!("{}/tokens.txt", voice::ASR_DIR), b"not the tokens", tar::EntryType::Regular)]);
-        assert!(unpack_archive(&small, &into, &progress).unwrap_err().to_string().contains("bytes"));
+        assert!(unpack_archive(&small, &into, &voice::ASR_SIZES, &progress).unwrap_err().to_string().contains("bytes"));
         // Other files of the archive (its test sounds) are left out; missing model files fail.
         let other = archive(&dir, &[(&format!("{}/test_wavs/0.wav", voice::ASR_DIR), b"RIFF", tar::EntryType::Regular)]);
-        assert!(unpack_archive(&other, &into, &progress).unwrap_err().to_string().contains("lacks"));
+        assert!(unpack_archive(&other, &into, &voice::ASR_SIZES, &progress).unwrap_err().to_string().contains("lacks"));
         assert!(!into.join("0.wav").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1759,13 +1877,13 @@ mod tests {
         std::fs::write(&part, &body[..40_000]).unwrap();
         let (url, server) = serve(body.clone(), true);
         let expected = voice::Expected { size: body.len() as u64, sha256: Some(sha256(&body)) };
-        download(&ureq::Agent::new_with_defaults(), &url, Source::Mirror, &part, expected, &Progress::new()).unwrap();
+        download(&ureq::Agent::new_with_defaults(), &url, Source::Mirror, &part, expected, &Progress::new(), SILENT).unwrap();
         assert_eq!(server.join().unwrap().as_deref(), Some("40000"), "it asked for the rest only");
         assert_eq!(std::fs::read(&part).unwrap(), body);
         // A server that sends it whole again: from the start, and still right.
         std::fs::write(&part, &body[..10]).unwrap();
         let (url, server) = serve(body.clone(), false);
-        download(&ureq::Agent::new_with_defaults(), &url, Source::Mirror, &part, expected, &Progress::new()).unwrap();
+        download(&ureq::Agent::new_with_defaults(), &url, Source::Mirror, &part, expected, &Progress::new(), SILENT).unwrap();
         server.join().unwrap();
         assert_eq!(std::fs::read(&part).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1779,14 +1897,14 @@ mod tests {
         // A server that says the file is larger than the pinned one: nothing of it is written.
         let (url, server) = serve(body.clone(), true);
         let small = voice::Expected { size: 4000, sha256: None };
-        let e = download(&ureq::Agent::new_with_defaults(), &url, Source::Upstream, &part, small, &Progress::new()).unwrap_err();
+        let e = download(&ureq::Agent::new_with_defaults(), &url, Source::Upstream, &part, small, &Progress::new(), SILENT).unwrap_err();
         server.join().unwrap();
         assert_eq!(e.causes, vec![InstallCause::Size { file: "model".into(), host: InstallCause::host_of(&url), source: Source::Upstream, expected: 4000, actual: Some(5000) }]);
         assert!(e.shown.contains("5000 bytes instead of 4000") && e.shown.contains("Update Orbiters - N4N0"), "{}", e.shown);
         assert!(!part.exists());
         // One that does not say, and sends more: cut off, deleted.
         let (url, server) = serve_as(body.clone(), true, 0, false);
-        let e = download(&ureq::Agent::new_with_defaults(), &url, Source::Upstream, &part, small, &Progress::new()).unwrap_err();
+        let e = download(&ureq::Agent::new_with_defaults(), &url, Source::Upstream, &part, small, &Progress::new(), SILENT).unwrap_err();
         server.join().unwrap();
         assert!(matches!(e.causes[..], [InstallCause::Size { actual: None, expected: 4000, .. }]), "{:?}", e.causes);
         assert!(e.shown.contains("larger than the 4000 bytes"), "{}", e.shown);
@@ -1795,7 +1913,7 @@ mod tests {
         let (url, server) = serve(body.clone(), true);
         let pinned = voice::Expected { size: 5000, sha256: Some(sha256(b"something else")) };
         let p = Progress::new();
-        let e = download(&ureq::Agent::new_with_defaults(), &url, Source::Mirror, &part, pinned, &p).unwrap_err();
+        let e = download(&ureq::Agent::new_with_defaults(), &url, Source::Mirror, &part, pinned, &p, SILENT).unwrap_err();
         server.join().unwrap();
         assert!(matches!(e.causes[..], [InstallCause::Digest { size: 5000, source: Source::Mirror, .. }]), "{:?}", e.causes);
         assert!(e.shown.contains("their content differs"), "{}", e.shown);
@@ -1872,7 +1990,7 @@ mod tests {
         let (url, server) = serve(body.clone(), true);
         let expected = voice::Expected { size: body.len() as u64, sha256: Some(sha256(&body)) };
         let p = Progress::new();
-        download(&ureq::Agent::new_with_defaults(), &url, Source::Mirror, &part, expected, &p).unwrap();
+        download(&ureq::Agent::new_with_defaults(), &url, Source::Mirror, &part, expected, &p, SILENT).unwrap();
         assert_eq!(server.join().unwrap(), None, "asked whole, from the start");
         assert_eq!(std::fs::read(&part).unwrap(), body);
         assert_eq!(p.done.load(Ordering::Relaxed), body.len() as u64);
@@ -1901,7 +2019,7 @@ mod tests {
             let _ = socket.write_all(&sent);
         });
         let expected = voice::Expected { size: body.len() as u64, sha256: Some(sha256(&body)) };
-        let e = download(&ureq::Agent::new_with_defaults(), &url, Source::Upstream, &part, expected, &Progress::new()).unwrap_err();
+        let e = download(&ureq::Agent::new_with_defaults(), &url, Source::Upstream, &part, expected, &Progress::new(), SILENT).unwrap_err();
         server.join().unwrap();
         assert!(matches!(e.causes[..], [InstallCause::Network { have: 0, .. }]), "{:?}", e.causes);
         assert!(!part.exists(), "what came before is not joined to a part of another place");
@@ -1937,13 +2055,200 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A server on this computer that takes one request and then says nothing more while the connection stays open: no
+    /// answer at all, or (`prefix`) the head of a whole `size` file and that much of `body`. It lets go when `release` is dropped.
+    fn serve_silent(body: Vec<u8>, prefix: Option<usize>) -> (String, mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/model", listener.local_addr().unwrap().port());
+        let (release, held) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap_or(0) == 1 {
+                request.push(byte[0]);
+            }
+            if let Some(prefix) = prefix {
+                let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = socket.write_all(&body[..prefix]);
+                let _ = socket.flush();
+            }
+            let _ = held.recv();
+        });
+        (url, release, server)
+    }
+
+    #[test]
+    fn a_silent_mirror_is_left_for_the_publisher_before_the_watchdog() {
+        let dir = temp("silent");
+        let part = dir.join("model.part");
+        let body: Vec<u8> = (0..60_000u32).map(|i| (i % 229) as u8).collect();
+        let silent = Duration::from_millis(800);
+        // It never answers: the publisher's copy comes, in one request, and is the pinned file.
+        let (mirror, release, held) = serve_silent(body.clone(), None);
+        let (upstream, upstream_server) = serve(body.clone(), true);
+        let model = model_of(&upstream, &body);
+        let p = Progress::new();
+        let started = Instant::now();
+        fetch_within(&model, &folder(&mirror), &part, &p, silent).unwrap();
+        assert!(started.elapsed() < STALL / 2, "left long before the watchdog: {:?}", started.elapsed());
+        assert_eq!(upstream_server.join().unwrap(), None, "one whole request to the publisher");
+        assert_eq!(std::fs::read(&part).unwrap(), body);
+        assert_eq!(p.done.load(Ordering::Relaxed), body.len() as u64);
+        assert!(p.idle_for() < STALL);
+        drop(release);
+        held.join().unwrap();
+        std::fs::remove_file(&part).unwrap();
+        // It sends a third and goes quiet with the connection open: that third is kept, the publisher sends the rest.
+        let (mirror, release, held) = serve_silent(body.clone(), Some(20_000));
+        let (upstream, upstream_server) = serve(body.clone(), true);
+        let model = model_of(&upstream, &body);
+        fetch_within(&model, &folder(&mirror), &part, &Progress::new(), silent).unwrap();
+        assert_eq!(upstream_server.join().unwrap().as_deref(), Some("20000"), "one request, for the rest only");
+        assert_eq!(std::fs::read(&part).unwrap(), body);
+        drop(release);
+        held.join().unwrap();
+        // Both silent: an error of the install (said and reported), not the watchdog's.
+        std::fs::remove_file(&part).unwrap();
+        let (mirror, release, held) = serve_silent(body.clone(), None);
+        let (upstream, release_up, held_up) = serve_silent(body.clone(), None);
+        let e = fetch_within(&model_of(&upstream, &body), &folder(&mirror), &part, &Progress::new(), silent).unwrap_err();
+        let causes = causes_of(&e);
+        assert!(matches!(causes[..], [InstallCause::Silent { source: Source::Mirror, have: 0, .. }, InstallCause::Silent { source: Source::Upstream, have: 0, .. }]), "{causes:?}");
+        // The report names the model and the source (a test's file and server are said as "another").
+        assert_eq!(orbiters_core::app_log::Plain::plain(&causes[0]), "server went silent: another file from another server (mirror) at 0 of 60000 bytes");
+        drop((release, release_up));
+        held.join().unwrap();
+        held_up.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wrong_earlier_part_is_asked_again_whole_before_the_source_is_blamed() {
+        let dir = temp("wrong-prefix");
+        let part = dir.join("model.part");
+        let body: Vec<u8> = (0..40_000u32).map(|i| (i % 227) as u8).collect();
+        std::fs::write(&part, vec![0xAAu8; 10_000]).unwrap();
+        // Two requests at most: the rest after the wrong part, then the whole.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/model", listener.local_addr().unwrap().port());
+        let sent = body.clone();
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let (mut request, mut byte) = (Vec::new(), [0u8; 1]);
+                while !request.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap_or(0) == 1 {
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8_lossy(&request).to_lowercase();
+                let from = request.lines().find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| r.trim_end_matches('-').parse::<usize>().ok());
+                asked.push(from);
+                let head = match from {
+                    Some(from) => format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{}\r\nConnection: close\r\n\r\n", sent.len() - from, sent.len() - 1, sent.len()),
+                    None => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", sent.len()),
+                };
+                let _ = socket.write_all(head.as_bytes());
+                let _ = socket.write_all(&sent[from.unwrap_or(0)..]);
+            }
+            asked
+        });
+        let expected = voice::Expected { size: body.len() as u64, sha256: Some(sha256(&body)) };
+        let p = Progress::new();
+        download(&download_agent(&url, SILENT), &url, Source::Upstream, &part, expected, &p, SILENT).unwrap();
+        assert_eq!(server.join().unwrap(), vec![Some(10_000), None], "the rest, then once whole");
+        assert_eq!(std::fs::read(&part).unwrap(), body);
+        assert_eq!(p.done.load(Ordering::Relaxed), body.len() as u64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_of_other_bytes_is_reported_though_the_publisher_saved_the_install() {
+        let dir = temp("recovered");
+        let part = dir.join("model.part");
+        let body: Vec<u8> = (0..30_000u32).map(|i| (i % 211) as u8).collect();
+        // Orbiters' copy: the pinned length, other bytes.
+        let (mirror, mirror_server) = serve(vec![3u8; body.len()], true);
+        let (upstream, upstream_server) = serve(body.clone(), true);
+        let model = model_of(&upstream, &body);
+        fetch(&model, &folder(&mirror), &part, &Progress::new()).unwrap();
+        mirror_server.join().unwrap();
+        upstream_server.join().unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), body);
+        // What the app is told once (and reports as a warning): the wrong bytes only, not a source that was merely down.
+        let causes = [
+            InstallCause::Http { file: "a".into(), host: "orbiters.cc".into(), source: Source::Mirror, status: 503 },
+            InstallCause::Digest { file: "a".into(), host: "orbiters.cc".into(), source: Source::Mirror, size: 9 },
+        ];
+        assert_eq!(wrong_bytes(&causes), vec![causes[1].clone()]);
+        let line = VoiceEvent::Recovered { causes: wrong_bytes(&causes) }.to_line();
+        assert!(line.contains("\"recovered\"") && line.contains("\"digest\""), "{line}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_disk_while_unpacking_keeps_the_checked_archive_for_a_retry_without_network() {
+        let dir = temp("disk-full");
+        let archive = dir.join("archive.part");
+        let unpack = dir.join("unpack.part");
+        let sizes = [10u64, 20, 30, 40];
+        {
+            let mut tar = tar::Builder::new(bzip2::write::BzEncoder::new(std::fs::File::create(&archive).unwrap(), bzip2::Compression::fast()));
+            for (name, size) in voice::ASR_FILES.iter().zip(sizes) {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(size);
+                header.set_mode(0o644);
+                header.set_cksum();
+                tar.append_data(&mut header, format!("{}/{name}", voice::ASR_DIR), &vec![1u8; size as usize][..]).unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        let bytes = std::fs::read(&archive).unwrap();
+        let expected = voice::Expected { size: bytes.len() as u64, sha256: Some(sha256(&bytes)) };
+        DISK_FULL.with(|full| full.set(true));
+        let e = unpack_or_keep(&archive, &unpack, &sizes, &Progress::new()).unwrap_err();
+        DISK_FULL.with(|full| full.set(false));
+        assert_eq!(e.causes, vec![InstallCause::Disk { code: Some(112) }]);
+        assert!(e.shown.contains("Check that there is space free"), "{}", e.shown);
+        assert!(!unpack.exists(), "no half-unpacked folder");
+        assert_eq!(std::fs::read(&archive).unwrap(), bytes, "the checked archive stays");
+        // The retry: nothing listens at the address, and nothing needs to.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/archive");
+        download(&download_agent(&url, SILENT), &url, Source::Mirror, &archive, expected, &Progress::new(), SILENT).unwrap();
+        unpack_or_keep(&archive, &unpack, &sizes, &Progress::new()).unwrap();
+        for (name, size) in voice::ASR_FILES.iter().zip(sizes) {
+            assert_eq!(std::fs::metadata(unpack.join(name)).unwrap().len(), size);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_development_mirror_is_never_followed_elsewhere() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/model", listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let (mut request, mut byte) = (Vec::new(), [0u8; 1]);
+            while !request.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap_or(0) == 1 {
+                request.push(byte[0]);
+            }
+            let _ = socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://example.invalid/model\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+        let dir = temp("redirect");
+        let e = download(&download_agent(&url, SILENT), &url, Source::Mirror, &dir.join("m.part"), voice::Expected { size: 5, sha256: None }, &Progress::new(), SILENT).unwrap_err();
+        server.join().unwrap();
+        assert!(matches!(e.causes[..], [InstallCause::Http { status: 302, .. }]), "{:?}", e.causes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn only_the_development_mirror_on_this_computer_may_be_plain_http() {
         // Any other address over plain HTTP is refused before a byte is asked for.
-        let agent = download_agent("http://example.invalid/model");
+        let agent = download_agent("http://example.invalid/model", SILENT);
         assert!(agent.get("http://example.invalid/model").call().is_err());
         let (url, server) = serve(vec![1, 2, 3], true);
-        assert!(download_agent(&url).get(&url).call().is_ok());
+        assert!(download_agent(&url, SILENT).get(&url).call().is_ok());
         server.join().unwrap();
     }
 }

@@ -12,9 +12,19 @@ because the worker's refusal was only shown on the page and logged as informatio
 
 - The worker downloads from Orbiters' copy first (`{update feed}/models/<file>`, the app hands the folder over in
   `ORBITERS_MODELS_MIRROR`), and from the publisher only when the publisher's bytes are the same pinned file.
-- A failed install is reported (`log_error`, with its typed cause: sizes, HTTP status, server name; never a path).
-- `cargo xtask check-models [--dev]` HEADs both addresses of each model; every `cargo xtask release` runs it first and
-  stops when Orbiters' copy is not the pinned size, and warns when the publisher drifted.
+- A failed install is reported (`log_error`, with its typed cause: sizes, HTTP status, server name; never a path). An
+  install that succeeded from the publisher after Orbiters' copy sent other bytes is reported once as a warning.
+- A source that answers nothing for 20 s, or stops sending for 20 s with the connection open, is left for the next one
+  (what came is kept); the worker's 60 s watchdog only covers what follows (unpacking).
+- `cargo xtask check-models [--dev]` reads Orbiters' copy of each model whole and checks its size and SHA-256, and HEADs
+  the publisher's; every `cargo xtask release` runs it first and stops when Orbiters' copy is not the pinned file, and
+  warns when the publisher drifted.
+- Installed models are checked by size, then the voice detector's and the recogniser's joiner's SHA-256 (the two sets'
+  joiners are of one size), off the start-up thread, remembered for the service's run by path, size and times.
+- Known, not handled: two workers driven at once on one models folder (the app runs one installer under the service's
+  lock; there is no folder lock across processes), and the moment between removing the old recogniser folder and
+  renaming the new one into place (cut there, the models show as not installed; the archive is removed only after the
+  rename, so the next install unpacks it again without downloading).
 - Installs of the files of before 2026-11-07 stay installed (`ASR_SIZE_SETS` accepts both sets, never a mix).
 
 ## The files

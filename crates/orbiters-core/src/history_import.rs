@@ -131,7 +131,8 @@ fn text_at(db: &Connection, sql: &str) -> Option<i64> {
     db.query_row(sql, [], |r| r.get::<_, Option<String>>(0)).ok().flatten().and_then(|t| crate::launcher_feed::seconds(&t))
 }
 
-/// What the database at `path` holds for `account`: a few counts and its first and last rows (no table is read through).
+/// What the database at `path` holds for `account`: a few counts and its earliest and latest times (the tools' rows are
+/// not in time order: VRCNext keeps what it took over from VRCX after its own).
 pub fn preview(src: Source, path: &Path, account: &str) -> Option<Preview> {
     let db = vrchat_accounts::open_in_place(path).or_else(|| vrchat_accounts::open_copy_with_room(path).ok())?;
     let mut p = Preview { bytes: size_with_wal(path), ..Preview::default() };
@@ -143,10 +144,10 @@ pub fn preview(src: Source, path: &Path, account: &str) -> Option<Preview> {
             for table in ["friend_events", "events", "event_players"] {
                 p.rows += scalar(&db, &format!("SELECT COUNT(*) FROM {table}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
             }
-            times.extend(text_at(&db, "SELECT timestamp FROM friend_events ORDER BY rowid LIMIT 1")); // i18n: not shown (SQL)
-            times.extend(text_at(&db, "SELECT timestamp FROM events ORDER BY rowid LIMIT 1")); // i18n: not shown (SQL)
-            times.extend(text_at(&db, "SELECT timestamp FROM friend_events ORDER BY rowid DESC LIMIT 1")); // i18n: not shown (SQL)
-            times.extend(text_at(&db, "SELECT timestamp FROM events ORDER BY rowid DESC LIMIT 1")); // i18n: not shown (SQL)
+            times.extend(text_at(&db, "SELECT MIN(timestamp) FROM friend_events")); // i18n: not shown (SQL)
+            times.extend(text_at(&db, "SELECT MIN(timestamp) FROM events")); // i18n: not shown (SQL)
+            times.extend(text_at(&db, "SELECT MAX(timestamp) FROM friend_events")); // i18n: not shown (SQL)
+            times.extend(text_at(&db, "SELECT MAX(timestamp) FROM events")); // i18n: not shown (SQL)
         }
         _ => {
             let prefix = vrchat_accounts::vrcx_table_prefix(account);
@@ -170,8 +171,8 @@ pub fn preview(src: Source, path: &Path, account: &str) -> Option<Preview> {
                 p.rows += scalar(&db, &format!("SELECT COUNT(*) FROM {table}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
             }
             for table in [feed, "gamelog_location".into()] {
-                times.extend(text_at(&db, &format!("SELECT created_at FROM {table} ORDER BY id LIMIT 1"))); // i18n: not shown (SQL)
-                times.extend(text_at(&db, &format!("SELECT created_at FROM {table} ORDER BY id DESC LIMIT 1"))); // i18n: not shown (SQL)
+                times.extend(text_at(&db, &format!("SELECT MIN(created_at) FROM {table}"))); // i18n: not shown (SQL)
+                times.extend(text_at(&db, &format!("SELECT MAX(created_at) FROM {table}"))); // i18n: not shown (SQL)
             }
         }
     }
@@ -363,7 +364,7 @@ fn preview_of(db: &Connection, src: Source, account: &str, bytes: u64) -> Previe
     let mut p = Preview { bytes, ..Preview::default() };
     let at = |sql: &str| text_at(db, sql);
     let times: Vec<i64> = match src {
-        Source::Vrcnext => [at("SELECT timestamp FROM friend_events ORDER BY rowid LIMIT 1"), at("SELECT timestamp FROM events ORDER BY rowid LIMIT 1"), at("SELECT timestamp FROM friend_events ORDER BY rowid DESC LIMIT 1"), at("SELECT timestamp FROM events ORDER BY rowid DESC LIMIT 1")] // i18n: not shown (SQL)
+        Source::Vrcnext => [at("SELECT MIN(timestamp) FROM friend_events"), at("SELECT MIN(timestamp) FROM events"), at("SELECT MAX(timestamp) FROM friend_events"), at("SELECT MAX(timestamp) FROM events")] // i18n: not shown (SQL)
             .into_iter()
             .flatten()
             .collect(),
@@ -373,7 +374,7 @@ fn preview_of(db: &Connection, src: Source, account: &str, bytes: u64) -> Previe
             [feed, "gamelog_location".to_string()]
                 .iter()
                 .filter(|_| prefix.chars().all(|c| c.is_ascii_alphanumeric()))
-                .flat_map(|t| [at(&format!("SELECT created_at FROM {t} ORDER BY id LIMIT 1")), at(&format!("SELECT created_at FROM {t} ORDER BY id DESC LIMIT 1"))]) // i18n: not shown (SQL)
+                .flat_map(|t| [at(&format!("SELECT MIN(created_at) FROM {t}")), at(&format!("SELECT MAX(created_at) FROM {t}"))]) // i18n: not shown (SQL)
                 .flatten()
                 .collect()
         }

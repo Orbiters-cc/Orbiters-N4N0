@@ -49,7 +49,7 @@ fn look(account: &str) -> (Vec<Card>, Vec<Tool>) {
             continue;
         }
         // What it holds, read again only when its size changed.
-        let key = format!("import_preview2:{}", tool.key());
+        let key = format!("import_preview3:{}", tool.key());
         let cached = hs::meta(&conn, &key).and_then(|v| serde_json::from_str::<hi::Preview>(&v).ok()).filter(|p| p.bytes == bytes);
         let Some(preview) = cached.or_else(|| {
             let p = hi::preview(tool, &path, account)?;

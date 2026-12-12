@@ -1745,6 +1745,10 @@ pub(crate) mod tests {
         s.vrchat_service = crate::controller::vrchat_service::Status { health: crate::controller::vrchat_service::Health::Minor, incidents: vec!["Login issues".into()], ..Default::default() };
         s.vrchat_cache = crate::controller::vrchat_cache::Status { state: crate::controller::vrchat_cache::State::Measured, sizes: vec![(crate::controller::vrchat_cache::Kind::Web, 4)], said: None, cleaned: false, plan: 3 };
         s.quit_all = crate::controller::quit_all::Status { state: crate::controller::quit_all::State::Over, said: Some("VRChat and SteamVR closed.".into()), ended: Some(crate::controller::quit_all::Ended::Done) };
+        s.db_import = crate::parts::db_import::Status {
+            looked: true,
+            cards: vec![crate::parts::db_import::Card { tool: crate::parts::db_import::Tool::Vrcx, state: crate::parts::db_import::CardState::Importing { done: 1, total: 2 } }],
+        };
         s.quick_clean = crate::parts::quick_clean::Status { state: crate::parts::quick_clean::State::Measured, cache_plan: 2, rows: vec![crate::parts::quick_clean::Row { id: "recordings".into(), bytes: 9, ..Default::default() }], ..Default::default() };
         s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), watched: true, ..Default::default() };
         s.vrchat_link = crate::parts::vrchat_link::Status { read: true, open: true, max: 5, ..Default::default() };

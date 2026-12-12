@@ -58,8 +58,9 @@ fn vrcx_db(path: &Path, days: i64, extra_visits: i64) {
         j.execute(params![iso(at + 60), "OnPlayerJoined", loc, KIRA, 0]).unwrap();
         j.execute(params![iso(at + 1_260), "OnPlayerLeft", loc, KIRA, 1_200_000]).unwrap();
     }
-    // Travelling between worlds: a location row with no world (not a visit).
-    l.execute(params![iso(start + 1), "traveling", "", "", 0]).unwrap();
+    // Travelling between worlds: a location row with no world (not a visit), written last but a day before the others
+    // (the tools' rows are not in time order).
+    l.execute(params![iso(start - 86_400), "traveling", "", "", 0]).unwrap();
     db.execute("INSERT INTO gamelog_video_play (created_at, video_url, video_name, location) VALUES (?1, 'https://youtu.be/abc', 'Lofi set', ?2)", params![iso(start + 100), format!("{W1}:0")]).unwrap();
 }
 
@@ -197,7 +198,7 @@ fn the_card_says_what_the_database_holds_and_comes_back_only_when_it_grew_notabl
     vrcx_db(&path, 20, 0);
     let p = preview(Source::Vrcx, &path, ME).unwrap();
     assert_eq!(p.people, 2);
-    assert_eq!(p.first_at, 1_780_000_000);
+    assert_eq!(p.first_at, 1_780_000_000 - 86_400, "the earliest time, not the first row");
     assert!(p.last_at >= 1_780_000_000 + 19 * 86_400);
     assert_eq!(p.rows, 20 * 4 + 20 * 2 + (20 + 1) + 20 * 2);
     let mut conn = fx.store();

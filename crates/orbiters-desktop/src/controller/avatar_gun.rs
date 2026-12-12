@@ -723,6 +723,7 @@ impl Controller {
         std::thread::Builder::new().name("avatar-gun-events".into()).spawn(move || {
             let url = member.api.url(&format!("{}?instance={instance}", gun::routes::EVENTS));
             log_info!("avatar gun: event stream opening"); // i18n: not shown (a log's line)
+            let opened = Instant::now();
             let still = || {
                 let mut rt = ctl.avatar_gun.locked();
                 let current = !rt.stop && rt.streaming.as_ref().is_some_and(|(n, ..)| *n == number);
@@ -746,21 +747,20 @@ impl Controller {
                 Err(e) if !super::account::refused_credential(e) => AVATAR_GUN_EVENTS.failed(e),
                 _ => {}
             }
-            ctl.avatar_gun_stream_ended(number, matches!(result, Ok(true)));
+            ctl.avatar_gun_stream_ended(number, opened.elapsed());
         }).or_log("a thread could not be started");
     }
 
-    /// The stream `number` ended, `well` or not: when the next one is tried, unless another took its place meanwhile (its
-    /// waits are its own).
-    fn avatar_gun_stream_ended(&self, number: u64, well: bool) {
+    /// The stream `number` ended after it `lived` so long: when the next one is tried (by how long it lived, Astra 1214 #4),
+    /// unless another took its place meanwhile (its waits are its own).
+    fn avatar_gun_stream_ended(&self, number: u64, lived: Duration) {
         let mut rt = self.avatar_gun.locked();
         if !rt.streaming.as_ref().is_some_and(|(n, ..)| *n == number) {
             return;
         }
         rt.streaming = None;
         rt.connected = false;
-        rt.failures = if well { 0 } else { rt.failures + 1 };
-        let pause = if well { STREAM_RETRY } else { STREAM_RETRY.saturating_mul(1 << (rt.failures - 1).min(5)).min(STREAM_RETRY_MOST) };
+        let pause = super::event_stream::retry_pause(&mut rt.failures, lived, STREAM_RETRY, STREAM_RETRY_MOST);
         rt.retry_at = Some(Instant::now() + pause);
     }
 

@@ -5,6 +5,22 @@
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
+/// Orbiters pings every 20 s: a connection that lived two pings was a healthy one.
+pub(super) const HEALTHY: Duration = Duration::from_secs(40);
+
+/// The pause before a stream is opened again, once one that lived `lived` ended, however it ended (Astra 1214 #4): whether it
+/// delivered (a comment, a line, an event, a clean end) says nothing of its health, and only says how it is logged. Ends in a
+/// row of connections shorter than [`HEALTHY`] (`short`, counted here) double the pause from `first` up to `most`; one that
+/// lived [`HEALTHY`] starts over at `first`. What a connection delivers is handed on at once all the same.
+pub(super) fn retry_pause(short: &mut u32, lived: Duration, first: Duration, most: Duration) -> Duration {
+    if lived >= HEALTHY {
+        *short = 0;
+        return first;
+    }
+    *short = short.saturating_add(1);
+    first.saturating_mul(1 << (*short - 1).min(10)).min(most)
+}
+
 /// Server-sent events, a line at a time.
 pub(super) struct Sse {
     event: String,
@@ -186,6 +202,24 @@ mod tests {
     use std::time::Instant;
 
     const MOST: usize = 256 * 1024;
+
+    /// Astra 1214 #4: a proxy that cuts each connection after a comment, a blank line or one event does not bring the
+    /// reconnects back to the shortest pause; a connection that lived two pings does, and one cut after a long healthy life
+    /// is opened again soon.
+    #[test]
+    fn short_connections_back_off_whatever_they_delivered() {
+        let (first, most) = (Duration::from_secs(2), Duration::from_secs(60));
+        let mut short = 0;
+        // Comment-only cuts, one-event resets: each lived a second.
+        let pauses: Vec<u64> = (0..8).map(|_| retry_pause(&mut short, Duration::from_secs(1), first, most).as_secs()).collect();
+        assert_eq!(pauses, [2, 4, 8, 16, 32, 60, 60, 60]);
+        // A long healthy stream, then a cut: soon again, and the count starts over.
+        assert_eq!(retry_pause(&mut short, Duration::from_secs(3600), first, most), first);
+        assert_eq!(short, 0);
+        assert_eq!(retry_pause(&mut short, Duration::from_secs(39), first, most), first);
+        assert_eq!(retry_pause(&mut short, Duration::from_secs(39), first, most), first * 2);
+        assert_eq!(retry_pause(&mut short, HEALTHY, first, most), first);
+    }
 
     #[test]
     fn server_sent_events_are_read_line_by_line() {

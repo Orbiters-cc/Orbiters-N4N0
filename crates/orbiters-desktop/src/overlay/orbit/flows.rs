@@ -988,8 +988,8 @@ fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     assert_eq!(person.panels.resting().0, 0, "nothing closed yet");
     person.around = None;
     person.turns(2);
-    // Its Stop is there only while a recording runs.
-    let quick_menu = Zone::around(Around::QuickMenu).iter().filter(|z| !z.only_while_needed()).count();
+    // Its Stop is there only while a recording runs; Quit everything always in a headset (batch 1214), never on a screen.
+    let quick_menu = Zone::around(Around::QuickMenu).iter().filter(|z| !z.only_while_needed() || person.panels.needed(**z)).count();
     assert_eq!(person.panels.resting().0, quick_menu);
     // Opened and closed again: the same ones, not more.
     person.around = Some(Around::QuickMenu);
@@ -1004,7 +1004,7 @@ fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     person.turns(3);
     person.around = None;
     person.turns(2);
-    let both = quick_menu + Zone::around(Around::Wheel).iter().filter(|z| !z.only_while_needed()).count();
+    let both = quick_menu + Zone::around(Around::Wheel).iter().filter(|z| !z.only_while_needed() || person.panels.needed(**z)).count();
     assert_eq!(person.panels.resting().0, both);
     // A part asked for at another size (the game's window resized on a desktop) is made anew, and the one kept for its zone goes.
     let mut larger = zones::in_units(Zone::WingWorlds);

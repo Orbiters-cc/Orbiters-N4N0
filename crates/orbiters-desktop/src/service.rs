@@ -1067,6 +1067,25 @@ const QUIT_LIMIT: Duration = Duration::from_secs(75);
 /// How long a program of the app has to leave once the service is done, before it is ended.
 const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 
+/// A development build's test of the report a crashed run leaves (batch 1214): `ORBITERS_TEST_CRASH_AFTER_S=<s>` raises an
+/// exception nobody handles that many seconds after the start, as a driver's access violation would. A release build never reads it.
+fn crash_for_a_test() {
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(after) = std::env::var("ORBITERS_TEST_CRASH_AFTER_S").ok().and_then(|s| s.parse::<u64>().ok()) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn RaiseException(code: u32, flags: u32, count: u32, arguments: *const usize);
+        }
+        let _ = std::thread::Builder::new().name("test-crash".into()).spawn(move || {
+            std::thread::sleep(Duration::from_secs(after));
+            log_info!("a test's crash, as asked"); // i18n: not shown (a log's line)
+            orbiters_core::app_log::flush(Duration::from_secs(1));
+            // SAFETY: the test asked for this process to end of it.
+            unsafe { RaiseException(0xC000_0005, 1, 0, std::ptr::null()) };
+        });
+    }
+}
+
 /// [`QUIT_LIMIT`]; a development build's test may shorten it (`ORBITERS_TEST_QUIT_LIMIT_S`, quit.rs).
 fn quit_limit() -> Duration {
     let asked = cfg!(debug_assertions).then(|| std::env::var("ORBITERS_TEST_QUIT_LIMIT_S").ok()?.parse::<u64>().ok()).flatten();
@@ -1433,6 +1452,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let consent = service.ctl.view().settings.diagnostics;
     orbiters_core::diagnostics::setting_applied(consent.enabled, consent.told);
     orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir());
+    crash_for_a_test();
     orbiters_core::diagnostics::send::run(orbiters_core::diagnostics::spool_dir(&orbiters_core::paths::logs_dir()));
     // The people this app knows by name now (the VRChat account, its friends): masked by name in this process's reports.
     if orbiters_core::diagnostics::reporting_build() {

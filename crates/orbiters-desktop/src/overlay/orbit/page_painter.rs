@@ -450,7 +450,12 @@ impl Painter {
     pub fn new(px: [u32; 2]) -> Self { Self::with_context(px, Canvas::new(1, 1).ctx().clone()) }
     pub fn with_context(px: [u32; 2], ctx: egui::Context) -> Self {
         let shared = Arc::new((Mutex::new(Mailbox { garbage: Vec::with_capacity(1024), ..Default::default() }), Condvar::new()));
-        Self { shared, ctx, px, started: std::sync::OnceLock::new() }
+        let painter = Self { shared, ctx, px, started: std::sync::OnceLock::new() };
+        // As before batch 1213 (a developer's switch, to measure what this saves): made at once.
+        if crate::overlay::ram_before() {
+            painter.start();
+        }
+        painter
     }
     /// Whether its thread runs (something was asked of it).
     #[cfg(test)]

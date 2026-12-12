@@ -490,6 +490,35 @@ impl Canvas {
         Self { size: egui::vec2(width as f32, height as f32) / zoom, zoom, ..Self::new(width, height) }
     }
 
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn with_shared_ctx(ctx: egui::Context, width: u32, height: u32, zoom: f32) -> Self {
+        let textures = PaintTextures::of(&ctx);
+        Self {
+            id: Self::next_id(),
+            ctx,
+            textures,
+            painter: Software::new(width, height),
+            size: egui::vec2(width as f32, height as f32) / zoom,
+            zoom,
+            restyle: None,
+            restyle_off: false,
+            ran: false,
+            gpu_behind: false,
+            #[cfg(test)]
+            direct_paints: 0,
+        }
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn release_sw_textures(&mut self) {
+        self.painter.forget_textures();
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn mark_gpu_behind(&mut self) {
+        self.gpu_behind = true;
+    }
+
     /// Of `width` x `height` pixels at `zoom` pixels a point from now on: the same interface, its textures and its look, painted whole next.
     pub fn resize(&mut self, width: u32, height: u32, zoom: f32) {
         self.painter.resize(width, height);
@@ -543,6 +572,15 @@ impl Canvas {
         // The renderer can hold the context/font lock while laying out a page.
         // Published font texture metadata is in the short-lived texture registry.
         self.textures.0.read().meta(egui::TextureId::Managed(0)).map_or(0, |m| m.size[0] * m.size[1] * 8)
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn ram_sw_stats(&self) -> (usize, usize, usize) {
+        let px_bytes = self.painter.pixels().len();
+        let imgs = self.painter.texture_images();
+        let tex_count = imgs.len();
+        let tex_bytes: usize = imgs.iter().map(|(_, img, _)| img.pixels.len() * 4).sum();
+        (px_bytes, tex_bytes, tex_count)
     }
 
     /// Runs egui layout and tessellation without invoking CPU rasterization (used by the Windows D3D11 sheet renderer).
@@ -1612,8 +1650,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
 pub(crate) const PICTURES_HOLD: usize = 24 << 20;
 
 /// A developer's switch, to measure what batch 1213 took off the overlay's memory, in the same states on the same build: with
-/// `ORBITERS_OVERLAY_RAM_BEFORE` set, the background is painted in the overlay's own process, the sheet's shaders are compiled there, and
-/// the menus beside VRChat keep the pictures' larger budget, as before. Never set by the app.
+/// `ORBITERS_OVERLAY_RAM_BEFORE` set, the background is painted in the overlay's own process, the sheet's shaders are compiled there, the
+/// page worker's thread is made at once, and the menus beside VRChat keep the pictures' larger budget, as before. Never set by the app.
 pub(crate) fn ram_before() -> bool {
     static BEFORE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *BEFORE.get_or_init(|| std::env::var_os("ORBITERS_OVERLAY_RAM_BEFORE").is_some())

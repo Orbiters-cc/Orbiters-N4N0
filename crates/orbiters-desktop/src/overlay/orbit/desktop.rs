@@ -1811,14 +1811,60 @@ impl DesktopGpuSheet {
         Ok(Self { gpu, dcomp, renderer, window: None })
     }
 
-    #[cfg_attr(not(feature = "scroll-bench"), allow(dead_code))] // the scroll bench's GPU timer
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn with_gpu(gpu: Gpu) -> Result<Self, String> {
+        let dcomp = super::dcomp::DCompDevice::new(&gpu.device)?;
+        let renderer = super::gpu_sheet::GpuSheetRenderer::new(gpu.device.clone(), gpu.context.clone())?;
+        Ok(Self { gpu, dcomp, renderer, window: None })
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn clear_all_textures(&mut self) {
+        self.hide_and_clear();
+        self.renderer.clear_all_textures();
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn renderer_mut(&mut self) -> &mut super::gpu_sheet::GpuSheetRenderer {
+        &mut self.renderer
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn render_composed_vr_style(
+        &mut self,
+        back_px: [u32; 2],
+        compose_top: u32,
+        clicks: bool,
+    ) -> Result<(), String> {
+        self.ensure_window(back_px[0], back_px[1], clicks)?;
+        let backbuf = self.window.as_ref().unwrap().backbuffer()?;
+        self.renderer.compose_vr_sheet(&backbuf, compose_top)?;
+        self.present_sheet()?;
+        Ok(())
+    }
+
+    #[cfg_attr(not(any(feature = "scroll-bench", feature = "ram-study")), allow(dead_code))] // the scroll bench's GPU timer
     pub(super) fn device(&self) -> &ID3D11Device {
         &self.gpu.device
     }
 
-    #[cfg_attr(not(feature = "scroll-bench"), allow(dead_code))] // the scroll bench's GPU timer
+    #[cfg_attr(not(any(feature = "scroll-bench", feature = "ram-study")), allow(dead_code))] // the scroll bench's GPU timer
     pub(super) fn context(&self) -> &ID3D11DeviceContext {
         &self.gpu.context
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn ram_stats(&self) -> serde_json::Value {
+        let bufs = 3;
+        let sc_bytes = self.window.as_ref().map_or(0usize, |w| {
+            let [cw, ch] = w.size();
+            (cw as usize) * (ch as usize) * 4 * bufs
+        });
+        serde_json::json!({
+            "has_window": self.window.is_some(),
+            "swapchain_est_bytes": sc_bytes,
+            "renderer": self.renderer.ram_stats(),
+        })
     }
 
     pub(super) fn window(&self) -> Option<&super::dcomp::DCompWindow> {

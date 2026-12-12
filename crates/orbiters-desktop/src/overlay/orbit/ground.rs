@@ -737,6 +737,14 @@ pub fn paint(p: &Painter, rect: Rect, radius: egui::CornerRadius, part: Rect) ->
     true
 }
 
+#[cfg(all(windows, feature = "ram-study"))]
+pub(crate) fn ram_stats() -> (usize, usize) {
+    let state = STATE.locked();
+    let count = state.made.len();
+    let bytes: usize = state.made.iter().map(|m| m.image.pixels.len() * 4).sum();
+    (count, bytes)
+}
+
 /// The same around `hole`, rounded by `hole_radius`, where what is behind shows (a world turning in a sheet). As [`crate::overlay::worlds::panel::fill_around`]
 /// paints a colour.
 pub fn paint_around(p: &Painter, rect: Rect, radius: f32, hole: Rect, hole_radius: f32, part: Rect) -> bool {

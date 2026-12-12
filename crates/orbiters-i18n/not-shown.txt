@@ -168,3 +168,7 @@ crates/orbiters-desktop/src/overlay/orbit/desktop/live.rs
 crates/orbiters-desktop/src/overlay/orbit/vr/live.rs
 # A developer's walk through a studio session in a real window (batch 1211 verification): log lines only.
 crates/orbiters-desktop/src/pages/projects/photoshoot/dev_script.rs
+# Overlay RAM study harness and counting allocator (batch 1213, behind feature `ram-study`): synthetic fixtures and CLI diagnostics only.
+crates/orbiters-desktop/src/overlay/orbit/ram_study.rs
+crates/orbiters-desktop/src/overlay/orbit/gpu_sheet_dxbc.rs
+crates/orbiters-desktop/src/ram_alloc.rs

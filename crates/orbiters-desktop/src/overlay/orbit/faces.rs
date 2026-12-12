@@ -229,6 +229,38 @@ impl Faces {
         }
     }
 
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn ram_stats(&self) -> (usize, usize) {
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        for k in self.known.values() {
+            match &k.state {
+                State::Ready(img) => {
+                    count += 1;
+                    bytes += img.pixels.len() * 4;
+                }
+                State::Loading { interim: Some(img) } => {
+                    count += 1;
+                    bytes += img.pixels.len() * 4;
+                }
+                _ => {}
+            }
+        }
+        (count, bytes)
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn ram_trim_to(&mut self, max: usize) {
+        if self.known.len() <= max {
+            return;
+        }
+        let mut by_use: Vec<(Instant, String)> = self.known.iter().map(|(u, k)| (k.used, u.clone())).collect();
+        by_use.sort();
+        for (_, user) in by_use.into_iter().take(self.known.len() - max) {
+            self.known.remove(&user);
+        }
+    }
+
     /// Bytes held (the memory budget's report).
     pub fn bytes(&self) -> usize {
         self.known

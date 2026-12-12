@@ -43,6 +43,10 @@ pub mod paint_bench;
 // The scroll bench is a developer's tool: built with `--features scroll-bench` (and in tests), never in the app people get.
 #[cfg(all(windows, any(test, feature = "scroll-bench")))]
 pub mod scroll_bench;
+// Overlay RAM attribution harness (batch 1213): built only with `--features ram-study`, never in the app people get. It drives the shipped code; it
+// switches nothing in it.
+#[cfg(all(windows, feature = "ram-study"))]
+pub mod ram_study;
 pub mod pacing;
 pub mod panels;
 pub mod pose_timer;

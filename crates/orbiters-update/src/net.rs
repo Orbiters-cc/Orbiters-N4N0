@@ -86,6 +86,20 @@ pub fn fetch_policy(key: &[u8; 32]) -> crate::channels::Fetched {
     }
 }
 
+/// What a server says of a file without sending it (a HEAD, redirects followed): its HTTP status and the size it gives.
+/// `cargo xtask` checks the speech models' copies with it before a release.
+pub fn head(url: &str) -> anyhow::Result<(u16, Option<u64>)> {
+    anyhow::ensure!(allowed(url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+    match agent().head(url).header("Cache-Control", "no-cache").call() {
+        Ok(response) => {
+            let size = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
+            Ok((response.status().as_u16(), size))
+        }
+        Err(ureq::Error::StatusCode(status)) => Ok((status, None)),
+        Err(e) => Err(anyhow::Error::new(e).context(url.to_string())),
+    }
+}
+
 /// A file of the feed (`relative` to it), as served; `None` when the feed has none (404). Checking it is the caller's
 /// (`cargo xtask simulate`).
 pub fn fetch_file(relative: &str) -> anyhow::Result<Option<Vec<u8>>> {

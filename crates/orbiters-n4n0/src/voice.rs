@@ -653,7 +653,13 @@ impl N4n0 {
                 });
                 self.notify(NoticeKind::Success, tr("N4N0 can hear now."));
             }
-            VoiceEvent::Error { message } => {
+            VoiceEvent::Error { message, causes } => {
+                if !causes.is_empty() {
+                    // The model download failed: a report says why (sizes, statuses, the server's name; never a path), so a
+                    // file replaced where it is published is known the day it happens (batch 1214: five weeks of refused
+                    // installs went unreported, the worker's words reaching the log as information only).
+                    orbiters_core::log_error!("voice: the speech models could not be installed: {causes}", causes = voice::Causes(&causes));
+                }
                 self.voice_cancel();
                 { let mut rt = self.n4n0.locked(); rt.listening = None; rt.voice.automatic = false; rt.voice.finalizing = false; rt.voice.provisional = None; rt.voice.level = 0.0; rt.voice.speech = false; }
                 self.n4n0.locked().line(N4n0Who::Error, message.clone());

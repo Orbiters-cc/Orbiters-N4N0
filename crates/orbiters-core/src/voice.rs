@@ -12,47 +12,142 @@ pub const VAD_FILE: &str = "silero_vad_v5.onnx";
 pub const ASR_DIR: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 /// The recogniser's files in its folder.
 pub const ASR_FILES: [&str; 4] = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"];
-/// Where the models come from: k2-fsa's releases of sherpa-onnx models (Silero VAD: MIT; Parakeet TDT 0.6B v3:
-/// CC-BY-4.0, NVIDIA).
-pub const VAD_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx";
-pub const ASR_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2";
+pub use crate::voice_pins::*;
 
-/// What a model file must be: its size and SHA-256 (lowercase hex), those of the release assets the installer was
-/// written against (a release tag can be changed: a file that differs is refused, and the installer says so). The
-/// SHA-256 of each download is computed while it comes and logged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Expected {
-    pub size: u64,
-    pub sha256: Option<&'static str>,
+/// The mirror's folder: [`MIRROR_VARIABLE`] when the app set it, else orbiters.cc's.
+pub fn mirror() -> String {
+    std::env::var(MIRROR_VARIABLE).ok().map(|m| m.trim().trim_end_matches('/').to_string()).filter(|m| !m.is_empty()).unwrap_or_else(|| MIRROR.into())
 }
 
-/// Silero VAD's model (one file, [`VAD_URL`]). GitHub keeps no digest of assets uploaded before mid-2025: this is the
-/// SHA-256 of the asset as downloaded on 2026-10-22 (the copy the installer had put on this computer matched).
-pub const VAD: Expected = Expected { size: 2_313_101, sha256: Some("6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396") };
-/// Parakeet's archive ([`ASR_URL`], bzip2 tar): the SHA-256 is GitHub's own digest of the release asset.
-pub const ASR_ARCHIVE: Expected = Expected { size: 487_170_055, sha256: Some("5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf") };
-/// The recogniser's files ([`ASR_FILES`], in that order) as the archive holds them.
-pub const ASR_SIZES: [u64; 4] = [652_184_281, 11_845_275, 6_355_277, 93_939];
+/// The recogniser's files ([`ASR_FILES`], in that order) as the pinned archive holds them.
+pub const ASR_SIZES: [u64; 4] = [652_282_294, 11_845_274, 6_355_277, 93_939];
+/// Every set of the recogniser's files that works, as one install holds them: the pinned archive's ([`ASR_SIZES`]), and the
+/// archive's of before 2026-11-07 (installs from then keep theirs: nothing to download again). A mix of two sets is damaged.
+pub const ASR_SIZE_SETS: [[u64; 4]; 2] = [ASR_SIZES, [652_184_281, 11_845_275, 6_355_277, 93_939]];
 /// Bytes to download, for the progress shown before the server says.
 pub const DOWNLOAD_BYTES: u64 = VAD.size + ASR_ARCHIVE.size;
+
+/// Why the models could not be installed, as the worker tells the app and the app reports it: the kind, sizes and
+/// statuses, the model's file and the server's name, never a path of the person's computer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InstallCause {
+    /// The server sends a file of another size than the pinned one (`actual`: the size it says; `None`: it did not say, and
+    /// sent more than the pinned size).
+    Size { file: String, host: String, source: Source, expected: u64, actual: Option<u64> },
+    /// The file is of its size but not the pinned bytes.
+    Digest { file: String, host: String, source: Source, size: u64 },
+    /// The server answered with an HTTP status other than the file.
+    Http { file: String, host: String, source: Source, status: u16 },
+    /// The connection failed or stopped (the next try goes on from what came).
+    Network { file: String, host: String, source: Source, have: u64, expected: u64 },
+    /// The pinned archive did not unpack as it should.
+    Archive,
+    /// Writing the models to the disk failed (`code`: the system's error number, if any).
+    Disk { code: Option<i32> },
+    /// Nothing came for a minute: the worker gave up (the next try goes on from what came).
+    Stalled,
+    /// Something else went wrong (its words are not reported).
+    Other,
+}
+
+impl InstallCause {
+    /// The server's name in `url` (no path, no query).
+    pub fn host_of(url: &str) -> String {
+        let rest = url.split_once("://").map_or(url, |(_, r)| r);
+        rest.split(['/', '?', '#']).next().unwrap_or_default().rsplit('@').next().unwrap_or_default().to_ascii_lowercase()
+    }
+}
+
+/// The servers a report may name; any other is "another server" (an address set for a test may be anyone's).
+const KNOWN_HOSTS: [&str; 6] = ["orbiters.cc", "127.0.0.1:4100", "localhost:4100", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
+/// The files a report may name.
+const KNOWN_FILES: [&str; 4] = [VAD_FILE, "silero_vad_v5-6b99cbfd.onnx", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8-1495e91b.tar.bz2"];
+
+fn known(text: &str, list: &[&'static str], other: &'static str) -> &'static str {
+    list.iter().copied().find(|k| *k == text).unwrap_or(other)
+}
+
+/// What the log and a report say: known names and numbers only.
+impl crate::app_log::Plain for InstallCause {
+    fn plain(&self) -> String {
+        let at = |file: &str, host: &str, source: &Source| {
+            let source = match source { Source::Mirror => "mirror", Source::Upstream => "upstream" };
+            format!("{} from {} ({source})", known(file, &KNOWN_FILES, "another file"), known(host, &KNOWN_HOSTS, "another server"))
+        };
+        match self {
+            InstallCause::Size { file, host, source, expected, actual } => {
+                let actual = actual.map_or_else(|| format!("more than {expected}"), |a| a.to_string());
+                format!("size mismatch: {}: {actual} bytes, {expected} pinned", at(file, host, source))
+            }
+            InstallCause::Digest { file, host, source, size } => format!("SHA-256 mismatch: {}: {size} bytes of other content", at(file, host, source)),
+            InstallCause::Http { file, host, source, status } => format!("HTTP {status}: {}", at(file, host, source)),
+            InstallCause::Network { file, host, source, have, expected } => format!("connection failed: {} at {have} of {expected} bytes", at(file, host, source)),
+            InstallCause::Archive => "the pinned archive did not unpack".into(),
+            InstallCause::Disk { code } => format!("disk error (os {})", code.map_or("none".into(), |c| c.to_string())),
+            InstallCause::Stalled => "the download stalled (nothing for a minute)".into(),
+            InstallCause::Other => "an unexpected error".into(),
+        }
+    }
+}
+
+impl std::fmt::Display for InstallCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::app_log::Plain::plain(self))
+    }
+}
+
+/// Several causes (each source tried), as one line.
+pub struct Causes<'a>(pub &'a [InstallCause]);
+
+impl std::fmt::Display for Causes<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::app_log::Plain::plain(self))
+    }
+}
+
+impl crate::app_log::Plain for Causes<'_> {
+    fn plain(&self) -> String {
+        if self.0.is_empty() {
+            return "no cause given".into();
+        }
+        self.0.iter().map(crate::app_log::Plain::plain).collect::<Vec<_>>().join("; then ")
+    }
+}
+
 /// Audio the worker works on.
 pub const SAMPLE_RATE: u32 = 16_000;
 
 /// Whether the models are complete in `models`: every file there, of its size (a cut download or a truncated copy
-/// is not installed, and the installer repairs it).
+/// is not installed, and the installer repairs it). The recogniser's files are whole when all four are of one set of
+/// [`ASR_SIZE_SETS`].
 pub fn installed(models: &Path) -> bool {
     damaged(models).is_empty()
 }
 
 /// The model files missing from `models`, or not of their size.
 pub fn damaged(models: &Path) -> Vec<String> {
+    damaged_against(models, VAD.size, &ASR_SIZE_SETS)
+}
+
+/// [`damaged`] for the VAD's size `vad` and the recogniser's sets `sets` (the first is the pinned one).
+fn damaged_against(models: &Path, vad: u64, sets: &[[u64; 4]]) -> Vec<String> {
     let size = |p: PathBuf| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len());
     let mut out = Vec::new();
-    if size(models.join(VAD_FILE)) != Some(VAD.size) {
+    if size(models.join(VAD_FILE)) != Some(vad) {
         out.push(VAD_FILE.to_string());
     }
-    for (name, expected) in ASR_FILES.iter().zip(ASR_SIZES) {
-        if size(models.join(ASR_DIR).join(name)) != Some(expected) {
+    let found: Vec<Option<u64>> = ASR_FILES.iter().map(|name| size(models.join(ASR_DIR).join(name))).collect();
+    // The set the files are closest to (the pinned one when as close to both): the files that differ from it.
+    let matching = |set: &[u64; 4]| set.iter().zip(&found).filter(|(e, f)| Some(**e) == **f).count();
+    let mut closest = &sets[0];
+    for set in &sets[1..] {
+        if matching(set) > matching(closest) {
+            closest = set;
+        }
+    }
+    for ((name, expected), found) in ASR_FILES.iter().zip(closest).zip(&found) {
+        if *found != Some(*expected) {
             out.push(format!("{ASR_DIR}/{name}"));
         }
     }
@@ -171,6 +266,9 @@ pub enum VoiceEvent {
     Installed,
     Error {
         message: String,
+        /// Why an install failed, one cause per source tried (none for other errors, and in lines from before them).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        causes: Vec<InstallCause>,
     },
 }
 
@@ -227,6 +325,82 @@ mod tests {
         // A folder where a file belongs is not one.
         std::fs::create_dir_all(dir.join(ASR_DIR).join("tokens.txt")).unwrap();
         assert_eq!(damaged(&dir).len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pins_are_the_archive_checked_on_2026_12_12_and_its_copy_is_named_after_it() {
+        // GitHub's digest of the asset k2-fsa put up on 2026-11-07 (the one of before, 487,170,055 bytes, is gone).
+        assert_eq!(ASR_ARCHIVE, Expected { size: 487_211_443, sha256: Some("1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9") });
+        assert_eq!(ASR_SIZES, [652_282_294, 11_845_274, 6_355_277, 93_939]);
+        assert_eq!(ASR_SIZE_SETS[0], ASR_SIZES);
+        assert_eq!(ASR_SIZE_SETS[1], [652_184_281, 11_845_275, 6_355_277, 93_939]);
+        assert_eq!(VAD, Expected { size: 2_313_101, sha256: Some("6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396") });
+        for model in MODELS {
+            let pinned = model.expected.sha256.expect("every model is pinned by its SHA-256");
+            // A new pin is a new file in the mirror: a copy once served never changes under an installed app.
+            assert!(model.mirror_file.contains(&pinned[..8]), "{} is not named after {pinned}", model.mirror_file);
+        }
+        assert_eq!(DOWNLOAD_BYTES, 2_313_101 + 487_211_443);
+    }
+
+    #[test]
+    fn orbiters_copy_comes_first_then_the_publisher() {
+        let [(first, mirror), (second, upstream)] = ASR_MODEL.sources("http://127.0.0.1:4100/downloads/desktop/models/");
+        assert_eq!((first, second), (Source::Mirror, Source::Upstream));
+        assert_eq!(mirror, "http://127.0.0.1:4100/downloads/desktop/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8-1495e91b.tar.bz2");
+        assert_eq!(upstream, ASR_URL);
+        assert_eq!(VAD_MODEL.sources(MIRROR)[0].1, "https://orbiters.cc/downloads/desktop/models/silero_vad_v5-6b99cbfd.onnx");
+    }
+
+    #[test]
+    fn a_cause_says_sizes_and_known_servers_only() {
+        use crate::app_log::Plain;
+        let cause = InstallCause::Size {
+            file: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2".into(),
+            host: InstallCause::host_of("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/x.tar.bz2"),
+            source: Source::Upstream,
+            expected: 487_211_443,
+            actual: Some(487_170_055),
+        };
+        let said = cause.plain();
+        assert_eq!(said, "size mismatch: sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2 from github.com (upstream): 487170055 bytes, 487211443 pinned");
+        // A server or file set for a test (or anything else) is never named.
+        let odd = InstallCause::Http { file: r"C:\Users\someone\x".into(), host: InstallCause::host_of("https://user:pw@someone.example/x?y"), source: Source::Mirror, status: 404 };
+        assert_eq!(odd.plain(), "HTTP 404: another file from another server (mirror)");
+        assert_eq!(InstallCause::host_of("http://127.0.0.1:4100/downloads/desktop/models/a"), "127.0.0.1:4100");
+        let both = [odd, cause];
+        assert!(Causes(&both).plain().contains("; then size mismatch"));
+        // The worker's line reads back as it was written.
+        let line = serde_json::to_string(&both[1]).unwrap();
+        assert_eq!(serde_json::from_str::<InstallCause>(&line).unwrap(), both[1]);
+    }
+
+    #[test]
+    fn either_set_of_recogniser_files_is_installed_but_never_a_mix() {
+        let dir = std::env::temp_dir().join(format!("orbiters-voice-sets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(ASR_DIR)).unwrap();
+        // Small stand-ins for the two sets (pinned first), with the VAD of 3 bytes.
+        let sets = [[10, 20, 30, 40], [11, 19, 30, 40]];
+        let write = |sizes: [u64; 4]| {
+            for (name, size) in ASR_FILES.iter().zip(sizes) {
+                std::fs::File::create(dir.join(ASR_DIR).join(name)).unwrap().set_len(size).unwrap();
+            }
+        };
+        std::fs::File::create(dir.join(VAD_FILE)).unwrap().set_len(3).unwrap();
+        write(sets[0]);
+        assert!(damaged_against(&dir, 3, &sets).is_empty());
+        // An install of before the re-export keeps its files: nothing to download again.
+        write(sets[1]);
+        assert!(damaged_against(&dir, 3, &sets).is_empty());
+        // The new encoder over the old decoder is neither.
+        write([10, 19, 30, 40]);
+        let left = damaged_against(&dir, 3, &sets);
+        assert_eq!(left.len(), 1, "{left:?}");
+        // A cut encoder of the old set: that one file.
+        write([5, 19, 30, 40]);
+        assert_eq!(damaged_against(&dir, 3, &sets), vec![format!("{ASR_DIR}/encoder.int8.onnx")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

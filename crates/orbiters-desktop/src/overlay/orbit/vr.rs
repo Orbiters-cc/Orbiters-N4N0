@@ -1375,16 +1375,10 @@ pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, h
     if matches!(placed.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraFramingPicker) {
         return camera_top_plane(camera).camera_quad_facing(&on_camera_top(*placed), head);
     }
+    let _ = eyes;
     match hand.filter(|_| on_the_hand(placed.zone)) {
-        Some(hand) => {
-            let mut q = hand.camera_quad(placed);
-            if let Some(eyes) = eyes {
-                // A changing mount can also be the source of a new flight.
-                // Certify its visible endpoint with the same two eyes as its path.
-                q.transform = PicturePath::new(camera, eyes, &q).clear_pose(q.transform);
-            }
-            q
-        },
+        // Rigid on the hand's plane, as laid for that hand (batch 1213): never moved one by one out of the picture's view.
+        Some(hand) => hand.camera_quad(placed),
         None if placed.zone == Zone::CameraCaption => level_caption(placed, camera, head),
         None => camera.camera_quad_facing(placed, head),
     }
@@ -1483,7 +1477,11 @@ use flight_path::PicturePath;
 #[allow(clippy::too_many_arguments)]
 fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit: f32, jelly: &mut HashMap<Zone, Jelly>, flights: &mut HashMap<Zone, Flight>, seconds: f32, dt: f32, aim: Aimed, over_panel: bool, picture: Option<(&Plane, [V3; 2])>) -> Placing {
     if let Some(flight) = flights.get(&zone) {
-        let path = picture.map(|(p, eyes)| PicturePath::new(p, eyes, quad));
+        // A flight from or to a place in the picture's view (the hand's layout held in front of it: batch 1213 lays it as the hand puts it)
+        // goes straight: kept clear on the way, the button would jump off its start or into its place at the end.
+        let path = picture
+            .map(|(p, eyes)| PicturePath::new(p, eyes, quad))
+            .filter(|path| path.beyond(&flight.from) && (over_panel || path.beyond(&quad.transform)));
         match flight.pose_around(&quad.transform, seconds, path.as_ref().map(|p| (p, placed))) {
             Some(pose) => return Placing::At(path.as_ref().map_or(pose, |p| p.clear_pose(pose))),
             None => {
@@ -1496,6 +1494,11 @@ fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit:
     }
     // The round button pointed at comes up to meet the laser (its side facing the eyes is +Z).
     let target = if aim.lifted == Some(zone) { space::offset(&quad.transform, [0.0, 0.0, LIFT_M]) } else { quad.transform };
+    if !over_panel {
+        // Above a hand: rigid with it, every button on no spring of its own (batch 1213: the layout never deforms as the hand moves).
+        jelly.remove(&zone);
+        return if aim.lifted == Some(zone) { Placing::At(target) } else { Placing::Room };
+    }
     let c = placed.rect.center();
     let soft = (c.x.hypot(c.y - zones::CAMERA_CLUSTER_FOOT) * unit / 0.25).min(1.0);
     let state = jelly.entry(zone).or_insert_with(|| Jelly::at(&target));
@@ -1506,7 +1509,9 @@ fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit:
     state.step(&target, soft, character(zone, seconds), dt);
     let held = state.hold(&target, aim.firm);
     let pose = if over_panel { above_the_panel(&held, &quad.transform, placed, unit) } else { held };
-    if let Some((panel, eyes)) = picture {
+    // Over the camera, kept out of its picture as seen; above a hand, where the hand puts them (batch 1213: no button of the hand's layout
+    // moves on its own).
+    if let Some((panel, eyes)) = picture.filter(|_| over_panel) {
         let path = PicturePath::new(panel, eyes, quad);
         return Placing::At(path.clear_pose(pose));
     }
@@ -2001,6 +2006,11 @@ pub const MEASURE_FOR: Duration = Duration::from_millis(2500);
 /// How long it is read at most: a measure that comes after the tools showed at the guess still lays them right, lying or held (batch 1129 J:
 /// Enzo takes the camera about a second after it opens).
 pub const LOOK_FOR: Duration = Duration::from_secs(8);
+/// With N4N0's camera marks on the avatar worn, how long the tools wait at an opening for the marks to place them on VRChat's panel before they
+/// show where the opening's fit lays them (batch 1213, the owner: "when spawning the camera the overlay position is a bit off right out of the
+/// gate"): his nightly.48 openings laid them 17 to 35 mm and about 5° off, which only a reading of the marks put right. A reading takes about
+/// 0.15 to 0.6 s from the marks being asked for (his presses: 146 to 563 ms).
+pub const SPAWN_MARKS_FOR: Duration = Duration::from_millis(1200);
 
 /// One opening's measuring of the panel by the picture (Request 18, batch 1129 J).
 #[derive(Clone, Debug, Default)]
@@ -2021,6 +2031,11 @@ pub struct Measuring {
     /// Sightings turned into corrections.
     pub correcting: super::camera_reckon::Correcting,
     pub measured: bool,
+    /// The avatar worn has N4N0's camera marks and the eyes' pictures can be read: the marks are read at the opening and the tools wait for
+    /// them ([`SPAWN_MARKS_FOR`] at most), so that they first show on VRChat's panel, not at the fit's guess (batch 1213).
+    pub awaiting_marks: bool,
+    /// The tools showed at this opening: a reading after that eases them over; before, they appear where it put them.
+    pub shown_once: bool,
 }
 
 impl Measuring {
@@ -2036,7 +2051,24 @@ impl Measuring {
     /// Whether the tools show: laid by a kept fit, measured now, waited [`MEASURE_FOR`], or the panel taken by a hand (no more measuring then), or
     /// the picture cannot be read.
     pub fn shown(&self, taken: bool, unreadable: bool) -> bool {
-        self.kept || self.measured || taken || unreadable || self.opened.is_some_and(|at| at.elapsed() >= MEASURE_FOR)
+        self.shown_at(Instant::now(), taken, unreadable)
+    }
+
+    /// [`Self::shown`] at `now`. With the marks awaited, a fit kept for the avatar does not show them at once: the marks do, or
+    /// [`SPAWN_MARKS_FOR`].
+    pub fn shown_at(&self, now: Instant, taken: bool, unreadable: bool) -> bool {
+        let waited = if self.awaiting_marks { SPAWN_MARKS_FOR } else { MEASURE_FOR };
+        (self.kept && !self.awaiting_marks) || self.measured || taken || unreadable || self.opened.is_some_and(|at| now.saturating_duration_since(at) >= waited)
+    }
+
+    /// The marks are read for this opening's first placing now: the tools wait for it.
+    pub fn reading_marks(&self, now: Instant) -> bool {
+        self.awaiting_marks && !self.measured && self.opened.is_some_and(|at| now.saturating_duration_since(at) < SPAWN_MARKS_FOR)
+    }
+
+    /// The opening's own reading of the marks runs (the keeper's, as after a release): [`super::camera_reposition::AFTER_RELEASE`] from it.
+    pub fn spawn_window(&self, now: Instant) -> bool {
+        self.awaiting_marks && self.opened.is_some_and(|at| now.saturating_duration_since(at) < super::camera_reposition::AFTER_RELEASE)
     }
 }
 
@@ -2283,14 +2315,16 @@ impl OrbitVr {
                 let own = found.is_some_and(|(_, from)| from != FitFrom::Latest) && wrist.is_some();
                 let panel = self.camera_reckon.open_fitted(&head, &left, wrist.as_ref(), &fit);
                 let by_person = own && found.is_some_and(|(_, from)| from == FitFrom::Person);
-                self.camera_measuring = Measuring { opened: Some(Instant::now()), wrist, head: Some(head), kept: own, by_person, avatar: avatar.map(str::to_string), ..Default::default() };
+                // N4N0's marks on the avatar worn, and the eyes' pictures readable: the opening is read by them (batch 1213).
+                let awaiting_marks = self.camera_worn_marks && !self.tune.camera_use_window && steamvr.compositor().is_ok();
+                self.camera_measuring = Measuring { opened: Some(Instant::now()), wrist, head: Some(head), kept: own, by_person, avatar: avatar.map(str::to_string), awaiting_marks, ..Default::default() };
                 let how = match found.map(|(_, from)| from) {
                     Some(FitFrom::Person) => "by the person's lining up for this avatar", // i18n: not shown (diagnostics)
                     Some(FitFrom::Picture) => "by the picture's measure for this avatar", // i18n: not shown (diagnostics)
                     Some(FitFrom::Latest) => "by the latest measure (another avatar), to be measured by the picture", // i18n: not shown (diagnostics)
                     None => "by the guess, to be measured by the picture", // i18n: not shown (diagnostics)
                 };
-                super::super::vr_log::line(&format!("camera reckon: opened by the left hand ({}), {how} {fit:?}, panel {panel:?}", if wrist.is_some() { "VRChat's wrist" } else { "controller" })); // i18n: not shown (diagnostics)
+                super::super::vr_log::line(&format!("camera reckon: opened by the left hand ({}), {how} {fit:?}, panel {panel:?}{}", if wrist.is_some() { "VRChat's wrist" } else { "controller" }, if awaiting_marks { ", N4N0's marks read before the tools show" } else { "" })); // i18n: not shown (diagnostics)
                 self.camera_session.event(Instant::now(), if by_person { "opened_lined_up" } else if wrist.is_some() { "opened_wrist" } else { "opened_controller" }, None, None); // i18n: not shown (a record's field)
             }
         }
@@ -2386,6 +2420,12 @@ impl OrbitVr {
             let unreadable = self.camera_watch.as_ref().is_some_and(|watch| watch.problem().is_some());
             self.camera_measuring.shown(self.camera_reckon.taken_since_open(), unreadable)
         });
+        if shown.is_some() && !self.camera_measuring.shown_once {
+            self.camera_measuring.shown_once = true;
+            if let Some(opened) = self.camera_measuring.opened.filter(|_| self.camera_measuring.awaiting_marks) {
+                super::super::vr_log::line(&format!("camera reckon: the tools show {} ms after the opening, {}", opened.elapsed().as_millis(), if self.camera_measuring.measured { "placed by N4N0's marks" } else { "no reading of the marks yet: at the fit's place" })); // i18n: not shown (diagnostics)
+            }
+        }
         if crate::flight::on() {
             crate::flight::push(crate::flight::Rec::Camera(crate::flight::Camera {
                 t: crate::flight::now(), hands, grips, held: self.camera_reckon.held_hand().map(|h| h as u8),
@@ -2500,7 +2540,8 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("camera reposition: the lab says a press shows our markers: {show}")); // i18n: not shown (diagnostics)
         }
         let holder = self.camera_reckon.held_hand();
-        let grab_window = self.camera_grab_reposition && self.camera_grab_window.active(now, holder.is_some());
+        // The opening is read as a release is (batch 1213): the tools first show on VRChat's panel, whatever Reposition on grab says.
+        let grab_window = (self.camera_grab_reposition && self.camera_grab_window.active(now, holder.is_some())) || self.camera_measuring.spawn_window(now);
         let unit_now = self.camera_reckon.unit();
         // The predicted avatar marks guide burst scheduling and the manual reader's choice of crop.
         let marks_in_view = |at: &Matrix34| {
@@ -2772,7 +2813,10 @@ impl OrbitVr {
         }
         rp::PATTERN_UP.store(false, std::sync::atomic::Ordering::Relaxed);
         // Kept on the panel by N4N0's marks while the camera's Translate or QR code page is up.
-        let keeping = (self.camera_keep_wanted || self.camera_keep_lab || (grab_window && self.camera_keep_offered))
+        // The opening's reading runs before the tools show (batch 1213): offered then by the opening itself (`awaiting_marks` needs the eyes'
+        // pictures readable), not by the tools shown.
+        let spawn_offered = self.camera_measuring.reading_marks(now) && !self.camera_lining;
+        let keeping = (self.camera_keep_wanted || self.camera_keep_lab || (grab_window && (self.camera_keep_offered || spawn_offered)))
             && !self.camera_capture_busy && !self.panels.lining_up() && marks && frame.is_some() && eyes_now.is_some();
         if keeping != self.camera_keeping {
             self.camera_keeping = keeping;
@@ -2917,8 +2961,9 @@ impl OrbitVr {
                 self.camera_resync.repositioned();
                 self.camera_blend = None;
                 self.camera_measuring.measured = true;
-                self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&room), &at), rp::KEEP_EASE));
-                super::super::vr_log::line(&format!("camera keeper: put back on VRChat's panel by {by:?}, {:.1} mm and {:.2}° off ({} puts)", by_m * 1000.0, deg, self.camera_keeper.puts)); // i18n: not shown (diagnostics)
+                // Not shown yet at this opening (its marks awaited): they first appear where the marks put them, no ease from the guess.
+                self.camera_reposition_ease = self.camera_measuring.shown_once.then(|| (now, super::camera_reckon::then(&super::camera_reckon::undone(&room), &at), rp::KEEP_EASE));
+                super::super::vr_log::line(&format!("camera keeper: put back on VRChat's panel by {by:?}, {:.1} mm and {:.2}° off ({} puts){}", by_m * 1000.0, deg, self.camera_keeper.puts, if self.camera_measuring.shown_once { "" } else { ", before the tools showed at this opening" })); // i18n: not shown (diagnostics)
                 if sandbox {
                     let line = serde_json::json!({ "ns": orbiters_core::clock::now_ns(), "kept": true, "by_mm": by_m * 1000.0, "deg": deg, "held": held, "before": at.m, "after": room.m, "method": format!("{by:?}"), "look_ms": self.camera_looker.as_ref().map(|l| l.cost()) });
                     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(orbiters_core::paths::logs_dir().join("camera-reposition.jsonl")) {
@@ -4060,7 +4105,6 @@ pub struct OrbitVr {
     camera_jelly: HashMap<Zone, Jelly>,
     /// A laser on the cluster: its springs held, the pointed round button lifted (batch 1207).
     camera_aimed: Aimed,
-    camera_mount_side: Option<flight_path::Mount>,
     /// The cluster's part each hand pointed at last frame: it stays pointed a little past its cell (one logical unit of boundary hysteresis).
     cluster_held: [Option<(Zone, super::Action)>; 2],
     camera_plane_now: Option<Plane>,
@@ -4279,7 +4323,6 @@ impl OrbitVr {
             jelly: HashMap::new(),
             camera_jelly: HashMap::new(),
             camera_aimed: Aimed::default(),
-            camera_mount_side: None,
             cluster_held: [None; 2],
             camera_plane_now: None,
             camera_tools_were: None,
@@ -4950,17 +4993,13 @@ impl OrbitVr {
         let eye_positions = if self.camera_plane_now.is_none() { None } else {
             Some([vr::compositor::Eye::Left, vr::compositor::Eye::Right].map(|eye| space::position(&space::compose(&head, &cx.steamvr.eye_to_head(eye)))))
         };
-        let old_dock = self.camera_mount_side.map(|m| m.dock);
+        // One layout per hand, rigid above it (batch 1213, the owner: "the layout changes depending on the position of my hand ... it's
+        // horrible to have the buttons jump everywhere"): no dock chosen by where the hand is against the camera's picture, no button pushed
+        // out of the picture's view on its own.
         let hand_plane: Option<Plane> = tools_on.hand().zip(self.camera_plane_now).and_then(|(hand, camera)| {
             let device = devices[hand]?;
-            let plane = camera_hand_plane(&poses[device as usize].device_to_absolute, &head, camera.unit)?;
-            Some(flight_path::hand_mount(plane, &camera, eye_positions?, &places, &mut self.camera_mount_side))
+            camera_hand_plane(&poses[device as usize].device_to_absolute, &head, camera.unit)
         });
-        if hand_plane.is_none() { self.camera_mount_side = None; }
-        if old_dock.zip(self.camera_mount_side).is_some_and(|(old,m)| old != m.dock)
-            && !cx.snap.settings.reduce_motion {
-            self.camera_flights = flights_for(&self.camera_parts_seen, now.duration_since(self.born).as_secs_f32());
-        }
         // What the camera's tiles say lines up on their side; they say where the camera is not seen yet; the column stands off by what the fit is unsure of.
         // "Finding" only until a look placed them: a width measured by one eye is enough to stand beside it.
         self.panels.camera_tracking(self.camera_side == camera_track::Side::Right,self.camera_watch.is_some() && self.camera_panel_seen_ns.is_none());
@@ -5018,6 +5057,8 @@ impl OrbitVr {
         let shown = self.camera_reposition.shown(now);
         let shown = super::camera_reposition::shown_with_marks(shown, cx.snap.worn_marks);
         self.panels.camera_reposition_state(reposition_offered.then_some(shown));
+        // While N4N0's marks are read and nothing has yet placed the tools on VRChat's panel at this opening, the framing guide draws no dim:
+        // its clear spots round the marks stand on our copy, which may then be centimetres off (batch 1213: the dim hid the marks).
         // The QR code mode from its turning on, while it looks for a code (Astra 2026-12-06: only its decoded page asked for keeping, so the
         // camera carried while the code was looked for was not kept).
         let qr_looking = !matches!(cx.snap.camera_tools.qr, crate::controller::camera_tools::Qr::Off);
@@ -5042,7 +5083,8 @@ impl OrbitVr {
         // Beside VRChat's Quick Menu, none of the camera's parts lies over it or our side tiles (batch 1206): a part that would steps away until the
         // camera or the menu moves off.
         if let (true, Some(camera), Some(menu_plane)) = (camera_too, self.camera_plane_now, self.plane) {
-            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || !over_the_quick_menu(&camera_part_quad(p, &camera, hand_plane.as_ref(), &head, eye_positions), &menu_plane));
+            // Above a hand, the hand's layout stays whole (batch 1213): the hand is moved off the menu, not its buttons one by one.
+            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || (hand_plane.is_some() && on_the_hand(p.zone)) || !over_the_quick_menu(&camera_part_quad(p, &camera, hand_plane.as_ref(), &head, eye_positions), &menu_plane));
         }
         // Explicit standalone request (watch or menu shortcut) leaves hidden mode before layout.
         if standalone && !self.standalone.homed {
@@ -8048,6 +8090,32 @@ mod tests {
     /// The flight recorder keeps a session (sandbox 2026-12-06): written once a second, the parts line (~1.8 KB with the cluster's 18 parts)
     /// was 82 % of `vr-test.log`, which then rotated every ~9 minutes with the camera open, and only one old log is kept. Outside the sandbox an
     /// hour with the camera open (a landing a minute on top) stays under a quarter of the log.
+    /// Batch 1213, item 2 (the owner: "when spawning the camera the overlay position is a bit off right out of the gate"): with N4N0's camera
+    /// marks on the avatar worn, an opening reads them before the tools show, even where a fit kept for the avatar would have shown them at
+    /// once at its guess (his nightly.48 openings: 17 to 35 mm and about 5° off); they show as soon as the marks placed them, at once when a hand
+    /// takes the camera, and never later than [`SPAWN_MARKS_FOR`]. The reading runs as after a release ([`camera_reposition::AFTER_RELEASE`]).
+    #[test]
+    fn an_opening_with_n4n0_s_marks_shows_the_tools_where_the_marks_put_them() {
+        use super::super::camera_reposition::AFTER_RELEASE;
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        // Without the marks: as before, a kept fit shows them at once.
+        let plain = Measuring { opened: Some(t), kept: true, ..Default::default() };
+        assert!(plain.shown_at(t, false, false) && !plain.reading_marks(t) && !plain.spawn_window(t));
+        // With them: not at the guess.
+        let marks = Measuring { opened: Some(t), kept: true, awaiting_marks: true, ..Default::default() };
+        assert!(!marks.shown_at(t + ms(300), false, false), "shown at the fit's guess while the marks are read");
+        assert!(marks.reading_marks(t + ms(300)) && marks.spawn_window(t + ms(300)));
+        // Placed by them: shown, and the reading goes on to the end of its window.
+        let placed = Measuring { measured: true, ..marks.clone() };
+        assert!(placed.shown_at(t + ms(300), false, false) && !placed.reading_marks(t + ms(300)) && placed.spawn_window(t + ms(2900)));
+        // Taken by a hand meanwhile: at once. No reading: never later than SPAWN_MARKS_FOR.
+        assert!(marks.shown_at(t + ms(100), true, false));
+        assert!(!marks.shown_at(t + SPAWN_MARKS_FOR - ms(1), false, false) && marks.shown_at(t + SPAWN_MARKS_FOR, false, false));
+        assert!(!marks.spawn_window(t + AFTER_RELEASE));
+        assert!(SPAWN_MARKS_FOR < MEASURE_FOR && AFTER_RELEASE >= Duration::from_secs(3));
+    }
+
     #[test]
     fn the_parts_line_leaves_the_flight_recorder_its_session() {
         let line = 1_800u64;
@@ -8093,7 +8161,8 @@ mod tests {
                 for (zone, target) in &after {
                     let placed = camera_places(false, to).into_iter().find(|p| p.zone == *zone).unwrap();
                     let flying = flights.contains_key(zone);
-                    let place = camera_placing(*zone, &placed, target, true, camera.unit, &mut jelly, &mut flights, now, dt, Aimed::default(), true, Some((&camera, eyes)));
+                    // Over the camera's panel only when the tools go back to it: on a hand they lie rigid on it (batch 1213).
+                    let place = camera_placing(*zone, &placed, target, true, camera.unit, &mut jelly, &mut flights, now, dt, Aimed::default(), to == CameraToolsOn::Camera, Some((&camera, eyes)));
                     let at = match place {
                         Placing::At(m) => space::position(&m),
                         Placing::Room => space::position(&target.transform),

@@ -953,6 +953,13 @@ def unblock_sandbox(config):
     config['driver_orbiters_sandbox'] = {'enable': True}
     return config
 
+def new_text(log, mark):
+    """What `log` gained past byte `mark`; all of it if it is shorter (SteamVR rotated it to a .previous file)."""
+    with open(log,'rb') as f:
+        size=f.seek(0,2)
+        f.seek(mark if size>=mark else 0)
+        return f.read().decode('utf-8',errors='replace')
+
 def driver_verdict(text):
     """The sandbox driver's fate in one SteamVR start's vrserver.txt: 'blocked' (Safe Mode), 'loaded', or None (not yet said)."""
     if "Can't load forced driver orbiters_sandbox" in text or 'Not loading driver orbiters_sandbox because it was blocked' in text:
@@ -1314,13 +1321,15 @@ class Session:
         gets our own SteamVR stopped, the session's settings unblocked, and one more start; twice blocked: a plain error."""
         log=log or STEAM/'logs/vrserver.txt'
         for attempt in (1,2):
-            began=time.time()
+            # vrserver.txt is appended to across starts (one file from 03:08 to 03:24 on 2026-12-12): only what this start writes
+            # after `mark` counts. Reading the whole file judged eight good starts by an old "Can't load" line and killed them.
+            try:mark=log.stat().st_size
+            except OSError:mark=0
             proc=subprocess.Popen([str(RUNTIME/'bin/win64/vrstartup.exe')], creationflags=subprocess.CREATE_NO_WINDOW)
             verdict=None;end=time.monotonic()+wait_s
             while verdict is None and time.monotonic()<end:
                 time.sleep(1)
-                try:
-                    if log.stat().st_mtime>=began-1:verdict=driver_verdict(log.read_text(encoding='utf-8',errors='replace'))
+                try:verdict=driver_verdict(new_text(log,mark))
                 except OSError:pass
             self.eac.write('steamvr_driver',attempt=attempt,verdict=verdict)
             if verdict!='blocked':return proc

@@ -89,13 +89,16 @@ class SafeModeTests(unittest.TestCase):
         self.assertEqual(got['steamvr']['forcedDriver'],'orbiters_sandbox')
         self.assertEqual(got['driver_pico'],{'blocked_by_safe_mode':True})   # the owner's own block is not ours to touch
 
-    def run_start(self,logs):
-        """start_steamvr with each SteamVR start writing the next of `logs` to vrserver.txt."""
+    def run_start(self,logs,earlier=''):
+        """start_steamvr with each SteamVR start APPENDING the next of `logs` to vrserver.txt (it keeps one file across starts),
+        which holds `earlier` before the first."""
         folder=Path(tempfile.mkdtemp());log=folder/'vrserver.txt';settings=folder/'steamvr.vrsettings'
         settings.write_text(json.dumps({'driver_orbiters_sandbox':{'blocked_by_safe_mode':True,'enable':True}}))
+        log.write_text(earlier)
         starts=[]
         def popen(*a,**k):
-            log.write_text(logs[len(starts)]);starts.append(a[0]);return 'proc'
+            with open(log,'a') as f:f.write(logs[len(starts)])
+            starts.append(a[0]);return 'proc'
         s=sandbox.Session.__new__(sandbox.Session)
         s.eac=type('E',(),{'write':lambda self,*a,**k:None})()
         with patch.object(sandbox.subprocess,'Popen',popen),patch.object(sandbox,'SETTINGS',settings),\
@@ -108,6 +111,11 @@ class SafeModeTests(unittest.TestCase):
         self.assertEqual(got,'proc')
         self.assertEqual(len(starts),2)
         self.assertEqual(settings['driver_orbiters_sandbox'],{'enable':True})
+
+    def test_an_earlier_start_s_block_in_the_same_log_does_not_count(self):
+        # 2026-12-12 03:19-03:24: the 03:08 line judged eight good starts "blocked"; each was killed (SteamVR's critical error).
+        got,starts,_=self.run_start([self.LOADED],earlier=self.BLOCKED)
+        self.assertEqual((got,len(starts)),('proc',1))
 
     def test_a_clean_start_is_started_once(self):
         got,starts,_=self.run_start([self.LOADED])

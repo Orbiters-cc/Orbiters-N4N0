@@ -787,6 +787,7 @@ pub mod world_favorites;
 pub mod vrchat_service;
 pub mod vrchat_cache;
 pub mod quick_clean;
+pub mod db_import;
 pub mod notify_sounds;
 pub mod vrchat_link;
 pub mod cleanable;

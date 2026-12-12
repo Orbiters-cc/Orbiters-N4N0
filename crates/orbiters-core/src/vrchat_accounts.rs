@@ -174,26 +174,48 @@ fn sqlite_uri(path: &Path, immutable: bool) -> String {
     encoded
 }
 
+/// A file's length and modification time (none: not there).
+fn stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
+/// Copies the database and its write-ahead log into `snap` as one state: retried while the app changes either during the
+/// copy (a checkpoint between the two copies would lose rows), failed if a copy fails or they never hold still.
+fn copy_still(path: &Path, snap: &Path) -> bool {
+    let wal = with_suffix(path, "-wal");
+    for _ in 0..4 {
+        let before = (stamp(path), stamp(&wal));
+        let mut ok = std::fs::copy(path, snap).is_ok();
+        let _ = std::fs::remove_file(with_suffix(snap, "-wal"));
+        let _ = std::fs::remove_file(with_suffix(snap, "-shm"));
+        if ok && before.1.is_some() {
+            ok = std::fs::copy(&wal, with_suffix(snap, "-wal")).is_ok();
+        }
+        if ok && (stamp(path), stamp(&wal)) == before {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    false
+}
+
 fn open_snapshot(path: &Path) -> Option<ReadOnlyDb> {
     let name = path.file_name()?.to_string_lossy().into_owned();
     let dir = std::env::temp_dir().join(format!("orbiters-vrcx-ro-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).ok()?;
     let snap = dir.join(&name);
-    if std::fs::copy(path, &snap).is_err() {
+    if !copy_still(path, &snap) {
         let _ = std::fs::remove_dir_all(&dir);
         return None;
     }
-    // Copy WAL/SHM sidecars if present so recent uncommitted WAL frames are visible in the snapshot.
-    for suffix in ["-wal", "-shm"] {
-        let mut src = path.as_os_str().to_owned();
-        src.push(suffix);
-        let src = PathBuf::from(src);
-        if src.is_file() {
-            let mut dst = snap.as_os_str().to_owned();
-            dst.push(suffix);
-            let _ = std::fs::copy(&src, PathBuf::from(dst));
-        }
-    }
+    let had_wal = with_suffix(&snap, "-wal").is_file();
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if let Ok(conn) = Connection::open_with_flags(&snap, flags) {
         configure_readonly(&conn);
@@ -201,11 +223,10 @@ fn open_snapshot(path: &Path) -> Option<ReadOnlyDb> {
             return Some(ReadOnlyDb { conn, snapshot_dir: Some(dir) });
         }
     }
-    // If WAL sidecars were inconsistent during copy, remove them from the snapshot and open immutable.
-    for suffix in ["-wal", "-shm"] {
-        let mut dst = snap.as_os_str().to_owned();
-        dst.push(suffix);
-        let _ = std::fs::remove_file(PathBuf::from(dst));
+    if had_wal {
+        // Read without its log, the copy would lack the rows the log holds: no copy rather than a partial one.
+        let _ = std::fs::remove_dir_all(&dir);
+        return None;
     }
     let uri = sqlite_uri(&snap, true);
     match Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI) {
@@ -227,17 +248,36 @@ fn open_snapshot(path: &Path) -> Option<ReadOnlyDb> {
 }
 
 pub(crate) fn open(path: &Path) -> Option<ReadOnlyDb> {
+    open_in_place(path).or_else(|| open_snapshot(path))
+}
+
+/// [`open`] without the copy: the database read where it is, or nothing when its app holds it so that it cannot be read.
+pub(crate) fn open_in_place(path: &Path) -> Option<ReadOnlyDb> {
     if !path.is_file() {
         return None;
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if let Ok(conn) = Connection::open_with_flags(path, flags) {
-        configure_readonly(&conn);
-        if readable_schema(&conn) {
-            return Some(ReadOnlyDb { conn, snapshot_dir: None });
-        }
+    let conn = Connection::open_with_flags(path, flags).ok()?;
+    configure_readonly(&conn);
+    readable_schema(&conn).then_some(ReadOnlyDb { conn, snapshot_dir: None })
+}
+
+/// [`open`]'s copy, for a database its app holds: made only with room for it and 2 GB more on the drive of the
+/// temporary folder (AGENTS.md's disk rule); `Err` says why not.
+pub(crate) fn open_copy_with_room(path: &Path) -> Result<ReadOnlyDb, &'static str> {
+    let size: u64 = ["", "-wal"]
+        .iter()
+        .map(|suffix| {
+            let mut p = path.as_os_str().to_owned();
+            p.push(suffix);
+            std::fs::metadata(PathBuf::from(p)).map_or(0, |m| m.len())
+        })
+        .sum();
+    let free = crate::disk::free_space(&std::env::temp_dir()).unwrap_or(0);
+    if free < size + (2u64 << 30) {
+        return Err("not enough free space for a copy"); // i18n: not shown (the log)
     }
-    open_snapshot(path)
+    open_snapshot(path).ok_or("the copy could not be read") // i18n: not shown (the log)
 }
 
 /// The folder these apps keep their own in: none of the person's where the app's folders were given (a test, a harness).

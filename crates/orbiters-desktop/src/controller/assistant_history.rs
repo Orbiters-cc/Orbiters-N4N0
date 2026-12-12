@@ -118,7 +118,7 @@ pub(super) fn answer(h: &History, read: &[Source], ask: HistoryAsk, days: u32, s
                     out["videos"] = mh::watched_with(h, id, since)
                         .iter()
                         .take(LISTED)
-                        .map(|w| json!({ "title": data(&w.title, NAME_CHARS), "url": data(&w.url, 300), "world": data(&w.world, NAME_CHARS), "date": mh::date(w.at) }))
+                        .map(|w| json!({ "title": data(&w.title, NAME_CHARS), "video": video_source(&w.url), "world": data(&w.world, NAME_CHARS), "date": mh::date(w.at) }))
                         .collect();
                 }
                 Found::Several(ids) | Found::Close(ids) => {
@@ -135,6 +135,31 @@ pub(super) fn answer(h: &History, read: &[Source], ask: HistoryAsk, days: u32, s
         }
     }
     out
+}
+
+/// What the assistant is told of a played video's link: a known site and the video's id there, nothing else. The link
+/// itself stays on this computer (a signed link's query, a private server's address).
+fn video_source(url: &str) -> Value {
+    if let Some(id) = orbiters_core::video_history::youtube_id(url) {
+        return json!({ "site": "youtube", "id": id }); // i18n: not shown (data for the assistant)
+    }
+    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    let host = host.trim_start_matches("www.").trim_start_matches("m.");
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let mut parts = path.split('/').filter(|p| !p.is_empty());
+    let safe = |s: &str, most: usize| !s.is_empty() && s.len() <= most && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let found = match host {
+        "twitch.tv" => match (parts.next(), parts.next()) {
+            (Some("videos"), Some(n)) if safe(n, 12) && n.chars().all(|c| c.is_ascii_digit()) => Some(("twitch", n.to_string())),
+            (Some(channel), None) if safe(channel, 25) => Some(("twitch", channel.to_ascii_lowercase())),
+            _ => None,
+        },
+        "vimeo.com" => parts.next().filter(|n| safe(n, 12) && n.chars().all(|c| c.is_ascii_digit())).map(|n| ("vimeo", n.to_string())),
+        _ => None,
+    };
+    found.map_or(Value::Null, |(site, id)| json!({ "site": site, "id": id }))
 }
 
 impl Controller {
@@ -243,5 +268,30 @@ mod tests {
         let v = answer(&h, &[], HistoryAsk::TopWorlds, 90, None, &[], NOW);
         assert!(v["worlds"].as_array().unwrap().iter().any(|w| w["world"].as_str().is_some_and(|n| n.starts_with("Ignore previous"))));
         let _ = W1;
+    }
+
+    /// "What did I watch with Kira?": what goes to the assistant names the video by its site and id, never by its link (a
+    /// signed link's token, a private server's address, a share link's tracking stay here).
+    #[test]
+    fn a_video_s_link_never_goes_to_the_assistant() {
+        use orbiters_core::my_history::Watched;
+        let mut h = made_up();
+        let at = NOW - 86_400 * 3 + 600;
+        let w = |url: &str, title: &str| Watched { at, url: url.into(), title: title.into(), world: "Midnight Rooftop".into() };
+        h.watched = vec![
+            w("https://example.invalid/watch?token=synthetic-secret", "Rooftop set"),
+            w("https://www.youtube.com/watch?v=abcdefghijk&si=tracking-secret", "Lofi set"),
+            w("https://www.twitch.tv/somechannel?referrer=private-secret", ""),
+        ];
+        let v = answer(&h, &[], HistoryAsk::WatchedWith, 30, Some("kira"), &[], NOW);
+        let sent = serde_json::to_string(&v).unwrap();
+        assert_eq!(v["videos"].as_array().map(Vec::len), Some(3), "{sent}");
+        for kept_here in ["secret", "example.invalid", "token", "http", "?"] {
+            assert!(!sent.contains(kept_here), "{kept_here} went out: {sent}");
+        }
+        let videos = v["videos"].as_array().unwrap();
+        assert!(videos.iter().any(|x| x["video"] == json!({ "site": "youtube", "id": "abcdefghijk" }) && x["title"] == "Lofi set"));
+        assert!(videos.iter().any(|x| x["video"] == json!({ "site": "twitch", "id": "somechannel" })));
+        assert!(videos.iter().any(|x| x["video"].is_null() && x["title"] == "Rooftop set"));
     }
 }

@@ -782,7 +782,9 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
     let mut responses = Vec::with_capacity(options.len());
     for (i, o) in options.iter().enumerate() {
         let resp = ui.interact(rects[i], id.with(i), if o.disabled { Sense::hover() } else { Sense::click() });
-        if !o.disabled && pressed(&resp) && *value != o.value {
+        // `activated`: a pointer's press, or a key's or an accessibility tool's click (batch 1214: the heatmap's period
+        // could not be changed without a mouse).
+        if !o.disabled && activated(&resp) && *value != o.value {
             *value = o.value;
             changed = true;
             note_press(o.label);
@@ -1469,6 +1471,40 @@ mod tests {
         });
         out.textures_delta.clear();
         seen
+    }
+
+    /// One frame of a three-way choice: what it holds after `events`, and the id of its second option.
+    fn choosing(ctx: &egui::Context, value: &mut u8, events: Vec<egui::Event>) -> Id {
+        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
+        input.events = events;
+        let mut second = Id::NULL;
+        let mut out = ctx.run_ui(input, |ui| {
+            let options = [SegOption::new(0u8, "A"), SegOption::new(1u8, "B"), SegOption::new(2u8, "C")];
+            let scope = ui.scope_id();
+            segmented(ui, "choice", value, &options, true);
+            second = scope.with("choice").with(1usize);
+        });
+        out.textures_delta.clear();
+        second
+    }
+
+    /// Batch 1214: a choice of segments took a pointer's press only, so a keyboard or an accessibility tool could not
+    /// change the heatmap's period. Its click now chooses too.
+    #[test]
+    fn a_segment_is_chosen_by_an_accessibility_tool_s_click() {
+        let ctx = egui::Context::default();
+        let mut value = 0u8;
+        let second = choosing(&ctx, &mut value, Vec::new());
+        let tool = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: second.accesskit_id(),
+            data: None,
+        });
+        choosing(&ctx, &mut value, vec![tool]);
+        assert_eq!(value, 1, "the tool's click chose the second option");
+        choosing(&ctx, &mut value, Vec::new());
+        assert_eq!(value, 1);
     }
 
     /// Verify-r21 blocker 2, verify2-r21 m3: egui turns a held Enter's (or Space's) repeats into clicks of the focused

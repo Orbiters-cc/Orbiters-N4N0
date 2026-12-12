@@ -376,6 +376,58 @@ pub fn vrcnext_history(db: &rusqlite::Connection, person: &str, most: usize) -> 
     rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, false, Seen::VrcNext)).collect()
 }
 
+/// Every person's places in VRCX's or VRCX-0's logs for the account whose tables start with `prefix` (Home's import,
+/// batch 1214): [`vrcx_history_for`] for everyone at once, with no limit.
+pub fn vrcx_places_all(db: &rusqlite::Connection, account: Option<&str>, prefix: &str, seen: Seen) -> Vec<(String, Visit)> {
+    let mut out = Vec::new();
+    if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return out;
+    }
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
+    let gps = format!("SELECT user_id, created_at, location, world_name FROM \"{prefix}_feed_gps\""); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&gps) {
+        if let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, text(r, 3)?))) {
+            out.extend(rows.flatten().filter_map(|(who, at, location, world)| Some((who, visit_of(&at, &location, &world, false, seen)?))));
+        }
+    }
+    // A world's name by instance: the newest the location log has (the per-person read asks it row by row).
+    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if let Ok(mut q) = db.prepare("SELECT location, world_name FROM gamelog_location ORDER BY id") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?))) {
+            names.extend(rows.flatten());
+        }
+    }
+    let owner_filter = if let Some(acct) = account.filter(|_| crate::vrchat_accounts::table_has_column(db, "gamelog_join_leave", "owner_id")) {
+        match crate::vrchat_accounts::vrcx_owner_row_id(db, acct) {
+            Some(id) => format!(" AND owner_id IN (0, {id})"), // i18n: not shown (SQL)
+            None => " AND owner_id = 0".to_string(),           // i18n: not shown (SQL)
+        }
+    } else {
+        String::new()
+    };
+    let joins = format!("SELECT user_id, created_at, location FROM gamelog_join_leave WHERE type = 'OnPlayerJoined'{owner_filter}"); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&joins) {
+        if let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
+            for (who, at, location) in rows.flatten() {
+                let world = names.get(&location).map_or("", String::as_str);
+                if let Some(v) = visit_of(&at, &location, world, true, seen) {
+                    out.push((who, v));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every person's places in VRCNext's log (Home's import): [`vrcnext_history`] for everyone at once.
+pub fn vrcnext_places_all(db: &rusqlite::Connection) -> Vec<(String, Visit)> {
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
+    let sql = "SELECT friend_id, timestamp, location, world_name FROM friend_events WHERE type = 'friend_gps'"; // i18n: not shown (SQL)
+    let Ok(mut q) = db.prepare(sql) else { return Vec::new() };
+    let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, text(r, 3)?))) else { return Vec::new() };
+    rows.flatten().filter_map(|(who, at, location, world)| Some((who, visit_of(&at, &location, &world, false, Seen::VrcNext)?))).collect()
+}
+
 /// The videos seen together with someone: what the app saw in the room, and the video history's plays in a world and at a
 /// time where a visit together was (`together`: those visits; a play counts when it started or last played within three
 /// hours after one began). Newest first, the same showing once.
@@ -412,26 +464,36 @@ pub struct Read {
 pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
     let mut out = Vec::new();
     let mut read = Read::default();
+    use crate::history_store::Source as Stored;
     let prefix = crate::vrchat_accounts::vrcx_table_prefix(account);
+    // A recorder imported into the account's own history (batch 1214) is read from there, never from its database again.
+    let store = crate::history_import::reader(account);
+    let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
     for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
-        if let Some(db) = crate::vrchat_accounts::open(&path) {
-            let seen = match variant {
-                crate::vrchat_accounts::VrcxVariant::Vrcx0 => {
-                    read.vrcx0 = true;
-                    Seen::Vrcx0
-                }
-                crate::vrchat_accounts::VrcxVariant::Vrcx => {
-                    read.vrcx = true;
-                    Seen::Vrcx
-                }
-            };
-            out.extend(vrcx_history_for(&db, Some(account), &prefix, person, HISTORY_MOST, seen));
+        let (seen, stored) = match variant {
+            crate::vrchat_accounts::VrcxVariant::Vrcx0 => (Seen::Vrcx0, Stored::Vrcx0),
+            crate::vrchat_accounts::VrcxVariant::Vrcx => (Seen::Vrcx, Stored::Vrcx),
+        };
+        let visits = if let Some(conn) = imported(stored) {
+            crate::history_import::places(conn, stored, person, HISTORY_MOST)
+        } else if let Some(db) = crate::vrchat_accounts::open(&path) {
+            vrcx_history_for(&db, Some(account), &prefix, person, HISTORY_MOST, seen)
+        } else {
+            continue;
+        };
+        match seen {
+            Seen::Vrcx0 => read.vrcx0 = true,
+            _ => read.vrcx = true,
         }
+        out.extend(visits);
     }
     if let Some(dir) = crate::vrchat_accounts::vrcnext_dir() {
         let theirs = crate::vrchat_accounts::vrcnext_account(&dir);
         if theirs.as_deref().is_none_or(|a| a == account) {
-            if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
+            if let Some(conn) = imported(Stored::Vrcnext) {
+                out.extend(crate::history_import::places(conn, Stored::Vrcnext, person, HISTORY_MOST));
+                read.vrcnext = true;
+            } else if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
                 out.extend(vrcnext_history(&db, person, HISTORY_MOST));
                 read.vrcnext = true;
             }

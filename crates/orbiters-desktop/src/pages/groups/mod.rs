@@ -333,6 +333,9 @@ pub struct State {
     pub(crate) jobs: Jobs,
     pub(crate) pictures: Pictures,
     pub(crate) discovery: Discovery,
+    /// Tries of the list made by themselves after a failure that passes (see [`retry_in`]); none after a read that worked
+    /// or a press of Read again.
+    pub(crate) discover_tries: u8,
     /// When a card that could not be read may be asked for again (J8).
     hydrate_again: HashMap<String, f64>,
     /// A group's page, open in Home's place.
@@ -387,6 +390,7 @@ impl Default for State {
             jobs: Jobs::default(),
             pictures: Pictures::default(),
             discovery: Discovery::default(),
+            discover_tries: 0,
             hydrate_again: HashMap::new(),
             open: None,
             studio: None,
@@ -630,6 +634,7 @@ impl State {
                         }
                     }
                     self.discovery = Discovery::Ready(cards, anim::time(ctx));
+                    self.discover_tries = 0;
                 }
                 // What shows stays when it could not be read again: the next try as after any.
                 (Kind::Discover, Reply::Failed(f)) => match &mut self.discovery {
@@ -1077,6 +1082,25 @@ fn changed_text(parts: &[(bool, &str)]) -> String {
     )
 }
 
+/// How many times the list of groups is read again by itself after a failure that passes.
+const DISCOVER_RETRIES: u8 = 3;
+
+/// When a failed read of the list of groups is tried again by itself (seconds after it failed): soon, and less soon each time,
+/// for what passes (no answer in time, VRChat unreachable, an answer that could not be read, the session still being
+/// restored, every read slot taken), after the wait VRChat asks for; at the next due read for the rest (a role refused, the account changed).
+pub(crate) fn retry_in(f: Failure, tries: u8) -> Option<f64> {
+    if tries >= DISCOVER_RETRIES {
+        return None;
+    }
+    match f {
+        Failure::TimedOut | Failure::SignedOut | Failure::Offline | Failure::Lost | Failure::Api(GroupFailure::Unavailable | GroupFailure::BadAnswer) => Some(10.0 * f64::from(1u16 << tries)),
+        Failure::Api(GroupFailure::RateLimited(s)) => Some(s as f64 + 1.0),
+        // Every read slot taken by the reads before it: they end within their own wait, so soon.
+        Failure::Busy => Some(3.0 * f64::from(1u16 << tries)),
+        _ => None,
+    }
+}
+
 /// A failure in the person's words (local codes only: VRChat's own are [`refused_text`]'s).
 pub(crate) fn failure_text(f: Failure) -> String {
     match f {
@@ -1111,6 +1135,7 @@ pub(crate) fn failure_text(f: Failure) -> String {
         Failure::Offline => tr("The Orbiters service could not be reached: nothing was sent."),
         Failure::NotHere => tr("Only the Orbiters window can do this."),
         Failure::TooLarge => tr("The picture is too large: 10 MB at most."),
+        Failure::TimedOut => tr("VRChat did not answer in time."),
     }
     .to_string()
 }
@@ -1466,10 +1491,16 @@ pub fn home_section(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let now = anim::time(&ctx);
     let due = match &state.discovery {
         Discovery::Idle => true,
-        Discovery::Ready(_, at) | Discovery::Failed(_, at) => now - at > READ_AGAIN,
+        Discovery::Ready(_, at) => now - at > READ_AGAIN,
+        Discovery::Failed(f, at) => now - at > retry_in(*f, state.discover_tries).unwrap_or(READ_AGAIN),
         Discovery::Loading => false,
     };
     if due && !state.staged && !state.held {
+        if let Discovery::Failed(f, _) = &state.discovery {
+            if retry_in(*f, state.discover_tries).is_some() {
+                state.discover_tries += 1;
+            }
+        }
         if !matches!(state.discovery, Discovery::Ready(..)) {
             state.discovery = Discovery::Loading;
         }
@@ -1519,20 +1550,36 @@ pub fn home_section(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 state.jobs.ask(&ctx, cx.ctl, &scope, Kind::Hydrate, Request::Hydrate { ids: unnamed });
             }
         }
-        Discovery::Failed(f, _) => {
-            let f = *f;
+        // Asked and not answered yet: said so, never an empty space for as long as VRChat takes.
+        Discovery::Loading => {
+            caption(ui, w, tr("Your groups"));
+            ui.add_space(-8.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
+            let p = ui.painter().clone();
+            widgets::frame(&p, rect, theme::CARD_RADIUS, theme::surface());
+            widgets::icon(&p, pos2(rect.left() + 26.0, rect.center().y), icons::ARROW_CLOCKWISE, 18.0, theme::fg_3());
+            widgets::text_truncated(&p, pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Reading your groups from VRChat…"), 13.0).color(theme::fg_2()), rect.width() - 62.0);
+        }
+        Discovery::Failed(f, at) => {
+            let (f, at) = (*f, *at);
             caption(ui, w, tr("Your groups"));
             ui.add_space(-8.0);
             let (rect, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
             let p = ui.painter().clone();
             widgets::frame(&p, rect, theme::CARD_RADIUS, theme::surface());
             widgets::icon(&p, pos2(rect.left() + 26.0, rect.center().y), icons::WARNING_CIRCLE, 18.0, theme::WARN);
-            let line = format!("{} {}", tr("Your groups could not be loaded."), failure_text(f));
+            let mut line = format!("{} {}", tr("Your groups could not be loaded."), failure_text(f));
+            if let Some(after) = retry_in(f, state.discover_tries) {
+                let left = (at + after - now).ceil().max(1.0) as u64;
+                line = format!("{line} {}", orbiters_i18n::tr!("Trying again in {seconds} s.", seconds = left));
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
             let bw = fits(ui, tr("Read again"), 24.0);
             widgets::text_truncated(&p, pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(line, 13.0).color(theme::fg_2()), rect.width() - 74.0 - bw);
             let b = Rect::from_min_size(pos2(rect.right() - 16.0 - bw, rect.center().y - 17.0), vec2(bw, 34.0));
             if widgets::Button::new(tr("Read again")).icon(icons::ARROW_CLOCKWISE).size(widgets::Size::Sm).id_salt("groups-retry").show_at(ui, b).clicked() {
                 state.discovery = Discovery::Loading;
+                state.discover_tries = 0;
                 state.jobs.ask(&ctx, cx.ctl, &scope, Kind::Discover, Request::Discover);
             }
         }

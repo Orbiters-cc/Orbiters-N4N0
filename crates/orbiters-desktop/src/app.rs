@@ -1462,7 +1462,9 @@ impl eframe::App for App {
     /// A drag out of the window asked for in the last frame (Photos & captures' cards) runs here, once that frame is on
     /// screen: Windows' drag loop is modal (`drag_out`).
     /// Then the mouse wheel's button scrolls what is under it, as in browsers (`orbiters_ui::autoscroll`).
+    /// A developer's input feed, when set, joins the frame's input first (`dev_input`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::dev_input::raw_input(ctx, raw_input);
         crate::drag_out::run_pending(ctx, raw_input);
         orbiters_ui::autoscroll::raw_input(ctx, raw_input);
     }

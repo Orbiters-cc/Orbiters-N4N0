@@ -87,6 +87,13 @@ static DUE: Due = Due::new();
 /// What is painted over a picture is out of date once this differs: another picture is kept, or one waited for may be made now. Watched each turn by what
 /// paints the sheets, which then paints them again, and so asks for the picture again.
 pub fn generation() -> u64 {
+    // Tests paint side by side in one process, each with its own thread's picture ([`with_picture`]): what another test's pictures, looks and openings
+    // change is nothing of this one's, and a count shared by all made every menu of every test running then paint all again. That broke what compares
+    // a test's pictures turn for turn (a kept part's letters 18 levels off a new one's, Best look at rest drawing 27 times: only in a full run).
+    #[cfg(test)]
+    if !real() {
+        return 0;
+    }
     if DUE.pending() && DUE.ripe(ms(Instant::now())) {
         GENERATION.fetch_add(1, Ordering::Relaxed);
     }
@@ -434,8 +441,8 @@ const FROST_SHRINK: usize = 12;
 /// The first frame of an opening is kept this many times smaller, to show at once while the next opening's device is made.
 #[cfg_attr(test, allow(dead_code))]
 const FIRST_SHRINK: usize = 4;
-/// How long the helper that plays the openings is kept after one, for the next page opened: then it ends, and its device's memory (some 150 MB of
-/// the driver's, release build) goes with it. Started again when the menu opens ([`warm`]).
+/// How long the helper that plays the openings is kept once the menus are down (kept while they are up: [`menu_up`]): then it ends, and its device's
+/// memory (some 150 MB of the driver's, release build) goes with it. Started again when the menu opens ([`warm`]).
 #[cfg_attr(test, allow(dead_code))]
 const LINGER: Duration = Duration::from_secs(4);
 /// How often a frame of an opening is asked for at most: one a refresh of a 60 Hz display. The opening's time is the clock's: a frame that comes late
@@ -529,6 +536,11 @@ pub fn replay() {
     if !best() || STILL.load(Ordering::Relaxed) {
         return;
     }
+    // A test's picture is its own and plays nothing ([`generation`]).
+    #[cfg(test)]
+    if !real() {
+        return;
+    }
     let mut state = STATE.locked();
     if !state.look.as_ref().is_some_and(|(look, _)| pictured(look)) {
         return;
@@ -567,10 +579,29 @@ enum Play {
     Stay,
 }
 
+/// A menu is up: with Best look the helper that plays the openings is kept, so that a page opened while it is up plays at once.
+static MENU_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The menus went up or down. Up: the helper is started ([`warm`]) and kept while they stay up. Down: it goes [`LINGER`] later.
+pub fn menu_up(up: bool) {
+    MENU_UP.store(up, Ordering::Relaxed);
+    if up {
+        warm();
+    } else if let Some(player) = STATE.locked().player.as_ref() {
+        // Its time counted from now.
+        let _ = player.send(Play::Stay);
+    }
+}
+
 /// The menu opens (Best look): the helper that plays the openings is started now, if it is not there, so that the page opened next plays at once
 /// rather than once a helper process and its GPU device are made (1.5 to 2 s in a release build).
 pub fn warm() {
     if !best() || STILL.load(Ordering::Relaxed) {
+        return;
+    }
+    // A test's picture is given, never made ([`generation`]).
+    #[cfg(test)]
+    if !real() {
         return;
     }
     let mut state = STATE.locked();
@@ -748,15 +779,19 @@ fn play(first: Play, rx: std::sync::mpsc::Receiver<Play>) {
 /// The next thing asked of the player within [`LINGER`]; None once it is let go (told to the state, unless something was asked as this was decided:
 /// those are sent with the state held).
 fn wait(rx: &std::sync::mpsc::Receiver<Play>) -> Option<Play> {
-    match rx.recv_timeout(LINGER) {
-        Ok(next) => Some(next),
-        Err(_) => {
-            let mut state = STATE.locked();
-            let next = rx.try_iter().last();
-            if next.is_none() {
-                state.player = None;
+    loop {
+        match rx.recv_timeout(LINGER) {
+            Ok(next) => return Some(next),
+            // Kept while a menu is up with Best look.
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if MENU_UP.load(Ordering::Relaxed) && best() => continue,
+            Err(_) => {
+                let mut state = STATE.locked();
+                let next = rx.try_iter().last();
+                if next.is_none() {
+                    state.player = None;
+                }
+                return next;
             }
-            next
         }
     }
 }

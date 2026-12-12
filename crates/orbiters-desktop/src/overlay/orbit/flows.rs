@@ -978,7 +978,7 @@ fn the_song_s_picture_arriving_paints_all_tools_again() {
 }
 
 /// The parts kept are bounded: one for a zone, those in use not among them, a part of another size made anew in its zone's place, all of them let go after
-/// [`super::RESTS_FOR`], and the ones kept longest first when they hold too much.
+/// [`super::RESTS_FOR`] ([`super::RESTS_FOR_BEST`] with Best look), and the ones kept longest first when they hold too much.
 #[test]
 fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     let mut person = Person::with_a_song();
@@ -1026,8 +1026,13 @@ fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     assert!(kept < both && held <= bytes / 2, "{kept} parts, {held} of {bytes} bytes");
     assert_eq!(person.panels.rested.last().map(|r| r.panel.zone), newest, "the newest stays");
     // And after a while with no opening, all of them.
-    person.panels.let_go(now + super::RESTS_FOR - Duration::from_secs(60));
+    person.panels.let_go(now + super::RESTS_FOR / 2);
     assert_eq!(person.panels.resting().0, kept, "not yet");
+    // Best look keeps them longer (it spends memory on looks).
+    super::ground::set_best(true);
+    person.panels.let_go(Instant::now() + super::RESTS_FOR + Duration::from_secs(1));
+    assert_eq!(person.panels.resting().0, kept, "kept longer with Best look");
+    super::ground::set_best(false);
     person.panels.let_go(Instant::now() + super::RESTS_FOR + Duration::from_secs(1));
     assert_eq!(person.panels.resting(), (0, 0));
     assert_eq!(person.panels.held_bytes().iter().filter(|h| h.0 != "page textures").map(|h| h.1).sum::<u64>(), 0, "nothing else of the menus either");

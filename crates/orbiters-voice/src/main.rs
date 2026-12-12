@@ -1078,6 +1078,8 @@ fn install(models: &Path, repair: bool, progress: &Progress) -> anyhow::Result<(
     progress.moved();
     let mirror = voice::mirror();
     let damaged = voice::damaged(models);
+    // An unpacking cut by a crash or the app's end: what it left is of no use (one install runs at a time).
+    let _ = std::fs::remove_dir_all(models.join(format!("{}.part", voice::ASR_DIR)));
     let vad = models.join(voice::VAD_FILE);
     if repair || damaged.iter().any(|f| f == voice::VAD_FILE) {
         let part = models.join(format!("{}.part", voice::VAD_FILE));
@@ -1153,6 +1155,12 @@ fn fetch(model: &voice::Model, mirror: &str, to: &Path, progress: &Progress) -> 
     Err(anyhow::Error::new(Failed { causes, shown }))
 }
 
+/// Where a part (HTTP 206) starts in the file, as its `Content-Range` says.
+fn part_start(response: &ureq::http::Response<ureq::Body>) -> Option<u64> {
+    let range = response.headers().get("content-range")?.to_str().ok()?.trim();
+    range.strip_prefix("bytes ")?.split(['-', '/']).next()?.trim().parse().ok()
+}
+
 /// The size a response says the whole file is: `Content-Range`'s total for a part, `Content-Length` for the whole.
 fn announced_size(response: &ureq::http::Response<ureq::Body>, partial: bool) -> Option<u64> {
     let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::trim);
@@ -1196,6 +1204,15 @@ fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected:
             hasher.update(&buf[..n]);
             add(n as i64);
         }
+        // A whole file from an earlier try that is not the pinned one (a try cut between its last byte and its check): it
+        // goes, and this source sends it again. Never blamed on this source.
+        if have == expected.size && expected.sha256.is_some_and(|pinned| format!("{:x}", hasher.clone().finalize()) != pinned) {
+            eprintln!("voice: {name}: an earlier download of other content goes");
+            std::fs::remove_file(to)?;
+            uncount();
+            hasher = Sha256::new();
+            have = 0;
+        }
     }
     let network = |have: u64| {
         uncount();
@@ -1230,6 +1247,12 @@ fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected:
             });
         }
         let resumed = have > 0 && status == 206;
+        // A part must start where it was asked to; one that does not cannot be joined to what came before.
+        if resumed && part_start(&response) != Some(have) {
+            drop(response);
+            std::fs::remove_file(to)?;
+            return Err(network(0));
+        }
         // Of another size than the pinned file: nothing of it is taken (what came before from elsewhere stays).
         if let Some(size) = announced_size(&response, resumed).filter(|size| *size != expected.size) {
             uncount();
@@ -1834,6 +1857,51 @@ mod tests {
         mirror_server.join().unwrap();
         assert_eq!(upstream_server.join().unwrap().as_deref(), Some("20000"));
         assert_eq!(std::fs::read(&part).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_earlier_whole_download_of_other_content_is_fetched_again_from_the_same_source() {
+        let dir = temp("stale-whole");
+        let part = dir.join("model.part");
+        let body: Vec<u8> = (0..30_000u32).map(|i| (i % 239) as u8).collect();
+        std::fs::write(&part, vec![9u8; body.len()]).unwrap();
+        let (url, server) = serve(body.clone(), true);
+        let expected = voice::Expected { size: body.len() as u64, sha256: Some(sha256(&body)) };
+        let p = Progress::new();
+        download(&ureq::Agent::new_with_defaults(), &url, Source::Mirror, &part, expected, &p).unwrap();
+        assert_eq!(server.join().unwrap(), None, "asked whole, from the start");
+        assert_eq!(std::fs::read(&part).unwrap(), body);
+        assert_eq!(p.done.load(Ordering::Relaxed), body.len() as u64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_part_that_does_not_start_where_asked_is_not_joined() {
+        let dir = temp("bad-range");
+        let part = dir.join("model.part");
+        let body: Vec<u8> = (0..30_000u32).map(|i| (i % 233) as u8).collect();
+        std::fs::write(&part, &body[..10_000]).unwrap();
+        // A server that answers a Range with a part from the start.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/model", listener.local_addr().unwrap().port());
+        let sent = body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut byte = [0u8; 1];
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap_or(0) == 1 {
+                request.push(byte[0]);
+            }
+            let head = format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 0-{}/{}\r\nConnection: close\r\n\r\n", sent.len(), sent.len() - 1, sent.len());
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.write_all(&sent);
+        });
+        let expected = voice::Expected { size: body.len() as u64, sha256: Some(sha256(&body)) };
+        let e = download(&ureq::Agent::new_with_defaults(), &url, Source::Upstream, &part, expected, &Progress::new()).unwrap_err();
+        server.join().unwrap();
+        assert!(matches!(e.causes[..], [InstallCause::Network { have: 0, .. }]), "{:?}", e.causes);
+        assert!(!part.exists(), "what came before is not joined to a part of another place");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

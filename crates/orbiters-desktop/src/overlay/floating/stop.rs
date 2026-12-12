@@ -15,6 +15,10 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, widgets};
 
 /// What it says.
+/// Where it is while it shows (tracking space), for live translation to keep out of what it reads: it is ours, not a sign of
+/// the world, and its words read back would be translated over itself (seen in the VR sandbox, 2026-12-12).
+pub static PLACED: std::sync::Mutex<Option<Quad>> = std::sync::Mutex::new(None);
+
 pub const WORDS: &str = orbiters_i18n::mark("Stop translating");
 /// Its size in the play space and its picture's: about 11° wide at its distance, a laser's easy mark.
 pub const WIDTH_M: f32 = 0.22;
@@ -124,12 +128,19 @@ impl Stop {
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
+        *orbiters_core::locks::Locked::locked(&PLACED) = None;
         let _ = overlay.destroy(self.handle);
     }
 
     /// Where it is this turn, the eyes at `head` (`None`, or `shown` false, hides it), `dt` seconds after the last.
     /// Returns it as a target.
     pub fn place(&mut self, overlay: &vr::Overlay, shown: bool, head: Option<&Matrix34>, dt: f32, live: bool) -> Option<Quad> {
+        let quad = self.place_quad(overlay, shown, head, dt, live);
+        *orbiters_core::locks::Locked::locked(&PLACED) = quad;
+        quad
+    }
+
+    fn place_quad(&mut self, overlay: &vr::Overlay, shown: bool, head: Option<&Matrix34>, dt: f32, live: bool) -> Option<Quad> {
         let Some(head) = head.filter(|_| shown) else {
             self.lazy.reset();
             self.told = None;

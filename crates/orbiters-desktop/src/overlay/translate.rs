@@ -879,6 +879,10 @@ impl TranslateHost {
             quiet_checks.observe(now,self.motion.registration,views,&shown,speed);
             peek.apply(cx.overlay, cx.steamvr, &mut self.slots, &self.motion, &shown, quiet_checks, &mut restored);
             s.shown = shown;
+            // Our "Stop translating" at the top of the view is masked out of what is read too: its words are ours, not the world's.
+            if let Some(q) = *orbiters_core::locks::Locked::locked(&super::floating::stop::PLACED) {
+                s.shown.push(Shown { pose: self.motion.anchor(&m34(&q.transform)), width: q.width, height: q.height, track: None });
+            }
             s.status.shown = shown_now;
             s.world = follow;
         } else {

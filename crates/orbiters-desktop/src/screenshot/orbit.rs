@@ -1102,6 +1102,57 @@ pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1214-clean` (batch 1214): in a headset, Quit everything over the wing's caption (at rest, waiting for its second press,
+/// closing VRChat; the wing on either hand's side is the app's own placing); the overlay's Free space sheet while VRChat runs (its rows'
+/// live sizes, each waiting for VRChat to close) and while it cleans (its bar); the same on the desktop. Made-up sizes.
+pub(super) fn b1214_clean_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::controller::quick_clean::rows_of;
+    use crate::controller::quit_all::State as Quit;
+    use crate::controller::vrchat_cache::Kind;
+    use crate::parts::quick_clean::{Capture, State as CleanState, Status as CleanStatus};
+    use panels::{Action, Corner, FreeSpaceFacts, FreeSpaceTab, Sheet};
+    let hd = vec2(1280.0, 720.0);
+    let corner = Corner { service: crate::controller::vrchat_service::Health::Operational, cpu_percent: Some(3.0), gpu_percent: Some(4.0), ..Default::default() };
+    let desk = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("Debate night - the full panel".into(), false)), can_copy_playing: true, corner: corner.clone(), ..Default::default() };
+    let vr = Facts { desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, ..desk.clone() };
+    // As a headset lays the wing (`vr::quick_menu_places`), seen straight on; pointed: the caption's card over it says what it does.
+    let pointed_item = |facts: &Facts, zone: Zone, logical: Vec2| facts.pointed.and_then(|a| panels::items(zone, logical, facts).iter().position(|i| i.action == a));
+    let armed = Facts { corner: Corner { armed: Some(Action::QuitAll), ..corner.clone() }, ..vr.clone() };
+    let closing = Facts { corner: Corner { quit: Quit::ClosingVrchat, ..corner.clone() }, ..vr.clone() };
+    for (name, facts) in [
+        ("b1214-vr-qm-quit", vr.clone()),
+        ("b1214-vr-qm-quit-pointed", Facts { pointed: Some(Action::QuitAll), ..vr.clone() }),
+        ("b1214-vr-qm-quit-armed", Facts { pointed: Some(Action::QuitAll), ..armed.clone() }),
+        ("b1214-vr-qm-quit-closing", closing.clone()),
+        ("b1214-vr-qm-worlds-pointed", Facts { pointed: Some(Action::Worlds), ..vr.clone() }),
+    ] {
+        vr_wing_flat(name, out, &facts, |zone, logical| pointed_item(&facts, zone, logical))?;
+    }
+    // All tools no longer has it in its head.
+    qm_scene("b1214-vr-all", out, hd, &Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), beside_wing: true, ..vr.clone() }, None, Some(Sheet::All))?;
+    qm_scene("b1214-desk-qm", out, hd, &desk, None, None)?;
+    let now = 200 * 86_400_i64;
+    let captures = vec![Capture { dir: PathBuf::from("sunset"), title: "Sunset Rooftop".into(), bytes: 1_150_000_000, kept: false, made_at: now - 3 * 86_400 }];
+    let sizes = [212_000_000u64, 380_000_000, 96_000_000, 1_400_000_000, 31_000_000];
+    let parts: Vec<(&str, &str, &str, u64)> = crate::controller::cleanable::PARTS.iter().zip(sizes).map(|(p, b)| (p.id(), p.title(), p.cost(), b)).collect();
+    let rows = rows_of(Some(&[(Kind::WorldsAndAvatars, 2_480_000_000), (Kind::Pictures, 310_000_000)]), &captures, &parts);
+    let in_world = CleanStatus { state: CleanState::Measured, cache_plan: 1, rows, captures, vrchat_running: true, ..Default::default() };
+    let choice = in_world.default_choice();
+    let sheet = |status: CleanStatus, base: &Facts| Facts {
+        sheet: Some(Sheet::FreeSpace),
+        sheet_title: panels::free_space_sheet::TITLE.into(),
+        free_space_bytes: status.estimate(&choice, now),
+        free_space: FreeSpaceFacts { tab: FreeSpaceTab::Clean, status, choice: choice.clone(), now_day_secs: now, ..Default::default() },
+        ..base.clone()
+    };
+    let cleaning = CleanStatus { state: CleanState::Cleaning, vrchat_running: false, to_free: 3_630_000_000, freed: 1_480_000_000, ..in_world.clone() };
+    for (tag, base) in [("vr", &vr), ("desk", &desk)] {
+        qm_scene(&format!("b1214-{tag}-free-space-in-world"), out, hd, &sheet(in_world.clone(), base), None, Some(Sheet::FreeSpace))?;
+        qm_scene(&format!("b1214-{tag}-free-space-cleaning"), out, hd, &sheet(cleaning.clone(), base), None, Some(Sheet::FreeSpace))?;
+    }
+    Ok(())
+}
+
 /// `--only b1213-translate` (batch 1213): the footprint sheet's Turn off beside each reason line (live translation's model, the
 /// speech model), at rest and pointed at, in a headset and on the desktop, in English, French and Japanese.
 pub(super) fn b1213_footprint_shots(out: &Path) -> anyhow::Result<()> {
@@ -4660,6 +4711,7 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
         vrchat_running: true,
         said: None,
         cleaned: false,
+        ..Default::default()
     };
     let choice = status.default_choice();
     let base = Facts {
@@ -4753,6 +4805,55 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
     // 4. All tools without the Video tile (and with the Free space button in the head).
     let all_f = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..base };
     qm_scene("04-all-tools-no-video", out, hd, &all_f, None, Some(Sheet::All))?;
+    Ok(())
+}
+
+/// `--only b1214-fpv-overlay` (batch 1214 item 17): "Show record button in overlay" on: the record button left of Free space
+/// above the Pictures sheet, at rest and recording, on the desktop and in a headset, in English, French and Japanese; and
+/// the top-of-view capsule that says a first-person video records in the headset, at rest and with a laser on it.
+pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::floating::{space, stop};
+    use panels::{RecordPill, Sheet};
+    let hd = vec2(1280.0, 720.0);
+    let base = Facts {
+        desktop: true,
+        n4n0: true,
+        can_states: true,
+        can_light: true,
+        recent: recent(),
+        free_space_bytes: 567 << 20,
+        sheet: Some(Sheet::Pictures),
+        sheet_title: "Pictures".into(),
+        ..Default::default()
+    };
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        for (desktop, place) in [(true, "desktop"), (false, "vr")] {
+            for (pill, state) in [(RecordPill { recording: false, seconds: 0 }, "rest"), (RecordPill { recording: true, seconds: 75 }, "recording")] {
+                let mut facts = Facts { desktop, vr_close: !desktop, ..base.clone() };
+                facts.corner.record = Some(pill);
+                qm_scene(&format!("b1214-record-{place}-{state}-{tag}"), out, hd, &facts, None, Some(Sheet::Pictures))?;
+            }
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    let ground_rgb = image::RgbImage::from_pixel(1920, 1080, image::Rgb([18, 34, 40]));
+    let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        for (pointed, state) in [(false, "rest"), (true, "pointed")] {
+            let at = stop::Lazy::default().step(&head, 0.011, true);
+            let mut canvas = Canvas::new(stop::PX[0], stop::PX[1]);
+            let all = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(stop::PX[0] as f32, stop::PX[1] as f32));
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75 }));
+            }
+            let mut eye = Eye::seeing([1600, 1200], &ground_rgb, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
+            eye.quad(&Quad { transform: at, width: stop::WIDTH_M, height: stop::height_m() }, canvas.pixels(), stop::PX, if pointed { stop::POINTED_ALPHA } else { stop::REST_ALPHA });
+            eye.save(out, &format!("b1214-vr-capsule-recording-{state}-{tag}"))?;
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())
 }
 

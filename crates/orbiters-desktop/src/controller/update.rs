@@ -22,7 +22,7 @@ use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The first look, a moment after the app starts: a newer version shows beside its name at once.
@@ -151,11 +151,79 @@ fn verified(setup: &Path, ready: &Ready) -> bool {
 /// Removes what the updates folder holds but the setup of `keep` and its note (an installed update's setup, a
 /// download given up).
 fn tidy(keep: Option<&str>) {
-    let Ok(entries) = std::fs::read_dir(orbiters_update::updates_dir()) else { return };
-    let kept = keep.map(orbiters_update::setup_file);
+    let folder = FOLDER.locked();
+    tidy_in(&orbiters_update::updates_dir(), keep, &folder.writers);
+}
+
+/// The updates folder as this app writes it (batch 1214; Astra 1214 #3, #5). "Install Stable now" and the update check
+/// can download at once; the first to be ready tidied the folder, the other's part with it, and the other failed naming
+/// it (production 574: "updates: NotFound (os 2)" 5 s after 0.3.13 was ready). Now:
+/// - one writer a setup ([`Writer`], admitted before its part is read): a second request for the same version joins the
+///   one under way (two writers appending to one part made a file of both);
+/// - the end of a download (its note, the cleanup) and every other cleanup are one at a time under this lock, each reading
+///   the note as it is then: a download that may not be installed any more takes only its own files away, never a newer
+///   note or setup.
+struct Folder {
+    /// The versions whose setup is being written; [`tidy`] leaves their files alone.
+    writers: Vec<String>,
+}
+
+static FOLDER: Mutex<Folder> = Mutex::new(Folder { writers: Vec::new() });
+
+/// The one writer of a version's setup, while it lives.
+struct Writer(String);
+
+impl Writer {
+    /// The writer of `version`'s setup; `None` when a download of it is under way already (this request joins it).
+    fn admit(version: &str) -> Option<Self> {
+        let mut folder = FOLDER.locked();
+        if folder.writers.iter().any(|v| v == version) {
+            return None;
+        }
+        folder.writers.push(version.to_string());
+        Some(Self(version.to_string()))
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let mut folder = FOLDER.locked();
+        if let Some(at) = folder.writers.iter().position(|v| *v == self.0) {
+            folder.writers.remove(at);
+        }
+    }
+}
+
+/// A download of `version` that may not be installed any more: its setup and part go from `dir`, unless the note there is
+/// of that very version (then they are the note's); nothing else is touched (under [`FOLDER`]).
+fn drop_own(dir: &Path, version: &str) {
+    let noted = std::fs::read(dir.join(READY_FILE)).ok().and_then(|b| serde_json::from_slice::<Ready>(&b).ok());
+    if noted.is_some_and(|r| r.version == version) {
+        return;
+    }
+    let name = orbiters_update::setup_file(version).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if name.is_empty() {
+        return;
+    }
+    let _ = std::fs::remove_file(dir.join(&name));
+    let _ = std::fs::remove_file(dir.join(format!("{name}.part")));
+}
+
+/// Whether `state` is another version's update ready: a download of `version` that ends, well or not, leaves it as it is.
+fn another_ready(state: &UpdateState, version: &str) -> bool {
+    matches!(state, UpdateState::Ready { version: ready, .. } if ready != version)
+}
+
+/// [`tidy`] in `dir`, sparing the setups (and their parts) of the versions `under_way`.
+fn tidy_in(dir: &Path, keep: Option<&str>, under_way: &[String]) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let name_of = |version: &str| orbiters_update::setup_file(version).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let spared: Vec<String> = under_way.iter().flat_map(|v| { let n = name_of(v); [format!("{n}.part"), n] }).collect();
+    let kept = keep.map(name_of);
     for entry in entries.flatten() {
         let path = entry.path();
-        let keep_this = kept.as_ref().is_some_and(|k| *k == path) || (keep.is_some() && path.file_name().is_some_and(|n| n == READY_FILE));
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let keep_this = kept.as_ref().is_some_and(|k| *k == name) || (keep.is_some() && name == READY_FILE) || spared.contains(&name);
         if !keep_this {
             // One still running (the setup that just started this app) goes next time.
             let _ = std::fs::remove_file(&path);
@@ -481,10 +549,21 @@ impl Controller {
                 return;
             }
             Choice::Stay => {
-                // What is still ready was checked above (a stable chosen on purpose stays); nothing else is.
+                // What is still ready was checked above (a stable chosen on purpose stays); nothing else is. The note is read
+                // again under the folder's lock: one a download noted while the feed was asked is that download's to keep.
                 if !ready {
-                    self.update(|s| s.update.state = UpdateState::Idle);
-                    tidy(None);
+                    let folder = FOLDER.locked();
+                    if read_ready().is_none() {
+                        tidy_in(&orbiters_update::updates_dir(), None, &folder.writers);
+                    }
+                    drop(folder);
+                    self.update_if(|s| {
+                        let checking = matches!(s.update.state, UpdateState::Checking);
+                        if checking {
+                            s.update.state = UpdateState::Idle;
+                        }
+                        checking
+                    });
                 }
                 return;
             }
@@ -510,12 +589,15 @@ impl Controller {
     /// changes (`in_settings`, `development`: the new settings), and before each look (review CH-02). A download still
     /// running is checked again when it ends.
     pub(super) fn revalidate_ready(self: &Shared, in_settings: Option<&str>, development: bool) {
+        // The note as it is now, and its cleanup, under the folder's lock: a download that ends meanwhile waits.
+        let folder = FOLDER.locked();
         let Some(ready) = read_ready() else { return };
         if let Err(why) = self.authorize_ready(&ready, in_settings, development) {
             log_info!("updates: the downloaded {version} is dropped: {why}", version = ready.version, why = why);
-            tidy(None);
+            tidy_in(&orbiters_update::updates_dir(), None, &folder.writers);
+            drop(folder);
             self.update_if(|s| {
-                let was = matches!(s.update.state, UpdateState::Ready { .. });
+                let was = matches!(&s.update.state, UpdateState::Ready { version, .. } if *version == ready.version);
                 if was {
                     s.update.state = UpdateState::Idle;
                     s.update.restart_when_idle = false;
@@ -542,11 +624,16 @@ impl Controller {
             signed: Some(signed),
             feed: orbiters_update::feed(),
         };
-        let noted = same_note(read_ready(), &ready);
+        // The one writer of this setup, before anything of it is read; a second request joins the first.
+        let Some(_writer) = Writer::admit(&version) else {
+            log_info!("updates: {version} is downloading already", version = version); // i18n: not shown (a log's line)
+            return;
+        };
         if !verified(&setup, &ready) {
             self.update(|s| s.update.state = UpdateState::Downloading { version: version.clone(), fraction: 0.0 });
             let mut shown = 0.0f32;
-            let downloaded = orbiters_update::net::download(
+            let mut step = orbiters_update::net::Step("starting"); // i18n: not shown (the log)
+            let downloaded = orbiters_update::net::download_noting(
                 &release.installer,
                 &setup,
                 |have, total| {
@@ -561,37 +648,66 @@ impl Controller {
                     }
                 },
                 &self.quitting,
+                &mut step,
             );
             if let Err(e) = downloaded {
-                log_warn!("updates: {e:#}", e = e);
-                if !self.quitting.load(Ordering::Relaxed) {
-                    orbiters_core::diagnostics::event("update: the download failed", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
-                    let message = tr!("Version {version} could not be downloaded: {error}", version = version, error = e);
-                    self.update(|s| s.update.state = UpdateState::Failed { message });
+                // Stopped as the app quits: no failure (batch 1214, production 545: "updates: an error of words alone").
+                if self.quitting.load(Ordering::Relaxed) || step == orbiters_update::net::STOPPED {
+                    log_info!("updates: the download of {version} stopped", version = version); // i18n: not shown (a log's line)
+                    return;
                 }
+                // Where it failed, and what (production 574: "updates: NotFound (os 2)" said no step).
+                log_warn!("updates: {step}: {e:#}", step = orbiters_core::app_log::Word(step.0), e = e);
+                orbiters_core::diagnostics::event("update: the download failed", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
+                let message = tr!("Version {version} could not be downloaded: {error}", version = version, error = e);
+                self.update_if(|s| {
+                    let mine = !another_ready(&s.update.state, &version);
+                    if mine {
+                        s.update.state = UpdateState::Failed { message };
+                    }
+                    mine
+                });
                 return;
             }
         }
-        // The channel, the environment or the policy may have changed while it downloaded (review CH-02).
+        // Its note and the cleanup, one download at a time, with the note as it is now.
+        let folder = FOLDER.locked();
+        // The channel, the environment or the policy may have changed while it downloaded (review CH-02): then only its own
+        // files go, and what another download made ready stays.
         let settings = self.view().settings.clone();
         if let Err(why) = self.authorize_ready(&ready, settings.update_channel.as_deref(), settings.development) {
             log_info!("updates: the downloaded {version} is dropped: {why}", version = version, why = why);
-            tidy(None);
-            self.update(|s| s.update.state = UpdateState::Idle);
+            drop_own(&orbiters_update::updates_dir(), &version);
+            drop(folder);
+            self.update_if(|s| {
+                let mine = matches!(&s.update.state, UpdateState::Downloading { version: v, .. } if *v == version);
+                if mine {
+                    s.update.state = UpdateState::Idle;
+                }
+                mine
+            });
             return;
         }
         // Noted already (it was started once): kept as it is.
-        if noted.is_none() {
+        if same_note(read_ready(), &ready).is_none() {
             // Ready only once noted: the restart reads the note, and without it would call the setup damaged.
             if let Err(e) = write_ready(&ready) {
+                drop(folder);
                 if !self.quitting.load(Ordering::Relaxed) {
                     let message = tr!("Version {version} could not be downloaded: {error}", version = version, error = e);
-                    self.update(|s| s.update.state = UpdateState::Failed { message });
+                    self.update_if(|s| {
+                        let mine = !another_ready(&s.update.state, &version);
+                        if mine {
+                            s.update.state = UpdateState::Failed { message };
+                        }
+                        mine
+                    });
                 }
                 return;
             }
         }
-        tidy(Some(&version));
+        tidy_in(&orbiters_update::updates_dir(), Some(&version), &folder.writers);
+        drop(folder);
         orbiters_core::diagnostics::event("update: downloaded and ready", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
         self.update(|s| s.update.state = UpdateState::Ready { version: version.clone(), notes: release.notes.clone(), older });
         self.notify(NoticeKind::Info, tr!("Orbiters - N4N0 {version} is ready: restart it to update (Settings, About).", version = version));
@@ -659,6 +775,97 @@ impl Controller {
 mod tests {
     /// Every way the app reaches an update (the one ready at start, the updates loop, a person's Check, Restart and Install
     /// Stable) stops first in a sandboxed service: none of them may read the person's updates folder or start a setup.
+    /// Production 574: two downloads at once ("Install Stable now" and the update check); the first one ready tidied the
+    /// other's part away. What is under way is spared; the rest goes as before.
+    #[test]
+    fn tidying_spares_a_download_under_way() {
+        let dir = std::env::temp_dir().join(format!("orbiters-tidy-under-way-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = |v: &str| orbiters_update::setup_file(v).file_name().unwrap().to_string_lossy().into_owned();
+        for file in [name("0.3.13"), format!("{}.part", name("0.3.14-nightly.32")), name("0.3.14-nightly.30"), READY_FILE.to_string()] {
+            std::fs::write(dir.join(file), b"x").unwrap();
+        }
+        tidy_in(&dir, Some("0.3.13"), &["0.3.14-nightly.32".to_string()]);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut want = vec![name("0.3.13"), format!("{}.part", name("0.3.14-nightly.32")), READY_FILE.to_string()];
+        want.sort();
+        assert_eq!(left, want);
+        tidy_in(&dir, None, &[]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Astra 1214 #5: two requests for the same setup (two "Install Stable now" over a part left by a stopped download): one
+    /// writer, the second joins it; once the first is done, a new one may start.
+    #[test]
+    fn one_writer_a_setup_and_a_second_request_joins_it() {
+        let first = Writer::admit("0.3.13-test-writer").expect("the first writes");
+        assert!(Writer::admit("0.3.13-test-writer").is_none(), "the second joins the first");
+        let other = Writer::admit("0.3.14-test-writer").expect("another version has its own writer");
+        drop(first);
+        assert!(Writer::admit("0.3.13-test-writer").is_some(), "free again once the first ended (any way it ended)");
+        drop(other);
+    }
+
+    /// Astra 1214 #3: a newer nightly and an older Stable download at once, the person back on Nightly meanwhile: the
+    /// Stable one may not be installed when it ends. In either order of their ends, the nightly's note and setup stay, and
+    /// the Stable one takes only its own files away; a download that ends never undoes another version's Ready.
+    #[test]
+    fn a_rejected_download_takes_only_its_own_files_in_either_order() {
+        let name = |v: &str| orbiters_update::setup_file(v).file_name().unwrap().to_string_lossy().into_owned();
+        let (nightly, stable) = ("0.3.14-nightly.60", "0.3.13");
+        let note = |dir: &Path| {
+            let ready = Ready {
+                version: nightly.into(),
+                sha256: "00".into(),
+                size: 1,
+                notes: String::new(),
+                started: false,
+                older: false,
+                purpose: Purpose::Update,
+                signed: None,
+                feed: "test".into(),
+            };
+            std::fs::write(dir.join(READY_FILE), serde_json::to_vec(&ready).unwrap()).unwrap();
+        };
+        let left = |dir: &Path| {
+            let mut left: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            left.sort();
+            left
+        };
+        let mut want = vec![name(nightly), READY_FILE.to_string()];
+        want.sort();
+        for stable_first in [false, true] {
+            let dir = std::env::temp_dir().join(format!("orbiters-update-order-{stable_first}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name(stable)), b"stable").unwrap();
+            std::fs::write(dir.join(format!("{}.part", name(nightly))), b"night").unwrap();
+            let nightly_ends = |dir: &Path| {
+                std::fs::rename(dir.join(format!("{}.part", name(nightly))), dir.join(name(nightly))).unwrap();
+                note(dir);
+                // Its cleanup spares what is still being written.
+                let writers: Vec<String> = if stable_first { Vec::new() } else { vec![stable.to_string()] };
+                tidy_in(dir, Some(nightly), &writers);
+            };
+            if stable_first {
+                drop_own(&dir, stable);
+                nightly_ends(&dir);
+            } else {
+                nightly_ends(&dir);
+                drop_own(&dir, stable);
+            }
+            assert_eq!(left(&dir), want, "stable first: {stable_first}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let ready = UpdateState::Ready { version: nightly.into(), notes: String::new(), older: false };
+        assert!(another_ready(&ready, stable), "the Stable download's end leaves the nightly's Ready");
+        assert!(!another_ready(&ready, nightly));
+        assert!(!another_ready(&UpdateState::Downloading { version: stable.into(), fraction: 0.5 }, stable));
+    }
+
     #[test]
     fn a_sandboxed_service_never_updates() {
         let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/update.rs")).unwrap();

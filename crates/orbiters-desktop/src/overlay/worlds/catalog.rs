@@ -568,16 +568,24 @@ pub struct Progress {
 
 pub const STAGE_PREPARING: u64 = 1;
 
+/// What a reading stopped by [`Progress::check`] fails with: its reader left, no failure.
+const NO_LONGER_WANTED: &str = "no longer wanted"; // i18n: not shown (a stopped load's reason, never drawn)
+
+/// Whether `e` is a reading stopped because nobody waits for it any more ([`Progress::check`]).
+pub fn no_longer_wanted(e: &anyhow::Error) -> bool {
+    orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == NO_LONGER_WANTED)
+}
+
 impl Progress {
     /// Another count told to stop with this one: a capture's sky, read beside its splats (verify2-r15 S4).
     pub fn linked(&self) -> Progress {
         Progress { stop: self.stop.clone(), ..Default::default() }
     }
 
-    /// Not wanted any more: an error, at once, for the reading to end with.
+    /// Not wanted any more: an error, at once, for the reading to end with ([`no_longer_wanted`]).
     pub fn check(&self) -> anyhow::Result<()> {
         if self.stop.load(Ordering::Relaxed) {
-            return Err(orbiters_core::app_log::fault("no longer wanted", None, "no longer wanted")); // i18n: not shown (a stopped load's reason, never drawn)
+            return Err(orbiters_core::app_log::fault(NO_LONGER_WANTED, None, NO_LONGER_WANTED)); // i18n: not shown (a stopped load's reason, never drawn)
         }
         Ok(())
     }

@@ -86,6 +86,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use zones::{Around, Group, Placed, Zone};
 
+/// What the Free space chip's amount is counted from ([`Panels::free_space_clean_key`]).
+type FreeSpaceKey = (crate::parts::quick_clean::State, bool, u64, usize, Vec<u64>, bool);
+
+fn free_space_key(status: &crate::parts::quick_clean::Status, kept: usize) -> FreeSpaceKey {
+    (status.state, status.cleaned, status.cache_plan, kept, status.rows.iter().map(|r| r.bytes).collect(), status.vrchat_running)
+}
+
 /// How long a tile pressed once waits for the second press that confirms it (Clean VRChat cache, Quit everything).
 const ARM_FOR: Duration = Duration::from_secs(6);
 /// How many screens the way back keeps: older ones go first.
@@ -1469,7 +1476,9 @@ pub struct Panels {
     /// Cached freeable bytes shown on the floating Free space chip: refreshed on page open,
     /// after a background measure/clean completes, or on user selection change (never per frame).
     free_space_bytes: u64,
-    free_space_clean_key: Option<(crate::parts::quick_clean::State, bool, u64, usize)>,
+    /// What the chip's amount was counted from: the state, the clean's end, the plan, the captures kept, and (batch 1214, the live
+    /// estimate) the rows' sizes and whether VRChat ran, which a re-measure changes alone.
+    free_space_clean_key: Option<FreeSpaceKey>,
     /// The saved choice `free_space_bytes` was counted with: one made in the window counts again here too.
     free_space_choice_seen: Option<Option<crate::parts::quick_clean::Choice>>,
     free_space_measure_asked: bool,
@@ -2080,8 +2089,9 @@ impl Panels {
     #[cfg(windows)]
     fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
         let status = &snap.video_rec;
-        if status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            if !status.desktop_badge {
+        // A first-person video is shown by the capsule at the top of the view (`floating::rec`), not by the camera's tile.
+        if status.first_person || status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if !status.desktop_badge && !status.first_person {
                 self.video_last_shown = None;
             }
             return;
@@ -3592,7 +3602,7 @@ impl Panels {
             } else {
                 0
             };
-            let key = (snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept);
+            let key = free_space_key(&snap.quick_clean, kept);
             if self.free_space_clean_key != Some(key) || self.free_space_choice_seen.as_ref() != Some(&snap.settings.quick_clean_choice) {
                 self.refresh_free_space_bytes(snap);
             }
@@ -3617,6 +3627,7 @@ impl Panels {
                     || old.corner.service != self.facts.corner.service
                     || old.corner.cpu_percent != self.facts.corner.cpu_percent
                     || old.corner.gpu_percent != self.facts.corner.gpu_percent
+                    || old.corner.record != self.facts.corner.record
                     || panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes)
                     || old.desktop != self.facts.desktop;
                 old.gallery_scroll = self.facts.gallery_scroll;
@@ -3833,6 +3844,10 @@ impl Panels {
                 quit: snap.quit_all.state,
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),
+                record: (snap.settings.video.overlay_record_button && orbiters_video::is_supported() && orbiters_core::osc::VRCHAT_RUNS_HERE).then(|| panels::RecordPill {
+                    recording: snap.video_rec.state != crate::state::VideoRecState::Idle,
+                    seconds: snap.video_rec.seconds,
+                }),
             },
             recording,
             rec_starting: live && snap.capture.state == CaptureState::Starting,
@@ -4805,13 +4820,14 @@ impl Panels {
     fn refresh_free_space_bytes(&mut self, snap: &Snapshot) {
         let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
         let choice = self.free_space_choice_now(snap);
-        let bytes = snap.quick_clean.total(&choice, now_day_secs);
+        // The live estimate (batch 1214): VRChat's downloads counted while it runs, as in the window.
+        let bytes = snap.quick_clean.estimate(&choice, now_day_secs);
         let kept = if self.facts.sheet == Some(Sheet::FreeSpace) {
             snap.quick_clean.captures.iter().filter(|c| c.kept).count()
         } else {
             0
         };
-        self.free_space_clean_key = Some((snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept));
+        self.free_space_clean_key = Some(free_space_key(&snap.quick_clean, kept));
         self.free_space_choice_seen = Some(snap.settings.quick_clean_choice.clone());
         let prev_text = panels::free_space_chip_words(self.free_space_bytes);
         let next_text = panels::free_space_chip_words(bytes);
@@ -4922,6 +4938,9 @@ impl Panels {
                 self.open_sheet(Sheet::Footprint, mark("Footprint"), snap);
                 panels::footprint_sheet::watch(&*self.backend);
             }
+            // A first-person video starts, or the video recording stops (batch 1214); shown in a headset by the capsule at the top
+            // of the view, on a screen by the floating badge.
+            Action::RecordView => self.backend.view_video(!self.facts.desktop),
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);

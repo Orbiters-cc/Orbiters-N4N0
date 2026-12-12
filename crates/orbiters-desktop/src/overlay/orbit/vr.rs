@@ -1030,7 +1030,7 @@ pub fn lies_now(at_rest: Placed, appear: &super::Appear, outward: f32, sheet_up:
 
 /// [`clear_of_sheet`] with the page at its size chosen: a larger page pushes the side tiles out as far as it grows, so they stay beside it.
 pub fn clear_of_sheet_at(mut placed: Placed, sheet_up: bool, page: f32) -> Placed {
-    if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare) {
+    if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare | Zone::QmQuit) {
         let side = if placed.rect.center().x < 0.0 { -1.0 } else { 1.0 };
         let grown = if sheet_up { (page - 1.0).max(0.0) * 352.0 * VR_SHEET_SCALE } else { 0.0 };
         placed.rect = placed.rect.translate(egui::vec2(side * (if sheet_up { WING_OFF_A_SHEET } else { WING_OFF_ITS_PANEL } + grown), 0.0));
@@ -1186,10 +1186,14 @@ pub fn quick_menu_places(hand: usize) -> Vec<Placed> {
                 // And a row for the beta's chip at its foot, over the pill: the words keep the room they had.
                 placed.rect.min.y -= super::panels::BETA_ROW;
             }
+            // Quit everything in the beta chip's row, which goes up with the caption (batch 1214).
+            if *zone == Zone::QmQuit {
+                placed.rect = placed.rect.translate(egui::vec2(0.0, -zones::QM_CAPTION_OVER_THE_NAME));
+            }
             if hand == 1 {
                 let rect = placed.rect;
-                // The wing as a whole, its tiles in the same order; the caption over it.
-                placed.rect = if *zone == Zone::QmCaption {
+                // The wing as a whole, its tiles in the same order; the caption over it, and Quit everything at its outer end.
+                placed.rect = if matches!(*zone, Zone::QmCaption | Zone::QmQuit) {
                     egui::Rect::from_min_max(egui::pos2(-rect.right(), rect.top()), egui::pos2(-rect.left(), rect.bottom()))
                 } else {
                     rect.translate(egui::vec2(-(362.0 + 524.0 + VR_WING_CLEAR * 2.0), 0.0))
@@ -1282,7 +1286,7 @@ impl Plane {
         let (x, y) = (c.x - way.x * back, c.y - way.y * back);
         // The wing turns towards who looks about its inner edge, as VRChat's own side panels do (round 10's judges: flat beside an angled My Profile, it read as
         // pasted in front rather than a neighbour).
-        if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare) {
+        if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare | Zone::QmQuit) {
             let side = if x < 0.0 { -1.0 } else { 1.0 };
             let hinge = side * WING_HINGE;
             let out = x - hinge;

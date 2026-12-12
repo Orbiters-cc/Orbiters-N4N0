@@ -63,6 +63,8 @@ egui = { workspace = true }
 eframe = { workspace = true }
 png = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# The time zone's name beside Create event's start ("Europe / Paris · GMT+1"), as the website shows it.
+iana-time-zone = "0.1"
 # The banner studio turns ICC-tagged pictures into sRGB (verify-r22 Major 10): the crate image already builds on.
 moxcms = "0.8"
 rosc = { workspace = true }

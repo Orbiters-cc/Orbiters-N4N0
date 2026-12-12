@@ -490,6 +490,8 @@ pub enum Action {
     Footprint,
     /// Free space shortcut in the sheet's head row (batch 1212): Quick clean and Move VRC pics.
     FreeSpace,
+    /// "Record 1st person video" above the pages (batch 1214): starts one, or stops the video recording.
+    RecordView,
     FreeSpaceTab(FreeSpaceTab),
     FreeSpaceSelectAll,
     FreeSpaceSelectNone,
@@ -999,6 +1001,16 @@ pub struct Corner {
     pub quit_said: Option<String>,
     /// The tile pressed once, waiting for its second press.
     pub armed: Option<Action>,
+    /// "Show record button in overlay" (batch 1214): the first-person video's button, leftmost of the floating pills, and what it
+    /// shows; `None` while the setting is off.
+    pub record: Option<RecordPill>,
+}
+
+/// The overlay's record button: at rest a round button, while a video records its time and Stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RecordPill {
+    pub recording: bool,
+    pub seconds: u64,
 }
 
 /// From tab to tab the lit pill slides along the head (docs/overlay-design.md, Motion): the two tabs' places in the head, their colours, and how far
@@ -1435,6 +1447,8 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
         Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
+        // In a headset, on Windows (batch 1214): what Quit everything closes is SteamVR's and VRChat's there.
+        Zone::QmQuit => quit_shown(facts),
         // Where Stop is: never while a recording runs (the capture being made is not one to share yet).
         Zone::QmShare => facts.share_here.is_some() && !stop_shown(facts),
         Zone::CameraAct => line_up_shown(facts),
@@ -1702,6 +1716,8 @@ pub enum Look {
     /// Free space shortcut pill floating above the page's top-right edge beside the status chip (`Zone::SheetCorner`).
     /// `compact` draws the broom icon alone (when nothing is freeable or the line is narrow).
     FreeSpacePill { compact: bool },
+    /// The first-person video's button left of Free space ([`RecordPill`]).
+    RecordPill,
     /// Controls inside [`Sheet::FreeSpace`].
     FreeSpaceTab(FreeSpaceTab),
     FreeSpaceButton(FreeSpaceBtn),
@@ -1923,6 +1939,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         }
         Zone::WheelStop | Zone::QmStop if stop_shown(facts) => vec![Item { action: stop_action(facts), rect: whole, look: Look::Stop }],
         Zone::WheelStop | Zone::QmStop => Vec::new(),
+        Zone::QmQuit if quit_shown(facts) => vec![Item { action: Action::QuitAll, rect: whole, look: Look::QuitPill }],
+        Zone::QmQuit => Vec::new(),
         Zone::QmShare => facts.share_here.as_ref().filter(|_| !stop_shown(facts)).map_or_else(Vec::new, |t| share_here::items(w, h, t)),
         Zone::WheelVeil => vec![Item { action: Action::Idle, rect: whole, look: Look::Blank }],
         Zone::WheelHide => vec![Item { action: Action::Hide, rect: whole, look: Look::HideWord }],
@@ -1999,6 +2017,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
     }
 }
 
+/// Whether Quit everything shows over the wing's caption ([`Zone::QmQuit`]): in a headset on Windows, the tiles not hidden.
+pub fn quit_shown(facts: &Facts) -> bool {
+    !facts.desktop && cfg!(windows) && !facts.hidden
+}
+
 /// All tools' corner pills, laid from the head's end leftwards: Orbiters' memory last, VRChat's servers before it.
 pub fn corner_items(facts: &Facts, head: &Head) -> Vec<Item> {
     // In a headset the status and usage pills float over the window ([`corner_place`]): the head keeps Quit everything as its power sign alone, and its room
@@ -2032,15 +2055,8 @@ fn corner_laid(facts: &Facts, head: &Head, compact_quit: bool) -> Vec<Item> {
         end -= wide + 6.0;
         true
     };
-    // Quit everything (batch 1201 C): in a headset, on Windows; pressed twice. Its pill as wide as its longest words; where those
-    // do not fit, its power sign alone (pointing at it says what it does).
-    if !facts.desktop && cfg!(windows) {
-        let words = [tr("Quit everything"), tr_ctx("tile", "Press again"), tr("Closing VRChat…"), tr("Closing SteamVR…")];
-        let wide = (words.iter().map(|w| measure(w, &font)).fold(0.0, f32::max) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
-        if compact_quit || !lay(Action::QuitAll, Look::QuitPill, wide) {
-            lay(Action::QuitAll, Look::QuitPill, high);
-        }
-    }
+    // Quit everything (batch 1201 C) left All tools' head for the wing, over its caption (batch 1214 item 22: [`Zone::QmQuit`]).
+    let _ = (compact_quit, &font, high);
     if !corner_floats(facts) {
         for (action, look, wide) in corner_pills(facts, (head.end - title_end).max(0.0)) {
             lay(action, look, wide);
@@ -2076,6 +2092,14 @@ fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, f32)> {
             _ => (true, h),
         };
         out.push((Action::FreeSpace, Look::FreeSpacePill { compact }, wide));
+    }
+    // Leftmost (Enzo's place for it, batch 1214 img 02): round at rest, as wide as its time while a video records.
+    if let Some(pill) = facts.corner.record {
+        let wide = if pill.recording { (measure(&clock(88 * 60 + 88), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil() } else { h };
+        let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
+        if used + wide <= max_width + 0.5 {
+            out.push((Action::RecordView, Look::RecordPill, wide));
+        }
     }
     out
 }
@@ -4235,6 +4259,12 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::StatusPage | Action::StatusRetry => return status_sheet::caption(action),
         Action::FootprintOff(off) => (off.label().into(), off.says().into()),
+        Action::RecordView if facts.corner.record.is_some_and(|r| r.recording) => (
+            tr("Stop recording").into(),
+            tr!("Recording · {time}", time = clock(facts.corner.record.map_or(0, |r| r.seconds) as u32)),
+        ),
+        Action::RecordView if facts.desktop => (tr("Record 1st person video").into(), tr("What you see in VRChat, as a video. Press again to stop.").into()),
+        Action::RecordView => (tr("Record 1st person video").into(), tr("What you see in the headset, as a video. Press again to stop.").into()),
         Action::FreeSpace
         | Action::FreeSpaceTab(_)
         | Action::FreeSpaceSelectAll
@@ -6556,6 +6586,23 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 usage_words(facts.corner.cpu_percent.unwrap_or(0.0), facts.corner.gpu_percent)
             };
             p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
+        }
+        Look::RecordPill => {
+            let pill = facts.corner.record.unwrap_or_default();
+            let radius = look::radius(rect.height() / 2.0);
+            p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+            let red = theme::REC;
+            if pill.recording {
+                // Its Stop's square, then the time it has recorded.
+                let font = head_pill_font(facts);
+                let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
+                p.rect_filled(Rect::from_center_size(lead, vec2(10.0, 10.0)), 2.5, red);
+                p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, clock(pill.seconds as u32), font, look::label());
+            } else {
+                // A record button: a red dot in a ring, as a camera's.
+                p.circle_stroke(rect.center(), rect.height() * 0.27, Stroke::new(1.6, if hovered { look::label() } else { look::muted() }));
+                p.circle_filled(rect.center(), rect.height() * 0.17, red);
+            }
         }
         Look::FreeSpacePill { compact } => {
             let active = facts.sheet == Some(Sheet::FreeSpace);
@@ -9991,6 +10038,50 @@ mod squircle_tests {
                 f.camera.aspect = aspect;
                 let _ = painted(|p| paint(p, Zone::CameraGuide, vec2(320.0, 180.0), &f, None, None));
             }
+        }
+    }
+
+    /// Batch 1214 item 17: with "Show record button in overlay" on, a record button floats above every page, leftmost of the pills,
+    /// left of Free space (Enzo's place, img 02): round at rest, its time while a video records; a press is `RecordView`. Off: none.
+    #[test]
+    fn record_button_floats_left_of_free_space_when_the_setting_is_on() {
+        if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+            return;
+        }
+        use orbiters_i18n::{in_language, Language};
+        let _alone = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        for lang in Language::ALL {
+            in_language(lang, || {
+                for desktop in [false, true] {
+                    let off = Facts {
+                        desktop,
+                        sheet: Some(Sheet::Pictures),
+                        sheet_title: "Media".into(),
+                        free_space_bytes: 2_362_232_013,
+                        corner: Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
+                        ..Facts::default()
+                    };
+                    let place = corner_place(&off, 704.0).expect("corner floats");
+                    assert!(corner_float_items(&off, place.width(), place.height()).iter().all(|i| i.action != Action::RecordView), "{lang:?}: off, no button");
+                    for recording in [false, true] {
+                        let on = Facts { corner: Corner { record: Some(RecordPill { recording, seconds: 75 }), ..off.corner.clone() }, ..off.clone() };
+                        let place = corner_place(&on, 704.0).expect("corner floats");
+                        let pills = corner_float_items(&on, place.width(), place.height());
+                        let rec = pills.iter().find(|i| i.action == Action::RecordView).expect("record button");
+                        let free = pills.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
+                        assert!(pills.iter().all(|i| i.rect.left() >= rec.rect.left()), "{lang:?} desktop={desktop}: leftmost");
+                        assert!((free.rect.left() - rec.rect.right() - CORNER_GAP).abs() < 0.1, "{lang:?} desktop={desktop}: just left of Free space");
+                        assert!(rec.rect.left() >= -0.5, "{lang:?} desktop={desktop}: inside its part");
+                        if recording {
+                            assert!(rec.rect.width() > rec.rect.height() + 4.0, "its time shows while it records");
+                            let said = caption(Action::RecordView, &on).expect("a caption");
+                            assert!(said.1.contains("1:15"), "{lang:?}: {said:?}");
+                        } else {
+                            assert!((rec.rect.width() - rec.rect.height()).abs() < 0.1, "round at rest");
+                        }
+                    }
+                }
+            });
         }
     }
 

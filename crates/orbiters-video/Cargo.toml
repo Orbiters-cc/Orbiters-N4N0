@@ -16,6 +16,8 @@ serde_json = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 orbiters-spout = { workspace = true }
+# First-person videos in a headset: SteamVR's picture of the eye (`mirror::EyeReader`).
+orbiters-openvr = { workspace = true }
 windows = { workspace = true, features = [
     "Graphics_Capture",
     "Graphics_DirectX",

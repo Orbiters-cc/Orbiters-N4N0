@@ -139,6 +139,8 @@ pub const PROHIBIT: &str = "\u{E3DE}";
 pub const QR_CODE: &str = "\u{E3E6}";
 pub const QUOTES: &str = "\u{E660}";
 pub const RECORD: &str = "\u{E3EE}";
+/// A first-person video (batch 1214).
+pub const VIDEO_CAMERA: &str = "\u{E4DA}";
 pub const ROWS: &str = "\u{E5A2}";
 pub const SCAN: &str = "\u{EBB6}";
 pub const SCROLL: &str = "\u{EB7A}";

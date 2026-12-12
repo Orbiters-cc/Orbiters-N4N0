@@ -377,6 +377,18 @@ fn collector(dir: &Path) -> Collector {
     Collector::new(dir.to_path_buf(), SESSION.into(), "window".into(), Arc::new(Mutex::new(VecDeque::new()))).with_masker(masker())
 }
 
+/// The collector as its thread has it: it looked at the consent before what comes next was made ([`Collector::consent`]).
+fn seen(c: &mut Collector) -> &mut Collector {
+    c.consent();
+    c
+}
+
+/// A line made now, after the collector looked at the consent.
+fn keep_line(c: &mut Collector, line: TrailLine) {
+    c.consent();
+    c.line(line, Instant::now());
+}
+
 fn line(text: &str) -> TrailLine {
     TrailLine { at: crate::now_utc_iso(), level: Severity::Info, text: text.into(), offset_ms: None, at_ms: now_ms() }
 }
@@ -414,10 +426,10 @@ fn a_torn_or_failed_write_loses_nothing_else() {
     std::fs::remove_file(dir.join("reports.jsonl")).unwrap();
     std::fs::create_dir_all(dir.join("reports.jsonl").join("x")).unwrap();
     let mut c = collector(&dir);
-    assert!(c.report(raw(Severity::Warn, Kind::Log, "x".into(), "the disk is odd".into(), String::new()), 0).is_err());
+    assert!(seen(&mut c).report(raw(Severity::Warn, Kind::Log, "x".into(), "the disk is odd".into(), String::new()), 0).is_err());
     std::fs::remove_dir_all(dir.join("reports.jsonl")).unwrap();
-    assert!(c.report(raw(Severity::Warn, Kind::Log, "x".into(), "the disk is odd".into(), String::new()), 0).unwrap(), "not folded: it was never queued");
-    assert!(!c.report(raw(Severity::Warn, Kind::Log, "x".into(), "the disk is odd".into(), String::new()), 0).unwrap(), "folded once queued");
+    assert!(seen(&mut c).report(raw(Severity::Warn, Kind::Log, "x".into(), "the disk is odd".into(), String::new()), 0).unwrap(), "not folded: it was never queued");
+    assert!(!seen(&mut c).report(raw(Severity::Warn, Kind::Log, "x".into(), "the disk is odd".into(), String::new()), 0).unwrap(), "folded once queued");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -427,15 +439,15 @@ fn off_means_off_for_the_trail_too() {
     let dir = temp("off");
     choose(&dir, &on_told());
     let mut c = collector(&dir);
-    c.line(line("A before off"));
+    keep_line(&mut c, line("A before off"));
     std::thread::sleep(Duration::from_millis(5));
     choose(&dir, &off());
-    c.line(line("B while off"));
-    assert!(!c.report(raw(Severity::Warn, Kind::Log, "x".into(), "X while off".into(), String::new()), 0).unwrap());
+    keep_line(&mut c, line("B while off"));
+    assert!(!seen(&mut c).report(raw(Severity::Warn, Kind::Log, "x".into(), "X while off".into(), String::new()), 0).unwrap());
     std::thread::sleep(Duration::from_millis(5));
     choose(&dir, &on_told());
-    c.line(line("C after on"));
-    assert!(c.report(raw(Severity::Warn, Kind::Log, "x".into(), "Y after on".into(), String::new()), 0).unwrap());
+    keep_line(&mut c, line("C after on"));
+    assert!(seen(&mut c).report(raw(Severity::Warn, Kind::Log, "x".into(), "Y after on".into(), String::new()), 0).unwrap());
     let mut net = FakeNet::default();
     assert_eq!(sender(&dir).turn(1000, Instant::now(), &system(), &mut net), Turn::Sent(Outcome::Taken));
     assert_eq!(net.posted.len(), 1);
@@ -633,6 +645,7 @@ fn a_crash_record_is_masked_and_queued_by_the_sender() {
         message: PANIC_TEXT_WITHHELD.into(),
         frames: "1: orbiters_desktop::window::draw\n      at orbiters-desktop/src/window.rs:40:5\n".into(),
         trail: vec![("2026-12-02T10:00:00Z".into(), Severity::Info, "Mira Vale joined".into(), now_ms())],
+        generation: spool::state(&dir).generation,
     };
     spool::write_crash(&dir, &serde_json::to_vec(&crash).unwrap()).unwrap();
     let mut net = FakeNet::default();
@@ -652,7 +665,7 @@ fn a_crash_record_is_masked_and_queued_by_the_sender() {
 /// Item 9: a run of another sign-in (a Windows sign-out without a restart) did not end badly; one of this sign-in did.
 #[test]
 fn a_sign_out_is_no_crash() {
-    let before = Running { session: "old".into(), version: "1".into(), started: 1000, boot: 500, logon: Some("00000000000a1b2c".into()) };
+    let before = Running { session: "old".into(), version: "1".into(), started: 1000, boot: 500, logon: Some("00000000000a1b2c".into()), alive: 0, memory_mb: None, installed: None, generation: 1, error: None };
     assert!(ended_badly(&before, "new", Some(510), Some("00000000000a1b2c")));
     assert!(!ended_badly(&before, "new", Some(510), Some("00000000000ffff0")), "another sign-in");
     assert!(!ended_badly(&before, "new", Some(9000), Some("00000000000a1b2c")), "another start of the computer");
@@ -695,25 +708,6 @@ fn a_send_carries_the_contract_s_fields() {
     assert!(!payload.to_string().contains("generation") && !payload.to_string().contains("\"env\""), "what binds it stays here");
     assert!(!payload["message"].as_str().unwrap().contains("Mira"));
     std::fs::remove_dir_all(&dir).ok();
-}
-
-/// A run that ended without quitting is reported with its own last lines: none from before it started, none of the run after.
-#[test]
-fn a_run_s_last_lines_are_its_own() {
-    let logs = temp("last-lines");
-    let dir = crate::app_log::folder(&logs);
-    std::fs::create_dir_all(&dir).unwrap();
-    let lines = [
-        "2026-12-02T09:00:00Z info service before the run",
-        "2026-12-02T10:00:01Z info service the run starts",
-        "2026-12-02T10:30:00Z warn window something odd",
-        "2026-12-02T11:00:00Z info service the next run starts",
-    ];
-    std::fs::write(dir.join("n4n0.log"), lines.join("\n") + "\n").unwrap();
-    let at = |t: &str| time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339).unwrap();
-    let got = crate::app_log::last_lines(&logs, TRAIL_MAX, at("2026-12-02T10:00:00Z"), at("2026-12-02T11:00:00Z"));
-    assert_eq!(got, lines[1..3]);
-    std::fs::remove_dir_all(&logs).ok();
 }
 
 #[test]
@@ -782,8 +776,8 @@ fn info_lines_are_never_uploaded_and_errors_carry_the_bounded_redacted_trail() {
     let base_ms = now_ms();
 
     // 1. Standalone INFO reports (log or event) are never queued by the collector.
-    assert!(!c.report(raw(Severity::Info, Kind::Event, "event".into(), "VRChat: started".into(), "service · event".into()), 0).unwrap());
-    assert!(!c.report(raw(Severity::Info, Kind::Log, "orbiters_desktop::x".into(), "Orbiters sign-in: signed in".into(), "service · x".into()), 0).unwrap());
+    assert!(!seen(&mut c).report(raw(Severity::Info, Kind::Event, "event".into(), "VRChat: started".into(), "service · event".into()), 0).unwrap());
+    assert!(!seen(&mut c).report(raw(Severity::Info, Kind::Log, "orbiters_desktop::x".into(), "Orbiters sign-in: signed in".into(), "service · x".into()), 0).unwrap());
     assert!(spool::read(&dir).is_empty());
 
     // Even an INFO report already sitting in the spool from an older build is dropped by the sender and never uploaded.
@@ -794,7 +788,7 @@ fn info_lines_are_never_uploaded_and_errors_carry_the_bounded_redacted_trail() {
     assert!(spool::read(&dir).is_empty());
 
     // 2. Old trail lines (> 10 minutes before the error) and lines beyond TRAIL_MAX (60) are pruned.
-    c.line(TrailLine { at: "2026-12-02T09:40:00Z".into(), level: Severity::Info, text: "too old".into(), offset_ms: None, at_ms: base_ms.saturating_sub(TRAIL_WINDOW_MS + 60_000) });
+    keep_line(&mut c, TrailLine { at: "2026-12-02T09:40:00Z".into(), level: Severity::Info, text: "too old".into(), offset_ms: None, at_ms: base_ms.saturating_sub(TRAIL_WINDOW_MS + 60_000) });
     for i in 0..(TRAIL_MAX + 15) {
         let t_ms = base_ms + (i as u64) * 100;
         let text = if i == TRAIL_MAX + 14 {
@@ -802,11 +796,11 @@ fn info_lines_are_never_uploaded_and_errors_carry_the_bounded_redacted_trail() {
         } else {
             format!("event: step {i}")
         };
-        c.line(TrailLine { at: crate::now_utc_iso(), level: Severity::Info, text, offset_ms: None, at_ms: t_ms });
+        keep_line(&mut c, TrailLine { at: crate::now_utc_iso(), level: Severity::Info, text, offset_ms: None, at_ms: t_ms });
     }
     let mut err = raw(Severity::Error, Kind::Log, "orbiters_desktop::x".into(), "upload failed: HTTP 503".into(), "service · x:12".into());
     err.at_ms = base_ms + ((TRAIL_MAX + 15) as u64) * 100 + 2500;
-    assert!(c.report(err, 0).unwrap());
+    assert!(seen(&mut c).report(err, 0).unwrap());
 
     let mut net = FakeNet::default();
     assert_eq!(sender(&dir).turn(2000, Instant::now(), &system(), &mut net), Turn::Sent(Outcome::Taken));
@@ -824,5 +818,395 @@ fn info_lines_are_never_uploaded_and_errors_carry_the_bounded_redacted_trail() {
     assert_eq!(last["level"], "INFO");
     let offset_ms = last["offsetMs"].as_i64().unwrap();
     assert!(offset_ms < 0 && offset_ms >= -3000, "expected relative offsetMs around -2600ms, got {offset_ms}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn read_mark(dir: &Path) -> Option<Running> {
+    serde_json::from_slice(&std::fs::read(dir.join("service-running.json")).ok()?).ok()
+}
+
+/// Astra 1214 #1: off, then a minute of the run (a heartbeat), then on, then the process ends abruptly before its next
+/// heartbeat, then a restart: the report holds nothing of while it was off (no memory, no sign of life, no line), and while
+/// off the run leaves no mark at all.
+#[test]
+fn a_report_holds_nothing_of_before_diagnostics_were_turned_on() {
+    let dir = temp("consent-mark");
+    let off = spool::apply(&dir, false, true, 1_000_000).unwrap();
+    let cell = Mutex::new(Some(Run::new(dir.clone(), SESSION.into(), Some(500), None)));
+    cell.locked().as_mut().unwrap().follow(off, 1_000);
+    assert!(read_mark(&dir).is_none(), "off: no mark");
+    assert!(beat(&cell, 1_060, || Some(812)));
+    assert!(read_mark(&dir).is_none(), "off: no sign of life written");
+    // Turned on at 1 100 s; the process ends before its next heartbeat.
+    let on = spool::apply(&dir, true, true, 1_100_000).unwrap();
+    cell.locked().as_mut().unwrap().follow(on, 1_100);
+    let before = read_mark(&dir).expect("on: a mark");
+    assert_eq!((before.started, before.alive, before.memory_mb, before.generation), (1_100, 0, None, on.generation));
+    drop(cell);
+    // The restart: the lines of the log after the consent's marker, one from while off before it.
+    let log = vec![
+        "1970-01-01T00:17:30Z info service while off".to_string(),
+        format!("1970-01-01T00:18:20Z info service {}", consent_marker(on.generation, SESSION)),
+        "1970-01-01T00:18:21Z info service after it was turned on".to_string(),
+    ];
+    let lines = trail_after_marker(&log, &before, TRAIL_MAX);
+    let raw = unclean_report(before, spool::state(&dir), None, None, lines, 1_200).expect("reported");
+    assert!(!raw.stack.contains("812"), "{}", raw.stack);
+    assert!(raw.stack.contains("it started 1 min 40 s before this start, no later sign of life"), "{}", raw.stack);
+    let trail: Vec<&str> = raw.trail.as_ref().unwrap().iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(trail, ["service after it was turned on"]);
+    // A mark of another generation (off and on again since) is never reported.
+    let mut older = read_mark(&dir).unwrap();
+    older.generation -= 1;
+    assert!(unclean_report(older, spool::state(&dir), None, None, Vec::new(), 1_200).is_none());
+    // Off now: nothing is reported, whatever the mark.
+    let mark = read_mark(&dir).unwrap();
+    spool::apply(&dir, false, true, 1_300_000).unwrap();
+    assert!(unclean_report(mark, spool::state(&dir), None, None, Vec::new(), 1_300).is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Turned off, the mark goes at once and a heartbeat under way does not bring it back; a quit's is never written again.
+#[test]
+fn turned_off_or_quit_the_mark_is_gone_for_good() {
+    let dir = temp("consent-off");
+    let on = spool::apply(&dir, true, true, 1_000_000).unwrap();
+    let cell = Mutex::new(Some(Run::new(dir.clone(), SESSION.into(), Some(500), None)));
+    cell.locked().as_mut().unwrap().follow(on, 1_000);
+    assert!(beat(&cell, 1_060, || Some(5)));
+    assert_eq!(read_mark(&dir).map(|m| (m.alive, m.memory_mb)), Some((1_060, Some(5))));
+    let off = spool::apply(&dir, false, true, 1_070_000).unwrap();
+    cell.locked().as_mut().unwrap().follow(off, 1_070);
+    assert!(read_mark(&dir).is_none());
+    assert!(beat(&cell, 1_120, || Some(6)));
+    assert!(read_mark(&dir).is_none(), "off: the heartbeat writes nothing");
+    // On again: a new mark from then.
+    let again = spool::apply(&dir, true, true, 1_200_000).unwrap();
+    cell.locked().as_mut().unwrap().follow(again, 1_200);
+    assert_eq!(read_mark(&dir).map(|m| (m.started, m.alive, m.generation)), Some((1_200, 0, again.generation)));
+    cell.locked().as_mut().unwrap().close();
+    assert!(read_mark(&dir).is_none());
+    assert!(!beat(&cell, 1_260, || Some(7)), "a quit's run beats no more");
+    assert!(read_mark(&dir).is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+
+// Astra 1214, second look: consent by identity, off at once.
+
+/// A run cell no test arms (the consent alone).
+static NO_RUN: Mutex<Option<Run>> = Mutex::new(None);
+
+/// Waits for `f`, 10 s at the most.
+fn eventually(what: &str, f: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn written_on(dir: &Path) -> Option<bool> {
+    let state: spool::State = serde_json::from_slice(&std::fs::read(dir.join("reports-state.json")).ok()?).ok()?;
+    Some(state.on)
+}
+
+/// A: the queue's lock held past 2 s during a turn off, then let go of, then a new warning offered: off at once in this
+/// process and on disk, nothing queued, nothing sent, and what waited is deleted once the lock is free.
+#[test]
+fn a_turn_off_is_immediate_while_the_queue_s_lock_is_held() {
+    let dir = temp("off-held");
+    crate::diagnostics::choose(&dir, true, true, &NO_RUN);
+    queue(&dir, "waiting before off", Severity::Warn);
+    let mut c = collector(&dir);
+    let held = spool::hold(&dir, Duration::ZERO).expect("the lock");
+    let asked = Instant::now();
+    crate::diagnostics::choose(&dir, false, true, &NO_RUN);
+    assert!(asked.elapsed() >= Duration::from_secs(2), "the shared state waited for the lock");
+    assert!(!spool::state(&dir).on && spool::vetoed(&dir), "off at once, in this process and on disk");
+    assert_eq!(written_on(&dir), Some(true), "the shared state is not written yet");
+    assert!(!seen(&mut c).report(raw(Severity::Error, Kind::Log, "x".into(), "while the lock is held".into(), String::new()), 0).unwrap());
+    let mut net = FakeNet::default();
+    assert_eq!(sender(&dir).turn(1000, Instant::now(), &system(), &mut net), Turn::Off);
+    std::thread::sleep(Duration::from_millis(600));
+    drop(held);
+    eventually("the turn off is written once the lock is free", || written_on(&dir) == Some(false));
+    assert!(!dir.join("reports.jsonl").exists(), "what waited is deleted");
+    assert!(!seen(&mut c).report(raw(Severity::Warn, Kind::Log, "x".into(), "a new warning".into(), String::new()), 0).unwrap());
+    assert!(spool::read(&dir).is_empty());
+    assert_eq!(sender(&dir).turn(2000, Instant::now(), &system(), &mut net), Turn::Off);
+    assert!(net.posted.is_empty(), "nothing sent");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A: a sender that posted while the person turned it off does not write the queue again (it reads the consent again under
+/// its lock): a purge done meanwhile stays done, and nothing of what was sent is kept.
+#[test]
+fn a_sender_writes_nothing_back_after_a_turn_off() {
+    let dir = temp("sender-recheck");
+    choose(&dir, &on_told());
+    queue(&dir, "sent as it was turned off", Severity::Warn);
+    let purged = dir.clone();
+    let mut net = FakeNet {
+        on_post: Some(Box::new(move || {
+            spool::revoke(&purged);
+            std::fs::remove_file(purged.join("reports.jsonl")).unwrap();
+        })),
+        answers: VecDeque::from([send::Answer { status: Some(503), retry_after: None }]),
+        ..FakeNet::default()
+    };
+    assert_eq!(sender(&dir).turn(1000, Instant::now(), &system(), &mut net), Turn::Sent(Outcome::Failed));
+    assert!(!dir.join("reports.jsonl").exists(), "the queue is not made again");
+    assert!(!dir.join(spool::SENT).exists());
+    spool::forget_revocation(&dir);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// B: turned off, then the app is killed before the settings are saved, in either order of what reached the disk: the next
+/// start is off; only the person's turn on lifts it, with a new consent, and only once that is written.
+#[test]
+fn a_turn_off_survives_a_kill_in_either_order() {
+    let dir = temp("off-kill");
+    crate::diagnostics::choose(&dir, true, true, &NO_RUN);
+    let first = spool::state(&dir);
+    assert!(first.on && enabled_in(&dir, true));
+    // 1. Killed at once after the switch: the settings still say on, the shared state too (its lock was held).
+    let held = spool::hold(&dir, Duration::ZERO).unwrap();
+    crate::diagnostics::choose(&dir, false, true, &NO_RUN);
+    spool::forget_revocation(&dir); // a new process
+    assert_eq!(written_on(&dir), Some(true));
+    assert!(!spool::state(&dir).on, "the kept turn off wins over the shared state");
+    assert!(!enabled_in(&dir, true), "and over the settings");
+    drop(held);
+    eventually("written off", || written_on(&dir) == Some(false));
+    // 2. Killed after the shared state was written, the settings unsaved, or the settings saved and nothing else: off.
+    spool::forget_revocation(&dir);
+    assert!(!spool::state(&dir).on && !enabled_in(&dir, true) && !enabled_in(&dir, false));
+    // The person turns it on while the lock is held: off until the new consent is written, then on with a new id.
+    let held = spool::hold(&dir, Duration::ZERO).unwrap();
+    let chooser = std::thread::spawn({
+        let dir = dir.clone();
+        move || crate::diagnostics::choose(&dir, true, true, &NO_RUN)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!spool::state(&dir).on && spool::vetoed(&dir), "not on before it is written");
+    drop(held);
+    chooser.join().unwrap();
+    eventually("on once written", || spool::state(&dir).on);
+    assert!(!spool::vetoed(&dir) && enabled_in(&dir, true));
+    assert_ne!(spool::state(&dir).generation, first.generation);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// F: a state that is missing or does not read makes a new random consent, and everything of before goes.
+#[test]
+fn a_lost_state_makes_a_new_random_consent_and_forgets_everything_of_before() {
+    let dir = temp("lost-state");
+    let first = spool::apply(&dir, true, true, now_ms()).unwrap().generation;
+    let leave_everything = |dir: &Path| {
+        let waiting = Waiting { generation: first, ..waiting_in(dir, "of before", Severity::Warn, PROD, None) };
+        spool::write(dir, &[waiting]).unwrap();
+        spool::write_crash(dir, b"{}").unwrap();
+        for name in spool::RUN_FILES {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+    };
+    let nothing_left = |dir: &Path| spool::read(dir).is_empty() && spool::crash_records(dir).is_empty() && spool::RUN_FILES.iter().all(|n| !dir.join(n).exists());
+    leave_everything(&dir);
+    std::fs::remove_file(dir.join("reports-state.json")).unwrap();
+    let second = spool::apply(&dir, true, true, now_ms()).unwrap().generation;
+    assert!(nothing_left(&dir));
+    leave_everything(&dir);
+    std::fs::write(dir.join("reports-state.json"), b"{\"generation\":").unwrap();
+    let third = spool::apply(&dir, true, true, now_ms()).unwrap().generation;
+    assert!(nothing_left(&dir));
+    for (a, b) in [(first, second), (second, third), (first, third)] {
+        assert!(a != b && a.abs_diff(b) > 1 << 64, "random, never a count: {a:x} {b:x}");
+    }
+    // Off and on again: a new one too.
+    spool::apply(&dir, false, true, now_ms()).unwrap();
+    assert_ne!(spool::apply(&dir, true, true, now_ms()).unwrap().generation, third);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// C, Astra's example with fixed times: a capture logged at 12:00:30 while off, the clock set back 30 s, diagnostics turned on
+/// at 12:00:05.500 on the corrected clock, an abrupt end at 12:00:35, a restart at 12:00:40. The report's trail is what the
+/// run logged after its consent's marker, in the order of the file: not the 12:00:30 line, not an unrelated run's line of
+/// the same minutes, not the window's, not the next run's.
+#[test]
+fn a_clock_set_back_brings_no_line_of_while_it_was_off() {
+    const CONSENT: u128 = 0x5a17_0c1d_9e3b_44f2_8a61_0d7e_c2b9_1f03;
+    let marker = consent_marker(CONSENT, SESSION);
+    let older = consent_marker(0x77, SESSION);
+    let log: Vec<String> = [
+        "2026-12-12T11:59:58Z info service diagnostics: run 0123456789abcdef0123456789abcdef starts",
+        &format!("2026-12-12T12:00:02Z info service {older}"),
+        "2026-12-12T12:00:15Z info service an unrelated run's line",
+        "2026-12-12T12:00:30Z info service event: capture saved while off",
+        &format!("2026-12-12T12:00:05Z info service {marker}"),
+        "2026-12-12T12:00:10Z warn window the window's line",
+        "2026-12-12T12:00:12Z info service after the turn on",
+        "2026-12-12T12:00:34Z warn service the last line before the end",
+        "2026-12-12T12:00:40Z info service diagnostics: run fedcba9876543210fedcba9876543210 starts",
+        "2026-12-12T12:00:41Z info service the next run's line",
+    ]
+    .iter()
+    .map(|l| l.to_string())
+    .collect();
+    let started = time::OffsetDateTime::parse("2026-12-12T12:00:05Z", &time::format_description::well_known::Rfc3339).unwrap().unix_timestamp();
+    let before = Running {
+        session: SESSION.into(),
+        version: "0.3.14-nightly.56".into(),
+        started,
+        boot: started - 3_600,
+        logon: None,
+        alive: 0,
+        memory_mb: None,
+        installed: None,
+        generation: CONSENT,
+        error: None,
+    };
+    let lines = trail_after_marker(&log, &before, TRAIL_MAX);
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["service after the turn on", "service the last line before the end"]);
+    let state = spool::State { generation: CONSENT, on: true, told: true, since_ms: 0 };
+    let raw = unclean_report(before.clone(), state, None, None, lines, started + 35).expect("reported");
+    assert!(!raw.trail.unwrap().iter().any(|l| l.text.contains("while off") || l.text.contains("unrelated")));
+    // No marker of its consent: no trail at all.
+    let without: Vec<String> = log.iter().filter(|l| !l.contains(&marker)).cloned().collect();
+    assert!(trail_after_marker(&without, &before, TRAIL_MAX).is_empty());
+    // The last lines only, up to the most.
+    assert_eq!(trail_after_marker(&log, &before, 1).len(), 1);
+}
+
+fn crash_of(generation: u128) -> Crash {
+    Crash {
+        at: crate::now_utc_iso(),
+        at_ms: now_ms(),
+        role: "service".into(),
+        session: SESSION.into(),
+        version: "0.3.14-nightly.56".into(),
+        env: PROD.into(),
+        account: None,
+        thread: "main".into(),
+        place: "orbiters-desktop/src/service.rs:10:5".into(),
+        message: PANIC_TEXT_WITHHELD.into(),
+        frames: String::new(),
+        trail: Vec::new(),
+        generation,
+    }
+}
+
+/// D: a panic is collected under the consent its hook took at its start; turned off (or off and on) while its backtrace was
+/// made, or with the queue's lock held by a turn off, nothing is written; a record of another consent is never read.
+#[test]
+fn a_panic_is_kept_only_under_the_consent_it_began_in() {
+    let dir = temp("panic-consent");
+    let began = spool::apply(&dir, true, true, now_ms()).unwrap().generation;
+    let bytes = |g: u128| serde_json::to_vec(&crash_of(g)).unwrap();
+    // Off and on again while its backtrace was made.
+    spool::apply(&dir, false, true, now_ms()).unwrap();
+    let now = spool::apply(&dir, true, true, now_ms()).unwrap().generation;
+    assert!(!spool::write_crash_under(&dir, began, &bytes(began)).unwrap());
+    // A turn off under way holds the lock: dropped, not waited for.
+    let held = spool::hold(&dir, Duration::ZERO).unwrap();
+    let asked = Instant::now();
+    assert!(!spool::write_crash_under(&dir, now, &bytes(now)).unwrap());
+    assert!(asked.elapsed() < Duration::from_millis(500));
+    drop(held);
+    // Off in this process only (the shared state not yet written): nothing.
+    spool::revoke(&dir);
+    assert!(!spool::write_crash_under(&dir, now, &bytes(now)).unwrap());
+    spool::forget_revocation(&dir);
+    assert!(spool::crash_records(&dir).is_empty());
+    // Both read paths: another consent's record (left by a hook of before) is not read; its own is.
+    spool::write_crash(&dir, &bytes(began)).unwrap();
+    assert!(ended::panic_of(&dir, SESSION, now).is_none());
+    let mut net = FakeNet::default();
+    assert_eq!(sender(&dir).turn(1000, Instant::now(), &system(), &mut net), Turn::Nothing);
+    assert!(net.posted.is_empty() && spool::crash_records(&dir).is_empty());
+    assert!(spool::write_crash_under(&dir, now, &bytes(now)).unwrap());
+    assert!(ended::panic_of(&dir, SESSION, now).is_some());
+    assert!(ended::panic_of(&dir, SESSION, began).is_none());
+    assert_eq!(sender(&dir).turn(1000, Instant::now(), &system(), &mut net), Turn::Sent(Outcome::Taken));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn staged(dir: &Path) -> bool {
+    dir.join("service-running.json.alive").exists()
+}
+
+/// E: a heartbeat takes its run and consent before it samples, and publishes only if that very consent still holds under
+/// the lock; turned off before sampling, turned off and on before publishing, or quit: no sign of life of before, nothing
+/// left beside the mark.
+#[test]
+fn a_heartbeat_publishes_only_under_the_consent_it_began_in() {
+    let dir = temp("beat-barriers");
+    let on = spool::apply(&dir, true, true, 1_000_000).unwrap();
+    let cell = Mutex::new(Some(Run::new(dir.clone(), SESSION.into(), Some(500), None)));
+    cell.locked().as_mut().unwrap().follow(on, 1_000);
+    // Turned off before its memory is sampled.
+    let alive = beat_with(
+        &cell,
+        1_060,
+        || {
+            let off = spool::apply(&dir, false, true, 1_050_000).unwrap();
+            cell.locked().as_mut().unwrap().follow(off, 1_050);
+            Some(900)
+        },
+        || {},
+    );
+    assert!(alive && read_mark(&dir).is_none() && !staged(&dir), "off: no mark, nothing beside it");
+    // On; turned off and on again before it publishes: the new consent's mark, as it is.
+    let on = spool::apply(&dir, true, true, 1_100_000).unwrap();
+    cell.locked().as_mut().unwrap().follow(on, 1_100);
+    let again = beat_with(
+        &cell,
+        1_160,
+        || Some(901),
+        || {
+            assert!(staged(&dir));
+            spool::apply(&dir, false, true, 1_150_000).unwrap();
+            let on = spool::apply(&dir, true, true, 1_151_000).unwrap();
+            cell.locked().as_mut().unwrap().follow(on, 1_151);
+        },
+    );
+    let mark = read_mark(&dir).unwrap();
+    assert!(again && !staged(&dir));
+    assert_eq!((mark.started, mark.alive, mark.memory_mb, mark.generation), (1_151, 0, None, spool::state(&dir).generation));
+    // Off in this process only, before it publishes (the run not yet told): not published.
+    let before = read_mark(&dir).unwrap();
+    beat_with(&cell, 1_200, || Some(902), || spool::revoke(&dir));
+    spool::forget_revocation(&dir);
+    assert_eq!(read_mark(&dir).map(|m| m.alive), Some(before.alive));
+    assert!(!staged(&dir));
+    // The same consent all through: published.
+    assert!(beat(&cell, 1_260, || Some(903)));
+    assert_eq!(read_mark(&dir).map(|m| (m.alive, m.memory_mb)), Some((1_260, Some(903))));
+    // Quit before it publishes: nothing written, nothing left.
+    let over = beat_with(&cell, 1_320, || Some(904), || cell.locked().as_mut().unwrap().close());
+    assert!(!over && read_mark(&dir).is_none() && !staged(&dir));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// C: a note made before the collector saw the consent it holds is not kept, whatever its time says.
+#[test]
+fn what_was_made_before_the_consent_was_seen_is_not_kept() {
+    let dir = temp("made-before");
+    choose(&dir, &on_told());
+    let mut c = collector(&dir);
+    c.consent();
+    let made_before = raw(Severity::Warn, Kind::Log, "x".into(), "made before the turn on".into(), String::new());
+    let line_before = Instant::now();
+    choose(&dir, &off());
+    choose(&dir, &on_told());
+    let mut late = made_before.clone();
+    late.at_ms = now_ms() + 60_000;
+    assert!(!seen(&mut c).report(late, 0).unwrap(), "its time says later; it was made before");
+    c.line(line("a line made before"), line_before);
+    assert!(seen(&mut c).report(raw(Severity::Warn, Kind::Log, "x".into(), "after".into(), String::new()), 0).unwrap());
+    let queued = spool::read(&dir);
+    assert_eq!(queued.len(), 1);
+    assert!(queued[0].trail.is_empty(), "{:?}", queued[0].trail);
     std::fs::remove_dir_all(&dir).ok();
 }

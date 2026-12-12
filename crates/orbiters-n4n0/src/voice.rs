@@ -140,6 +140,21 @@ impl VoiceRuntime {
         true
     }
 
+    /// The installed models did not load (the worker said so, without stopping): counted like a worker that stopped while
+    /// loading them. True when that makes it twice (a repair is asked for).
+    fn load_failed(&mut self) -> bool {
+        self.load_crashes += 1;
+        let damaged = self.load_crashes >= 2;
+        self.repair |= damaged;
+        damaged
+    }
+
+    /// Whether the models count as installed when their files say `by_files`: never while a repair asked for is not done
+    /// (one cancelled or failed leaves the files of their sizes, and still damaged).
+    fn installed(&self, by_files: bool) -> bool {
+        by_files && !self.repair
+    }
+
     /// How long to wait before starting a worker again after `crashes` ends in a row: 30 s, then twice as long each
     /// time, up to 8 minutes.
     fn restart_delay(&self) -> Duration {
@@ -315,6 +330,33 @@ impl N4n0 {
     /// Whether the speech models are on this device.
     pub(crate) fn models_installed(&self) -> bool {
         voice::installed(&self.files.models)
+    }
+
+    /// What a start shows at once: the models' files of their sizes ([`voice::installed_by_sizes`]); [`N4n0::models_check`]
+    /// then reads their content, on a thread of its own.
+    pub(crate) fn models_installed_by_sizes(&self) -> bool {
+        voice::installed_by_sizes(&self.files.models)
+    }
+
+    /// Reads the installed models' content (the voice detector and the recogniser's joiner, some 30 ms) off the starting
+    /// thread: files of their sizes and other content show the Install button again, which puts them right.
+    pub(crate) fn models_check(self: &Shared) {
+        let n = self.clone();
+        let _ = std::thread::Builder::new().name("n4n0-models-check".into()).spawn(move || {
+            // Only files the start showed as installed (of their sizes) are looked at again: anything else already shows Install.
+            if !n.models_installed_by_sizes() || n.models_installed() {
+                return;
+            }
+            let installing = n.voice.locked().installer.is_some();
+            let changed = !installing && {
+                let mut rt = n.n4n0.locked();
+                std::mem::replace(&mut rt.voice.installed, false)
+            };
+            if changed {
+                eprintln!("voice: the installed speech models are of their sizes but not their content: to be installed again");
+                n.publish();
+            }
+        });
     }
 
     /// Starts a worker through the platform, numbered: what it says comes to [`N4n0::on_voice_event`], its end to
@@ -653,7 +695,25 @@ impl N4n0 {
                 });
                 self.notify(NoticeKind::Success, tr("N4N0 can hear now."));
             }
-            VoiceEvent::Error { message } => {
+            VoiceEvent::Recovered { causes } => {
+                // The install goes on (the publisher's copy is the pinned file), but Orbiters' copy is not: said once, so it
+                // is put right before the publisher changes theirs.
+                orbiters_core::log_warn!("voice: a copy of the speech models is not the pinned file; the next source's was taken: {causes}", causes = voice::Causes(&causes));
+            }
+            VoiceEvent::Error { message, causes, load } => {
+                if load && self.voice.locked().load_failed() {
+                    // Twice: the Install button shows again, and repairs them.
+                    self.voice_status(|v| {
+                        v.installed = false;
+                        v.repair = true;
+                    });
+                }
+                if !causes.is_empty() {
+                    // The model download failed: a report says why (sizes, statuses, the server's name; never a path), so a
+                    // file replaced where it is published is known the day it happens (batch 1214: five weeks of refused
+                    // installs went unreported, the worker's words reaching the log as information only).
+                    orbiters_core::log_error!("voice: the speech models could not be installed: {causes}", causes = voice::Causes(&causes));
+                }
                 self.voice_cancel();
                 { let mut rt = self.n4n0.locked(); rt.listening = None; rt.voice.automatic = false; rt.voice.finalizing = false; rt.voice.provisional = None; rt.voice.level = 0.0; rt.voice.speech = false; }
                 self.n4n0.locked().line(N4n0Who::Error, message.clone());
@@ -677,7 +737,8 @@ impl N4n0 {
         };
         if let Some(installer) = installer {
             drop(installer);
-            let installed = self.models_installed();
+            let by_files = self.models_installed();
+            let installed = self.voice.locked().installed(by_files);
             self.voice_status(|v| {
                 v.downloading = None;
                 v.installed = installed;
@@ -738,6 +799,18 @@ mod tests {
         // One that ran a long while starts the count over.
         rt.ended(CRASH_WINDOW + soon, None, None);
         assert_eq!(rt.crashes, 1);
+    }
+
+    #[test]
+    fn models_that_do_not_load_twice_ask_for_a_repair_that_only_an_install_ends() {
+        let mut rt = VoiceRuntime::default();
+        assert!(!rt.load_failed());
+        assert!(rt.load_failed() && rt.repair);
+        // A repair cancelled or failed leaves files of their sizes: they are not installed for it.
+        assert!(!rt.installed(true));
+        // Only an install that ended ends it (VoiceEvent::Installed clears the request).
+        rt.repair = false;
+        assert!(rt.installed(true) && !rt.installed(false));
     }
 
     #[test]

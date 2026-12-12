@@ -190,7 +190,7 @@ impl HideChip {
     }
 
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let handle = crate::overlay::slots::create(overlay, &format!("{key}.small-hide"), "Hide a small 3D view").map_err(|c| anyhow::anyhow!("the small view's Hide: {c:?}"))?; // i18n: not shown (the overlay's name in SteamVR)
+        let handle = crate::overlay::slots::create(overlay, &format!("{key}.small-hide"), "Hide a small 3D view").map_err(|c| crate::overlay::slots::failed("the small view's Hide: SteamVR overlay error", c))?; // i18n: not shown (the overlay's name in SteamVR)
         let _ = overlay.set_width_in_meters(handle, CHIP_WIDTH_M);
         let _ = overlay.set_flag(handle, vr::overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, 3);
@@ -200,7 +200,7 @@ impl HideChip {
     /// The share chip: "look at it with a friend here" (`controller/shared_view.rs`), the X's twin on the capture's
     /// other side; lit while it shares.
     pub fn share(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let handle = crate::overlay::slots::create(overlay, &format!("{key}.small-share"), "Look at a small 3D view with a friend").map_err(|c| anyhow::anyhow!("the small view's share: {c:?}"))?; // i18n: not shown (the overlay's name in SteamVR)
+        let handle = crate::overlay::slots::create(overlay, &format!("{key}.small-share"), "Look at a small 3D view with a friend").map_err(|c| crate::overlay::slots::failed("the small view's share: SteamVR overlay error", c))?; // i18n: not shown (the overlay's name in SteamVR)
         let _ = overlay.set_width_in_meters(handle, CHIP_WIDTH_M);
         let _ = overlay.set_flag(handle, vr::overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, 3);
@@ -328,7 +328,7 @@ pub struct SmallHint {
 
 impl SmallHint {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let handle = crate::overlay::slots::create(overlay, &format!("{key}.small-hint"), "How to handle a small 3D view").map_err(|c| anyhow::anyhow!("the small view's hint: {c:?}"))?; // i18n: not shown (the overlay's name in SteamVR)
+        let handle = crate::overlay::slots::create(overlay, &format!("{key}.small-hint"), "How to handle a small 3D view").map_err(|c| crate::overlay::slots::failed("the small view's hint: SteamVR overlay error", c))?; // i18n: not shown (the overlay's name in SteamVR)
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         let _ = overlay.set_flag(handle, vr::overlay_flag::IS_PREMULTIPLIED, true);
         // Over the capture, and under N4N0's menu and these panels.

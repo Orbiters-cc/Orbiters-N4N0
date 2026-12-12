@@ -975,11 +975,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let identified = steamvr.is_application_installed(orbiters_update::STEAMVR_APP_KEY).then(|| steamvr.identify_application(orbiters_update::STEAMVR_APP_KEY));
     vr_log::line(&format!("SteamVR knows this overlay as {:?} (told it who it is: {identified:?})", steamvr.own_application_key())); // i18n: not shown (a log's line)
     let overlay = steamvr.overlay().context("SteamVR has no overlay interface")?; // i18n: not shown (the overlay process's own stderr, a log nobody reads in a window)
-    let fail = |what: &str, code: i32| anyhow::anyhow!("{what}: SteamVR overlay error {code}"); // i18n: not shown (the overlay process's own stderr, a log nobody reads in a window)
-    let (main, thumb) = overlay.create_dashboard(KEY, "Orbiters").map_err(|c| fail("dashboard tab", c))?; // i18n: not shown (an error text)
-    overlay.set_width_in_meters(main, 2.0).map_err(|c| fail("width", c))?;
-    overlay.set_mouse_input(main).map_err(|c| fail("input", c))?;
-    overlay.set_mouse_scale(main, WIDTH as f32, HEIGHT as f32).map_err(|c| fail("mouse scale", c))?; // i18n: not shown (an error text)
+    let fail = |what: &'static str, code: i32| slots::failed(what, code);
+    let (main, thumb) = overlay.create_dashboard(KEY, "Orbiters").map_err(|c| fail("dashboard tab: SteamVR overlay error", c))?; // i18n: not shown (an error text)
+    overlay.set_width_in_meters(main, 2.0).map_err(|c| fail("width: SteamVR overlay error", c))?; // i18n: not shown (an error text)
+    overlay.set_mouse_input(main).map_err(|c| fail("input: SteamVR overlay error", c))?; // i18n: not shown (an error text)
+    overlay.set_mouse_scale(main, WIDTH as f32, HEIGHT as f32).map_err(|c| fail("mouse scale: SteamVR overlay error", c))?; // i18n: not shown (an error text)
     let _ = overlay.set_flag(main, vr::overlay_flag::ENABLE_CLICK_STABILIZATION, true);
     // Home scrolls: the laser's thumbstick or touchpad is its wheel.
     let _ = overlay.set_flag(main, vr::overlay_flag::SEND_VR_SMOOTH_SCROLL_EVENTS, true);

@@ -1,0 +1,10 @@
+{
+  "the models could not be written to the disk ({error}). Check that there is space free and try again.": "モデルをディスクに書き込めませんでした（{error}）。空き容量を確認して、もう一度お試しください。",
+  "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows ({actual} bytes instead of {expected}), so nothing was installed. Update Orbiters - N4N0, or try again later.": "ダウンロードサーバーの音声モデルが、このバージョンの Orbiters - N4N0 が知っているものと違うため（{expected} バイトではなく {actual} バイト）、何もインストールされませんでした。Orbiters - N4N0 を更新するか、しばらくしてからもう一度お試しください。",
+  "the speech models on the download servers are larger than the {expected} bytes this version of Orbiters - N4N0 knows, so nothing was installed. Update Orbiters - N4N0, or try again later.": "ダウンロードサーバーの音声モデルが、このバージョンの Orbiters - N4N0 が知っている {expected} バイトより大きいため、何もインストールされませんでした。Orbiters - N4N0 を更新するか、しばらくしてからもう一度お試しください。",
+  "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows (their content differs), so nothing was installed. Update Orbiters - N4N0, or try again later.": "ダウンロードサーバーの音声モデルが、このバージョンの Orbiters - N4N0 が知っているものと違うため（内容が異なります）、何もインストールされませんでした。Orbiters - N4N0 を更新するか、しばらくしてからもう一度お試しください。",
+  "the download servers did not send the speech models (HTTP {status}). Try again later.": "ダウンロードサーバーから音声モデルが送られてきませんでした（HTTP {status}）。しばらくしてからもう一度お試しください。",
+  "the download stopped at {have} of {expected} bytes. Try again: it goes on from there.": "ダウンロードが {expected} バイト中 {have} バイトで止まりました。もう一度お試しください。続きから再開します。",
+  "the download failed. Try again later.": "ダウンロードに失敗しました。しばらくしてからもう一度お試しください。",
+  "the download servers could not be reached. Check the internet connection and try again.": "ダウンロードサーバーに接続できませんでした。インターネット接続を確認して、もう一度お試しください。"
+}

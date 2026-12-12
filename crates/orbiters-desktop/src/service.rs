@@ -469,8 +469,6 @@ impl Service {
         if self.quitting.swap(true, Ordering::Relaxed) {
             return;
         }
-        // A run that quits on purpose is no run that "ended without quitting" at the next start.
-        orbiters_core::diagnostics::closing();
         let the_app = self.the_app.load(Ordering::Relaxed);
         if the_app {
             // No keeper, sibling, worker's end or timer starts a program of the app from now on.
@@ -479,6 +477,9 @@ impl Service {
             post_to_tray(self.main_thread, TRAY_GOES);
             leave_anyway_after(quit_limit());
         }
+        // A run that quits on purpose is no run that "ended without quitting" at the next start (after the quit's deadline
+        // runs: a slow disk under the run's mark never holds a quit).
+        orbiters_core::diagnostics::closing();
         for link in self.links.locked().iter() {
             link.mailbox.post(ToClient::Close);
         }
@@ -503,7 +504,7 @@ impl Service {
             // The windows and the overlay were told to close first, the workers were asked to leave: what is still there
             // now (one that hangs) is ended, by its own handle.
             for (pid, what) in crate::children::end_all(LEAVE_WITHIN) {
-                log_warn!("quitting: {what} (process {pid}) had not left; ended", what = what, pid = pid); // i18n: not shown (a log's line)
+                log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
         }
         #[cfg(windows)]
@@ -610,6 +611,7 @@ impl Service {
             ToService::StartVideo { from_vr, from_tools } => ctl.start_video_recording(from_vr, from_tools),
             ToService::VideoIndicator { session, shown_ns } => ctl.video_indicator(session, shown_ns),
             ToService::StopVideo => ctl.stop_video_recording(),
+            ToService::ViewVideo { from_vr } => ctl.toggle_view_video(from_vr),
             ToService::CameraQr { active } => ctl.camera_qr(active),
             ToService::WindowRest { offer } => ctl.window_rest(offer),
             ToService::WindowRestShown { id } => ctl.window_rest_shown(id),
@@ -1067,6 +1069,34 @@ const QUIT_LIMIT: Duration = Duration::from_secs(75);
 /// How long a program of the app has to leave once the service is done, before it is ended.
 const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 
+/// A development build's test of the report a crashed run leaves (batch 1214): `ORBITERS_TEST_CRASH_AFTER_S=<s>` raises an
+/// exception nobody handles that many seconds after the start, as a driver's access violation would. A release build never reads it.
+fn crash_for_a_test() {
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(after) = std::env::var("ORBITERS_TEST_CRASH_AFTER_S").ok().and_then(|s| s.parse::<u64>().ok()) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn RaiseException(code: u32, flags: u32, count: u32, arguments: *const usize);
+            fn SetErrorMode(mode: u32) -> u32;
+        }
+        // No Windows Error Reporting dialog on the screen for a test's crash.
+        // SAFETY: this process's own error mode.
+        unsafe { SetErrorMode(0x0001 | 0x0002) };
+        let _ = std::thread::Builder::new().name("test-crash".into()).spawn(move || {
+            std::thread::sleep(Duration::from_secs(after));
+            log_info!("a test's crash, as asked"); // i18n: not shown (a log's line)
+            orbiters_core::app_log::flush(Duration::from_secs(1));
+            if std::env::var("ORBITERS_TEST_CRASH_NULL").as_deref() == Ok("1") {
+                // An access violation in the app's own code (the report names orbiters-desktop.exe).
+                // SAFETY: the test asked for this process to end of it.
+                unsafe { std::ptr::write_volatile(std::hint::black_box(std::ptr::null_mut::<u8>()), 1) };
+            }
+            // SAFETY: the test asked for this process to end of it.
+            unsafe { RaiseException(0xC000_0005, 1, 0, std::ptr::null()) };
+        });
+    }
+}
+
 /// [`QUIT_LIMIT`]; a development build's test may shorten it (`ORBITERS_TEST_QUIT_LIMIT_S`, quit.rs).
 fn quit_limit() -> Duration {
     let asked = cfg!(debug_assertions).then(|| std::env::var("ORBITERS_TEST_QUIT_LIMIT_S").ok()?.parse::<u64>().ok()).flatten();
@@ -1082,7 +1112,7 @@ fn leave_anyway_after(limit: Duration) {
             std::thread::sleep(limit);
             log_warn!("quitting took more than {} s: what of the app still runs is ended, and the app with it", limit.as_secs()); // i18n: not shown (a log's line)
             for (pid, what) in crate::children::end_all(Duration::ZERO) {
-                log_warn!("quitting: {what} (process {pid}) ended", what = what, pid = pid); // i18n: not shown (a log's line)
+                log_warn!("quitting: {what} (process {pid}) ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
             orbiters_core::app_log::flush(Duration::from_secs(1));
             #[cfg(windows)]
@@ -1379,7 +1409,10 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         crate::startup::mac::follow_this_program();
     }
 
-    let settings = Settings::load();
+    let mut settings = Settings::load();
+    // Diagnostics turned off and the app ended before the settings were saved: off still (the turn off is kept on disk at
+    // once, orbiters_core::diagnostics::spool::veto), until the person turns them on.
+    settings.diagnostics.enabled = orbiters_core::diagnostics::enabled_at_start(&orbiters_core::paths::logs_dir(), settings.diagnostics.enabled);
     std::fs::create_dir_all(&settings.sessions_dir).or_log("a folder could not be made");
     std::fs::create_dir_all(&settings.raw_captures_dir).or_log("a folder could not be made");
     let ctl = Controller::new(settings);
@@ -1433,6 +1466,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let consent = service.ctl.view().settings.diagnostics;
     orbiters_core::diagnostics::setting_applied(consent.enabled, consent.told);
     orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir());
+    crash_for_a_test();
     orbiters_core::diagnostics::send::run(orbiters_core::diagnostics::spool_dir(&orbiters_core::paths::logs_dir()));
     // The people this app knows by name now (the VRChat account, its friends): masked by name in this process's reports.
     if orbiters_core::diagnostics::reporting_build() {

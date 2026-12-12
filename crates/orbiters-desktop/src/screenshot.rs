@@ -67,6 +67,7 @@ mod public_avatars;
 mod social;
 mod photos_capture;
 mod ui_window;
+mod overlay_look;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -418,6 +419,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1212-ui-overlay") {
         return orbit::b1212_ui_overlay_shots(&out);
+    }
+    // Batch 1213: the overlay's Settings in two columns, and its looks.
+    if only.as_deref() == Some("overlay-look") {
+        return overlay_look::shots(&out);
     }
 
     let sessions = controller::list_sessions(&settings.sessions_dir);

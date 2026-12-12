@@ -31,6 +31,8 @@ pub mod desktop_mac;
 #[cfg(windows)]
 pub(crate) mod gpu_sheet;
 #[cfg(windows)]
+mod gpu_sheet_dxbc;
+#[cfg(windows)]
 pub(crate) mod desk_mouse;
 #[cfg(windows)]
 pub mod desk_translate;
@@ -2043,6 +2045,10 @@ impl Panels {
         let unchanged = self.list.len() == places.len() && self.list.iter().zip(&places).all(|(a, b)| a.placed == *b);
         if !unchanged {
             let first = self.list.is_empty();
+            // Best look: the background plays its opening as the menu opens with a sheet (not as a sheet is only moved or sized).
+            if !self.list.iter().any(|p| p.zone == Zone::SheetBack) && places.iter().any(|p| p.zone == Zone::SheetBack) {
+                ground::replay();
+            }
             let mut old: Vec<Panel> = std::mem::take(&mut self.list);
             let mut list = Vec::with_capacity(places.len());
             for (i, placed) in places.into_iter().enumerate() {
@@ -2171,6 +2177,8 @@ impl Panels {
         self.stage.restore = true;
         let prev_sheet = self.facts.sheet;
         self.facts.sheet = Some(sheet);
+        // Best look: the background plays its opening as a page opens.
+        ground::replay();
         if orbiters_core::osc::VRCHAT_RUNS_HERE {
             if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown && !self.free_space_measure_asked && !cfg!(test) {
                 self.free_space_measure_asked = true;
@@ -3173,11 +3181,18 @@ impl Panels {
         // What is chosen in Settings: from now on, all of it painted again. A colour held on the bar is what shows until it is let go.
         crate::language::follow(&snap.settings);
         ground::follow_settings(&snap.settings);
-        let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in(), ground::generation());
+        let generation = ground::generation();
+        let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in(), generation);
         if self.style_seen.as_ref() != Some(&style) && self.hue_held.is_none() {
             panels::set_style(&style.0);
+            // A frame of the background's opening (Best look): only the sheets lie on it, they alone are painted again.
+            let frame_only = ground::opening_frame(generation) && self.style_seen.as_ref().is_some_and(|seen| (&seen.0, &seen.1, &seen.2, &seen.3, &seen.4) == (&style.0, &style.1, &style.2, &style.3, &style.4));
             self.style_seen = Some(style);
-            self.paint_all_again();
+            if frame_only {
+                self.paint_sheets_again();
+            } else {
+                self.paint_all_again();
+            }
         }
         if let Some(listed) = self.audio_outputs_coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.audio_outputs = listed;
@@ -3855,6 +3870,21 @@ impl Panels {
     }
 
     /// Every part painted again, in a look that changed. Those kept from menus that closed are of the look before: they go, and are made anew when asked for.
+    /// The sheets painted again, and nothing else: their ground changed under them (a frame of the background's opening, Best look). What the sheet
+    /// painted keeps its text and its pictures; the frame's new picture repaints the tiles that read it ([`orbiters_ui::software::Software::set_textures`]).
+    fn paint_sheets_again(&mut self) {
+        self.stage.epoch = self.stage.epoch.wrapping_add(1);
+        self.stage.painter.cancel_page(self.stage.epoch);
+        self.stage.sheet_picture = None;
+        self.stage.retired.append(&mut self.stage.cache);
+        if self.stage.retired.len() > 16 { self.stage.retired.drain(..self.stage.retired.len() - 16); }
+        self.stage.restore = false;
+        for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetBack).chain(self.takeover.iter_mut()) {
+            panel.dirty = true;
+        }
+        self.stage.host.dirty = true;
+    }
+
     fn paint_all_again(&mut self) {
         self.stage.epoch = self.stage.epoch.wrapping_add(1);
         self.stage.painter.cancel_page(self.stage.epoch);
@@ -4402,6 +4432,7 @@ impl Panels {
             }
             panels::Pick::Motion(motion) => serde_json::json!({ "orbit": { "vr_motion": motion } }),
             panels::Pick::Theme(theme) => serde_json::json!({ "orbit": { "theme": theme } }),
+            panels::Pick::Rendering(rendering) => serde_json::json!({ "orbit": { "rendering": rendering } }),
             panels::Pick::Pictures(keep) => serde_json::json!({ "orbit": { "retro_pictures": keep } }),
             panels::Pick::Swatch(i) => colour(panels::SWATCHES[i]),
             // Pressed and dragged: see `press`, `hover` and `release`.

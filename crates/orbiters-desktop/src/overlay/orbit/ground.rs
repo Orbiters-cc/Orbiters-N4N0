@@ -36,11 +36,14 @@ const KEPT: usize = 2;
 type Key = (AppearanceSettings, [u32; 2]);
 
 /// A picture made.
+#[derive(Clone)]
 struct Made {
     of: Key,
     image: Arc<ColorImage>,
     /// Its mean colour: what fades toward a sheet's ground fade to.
     mean: Color32,
+    /// It frosted, small ([`frost_of`]): the glass of Best look.
+    frost: Arc<ColorImage>,
     /// The brightest the words of a page lie on over it ([`crate::appearance::Still::ground`]).
     brightest: Option<Color32>,
     /// Told apart from every other picture made in this process.
@@ -60,11 +63,18 @@ struct State {
     failed: Vec<Key>,
     /// The picture is made at once, on the thread that paints (the screenshots and the bench: what they paint must not depend on when a thread finished).
     at_once: bool,
+    /// Best look: an opening asked for (the menu or a page opened), started by the next paint that asks for a picture, at its size.
+    replay: Option<Instant>,
+    /// The opening being played, and the thread that plays them while it is kept.
+    playing: Option<Key>,
+    player: Option<std::sync::mpsc::Sender<Key>>,
+    /// The first frame of the last opening, small: shown at once when the next one is asked for.
+    first: Option<Arc<Made>>,
 }
 
 impl State {
     const fn new() -> Self {
-        State { look: None, asked: Vec::new(), made: Vec::new(), making: None, failed: Vec::new(), at_once: false }
+        State { look: None, asked: Vec::new(), made: Vec::new(), making: None, failed: Vec::new(), at_once: false, replay: None, playing: None, player: None, first: None }
     }
 }
 
@@ -144,6 +154,8 @@ pub fn follow(a: &AppearanceSettings) {
 /// under their sheets, and their words are as readable over it as the window's are.
 pub fn follow_settings(settings: &orbiters_core::settings::Settings) {
     follow(&settings.appearance);
+    // Best look shows its background still where motion is reduced, by the app or the system, or the window's background does not move.
+    STILL.store(settings.reduce_motion || !settings.appearance.animate || crate::appearance::system_reduces_motion(), Ordering::Relaxed);
     crate::appearance::follow(settings, brightest(), || {});
 }
 
@@ -160,21 +172,18 @@ pub fn held_bytes() -> usize {
 /// The brightest the words lie on over this look's picture, for the look's text steps ([`orbiters_ui::look::Tokens::over`]). None while there is none.
 pub fn brightest() -> Option<Color32> {
     #[cfg(test)]
-    {
-        TEST.with(|t| t.borrow().as_ref().and_then(|m| m.brightest))
+    if !real() {
+        return TEST.with(|t| t.borrow().as_ref().and_then(|m| m.brightest));
     }
-    #[cfg(not(test))]
-    {
-        let state = STATE.locked();
-        let look = &state.look.as_ref()?.0;
-        state.made.iter().find(|m| m.of.0 == *look).and_then(|m| m.brightest)
-    }
+    let state = STATE.locked();
+    let look = &state.look.as_ref()?.0;
+    state.made.iter().find(|m| m.of.0 == *look).and_then(|m| m.brightest)
 }
 
 /// What fades toward a sheet's ground fade to: the picture's mean colour, or the page's ink.
 pub fn mean() -> Color32 {
     #[cfg(test)]
-    let made = TEST.with(|t| t.borrow().clone());
+    let made = if real() { STATE.locked().made.first().cloned() } else { TEST.with(|t| t.borrow().clone()) };
     #[cfg(not(test))]
     let made = STATE.locked().made.first().cloned();
     made.filter(|_| !super::panels::look::retro()).map_or_else(super::panels::look::opaque, |m| m.mean)
@@ -186,11 +195,21 @@ thread_local! {
     static TEST: std::cell::RefCell<Option<Arc<Made>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// For a live test (`desktop/live.rs`): the pictures made and played as in the app, by the helper program `ORBITERS_GROUND_HELPER` names (a
+/// test's own program is no helper), instead of a test's picture. Off in every other test.
+#[cfg(test)]
+pub static REAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+fn real() -> bool {
+    REAL.load(Ordering::Relaxed)
+}
+
 /// For a test: `image` as the picture, on this thread, until `f` is over.
 #[cfg(test)]
 pub fn with_picture<T>(image: ColorImage, f: impl FnOnce() -> T) -> T {
     let px = [image.size[0] as u32, image.size[1] as u32];
-    let made = Arc::new(Made { of: (AppearanceSettings::default(), px), mean: mean_of(&image), image: Arc::new(image), brightest: None, number: next_number() });
+    let made = Arc::new(Made { of: (AppearanceSettings::default(), px), mean: mean_of(&image), frost: Arc::new(frost_of(&image)), image: Arc::new(image), brightest: None, number: next_number() });
     struct Restore(Option<Arc<Made>>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -212,21 +231,21 @@ fn mean_of(image: &ColorImage) -> Color32 {
     Color32::from_rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8)
 }
 
-#[cfg(not(test))]
-fn make(key: &Key) -> anyhow::Result<Made> {
+fn make(key: &Key, here: bool) -> anyhow::Result<Made> {
     let (a, px) = key;
-    let still = crate::appearance::still(a, orbiters_ui::glow::Mood::Idle, *px, px[0] as f32 / SHEET.x)?;
+    // In a helper process (ground_helper): a DX12 device made here would keep the driver's DX12 half in this process for good. Made here only for
+    // the screenshots and the bench, which make every picture at once.
+    let still = if here || crate::overlay::ram_before() { crate::appearance::still(a, orbiters_ui::glow::Mood::Idle, *px, px[0] as f32 / SHEET.x)? } else { crate::ground_helper::still(a, orbiters_ui::glow::Mood::Idle, *px, px[0] as f32 / SHEET.x)? };
     anyhow::ensure!(still.px == *px && still.rgba.len() == px[0] as usize * px[1] as usize * 4, "a picture of another size"); // i18n: not shown (a log's line)
     let mut image = ColorImage::from_rgba_premultiplied([px[0] as usize, px[1] as usize], &still.rgba);
     // It hides what is under it, each texel of it: a sheet's ground is never seen through, and its rows are copied.
     for c in &mut image.pixels {
         *c = c.to_opaque();
     }
-    Ok(Made { of: key.clone(), mean: mean_of(&image), image: Arc::new(image), brightest: still.ground, number: next_number() })
+    Ok(Made { of: key.clone(), mean: mean_of(&image), frost: Arc::new(frost_of(&image)), image: Arc::new(image), brightest: still.ground, number: next_number() })
 }
 
 /// Keeps `made`, and lets go of what is no longer the look's.
-#[cfg(not(test))]
 fn keep(state: &mut State, made: Made) {
     let look = made.of.0.clone();
     state.made.retain(|m| m.of.0 == look && m.of.1 != made.of.1);
@@ -261,6 +280,10 @@ fn asked(state: &mut State, px: [u32; 2], now: Instant) -> (Option<Arc<Made>>, S
         return (Some(made), Step::Nothing);
     }
     let stand_in = state.made.first().cloned();
+    // An opening plays: its frames are the pictures, nothing else is made meanwhile.
+    if state.playing.is_some() {
+        return (stand_in, Step::Nothing);
+    }
     if px[0] < LEAST || px[1] < LEAST || state.failed.contains(&key) {
         return (stand_in, Step::Nothing);
     }
@@ -292,9 +315,15 @@ fn asked(state: &mut State, px: [u32; 2], now: Instant) -> (Option<Arc<Made>>, S
 
 /// The picture for a sheet `px` big, if it is there; asks for it otherwise (made on a thread of its own once the look and the size have settled), and gives what there
 /// is meanwhile: another size's, or the last look's.
-#[cfg(not(test))]
 fn wanted(px: [u32; 2]) -> Option<Arc<Made>> {
+    #[cfg(test)]
+    if !real() {
+        return TEST.with(|t| t.borrow().clone());
+    }
     let mut state = STATE.locked();
+    if state.replay.take().is_some() {
+        start_play(&mut state, px);
+    }
     let (stand_in, step) = asked(&mut state, px, Instant::now());
     let failed = |state: &mut State, key: Key, e: anyhow::Error| {
         crate::overlay::vr_log::line(&format!("orbit ground: the background could not be made, the sheets show the page's ink: {e:#}")); // i18n: not shown (a log's line)
@@ -305,7 +334,7 @@ fn wanted(px: [u32; 2]) -> Option<Arc<Made>> {
         Step::Wait(from) => DUE.wait(ms(from)),
         Step::MakeHere(key) => {
             drop(state);
-            let made = make(&key);
+            let made = make(&key, true);
             let mut state = STATE.locked();
             match made {
                 Ok(made) => keep(&mut state, made),
@@ -315,7 +344,7 @@ fn wanted(px: [u32; 2]) -> Option<Arc<Made>> {
         }
         Step::Make(key) => {
             let spawned = std::thread::Builder::new().name("orbit ground".into()).spawn(move || { // i18n: not shown (a thread's name)
-                let made = make(&key);
+                let made = make(&key, false);
                 let mut state = STATE.locked();
                 state.making = None;
                 match made {
@@ -336,9 +365,308 @@ fn wanted(px: [u32; 2]) -> Option<Arc<Made>> {
     stand_in
 }
 
+/// For the screenshots: the look the app has now, and the size of the last picture kept.
+pub fn now_for_screenshot() -> Option<(AppearanceSettings, [u32; 2])> {
+    let state = STATE.locked();
+    Some((state.look.as_ref()?.0.clone(), state.made.first()?.of.1))
+}
+
+/// For the screenshots: `still` as the picture of the look there is now, at its size, as an opening's frame is shown.
+pub fn show_for_screenshot(still: &crate::appearance::Still) {
+    let mut state = STATE.locked();
+    let Some((look, _)) = state.look.clone() else { return };
+    let image = opaque_image(still);
+    let made = Made { of: (look, still.px), mean: mean_of(&image), frost: Arc::new(frost_of(&image)), image: Arc::new(image), brightest: still.ground, number: next_number() };
+    keep(&mut state, made);
+}
+
+
+
+// ------------------------------------------------------------------------------------------------ Best look (batch 1213)
+//
+// The menus' Best look (Settings, Rendering): the background plays the window's opening each time the menu or a page opens, then rests on its
+// last frame, which is then a still like any other (nothing is drawn for it while nothing changes); and All tools' page and every page's head lie
+// on a dark frosted glass of it. What the sheets lie over cannot be read here (in a headset SteamVR gives an overlay nothing of what is behind
+// it; on a screen VRChat's window would have to be captured), so the glass frosts the background these menus lay under themselves.
+
+/// Best look is chosen ([`set_best`]).
+static BEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Motion is reduced (the app's switch, or the system's): Best look keeps its glass and shows its background still.
+static STILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Best look chosen or not, from what Settings say ([`super::panels::set_style`]).
+pub fn set_best(on: bool) {
+    // Tests paint side by side in one process: each its own look, on its own thread.
+    #[cfg(test)]
+    if !real() {
+        BEST_HERE.with(|b| b.set(on));
+        return;
+    }
+    if BEST.swap(on, Ordering::Relaxed) == on {
+        return;
+    }
+    {
+        if !on {
+            // Back to Optimized: no opening plays, and what one left goes with its device.
+            STATE.locked().replay = None;
+        }
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub fn best() -> bool {
+    #[cfg(test)]
+    if !real() {
+        return BEST_HERE.with(|b| b.get());
+    }
+    BEST.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
-fn wanted(_px: [u32; 2]) -> Option<Arc<Made>> {
-    TEST.with(|t| t.borrow().clone())
+thread_local! {
+    static BEST_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How dark the frosted glass of a page's head is over the blurred background: its tabs' names read at least as well as on the head's calm wash before.
+pub const FROST_DARK: f32 = 0.52;
+/// How dark the glass under All tools is: its cards are opaque and nothing is written on the glass itself, so more of the background's colour comes through.
+pub const FROST_PAGE_DARK: f32 = 0.3;
+/// The blurred background is kept this many times smaller than the sheet, and laid stretched (smoothed) over it: a picture of a few kilobytes.
+const FROST_SHRINK: usize = 12;
+/// The first frame of an opening is kept this many times smaller, to show at once while the next opening's device is made.
+#[cfg_attr(test, allow(dead_code))]
+const FIRST_SHRINK: usize = 4;
+/// How long the device that plays the openings is kept after one, for the next page opened: then it is let go, with its memory.
+#[cfg_attr(test, allow(dead_code))]
+const LINGER: Duration = Duration::from_secs(20);
+
+/// `image` made `n` times smaller, each pixel the mean of those it covers.
+fn shrunk(image: &ColorImage, n: usize) -> ColorImage {
+    let [w, h] = image.size;
+    let (sw, sh) = ((w / n).max(1), (h / n).max(1));
+    let mut out = Vec::with_capacity(sw * sh);
+    for y in 0..sh {
+        for x in 0..sw {
+            let mut sum = [0u32; 4];
+            let mut count = 0u32;
+            for yy in y * n..((y + 1) * n).min(h) {
+                for xx in x * n..((x + 1) * n).min(w) {
+                    let c = image.pixels[yy * w + xx];
+                    for (s, v) in sum.iter_mut().zip(c.to_array()) {
+                        *s += v as u32;
+                    }
+                    count += 1;
+                }
+            }
+            let c = count.max(1);
+            out.push(Color32::from_rgba_premultiplied((sum[0] / c) as u8, (sum[1] / c) as u8, (sum[2] / c) as u8, (sum[3] / c) as u8));
+        }
+    }
+    ColorImage::new([sw, sh], out)
+}
+
+/// A frosted glass of `image`: much smaller, then blurred (three box passes each way, about a Gaussian), to be laid smoothed over the sheet.
+pub(crate) fn frost_of(image: &ColorImage) -> ColorImage {
+    let mut small = shrunk(image, FROST_SHRINK);
+    let [w, h] = small.size;
+    for _ in 0..3 {
+        for horizontal in [true, false] {
+            let from = small.pixels.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    let mut sum = [0u32; 4];
+                    for d in -1i32..=1 {
+                        let (sx, sy) = if horizontal { ((x as i32 + d).clamp(0, w as i32 - 1) as usize, y) } else { (x, (y as i32 + d).clamp(0, h as i32 - 1) as usize) };
+                        for (s, v) in sum.iter_mut().zip(from[sy * w + sx].to_array()) {
+                            *s += v as u32;
+                        }
+                    }
+                    small.pixels[y * w + x] = Color32::from_rgba_premultiplied((sum[0] / 3) as u8, (sum[1] / 3) as u8, (sum[2] / 3) as u8, (sum[3] / 3) as u8);
+                }
+            }
+        }
+    }
+    small
+}
+
+/// Where the textures of the frosted glass are kept in an interface.
+const FROSTS: &str = "orbit-ground-frosts";
+
+/// Paints the part `part` of the sheet over `rect` as frosted glass (Best look), `dark` black over it, with corners of `radius`. Says whether it did: Optimized, the retro look
+/// and a sheet with no picture yet paint nothing, and the caller paints what it always did.
+pub fn paint_frosted(p: &Painter, rect: Rect, radius: egui::CornerRadius, part: Rect, dark: f32) -> bool {
+    if !best() || super::panels::look::retro() || rect.width() <= 0.0 || rect.height() <= 0.0 || part.width() <= 0.0 {
+        return false;
+    }
+    let ppp = p.ctx().pixels_per_point();
+    let Some(made) = wanted(size_for(rect.width() * ppp, part.width())) else { return false };
+    let id = egui::Id::new(FROSTS);
+    let kept = p.ctx().data(|d| d.get_temp::<Arc<Vec<(u64, TextureHandle)>>>(id)).unwrap_or_default();
+    let texture = match kept.iter().find(|(number, _)| *number == made.number) {
+        Some((_, texture)) => texture.id(),
+        None => {
+            let texture = p.ctx().load_texture("orbit frost", egui::ImageData::Color(made.frost.clone()), TextureOptions::LINEAR); // i18n: not shown (a texture's name)
+            let texture_id = texture.id();
+            let mut list = (*kept).clone();
+            list.truncate(KEPT * 2 - 1);
+            list.insert(0, (made.number, texture));
+            p.ctx().data_mut(|d| d.insert_temp(id, Arc::new(list)));
+            texture_id
+        }
+    };
+    let uv = Rect::from_min_max((part.min.to_vec2() / SHEET).to_pos2(), (part.max.to_vec2() / SHEET).to_pos2());
+    p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, uv));
+    p.rect_filled(rect, radius, Color32::from_black_alpha((dark * 255.0).round() as u8));
+    true
+}
+
+/// The menu or a page opens: with Best look, the background plays its opening from its first frame (made on the next paint that asks for the picture,
+/// at that sheet's size). Nothing with Optimized, with no background, or with motion reduced.
+pub fn replay() {
+    if !best() || STILL.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut state = STATE.locked();
+    if !state.look.as_ref().is_some_and(|(look, _)| pictured(look)) {
+        return;
+    }
+    state.replay = Some(Instant::now());
+    // Its first frame at once, where one was kept: the scene comes in from there as soon as the device can draw it.
+    if let Some(first) = state.first.clone().filter(|f| state.look.as_ref().is_some_and(|(look, _)| *look == f.of.0)) {
+        let first = Arc::new(Made { number: next_number(), ..(*first).clone() });
+        state.made.retain(|m| m.of.0 == first.of.0 && m.of.1 != first.of.1);
+        state.made.insert(0, first);
+        state.made.truncate(KEPT);
+    }
+    OPENING_FRAME.store(GENERATION.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
+}
+
+/// The last change of the pictures that was a frame of an opening: what paints the sheets paints them alone again for it, not every part.
+static OPENING_FRAME: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the pictures as they are at `generation` ([`generation`]) are an opening's frame: only the sheets lie on them, only they are painted again.
+pub fn opening_frame(generation: u64) -> bool {
+    generation != 0 && OPENING_FRAME.load(Ordering::Relaxed) == generation
+}
+
+/// Whether an opening is playing now: what paints the sheets paints them alone again for each of its frames.
+pub fn playing() -> bool {
+    STATE.locked().playing.is_some()
+}
+
+/// Starts the opening asked for, at the size `px` a sheet asks for: on the device of the one played last if it is still kept, or on a thread of its own.
+fn start_play(state: &mut State, px: [u32; 2]) {
+    let Some((look, _)) = state.look.clone().filter(|(look, _)| pictured(look)) else { return };
+    if px[0] < LEAST || px[1] < LEAST {
+        return;
+    }
+    let key = (look, px);
+    state.playing = Some(key.clone());
+    if let Some(player) = state.player.as_ref() {
+        if player.send(key.clone()).is_ok() {
+            return;
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("orbit opening".into()).spawn(move || play(key, rx)); // i18n: not shown (a thread's name)
+    if spawned.is_ok() {
+        state.player = Some(tx);
+    } else {
+        state.playing = None;
+    }
+}
+
+/// The thread that plays the openings: each from its first frame to rest, a picture of the whole sheet each frame (with its frosted glass), the last one left as the
+/// sheet's ground. A new opening asked for meanwhile starts over. Kept for [`LINGER`] after one, then let go with its GPU device.
+fn play(mut key: Key, rx: std::sync::mpsc::Receiver<Key>) {
+    let failed = |e: anyhow::Error| {
+        crate::overlay::vr_log::line(&format!("orbit ground: the background's opening could not be played, it shows still: {e:#}")); // i18n: not shown (a log's line)
+        let mut state = STATE.locked();
+        (state.playing, state.player) = (None, None);
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    };
+    let ppp = |px: [u32; 2]| px[0] as f32 / SHEET.x;
+    // Drawn in a helper process, kept while openings follow each other (ground_helper): its DX12 device goes with it.
+    let mut opening = match crate::ground_helper::Helper::start() {
+        Ok(o) => o,
+        Err(e) => return failed(e),
+    };
+    loop {
+        if let Err(e) = opening.open(&key.0, orbiters_ui::glow::Mood::Idle, key.1, ppp(key.1)) {
+            return failed(e);
+        }
+        let began = Instant::now();
+        let mut n = 0u32;
+        let again = loop {
+            // The last of those asked meanwhile, from its start.
+            if let Some(next) = rx.try_iter().last() {
+                break Some(next);
+            }
+            let (still, done) = match opening.next(began.elapsed().as_secs_f64()) {
+                Ok(frame) => frame,
+                Err(e) => return failed(e),
+            };
+            let image = opaque_image(&still);
+            let made = Made { of: key.clone(), mean: mean_of(&image), frost: Arc::new(frost_of(&image)), image: Arc::new(image), brightest: still.ground, number: next_number() };
+            {
+                let mut state = STATE.locked();
+                // Another look, or Optimized chosen, meanwhile: it stops, and the still of what there is now is made as usual.
+                if !best() || state.look.as_ref().is_none_or(|(look, _)| *look != key.0) {
+                    state.playing = None;
+                    GENERATION.fetch_add(1, Ordering::Relaxed);
+                    break None;
+                }
+                if n == 0 {
+                    let first = shrunk(&made.image, FIRST_SHRINK);
+                    let [w, h] = first.size;
+                    state.first = Some(Arc::new(Made { of: (key.0.clone(), [w as u32, h as u32]), mean: made.mean, frost: made.frost.clone(), image: Arc::new(first), brightest: made.brightest, number: 0 }));
+                }
+                // The words' steps stay those of the background at rest: a frame of the scene coming in is darker, and words that changed with it would
+                // have every part painted again.
+                let brightest = state.made.iter().find(|m| m.of.0 == key.0).and_then(|m| m.brightest).or(made.brightest);
+                keep(&mut state, Made { brightest, ..made });
+                OPENING_FRAME.store(GENERATION.load(Ordering::Relaxed), Ordering::Relaxed);
+                if done {
+                    state.playing = None;
+                }
+            }
+            if done {
+                break None;
+            }
+            n += 1;
+            // Paced as the window's scenes are; a frame that took longer is caught up on, as the opening's time is the clock's.
+            let due = began + Duration::from_secs_f64(n as f64 * crate::appearance::OPENING_FRAME);
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+        };
+        key = match again {
+            Some(next) => next,
+            None => match rx.recv_timeout(LINGER) {
+                Ok(next) => next,
+                Err(_) => {
+                    // Let go, unless one was asked for as this was decided: those are sent with the state held.
+                    let mut state = STATE.locked();
+                    match rx.try_iter().last() {
+                        Some(next) => next,
+                        None => {
+                            state.player = None;
+                            return;
+                        }
+                    }
+                }
+            },
+        };
+    }
+}
+
+/// A still's pixels as a picture that hides what is under it, each texel of it: a sheet's ground is never seen through, and its rows are copied.
+fn opaque_image(still: &crate::appearance::Still) -> ColorImage {
+    let mut image = ColorImage::from_rgba_premultiplied([still.px[0] as usize, still.px[1] as usize], &still.rgba);
+    for c in &mut image.pixels {
+        *c = c.to_opaque();
+    }
+    image
 }
 
 /// Whether a picture is being made or waited for: what paints a sheet looks again soon ([`generation`] says when it came).
@@ -489,6 +817,56 @@ mod tests {
         assert!(!none, "no picture: the caller paints the page's ink");
     }
 
+    /// Best look: the words of a page's head read at least as well on its frosted glass as on the calm wash it had (Optimized), over any picture: the
+    /// glass is never brighter there than the wash at its brightest, so the head's colour and its words over both are as legible or more.
+    #[test]
+    fn the_frosted_head_is_never_brighter_than_the_calm_wash() {
+        let (w, h) = (704usize, 446usize);
+        let line = ColorImage::new([w, h], (0..w * h).map(|i| if i % w == 300 { Color32::WHITE } else { Color32::BLACK }).collect());
+        let stripes = ColorImage::new([w, h], (0..w * h).map(|i| if i % w / 40 % 2 == 0 { Color32::WHITE } else { Color32::BLACK }).collect());
+        let white = ColorImage::new([w, h], vec![Color32::WHITE; w * h]);
+        let dots = ColorImage::new([w, h], (0..w * h).map(|i| if (i % w) % 9 < 3 && (i / w) % 9 < 3 { Color32::from_rgb(40, 200, 120) } else { Color32::from_rgb(8, 12, 12) }).collect());
+        let luma = |c: Color32| 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32;
+        for (name, image) in [("a thin line", line), ("stripes", stripes), ("white", white), ("dots", dots), ("a gradient", picture(w, h))] {
+            let mean = luma(mean_of(&image));
+            let pattern = super::super::panels::look::HEAD_PATTERN;
+            let wash = image.pixels.iter().map(|&c| pattern * luma(c) + (1.0 - pattern) * mean).fold(0.0, f32::max);
+            let glass = frost_of(&image).pixels.iter().map(|&c| (1.0 - FROST_DARK) * luma(c)).fold(0.0, f32::max);
+            assert!(glass <= wash + 0.5, "{name}: the glass at its brightest ({glass:.1}) is brighter than the calm wash ({wash:.1})");
+        }
+    }
+
+    /// Best look lays the frosted glass where it is asked for, darker than the picture; Optimized lays nothing and the caller paints what it always did.
+    #[test]
+    fn the_glass_is_laid_with_best_look_alone() {
+        let (w, h) = (704usize, 446usize);
+        let image = ColorImage::new([w, h], vec![Color32::from_rgb(200, 180, 160); w * h]);
+        let mut canvas = crate::overlay::Canvas::zoomed(w as u32, 396, 704.0 / 1024.0);
+        let page = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 576.0));
+        let part = Rect::from_min_size(egui::pos2(0.0, 44.0), egui::vec2(704.0, 396.0));
+        with_picture(image, || {
+            let mut laid = true;
+            canvas.paint(0.0, |p| laid = paint_frosted(p, page, egui::CornerRadius::ZERO, part, FROST_PAGE_DARK));
+            assert!(!laid, "Optimized");
+            set_best(true);
+            canvas.paint(1.0, |p| laid = paint_frosted(p, page, egui::CornerRadius::ZERO, part, FROST_PAGE_DARK));
+            set_best(false);
+            assert!(laid, "Best look");
+        });
+        let px = canvas.pixels();
+        let at = (200 * w + 300) * 4;
+        let want = (200.0 * (1.0 - FROST_PAGE_DARK)).round() as i32;
+        assert!((px[at] as i32 - want).abs() <= 3, "{} for about {want}", px[at]);
+    }
+
+    /// The frosted glass is a small picture: a hundredth or so of the sheet's.
+    #[test]
+    fn the_frosted_glass_is_small() {
+        let image = picture(1408, 891);
+        let frost = frost_of(&image);
+        assert!(frost.pixels.len() * 100 < image.pixels.len(), "{:?} for {:?}", frost.size, image.size);
+    }
+
     /// A picture of another size stands in, stretched over the same part, until the sheet's own is there.
     #[test]
     fn a_picture_of_another_size_stands_in() {
@@ -560,7 +938,7 @@ mod tests {
         assert_eq!(asked(&mut state, px, began + SETTLE), (None, Step::Make((waves.clone(), px))));
         assert_eq!(asked(&mut state, px, began + SETTLE), (None, Step::Nothing), "being made: not twice");
         let image = picture(8, 8);
-        let made = Arc::new(Made { of: (waves.clone(), px), mean: mean_of(&image), image: Arc::new(image), brightest: None, number: next_number() });
+        let made = Arc::new(Made { of: (waves.clone(), px), mean: mean_of(&image), frost: Arc::new(frost_of(&image)), image: Arc::new(image), brightest: None, number: next_number() });
         (state.making, state.made) = (None, vec![made.clone()]);
         assert_eq!(asked(&mut state, px, ms_in(1000)), (Some(made.clone()), Step::Nothing));
         // Another look, the sheet at rest: its one paint comes a few milliseconds later. The last look's picture meanwhile, and from when to ask again.

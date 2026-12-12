@@ -635,6 +635,71 @@ fn live_sheets_over_vrchat() {
     tap(VK_ESCAPE);
 }
 
+/// Batch 1213 (the menus' two looks): the sheets over VRChat in Optimized, then in Best look, as the app paints them, the window's background made
+/// as the app makes it (`ground`, by the helper program `ORBITERS_GROUND_HELPER` names). In each look: All tools opened and watched while its
+/// background plays (Best look) or stands still (Optimized), a page under its head with the tabs, and Settings; the screen recorded in bursts as
+/// each opens, a still of each at rest. Each phase is written with the wall clock's time (`epoch_ms`), for what measures this process's memory
+/// from outside meanwhile (`ORBITERS_OVERLAY_RAM_BEFORE` set: as before batch 1213).
+#[test]
+#[ignore = "drives a real VRChat window: see the module's comment"]
+fn live_looks_over_vrchat() {
+    use orbiters_core::settings::MenuRendering;
+    init_dpi_and_winrt();
+    let (out, rec, pid, scratch) = live_setup();
+    let window = vrchat_window(pid);
+    vrchat_in_front_with_its_menu(window, &out);
+    let mut rig = Rig::new(out.clone(), rec.clone(), pid, &scratch);
+    let epoch = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let phase = |out: &Out, name: &str| out.ev("phase", serde_json::json!({"name": name, "epoch_ms": epoch()}));
+    // The window's background as the app's default look has it, made as the app makes it.
+    super::super::ground::REAL.store(true, Ordering::Relaxed);
+    rig.snap.settings.appearance.background = orbiters_core::appearance::Background::PatternWaves;
+    super::super::ground::follow_settings(&rig.snap.settings);
+    let recorder = {
+        let (rec, out) = (rec.clone(), out.clone());
+        std::thread::spawn(move || record(rec, out))
+    };
+    phase(&out, "vrchat-alone");
+    rig.turns_for(false, Duration::from_secs(5));
+    phase(&out, "panels");
+    rig.turns_for(true, Duration::from_secs(3));
+    for rendering in [MenuRendering::Optimized, MenuRendering::BestLook] {
+        let look = if rendering == MenuRendering::BestLook { "best" } else { "optimized" };
+        rig.snap.settings.orbit.rendering = rendering;
+        super::super::panels::set_style(&rig.snap.settings.orbit);
+        rig.turns_for(true, Duration::from_millis(500));
+        for (sheet, title) in [(Sheet::All, "All tools"), (Sheet::Pictures, "Pictures"), (Sheet::Settings, "Settings"), (Sheet::All, "All tools")] {
+            let name = format!("{look}-{sheet:?}");
+            phase(&out, &format!("{name}-open"));
+            rec.burst(&out, 5000);
+            rig.panels.open_sheet(sheet, title, &rig.snap);
+            let ready = rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
+            out.ev("shown", serde_json::json!({"sheet": name, "ready": ready, "window": rig.sheet_rect(), "playing": super::super::ground::playing()}));
+            // The opening plays (some 4 s), then rests: what is drawn at rest is counted.
+            let from = out.t();
+            rig.turns_for(true, Duration::from_secs(5));
+            out.ev("frame_times", serde_json::json!({"sheet": name, "how": "opening", "times": rig.frame_times(from, out.t()), "playing": super::super::ground::playing()}));
+            rig.still(&format!("{name}-rest"));
+            phase(&out, &format!("{name}-rest"));
+            let from = out.t();
+            rig.turns_for(true, Duration::from_secs(4));
+            out.ev("frame_times", serde_json::json!({"sheet": name, "how": "rest", "times": rig.frame_times(from, out.t())}));
+        }
+        rig.panels.close_sheet();
+        rig.turns_until(Duration::from_secs(3), |r| r.panels.takeover.is_none());
+        rig.turns_for(true, Duration::from_secs(1));
+    }
+    phase(&out, "closed");
+    rig.turns_for(false, Duration::from_secs(25));
+    phase(&out, "closed-after-linger");
+    rig.turns_for(false, Duration::from_secs(3));
+    rec.stop.store(true, Ordering::Relaxed);
+    recorder.join().unwrap();
+    out.ev("end", serde_json::json!({"frames": rec.frames.load(Ordering::Relaxed), "epoch_ms": epoch()}));
+    super::super::ground::REAL.store(false, Ordering::Relaxed);
+    tap(VK_ESCAPE);
+}
+
 /// VRChat's own frame rate with the sheet scrolling without a pause against the same minutes with nothing of ours up, alternated (its log says
 /// its rate every 10 s; `ORBITERS_LIVE_PHASE_S` each, default 60), and our frame times meanwhile. Nothing records the screen here: a recorder's
 /// own grabs would cost VRChat frames.

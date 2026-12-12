@@ -467,6 +467,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.keep-looks", Vr, CARD_AROUND, mark("Keep a picture when a menu is not found"), KEEP_LOOKS, mark("diagnostic log wheel ring missing picture frame")).gate(Gate::MacLooks).controls(&["orbit-keep-looks"]),
     e("vr.page-size", Vr, CARD_AROUND, PAGE_SIZE_VR, PAGE_SIZE_VR_WHY, mark("all tools page sheet size scale bigger larger zoom")).gate(Gate::Headset).controls(&["orbit-page-size-vr"]),
     e("vr.page-size-desktop", Vr, CARD_AROUND, PAGE_SIZE_DESKTOP, PAGE_SIZE_DESKTOP_WHY, mark("all tools page sheet size scale bigger smaller desktop window")).gate(Gate::Around).controls(&["orbit-page-size-desktop"]),
+    e("vr.rendering", Vr, CARD_AROUND, RENDERING, RENDERING_WHY, mark("optimized best look quality blur frosted glass animated background memory ram")).gate(Gate::Around).controls(&["orbit-rendering"]),
     e("vr.size", Vr, CARD_AROUND, mark("Panels' size in VR"), mark("If they sit too near or too far from VRChat's menu in your headset."), mark("scale bigger smaller distance")).gate(Gate::Headset).controls(&["orbit-vr-size"]),
     e("vr.motion", Vr, CARD_AROUND, mark("How they follow your hand in VR"), mark("The tiles around VRChat's menus each follow your hand on a little spring of their own."), mark("spring rigid follow hand")).gate(Gate::Headset).controls(&["orbit-vr-motion"]),
     e("vr.smoothing-quick-menu", Vr, CARD_AROUND, mark("Smoothing on the Quick Menu"), mark("How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat."), mark("latency smooth jitter")).gate(Gate::Headset).controls(&["orbit-vr-smoothing-quick-menu"]),
@@ -1031,4 +1032,7 @@ mod tests {
 pub const PAGE_SIZE_VR: &str = mark("Size of All tools in VR");
 pub const PAGE_SIZE_VR_WHY: &str = mark("All tools and the other pages beside VRChat's menu, larger or smaller. The side tiles move to stay beside them.");
 pub const PAGE_SIZE_DESKTOP: &str = mark("Size of All tools on the desktop");
+/// How the pages around VRChat's menus are drawn (batch 1213): Optimized or Best look, the same choice as on the overlay's own Settings page.
+pub const RENDERING: &str = mark("Rendering of these pages");
+pub const RENDERING_WHY: &str = mark("Optimized uses the least memory. Best look plays this window's background each time the menu or a page opens, and lays All tools and the pages' tabs on dark frosted glass.");
 pub const PAGE_SIZE_DESKTOP_WHY: &str = mark("Over VRChat's window: smaller leaves more of the game in view. It never covers the Quick Menu's side tiles.");

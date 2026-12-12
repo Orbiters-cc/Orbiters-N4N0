@@ -488,6 +488,112 @@ pub fn still(a: &AppearanceSettings, mood: orbiters_ui::glow::Mood, px: [u32; 2]
     })
 }
 
+
+/// The window's background as it opens, frame by frame (batch 1213, the menus' Best look: "the background copy of the orbiters n4n0 desktop
+/// window will be animated ... using the background opening animation every time we open the menu and open a page"). The very [`Wallpaper`]
+/// the window lays behind its pages, from its first frame as when the window opens: the scene comes in, gets going on the window's own ease
+/// ([`EASE`]), then eases to rest. On a GPU device of its own, which it holds while it lives: whoever plays it lets it go when it is done.
+pub struct Opening {
+    gpu: orbiters_ui::offscreen::Offscreen,
+    ctx: egui::Context,
+    wallpaper: Wallpaper,
+    look: AppearanceSettings,
+    mood: orbiters_ui::glow::Mood,
+    px: [u32; 2],
+    ppp: f32,
+    /// The time of its frames, from its first, in seconds; and from when it eases to rest.
+    t: f64,
+    resting_from: Option<f64>,
+}
+
+/// How long a frame of the opening lasts: as the window's scenes run (most at 30 a second).
+pub const OPENING_FRAME: f64 = 1.0 / 30.0;
+/// It eases to rest once the scene has moved this long: past where every scene has drawn itself in ([`SHOWN_BY`], Aero Shards 2's intro).
+fn opening_moves_for(a: &AppearanceSettings) -> f64 {
+    if scene(a.background) == Scene::AeroShards2 { 3.9 } else { SHOWN_BY }
+}
+/// The longest it may take, whatever happens: a frame that takes long does not keep it going.
+const OPENING_MOST: f64 = 6.0;
+
+impl Opening {
+    /// Makes a GPU device for it. Blocking (some hundreds of milliseconds): on a thread of its own.
+    pub fn new(a: &AppearanceSettings, mood: orbiters_ui::glow::Mood, px: [u32; 2], ppp: f32) -> anyhow::Result<Self> {
+        let gpu = orbiters_ui::offscreen::Offscreen::for_one_picture()?;
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        Ok(Opening { gpu, ctx, wallpaper: Wallpaper::default(), look: a.clone(), mood, px, ppp, t: 0.0, resting_from: None })
+    }
+
+    /// From its first frame again, for this look and this size.
+    pub fn restart(&mut self, a: &AppearanceSettings, px: [u32; 2], ppp: f32) {
+        // A new interface too: the scene's textures are of the size it was drawn at, and its time starts again from 0.
+        self.ctx = egui::Context::default();
+        orbiters_ui::install(&self.ctx);
+        (self.wallpaper, self.look, self.px, self.ppp, self.t, self.resting_from) = (Wallpaper::default(), a.clone(), px, ppp, 0.0, None);
+    }
+
+    /// One frame of it at its time, drawn by the window's own [`Wallpaper`].
+    fn frame(&mut self, a: &AppearanceSettings, motion: Motion) -> anyhow::Result<egui::ColorImage> {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(self.px[0] as f32 / self.ppp, self.px[1] as f32 / self.ppp));
+        let tokens = look::Tokens::of(&look(a));
+        let (t, ppp, mood) = (self.t, self.ppp, self.mood);
+        let (gpu, ctx, wallpaper) = (&mut self.gpu, &self.ctx, &mut self.wallpaper);
+        theme::in_tokens(&tokens, || {
+            theme::with_background(false, || {
+                let mut input = egui::RawInput { screen_rect: Some(screen), time: Some(t), ..Default::default() };
+                input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(ppp), focused: Some(true), ..Default::default() });
+                gpu.frame(
+                    ctx,
+                    input,
+                    |ui| {
+                        let full = ui.max_rect();
+                        if wallpaper.covers(a) {
+                            ui.painter().rect_filled(full, 0.0, theme::ink_950());
+                        } else {
+                            orbiters_ui::glow::paint(ui.painter(), full, mood);
+                        }
+                        wallpaper.paint(ui.painter(), full, a, motion);
+                    },
+                    true,
+                )
+            })
+        })?
+        .ok_or_else(|| anyhow::anyhow!("no frame")) // i18n: not shown (a log's line)
+    }
+
+    /// Its frame `t` seconds after its first (later than the frame before), and whether it is the last (the scene at rest).
+    pub fn next(&mut self, t: f64) -> anyhow::Result<(Still, bool)> {
+        self.t = t.max(self.t);
+        let a = self.look.clone();
+        let moves_for = opening_moves_for(&a);
+        let moved = self.wallpaper.shown.as_ref().map_or(0.0, |s| s.moved);
+        // Its last stretch eases it to rest, as the window's does when nobody touches it: past the part that draws itself in, never stopped short of it.
+        if self.resting_from.is_none() && moved >= moves_for - 0.15 {
+            self.resting_from = Some(self.t);
+        }
+        let resting = self.resting_from.is_some();
+        let motion = Motion { animate: true, while_playing: true, reduced: false, focused: true, playing: false, resting };
+        // Its very first frame is drawn twice: the scene's textures are made on the first, which shows the glow alone, and the frame after would
+        // jump from that glow to the scene's ground.
+        if self.wallpaper.shown.is_none() {
+            self.frame(&a, motion)?;
+        }
+        let image = self.frame(&a, motion)?;
+        let (b, _, ground) = self.wallpaper.wanted(&a);
+        let ground = if b.scene != Scene::None { Some(ground) } else { self.wallpaper.picture_under(&a).map(|(_, ground)| ground) };
+        let rgba = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+        let at_rest = resting && self.wallpaper.speed == 0.0 && self.wallpaper.leaving.is_none();
+        // With no scene, the person's own picture comes over the glow as the window's does, and that is all.
+        let done = if scene(a.background) == Scene::None {
+            self.t >= CROSSFADE && (a.background != Background::Picture || self.wallpaper.covers(&a))
+        } else {
+            at_rest
+        };
+        let done = done || self.t >= OPENING_MOST;
+        Ok((Still { rgba, px: [image.width() as u32, image.height() as u32], ground }, done))
+    }
+}
+
 /// `texture` over `rect` "cover" (its middle, as much as fills it), at `presence`, under the website's wash toward the page (a
 /// quarter at the top, three quarters at the bottom), then `veil` of black.
 fn paint_cover(painter: &Painter, rect: Rect, texture: &egui::TextureHandle, presence: f32, veil: f32) {

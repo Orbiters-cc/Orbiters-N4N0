@@ -716,6 +716,8 @@ pub enum Pick {
     Language(bool),
     /// The page's size (All tools and the other pages), a step larger or smaller, where it shows (batch 1202 round 3).
     PageSize(bool),
+    /// How the pages are drawn: Optimized or Best look (batch 1213).
+    Rendering(orbiters_core::settings::MenuRendering),
     /// Your voice in recordings, on or off.
     VoiceOn(bool),
     /// The next microphone for that, or the one before; and for N4N0.
@@ -1703,6 +1705,8 @@ pub enum Look {
     HeadTab { icon: &'static str, label: &'static str, on: bool, named: bool, size: f32 },
     /// One of two ways, on the sheet of settings.
     Choice { icon: &'static str, label: &'static str, on: bool },
+    /// One of two ways of a row of the sheet of settings, in the track they share (batch 1213).
+    Segment { icon: &'static str, label: &'static str, on: bool },
     /// The sound device chosen for VR.
     SoundName,
     LanguageName,
@@ -2935,6 +2939,7 @@ pub(crate) fn with_render_style<T>(settings: OrbitSettings, draw: impl FnOnce() 
 
 /// Takes what is chosen in Settings as how the parts look from now on.
 pub fn set_style(o: &OrbitSettings) {
+    super::ground::set_best(o.rendering == orbiters_core::settings::MenuRendering::BestLook);
     let retro = o.theme == MenuLook::Retro;
     look::choose(o.accent, retro, !o.retro_pictures);
     let finish = retro.then(|| (std::sync::Arc::new(retro_ramp(o.retro_color)), o.retro_pictures));
@@ -4579,6 +4584,9 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
                 // Its top corners cut as the retro look cuts the sheet's ground under it: one outline.
                 let points = super::retro::cut_corners(head_band, egui::CornerRadius { nw: 1, ne: 1, sw: 0, se: 0 }, super::retro::SHEET_CUT);
                 p.add(Shape::convex_polygon(points, head_fill, Stroke::NONE));
+            } else if super::ground::paint_frosted(p, head_band, egui::CornerRadius { nw: round, ne: round, sw: 0, se: 0 }, Rect::from_min_size(Pos2::ZERO, vec2(super::ground::SHEET.x, SHEET_HEAD * super::ground::SHEET.x / panel.width().max(1.0))), super::ground::FROST_DARK) {
+                // Best look (batch 1213): the head with its tabs on dark frosted glass of the background, in its tool's colour.
+                p.rect_filled(head_band, egui::CornerRadius { nw: round, ne: round, sw: 0, se: 0 }, head_fill);
             } else {
                 // The pattern runs under the head too, and under the tabs' small names it was as strong as under the page (review of 2b8b3f69: in the
                 // default look its dots competed with "Worlds" to "Ask"). There it is taken most of the way to its own mean, in the one shape that
@@ -4693,7 +4701,9 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         for date in &corpus.1 { let _ = p.layout_no_wrap(date.clone(), look::font(15.0, weight::MEDIUM), Color32::WHITE); }
     }
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
-    if !page_ground(p) {
+    // Best look (batch 1213): All tools lies on dark frosted glass of the background.
+    let frosted = sheet == Sheet::All && super::ground::paint_frosted(p, page, egui::CornerRadius::ZERO, Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET), super::ground::FROST_PAGE_DARK);
+    if !frosted && !page_ground(p) {
         p.rect_filled(page, 0.0, look::opaque());
     }
     if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() && !facts.social_picking {
@@ -5338,14 +5348,14 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::MICROPHONE, 24.0, look::label());
             let font = look::font(19.0, weight::SEMIBOLD);
-            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Your microphones"), &font, rect.width() - 100.0), font, look::label());
+            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Microphones"), &font, rect.width() - 100.0), font, look::label());
             widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
         }
         Look::BoosterOpen => {
             p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::GAUGE, 24.0, look::label());
             let font = look::font(19.0, weight::SEMIBOLD);
-            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("More frames, only what helps"), &font, rect.width() - 100.0), font, look::label());
+            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("FPS booster"), &font, rect.width() - 100.0), font, look::label());
             widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
         }
         Look::PlayingLink { copy } => {
@@ -6186,6 +6196,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             widgets::icon(p, pos2(left + 12.0, rect.center().y), icon, 24.0, ink);
             p.text(pos2(left + 34.0, rect.center().y), Align2::LEFT_CENTER, label, font, ink);
         }
+        Look::Segment { icon, label, on } => settings_sheet::draw_segment(p, rect, icon, label, on, hovered, pressed),
         Look::SmoothingBar(which) => draw_smoothing_bar(p, rect, which, facts, hovered),
         Look::BoosterCell(level) => draw_booster_cell(p, rect, level, facts, hovered, pressed),
         Look::SoundName => draw_stepper_name(p, rect, icons::SPEAKER_HIGH, sound_name(facts)),
@@ -7906,10 +7917,9 @@ mod tests {
         for kept in [&(|i: &Item| matches!(i.action, Action::Set(Pick::Layout(_)))) as &dyn Fn(&Item) -> bool, &|i: &Item| matches!(i.action, Action::Set(Pick::Language(_))), &|i: &Item| matches!(i.action, Action::Set(Pick::Hue))] {
             assert!(has(&ours, kept) && has(&theirs, kept));
         }
-        let mut tops: Vec<i32> = theirs.iter().map(|i| (i.rect.center().y / 70.0) as i32).collect();
-        tops.sort_unstable();
-        tops.dedup();
-        assert_eq!(tops, (0..tops.len() as i32).collect::<Vec<_>>(), "no row is left empty between two");
+        for (n, a) in theirs.iter().enumerate() {
+            assert!(theirs[n + 1..].iter().all(|b| !a.rect.intersects(b.rect)), "{:?} lies on another", a.look);
+        }
         assert_eq!(theirs.iter().find(|i| i.action == Action::Set(Pick::Hue)).unwrap().rect.x_range(), hue_bar().x_range(), "the colour under the pointer is the bar's");
         // Around VRChat's menus: what takes pictures, and only that.
         let gone: Vec<Zone> = Zone::WHEEL.into_iter().chain(Zone::QUICK_MENU).chain(Zone::CAMERA).filter(|z| z.needs_the_camera_s_frames()).collect();

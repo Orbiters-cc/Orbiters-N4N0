@@ -1,0 +1,1 @@
+# The files this area covers: every text in them is wrapped and translated (tests/coverage.rs). Batch 1213: the overlay Settings in two columns, Optimized and Best look.

@@ -587,6 +587,8 @@ pub struct OrbitSettings {
     /// When true, the overlay menus around VRChat's menus stay in hidden mode across menu openings and restarts
     /// (drawing only the "Show Orbiters" pill) until "Show Orbiters" is pressed or a page is explicitly requested.
     pub hidden: bool,
+    /// How the pages beside VRChat's menus are drawn: Optimized (the default) or Best look (batch 1213).
+    pub rendering: MenuRendering,
 }
 
 impl OrbitSettings {
@@ -698,7 +700,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
+        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Optimized, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
     }
 }
 
@@ -1048,6 +1050,17 @@ impl ScreenSize {
             ScreenSize::Larger => 1.6,
         }
     }
+}
+
+/// How the pages beside VRChat's menus are drawn (batch 1213, Enzo: "a new appearance setting to chose between 'optimized' and 'best
+/// look'"). Optimized: as they always were, at the least memory. Best look: the window's background plays its opening each time the menu
+/// or a page opens, and All tools and every page's head lie on a dark frosted glass of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuRendering {
+    #[default]
+    Optimized,
+    BestLook,
 }
 
 /// How N4N0's menu looks: Orbiters' own, or a green phosphor terminal (`orbiters_n4n0_core::menu::retro`).

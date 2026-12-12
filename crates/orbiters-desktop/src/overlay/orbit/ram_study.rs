@@ -229,6 +229,7 @@ fn study_recents_list(_sessions: &Path, _folders: &[PathBuf]) -> Vec<LoadedRecen
                         },
                         aspect: 16.0 / 9.0,
                         at: None,
+                        video: None,
                     }
                 })
                 .collect()
@@ -815,6 +816,321 @@ fn run_desktop(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl) 
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
 
     drop(looker_gpu);
+    Ok(())
+}
+
+// --------------------------------------------------------------------------------------------- Best look mode (`--mode best-look --rendering best|optimized`)
+
+/// One turn of the desktop loop as `desktop::run` has it for the sheets (the GPU sheet and the panel windows, off-screen), paced as it is: one picture
+/// a refresh (60 Hz) while something moves or a sheet was presented, else `TURN`. Says whether the sheet was presented.
+struct DeskRig {
+    panels: Panels,
+    snap: Arc<Snapshot>,
+    windows: HashMap<Zone, PanelWindow>,
+    gpu: Option<DesktopGpuSheet>,
+    hints: Hints,
+    /// The work of the last turn, its wait not counted.
+    last_work_ms: f64,
+}
+
+impl DeskRig {
+    fn turn(&mut self, around: Option<Around>) -> anyhow::Result<bool> {
+        let began = Instant::now();
+        let (panels, snap, windows) = (&mut self.panels, &self.snap, &mut self.windows);
+        desktop::pump();
+        let places = match around {
+            Some(a) => zones::layout_as(a, CLIENT_1080P, false),
+            None => Vec::new(),
+        };
+        (panels.takeover_place, panels.back_place) = zones::sheet_places(CLIENT_1080P, snap.settings.orbit.page_size(true));
+        panels.hint_place = zones::place(Zone::SheetHint, CLIENT_1080P);
+        panels.set_open(around, places, snap);
+        panels.follow_note(snap);
+        panels.follow(snap, 0);
+        panels.menu_turn(snap);
+        panels.set_pointing(false, false);
+        panels.set_key_caps(false);
+        self.hints.follow(around, false);
+        panels.set_hint(self.hints.now(around, false));
+        panels.step_springs(1.0 / 60.0);
+        let mut presented = false;
+        if panels.takeover.is_none() {
+            if let Some(gpu) = self.gpu.as_mut() {
+                gpu.hide_and_clear();
+            }
+        } else {
+            if self.gpu.is_none() {
+                self.gpu = Some(DesktopGpuSheet::new().map_err(|e| anyhow::anyhow!("DesktopGpuSheet: {e}"))?);
+            }
+            let dgpu = self.gpu.as_mut().unwrap();
+            let takeover_alpha = panels.takeover.as_ref().map_or(255, |p| desktop::placed_at(p, OFFSCREEN_ORIGIN).2);
+            let takeover_px = panels.takeover.as_ref().map_or([1, 1], |p| p.px);
+            let force = dgpu.window().is_none_or(|w| w.size() != takeover_px || !w.has_frame());
+            panels
+                .paint_desktop_gpu(
+                    snap,
+                    takeover_alpha,
+                    force,
+                    |panel, changed| {
+                        let [w, h] = panel.px;
+                        let win = windows.entry(panel.zone).and_modify(|existing| {
+                            if existing.size() != [w, h] {
+                                *existing = PanelWindow::new(w, h, false).expect("PanelWindow recreate");
+                            }
+                        });
+                        let win = match win {
+                            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                            std::collections::hash_map::Entry::Vacant(e) => e.insert(PanelWindow::new(w, h, false).expect("PanelWindow")),
+                        };
+                        win.picture(panel.pixels(), changed);
+                    },
+                    |canvas, frame, post| {
+                        presented = true;
+                        dgpu.render_and_present(canvas, frame, post, false)
+                    },
+                )
+                .map_err(|e| anyhow::anyhow!("paint_desktop_gpu: {e}"))?;
+        }
+        if panels.takeover.is_none() {
+            panels.paint(snap, |panel, changed| {
+                let [w, h] = panel.px;
+                let win = windows.entry(panel.zone).or_insert_with(|| PanelWindow::new(w, h, false).expect("PanelWindow"));
+                if win.size() != [w, h] {
+                    *win = PanelWindow::new(w, h, false).expect("PanelWindow recreate");
+                }
+                win.picture(panel.pixels(), changed);
+            });
+        }
+        let showing: Vec<(Zone, POINT, u8)> = panels.all().filter(|p| p.painted && p.shown).map(|p| desktop::placed_at(p, OFFSCREEN_ORIGIN)).collect();
+        for (zone, at, alpha) in &showing {
+            if *zone == Zone::Takeover {
+                if let Some(w) = self.gpu.as_mut().and_then(DesktopGpuSheet::window_mut) {
+                    let _ = w.place(*at, *alpha);
+                }
+                continue;
+            }
+            if let Some(w) = windows.get_mut(zone) {
+                w.place_if_changed(*at, *alpha);
+            }
+        }
+        for (zone, w) in windows.iter_mut() {
+            if *zone == Zone::Takeover || !showing.iter().any(|(z, _, _)| z == zone) {
+                w.hide();
+            }
+        }
+        self.last_work_ms = began.elapsed().as_secs_f64() * 1000.0;
+        let wait = if presented || self.panels.animating() { Duration::from_secs_f64(1.0 / 60.0) } else { desktop::TURN };
+        if let Some(rest) = wait.checked_sub(began.elapsed()) {
+            std::thread::sleep(rest);
+        }
+        Ok(presented)
+    }
+}
+
+/// The helper's memory now: (private working set, private bytes) in MB; None when it is not running.
+fn helper_now() -> Option<(f64, f64)> {
+    let pid = crate::ground_helper::STUDY_PID.load(std::sync::atomic::Ordering::Relaxed);
+    if pid == 0 {
+        return None;
+    }
+    crate::perf::scan().into_iter().find(|p| p.pid == pid).map(|p| (p.private_working as f64 / 1048576.0, p.private as f64 / 1048576.0))
+}
+
+/// Runs `secs` of turns with `around` open, and says what was seen: when the sheet was first presented, when it first showed the background (a picture
+/// held, Optimized) and the opening's first frame (Best look), its frames presented and their spacing, and the presents after the opening was over.
+fn best_phase(rig: &mut DeskRig, name: &str, around: Option<Around>, secs: f64, from: Instant) -> anyhow::Result<serde_json::Value> {
+    let frames_from = ground::STUDY_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+    let wait_from = ground::STUDY_WAIT_US.load(std::sync::atomic::Ordering::Relaxed);
+    let work_from = ground::STUDY_WORK_US.load(std::sync::atomic::Ordering::Relaxed);
+    let mut first_present: Option<f64> = None;
+    let mut first_ground: Option<f64> = None;
+    let mut first_frame: Option<f64> = None;
+    let mut playing_presents: Vec<f64> = Vec::new();
+    let mut ended: Option<f64> = None;
+    let mut rest_presents = 0u32;
+    let mut turns = 0u32;
+    let mut helper_peak = (0.0f64, 0.0f64);
+    let mut helper_seen_last: Option<f64> = None;
+    let mut last_sample = Instant::now() - Duration::from_secs(1);
+    let mut was_playing = false;
+    let mut first_turn_ms: Option<f64> = None;
+    let mut work: Vec<f64> = Vec::new();
+    while from.elapsed().as_secs_f64() < secs {
+        let turn_began = Instant::now();
+        let presented = rig.turn(around)?;
+        first_turn_ms.get_or_insert(turn_began.elapsed().as_secs_f64() * 1000.0);
+        if presented {
+            work.push(rig.last_work_ms);
+        }
+        turns += 1;
+        let t = from.elapsed().as_secs_f64() * 1000.0;
+        let playing = ground::playing();
+        let frames = ground::STUDY_FRAMES.load(std::sync::atomic::Ordering::Relaxed) - frames_from;
+        if presented {
+            first_present.get_or_insert(t);
+            if ground::held_bytes() > 0 {
+                first_ground.get_or_insert(t);
+            }
+            if frames > 0 && first_frame.is_none() {
+                first_frame = Some(t);
+            }
+            if frames > 0 && (playing || ended.is_none()) {
+                playing_presents.push(t);
+            } else if ended.is_some() {
+                rest_presents += 1;
+            }
+        }
+        if was_playing && !playing && ended.is_none() {
+            ended = Some(t);
+        }
+        was_playing = playing;
+        if last_sample.elapsed() >= Duration::from_millis(100) {
+            last_sample = Instant::now();
+            if let Some((pw, pr)) = helper_now() {
+                helper_peak = (helper_peak.0.max(pw), helper_peak.1.max(pr));
+                helper_seen_last = Some(t);
+            }
+        }
+    }
+    let gaps: Vec<f64> = playing_presents.windows(2).map(|w| w[1] - w[0]).collect();
+    let mut sorted = gaps.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let pct = |q: f64| sorted.get(((sorted.len() as f64 - 1.0) * q).round() as usize).copied();
+    let span = match (playing_presents.first(), playing_presents.last()) {
+        (Some(a), Some(b)) if b > a => (b - a) / 1000.0,
+        _ => 0.0,
+    };
+    let made = (ground::STUDY_FRAMES.load(std::sync::atomic::Ordering::Relaxed) - frames_from).max(1) as f64;
+    let player_wait = (ground::STUDY_WAIT_US.load(std::sync::atomic::Ordering::Relaxed) - wait_from) as f64 / 1000.0 / made;
+    let player_work = (ground::STUDY_WORK_US.load(std::sync::atomic::Ordering::Relaxed) - work_from) as f64 / 1000.0 / made;
+    Ok(serde_json::json!({
+        "phase": name,
+        "turns": turns,
+        "first_turn_ms": first_turn_ms,
+        "present_work_mean_ms": if work.is_empty() { 0.0 } else { work.iter().sum::<f64>() / work.len() as f64 },
+        "private_working_mb": crate::perf::own::now().private_working,
+        "rested_parts": rig.panels.rested.len(),
+        "first_present_ms": first_present,
+        "first_ground_ms": first_ground,
+        "first_opening_frame_ms": first_frame,
+        "opening_ended_ms": ended,
+        "opening_frames_made": ground::STUDY_FRAMES.load(std::sync::atomic::Ordering::Relaxed) - frames_from,
+        "opening_presents": playing_presents.len(),
+        "player_wait_ms_per_frame": player_wait,
+        "player_work_ms_per_frame": player_work,
+        "opening_fps": if span > 0.0 { (playing_presents.len() as f64 - 1.0) / span } else { 0.0 },
+        "gap_p50_ms": pct(0.5),
+        "gap_p90_ms": pct(0.9),
+        "gap_max_ms": sorted.last(),
+        "presents_at_rest": rest_presents,
+        "helper_peak_private_working_mb": helper_peak.0,
+        "helper_peak_private_mb": helper_peak.1,
+        "helper_seen_last_ms": helper_seen_last,
+        "helper_alive_at_end": helper_now().is_some(),
+    }))
+}
+
+/// The Quick Menu opened for `qm_for` seconds (as a person opens it, then presses a page), then `sheet`.
+fn open_page(rig: &mut DeskRig, sheet: Sheet, title: &str, qm_for: f64) -> anyhow::Result<()> {
+    let from = Instant::now();
+    loop {
+        rig.turn(Some(Around::QuickMenu))?;
+        if from.elapsed().as_secs_f64() >= qm_for {
+            break;
+        }
+    }
+    let snap = rig.snap.clone();
+    rig.panels.open_sheet(sheet, title, &snap);
+    Ok(())
+}
+
+fn run_best_look(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl, best: bool) -> anyhow::Result<()> {
+    if !crate::overlay::ram_before() {
+        crate::worlds::keep_by_default(crate::overlay::PICTURES_HOLD);
+    }
+    desktop::init_dpi_and_winrt();
+    let scratch = orbiters_core::paths::cache_dir().join("ram-study-desktop");
+    let mut settings = Settings { sessions_dir: scratch.join("sessions"), picture_folders: Vec::new(), ..Settings::default() };
+    settings.appearance = AppearanceSettings::default();
+    settings.orbit.rendering = if best { orbiters_core::settings::MenuRendering::BestLook } else { orbiters_core::settings::MenuRendering::Optimized };
+    let snap = Arc::new(idle(&settings, &[]));
+    ground::follow_settings(&snap.settings);
+    let mut panels = desktop::desktop_panels(backend);
+    panels.recents.lister = Some(study_recents_list);
+    let mut rig = DeskRig { panels, snap, windows: HashMap::new(), gpu: None, hints: Hints::default(), last_work_ms: 0.0 };
+    let mut phases = Vec::new();
+    // The app has been running a while, the menu closed.
+    let from = Instant::now();
+    best_phase(&mut rig, "idle", None, 3.0, from)?;
+    emitter.checkpoint("best_idle", serde_json::json!({ "best": best, "helper": helper_now() }));
+    // 1. The first opening after a start: All tools from the Quick Menu.
+    let snap = rig.snap.clone();
+    open_page(&mut rig, Sheet::All, "All tools", 0.5)?;
+    phases.push(best_phase(&mut rig, "first_open", Some(Around::QuickMenu), 8.0, Instant::now())?);
+    emitter.checkpoint("best_first_open", serde_json::json!({ "best": best, "phase": phases.last() }));
+    // 2. At rest with the page open: nothing should be presented.
+    phases.push(best_phase(&mut rig, "open_at_rest", Some(Around::QuickMenu), 4.0, Instant::now())?);
+    // 3. Another page.
+    rig.panels.open_sheet(Sheet::Settings, "Settings", &snap);
+    phases.push(best_phase(&mut rig, "page_change", Some(Around::QuickMenu), 8.0, Instant::now())?);
+    // 4. Closed a moment, opened again.
+    rig.panels.close_sheet();
+    phases.push(best_phase(&mut rig, "closed_short", None, 2.0, Instant::now())?);
+    open_page(&mut rig, Sheet::All, "All tools", 0.5)?;
+    phases.push(best_phase(&mut rig, "reopen_warm", Some(Around::QuickMenu), 8.0, Instant::now())?);
+    // 5. Closed long (past the helper's linger), opened again.
+    rig.panels.close_sheet();
+    phases.push(best_phase(&mut rig, "closed_long", None, 30.0, Instant::now())?);
+    emitter.checkpoint("best_closed_long", serde_json::json!({ "best": best, "helper": helper_now() }));
+    open_page(&mut rig, Sheet::All, "All tools", 0.5)?;
+    phases.push(best_phase(&mut rig, "reopen_cold", Some(Around::QuickMenu), 8.0, Instant::now())?);
+    rig.panels.close_sheet();
+    phases.push(best_phase(&mut rig, "closed_long2", None, 30.0, Instant::now())?);
+    open_page(&mut rig, Sheet::All, "All tools", 0.0)?;
+    phases.push(best_phase(&mut rig, "reopen_cold_at_once", Some(Around::QuickMenu), 8.0, Instant::now())?);
+    rig.panels.close_sheet();
+    phases.push(best_phase(&mut rig, "closed_end", None, 30.0, Instant::now())?);
+    emitter.checkpoint("best_done", serde_json::json!({ "best": best, "phases": phases, "helper": helper_now() }));
+    Ok(())
+}
+
+
+/// `--mode keep-times`: the parts kept after a close ([`super::rests_for`], `ORBITERS_STUDY_RESTS_FOR_S`), Optimized: the menu and a page closed, then opened
+/// again after 5 s and after 75 s; the memory while closed and the time to open again.
+fn run_keep_times(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl) -> anyhow::Result<()> {
+    if !crate::overlay::ram_before() {
+        crate::worlds::keep_by_default(crate::overlay::PICTURES_HOLD);
+    }
+    desktop::init_dpi_and_winrt();
+    let scratch = orbiters_core::paths::cache_dir().join("ram-study-desktop");
+    let mut settings = Settings { sessions_dir: scratch.join("sessions"), picture_folders: Vec::new(), ..Settings::default() };
+    settings.appearance = AppearanceSettings::default();
+    let snap = Arc::new(idle(&settings, &[]));
+    ground::follow_settings(&snap.settings);
+    let mut panels = desktop::desktop_panels(backend);
+    panels.recents.lister = Some(study_recents_list);
+    panels.faces = Some(make_synth_faces());
+    let mut rig = DeskRig { panels, snap: snap.clone(), windows: HashMap::new(), gpu: None, hints: Hints::default(), last_work_ms: 0.0 };
+    let mut phases = Vec::new();
+    best_phase(&mut rig, "idle", None, 2.0, Instant::now())?;
+    // The first opening: the Quick Menu, All tools, Social, back to All tools (its picture made meanwhile).
+    open_page(&mut rig, Sheet::All, "All tools", 0.5)?;
+    phases.push(best_phase(&mut rig, "first_open", Some(Around::QuickMenu), 4.0, Instant::now())?);
+    rig.panels.open_sheet(Sheet::Social, "Social", &snap);
+    best_phase(&mut rig, "social", Some(Around::QuickMenu), 2.0, Instant::now())?;
+    rig.panels.open_sheet(Sheet::All, "All tools", &snap);
+    best_phase(&mut rig, "all_again", Some(Around::QuickMenu), 2.0, Instant::now())?;
+    for (closed_for, name) in [(5.0, "after_5s"), (75.0, "after_75s")] {
+        rig.panels.close_sheet();
+        phases.push(best_phase(&mut rig, &format!("closed_{name}"), None, closed_for, Instant::now())?);
+        emitter.checkpoint(&format!("keep_closed_{name}"), serde_json::json!({ "rested": rig.panels.rested.len() }));
+        // The Quick Menu's parts: kept, or made again.
+        phases.push(best_phase(&mut rig, &format!("reopen_qm_{name}"), Some(Around::QuickMenu), 0.5, Instant::now())?);
+        rig.panels.open_sheet(Sheet::All, "All tools", &snap);
+        phases.push(best_phase(&mut rig, &format!("reopen_page_{name}"), Some(Around::QuickMenu), 3.0, Instant::now())?);
+        emitter.checkpoint(&format!("keep_reopen_{name}"), serde_json::json!({ "rested": rig.panels.rested.len() }));
+    }
+    emitter.checkpoint("keep_done", serde_json::json!({ "rests_for_s": super::rests_for().as_secs_f64(), "phases": phases }));
     Ok(())
 }
 
@@ -1538,6 +1854,7 @@ pub fn run(args: &[String], idle: Idle, backend: crate::backend::Ctl) -> anyhow:
     let mut isolate = String::from("bare");
     let mut pause = false;
     let mut out: Option<PathBuf> = None;
+    let mut rendering = String::from("best");
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1547,6 +1864,10 @@ pub fn run(args: &[String], idle: Idle, backend: crate::backend::Ctl) -> anyhow:
             }
             "--isolate" if i + 1 < args.len() => {
                 isolate = args[i + 1].clone();
+                i += 2;
+            }
+            "--rendering" if i + 1 < args.len() => {
+                rendering = args[i + 1].clone();
                 i += 2;
             }
             "--pause" => {
@@ -1566,6 +1887,8 @@ pub fn run(args: &[String], idle: Idle, backend: crate::backend::Ctl) -> anyhow:
         "vr" => run_vr(&mut emitter, false, idle, backend)?,
         "vr-software" => run_vr(&mut emitter, true, idle, backend)?,
         "isolate" => run_isolate(&mut emitter, &isolate)?,
+        "keep-times" => run_keep_times(&mut emitter, idle, backend)?,
+        "best-look" => run_best_look(&mut emitter, idle, backend, rendering != "optimized")?,
         other => anyhow::bail!("unknown --mode {other}"),
     }
     emitter.write_out(out.as_deref())?;

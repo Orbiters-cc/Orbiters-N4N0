@@ -1,0 +1,140 @@
+//! Home's "Import database" cards (batch 1214, owner: "auto-detect if the user has VRCX, VRCNext or VRCX-0 … show an
+//! 'Import database' card for each of them in the Home tab"): one compact row a recorder, in the Free space tile's
+//! shape, saying what its database holds for the account (friends, dates) with one button; while it imports, how far it
+//! is; when done, what came in, until it is closed (then it does not come back unless the database grows notably).
+//! The work is the service's (`controller/db_import.rs`); nothing here reads a database.
+
+use super::Cx;
+use crate::controller::vrchat_cache::bytes_said;
+use crate::parts::db_import::{Card, CardState, Tool, Why};
+use crate::presence_heatmap_ui::fmt_date;
+use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
+use orbiters_core::history_import::app_name;
+use orbiters_i18n::{tr, tr_n_grouped};
+use orbiters_ui::icons;
+use orbiters_ui::theme::{self, weight, Txt};
+use orbiters_ui::widgets::{self, Button, Size, Variant};
+
+const HEIGHT: f32 = 60.0;
+/// Between two of the cards: they read as one list, the section's gap stays around it.
+const ROW_GAP: f32 = 8.0;
+
+/// Asks the service to look for the recorders (a few counts each, on its own thread) once a window for each account on
+/// show: none is known before the friends list comes, and another account has other databases.
+pub fn ensure_looked(ctx: &egui::Context, ctl: &crate::backend::Ctl, account: Option<&str>) {
+    let Some(account) = account else { return };
+    let asked = Id::unique("home-db-import-asked");
+    if ctx.data(|d| d.get_temp::<String>(asked)).as_deref() != Some(account) {
+        ctx.data_mut(|d| d.insert_temp(asked, account.to_string()));
+        ctl.db_import(crate::parts::db_import::Ask::Look);
+    }
+}
+
+/// The cards, one list of rows 8 points apart (`index`: the first one's entrance step). Returns how many were drawn.
+pub fn cards(ui: &mut Ui, cx: &mut Cx, index: usize) -> usize {
+    ensure_looked(ui.ctx(), &cx.ctl, crate::controller::social::any_account_of(cx.snap));
+    let shown: Vec<Card> = cx.snap.db_import.cards.clone();
+    for (i, c) in shown.iter().enumerate() {
+        if i > 0 {
+            ui.add_space(ROW_GAP - ui.spacing().item_spacing.y);
+        }
+        card(ui, cx, index + i, c);
+    }
+    shown.len()
+}
+
+/// "From 3 Mar 2023 to 12 Dec 2026", or nothing when the dates are not known.
+fn span(first: i64, last: i64) -> Option<String> {
+    (first > 0 && last >= first).then(|| tr!("from {first} to {last}", first = fmt_date(first), last = fmt_date(last)))
+}
+
+/// What the card says under its title.
+pub fn line(state: &CardState) -> String {
+    match state {
+        CardState::Offer { preview, room, needed } => {
+            if !room {
+                return tr!("Needs {size} free on this drive", size = bytes_said(*needed));
+            }
+            let what = tr_n_grouped("{count} friend's activity", "{count} friends' activity", preview.people);
+            let visits = tr_n_grouped("{count} visit", "{count} visits", preview.visits);
+            match span(preview.first_at, preview.last_at) {
+                Some(span) => tr!("{what} and {visits}, {span}", what = what, visits = visits, span = span),
+                None => tr!("{what} and {visits}", what = what, visits = visits),
+            }
+        }
+        CardState::Importing { done, total } if *total == 0 || done == total => tr("Waiting for the import before it…").to_string(),
+        CardState::Importing { done, total } => tr!(
+            "Importing… {percent}% · {done} of {total} records",
+            percent = done * 100 / total,
+            done = orbiters_i18n::grouped(*done),
+            total = orbiters_i18n::grouped(*total)
+        ),
+        CardState::Done { imported } => {
+            let what = tr_n_grouped("{count} friend's activity", "{count} friends' activity", imported.people);
+            let visits = tr_n_grouped("{count} visit", "{count} visits", imported.visits);
+            match span(imported.first_at, imported.last_at) {
+                Some(span) => tr!("Imported {what} and {visits}, {span}", what = what, visits = visits, span = span),
+                None => tr!("Imported {what} and {visits}", what = what, visits = visits),
+            }
+        }
+        CardState::Failed { why: Why::NoRoom(needed) } => tr!("Stopped: it needs {size} free on this drive", size = bytes_said(*needed)),
+        CardState::Failed { why: Why::Unreadable } => tr("Stopped: its database could not be read. Close it, then try again").to_string(),
+        CardState::Failed { why: Why::Store } => tr("Stopped: the history could not be written. Try again").to_string(),
+    }
+}
+
+fn title(tool: Tool, state: &CardState) -> String {
+    match state {
+        CardState::Done { .. } => tr!("{app} imported", app = app_name(tool)),
+        _ => tr!("Import from {app}", app = app_name(tool)),
+    }
+}
+
+fn card(ui: &mut Ui, cx: &mut Cx, index: usize, c: &Card) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, HEIGHT), Sense::hover());
+    let (rect, alpha) = super::entering(ui, cx, index, rect);
+    let mut p = ui.painter().clone();
+    p.multiply_opacity(alpha);
+    widgets::frame(&p, rect, 14.0, theme::surface());
+    let (icon, tint) = match c.state {
+        CardState::Done { .. } => (icons::CHECK_CIRCLE, theme::OK),
+        CardState::Failed { .. } => (icons::WARNING_CIRCLE, theme::WARN),
+        _ => (icons::DOWNLOAD_SIMPLE, theme::BLUE),
+    };
+    let chip = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 16.0), vec2(32.0, 32.0));
+    p.rect_filled(chip, theme::radius(10.0), theme::alpha(tint, 0.12));
+    widgets::icon(&p, chip.center(), icon, 15.0, tint);
+    // The button first: the words get what is left.
+    let salt = ("home-db-import", c.tool.key());
+    let button = match &c.state {
+        CardState::Offer { room, .. } => Some((Button::new(tr("Import database")).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Secondary).enabled(*room), crate::parts::db_import::Ask::Import(c.tool))),
+        CardState::Failed { .. } => Some((Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary), crate::parts::db_import::Ask::Import(c.tool))),
+        CardState::Done { .. } => Some((Button::new(tr("Close")).variant(Variant::Ghost), crate::parts::db_import::Ask::Close(c.tool))),
+        CardState::Importing { .. } => None,
+    };
+    let mut x = rect.right() - 12.0;
+    if let Some((button, ask)) = button {
+        let button = button.size(Size::Sm).id_salt(salt);
+        let bw = button.desired_width(ui);
+        x -= bw;
+        if widgets::activated(&button.show_at(ui, Rect::from_min_size(pos2(x, rect.center().y - 16.0), vec2(bw, 32.0)))) {
+            cx.ctl.db_import(ask);
+        }
+        x -= 12.0;
+    }
+    let room = x - chip.right() - 12.0;
+    let head = Txt::new(title(c.tool, &c.state), 14.0).weight(weight::SEMIBOLD);
+    widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y - 9.0), Align2::LEFT_CENTER, &head, room);
+    widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(line(&c.state), 12.0).color(theme::fg_3()), room);
+    if let CardState::Importing { done, total } = c.state {
+        // A thin bar along the bottom, inside the card's corners.
+        let track = Rect::from_min_max(pos2(chip.right() + 12.0, rect.bottom() - 9.0), pos2(rect.right() - 16.0, rect.bottom() - 6.0));
+        p.rect_filled(track, theme::radius(1.5), theme::white(0.07));
+        if total > 0 {
+            let f = (done as f32 / total as f32).clamp(0.0, 1.0);
+            p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * f, track.height())), theme::radius(1.5), theme::accent());
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+}

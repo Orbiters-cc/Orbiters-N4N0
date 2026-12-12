@@ -361,12 +361,40 @@ pub const fn mark(english: &'static str) -> &'static str {
 /// A count of something: `tr_n("{count} picture", "{count} pictures", n)`. Both English forms are keys. Japanese has one form (the second's), and
 /// French and Brazilian Portuguese take the singular for 0 too, as the website's own plural rules do.
 pub fn tr_n(one: &str, other: &str, count: u64) -> String {
+    fill(tr(plural(one, other, count)), &[("count", &count)])
+}
+
+/// [`tr_n()`] with the count's thousands grouped ([`grouped()`]): "5,191 visits".
+pub fn tr_n_grouped(one: &str, other: &str, count: u64) -> String {
+    fill(tr(plural(one, other, count)), &[("count", &grouped(count))])
+}
+
+fn plural<'a>(one: &'a str, other: &'a str, count: u64) -> &'a str {
     let singular = match language() {
         Language::Ja => false,
         Language::Fr | Language::PtBr => count <= 1,
         Language::En | Language::Es => count == 1,
     };
-    fill(tr(if singular { one } else { other }), &[("count", &count)])
+    if singular { one } else { other }
+}
+
+/// A whole number with its thousands grouped as the language writes them: 171,010 (English, Japanese), 171 010 (French,
+/// a narrow no-break space), 171.010 (Spanish, Brazilian Portuguese).
+pub fn grouped(n: u64) -> String {
+    let mark = match language() {
+        Language::En | Language::Ja => ",",
+        Language::Fr => "\u{202f}",
+        Language::Es | Language::PtBr => ".",
+    };
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 * mark.len());
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push_str(mark);
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The `{names}` in a text, sorted: what a translation must keep.
@@ -389,6 +417,16 @@ pub fn placeholders(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_is_grouped_as_its_language_writes_it() {
+        assert_eq!(in_language(Language::En, || grouped(171_010)), "171,010");
+        assert_eq!(in_language(Language::Ja, || grouped(1_234_567)), "1,234,567");
+        assert_eq!(in_language(Language::Fr, || grouped(171_010)), "171\u{202f}010");
+        assert_eq!(in_language(Language::Es, || grouped(5_000)), "5.000");
+        assert_eq!(in_language(Language::PtBr, || grouped(999)), "999");
+        assert_eq!(grouped(0), "0");
+    }
 
     #[test]
     fn what_was_written_out_in_english_is_said_in_the_language_now() {

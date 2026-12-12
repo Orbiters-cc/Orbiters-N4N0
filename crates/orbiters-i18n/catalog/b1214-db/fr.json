@@ -1,0 +1,20 @@
+{
+  "from {first} to {last}": "du {first} au {last}",
+  "Needs {size} free on this drive": "Il faut {size} libres sur ce disque",
+  "Waiting for the import before it…": "En attente de l’import précédent…",
+  "{count} friend's activity": "l’activité de {count} ami",
+  "{count} friends' activity": "l’activité de {count} amis",
+  "{count} visit": "{count} visite",
+  "{count} visits": "{count} visites",
+  "Imported {what} and {visits}, {span}": "Importé : {what} et {visits}, {span}",
+  "Imported {what} and {visits}": "Importé : {what} et {visits}",
+  "Stopped: it needs {size} free on this drive": "Arrêté : il faut {size} libres sur ce disque",
+  "Stopped: its database could not be read. Close it, then try again": "Arrêté : sa base de données n’a pas pu être lue. Ferme-le, puis réessaie",
+  "Stopped: the history could not be written. Try again": "Arrêté : l’historique n’a pas pu être enregistré. Réessaie",
+  "{app} imported": "{app} importé",
+  "Import from {app}": "Importer depuis {app}",
+  "Import database": "Importer la base",
+  "Importing… {percent}% · {done} of {total} records": "Import… {percent} % · {done} sur {total} enregistrements",
+  "{what} and {visits}, {span}": "{what} et {visits}, {span}",
+  "{what} and {visits}": "{what} et {visits}"
+}

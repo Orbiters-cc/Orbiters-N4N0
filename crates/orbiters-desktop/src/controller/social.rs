@@ -300,7 +300,10 @@ fn presence_reader_loop(rx: std::sync::mpsc::Receiver<PresenceAsk>) {
                     ask.period,
                     ph::PresenceHeatmap { person: ask.person.clone(), period: ask.period, loading: true, ..Default::default() },
                 );
-                let live = ph::load_raw_presence(&ask.account, &ask.person, ask.now_ts, ask.friend_online, ask.owner_online);
+                // A recorder already imported is in the store: never read where it is.
+                let imported = |s| reader.as_ref().is_some_and(|r| orbiters_core::history_import::imported(r.conn(), s).is_some());
+                let skip = ph::Sources { n4n0: false, vrcx: imported(history_store::Source::Vrcx), vrcx0: imported(history_store::Source::Vrcx0), vrcnext: imported(history_store::Source::Vrcnext) };
+                let live = ph::load_raw_presence_but(&ask.account, &ask.person, ask.now_ts, ask.friend_online, ask.owner_online, skip);
                 history_store::merge_raw(stored, live)
             } else {
                 stored
@@ -449,7 +452,7 @@ pub fn account_of(s: &Snapshot) -> Option<&str> {
 }
 
 /// Any VRChat account on show (live or read-only database copy), for reading local presence history.
-fn any_account_of(s: &Snapshot) -> Option<&str> {
+pub(crate) fn any_account_of(s: &Snapshot) -> Option<&str> {
     match &s.launcher.source {
         Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
         Source::Database { account, .. } if !account.is_empty() => Some(account),
@@ -556,6 +559,11 @@ impl Controller {
     pub(super) fn social_observe(&self, published: &Snapshot) {
         let Some(account) = account_of(published).map(str::to_string) else {
             self.presence_terminate(now());
+            // A tool's copy that no longer follows VRChat still says whose history this is: its recorders' pass and the
+            // history's opening do not wait for a sign-in or the tool's return.
+            if let Some(any) = any_account_of(published) {
+                self.history_mirror(any, false);
+            }
             return;
         };
         let path = social::file(&account);
@@ -900,6 +908,13 @@ impl Controller {
         let _ = mirror.tx.send((account.to_string(), now));
     }
 
+    /// Reads `account`'s history ahead again after much was written to it (an import): the next heatmap does not pay for it.
+    pub(crate) fn history_warm(&self, account: &str) {
+        let mut rt = self.social.locked();
+        let reader = rt.presence_reader.get_or_insert_with(PresenceReader::start);
+        let _ = reader.tx.send(PresenceAsk::warm(account));
+    }
+
     /// Terminates active presence observation coverage (sign-out, disconnect, stale/loading roster) and flushes pending spans.
     fn presence_terminate(&self, now_ts: i64) {
         let rt = self.social.locked();
@@ -1187,6 +1202,8 @@ mod tests {
         l.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following: false, account: ME.into() };
         s.launcher.set(l);
         assert_eq!(account_of(&s), None);
+        // Its history (heatmaps, the recorders' pass, Home's import cards) is still that account's.
+        assert_eq!(any_account_of(&s), Some(ME));
     }
 
     #[test]

@@ -180,6 +180,20 @@ fn from_vrcnext(db: &Connection, ids: &[String]) -> HashMap<String, PublicAvatar
     out
 }
 
+/// What VRCX or VRCX-0 (`app_name`) says `user` wore, with when (Home's import, batch 1214): what [`read_all`] reads.
+pub fn vrcx_all(db: &Connection, user: &str, app_name: &'static str) -> Vec<(i64, PublicAvatar)> {
+    from_vrcx(db, Some(user), app_name).into_iter().map(|s| (s.at, s.avatar)).collect()
+}
+
+/// Everything VRCNext's `avatar_tracking` knows (Home's import): what [`read_all`] completes avatars with.
+pub fn vrcnext_all(db: &Connection) -> Vec<PublicAvatar> {
+    let ids: Vec<String> = db
+        .prepare("SELECT avatar_id FROM avatar_tracking") // i18n: not shown (SQL)
+        .and_then(|mut q| q.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()))
+        .unwrap_or_default();
+    from_vrcnext(db, &ids).into_values().collect()
+}
+
 /// The avatars worn, newest first, each once: from VRCX's database `vrcx`, N4N0's record `own`, completed from VRCNext's
 /// database `vrcnext` (each optional); `user` the signed-in VRChat account, when known (VRCX's history of that account
 /// alone; else every account's on this computer).
@@ -196,6 +210,11 @@ pub fn read_all(vrcx_dbs: &[(&'static str, &Path)], vrcnext: Option<&Path>, own:
             seen.extend(from_vrcx(&db, user, app_name));
         }
     }
+    finish(seen, own, |ids| vrcnext.and_then(crate::vrchat_accounts::open).map(|db| from_vrcnext(&db, ids)))
+}
+
+/// What was read, with N4N0's own record, newest first and each once, completed with `details` (VRCNext's knowledge).
+fn finish(mut seen: Vec<Seen>, own: Option<&Path>, details: impl FnOnce(&[String]) -> Option<HashMap<String, PublicAvatar>>) -> Vec<PublicAvatar> {
     if let Some(record) = own.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Record>(&b).ok()) {
         for (id, (at, name)) in record.avatars {
             if is_avatar_id(&id) {
@@ -214,9 +233,8 @@ pub fn read_all(vrcx_dbs: &[(&'static str, &Path)], vrcnext: Option<&Path>, own:
         let _ = s.from;
     }
     out.truncate(MOST);
-    if let Some(db) = vrcnext.and_then(crate::vrchat_accounts::open) {
-        let ids: Vec<String> = out.iter().map(|a| a.id.clone()).collect();
-        let known = from_vrcnext(&db, &ids);
+    let ids: Vec<String> = out.iter().map(|a| a.id.clone()).collect();
+    if let Some(known) = details(&ids) {
         out.retain_mut(|a| match known.get(&a.id) {
             Some(k) => {
                 complete(a, k);
@@ -259,11 +277,31 @@ fn complete(a: &mut PublicAvatar, more: &PublicAvatar) {
 
 /// [`read`] on the person's own computer: VRCX-0's, VRCX's and VRCNext's folders where they keep them (none where the
 /// app's folders were given, a test or a harness), and N4N0's record.
+///
+/// A recorder imported into the account's own history (Home's "Import database", batch 1214) is read from there, never
+/// from its database again.
 pub fn read_here(user: Option<&str>) -> Vec<PublicAvatar> {
-    let dbs = crate::vrchat_accounts::vrcx_dbs();
-    let refs: Vec<(&'static str, &Path)> = dbs.iter().map(|(v, p)| (v.name(), p.as_path())).collect();
+    use crate::history_store::Source as Stored;
+    let store = user.and_then(crate::history_import::reader);
+    let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
+    let mut seen = Vec::new();
+    for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
+        let stored = match variant {
+            crate::vrchat_accounts::VrcxVariant::Vrcx0 => Stored::Vrcx0,
+            crate::vrchat_accounts::VrcxVariant::Vrcx => Stored::Vrcx,
+        };
+        if let Some(conn) = imported(stored) {
+            seen.extend(crate::history_import::avatars_worn(conn, stored).into_iter().map(|(at, avatar)| Seen { at, avatar, from: variant.name() }));
+        } else if let Some(db) = crate::vrchat_accounts::open(&path) {
+            seen.extend(from_vrcx(&db, user, variant.name()));
+        }
+    }
     let vrcnext = crate::vrchat_accounts::vrcnext_dir().map(|d| d.join("VRCNData.db"));
-    read_all(&refs, vrcnext.as_deref(), Some(&record_path()), user)
+    let from_store = imported(Stored::Vrcnext);
+    finish(seen, Some(&record_path()), |ids| match from_store {
+        Some(conn) => Some(crate::history_import::avatar_details(conn, Stored::Vrcnext, ids)),
+        None => vrcnext.as_deref().and_then(crate::vrchat_accounts::open).map(|db| from_vrcnext(&db, ids)),
+    })
 }
 
 #[cfg(test)]

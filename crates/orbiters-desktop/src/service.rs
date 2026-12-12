@@ -469,8 +469,6 @@ impl Service {
         if self.quitting.swap(true, Ordering::Relaxed) {
             return;
         }
-        // A run that quits on purpose is no run that "ended without quitting" at the next start.
-        orbiters_core::diagnostics::closing();
         let the_app = self.the_app.load(Ordering::Relaxed);
         if the_app {
             // No keeper, sibling, worker's end or timer starts a program of the app from now on.
@@ -479,6 +477,9 @@ impl Service {
             post_to_tray(self.main_thread, TRAY_GOES);
             leave_anyway_after(quit_limit());
         }
+        // A run that quits on purpose is no run that "ended without quitting" at the next start (after the quit's deadline
+        // runs: a slow disk under the run's mark never holds a quit).
+        orbiters_core::diagnostics::closing();
         for link in self.links.locked().iter() {
             link.mailbox.post(ToClient::Close);
         }
@@ -1084,6 +1085,11 @@ fn crash_for_a_test() {
             std::thread::sleep(Duration::from_secs(after));
             log_info!("a test's crash, as asked"); // i18n: not shown (a log's line)
             orbiters_core::app_log::flush(Duration::from_secs(1));
+            if std::env::var("ORBITERS_TEST_CRASH_NULL").as_deref() == Ok("1") {
+                // An access violation in the app's own code (the report names orbiters-desktop.exe).
+                // SAFETY: the test asked for this process to end of it.
+                unsafe { std::ptr::write_volatile(std::hint::black_box(std::ptr::null_mut::<u8>()), 1) };
+            }
             // SAFETY: the test asked for this process to end of it.
             unsafe { RaiseException(0xC000_0005, 1, 0, std::ptr::null()) };
         });

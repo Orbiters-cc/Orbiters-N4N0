@@ -307,10 +307,15 @@ impl Process {
 }
 
 /// The service applied the settings: the shared consent follows them at once (written before the next line is kept or the next
-/// report sent). Nothing in another process.
+/// report sent), and the run's mark and crash record with it ([`Run::follow`]). Nothing in another process.
 pub fn setting_applied(enabled: bool, told: bool) {
     if let Some(p) = PROCESS.get().filter(|p| p.role == "service") {
-        let _ = spool::apply(&p.dir, enabled, told, now_ms());
+        let state = spool::apply(&p.dir, enabled, told, now_ms()).unwrap_or_else(|_| spool::state(&p.dir));
+        // Off is off for the run's mark and crash record too, even when the shared state could not be written.
+        let state = if enabled { state } else { spool::State { on: false, ..state } };
+        if let Some(run) = RUN.locked().as_mut() {
+            run.follow(state, time::OffsetDateTime::now_utc().unix_timestamp());
+        }
     }
 }
 
@@ -669,6 +674,10 @@ impl Collector {
         if !state.keeps(raw.at_ms) {
             return Ok(false);
         }
+        // A trail another run left (its unclean end) is kept line by line by each line's own time, not the report's.
+        if let Some(trail) = raw.trail.as_mut() {
+            trail.retain(|l| state.keeps(l.at_ms));
+        }
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         self.folds.retain(|_, at| now - *at < REPEAT_SECONDS && *at <= now + 60);
         let key = signature_key(raw.severity, raw.kind, &raw.message);
@@ -854,14 +863,12 @@ fn computer_name() -> Option<String> {
 
 // A run that ended without quitting.
 
-const RUNNING: &str = "service-running.json";
-
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Running {
     pub session: String,
     pub version: String,
     /// When it started, and when the computer had started (seconds since 1970): a run of another start of the computer was ended
-    /// by its shutdown, not by a crash.
+    /// by its shutdown, not by a crash. A run that turned diagnostics on has started then (nothing of before it is its).
     pub started: i64,
     pub boot: i64,
     /// The sign-in session of the person on the computer (Windows' logon id): a run of another sign-in was ended by its sign-out.
@@ -875,6 +882,13 @@ pub(crate) struct Running {
     pub memory_mb: Option<u64>,
     #[serde(default)]
     pub installed: Option<bool>,
+    /// The consent's generation the mark was made under ([`spool::State`]): a mark of another is never reported (a mark of a
+    /// build before this field: 0, never).
+    #[serde(default)]
+    pub generation: u64,
+    /// The error the service stopped on, its kinds and codes ([`ended_on_error`]).
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// Whether a mark left by `before` says its run ended without quitting, seen from a start at `boot` in sign-in `logon`.
@@ -888,9 +902,157 @@ pub(crate) fn ended_badly(before: &Running, session: &str, boot: Option<i64>, lo
     same_boot && same_logon && before.session != session
 }
 
-/// The service is the app's (the single instance): a run of before that left its mark ended without quitting (a crash, or ended
-/// from outside) in this very start and sign-in of the computer, and is reported now, with the last lines of the app's log from
-/// that run. This run leaves its own mark until [`closing`].
+/// The service's run as its mark and its crash record say it, following the person's consent (Astra 1214 #1): while
+/// diagnostics are on, the mark of this generation is on disk and the record armed; off, neither is there and nothing is
+/// written; turned on again, a new mark starts then (nothing of before it: no sign of life, no memory, no line).
+pub(crate) struct Run {
+    dir: PathBuf,
+    mark: Running,
+    /// The mark is on disk (diagnostics on).
+    marked: bool,
+    /// Quit: nothing is written again.
+    closed: bool,
+    /// The crash record is armed with the mark (the service; never a test in its own process).
+    arms: bool,
+}
+
+const RUNNING: &str = "service-running.json";
+
+impl Run {
+    pub(crate) fn new(dir: PathBuf, session: String, boot: Option<i64>, logon: Option<String>) -> Self {
+        let mark = Running {
+            session,
+            version: crate::app_version().to_string(),
+            started: 0,
+            boot: boot.unwrap_or(0),
+            logon,
+            alive: 0,
+            memory_mb: None,
+            installed: None,
+            generation: 0,
+            error: None,
+        };
+        Self { dir, mark, marked: false, closed: false, arms: false }
+    }
+
+    /// Follows consent `state`, seen at `now` (seconds since 1970).
+    pub(crate) fn follow(&mut self, state: spool::State, now: i64) {
+        if self.closed {
+            return;
+        }
+        if !state.on {
+            self.unmark();
+            return;
+        }
+        if self.marked && self.mark.generation == state.generation {
+            return;
+        }
+        self.mark = Running {
+            started: now,
+            alive: 0,
+            memory_mb: None,
+            installed: ended::installed(),
+            generation: state.generation,
+            error: None,
+            ..self.mark.clone()
+        };
+        self.marked = put_mark(&self.dir, &self.mark, "tmp").is_ok();
+        if self.marked && self.arms {
+            if let Some(session) = ended::session_bytes(&self.mark.session) {
+                let _ = ended::arm(&self.dir, session, state.generation);
+            }
+        }
+    }
+
+    fn unmark(&mut self) {
+        if self.arms {
+            ended::disarm();
+        }
+        let _ = std::fs::remove_file(self.dir.join(RUNNING));
+        self.marked = false;
+    }
+
+    /// A quit: the mark and the record go, and nothing is written again.
+    pub(crate) fn close(&mut self) {
+        self.unmark();
+        self.closed = true;
+    }
+}
+
+/// The mark written whole beside (`.<tmp>`), then named: no flush (a sign of life is worth no wait on the disk).
+fn put_mark(dir: &Path, mark: &Running, tmp: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(RUNNING);
+    let beside = dir.join(format!("{RUNNING}.{tmp}"));
+    std::fs::write(&beside, serde_json::to_vec(mark)?)?;
+    std::fs::rename(&beside, &path)
+}
+
+/// The service's run, once [`service_started`].
+static RUN: Mutex<Option<Run>> = Mutex::new(None);
+
+/// A sign of life of the run in `cell` at `now`, with its `memory`: made and written outside the lock (a slow disk never
+/// holds a quit or a change of consent), then checked under it: a run closed, turned off or turned on again meanwhile has its
+/// mark as that says. `false`: the run is over, no more signs.
+pub(crate) fn beat(cell: &Mutex<Option<Run>>, now: i64, memory: Option<u64>) -> bool {
+    let (dir, mut mark) = {
+        let run = cell.locked();
+        match run.as_ref() {
+            None => return false,
+            Some(run) if run.closed => return false,
+            Some(run) if !run.marked => return true,
+            Some(run) => (run.dir.clone(), run.mark.clone()),
+        }
+    };
+    mark.alive = now;
+    mark.memory_mb = memory;
+    let written = put_mark(&dir, &mark, "alive").is_ok();
+    let mut run = cell.locked();
+    let Some(run) = run.as_mut() else { return false };
+    if run.closed || !run.marked {
+        let _ = std::fs::remove_file(dir.join(RUNNING));
+        return !run.closed;
+    }
+    if run.mark.generation != mark.generation || run.mark.started != mark.started {
+        // Turned off and on again while it was written: the new mark, as it is.
+        let _ = put_mark(&run.dir, &run.mark, "tmp");
+    } else if written {
+        run.mark.alive = now;
+        run.mark.memory_mb = memory;
+    }
+    true
+}
+
+/// The report of `before`, a run that ended without quitting, if what it left is the consent `state`'s now: its mark of this
+/// very generation (never one made while off or before the last turn on), its crash record if it is that run's and
+/// generation's, its panic, and its lines of the log from the generation's start on (each by its own time).
+pub(crate) fn unclean_report(
+    before: Running,
+    state: spool::State,
+    record: Option<ended::Record>,
+    panic: Option<(String, String, bool)>,
+    lines: Vec<TrailLine>,
+    now: i64,
+) -> Option<Raw> {
+    if !state.on || before.generation == 0 || before.generation != state.generation {
+        return None;
+    }
+    let session = ended::session_bytes(&before.session);
+    let record = record.filter(|r| r.generation == before.generation && Some(r.session) == session);
+    let trail: Vec<TrailLine> = lines.into_iter().filter(|l| state.keeps(l.at_ms)).collect();
+    let panic = panic.as_ref().map(|(place, message, fatal)| ended::Panic { place, message, fatal: *fatal });
+    let why = ended::why(&before, record.as_ref(), panic, now);
+    let mut raw = raw(Severity::Warn, Kind::Log, "unclean-exit".into(), why.message, why.facts);
+    raw.session = Some(before.session);
+    raw.version = Some(before.version);
+    raw.trail = Some(trail);
+    Some(raw)
+}
+
+/// The service is the app's (the single instance): a run of before that left its mark ended without quitting (a crash, an
+/// error, ended from outside) in this very start and sign-in of the computer, and is reported now if diagnostics were on for
+/// it and still are, with the last lines of the app's log from that run. This run leaves its own mark while diagnostics are
+/// on, until [`closing`].
 pub fn service_started(logs: &Path) {
     let Some(p) = PROCESS.get().filter(|p| p.role == "service") else { return };
     let path = p.dir.join(RUNNING);
@@ -899,62 +1061,49 @@ pub fn service_started(logs: &Path) {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let boot = boot_time(now);
     let logon = logon_session();
+    let state = spool::state(&p.dir);
     // What a crash of the run before left (it is that run's alone: read and gone, reported or not).
-    let crash = ended::take_crash_note(&p.dir);
+    let record = ended::take_crash_record(&p.dir);
     if let Some(before) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Running>(&b).ok()) {
         if ended_badly(&before, &p.session, boot, logon.as_deref()) {
             let since = time::OffsetDateTime::from_unix_timestamp(before.started).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-            let trail: Vec<TrailLine> = crate::app_log::last_lines(logs, TRAIL_MAX, since, started).iter().filter_map(|l| trail_line(l)).collect();
-            let panic = ended::panic_of(&p.dir, &before.session);
-            let panic = panic.as_ref().map(|(place, message)| ended::Panic { place, message });
-            let why = ended::why(&before, crash.as_deref(), panic, now);
-            let mut raw = raw(Severity::Warn, Kind::Log, "unclean-exit".into(), why.message, why.facts);
-            raw.session = Some(before.session);
-            raw.version = Some(before.version);
-            raw.trail = Some(trail);
-            p.note(Note::Report(Box::new(raw)));
+            let lines = crate::app_log::last_lines(logs, TRAIL_MAX, since, started).iter().filter_map(|l| trail_line(l)).collect();
+            let panic = ended::panic_of(&p.dir, &before.session, state.since_ms);
+            if let Some(raw) = unclean_report(before, state, record, panic, lines, now) {
+                p.note(Note::Report(Box::new(raw)));
+            }
         }
     }
-    let mut mark = Running {
-        session: p.session.clone(),
-        version: crate::app_version().to_string(),
-        started: now,
-        boot: boot.unwrap_or(0),
-        logon,
-        alive: 0,
-        memory_mb: None,
-        installed: ended::installed(),
-    };
-    if let Ok(bytes) = serde_json::to_vec(&mark) {
-        let _ = std::fs::create_dir_all(&p.dir);
-        let _ = crate::write_atomic(&path, &bytes);
-    }
-    ended::install_crash_note(&p.dir);
-    // Its sign of life, until it quits ([`closing`] takes the mark away: then it stops).
+    let _ = std::fs::remove_file(&path);
+    let mut run = Run::new(p.dir.clone(), p.session.clone(), boot, logon);
+    run.arms = true;
+    run.follow(state, now);
+    *RUN.locked() = Some(run);
+    // Its sign of life, until it quits.
     let _ = std::thread::Builder::new().name("diagnostics-alive".into()).spawn(move || loop {
         std::thread::sleep(ended::ALIVE_EVERY);
-        mark.alive = time::OffsetDateTime::now_utc().unix_timestamp();
-        mark.memory_mb = ended::memory_mb();
-        // Under the lock `closing` takes: a quit's mark, once taken away, is never written again.
-        let closed = CLOSED.locked();
-        if *closed {
+        // Modules loaded since (a driver, SteamVR's) are named by a crash in them from now on.
+        ended::refresh_modules();
+        if !beat(&RUN, time::OffsetDateTime::now_utc().unix_timestamp(), ended::memory_mb()) {
             return;
-        }
-        if let Ok(bytes) = serde_json::to_vec(&mark) {
-            let _ = crate::write_atomic(&path, &bytes);
         }
     });
 }
 
-/// Set by [`closing`]: the run's mark is not written again.
-static CLOSED: Mutex<bool> = Mutex::new(false);
-
 /// The service quits on purpose (Quit, an update's restart): its run ended as it should.
 pub fn closing() {
-    if let Some(p) = PROCESS.get().filter(|p| p.role == "service") {
-        let mut closed = CLOSED.locked();
-        *closed = true;
-        let _ = std::fs::remove_file(p.dir.join(RUNNING));
+    if let Some(run) = RUN.locked().as_mut() {
+        run.close();
+    }
+}
+
+/// The service stops on `e`, returned to `main` (a start that could not be made, the tray's loop): the run's mark says so, by
+/// its kinds and codes, so that the next start reports it as what it is.
+pub fn ended_on_error(e: &anyhow::Error) {
+    use crate::app_log::Plain as _;
+    if let Some(run) = RUN.locked().as_mut().filter(|r| r.marked && !r.closed) {
+        run.mark.error = Some(keep(&e.plain(), 200));
+        let _ = put_mark(&run.dir, &run.mark, "tmp");
     }
 }
 

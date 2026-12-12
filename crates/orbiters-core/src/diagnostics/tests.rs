@@ -652,7 +652,7 @@ fn a_crash_record_is_masked_and_queued_by_the_sender() {
 /// Item 9: a run of another sign-in (a Windows sign-out without a restart) did not end badly; one of this sign-in did.
 #[test]
 fn a_sign_out_is_no_crash() {
-    let before = Running { session: "old".into(), version: "1".into(), started: 1000, boot: 500, logon: Some("00000000000a1b2c".into()), alive: 0, memory_mb: None, installed: None };
+    let before = Running { session: "old".into(), version: "1".into(), started: 1000, boot: 500, logon: Some("00000000000a1b2c".into()), alive: 0, memory_mb: None, installed: None, generation: 1, error: None };
     assert!(ended_badly(&before, "new", Some(510), Some("00000000000a1b2c")));
     assert!(!ended_badly(&before, "new", Some(510), Some("00000000000ffff0")), "another sign-in");
     assert!(!ended_badly(&before, "new", Some(9000), Some("00000000000a1b2c")), "another start of the computer");
@@ -824,5 +824,90 @@ fn info_lines_are_never_uploaded_and_errors_carry_the_bounded_redacted_trail() {
     assert_eq!(last["level"], "INFO");
     let offset_ms = last["offsetMs"].as_i64().unwrap();
     assert!(offset_ms < 0 && offset_ms >= -3000, "expected relative offsetMs around -2600ms, got {offset_ms}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn read_mark(dir: &Path) -> Option<Running> {
+    serde_json::from_slice(&std::fs::read(dir.join("service-running.json")).ok()?).ok()
+}
+
+fn trail_at(text: &str, at_ms: u64) -> TrailLine {
+    TrailLine { at: String::new(), level: Severity::Info, text: text.into(), offset_ms: None, at_ms }
+}
+
+/// Astra 1214 #1: off, then a minute of the run (a heartbeat), then on, then the process ends abruptly before its next
+/// heartbeat, then a restart: the report holds nothing of while it was off (no memory, no sign of life, no line), and while
+/// off the run leaves no mark at all.
+#[test]
+fn a_report_holds_nothing_of_before_diagnostics_were_turned_on() {
+    let dir = temp("consent-mark");
+    let off = spool::apply(&dir, false, true, 1_000_000).unwrap();
+    let cell = Mutex::new(Some(Run::new(dir.clone(), SESSION.into(), Some(500), None)));
+    cell.locked().as_mut().unwrap().follow(off, 1_000);
+    assert!(read_mark(&dir).is_none(), "off: no mark");
+    assert!(beat(&cell, 1_060, Some(812)));
+    assert!(read_mark(&dir).is_none(), "off: no sign of life written");
+    // Turned on at 1 100 s; the process ends before its next heartbeat.
+    let on = spool::apply(&dir, true, true, 1_100_000).unwrap();
+    cell.locked().as_mut().unwrap().follow(on, 1_100);
+    let before = read_mark(&dir).expect("on: a mark");
+    assert_eq!((before.started, before.alive, before.memory_mb, before.generation), (1_100, 0, None, on.generation));
+    drop(cell);
+    // The restart: the lines of the log by their own times, one from while off.
+    let lines = vec![trail_at("while off", 1_050_000), trail_at("after it was turned on", 1_100_500)];
+    let raw = unclean_report(before, spool::state(&dir), None, None, lines, 1_200).expect("reported");
+    assert!(!raw.stack.contains("812"), "{}", raw.stack);
+    assert!(raw.stack.contains("it started 1 min 40 s before this start, no later sign of life"), "{}", raw.stack);
+    let trail: Vec<&str> = raw.trail.as_ref().unwrap().iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(trail, ["after it was turned on"]);
+    // A mark of another generation (off and on again since) is never reported.
+    let mut older = read_mark(&dir).unwrap();
+    older.generation -= 1;
+    assert!(unclean_report(older, spool::state(&dir), None, None, Vec::new(), 1_200).is_none());
+    // Off now: nothing is reported, whatever the mark.
+    let mark = read_mark(&dir).unwrap();
+    spool::apply(&dir, false, true, 1_300_000).unwrap();
+    assert!(unclean_report(mark, spool::state(&dir), None, None, Vec::new(), 1_300).is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Turned off, the mark goes at once and a heartbeat under way does not bring it back; a quit's is never written again.
+#[test]
+fn turned_off_or_quit_the_mark_is_gone_for_good() {
+    let dir = temp("consent-off");
+    let on = spool::apply(&dir, true, true, 1_000_000).unwrap();
+    let cell = Mutex::new(Some(Run::new(dir.clone(), SESSION.into(), Some(500), None)));
+    cell.locked().as_mut().unwrap().follow(on, 1_000);
+    assert!(beat(&cell, 1_060, Some(5)));
+    assert_eq!(read_mark(&dir).map(|m| (m.alive, m.memory_mb)), Some((1_060, Some(5))));
+    let off = spool::apply(&dir, false, true, 1_070_000).unwrap();
+    cell.locked().as_mut().unwrap().follow(off, 1_070);
+    assert!(read_mark(&dir).is_none());
+    assert!(beat(&cell, 1_120, Some(6)));
+    assert!(read_mark(&dir).is_none(), "off: the heartbeat writes nothing");
+    // On again: a new mark from then.
+    let again = spool::apply(&dir, true, true, 1_200_000).unwrap();
+    cell.locked().as_mut().unwrap().follow(again, 1_200);
+    assert_eq!(read_mark(&dir).map(|m| (m.started, m.alive, m.generation)), Some((1_200, 0, again.generation)));
+    cell.locked().as_mut().unwrap().close();
+    assert!(read_mark(&dir).is_none());
+    assert!(!beat(&cell, 1_260, Some(7)), "a quit's run beats no more");
+    assert!(read_mark(&dir).is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Astra 1214 #1: a trail handed with a report (another run's) is kept line by line by each line's own time.
+#[test]
+fn a_handed_trail_is_kept_by_its_lines_own_times() {
+    let dir = temp("handed-trail");
+    choose(&dir, &on_told());
+    let since = spool::state(&dir).since_ms;
+    let mut c = collector(&dir);
+    let mut report = raw(Severity::Warn, Kind::Log, "unclean-exit".into(), "ended".into(), "service".into());
+    report.trail = Some(vec![trail_at("before the consent", since - 1), trail_at("no time", 0), trail_at("after the consent", since + 1)]);
+    assert!(c.report(report, 0).unwrap());
+    let queued = spool::read(&dir);
+    let trail: Vec<&str> = queued[0].trail.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(trail, ["after the consent"]);
     std::fs::remove_dir_all(&dir).ok();
 }

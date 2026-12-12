@@ -58,7 +58,15 @@ rich context, and that Orbiters - N4N0 reports too. The person can turn it off.
   holds that report alone (its own retry time) while the others go; dropped after 5 tries. Another 4xx drops it.
 - **A run that ended without quitting**: the service's mark (`service-running.json`) holds the computer's boot time and, on
   Windows, the sign-in's logon id: only a mark of the same boot and the same sign-in is reported (`unclean-exit`, with that run's
-  last 40 log lines). A sign-out or a restart is no crash.
+  last 40 log lines). A sign-out or a restart is no crash. The mark exists only while diagnostics are on: turned off, it and the
+  crash record are removed at once and nothing more is written; turned on, a new mark starts then, bound to the consent's
+  generation, and a mark or record of another generation is never reported. Its trail lines are kept by their own times. The
+  mark is rewritten every minute (last sign of life, private memory, installed app or a copy) without a flush, outside the lock a
+  quit takes, and a quit's deadline starts before it is removed. The report says, by evidence only: an error the service stopped
+  on (its kinds and codes), a crash (`service-crash.bin`, a 64-byte record mapped at start and written by the top-level exception
+  filter with no call into the system: the code, and the module only when it is one of a fixed list of the app's, Windows',
+  the GPU drivers', SteamVR's and the codecs' file names, else "a module not of the app's list"), a panic of the main thread, or
+  that the cause is unknown; a panic of another thread is a fact beside it.
 - **Builds**: a release build reports from `n4n0-app/`. A debug build reports nothing unless asked: `ORBITERS_DIAGNOSTICS_DEBUG=1`
   (to the app's environment, from `n4n0-app/debug/`), `ORBITERS_DIAGNOSTICS_API=<base>` (to a server under test, from
   `n4n0-app/override/`, never a credential).

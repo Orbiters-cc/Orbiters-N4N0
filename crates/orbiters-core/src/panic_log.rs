@@ -21,6 +21,9 @@ pub fn install_in(dir: PathBuf) {
     let role = std::env::args().nth(1).filter(|a| a.starts_with("--") || !a.contains(['/', '\\']));
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // The consent this panic is collected under, first, before anything slow (second look D): off now, nothing of it is a
+        // diagnostic's, whatever happens while its backtrace is made.
+        let consent = crate::diagnostics::panic_consent();
         let thread = std::thread::current();
         let message = info.payload_as_str().unwrap_or("(a value that is not text)");
         let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "an unknown place".into()); // i18n: not shown (a log line)
@@ -29,7 +32,7 @@ pub fn install_in(dir: PathBuf) {
         // A crash record for Orbiters, at once (the process may be dying): sent by the service, now or at its next start. Its
         // words only when they are a text of the source; a message made while running may hold anything.
         let static_message = info.payload().downcast_ref::<&'static str>().copied();
-        crate::diagnostics::panicked(thread.name().unwrap_or("unnamed"), static_message, &location, &backtrace_text);
+        crate::diagnostics::panicked(consent, thread.name().unwrap_or("unnamed"), static_message, &location, &backtrace_text);
         crate::app_log::panicked(info.location());
         let who = match &role {
             Some(role) => format!("{process} {role}"),

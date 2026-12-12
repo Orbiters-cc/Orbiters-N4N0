@@ -566,10 +566,11 @@ pub fn line(site: &'static Site, level: Level, whole: fmt::Arguments<'_>, values
     let Some(sink) = SINK.get() else { return };
     let hour = time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64 / 3600;
     if let Some(count) = site.often(hour) {
-        let said = format!("{}{count}", site.said(&values()));
-        // A warning or an error is a diagnostics report too (the lines before it its trail, `Sink::send`).
+        let said = site.said(&values());
+        // A warning or an error is a diagnostics report too (the lines before it its trail, `Sink::send`), without the count
+        // the log adds (it may span consents, second look H).
         crate::diagnostics::logged(level, site.module, site.file, site.line, &said);
-        sink.send(level, &site.placed(&said));
+        sink.send(level, &site.placed(&format!("{said}{count}")));
     }
 }
 
@@ -587,7 +588,7 @@ fn failed(place: &'static std::panic::Location<'static>, what: &'static str, e: 
     let Some(count) = counted(n) else { return };
     let said = redacted(&format!("{} {what}: {reason}{count}", place.plain()));
     let _ = writeln!(std::io::stderr(), "{said}");
-    crate::diagnostics::or_logged(place.file(), place.line(), &redacted(&format!("{what}: {reason}{count}")));
+    crate::diagnostics::or_logged(place.file(), place.line(), &redacted(&format!("{what}: {reason}")));
     if let Some(sink) = SINK.get() {
         sink.send(Level::Warn, &said);
     }
@@ -662,6 +663,25 @@ pub fn event_line(text: &str) {
     }
 }
 
+/// A line of the log for itself, never a diagnostic's trail: written in this process's order, after all it said before
+/// ([`crate::diagnostics`]' markers of consent and run).
+pub(crate) fn marker(text: &str) {
+    if let Some(sink) = SINK.get() {
+        sink.write(Level::Info, text);
+    }
+}
+
+/// Every line of the log in `logs`, the oldest first, in the order of the files.
+pub fn all_lines(logs: &Path) -> Vec<String> {
+    let dir = folder(logs);
+    let mut out = Vec::new();
+    for n in (0..FILES).rev() {
+        let text = std::fs::read(file(&dir, n)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        out.extend(text.lines().map(str::to_string));
+    }
+    out
+}
+
 /// Waits until what was said is written, for `most` at the most: before the process ends.
 pub fn flush(most: Duration) {
     if let Some(sink) = SINK.get() {
@@ -685,6 +705,10 @@ impl Sink {
 
     fn send(&self, level: Level, said: &str) {
         crate::diagnostics::trail(level, said);
+        self.write(level, said);
+    }
+
+    fn write(&self, level: Level, said: &str) {
         let line = |level: Level, said: &str| Msg::Line(format!("{} {} {} {said}\n", crate::now_utc_iso(), level.name(), self.role));
         let sent = self.start().is_some_and(|tx| {
             let lost = self.lost.swap(0, Ordering::Relaxed);
@@ -804,26 +828,6 @@ fn write(dir: &Path, lines: &str, now: time::OffsetDateTime) -> std::io::Result<
         }
     }
     std::fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(lines.as_bytes())
-}
-
-/// The newest `most` lines of the log in `logs` written from `since` to before `until`, the oldest of them first (a run's last
-/// lines).
-pub fn last_lines(logs: &Path, most: usize, since: time::OffsetDateTime, until: time::OffsetDateTime) -> Vec<String> {
-    let dir = folder(logs);
-    let mut out: Vec<String> = Vec::new();
-    for n in 0..FILES {
-        let text = std::fs::read(file(&dir, n)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let after = |l: &&str| {
-            let at = l.split(' ').next().unwrap_or_default();
-            time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).is_ok_and(|at| at >= since && at < until)
-        };
-        out.extend(text.lines().rev().filter(after).take(most - out.len()).map(str::to_string));
-        if out.len() >= most {
-            break;
-        }
-    }
-    out.reverse();
-    out
 }
 
 /// The newest `most` errors and warnings of the log in `logs`, the oldest of them first.

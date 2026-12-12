@@ -10,8 +10,9 @@ rich context, and that Orbiters - N4N0 reports too. The person can turn it off.
 - **Nothing is sent before the person was told once**: a small card at the foot of the window, after the usage statistics' one,
   says "Error reports are on", with **What is sent?**, **Turn off** and **Got it**. Until it is answered, or the switch is moved in
   Settings, reports wait on this computer (at most 60).
-- **Turned off**: nothing is collected any more, not even the log lines a report would carry; what was waiting, the crash
-  records and what was sent are deleted. Turned on again, nothing from before or from while it was off goes.
+- **Turned off**: off at once, in every process, and still off after the app is ended right after (even before the settings
+  are saved); nothing is collected any more, not even the log lines a report would carry; what was waiting, the crash records
+  and what was sent are deleted. Turned on again, nothing from before or from while it was off goes.
 - An unreadable settings file reads as off (PRIV-12, as the usage statistics).
 
 ## Contract
@@ -34,9 +35,24 @@ rich context, and that Orbiters - N4N0 reports too. The person can turn it off.
 `orbiters_core::diagnostics` (`crates/orbiters-core/src/diagnostics/`).
 
 - **Consent** (`spool::State`, `<logs>/n4n0-app/reports-state.json`): the service writes it when the setting is applied
-  (`Controller::apply_settings` → `diagnostics::setting_applied`, and at start). Every process reads it before it keeps a trail
-  line or a report; each turn off or on is a new generation, and the sender drops a report of another generation. The sender
-  reads it once a turn and again right before each request.
+  (`Controller::apply_settings` → `diagnostics::setting_applied` → `choose`, and at start). Its id (`generation`) is a random
+  128-bit number, never a count: new at every turn on, and at every start where the state is missing or does not read; then
+  everything of before (queue, crash records, the run's mark and record, what was sent) is deleted under the lock. Every process
+  reads the state (`spool::state`) before it keeps a trail line or a report; the sender reads it once a turn, again right before
+  each request, and again under the queue's lock before each rewrite of the queue (a turn off meanwhile leaves the queue as the
+  turn off made it). What was collected under another id is never sent.
+- **A turn off cannot wait or fail**: first a mark in the service's memory (`spool::revoke`), then a small file of its own,
+  written and flushed at once (`reports-off`, `spool::veto`), then the run's mark and crash record go; only then is the state
+  written under the queue's lock. When that lock is held (2 s), the state is tried again every 0.5 s (`diagnostics-consent`
+  thread) until it is written and what waited deleted; meanwhile every process reads off (the file), and nothing is kept,
+  queued or sent. At a start, the file or the settings saying off means off (`enabled_at_start`), whichever reached the disk
+  first. Only the person's turn on lifts it, once its new consent is written.
+- **Origin by identity, not by time**: a collector keeps a line or a report only if it was made (this process's steady clock)
+  after it saw the consent it holds (it looks every 0.2 s, and before each note); the trail ring is bound to its consent. A
+  panic takes the consent first in the hook, before its backtrace is made: off then, nothing of it is a diagnostic's (the local
+  panic log stays as it is); its crash record carries that id, is written only if that very consent still holds and the
+  queue's lock is free at once (else dropped), and both readers (the sender, an unclean end's report) require the same id. The
+  counts the log adds to a repeated line ("(N times)", "(N more before)") and the count of lost notes are not in reports.
 - **The hook is the app's log** (`app_log`): each line feeds the trail; each warning, error and `or_log` failure becomes a report.
 - **Other crates**: errors only, of `wgpu`, `wgpu_core`, `wgpu_hal`, `naga`, `egui_wgpu`, `eframe`, `egui_winit`, `winit`; never
   their warnings, never the drivers' debug layers, never `ureq`, `rustls`, `mdns_sd`, `tokio`, `cpal`. A line is cut to 1000
@@ -57,11 +73,32 @@ rich context, and that Orbiters - N4N0 reports too. The person can turn it off.
 - **Back-off**: not reached, 408 or 429: the whole sender waits 30 s, doubling to 30 min, or `Retry-After` when longer. A 5xx
   holds that report alone (its own retry time) while the others go; dropped after 5 tries. Another 4xx drops it.
 - **A run that ended without quitting**: the service's mark (`service-running.json`) holds the computer's boot time and, on
-  Windows, the sign-in's logon id: only a mark of the same boot and the same sign-in is reported (`unclean-exit`, with that run's
-  last 40 log lines). A sign-out or a restart is no crash.
+  Windows, the sign-in's logon id: only a mark of the same boot and the same sign-in is reported (`unclean-exit`). A sign-out or
+  a restart is no crash. The mark exists only while diagnostics are on: turned off, it and the crash record are removed at once
+  and nothing more is written; turned on, a new mark starts then, bound to the consent's id, and a mark or record of another id
+  is never reported. **Its trail** is the service's lines of the local log after the marker line written when that consent and
+  run began (`diagnostics: reports from here (consent <id>, run <run>)`, at every turn on and at each start while on), in the
+  order of the file whatever their times, up to the next run's first line (`diagnostics: run <run> starts`), the last 40; no
+  marker, no trail. A sign of life is taken every minute (last sign of life, private memory, installed app or a copy): the run
+  and its consent first, then the memory sampled and the sign written beside the mark (`.alive`), then, under the run's lock, it
+  becomes the mark only if that very consent and run still hold; else it is deleted (also at a turn off and at a start). No
+  flush, and a quit's deadline starts before the mark is removed. The report says, by evidence only: an error the service stopped
+  on (its kinds and codes), a crash (`service-crash.bin`, a 64-byte record mapped at start and written by the top-level exception
+  filter with no call into the system, its page touched and locked in memory when armed (nothing is recorded if it cannot be;
+  unlocked when disarmed, and a disarm during a write is finished by the next sign of life): the code, and the module only when it is one of a fixed list of the app's, Windows',
+  the GPU drivers', SteamVR's and the codecs' file names, else "a module not of the app's list"), a panic of the main thread, or
+  that the cause is unknown; a panic of another thread is a fact beside it.
 - **Builds**: a release build reports from `n4n0-app/`. A debug build reports nothing unless asked: `ORBITERS_DIAGNOSTICS_DEBUG=1`
   (to the app's environment, from `n4n0-app/debug/`), `ORBITERS_DIAGNOSTICS_API=<base>` (to a server under test, from
   `n4n0-app/override/`, never a credential).
+
+## Known limits
+
+- **Two Windows sessions on one profile** (one Windows profile signed in twice at once, e.g. through Remote Desktop): each
+  session has its own service (the single-instance lock is per session) and both share the spool folder and the log. A turn off
+  in one is read by the other at once through the shared file (nothing is kept, queued or sent there, and its heartbeat publishes
+  no more), but the other's run is not told: its mark as it was last written and its armed crash record stay until it quits or
+  its own setting changes. No single writer across sessions; not handled.
 
 ## Masking
 

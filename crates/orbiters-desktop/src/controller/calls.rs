@@ -1147,30 +1147,21 @@ impl super::Controller {
         let ctl = self.clone();
         let (api, token) = (api.clone(), token.to_string());
         std::thread::Builder::new().name("calls-events".into()).spawn(move || {
+            let opened = Instant::now();
             let result = ctl.calls_events(&api, &token, number);
             let mut rt = ctl.calls.locked();
             if rt.streaming.as_ref().is_some_and(|(n, _)| *n == number) {
                 rt.streaming = None;
             }
-            match result {
-                // It ran: opened again in a moment.
-                Ok(true) => {
-                    CALLS_EVENTS.answered();
-                    rt.stream_failures = 0;
-                    rt.stream_retry_at = Some(Instant::now() + STREAM_RETRY);
-                }
-                Ok(false) | Err(_) => {
-                    // The stream ends at every restart of Orbiters' server: opened again quietly (batch 1209).
-                    if let Err(e) = &result {
-                        if !super::account::refused_credential(e) {
-                            CALLS_EVENTS.failed(e);
-                        }
-                    }
-                    rt.stream_failures += 1;
-                    let pause = STREAM_RETRY.saturating_mul(1 << (rt.stream_failures - 1).min(5)).min(STREAM_RETRY_MOST);
-                    rt.stream_retry_at = Some(Instant::now() + pause);
-                }
+            // The log says whether it answered; the pause goes by how long it lived (Astra 1214 #4). The stream ends at every
+            // restart of Orbiters' server: opened again quietly (batch 1209).
+            match &result {
+                Ok(true) => CALLS_EVENTS.answered(),
+                Err(e) if !super::account::refused_credential(e) => CALLS_EVENTS.failed(e),
+                _ => {}
             }
+            let pause = super::event_stream::retry_pause(&mut rt.stream_failures, opened.elapsed(), STREAM_RETRY, STREAM_RETRY_MOST);
+            rt.stream_retry_at = Some(Instant::now() + pause);
             drop(rt);
             if let Err(e) = &result {
                 ctl.orbiters_refused(e, &token);

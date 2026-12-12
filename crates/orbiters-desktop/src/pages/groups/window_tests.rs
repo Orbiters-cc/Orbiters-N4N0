@@ -1617,3 +1617,20 @@ fn the_groups_show_as_they_were_and_change_in_place() {
     KEPT_ROOT.with(|r| *r.borrow_mut() = None);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Batch 1214 groups-load: Home's list tried again by itself, soon and less soon, for what passes (and when VRChat asks),
+/// three times at most; never for a role refused or the account changed. "Sign in to VRChat first" is said of a session
+/// not there only, and "no answer in time" in its own words.
+#[test]
+fn the_list_of_groups_is_tried_again_for_what_passes() {
+    for f in [Failure::TimedOut, Failure::SignedOut, Failure::Api(GroupFailure::Unavailable), Failure::Api(GroupFailure::BadAnswer)] {
+        assert_eq!((0..4).map(|t| retry_in(f, t)).collect::<Vec<_>>(), vec![Some(10.0), Some(20.0), Some(40.0), None], "{f:?}");
+    }
+    assert_eq!(retry_in(Failure::Api(GroupFailure::RateLimited(7)), 0), Some(8.0));
+    assert_eq!((0..4).map(|t| retry_in(Failure::Busy, t)).collect::<Vec<_>>(), vec![Some(3.0), Some(6.0), Some(12.0), None]);
+    for f in [Failure::Api(GroupFailure::Forbidden), Failure::AccountChanged, Failure::Api(GroupFailure::Disabled)] {
+        assert_eq!(retry_in(f, 0), None, "{f:?}");
+    }
+    assert_eq!(failure_text(Failure::TimedOut), "VRChat did not answer in time.");
+    assert_ne!(failure_text(Failure::TimedOut), failure_text(Failure::SignedOut));
+}

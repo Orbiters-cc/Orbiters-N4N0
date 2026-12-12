@@ -209,3 +209,62 @@ fn the_card_says_what_the_database_holds_and_comes_back_only_when_it_grew_notabl
     assert!(!to_offer(&conn, Source::Vrcx, done.bytes * 5 / 4));
     assert!(to_offer(&conn, Source::Vrcx, done.bytes * 13 / 10));
 }
+
+/// A store as an earlier nightly left it: `schema` run on a new file with nightly.53's opening steps (8 KB pages, WAL,
+/// version 1), then a friend's session from the live list.
+fn old_store(path: &Path, schema: &str) {
+    let db = Connection::open(path).unwrap();
+    db.execute_batch("PRAGMA page_size = 8192; PRAGMA journal_mode = WAL;").unwrap();
+    db.execute_batch(schema).unwrap();
+    db.execute_batch("PRAGMA user_version = 1;").unwrap();
+    db.execute("INSERT INTO users (vrc_id) VALUES (?1)", [KIRA]).unwrap();
+    db.execute("INSERT INTO sessions (user_idx, source, start_at, end_at) VALUES (1, 0, 1770000000, 1770003600)", []).unwrap();
+    db.execute("INSERT INTO meta (key, val) VALUES ('legacy_taken', '1')", []).unwrap();
+}
+
+fn tables(conn: &Connection) -> Vec<String> {
+    let mut q = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'search_%' ORDER BY name").unwrap();
+    q.query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect()
+}
+
+/// A store made by nightly.53 (its schema, kept in schema-nightly53.sql) or by nightly.54 (both said version 1) is
+/// brought to today's schema when opened: its sessions stay, nightly.53's four unused tables go, and an import works.
+#[test]
+fn a_store_of_either_earlier_nightly_is_migrated_and_takes_an_import() {
+    let current = Fixture::new("migrate-now");
+    let wanted = tables(&current.store());
+    for (name, schema) in [("n53", include_str!("../history_store/schema-nightly53.sql")), ("n54", hs::SCHEMA)] {
+        let fx = Fixture::new(&format!("migrate-{name}"));
+        let store = fx.dir.join("history.sqlite3");
+        old_store(&store, schema);
+        let mut conn = hs::open(&store).unwrap();
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 2, "{name}");
+        assert_eq!(tables(&conn), wanted, "{name}: today's tables, no more, no fewer");
+        let kept: (i64, i64) = conn.query_row("SELECT start_at, end_at FROM sessions", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(kept, (1_770_000_000, 1_770_003_600), "{name}: the session stays");
+        assert_eq!(hs::meta(&conn, "legacy_taken").as_deref(), Some("1"), "{name}");
+        let path = fx.dir.join("VRCX.sqlite3");
+        vrcx_db(&path, 5, 0);
+        let done = run(&mut conn, Source::Vrcx, &path);
+        assert_eq!((done.people, done.visits), (2, 5), "{name}");
+        drop(conn);
+        // Opened again: nothing to migrate, nothing lost.
+        let again = hs::open(&store).unwrap();
+        assert_eq!(again.query_row("SELECT COUNT(*) FROM stays", [], |r| r.get::<_, i64>(0)).unwrap(), 5, "{name}");
+    }
+}
+
+/// A database a table of which cannot be read whole (here its visits lost their length column) is not imported: nothing
+/// is said done, so the card stays and the recorder is still read where it is.
+#[test]
+fn a_database_read_in_part_is_not_imported() {
+    let fx = Fixture::new("partial");
+    let path = fx.dir.join("VRCX.sqlite3");
+    vrcx_db(&path, 5, 0);
+    Connection::open(&path).unwrap().execute_batch("ALTER TABLE gamelog_location RENAME COLUMN time TO took;").unwrap();
+    let mut conn = fx.store();
+    let got = import(&mut conn, ME, Source::Vrcx, &path, 1_790_000_000, &AtomicBool::new(false), &mut |_, _| {});
+    assert!(matches!(got, Err(Failed::Unreadable(_))), "{got:?}");
+    assert!(imported(&conn, Source::Vrcx).is_none());
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM stays", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}

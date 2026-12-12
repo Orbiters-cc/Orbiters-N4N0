@@ -36,6 +36,9 @@ pub(crate) mod desk_mouse;
 pub mod desk_translate;
 #[cfg(windows)]
 pub mod desk_notice;
+pub mod desk_stop;
+#[cfg(windows)]
+mod desk_dev_press;
 #[cfg(windows)]
 pub mod paint_bench;
 // The scroll bench is a developer's tool: built with `--features scroll-bench` (and in tests), never in the app people get.
@@ -511,9 +514,12 @@ struct Recents {
     /// the disk, which is its own; its place's name is not (the visit history learns it later, VRChat renames a world), and a set matched by it emptied when the list was read again.
     set_members: Vec<PathBuf>,
     seen: Option<(u64, u64)>,
-    /// When it was last listed: a first scan of the pictures says it found more all the time.
+    /// When it was last listed, and how long that listing took: a first scan of the pictures says it found more all the time.
     listed: Option<Instant>,
+    took: Duration,
     rx: Option<mpsc::Receiver<Vec<LoadedRecent>>>,
+    /// How long the listing under way took, once it is done.
+    took_rx: Option<std::sync::Arc<std::sync::Mutex<Option<Duration>>>>,
     /// Those whose picture was asked for.
     asked: Vec<usize>,
     /// What reads pictures: what to read, newest last, and what it read.
@@ -530,8 +536,90 @@ type PicturesAsked = std::sync::Arc<(std::sync::Mutex<Vec<crate::worlds::Picture
 const PICTURE_READERS: usize = 2;
 /// How wide a picture is read to show large: what the app's own window reads.
 const LARGE_PICTURE: u32 = 2048;
-/// How often the list is read again while there is news of it.
-const LIST_AGAIN: Duration = Duration::from_secs(5);
+/// How soon the list is read again while there is news of it: at once, but never more than a quarter of the time when a listing takes long (batch
+/// 1213: five seconds, and a picture just taken waited for them). A first scan of the pictures says it found more all the time.
+const LIST_AGAIN: Duration = Duration::from_millis(400);
+
+/// How long the folders stay quiet after the system told of a change before they are looked at: a picture is written in several steps, a video is
+/// finished at once ([`orbiters_video::is_finished_video`] keeps one being written out).
+const MEDIA_QUIET: Duration = Duration::from_millis(250);
+/// How often the folders are looked at while the gallery shows where the system tells nothing of them (a Mac).
+const MEDIA_POLL: Duration = Duration::from_secs(4);
+
+/// What tells the gallery that a picture or video was taken (batch 1213, the owner: "when taking 3D pics, pictures and videos, they immediately appear in
+/// the Pictures page"). The captures of N4N0 say it themselves (the library's version); VRChat's pictures and the videos only the folders do: the system's
+/// notices of them ([`crate::worlds::watch_media`]), or a look every few seconds where it gives none.
+#[derive(Default)]
+struct MediaNews {
+    /// The notices so far; none before the first look at them (those before it are of before the page was made: it lists anyway).
+    seen: Option<u64>,
+    /// The last notice not yet acted on.
+    pending: Option<Instant>,
+    polled: Option<Instant>,
+}
+
+impl MediaNews {
+    /// Whether to look at the folders now, from the notices so far (`None`: the system gives none): once their changes have gone quiet, while the
+    /// gallery shows (out of it, the news waits for it).
+    fn due(&mut self, notices: Option<u64>, in_gallery: bool, now: Instant) -> bool {
+        match notices {
+            Some(n) if self.seen.is_none() => self.seen = Some(n),
+            Some(n) if self.seen != Some(n) => {
+                self.seen = Some(n);
+                self.pending = Some(now);
+            }
+            Some(_) => {}
+            None if in_gallery && self.polled.is_none_or(|t| now.duration_since(t) >= MEDIA_POLL) => {
+                self.polled = Some(now);
+                self.pending = Some(now.checked_sub(MEDIA_QUIET).unwrap_or(now));
+            }
+            None => {}
+        }
+        in_gallery && self.pending.is_some_and(|t| now.duration_since(t) >= MEDIA_QUIET)
+    }
+
+    /// The folders were looked at.
+    fn looked(&mut self) {
+        self.pending = None;
+    }
+}
+
+/// The videos N4N0 recorded in `dir` (batch 1213), newest first, as the gallery lists them: each with its thumbnail (made for the newest few that have none).
+fn list_videos(dir: &std::path::Path) -> Vec<LoadedRecent> {
+    if !orbiters_core::here::HERE.video_recording {
+        return Vec::new();
+    }
+    let mut videos = crate::controller::video_rec::scan_videos(dir);
+    videos.sort_by_key(|v| std::cmp::Reverse(v.taken));
+    videos.into_iter().enumerate().map(|(i, v)| {
+        let thumbnail = v.thumbnail.clone().filter(|t| t.is_file()).or_else(|| (i < 8).then(|| crate::controller::video_rec::ensure_thumbnail(&v.path)).flatten());
+        video_recent(&v, thumbnail)
+    }).collect()
+}
+
+/// A video as a tile of the gallery: its picture its thumbnail (none: its place's), its file its key.
+fn video_recent(v: &crate::controller::video_rec::VideoMeta, thumbnail: Option<PathBuf>) -> LoadedRecent {
+    use crate::worlds::Picture;
+    let picture = thumbnail.unwrap_or_default();
+    let size = std::fs::metadata(&picture).map_or(0, |m| m.len());
+    LoadedRecent {
+        key: v.path.clone(),
+        world_id: v.world_id.clone(),
+        // As Photos & captures names it.
+        title: if v.world_name.trim().is_empty() { v.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { v.world_name.clone() },
+        image: None,
+        asked: false,
+        has_view: false,
+        session: false,
+        picture: false,
+        video: Some(v.duration_s),
+        taken: v.taken,
+        modified: v.taken,
+        source: Picture::Shot { path: picture, size, width: crate::worlds::THUMB_WIDTH },
+        aspect: if v.width > 0 && v.height > 0 { v.width as f32 / v.height as f32 } else { 16.0 / 9.0 },
+        at: None,
+    }
+}
 
 const ALL_TOOLS_CHOOSES_FROM: usize = 16;
 
@@ -585,6 +673,8 @@ struct LoadedRecent {
     /// A capture, and of those a 3D picture, not one of VRChat's pictures.
     session: bool,
     picture: bool,
+    /// A video N4N0 recorded (batch 1213), how long it lasts in seconds: its file is `key`, its picture its thumbnail.
+    video: Option<f64>,
     taken: u64,
     modified: u64,
     source: crate::worlds::Picture,
@@ -595,6 +685,9 @@ struct LoadedRecent {
 
 impl LoadedRecent {
     fn kind(&self) -> panels::RecentKind {
+        if self.video.is_some() {
+            return panels::RecentKind::Video;
+        }
         match (self.session, self.has_view) {
             (true, true) => panels::RecentKind::Capture,
             (true, false) => panels::RecentKind::NoView,
@@ -621,6 +714,7 @@ fn list_pictures(sessions: &std::path::Path, folders: &[PathBuf]) -> Vec<LoadedR
                 has_view: s.reconstruction.is_some(),
                 session: true,
                 picture: s.picture.is_some(),
+                video: None,
                 taken: crate::controller::shares::unix(&s.manifest.created_utc),
                 modified: s.modified,
                 source: Picture::Session(s.dir.clone()),
@@ -639,6 +733,7 @@ fn list_pictures(sessions: &std::path::Path, folders: &[PathBuf]) -> Vec<LoadedR
                 has_view: false,
                 session: false,
                 picture: false,
+                video: None,
                 taken: shot.info.taken,
                 modified: shot.info.taken,
                 source: Picture::Shot { path: shot.path.clone(), size: shot.size, width: crate::worlds::THUMB_WIDTH },
@@ -653,10 +748,16 @@ fn list_pictures(sessions: &std::path::Path, folders: &[PathBuf]) -> Vec<LoadedR
 
 impl Recents {
     /// Takes a new list when one is ready, and asks for one when `version` says there is news. Says whether it changed.
-    fn follow(&mut self, version: (u64, u64), sessions: PathBuf, folders: Vec<PathBuf>) -> bool {
+    fn follow(&mut self, version: (u64, u64), sessions: PathBuf, folders: Vec<PathBuf>, videos: Option<PathBuf>) -> bool {
         let mut changed = false;
         if let Some(rx) = &self.rx {
-            if let Ok(mut list) = rx.try_recv() {
+            let fresh = rx.try_recv().ok();
+            if fresh.is_some() {
+                if let Some(took) = self.took_rx.take().and_then(|t| *t.locked()) {
+                    self.took = took;
+                }
+            }
+            if let Some(mut list) = fresh {
                 // What was read already stays.
                 let mut had: HashMap<crate::worlds::Picture, Option<std::sync::Arc<ColorImage>>> = HashMap::new();
                 for i in &self.asked {
@@ -687,14 +788,25 @@ impl Recents {
                 changed = true;
             }
         }
-        if self.rx.is_none() && self.seen != Some(version) && self.listed.is_none_or(|t| t.elapsed() >= LIST_AGAIN) {
+        if self.rx.is_none() && self.seen != Some(version) && self.listed.is_none_or(|t| t.elapsed() >= LIST_AGAIN.max(self.took * 3)) {
             self.seen = Some(version);
-            self.listed = Some(Instant::now());
+            let began = Instant::now();
+            self.listed = Some(began);
             let (tx, rx) = mpsc::channel();
             self.rx = Some(rx);
+            // The headless bench lists its own pictures, and no video.
+            let videos = videos.filter(|_| self.lister.is_none());
             let list = self.lister.unwrap_or(list_pictures);
+            let took = std::sync::Arc::new(std::sync::Mutex::new(None));
+            self.took_rx = Some(took.clone());
             std::thread::Builder::new().name("orbit-recent".into()).spawn(move || {
-                let _ = tx.send(list(&sessions, &folders));
+                let mut all = list(&sessions, &folders);
+                if let Some(dir) = videos {
+                    all.extend(list_videos(&dir));
+                    all.sort_by_key(|r| std::cmp::Reverse(r.taken));
+                }
+                *took.locked() = Some(began.elapsed());
+                let _ = tx.send(all);
             }).or_log("a thread could not be started");
         }
         changed
@@ -712,7 +824,9 @@ impl Recents {
         let mut items: Vec<Recent> = Vec::new();
         let mut last: Option<usize> = None;
         // What makes two captures one place's, of one kind.
+        // A video is a tile of its own: never one place's photos (batch 1213).
         let keys: Vec<(bool, String, bool)> = self.loaded.iter().map(|l| (l.session, l.title.clone(), l.has_view)).collect();
+        let videos: Vec<bool> = self.loaded.iter().map(|l| l.video.is_some()).collect();
         let taken: Vec<u64> = self.loaded.iter().map(|l| l.taken).collect();
         let set = self.set.clone();
         for (i, r) in self.loaded.iter_mut().enumerate() {
@@ -720,6 +834,8 @@ impl Recents {
             if let Some(rule) = picking {
                 use crate::controller::invite_picture::{can_send_item, ItemKind};
                 let allowed = match &r.source {
+                    // A video does not go with an invite.
+                    _ if r.video.is_some() => false,
                     crate::worlds::Picture::Shot { path, .. } if !r.session => {
                         can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, ItemKind::FlatPhoto(path)).is_ok()
                     }
@@ -740,7 +856,7 @@ impl Recents {
             // Captures of one place one after the other are one tile, with how many (round 11's judges: three alike in a row could not be told apart); it opens to them.
             // Photos of one place too, taken within the hour of the one before (round 13's judges: four alike, "Sky Dream, 1 h ago").
             // While picking for Social, keep every valid photo directly pickable without grouping into sets.
-            let alike = |j: usize| keys[j] == keys[i] && (r.session || taken[j].abs_diff(taken[i]) <= 3_600);
+            let alike = |j: usize| keys[j] == keys[i] && !videos[i] && !videos[j] && (r.session || taken[j].abs_diff(taken[i]) <= 3_600);
             if picking.is_none() && set.is_none() && !r.title.is_empty() && last.is_some_and(alike) {
                 let at = self.shown_index.len() - 1;
                 r.at = Some(at);
@@ -852,7 +968,7 @@ impl Recents {
         if chosen.is_empty() {
             chosen = candidates.into_iter().take(3).collect();
         }
-        let picture = self.loaded.iter().position(|r| !r.session).or((!self.loaded.is_empty()).then_some(0));
+        let picture = self.loaded.iter().position(|r| !r.session && r.video.is_none()).or_else(|| self.loaded.iter().position(|r| r.video.is_none()));
         (chosen, picture)
     }
 
@@ -936,6 +1052,11 @@ fn ago(seconds: u64) -> String {
 
 /// What a recent capture reads as.
 fn recent_state(r: &LoadedRecent, snap: &Snapshot, now: u64) -> String {
+    // A video: when, and how long it lasts.
+    if let Some(seconds) = r.video {
+        let seconds = seconds.max(0.0).round() as u64;
+        return format!("{} \u{b7} {}:{:02}", taken_when(r.taken, now), seconds / 60, seconds % 60);
+    }
     // A picture says when in the same form as a capture beside it.
     if !r.session {
         return taken_when(r.taken, now);
@@ -1209,6 +1330,10 @@ pub struct Panels {
     pub takeover: Option<Panel>,
     open: Option<Around>,
     recents: Recents,
+    /// What tells the gallery a picture or video was just saved (batch 1213).
+    media_news: MediaNews,
+    /// The folders asked to be watched for it, by the settings they come from (VRChat's own settings are read once for them).
+    media_watched: Option<(Vec<PathBuf>, Option<PathBuf>)>,
     pub facts: Facts,
     /// Pixels of picture a placed pixel.
     sharp: f32,
@@ -1483,6 +1608,8 @@ impl Panels {
             gallery_world_pictures: HashMap::new(),
             open: None,
             recents: Recents::default(),
+            media_news: MediaNews::default(),
+            media_watched: None,
             facts: Facts::default(),
             sharp,
             mac: false,
@@ -3216,7 +3343,20 @@ impl Panels {
         let in_gallery = matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::All));
         let pick_rule = (self.facts.sheet == Some(Sheet::Pictures) && self.social_picking).then(|| self.social_pick_rule(snap));
         let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set, picking)| *filter != self.facts.gallery_filter || set != &self.recents.set || *picking != pick_rule);
-        let listed = in_gallery && self.recents.follow((library, crate::worlds::picture_revision()), snap.settings.sessions_dir.clone(), snap.settings.picture_folders.clone());
+        // A picture or video saved: the folders are looked at again and the list read again, once their changes have gone quiet (batch 1213).
+        let videos = orbiters_core::here::HERE.video_recording.then(|| snap.settings.video.dir.clone());
+        let watch_key = (snap.settings.picture_folders.clone(), videos.clone());
+        if in_gallery && self.recents.lister.is_none() && self.media_watched.as_ref() != Some(&watch_key) {
+            self.media_watched = Some(watch_key);
+            let mut watched = orbiters_core::visited::screenshot_dirs_with(&snap.settings.picture_folders);
+            watched.extend(videos.clone());
+            crate::worlds::watch_media(watched);
+        }
+        if self.media_news.due(crate::worlds::media_notices(), in_gallery, Instant::now()) && (self.recents.lister.is_some() || crate::worlds::rescan_pictures_started(&snap.settings.picture_folders)) {
+            self.media_news.looked();
+            self.recents.seen = None;
+        }
+        let listed = in_gallery && self.recents.follow((library, crate::worlds::picture_revision()), snap.settings.sessions_dir.clone(), snap.settings.picture_folders.clone(), videos);
         // An open set's heading follows its place's name, when the list read again has another for it.
         if listed && self.facts.gallery_set.is_some() {
             if let Some(named) = self.recents.set.as_deref().map(shown_title) {
@@ -4687,9 +4827,18 @@ impl Panels {
             }
             Action::StatusPage => self.open_in_browser(crate::controller::vrchat_service::PAGE),
             Action::StatusRetry => self.backend.vrchat_status(true),
+            // One press, the feature its row's reason names off (batch 1213): the same settings as its own switch.
+            Action::FootprintOff(off) => {
+                if let Some(patch) = off.patch() {
+                    self.backend.patch_settings(patch);
+                }
+                if let Some(command) = off.command() {
+                    self.backend.n4n0(command);
+                }
+            }
             Action::Pictures => {
                 self.social_picking = false;
-                self.open_sheet(Sheet::Pictures, mark("Pictures"), snap);
+                self.open_sheet(Sheet::Pictures, panels::MEDIA, snap);
             }
             // Picking a picture for Social's message: the picture pressed goes on the message, and Social comes back.
             // Uses the same shared `invite_picture::can_send_item` rule that filtered the picker before showing.
@@ -4755,6 +4904,10 @@ impl Panels {
                     }
                     // Its caption says why not.
                     panels::RecentKind::NoView => out.clicked = false,
+                    // A video plays in the Orbiters window's own player (batch 1213).
+                    panels::RecentKind::Video => {
+                        self.backend.show_page(&format!("media:{}", recent.key.display())); // i18n: not shown (a page's name for the app)
+                    }
                     // Nothing shows around the person with no headset: seen here first, as a picture is, with the app's window as what is next.
                     panels::RecentKind::Capture | panels::RecentKind::Picture => {
                         self.open_tile(n, snap);
@@ -5455,6 +5608,8 @@ impl Panels {
             }
             Action::SocialHeatmapPeriod(period) => {
                 if self.social.heatmap_period != period {
+                    // What shows now holds its place while the new period is read.
+                    self.social.heatmap_held = self.facts.social.heatmap.clone().filter(|h| h.session_count > 0);
                     self.social.heatmap_period = period;
                     self.social.heatmap_hover = None;
                     if let Some(id) = self.social_person(snap) {
@@ -5514,6 +5669,16 @@ impl Panels {
                 (self.social.selected, self.social.report) = (None, None);
                 self.social_keys_seen = snap.n4n0.keys.last().map(|(n, _)| *n).or(Some(0));
                 self.report_menu();
+                self.dirty_takeover();
+            }
+            Action::SocialWithN4n0 => {
+                // Kept in the settings: the list opens as it was left.
+                let on = !panels::social_sheet::only_with_n4n0(snap, &self.social);
+                self.social.with_n4n0 = Some(on);
+                let mut settings = snap.settings.clone();
+                settings.orbit.friends_with_n4n0 = on;
+                self.backend.save_changes(&snap.settings, &settings);
+                self.social_list_to_top();
                 self.dirty_takeover();
             }
             Action::SocialFindClear => {
@@ -7173,6 +7338,10 @@ impl Panels {
         if self.facts.sheet != Some(Sheet::Pictures) {
             self.social_picking = false;
         }
+        // "Only friends with N4N0" as pressed, until the settings say it back.
+        if self.social.with_n4n0 == Some(snap.settings.orbit.friends_with_n4n0) {
+            self.social.with_n4n0 = None;
+        }
         if !on_page {
             return;
         }
@@ -7259,7 +7428,12 @@ impl Panels {
         }
         // The conversation from its newest when opened, and kept there as lines come (unless scrolled up to read).
         let max = panels::social_sheet::talk_max(&self.facts);
-        if self.facts.social.scroll_on == panels::social_sheet::SocialList::Talk {
+        // A friend's activity opened in its place is no conversation: it stays where it is read, whatever its height does (batch 1213: a period changed
+        // took it to its foot).
+        let activity = panels::social_sheet::has_heatmap(&self.facts.social) && self.facts.social.heatmap_expanded;
+        if self.facts.social.scroll_on == panels::social_sheet::SocialList::Talk && activity {
+            std::mem::take(&mut self.social_to_end);
+        } else if self.facts.social.scroll_on == panels::social_sheet::SocialList::Talk {
             if std::mem::take(&mut self.social_to_end) || (max != self.social_talk_max && self.facts.gallery_scroll >= self.social_talk_max - 2.0) {
                 (self.facts.gallery_scroll, self.gallery_to, self.throw) = (max, max, 0.0);
                 self.dirty_takeover();
@@ -8231,7 +8405,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         recents.rx = Some(rx);
         tx.send(list()).unwrap();
-        assert!(recents.follow((0, 0), PathBuf::new(), Vec::new()));
+        assert!(recents.follow((0, 0), PathBuf::new(), Vec::new(), None));
         assert!(recents.loaded[0].image.is_some());
         assert!(recents.loaded[0].asked);
     }
@@ -8261,7 +8435,7 @@ mod tests {
         assert_eq!(recents.shown.len(), 2, "the set, opened");
         // The library changed: the list is read again, and the place has another name in it.
         let began = Instant::now();
-        while !recents.follow((1, 0), PathBuf::new(), Vec::new()) {
+        while !recents.follow((1, 0), PathBuf::new(), Vec::new(), None) {
             assert!(began.elapsed() < Duration::from_secs(10), "the list never came");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -8283,6 +8457,7 @@ mod tests {
             has_view,
             session,
             picture: session,
+            video: None,
             taken: 0,
             modified: 0,
             aspect: 16.0 / 9.0,
@@ -8642,7 +8817,7 @@ mod social_search {
 #[cfg(test)]
 mod review_gallery_follow {
     use super::*;
-    fn entry(n: usize) -> LoadedRecent { let key = PathBuf::from(format!("anchor-{n}.png")); LoadedRecent { source: crate::worlds::Picture::Shot { path: key.clone(), size: 1, width: 64 }, key, world_id: String::new(), title: n.to_string(), image: None, asked: false, has_view: false, session: false, picture: false, taken: (1000-n) as u64, modified: 0, aspect: [0.75, 1.8, 1.0][n%3], at: None } }
+    fn entry(n: usize) -> LoadedRecent { let key = PathBuf::from(format!("anchor-{n}.png")); LoadedRecent { source: crate::worlds::Picture::Shot { path: key.clone(), size: 1, width: 64 }, key, world_id: String::new(), title: n.to_string(), image: None, asked: false, has_view: false, session: false, picture: false, video: None, taken: (1000-n) as u64, modified: 0, aspect: [0.75, 1.8, 1.0][n%3], at: None } }
     #[test]
     fn review_an_intentional_filter_reset_starts_at_the_top() {
         let _one = super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -8989,5 +9164,140 @@ mod desktop_typing_audit_tests {
         }
         assert!(takeover_paints >= 5, "Takeover must repaint while scrolling (got {takeover_paints})");
         assert_eq!(list_paints, 0, "SheetBack and wing panels must stay clean while scrolling Takeover");
+    }
+}
+
+/// Batch 1213: the Media page shows a picture or video the moment it is saved.
+#[cfg(test)]
+mod b1213_media_tests {
+    use super::*;
+
+    fn video(key: &str, title: &str, taken: u64) -> LoadedRecent {
+        let v = crate::controller::video_rec::VideoMeta {
+            path: PathBuf::from(key),
+            content_id: None,
+            world_id: String::new(),
+            world_name: title.into(),
+            instance: None,
+            taken,
+            duration_s: 75.0,
+            width: 1920,
+            height: 1080,
+            thumbnail: None,
+            people: Vec::new(),
+            notes: String::new(),
+            favorite: false,
+        };
+        video_recent(&v, None)
+    }
+
+    /// A VRChat picture saved in a month folder while the page shows: at its top about a second later, by itself. It waited for something else to
+    /// make the page look again (nothing watched VRChat's folders, and a list read again waited five seconds).
+    #[test]
+    fn a_picture_saved_while_the_page_shows_is_at_its_top_within_a_second_and_a_half() {
+        let _one = super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut panels = Panels::new(std::sync::Arc::new(crate::screenshot::Still), 2.0, false);
+        // A picture folder of its own (an added one, as the settings name them): the test's shared Pictures\VRChat is other tests' (the devices'
+        // pictures count what is in it).
+        let vrchat = std::env::temp_dir().join(format!("orbiters-b1213-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vrchat);
+        std::fs::create_dir_all(&vrchat).unwrap();
+        let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings { picture_folders: vec![vrchat.clone()], ..Default::default() }, &[]);
+        panels.open = Some(Around::QuickMenu);
+        panels.facts.sheet = Some(Sheet::Pictures);
+        // The page opens and lists what is there.
+        let began = Instant::now();
+        while panels.recents.seen.is_none() || panels.recents.rx.is_some() {
+            panels.follow(&snap, 0);
+            assert!(began.elapsed() < Duration::from_secs(20), "the first list never came");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Whatever the first scan's own news, settled.
+        std::thread::sleep(Duration::from_millis(600));
+        for _ in 0..50 {
+            panels.follow(&snap, 0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let month = vrchat.join("2099-01");
+        std::fs::create_dir_all(&month).unwrap();
+        let path = month.join("VRChat_2099-01-01_12-00-00.000_96x64.png");
+        let saved = Instant::now();
+        image::RgbaImage::from_fn(96, 64, |x, y| image::Rgba([7, x as u8, y as u8, 255])).save(&path).unwrap();
+        loop {
+            panels.follow(&snap, 0);
+            if panels.facts.recent.first().is_some_and(|r| r.dir == path) {
+                break;
+            }
+            assert!(saved.elapsed() < Duration::from_millis(1500), "not at the top after {:?}: {:?}", saved.elapsed(), panels.facts.recent.iter().take(3).map(|r| &r.dir).collect::<Vec<_>>());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        eprintln!("at the top after {:?}", saved.elapsed());
+        let _ = std::fs::remove_file(&path);
+        // Nothing of it left running for the tests after it (some count the process's handles).
+        let began = Instant::now();
+        while crate::worlds::picture_scan_running() || panels.recents.rx.is_some() {
+            panels.follow(&snap, 0);
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&vrchat);
+    }
+
+    /// The library said a capture ended: the list is read again at once, not five seconds after the last time.
+    #[test]
+    fn news_of_the_library_is_listed_again_within_a_second() {
+        fn two(_: &std::path::Path, _: &[PathBuf]) -> Vec<LoadedRecent> {
+            vec![video("a.mp4", "A", 2), video("b.mp4", "B", 1)]
+        }
+        let mut recents = Recents { lister: Some(two), ..Default::default() };
+        let wait = |recents: &mut Recents, version: (u64, u64)| {
+            let began = Instant::now();
+            while !recents.follow(version, PathBuf::new(), Vec::new(), None) {
+                assert!(began.elapsed() < Duration::from_secs(1), "version {version:?} was not listed within a second");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(&mut recents, (0, 0));
+        wait(&mut recents, (1, 0));
+        wait(&mut recents, (1, 1));
+    }
+
+    /// The system's notices are acted on once they have gone quiet, only while the gallery shows (a notice out of it waits for it), and where the
+    /// system gives none the folders are looked at every few seconds while it shows.
+    #[test]
+    fn media_news_waits_for_quiet_and_for_the_gallery() {
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        let mut news = MediaNews::default();
+        assert!(!news.due(Some(0), true, ms(0)), "nothing told");
+        assert!(!news.due(Some(1), true, ms(10)), "told, not quiet yet");
+        assert!(!news.due(Some(2), true, ms(200)), "told again: the quiet starts again");
+        assert!(news.due(Some(2), true, ms(460)), "quiet");
+        news.looked();
+        assert!(!news.due(Some(2), true, ms(900)));
+        assert!(!news.due(Some(3), false, ms(1000)), "out of the gallery");
+        assert!(!news.due(Some(3), false, ms(5000)), "still out of it");
+        assert!(news.due(Some(3), true, ms(5010)), "it waited for the gallery");
+        news.looked();
+        let mut polled = MediaNews::default();
+        assert!(!polled.due(None, false, ms(0)), "no look out of the gallery");
+        assert!(polled.due(None, true, ms(0)), "a look as the gallery shows");
+        polled.looked();
+        assert!(!polled.due(None, true, ms(2000)));
+        assert!(polled.due(None, true, ms(4000)), "and every few seconds");
+    }
+
+    /// A video is a tile of its own, never one place's photos with pictures of the same name; it plays in the window and goes with no invite.
+    #[test]
+    fn a_video_is_its_own_tile_and_never_a_picture_to_send() {
+        use panels::{GalleryFilter, RecentKind};
+        let mut picture = video("shot.png", "Lounge", 10);
+        picture.video = None;
+        let mut recents = Recents { loaded: vec![video("clip.mp4", "Lounge", 12), video("clip2.mp4", "Lounge", 11), picture], seen: Some((0, 0)), ..Default::default() };
+        recents.arrange(GalleryFilter::All, Default::default(), None);
+        assert_eq!(recents.shown.iter().map(|r| (r.dir.clone(), r.count)).collect::<Vec<_>>(), [(PathBuf::from("clip.mp4"), 1), (PathBuf::from("clip2.mp4"), 1), (PathBuf::from("shot.png"), 1)]);
+        assert_eq!(recents.loaded[0].kind(), RecentKind::Video);
+        assert!(recents.arrange(GalleryFilter::Captures, Default::default(), None) || recents.shown.is_empty());
+        assert!(recents.shown.is_empty(), "videos are not 3D pictures");
     }
 }

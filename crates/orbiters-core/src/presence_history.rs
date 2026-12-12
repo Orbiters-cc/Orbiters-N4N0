@@ -1147,6 +1147,214 @@ pub fn read_vrcnext_presence(db: &Connection, person: &str, now: i64, currently_
     finish_external(res, rows_at, Vec::new(), &person_ev, now)
 }
 
+/// What one recorder's database proves about one person, for the store (batch 1214): online time, from when they were
+/// first seen, and the stretches unknown for them (a missed Offline, silence after their last row).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PersonDerived {
+    pub user_id: String,
+    pub online: Vec<Interval>,
+    pub first_seen: Option<i64>,
+    pub unknown: Vec<Interval>,
+}
+
+/// One recorder's whole history for an account, every person at once (batch 1214): the same evidence as
+/// [`read_vrcx_presence`] / [`read_vrcnext_presence`] give for one person, read in one pass instead of one per person.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExternalAll {
+    /// When the recorder ran (its own rows at most [`RECORDER_GAP_SECS`] apart, and what it measured).
+    pub uptime: Vec<Interval>,
+    pub owner_sessions: Vec<Interval>,
+    pub owner_observed: Vec<Interval>,
+    pub people: Vec<PersonDerived>,
+    pub had_any_table: bool,
+}
+
+impl ExternalAll {
+    /// One person's view, as the per-person readers give it (the store keeps the parts; this puts them together).
+    pub fn person(&self, user_id: &str, now: i64) -> (Vec<Interval>, Vec<Interval>, Option<i64>) {
+        let Some(p) = self.people.iter().find(|p| p.user_id == user_id) else { return Default::default() };
+        let Some(first) = p.first_seen else { return (p.online.clone(), Vec::new(), None) };
+        let mut obs = subtract_intervals(&clip_intervals(&self.uptime, first, now), &p.unknown);
+        obs.extend(p.online.iter().copied());
+        (p.online.clone(), merge_intervals(obs, 0), Some(first))
+    }
+}
+
+/// Every person's evidence of one recorder, with the recorder's uptime: what [`finish_external`] does for one person.
+fn finish_all(mut res: ExternalAll, rows_at: Vec<i64>, measured_all: Vec<Interval>, people: Vec<(String, PersonEvidence)>, now: i64) -> ExternalAll {
+    let mut up = uptime_from_rows(rows_at, RECORDER_GAP_SECS);
+    up.extend(measured_all);
+    let uptime = merge_intervals(clip_intervals(&merge_intervals(up, 0), 0, now), 0);
+    for (user_id, ev) in people {
+        let (online, observed) = person_view(&ev, &uptime, now);
+        if observed.is_empty() && online.is_empty() {
+            continue;
+        }
+        res.people.push(PersonDerived {
+            user_id,
+            online,
+            first_seen: ev.first_seen.filter(|_| !observed.is_empty()),
+            unknown: merge_intervals(ev.unknown, 0),
+        });
+    }
+    res.people.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+    res.owner_sessions = merge_intervals(std::mem::take(&mut res.owner_sessions), 0);
+    if let (Some(first_o), Some(last_o)) = (res.owner_sessions.first(), res.owner_sessions.last()) {
+        let mut o_obs = clip_intervals(&uptime, first_o.start, last_o.end.min(now));
+        o_obs.extend(res.owner_sessions.iter().copied());
+        res.owner_observed = merge_intervals(o_obs, 0);
+    }
+    res.uptime = uptime;
+    res
+}
+
+/// [`read_vrcx_presence`] for every friend of the account at once: VRCX's feeds are read once, not once per person.
+/// People are those with rows in the account's `feed_online_offline` (its friends, past and present); a stranger met in
+/// an instance (`gamelog_join_leave`) adds only to the owner's own time in VRChat.
+pub fn derive_vrcx_all(db: &Connection, account: Option<&str>, prefix: &str, now: i64) -> ExternalAll {
+    let mut res = ExternalAll::default();
+    if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return res;
+    }
+    let owner_row = account.and_then(|a| vrchat_accounts::vrcx_owner_row_id(db, a)).filter(|&id| id > 0);
+    let mut rows_at: Vec<i64> = Vec::new();
+    let mut by_user: HashMap<String, Vec<PresenceEvent>> = HashMap::new();
+    let feed_table = format!("{prefix}_feed_online_offline");
+    let has_time = vrchat_accounts::table_has_column(db, &feed_table, "time");
+    let feed_sql = if has_time {
+        format!("SELECT user_id, created_at, type, time FROM \"{feed_table}\"") // i18n: not shown (SQL)
+    } else {
+        format!("SELECT user_id, created_at, type, 0 FROM \"{feed_table}\"") // i18n: not shown (SQL)
+    };
+    if let Ok(mut q) = db.prepare(&feed_sql) {
+        res.had_any_table = true;
+        if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?, text_col(r, 2)?, int_col(r, 3)?))) {
+            for (uid, at_str, kind, ms) in rows.flatten() {
+                let Some(at) = recorded_at(&at_str) else { continue };
+                rows_at.push(at);
+                let online = kind.eq_ignore_ascii_case("online");
+                if !online && !kind.eq_ignore_ascii_case("offline") {
+                    continue;
+                }
+                let duration_secs = (!online && ms > 0).then_some(ms / 1000);
+                by_user.entry(uid).or_default().push(PresenceEvent { at, online, duration_secs });
+            }
+        }
+    }
+    // Every person's last row of any kind (a place, a status, an avatar…), and more proof that VRCX ran.
+    let mut last_seen: HashMap<String, i64> = HashMap::new();
+    for (uid, events) in &by_user {
+        if let Some(m) = events.iter().map(|e| e.at).max() {
+            last_seen.insert(uid.clone(), m);
+        }
+    }
+    for kind in ["gps", "status", "avatar", "bio"] {
+        let sql = format!("SELECT created_at, user_id FROM \"{prefix}_feed_{kind}\""); // i18n: not shown (SQL)
+        let Ok(mut q) = db.prepare(&sql) else { continue };
+        let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?))) else { continue };
+        for (at, user) in rows.flatten() {
+            let Some(at) = recorded_at(&at) else { continue };
+            rows_at.push(at);
+            if let Some(l) = last_seen.get_mut(&user) {
+                *l = (*l).max(at);
+            }
+        }
+    }
+    let mut measured_all = Vec::new();
+    let mut people: Vec<(String, PersonEvidence)> = Vec::with_capacity(by_user.len());
+    for (uid, mut events) in by_user {
+        let ev = person_evidence(&mut events, now, last_seen.get(&uid).copied(), false);
+        measured_all.extend(ev.measured.iter().copied());
+        people.push((uid, ev));
+    }
+    if let Some(oid) = owner_row {
+        if vrchat_accounts::table_has_column(db, "gamelog_location", "owner_id") {
+            let loc_sql = format!("SELECT created_at, time FROM gamelog_location WHERE owner_id = {oid}"); // i18n: not shown (SQL)
+            if let Ok(mut q) = db.prepare(&loc_sql) {
+                res.had_any_table = true;
+                if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, int_col(r, 1)?))) {
+                    for (at_str, ms) in rows.flatten() {
+                        let Some(start) = recorded_at(&at_str) else { continue };
+                        let secs = ms / 1000;
+                        if start <= now && secs >= MIN_SESSION_SECS {
+                            res.owner_sessions.push(Interval::new(start, (start + secs.min(MAX_PAIRED_SESSION_SECS)).min(now)));
+                        }
+                    }
+                }
+            }
+        }
+        if vrchat_accounts::table_has_column(db, "gamelog_join_leave", "owner_id") {
+            let index: HashMap<String, usize> = people.iter().enumerate().map(|(i, (u, _))| (u.clone(), i)).collect();
+            let jl_sql = format!(
+                "SELECT user_id, created_at, time FROM gamelog_join_leave WHERE type = 'OnPlayerLeft' AND time > 0 AND owner_id = {oid}" // i18n: not shown (SQL)
+            );
+            if let Ok(mut q) = db.prepare(&jl_sql) {
+                if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?, int_col(r, 2)?))) {
+                    for (uid, at_str, ms) in rows.flatten() {
+                        let Some(left) = recorded_at(&at_str) else { continue };
+                        let secs = (ms / 1000).min(MAX_PAIRED_SESSION_SECS);
+                        let end = left.min(now);
+                        if secs < MIN_SESSION_SECS || end <= 0 {
+                            continue;
+                        }
+                        let iv = Interval::new(end - secs, end);
+                        res.owner_sessions.push(iv);
+                        if let Some(&i) = index.get(&uid) {
+                            let ev = &mut people[i].1;
+                            ev.measured.push(iv);
+                            ev.first_seen = Some(ev.first_seen.map_or(iv.start, |f| f.min(iv.start)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    finish_all(res, rows_at, measured_all, people, now)
+}
+
+/// [`read_vrcnext_presence`] for every friend at once (one VRCNext database is one account's).
+pub fn derive_vrcnext_all(db: &Connection, now: i64) -> ExternalAll {
+    let mut res = ExternalAll::default();
+    let mut rows_at: Vec<i64> = Vec::new();
+    let mut by_user: HashMap<String, Vec<PresenceEvent>> = HashMap::new();
+    let mut last_seen: HashMap<String, i64> = HashMap::new();
+    if let Ok(mut q) = db.prepare("SELECT timestamp, friend_id, type FROM friend_events") { // i18n: not shown (SQL)
+        res.had_any_table = true;
+        if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?, text_col(r, 2)?))) {
+            for (at_str, user, kind) in rows.flatten() {
+                let Some(at) = recorded_at(&at_str) else { continue };
+                rows_at.push(at);
+                let l = last_seen.entry(user.clone()).or_insert(at);
+                *l = (*l).max(at);
+                if kind == "friend_online" || kind == "friend_offline" {
+                    by_user.entry(user).or_default().push(PresenceEvent { at, online: kind == "friend_online", duration_secs: None });
+                }
+            }
+        }
+    }
+    let people: Vec<(String, PersonEvidence)> = by_user
+        .into_iter()
+        .map(|(uid, mut events)| {
+            let ev = person_evidence(&mut events, now, last_seen.get(&uid).copied(), false);
+            (uid, ev)
+        })
+        .collect();
+    if let Ok(mut q) = db.prepare("SELECT timestamp, left_at FROM events WHERE type = 'instance_join'") { // i18n: not shown (SQL)
+        res.had_any_table = true;
+        if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?))) {
+            for (start_str, left_str) in rows.flatten() {
+                let Some(start) = recorded_at(&start_str).filter(|&s| s <= now) else { continue };
+                let Some(left) = recorded_at(&left_str).filter(|&l| l > start) else { continue };
+                let end = left.min(start + MAX_PAIRED_SESSION_SECS).min(now);
+                if end - start >= MIN_SESSION_SECS {
+                    res.owner_sessions.push(Interval::new(start, end));
+                }
+            }
+        }
+    }
+    finish_all(res, rows_at, Vec::new(), people, now)
+}
+
 /// Loads and merges all local presence data (N4N0 store + VRCX + VRCX-0 + VRCNext) for `account` and `person`.
 /// Runs synchronously — call off the UI thread. Never reads device-wide `visited-worlds.json` or unowned external tables.
 pub fn load_raw_presence(
@@ -1483,9 +1691,92 @@ fn find_peak_overlap(weighted_mins: &[f64; CELLS], raw_mins: &[f64; CELLS]) -> O
     })
 }
 
+/// The computer's UTC offsets over the past years, read from the system once and then looked up (batch 1214). Asking the
+/// system for every hour of a friend's history cost some 117,000 calls on a long history (the study's "tz calls per row");
+/// the offset only changes at a zone's transitions, found here by sampling every day and searching the second between.
+struct TzTable {
+    /// `(from, offset)`, sorted: the offset in force from `from` (UTC seconds) to the next entry.
+    steps: Vec<(i64, i32)>,
+    lo: i64,
+    hi: i64,
+    built: std::time::Instant,
+}
+
+/// How far back the table reaches (a longer history asks the system directly for what is older).
+const TZ_TABLE_YEARS: i64 = 6;
+/// The table is read again this often, so that a change of the computer's zone shows within minutes.
+const TZ_TABLE_FRESH: std::time::Duration = std::time::Duration::from_secs(600);
+
+impl TzTable {
+    fn build(now: i64, offset: &dyn Fn(i64) -> i32) -> Self {
+        let lo = (now - TZ_TABLE_YEARS * 365 * 86_400).div_euclid(86_400) * 86_400;
+        let hi = (now.div_euclid(86_400) + 2) * 86_400;
+        let mut steps = vec![(lo, offset(lo))];
+        let mut t = lo;
+        while t < hi {
+            let next = t + 86_400;
+            let (was, now_off) = (steps.last().map_or(0, |s| s.1), offset(next));
+            if now_off != was {
+                // The first second of `(t, next]` with the new offset.
+                let (mut a, mut b) = (t + 1, next);
+                while a < b {
+                    let mid = a + (b - a) / 2;
+                    if offset(mid) != was {
+                        b = mid;
+                    } else {
+                        a = mid + 1;
+                    }
+                }
+                steps.push((a, offset(a)));
+                // A zone that changed twice within the day (none known): the day's end is right again.
+                if offset(next) != steps.last().map_or(0, |s| s.1) {
+                    steps.push((next, offset(next)));
+                }
+            }
+            t = next;
+        }
+        Self { steps, lo, hi, built: std::time::Instant::now() }
+    }
+
+    fn get(&self, ts: i64) -> Option<i32> {
+        if ts < self.lo || ts >= self.hi {
+            return None;
+        }
+        let i = self.steps.partition_point(|s| s.0 <= ts);
+        self.steps.get(i.checked_sub(1)?).map(|s| s.1)
+    }
+}
+
+static TZ_TABLE: std::sync::Mutex<Option<std::sync::Arc<TzTable>>> = std::sync::Mutex::new(None);
+
+/// The computer's UTC offsets as a lookup, the same answers as [`local_utc_offset_secs`] (the table is that function's,
+/// read once): a closure for [`aggregate_with_tz`] that makes no system call for the past years.
+pub fn local_offsets(now: i64) -> impl Fn(i64) -> i32 {
+    let table = {
+        let mut held = TZ_TABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match held.as_ref() {
+            Some(t) if t.built.elapsed() < TZ_TABLE_FRESH && now < t.hi - 86_400 => t.clone(),
+            _ => {
+                let t = std::sync::Arc::new(TzTable::build(now, &local_utc_offset_secs));
+                *held = Some(t.clone());
+                t
+            }
+        }
+    };
+    move |ts| table.get(ts).unwrap_or_else(|| local_utc_offset_secs(ts))
+}
+
+/// The table's lookup over a given zone (tests of daylight saving without the computer's own zone).
+#[cfg(test)]
+pub(crate) fn tz_table_for_tests(now: i64, offset: &dyn Fn(i64) -> i32) -> impl Fn(i64) -> i32 + '_ {
+    let table = TzTable::build(now, offset);
+    move |ts| table.get(ts).unwrap_or_else(|| offset(ts))
+}
+
 /// Aggregates cached raw presence intervals into a [`PresenceHeatmap`] for `period` using the system local timezone.
 pub fn aggregate(person: &str, raw: &PersonPresenceRaw, period: Period, now: i64) -> PresenceHeatmap {
-    aggregate_with_tz(person, raw, period, now, &local_utc_offset_secs)
+    let offsets = local_offsets(now);
+    aggregate_with_tz(person, raw, period, now, &offsets)
 }
 
 /// Pure, deterministic aggregation with an injectable timezone offset resolver `tz_offset(utc_secs) -> offset_secs`.

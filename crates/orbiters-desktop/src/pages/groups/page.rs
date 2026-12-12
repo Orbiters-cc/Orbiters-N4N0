@@ -672,6 +672,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             state.jobs.ask(&ctx, cx.ctl, &scope, Kind::Open(open.id.clone()), Request::Open { group: open.id.clone() });
         }
     }
+    state.create_access.see(&ctx, server_of(cx));
     let full = ui.max_rect();
     let from = orbiters_ui::blur::next_shape(ui);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(full).id_salt("group-page"));
@@ -716,6 +717,18 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     for act in acts {
         do_act(&ctx, cx, state, &scope, act);
     }
+    if state.creator.as_mut().is_some_and(|c| c.show(&ctx, cx)) {
+        state.creator = None;
+    }
+}
+
+/// The Orbiters environment the window follows (its Development switch).
+fn server_of(cx: &Cx) -> orbiters_core::account::Server {
+    if cx.snap.settings.development {
+        orbiters_core::account::Server::Development
+    } else {
+        orbiters_core::account::Server::Production
+    }
 }
 
 /// What a press asks, done after drawing.
@@ -739,6 +752,8 @@ pub(crate) enum Act {
     UploadIcon,
     /// Apply a picture uploaded earlier, shown with it (Blocker 5).
     ApplyUploaded(ArtSlot, String, Rect),
+    /// Create an Orbiters event for this group, the form grown out of the button (batch 1214).
+    CreateEvent(Rect),
 }
 
 fn do_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, scope: &crate::controller::vrchat_data::Scope, act: Act) {
@@ -770,6 +785,12 @@ fn do_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, scope: &crate::co
             if let Some(url) = state.open.as_ref().and_then(|o| g::web_page(&o.id)) {
                 let r = crate::controller::open_url(&url);
                 cx.run(ctx, r);
+            }
+        }
+        Act::CreateEvent(origin) => {
+            let group = state.open.as_ref().map(|o| o.id.clone());
+            if let (None, Some(group), Some(c)) = (&state.creator, group, state.create_access.communities()) {
+                state.creator = Some(crate::pages::event_create::Creator::new(origin, server_of(cx), c.clone(), Some(&group)));
             }
         }
         Act::EventsAgain => state.events_again(),
@@ -922,8 +943,21 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
         }
     }
     let tx = icon.right() + 18.0;
+    // Create event, at the end of the name's row, where the member may create Orbiters events for this group (as on the
+    // website: a Discord server and this VRChat group connected) (batch 1214).
+    let creates = state.open.as_ref().is_some_and(|o| state.create_access.offers(Some(&o.id)));
+    let mut text_w = w - tx + hero.left();
+    if creates {
+        let b = widgets::Button::new(tr("Create event")).icon(icons::PLUS).variant(widgets::Variant::Primary).enabled(state.creator.is_none()).id_salt("group-create-event");
+        let bw = b.desired_width(ui);
+        let at = Rect::from_min_size(pos2(hero.right() - bw, banner.bottom() + 14.0), vec2(bw, 40.0));
+        text_w = (at.left() - 16.0 - tx).max(80.0);
+        if b.width(bw).show_at(ui, at).clicked() || std::mem::take(&mut state.stage_create) {
+            acts.push(Act::CreateEvent(at));
+        }
+    }
     let name = group.as_ref().map(|g| g.name.clone()).unwrap_or(card.name.clone());
-    widgets::text_truncated(&p, pos2(tx, banner.bottom() + 20.0), Align2::LEFT_CENTER, &Txt::new(&name, 26.0).weight(weight::SEMIBOLD).tracking(-0.01), w - tx + hero.left());
+    widgets::text_truncated(&p, pos2(tx, banner.bottom() + 20.0), Align2::LEFT_CENTER, &Txt::new(&name, 26.0).weight(weight::SEMIBOLD).tracking(-0.01), text_w);
     let code = short_code(&card.short_code, &card.discriminator);
     let members = match group.as_ref().and_then(|g| g.member_count).or(card.member_count) {
         Some(n) => orbiters_i18n::tr!("{n} members", n = n),
@@ -937,7 +971,7 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
         sub.insert(0, code);
     }
     sub.push(abilities_line(&card));
-    widgets::text_truncated(&p, pos2(tx, banner.bottom() + 48.0), Align2::LEFT_CENTER, &Txt::new(sub.join(" · "), 13.0).color(theme::fg_3()), w - tx + hero.left());
+    widgets::text_truncated(&p, pos2(tx, banner.bottom() + 48.0), Align2::LEFT_CENTER, &Txt::new(sub.join(" · "), 13.0).color(theme::fg_3()), text_w);
     // The tabs are always there (reading is a member's); what each offers follows the rights.
     let options = [
         widgets::SegOption::new(Tab::Look, tr("Look")),

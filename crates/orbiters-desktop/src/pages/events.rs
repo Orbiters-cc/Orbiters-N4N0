@@ -62,7 +62,7 @@ fn clock(t: OffsetDateTime) -> String {
 }
 
 /// "Sat 1 Nov" (and its year when it is not this one).
-fn date_short(t: OffsetDateTime, today: OffsetDateTime) -> String {
+pub(crate) fn date_short(t: OffsetDateTime, today: OffsetDateTime) -> String {
     let date = tr!("{weekday} {day} {month}", weekday = tr(DAYS[t.weekday().number_days_from_monday() as usize]), day = t.day(), month = tr(MONTHS[t.month() as usize - 1]));
     if t.year() != today.year() {
         tr!("{date} {year}", date = date, year = t.year())
@@ -1696,6 +1696,12 @@ pub struct State {
     listed_at: Option<i64>,
     /// Refresh was pressed: every source is asked again.
     force: bool,
+    /// Which communities the member may create events for (Create event shows when any) (batch 1214).
+    pub create_access: super::event_create::Access,
+    /// The Create event form, open.
+    pub creator: Option<super::event_create::Creator>,
+    /// Screenshots: Create event is pressed at the next frame.
+    pub stage_create: bool,
 }
 
 /// The sources the person switched off (kept in settings).
@@ -1715,7 +1721,7 @@ impl State {
 
     /// An event's or a picture's window is open (`crate::window_rest`).
     pub fn holds(&self) -> bool {
-        self.window.is_some() || self.picture.is_some()
+        self.window.is_some() || self.picture.is_some() || self.creator.is_some()
     }
 
     fn busy_now(&self) -> bool {
@@ -1978,6 +1984,18 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let counts = sources::counts(&state.listed);
     let now = now();
     let title = tr("Events");
+    state.create_access.see(&ctx, server);
+    let creates = state.create_access.offers(None);
+    let mut actions = Vec::new();
+    if creates {
+        actions.push(super::header::Action::new("create", tr("Create event"), icons::PLUS).primary().lead().enabled(state.creator.is_none()));
+    }
+    actions.push(
+        super::header::Action::new("refresh", tr("Refresh"), icons::ARROW_CLOCKWISE)
+            .icon_only()
+            .enabled(!state.list.running())
+            .spinning(state.list.running() || state.sources.busy()),
+    );
     let header = super::header::Header {
         title,
         sub: &if (state.list.running() || state.sources.busy()) && shown.is_empty() {
@@ -1993,17 +2011,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         },
         busy: state.list.running() || state.sources.busy(),
         search: Some(("events-search", tr("Search events"))),
-        actions: vec![super::header::Action::new("refresh", tr("Refresh"), icons::ARROW_CLOCKWISE)
-            .icon_only()
-            .enabled(!state.list.running())
-            .spinning(state.list.running() || state.sources.busy())],
+        actions,
     };
     let placed = header.place(ui, page, cx);
     let top = placed.content_top;
 
     // The open window's card sits under it (hidden while it is out, back as it lands).
     let open_id = state.window.as_ref().map(|w| (w.id.clone(), w.card_shown()));
-    let modal = state.window.is_some() || state.picture.is_some();
+    let modal = state.window.is_some() || state.picture.is_some() || state.creator.is_some();
     let from = orbiters_ui::blur::next_shape(ui);
     let mut gu = ui.new_child(UiBuilder::new().max_rect(page).id_salt("events-grid"));
     let mut clicked: Option<(Listed, Rect, f32)> = None;
@@ -2124,9 +2139,29 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         },
     );
     super::under_top(&gu, cx, "events", from, placed.band_bottom);
-    if header.show(ui, cx, &placed, Some(&mut state.query)) == Some("refresh") && state.fixture.is_none() {
-        state.fetch(&ctx, server, false);
-        state.force = true;
+    let pressed = header.show(ui, cx, &placed, Some(&mut state.query));
+    let pressed = if std::mem::take(&mut state.stage_create) && creates { Some("create") } else { pressed };
+    match pressed {
+        Some("refresh") if state.fixture.is_none() => {
+            state.fetch(&ctx, server, false);
+            state.force = true;
+        }
+        Some("create") if state.creator.is_none() => {
+            if let Some(c) = state.create_access.communities() {
+                state.creator = Some(super::event_create::Creator::new(placed.actions[0], server, c.clone(), None));
+            }
+        }
+        _ => {}
+    }
+    if let Some(creator) = state.creator.as_mut() {
+        if creator.show(&ctx, cx) {
+            // Published: it is among the upcoming events now.
+            let published = matches!(creator.outcome, Some(super::event_create::Outcome::Published(_)));
+            state.creator = None;
+            if published && state.fixture.is_none() {
+                state.fetch(&ctx, server, false);
+            }
+        }
     }
     match row_act {
         Some(sources::RowAct::Toggle(kind)) if state.fixture.is_none() => {

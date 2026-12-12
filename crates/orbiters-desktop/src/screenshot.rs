@@ -69,6 +69,7 @@ mod photos_capture;
 mod ui_window;
 mod b1213_window;
 mod b1214_db;
+mod b1214_events;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -3330,6 +3331,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1213: the quieter Free space shortcut, the project cards' Update, the studio's Save / Discard.
     b1213_window::append(&mut scenarios);
     b1214_db::append(&mut scenarios);
+    // Batch 1214 items 18-19: Create event from Events and from a group's page.
+    b1214_events::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3616,6 +3619,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        b1214_events::stage(&mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.

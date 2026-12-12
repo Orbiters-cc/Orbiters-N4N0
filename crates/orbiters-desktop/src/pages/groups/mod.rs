@@ -371,6 +371,12 @@ pub struct State {
     pub(crate) said: Option<String>,
     /// The section comes into view at the next frame (N4N0's assistant opened "my groups").
     pub(crate) reveal: bool,
+    /// Which groups the member may create Orbiters events for (a group's page offers Create event) (batch 1214).
+    pub(crate) create_access: crate::pages::event_create::Access,
+    /// The Create event form, open over a group's page.
+    pub(crate) creator: Option<crate::pages::event_create::Creator>,
+    /// Screenshots: Create event is pressed at the next frame.
+    pub(crate) stage_create: bool,
 }
 
 impl Default for State {
@@ -389,6 +395,9 @@ impl Default for State {
             serial: 0,
             staged: false,
             origin: Rect::NOTHING,
+            create_access: Default::default(),
+            creator: None,
+            stage_create: false,
             ledger: Vec::new(),
             ledger_due: true,
             ledger_at: 0.0,

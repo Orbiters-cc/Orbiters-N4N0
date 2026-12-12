@@ -7,7 +7,8 @@
 //! Lines (positions in the window's points): `move x y`, `down x y [right]`, `up x y [right]`, `click x y [right]`
 //! (down, a frame, up), `drag x0 y0 x1 y1 [right] [frames]` (pressed at the start, moved in `frames` steps, released
 //! at the end), `wheel x y dy` (the wheel turned over a point, `dy` points down when negative), `shift on|off`,
-//! `key esc|enter|tab|space`, `wait <ms>`, `gone` (the pointer leaves the window).
+//! `key esc|enter|tab|space|backspace`, `text <words>` (typed into the field with the focus, the rest of the line as it
+//! is), `wait <ms>`, `gone` (the pointer leaves the window).
 
 use egui::{pos2, Event, Key, Modifiers, PointerButton, Pos2, RawInput};
 use std::collections::VecDeque;
@@ -27,6 +28,7 @@ enum Step {
     Wheel(f32),
     Shift(bool),
     Key(Key),
+    Text(String),
     Wait(f64),
     Gone,
 }
@@ -83,8 +85,10 @@ fn parse(line: &str) -> Vec<Step> {
             Some("enter") => vec![Step::Key(Key::Enter)],
             Some("tab") => vec![Step::Key(Key::Tab)],
             Some("space") => vec![Step::Key(Key::Space)],
+            Some("backspace") => vec![Step::Key(Key::Backspace)],
             _ => Vec::new(),
         },
+        Some("text") => line.trim_start().strip_prefix("text ").map(|t| vec![Step::Text(t.to_string())]).unwrap_or_default(),
         Some("wait") => num(words.get(1).copied()).map(|ms| vec![Step::Wait(ms as f64 / 1000.0)]).unwrap_or_default(),
         Some("gone") => vec![Step::Gone],
         _ => Vec::new(),
@@ -156,6 +160,7 @@ pub fn raw_input(ctx: &egui::Context, raw: &mut RawInput) {
                 raw.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
                 raw.events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
             }
+            Step::Text(t) => raw.events.push(Event::Text(t)),
             Step::Wait(s) => f.wait_until = Some(now + s),
             Step::Gone => raw.events.push(Event::PointerGone),
         }
@@ -192,6 +197,8 @@ mod tests {
         assert_eq!(parse("shift off"), vec![Step::Shift(false)]);
         assert_eq!(parse("wait 250"), vec![Step::Wait(0.25)]);
         assert_eq!(parse("wheel 3 4 -120"), vec![Step::Move(pos2(3.0, 4.0)), Step::Wheel(-120.0)]);
+        assert_eq!(parse("text Friday  walk"), vec![Step::Text("Friday  walk".into())]);
+        assert_eq!(parse("key backspace"), vec![Step::Key(Key::Backspace)]);
         assert!(parse("fly 1 2").is_empty());
         assert!(parse("move 1").is_empty());
     }

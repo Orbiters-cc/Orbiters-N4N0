@@ -67,6 +67,19 @@ fn follow_in(chosen: &std::sync::atomic::AtomicU8, development: bool) -> bool {
     chosen.swap(value, Ordering::Relaxed) != value
 }
 
+/// The development API: the server on this machine at port 4100 or, for a developer testing a server branch beside it,
+/// another port of this machine named by `ORBITERS_DEV_API` (`http://127.0.0.1:<port>/` only: a development credential never
+/// leaves this machine). Production is never moved.
+fn development_api() -> &'static str {
+    static API: OnceLock<&'static str> = OnceLock::new();
+    API.get_or_init(|| std::env::var("ORBITERS_DEV_API").ok().and_then(|v| loopback_api(&v)).map(|s| &*Box::leak(s.into_boxed_str())).unwrap_or("http://127.0.0.1:4100/"))
+}
+
+fn loopback_api(v: &str) -> Option<String> {
+    let port: u16 = v.trim().strip_prefix("http://127.0.0.1:")?.trim_end_matches('/').parse().ok().filter(|p| *p > 0)?;
+    Some(format!("http://127.0.0.1:{port}/"))
+}
+
 impl Server {
     /// A folder or key name for what is kept of this environment apart from the other's (a cache).
     pub fn cache_name(self) -> &'static str {
@@ -103,7 +116,7 @@ impl Server {
     pub fn api(self) -> &'static str {
         match self {
             Server::Production => "https://api.orbiters.cc/",
-            Server::Development => "http://127.0.0.1:4100/",
+            Server::Development => development_api(),
         }
     }
 
@@ -811,6 +824,15 @@ fn error(status: u16, body: &str) -> ApiError {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn only_another_port_of_this_machine_may_stand_for_the_development_api() {
+        assert_eq!(super::loopback_api("http://127.0.0.1:4101/").as_deref(), Some("http://127.0.0.1:4101/"));
+        assert_eq!(super::loopback_api("http://127.0.0.1:4101").as_deref(), Some("http://127.0.0.1:4101/"));
+        for bad in ["https://api.orbiters.cc/", "http://127.0.0.1.evil.example:4101/", "http://localhost:4101/", "http://127.0.0.1:0/", "http://127.0.0.1:4101/x", "http://10.0.0.2:4100/"] {
+            assert_eq!(super::loopback_api(bad), None, "{bad}");
+        }
+    }
+
     use super::*;
 
     /// CORE-19: a file that arrives slowly but steadily is not cut by the time every API call has (here 1 s for the

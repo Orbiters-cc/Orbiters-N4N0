@@ -1,0 +1,3 @@
+# Batch 1214 items 18-19: Create event, from Events and from a group's page (the website's form, natively).
+crates/orbiters-desktop/src/pages/event_create.rs
+crates/orbiters-core/src/event_form.rs

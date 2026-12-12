@@ -197,6 +197,9 @@ pub(crate) struct Open {
     /// The page shown is from a read before ([`Open::as_kept`]): its lists are read once it is read again.
     kept: bool,
     failed: Option<Failure>,
+    /// When the page's read failed, and how many times it was asked again by itself since it was opened ([`super::retry_in`]).
+    failed_at: Option<std::time::Instant>,
+    tries: u8,
     asked: bool,
     pub tab: Tab,
     pub members: MemberList,
@@ -232,6 +235,8 @@ impl Open {
             page: None,
             kept: false,
             failed: None,
+            failed_at: None,
+            tries: 0,
             asked: false,
             tab: if composer.is_some() { Tab::Posts } else { Tab::Look },
             members: MemberList::default(),
@@ -300,6 +305,12 @@ impl Open {
         self.members.items.iter().find(|m| m.user_id == user).and_then(Member::membership)
     }
 
+    /// Seconds until the failed read of the page is asked again by itself, if it is ([`super::retry_in`]).
+    pub(crate) fn retry_due(&self) -> Option<f64> {
+        let (f, at) = (self.failed?, self.failed_at?);
+        super::retry_in(f, self.tries).map(|after| after - at.elapsed().as_secs_f64())
+    }
+
     /// Everything read again (after a check, or a refusal that says the page is out of date).
     pub fn reload(&mut self) {
         self.asked = false;
@@ -311,6 +322,8 @@ impl Open {
                 self.page = Some(*p);
                 self.kept = false;
                 self.failed = None;
+                self.failed_at = None;
+                self.tries = 0;
                 // What was listed may have changed: read again, what is there shown until then.
                 if self.members.asked.is_empty() {
                     self.members.read_again();
@@ -320,7 +333,10 @@ impl Open {
                 self.posts.read_again();
                 self.events.again();
             }
-            (Kind::Open(id), Reply::Failed(f)) if id == self.id => self.failed = Some(f),
+            (Kind::Open(id), Reply::Failed(f)) if id == self.id => {
+                self.failed = Some(f);
+                self.failed_at = Some(std::time::Instant::now());
+            }
             (Kind::Members { group, query, offset }, reply) if group == self.id && query == self.members.asked && offset == self.members.offset => {
                 self.members.loading = false;
                 match reply {
@@ -667,6 +683,17 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if let Some(open) = state.open.as_mut() {
         open.me_id = scope.vrchat_user().unwrap_or_default().to_string();
         open.me_name = cx.snap.vrchat_login.user.as_ref().map(|u| u.display_name.clone()).unwrap_or_default();
+        // A read that failed for what passes (the slots busy with Home's reads, no answer in time) is asked again by itself.
+        if let Some(due) = open.retry_due() {
+            if due <= 0.0 {
+                open.tries += 1;
+                open.asked = false;
+                open.failed = None;
+                open.failed_at = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
         if !open.asked && !staged && !state.held {
             open.asked = true;
             state.jobs.ask(&ctx, cx.ctl, &scope, Kind::Open(open.id.clone()), Request::Open { group: open.id.clone() });
@@ -691,7 +718,10 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             if open.page.is_none() {
                 match open.failed {
                     Some(f) => {
-                        note(ui, &failure_text(f), theme::WARN);
+                        match open.retry_due() {
+                            Some(due) => note(ui, &format!("{} {}", failure_text(f), orbiters_i18n::tr!("Trying again in {seconds} s.", seconds = due.ceil().max(1.0) as u64)), theme::WARN),
+                            None => note(ui, &failure_text(f), theme::WARN),
+                        }
                         if widgets::Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).id_salt("group-page-retry").show(ui).clicked() {
                             acts.push(Act::Reload);
                         }
@@ -769,6 +799,8 @@ fn do_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, scope: &crate::co
             if let Some(o) = state.open.as_mut() {
                 o.asked = false;
                 o.failed = None;
+                o.failed_at = None;
+                o.tries = 0;
             }
         }
         Act::Studio(target) => {
@@ -1866,6 +1898,24 @@ fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Ac
 mod tests {
     use super::*;
     use crate::controller::groups::Page;
+
+    /// Batch 1214 groups-load: a group's page refused because Home's reads held every slot ("Already busy") is read
+    /// again by itself, soon, three times at most; a role refused waits for the person's press; a read that works ends it.
+    #[test]
+    fn a_busy_page_read_is_asked_again_by_itself() {
+        let mut o = Open::new(GroupCard { id: "grp_1".into(), name: "Made-up".into(), ..Default::default() }, &Drafts::default());
+        o.asked = true;
+        o.answer(Kind::Open("grp_1".into()), Reply::Failed(Failure::Busy));
+        let due = o.retry_due().expect("busy passes");
+        assert!(due > 2.0 && due <= 3.0, "{due}");
+        o.tries = 3;
+        assert_eq!(o.retry_due(), None, "three tries at most");
+        o.tries = 0;
+        o.answer(Kind::Open("grp_1".into()), Reply::Failed(Failure::Api(orbiters_core::vrchat_api::GroupFailure::Forbidden)));
+        assert_eq!(o.retry_due(), None, "a role refused is not tried again by itself");
+        o.answer(Kind::Open("grp_1".into()), Reply::Opened(Box::new(Page { group: Default::default(), catalogue: Some(vec![]) })));
+        assert_eq!((o.retry_due(), o.tries), (None, 0));
+    }
 
     fn open_as(rights: &[&str], my_roles: &[&str]) -> Open {
         let mut o = Open::new(GroupCard { id: "grp_1".into(), name: "Made-up".into(), ..Default::default() }, &Drafts::default());

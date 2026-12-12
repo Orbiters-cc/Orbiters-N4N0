@@ -17,6 +17,8 @@ pub struct Row {
     pub name: String,
     /// What it holds that explains its size ("speech models loaded").
     pub note: Option<String>,
+    /// What the note names, switched off in one press beside it ([`TurnOff`]; batch 1213).
+    pub off: Option<TurnOff>,
     /// A process of the row above's program.
     pub part: bool,
     pub ram: String,
@@ -39,17 +41,83 @@ pub const TRANSLATION_ON: &str = mark("live translation on");
 /// What a process holds when its model is in it, MB.
 const TRANSLATION_MODEL_MB: f32 = 600.0;
 
-/// What a row holds that explains its size, when it can be said.
-fn note_of(p: &orbiters_n4n0::status::ProcessUsage, snap: &Snapshot) -> Option<String> {
+/// What a row's note names, and its "Turn off" beside it switches off in one press (batch 1213, Enzo: "add buttons to disable
+/// translation or text recognition in one click when they are activated"): every note says what holds the row's memory or
+/// processor, and each has its button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnOff {
+    /// Live translation (the world's, the desktop's and VRChat's camera's Translate): its reader and its model go.
+    Translation,
+    /// N4N0's ears, the speech recognition of the AI assistant: the worker ends and its memory goes back.
+    Speech,
+    /// The speech models' download, a worker of its own that the assistant's Off does not end: cancelled.
+    SpeechDownload,
+}
+
+/// The button's word for it.
+pub const TURN_OFF: &str = mark("Turn off");
+pub const CANCEL_DOWNLOAD: &str = mark("Cancel");
+
+impl TurnOff {
+    pub fn label(self) -> &'static str {
+        tr(match self {
+            Self::SpeechDownload => CANCEL_DOWNLOAD,
+            Self::Translation | Self::Speech => TURN_OFF,
+        })
+    }
+
+    /// What its press changes in the settings (none for the download: a command, [`Self::command`]). All of translation goes:
+    /// the world's, the desktop's own (`window_on`) and the camera's Translate, so no reader stays to hold the model.
+    pub fn patch(self) -> Option<serde_json::Value> {
+        match self {
+            Self::Translation => Some(serde_json::json!({ "translate": { "enabled": false, "window_on": false, "camera": false } })),
+            Self::Speech => Some(serde_json::json!({ "n4n0": { "assistant": false } })),
+            Self::SpeechDownload => None,
+        }
+    }
+
+    /// The same on a settings draft (the window's Settings page saves its draft).
+    pub fn apply(self, settings: &mut orbiters_core::settings::Settings) {
+        match self {
+            Self::Translation => {
+                settings.translate.enabled = false;
+                settings.translate.window_on = false;
+                settings.translate.camera = false;
+            }
+            Self::Speech => settings.n4n0.assistant = false,
+            Self::SpeechDownload => {}
+        }
+    }
+
+    /// The command its press sends, when it is one.
+    pub fn command(self) -> Option<crate::ipc::N4n0Command> {
+        (self == Self::SpeechDownload).then_some(crate::ipc::N4n0Command::CancelVoiceInstall)
+    }
+
+    /// What a caption says it does.
+    pub fn says(self) -> &'static str {
+        tr(match self {
+            Self::Translation => mark("Turns live translation off: its reader stops and its model leaves memory."),
+            Self::Speech => mark("Turns the AI assistant's speech recognition off: N4N0's ears end and their memory goes back."),
+            Self::SpeechDownload => mark("Cancels the speech models' download."),
+        })
+    }
+}
+
+/// What a row holds that explains its size, when it can be said, and what switches it off.
+fn note_of(p: &orbiters_n4n0::status::ProcessUsage, snap: &Snapshot) -> Option<(String, Option<TurnOff>)> {
     let t = &snap.settings.translate;
+    let assistant = snap.settings.n4n0.enabled && snap.settings.n4n0.assistant;
     match p.role.as_str() {
         // The worker's own word (batch 1208), not its size: a recogniser on its way is not loaded yet.
-        "voice worker" if snap.n4n0.voice.downloading.is_some() => Some(tr(SPEECH_DOWNLOADING).to_string()), // i18n: not shown (a process's role)
-        "voice worker" if snap.n4n0.voice.recognizer_loaded => Some(tr(SPEECH_LOADED).to_string()), // i18n: not shown (a process's role)
-        "voice worker" if snap.n4n0.voice.running => Some(tr(SPEECH_UNLOADED).to_string()), // i18n: not shown (a process's role)
-        "overlay" | "orbit-desktop" if t.enabled => { // i18n: not shown (processes' roles)
+        "voice worker" if snap.n4n0.voice.downloading.is_some() => Some((tr(SPEECH_DOWNLOADING).to_string(), Some(TurnOff::SpeechDownload))), // i18n: not shown (a process's role)
+        // (Off a moment ago, the worker still ending: nothing left to turn off, no button.)
+        "voice worker" if snap.n4n0.voice.recognizer_loaded => Some((tr(SPEECH_LOADED).to_string(), assistant.then_some(TurnOff::Speech))), // i18n: not shown (a process's role)
+        "voice worker" if snap.n4n0.voice.running => Some((tr(SPEECH_UNLOADED).to_string(), assistant.then_some(TurnOff::Speech))), // i18n: not shown (a process's role)
+        // VRChat's camera's Translate reads in the SteamVR overlay with the switch itself off.
+        "overlay" | "orbit-desktop" if t.enabled || (t.camera && p.role == "overlay") => { // i18n: not shown (processes' roles)
             let local = t.provider == orbiters_core::settings::TranslateProvider::ThisComputer;
-            Some(tr(if local && p.memory_mb >= TRANSLATION_MODEL_MB { TRANSLATION_LOADED } else { TRANSLATION_ON }).to_string())
+            Some((tr(if local && p.memory_mb >= TRANSLATION_MODEL_MB { TRANSLATION_LOADED } else { TRANSLATION_ON }).to_string(), Some(TurnOff::Translation)))
         }
         _ => None,
     }
@@ -161,15 +229,19 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
     snap.n4n0
         .resources
         .iter()
-        .map(|p| Row {
+        .map(|p| {
+            let (note, off) = note_of(p, snap).map_or((None, None), |(note, off)| (Some(note), off));
+            Row {
             name: p.name.clone(),
-            note: note_of(p, snap),
+            note,
+            off,
             part: p.part,
             ram: mb(p.memory_mb),
             cpu: cpu(p.cpu_percent, n),
             gpu: p.gpu_percent.map_or_else(|| NONE.to_string(), |g| format!("{g:.0} %")),
             vram: p.gpu_mb.map_or_else(|| NONE.to_string(), mb),
             shared: p.gpu_shared_mb.map_or_else(|| NONE.to_string(), mb),
+            }
         })
         .collect()
 }
@@ -340,5 +412,45 @@ mod tests {
         assert_eq!(translation_switch(&snap), "Translation model: stopped, 2.1 GB still going back to the system.");
         *snap.n4n0.resources = vec![row("overlay", 118.0)];
         assert_eq!(translation_switch(&snap), "Off: nothing of it runs. A program that ran it keeps about 20 MB until it restarts: ONNX Runtime, which a program loads only once.");
+    }
+
+    /// Batch 1213: every reason line naming a feature that holds memory or the processor has its one-press button, and the press
+    /// ends exactly that: translation's patch stops every reader (the headset's world and camera, the desktop's window), so its
+    /// model is dropped as the switch drops it; the ears' ends the worker; the draft's change is the same as the patch's.
+    #[test]
+    fn every_line_naming_a_feature_has_a_turn_off_that_ends_it() {
+        use orbiters_n4n0::status::ProcessUsage;
+        let mut snap = Snapshot::new(Default::default());
+        let row = |role: &str, memory_mb: f32| ProcessUsage { name: role.into(), memory_mb, part: true, role: role.into(), ..Default::default() };
+        *snap.n4n0.resources = vec![row("voice worker", 712.0), row("overlay", 2300.0), row("orbit-desktop", 900.0), row("window", 300.0)];
+        snap.settings.n4n0.enabled = true;
+        snap.settings.n4n0.assistant = true;
+        snap.n4n0.voice.running = true;
+        snap.n4n0.voice.recognizer_loaded = true;
+        snap.settings.translate.enabled = true;
+        snap.settings.translate.window_on = true;
+        snap.settings.translate.camera = true;
+        snap.settings.translate.provider = orbiters_core::settings::TranslateProvider::ThisComputer;
+        let offs = |snap: &Snapshot| rows(snap).into_iter().map(|r| (r.note.is_some(), r.off)).collect::<Vec<_>>();
+        assert_eq!(offs(&snap), [(true, Some(TurnOff::Speech)), (true, Some(TurnOff::Translation)), (true, Some(TurnOff::Translation)), (false, None)], "every noted feature has its button");
+        // Translation off: no reader may run anywhere, and the lines (and their buttons) go.
+        let (after, _) = snap.settings.patched(&TurnOff::Translation.patch().unwrap());
+        let mut draft: orbiters_core::settings::Settings = (*snap.settings).clone();
+        TurnOff::Translation.apply(&mut draft);
+        assert_eq!(serde_json::to_value(&after).unwrap(), serde_json::to_value(&draft).unwrap(), "the window's draft changes what the patch does");
+        let t = &after.translate;
+        assert!(!(t.enabled && !t.camera), "the headset's world reader stops");
+        assert!(!crate::overlay::translate::camera_reads(t.camera, Some(true), true), "the camera's reader stops");
+        assert!(!(t.enabled && t.window_on), "the desktop's window reader stops");
+        snap.settings = after.into();
+        assert_eq!(offs(&snap)[1..3], [(false, None), (false, None)]);
+        // The ears off: the worker's button goes with the assistant; its note stays while it ends, with no button.
+        let (after, _) = snap.settings.patched(&TurnOff::Speech.patch().unwrap());
+        assert!(!after.n4n0.assistant && after.n4n0.enabled, "only the ears: N4N0 stays");
+        snap.settings = after.into();
+        assert_eq!(offs(&snap)[0], (true, None));
+        // The download: a command, no setting.
+        assert_eq!(TurnOff::SpeechDownload.patch(), None);
+        assert!(matches!(TurnOff::SpeechDownload.command(), Some(crate::ipc::N4n0Command::CancelVoiceInstall)));
     }
 }

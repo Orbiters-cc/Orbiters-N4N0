@@ -1,0 +1,5 @@
+# Batch 1213, turning translation and speech recognition off from where they are seen: the "Turn off" buttons beside the footprint's
+# reason lines (footprint_view.rs, overlay/orbit/panels/footprint_sheet.rs, pages/n4n0.rs) and the "Stop translating" control at the top
+# of the view (overlay/floating/stop.rs, overlay/orbit/desk_stop.rs; its words are the translate area's).
+crates/orbiters-desktop/src/overlay/floating/stop.rs
+crates/orbiters-desktop/src/overlay/orbit/desk_stop.rs

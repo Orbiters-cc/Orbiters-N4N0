@@ -584,10 +584,22 @@ impl Core {
         Some(self.after_look(now, gaze, Timings::default()))
     }
 
+    /// Between looks (none come while a menu is over the view): lines whose words went unread too long go
+    /// ([`Tracker::expire`]); the quads to show now when any did.
+    pub fn expire(&mut self, now: f64) -> Option<Scene> {
+        let gaze = self.gaze?;
+        self.tracker.expire(now).then(|| self.after_look(now, gaze, Timings::default()))
+    }
+
     /// The part of a step after the lines are followed: ask, collect, paint, choose. Tests call it after feeding the
     /// tracker themselves.
     pub fn after_look(&mut self, now: f64, gaze: (V3, V3), timings: Timings) -> Scene {
         self.gaze = Some(gaze);
+        for (id, unread) in std::mem::take(&mut self.tracker.expired) {
+            if self.ever_shown.contains(&id) {
+                self.log.push(format!("shown line {id} went: its words unread {unread:.1} s")); // i18n: not shown (a log line)
+            }
+        }
         let read_at = self.read_at.take().unwrap_or(now);
         for t in &self.tracker.tracks {
             if let std::collections::hash_map::Entry::Vacant(e) = self.born.entry(t.id) {
@@ -903,6 +915,11 @@ mod tests {
     use crate::place::Placed;
     use crate::track::{Seen, Sighting};
 
+    /// Its rows read over more than [`crate::track::SHORT_LIVED_S`] before: tests of an established row's checks.
+    fn established(core: &mut Core) {
+        for t in &mut core.tracker.tracks { t.first -= crate::track::SHORT_LIVED_S; }
+    }
+
     // Geometry and retention fixtures start with these translations already approved.
     fn known_world(core: &mut Core, text:&str, answer:String) {
         core.cache.put(&crate::roundtrip::cache_target("fr",text,true),text,answer);
@@ -1110,7 +1127,10 @@ mod tests {
                     scene = core.after_look(now, gaze(0.), Default::default());
                     assert_eq!(scene.quads.iter().map(|q| q.track).collect::<HashSet<_>>(), ids);
                 }
-                for (i,n) in checks.iter().enumerate() { assert_eq!(*n, if i < count { 4 } else { 0 }, "{count} rows, {boards} crops"); }
+                // Every 40 s at most once established (batch 1213: read again within the net), a few more while new.
+                for (i,n) in checks.iter().enumerate() {
+                    assert!(if i < count { (8..=10).contains(n) } else { *n == 0 }, "{count} rows, {boards} crops: {n} checks");
+                }
             }
         }
     }
@@ -1211,18 +1231,20 @@ mod tests {
         known_world(&mut core, "Gate", "Porte".into());
         let source = |found| pipeline::ReadLines { world:Some(if found { vec![line("Gate",0.)] } else { vec![] }), ..Default::default() };
         for time in [0.,1.] { core.follow(time,&look(true,true),source(true),Default::default(),gaze(0.)); }
+        established(&mut core);
         let id = *core.shown.iter().next().unwrap();
         let check = || Timings { verified_rows:vec![id], ..Default::default() };
-        for (at,l,r) in [(12.,true,false),(25.,false,true),(150.,true,true)] {
+        // (Within the net: batch 1213, no line outlives its last read by more than it, inconclusive checks or not.)
+        for (at,l,r) in [(12.,true,false),(25.,false,true),(60.,true,true)] {
             let scene = core.follow(at,&look(l,r),source(false),check(),gaze(0.));
             assert_eq!(scene.quads[0].track,id);
             assert!(core.tracker.get(id).unwrap().first_failed_check.is_none());
         }
-        for at in [153.,157.,161.] {
+        for at in [63.,67.,71.] {
             assert_eq!(core.follow(at,&look(true,true),source(false),Default::default(),gaze(0.)).quads[0].track,id);
         }
-        assert_eq!(core.follow(170.,&look(false,false),source(false),check(),gaze(0.)).quads[0].track,id);
-        assert!(core.follow(173.,&look(false,false),source(false),check(),gaze(0.)).quads.is_empty());
+        assert_eq!(core.follow(80.,&look(false,false),source(false),check(),gaze(0.)).quads[0].track,id);
+        assert!(core.follow(83.,&look(false,false),source(false),check(),gaze(0.)).quads.is_empty());
     }
 
     #[test]
@@ -1339,7 +1361,7 @@ mod tests {
         ] {
             let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
             known_world(&mut core, "Menu", "Sommaire".into());
-            let mut feed = |time, views, pixels: &[Vec<u8>; 2], found, ids: Vec<u64>| {
+            let feed = |core: &mut Core, time, views, pixels: &[Vec<u8>; 2], found, ids: Vec<u64>| {
                 let look = Look {
                     pair: crate::place::Pair { pictures: [0, 1].map(|i| pipeline::rgba(W, H, &pixels[i])), views, from: [[0; 2]; 2] },
                     area: [0, 0, W, H],
@@ -1354,11 +1376,12 @@ mod tests {
                     gaze(0.),
                 )
             };
-            feed(0., initial, &source, true, vec![]);
-            let id = feed(1., initial, &source, true, vec![]).quads[0].track;
+            feed(&mut core, 0., initial, &source, true, vec![]);
+            let id = feed(&mut core, 1., initial, &source, true, vec![]).quads[0].track;
+            established(&mut core);
             let current = render(views, closed, hand);
-            assert_eq!(feed(11., views, &current, false, vec![id]).quads[0].track, id, "{case}");
-            let second = feed(14., views, &current, false, vec![id]);
+            assert_eq!(feed(&mut core, 11., views, &current, false, vec![id]).quads[0].track, id, "{case}");
+            let second = feed(&mut core, 14., views, &current, false, vec![id]);
             if closed && !hand {
                 assert!(second.quads.is_empty(), "{case}");
             } else {
@@ -1371,6 +1394,8 @@ mod tests {
 
     #[test]
     fn an_occluded_world_source_cannot_cover_its_row_forever() {
+        // Batch 1213: no longer kept for minutes under its label while nothing reads its words. A row read only for a moment
+        // goes once they went unread for SHORT_UNCONFIRMED_S, and a read of them gives it back under its identity.
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
         core.tracker.world_reads = true;
         known_world(&mut core, "Gate open", "Ouvert".into());
@@ -1378,28 +1403,103 @@ mod tests {
             core.tracker.update(at, vec![line("Gate open", 0.)], &|_| Seen::Open);
         }
         let id = core.after_look(1., gaze(0.), Default::default()).quads[0].track;
-        for at in 2..25 {
+        for at in 2..=13 {
             core.tracker.update(at as f64, vec![], &|_| Seen::Covered { changed: false });
+            assert_eq!(core.after_look(at as f64, gaze(0.), Default::default()).quads[0].track, id, "at {at} s");
         }
-        // A busy reader and a clipped view cannot disprove a displayed source.
-        let _ = core.poll(250., gaze(0.));
-        assert_eq!(core.after_look(250., gaze(0.), Default::default()).quads[0].track, id);
-        core.tracker.verified_rows = vec![id];
-        core.tracker.update(251., vec![], &|_| Seen::Open);
-        core.tracker.verified_rows.clear();
-        core.tracker.update(300., vec![], &|_| Seen::Covered { changed: false });
-        assert_eq!(core.after_look(300., gaze(0.), Default::default()).quads[0].track, id);
-        assert_eq!(core.tracker.get(id).unwrap().last_seen, 1.);
-        core.tracker.verified_rows = vec![id];
-        core.tracker.update(301., vec![], &|_| Seen::Open);
-        let scene = core.after_look(301., gaze(0.), Default::default());
-        assert!(scene.quads.is_empty());
-        for at in [302., 370.] {
+        // A busy reader and a clipped view cannot keep it longer.
+        core.tracker.update(14., vec![], &|_| Seen::Masked);
+        assert!(core.after_look(14., gaze(0.), Default::default()).quads.is_empty());
+        for at in [20., 300., 370.] {
             core.tracker.update(at, vec![], &|_| Seen::Away);
             assert!(core.after_look(at, gaze(0.), Default::default()).quads.is_empty());
         }
         core.tracker.update(371., vec![line("Gate open", 0.)], &|_| Seen::Open);
         assert_eq!(core.after_look(371., gaze(0.), Default::default()).quads[0].track, id);
+    }
+
+    #[test]
+    fn a_notice_s_line_goes_soon_after_the_notice_even_when_no_check_can_prove_it() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.tracker.world_reads = true;
+        core.tracker.away_s = Some(60.0);
+        let notice = "Starting: OVR Advanced Settings";
+        known_world(&mut core, notice, "Démarrage : OVR Advanced Settings".into());
+        for at in [0.0, 0.8] {
+            core.tracker.update(at, vec![line(notice, 0.0)], &|_| Seen::Open);
+        }
+        let id = core.after_look(0.8, gaze(0.0), Default::default()).quads[0].track;
+        let mut last_shown = 0.8;
+        let mut at = 0.8;
+        while at < 222.0 {
+            at += 0.8;
+            if (191.0..191.8).contains(&at) {
+                // The one check of the log: the hide never showed in the mirror.
+                let _ = core.unverified_peek(id, at);
+            }
+            core.tracker.update(at, vec![], &|_| Seen::Covered { changed: false });
+            if core.after_look(at, gaze(0.0), Default::default()).quads.iter().any(|q| q.track == id) {
+                last_shown = at;
+            }
+        }
+        assert!(last_shown - 0.8 <= crate::track::SHORT_UNCONFIRMED_S + 0.8, "the notice's line stayed {:.1} s after its last read", last_shown - 0.8);
+    }
+
+    /// The same notice line while a menu is over the view: no look comes at all, and it still goes.
+    #[test]
+    fn a_line_goes_between_looks_while_none_come() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.tracker.world_reads = true;
+        known_world(&mut core, "Invite received", "Invitation reçue".into());
+        for at in [0.0, 0.8] {
+            core.tracker.update(at, vec![line("Invite received", 0.0)], &|_| Seen::Open);
+        }
+        assert_eq!(core.after_look(0.8, gaze(0.0), Default::default()).quads.len(), 1);
+        assert!(core.expire(5.0).is_none(), "nothing went yet: no new scene");
+        let scene = core.expire(0.8 + crate::track::SHORT_UNCONFIRMED_S + 0.1).expect("the line went");
+        assert!(scene.quads.is_empty());
+        assert!(core.log.iter().any(|l| l.contains("went: its words unread")), "{:?}", core.log);
+    }
+
+    /// The net, for a line read over a long time (no longer short-lived) and then never again (covered, masked, its
+    /// checks unproved): it goes after a minute, and a read of its words gives it back under the same identity.
+    #[test]
+    fn no_line_outlives_its_last_read_by_more_than_the_net() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.tracker.world_reads = true;
+        known_world(&mut core, "Gate open", "Porte ouverte".into());
+        for at in [0.0, 1.0, 30.0] {
+            core.tracker.update(at, vec![line("Gate open", 0.0)], &|_| Seen::Open);
+        }
+        let id = core.after_look(30.0, gaze(0.0), Default::default()).quads[0].track;
+        let mut at = 30.0;
+        let mut last_shown = at;
+        while at < 200.0 {
+            at += 1.0;
+            core.tracker.update(at, vec![], &|_| if at as u64 % 2 == 0 { Seen::Masked } else { Seen::Covered { changed: false } });
+            if core.after_look(at, gaze(0.0), Default::default()).quads.iter().any(|q| q.track == id) {
+                last_shown = at;
+            }
+        }
+        assert!(last_shown - 30.0 <= crate::track::UNCONFIRMED_MOST_S, "kept {:.0} s unread", last_shown - 30.0);
+        core.tracker.update(201.0, vec![line("Gate open", 0.0)], &|_| Seen::Open);
+        assert_eq!(core.after_look(201.0, gaze(0.0), Default::default()).quads.iter().map(|q| q.track).collect::<Vec<_>>(), vec![id]);
+    }
+
+    /// A short-lived row's surroundings change under its label (the notice's panel went): it goes at that look.
+    #[test]
+    fn a_short_lived_line_goes_when_what_was_around_it_changes() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.tracker.world_reads = true;
+        known_world(&mut core, "Friend request", "Demande d'ami".into());
+        for at in [0.0, 0.8] {
+            core.tracker.update(at, vec![line("Friend request", 0.0)], &|_| Seen::Open);
+        }
+        assert_eq!(core.after_look(0.8, gaze(0.0), Default::default()).quads.len(), 1);
+        core.tracker.update(1.6, vec![], &|_| Seen::Covered { changed: false });
+        assert_eq!(core.after_look(1.6, gaze(0.0), Default::default()).quads.len(), 1);
+        core.tracker.update(2.4, vec![], &|_| Seen::Covered { changed: true });
+        assert!(core.after_look(2.4, gaze(0.0), Default::default()).quads.is_empty());
     }
 
     #[test]

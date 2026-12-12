@@ -1,0 +1,3 @@
+# Speech model downloads from Orbiters' own copy, and why one failed (batch 1214, voice models). Its texts live in
+# crates/orbiters-voice/src/main.rs (area foundation-crates); kept here so that areas translated side by side never edit
+# the same file. Covers no file of its own.

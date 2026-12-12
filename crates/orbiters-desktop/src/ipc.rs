@@ -221,6 +221,8 @@ pub enum ToService {
     StartVideo { from_vr: bool, from_tools: bool },
     VideoIndicator { session: u64, shown_ns: u64 },
     StopVideo,
+    /// "Record 1st person video", or its stop while a video records (batch 1214).
+    ViewVideo { from_vr: bool },
     CameraQr { active: bool },
     /// The window's offer to close to the tray (`crate::window_rest`), or none any more.
     WindowRest { offer: Option<crate::state::RestOffer> },
@@ -1767,6 +1769,8 @@ pub(crate) mod tests {
             desktop_badge: true,
             switched_stream: true,
             audio_system_fallback: true,
+            first_person: true,
+            with_menus: true,
         };
         s
     }

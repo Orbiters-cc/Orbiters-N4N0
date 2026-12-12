@@ -1055,6 +1055,12 @@ pub struct VideoRecStatus {
     /// True when per-process WASAPI loopback was unsupported on this Windows version and system output loopback is used.
     #[serde(default)]
     pub audio_system_fallback: bool,
+    /// A first-person video (what the player sees, "Record 1st person video"), not one of VRChat's camera (batch 1214).
+    #[serde(default)]
+    pub first_person: bool,
+    /// That first-person video keeps N4N0's menus in its picture.
+    #[serde(default)]
+    pub with_menus: bool,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.

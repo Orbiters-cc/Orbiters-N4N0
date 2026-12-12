@@ -54,6 +54,18 @@ pub fn icons_fill() -> FontFamily {
     ICONS_FILL.get_or_init(|| FontFamily::Name("icons-fill".into())).clone()
 }
 
+/// Nunito, the face VRChat's own pages are set in: only where a preview mirrors VRChat (its calendar card). Its weight
+/// comes with each run ([`nunito_coords`]).
+pub fn nunito() -> FontFamily {
+    static NUNITO: OnceLock<FontFamily> = OnceLock::new();
+    NUNITO.get_or_init(|| FontFamily::Name("nunito".into())).clone()
+}
+
+/// Variation coordinates of a [`nunito`] run of `weight` (200 to 1000).
+pub fn nunito_coords(weight: f32) -> VariationCoords {
+    VariationCoords::new([(b"wght", weight.clamp(200.0, 1000.0))])
+}
+
 /// Variation coordinates for a text run: the exact weight and an optical size matching the text size.
 pub fn coords(size: f32, weight: f32) -> VariationCoords {
     if VARIABLE.load(Ordering::Relaxed) {
@@ -163,6 +175,13 @@ pub fn install(ctx: &egui::Context) {
         list.push("phosphor".into());
         list.extend(fallback_text.iter().cloned());
         defs.families.insert(families()[i].clone(), list);
+    }
+
+    if let Some(face) = crate::faces::BUNDLED.iter().find(|b| b.id == "nunito") {
+        defs.font_data.insert("nunito".into(), FontData::from_static(face.bytes()).into());
+        let mut list = vec!["nunito".to_string(), "phosphor".to_string()];
+        list.extend(fallback_text.iter().cloned());
+        defs.families.insert(nunito(), list);
     }
 
     if let Some(bytes) = &found.mono {

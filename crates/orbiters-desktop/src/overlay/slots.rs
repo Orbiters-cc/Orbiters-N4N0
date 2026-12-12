@@ -39,6 +39,13 @@ fn note(text: &str) {
     }
 }
 
+/// What SteamVR's refusal to make the overlay `what` (a step of the source: "the small view's pane") says, to the log and to
+/// whoever reads it: "the small view's pane: SteamVR overlay error 17". Batch 1214 (production 512): these were errors of
+/// words alone, so reports said neither which overlay nor which code.
+pub fn failed(what: &'static str, code: i32) -> anyhow::Error {
+    orbiters_core::app_log::fault(what, Some(i64::from(code)), format!("{what} {code}"))
+}
+
 /// `key`'s overlay, made. One this process left under that key is let go first and made anew; one of another process's is not
 /// touched (SteamVR does not let it go), and its `KEY_IN_USE` is the answer.
 pub fn create(slots: &dyn Slots, key: &str, name: &str) -> Result<vr::OverlayHandle, i32> {

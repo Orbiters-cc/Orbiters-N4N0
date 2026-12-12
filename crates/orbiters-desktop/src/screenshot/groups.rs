@@ -94,7 +94,7 @@ const TRANSLATED: [(&str, &str, &str); 18] = [
 ];
 
 const ME: &str = "usr_00000000-0000-4000-8000-00000000e001";
-const G1: &str = "grp_00000000-0000-4000-8000-00000000a001";
+pub(super) const G1: &str = "grp_00000000-0000-4000-8000-00000000a001";
 
 fn base_name(name: &str) -> &str {
     TRANSLATED.iter().find(|t| t.0 == name).map(|t| t.1).unwrap_or(name.trim_end_matches("-fr").trim_end_matches("-ja"))

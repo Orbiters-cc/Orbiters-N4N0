@@ -215,16 +215,18 @@ fn a_late_failure_leaves_the_hit_that_came_since() {
 #[test]
 fn a_replaced_streams_end_leaves_the_other_ones_waits() {
     let p = playing(AvatarGunAllow::Anyone, |_, _| {});
+    // Healthy: it lived two pings; else a short one (Astra 1214 #4: the pause goes by how long it lived).
     for well in [true, false] {
+        let lived = if well { crate::controller::event_stream::HEALTHY } else { std::time::Duration::from_secs(1) };
         {
             let mut rt = p.ctl.avatar_gun.lock().unwrap();
             (rt.streaming, rt.connected, rt.failures, rt.retry_at) = (Some((2, "token".into(), "instance".into(), 1)), true, 3, None);
         }
-        p.ctl.avatar_gun_stream_ended(1, well);
+        p.ctl.avatar_gun_stream_ended(1, lived);
         let rt = p.ctl.avatar_gun.lock().unwrap();
         assert_eq!((rt.streaming.is_some(), rt.connected, rt.failures, rt.retry_at), (true, true, 3, None), "well: {well}");
         drop(rt);
-        p.ctl.avatar_gun_stream_ended(2, well);
+        p.ctl.avatar_gun_stream_ended(2, lived);
         let rt = p.ctl.avatar_gun.lock().unwrap();
         assert_eq!((rt.streaming.is_some(), rt.connected, rt.failures, rt.retry_at.is_some()), (false, false, if well { 0 } else { 4 }, true), "well: {well}");
     }

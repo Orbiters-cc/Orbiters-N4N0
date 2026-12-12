@@ -104,6 +104,8 @@ pub(super) struct Runtime {
     streaming: Option<u64>,
     streams: u64,
     stream_failures: u32,
+    /// The play stream's short connections in a row (`event_stream::retry_pause`).
+    play_stream_failures: u32,
     stream_retry_at: Option<Instant>,
     /// What the person wrote that Orbiters has not taken: with the VRChat account it is from.
     pending: Vec<(String, Pending)>,
@@ -830,6 +832,7 @@ impl super::Controller {
                     let rt = ctl.social_messages.locked();
                     !ctl.quitting.load(Ordering::Relaxed) && rt.streaming == Some(number) && rt.identity.as_ref() == Some(&stamp)
                 };
+                let opened = Instant::now();
                 let result = super::event_stream::follow(&url, &token, STREAM_IDLE, EVENT_MOST, still, |event, data| {
                     match event {
                         // Something waits for this app.
@@ -853,24 +856,15 @@ impl super::Controller {
                 if rt.streaming == Some(number) {
                     rt.streaming = None;
                 }
-                match result {
-                    Ok(true) => {
-                        MESSAGES_EVENTS.answered();
-                        rt.stream_failures = 0;
-                        rt.stream_retry_at = Some(Instant::now() + STREAM_RETRY);
-                    }
-                    Ok(false) | Err(_) => {
-                        // The stream ends at every restart of Orbiters' server: opened again quietly (batch 1209).
-                        if let Err(e) = &result {
-                            if !super::account::refused_credential(e) {
-                                MESSAGES_EVENTS.failed(e);
-                            }
-                        }
-                        rt.stream_failures = rt.stream_failures.saturating_add(1);
-                        let pause = STREAM_RETRY.saturating_mul(1 << (rt.stream_failures - 1).min(6)).min(STREAM_RETRY_MOST);
-                        rt.stream_retry_at = Some(Instant::now() + pause);
-                    }
+                // The log says whether it answered; the pause goes by how long it lived (Astra 1214 #4). The stream ends at
+                // every restart of Orbiters' server: opened again quietly (batch 1209).
+                match &result {
+                    Ok(true) => MESSAGES_EVENTS.answered(),
+                    Err(e) if !super::account::refused_credential(e) => MESSAGES_EVENTS.failed(e),
+                    _ => {}
                 }
+                let pause = super::event_stream::retry_pause(&mut rt.stream_failures, opened.elapsed(), STREAM_RETRY, STREAM_RETRY_MOST);
+                rt.stream_retry_at = Some(Instant::now() + pause);
                 drop(rt);
                 if let Err(e) = &result {
                     ctl.orbiters_refused(e, &token);
@@ -1262,6 +1256,7 @@ impl super::Controller {
                     let rt = ctl.social_messages.locked();
                     !ctl.quitting.load(Ordering::Relaxed) && rt.play_streaming == Some(number) && rt.identity.as_ref() == Some(&stamp)
                 };
+                let opened = Instant::now();
                 let result = super::event_stream::follow(&url, &token, STREAM_IDLE, EVENT_MOST, still, |event, data| {
                     match event {
                         "play_intent" | "play_intent_sync" => ctl.handle_play_sse(event, data),
@@ -1280,7 +1275,8 @@ impl super::Controller {
                 if rt.play_streaming == Some(number) {
                     rt.play_streaming = None;
                 }
-                rt.play_stream_retry_at = Some(Instant::now() + if matches!(result, Ok(true)) { STREAM_RETRY } else { REPORT_RETRY });
+                let pause = super::event_stream::retry_pause(&mut rt.play_stream_failures, opened.elapsed(), STREAM_RETRY, STREAM_RETRY_MOST);
+                rt.play_stream_retry_at = Some(Instant::now() + pause);
                 drop(rt);
                 if let Err(e) = &result {
                     ctl.orbiters_refused(e, &token);

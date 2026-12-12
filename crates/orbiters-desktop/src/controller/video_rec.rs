@@ -785,6 +785,25 @@ fn plan_video_start(from_vr: bool, camera_open_said: Option<bool>, spout_live: b
     }
 }
 
+/// Where a first-person video reads what the player sees (batch 1214).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewPlan {
+    /// VRChat's window alone: the game, on a screen; in a headset, the eye VRChat mirrors to its window, without any overlay.
+    GameWindow,
+    /// On a screen, with N4N0's panels: VRChat's part of its monitor, what lies over the game included.
+    Screen,
+    /// In a headset, with N4N0's menus: SteamVR's picture of the eye, overlays included.
+    HeadsetEye,
+}
+
+fn plan_view(in_vr: bool, with_menus: bool) -> ViewPlan {
+    match (in_vr, with_menus) {
+        (_, false) => ViewPlan::GameWindow,
+        (false, true) => ViewPlan::Screen,
+        (true, true) => ViewPlan::HeadsetEye,
+    }
+}
+
 impl Controller {
     /// Emits a user-fixable pre-start notice (never `"Could not save video"`, never error-level),
     /// deduplicating identical rapid repeats within 3 seconds.
@@ -829,14 +848,74 @@ impl Controller {
             VideoStartPlan::SpoutCamera => (orbiters_video::VideoTarget::SpoutCamera, false),
             VideoStartPlan::DesktopWindow => (orbiters_video::VideoTarget::DesktopWindow { hwnd: None }, true),
         };
+        let status = VideoRecStatus {
+            session: now,
+            from_vr,
+            mic: snap.settings.video.record_mic,
+            guide: snap.settings.video.framing,
+            window_mode,
+            desktop_badge: window_mode || (!from_vr && from_tools),
+            state: VideoRecState::Starting,
+            ..Default::default()
+        };
+        self.launch_video(&mut active, &snap, pid, target, status);
+    }
+
+    /// One press of "Record 1st person video" (Photos & captures, the overlay's record button): what the player sees, to a video,
+    /// or, while a video records, its stop (batch 1214). On a screen it is VRChat's window ([`ViewPlan`]); in a headset the
+    /// eye. N4N0's menus are in it when the person chose so (`first_person_menus`). It is shown while it records, as every
+    /// video is: on a screen by the floating badge, in a headset by the capsule at the top of the view; nothing shows it, it stops.
+    pub fn toggle_view_video(self: &Shared, from_vr: bool) {
+        if self.video_rec.locked().control.is_some() {
+            self.stop_video_recording();
+            return;
+        }
+        let mut active = self.video_rec.locked();
+        if !orbiters_video::is_supported() || active.shutdown || active.control.is_some() {
+            return;
+        }
+        let snap = self.view();
+        let Some(pid) = snap.vrchat.pid else {
+            self.notify_video_start_issue(&mut active, NoticeKind::Info, tr("Start VRChat first to record a video."));
+            return;
+        };
+        if snap.vrchat.runs.len() > 1 {
+            self.notify_video_start_issue(&mut active, NoticeKind::Info, tr("Video recording needs a single running VRChat game."));
+            return;
+        }
+        // In a headset the desktop's panels do not run: what shows the recording is the capsule in the headset, whichever side the
+        // press came from (as for VRChat's camera's videos, `start_video_recording`).
+        let in_vr = from_vr || (snap.steamvr.running && !snap.n4n0.desktop_mode);
+        let with_menus = snap.settings.video.first_person_menus;
+        let target = match plan_view(in_vr, with_menus) {
+            ViewPlan::GameWindow => orbiters_video::VideoTarget::DesktopWindow { hwnd: None },
+            ViewPlan::Screen => orbiters_video::VideoTarget::DesktopScreen { hwnd: None },
+            ViewPlan::HeadsetEye => orbiters_video::VideoTarget::HeadsetEye,
+        };
+        let status = VideoRecStatus {
+            session: orbiters_core::clock::now_ns(),
+            from_vr: in_vr,
+            mic: snap.settings.video.record_mic,
+            guide: snap.settings.video.framing,
+            // Our desktop windows keep out of the picture only when it is to be the game alone.
+            window_mode: !in_vr && !with_menus,
+            desktop_badge: !in_vr,
+            first_person: true,
+            with_menus,
+            state: VideoRecState::Starting,
+            ..Default::default()
+        };
+        self.launch_video(&mut active, &snap, pid, target, status);
+    }
+
+    /// Starts the recording worker for `target`, its state `status` (Starting): it records once what shows it says so.
+    fn launch_video(self: &Shared, active: &mut ActiveVideo, snap: &crate::state::Snapshot, pid: u32, target: orbiters_video::VideoTarget, status: VideoRecStatus) {
         // Note: do NOT clear `active.last_refusal` here (a retrying identical worker refusal within 3 s must stay deduplicated
         // until a recording actually starts or the refusal cause changes) and do NOT perform disk-space IO under `video_rec` mutex.
         let settings = snap.settings.video.clone();
         let world = snap.vrchat.world.clone();
         let taken = orbiters_core::visited::now();
-        let session = now;
-        let mic = settings.record_mic;
-        let guide = settings.framing;
+        let session = status.session;
         let preferred_spout = snap.settings.spout_sender.clone();
         let config = orbiters_video::RecordConfig {
             world_name: world.world_name.clone().unwrap_or_default(),
@@ -849,18 +928,7 @@ impl Controller {
         let control = Arc::new(orbiters_video::RecordingControl::default());
         active.control = Some(control.clone());
         active.pid = Some(pid);
-        self.update(|s| {
-            s.video_rec = VideoRecStatus {
-                session,
-                from_vr,
-                mic,
-                guide,
-                window_mode,
-                desktop_badge: window_mode || (!from_vr && from_tools),
-                state: VideoRecState::Starting,
-                ..Default::default()
-            }
-        });
+        self.update(|s| s.video_rec = status);
         let ctl = self.clone();
         let worker = std::thread::Builder::new().name("video-record".into()).spawn(move || {
             let _session = VideoSessionGuard(ctl.clone());
@@ -1192,6 +1260,43 @@ mod tests {
         assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o));
         ctl.stop_video_recording_now();
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+    }
+
+    /// Batch 1214 items 14 and 15: "Record 1st person video" records what the player sees, never VRChat's camera (open or not): on a
+    /// screen VRChat's window (the game alone, our panels kept out) or its part of the screen (with N4N0's menus, our panels in and the
+    /// window kept out); in a headset VRChat's window (its eye, no overlay) or SteamVR's eye (overlays in). It shows on the desktop's
+    /// badge there, by the headset's capsule here; a second press stops it.
+    #[test]
+    fn first_person_video_records_what_is_seen_and_a_second_press_stops_it() {
+        assert_eq!(plan_view(false, false), ViewPlan::GameWindow);
+        assert_eq!(plan_view(false, true), ViewPlan::Screen);
+        assert_eq!(plan_view(true, false), ViewPlan::GameWindow);
+        assert_eq!(plan_view(true, true), ViewPlan::HeadsetEye);
+        let dir = std::env::temp_dir().join(format!("orbiters-fpv-{}-{}", std::process::id(), orbiters_core::clock::now_ns()));
+        for (menus, vr) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut settings = orbiters_core::settings::Settings::default();
+            settings.video.dir = dir.clone();
+            settings.video.first_person_menus = menus;
+            let ctl = Controller::new(settings);
+            ctl.update(|s| {
+                s.vrchat.pid = Some(std::process::id());
+                s.camera_open_said = Some(true);
+            });
+            ctl.toggle_view_video(vr);
+            let v = ctl.view().video_rec.clone();
+            assert_eq!(v.state, VideoRecState::Starting, "menus={menus} vr={vr}");
+            assert!(v.first_person && v.with_menus == menus && v.from_vr == vr, "menus={menus} vr={vr}: {v:?}");
+            assert_eq!(v.desktop_badge, !vr, "menus={menus} vr={vr}: the desktop's badge says it on a screen");
+            assert_eq!(v.window_mode, !vr && !menus, "menus={menus} vr={vr}: our desktop panels keep out only of the game alone");
+            assert_eq!(crate::app::keeps_out_of_screen_videos(&v), menus && !vr, "menus={menus} vr={vr}: the window keeps out of a screen video");
+            assert_eq!(crate::overlay::floating::recording_shown(&v).is_some(), vr, "menus={menus} vr={vr}: the headset's capsule says it in VR");
+            assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o), "menus={menus} vr={vr}: VRChat's camera is not touched");
+            ctl.toggle_view_video(vr);
+            assert!(matches!(ctl.view().video_rec.state, VideoRecState::Stopping | VideoRecState::Idle), "menus={menus} vr={vr}: a second press stops it");
+            ctl.stop_video_recording_now();
+            assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -221,6 +221,10 @@ pub struct VideoSettings {
     pub framing: FramingGuide,
     /// Crop recorded videos to the active framing guide (off by default: guide is preview-only).
     pub crop_to_guide: bool,
+    /// First-person videos (what the player sees) keep N4N0's menus and panels in the picture (off by default: the game alone).
+    pub first_person_menus: bool,
+    /// A record button for first-person videos above the overlay's pages, beside its status pills (off by default).
+    pub overlay_record_button: bool,
 }
 
 impl Default for VideoSettings {
@@ -233,6 +237,8 @@ impl Default for VideoSettings {
             record_mic: false,
             framing: FramingGuide::None,
             crop_to_guide: false,
+            first_person_menus: false,
+            overlay_record_button: false,
         }
     }
 }

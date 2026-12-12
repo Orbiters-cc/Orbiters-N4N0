@@ -1420,6 +1420,14 @@ fn video_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: &m
         widgets::field(ui, tr("Crop video to guide"), Some(tr("When a framing guide is active, crop the recorded video to it instead of keeping the full frame.")), 48.0, |ui| {
             apply |= widgets::toggle(ui, "video-crop", &mut draft.video.crop_to_guide);
         });
+        widgets::separator(ui);
+        widgets::field(ui, tr("N4N0's menus in 1st person videos"), Some(tr("Keep N4N0's menus and panels in a 1st person video. Off: VRChat alone.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "video-first-person-menus", &mut draft.video.first_person_menus);
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Show record button in overlay"), Some(tr("A record button above N4N0's pages, beside its status, starts and stops a 1st person video.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "video-overlay-record", &mut draft.video.overlay_record_button);
+        });
     });
     apply
 }

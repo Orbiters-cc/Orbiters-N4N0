@@ -232,6 +232,8 @@ pub struct Floating {
     stop: Option<stop::Stop>,
     /// When it was pressed: it stays away while translation stops (a second or two), unless that does not come.
     stopped: Option<Instant>,
+    /// The first-person video its capsule last said shows, and when ([`REC_BEAT`]).
+    rec_beat: Option<(u64, Instant)>,
     /// The window's offer to close the band last told the service it shows (`None`: it said it shows none).
     rest_said: Option<u64>,
     /// When the world notice was last said to be held back behind a menu (once a second at most).
@@ -274,6 +276,7 @@ impl Floating {
             prompt: prompt::Prompt::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
             stop: stop::Stop::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
             stopped: None,
+            rec_beat: None,
             rest_said: None,
             notice_held: None,
             notice_pointed: None,
@@ -420,7 +423,13 @@ impl Floating {
         if !cx.translating || self.stopped.is_some_and(|at| now.duration_since(at) > STOPPING) {
             self.stopped = None;
         }
-        let stop_on = stop_shown(cx.translating, cx.menu_open, cx.dashboard, !cx.menu.is_empty(), self.stopped.is_some()) && self.stop.is_some();
+        // A first-person video recording in the headset (batch 1214) is said by the same capsule, its time and Stop, whatever
+        // is up (a recording nothing shows does not go on): translation's Stop waits until it ends.
+        let recording = recording_shown(&cx.snap.video_rec);
+        let stop_on = (recording.is_some() || stop_shown(cx.translating, cx.menu_open, cx.dashboard, !cx.menu.is_empty(), self.stopped.is_some())) && self.stop.is_some();
+        if let Some(s) = self.stop.as_mut() {
+            s.set_face(recording.map_or(stop::Face::Translating, |(_, seconds)| stop::Face::Recording { seconds }));
+        }
         if !settings.watch && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on {
             if !self.resting {
                 self.rest(cx.overlay, cx.presenter, cx.backend);
@@ -517,8 +526,13 @@ impl Floating {
             clicked = true;
             turn.toggle_menu = true;
         }
+        // The recording's Stop: the video ends and is saved.
+        if outcome.stop_press && recording.is_some() {
+            clicked = true;
+            cx.backend.stop_video();
+        }
         // "Stop translating": translation off; it goes at once.
-        if outcome.stop_press {
+        if outcome.stop_press && recording.is_none() {
             clicked = true;
             turn.stop_translating = true;
             self.stopped = Some(now);
@@ -693,6 +707,13 @@ impl Floating {
         self.watch.paint(cx.overlay, cx.presenter, outcome.watch_hover, cx.menu_open);
         if let Some(s) = self.stop.as_mut() {
             s.paint(cx.overlay, cx.presenter, outcome.stop_hover);
+        }
+        // The recording goes on while its capsule shows: said to the service a few times a second (`video_indicator`).
+        if let Some((session, _)) = recording.filter(|_| self.stop.as_ref().is_some_and(|s| s.showing() && s.current())) {
+            if self.rec_beat.is_none_or(|(at_session, at)| at_session != session || now.duration_since(at) >= REC_BEAT) {
+                self.rec_beat = Some((session, now));
+                cx.backend.video_indicator(session, orbiters_core::clock::now_ns());
+            }
         }
         if let Some(s) = self.strip.as_mut() {
             s.paint(cx.overlay, cx.presenter, outcome.strip_hover.and_then(|uv| strip::row_at(uv[1])), now);
@@ -873,6 +894,15 @@ const STOPPING: std::time::Duration = std::time::Duration::from_secs(5);
 /// Whether "Stop translating" shows: translation reads an uncovered view (`translating`), N4N0's menu is not open (in the
 /// play space or on the avatar's screen), SteamVR's dashboard is not up, no menu of N4N0's hangs in the play space, and it
 /// was not just pressed.
+/// How often the service hears that a first-person video's capsule shows: well inside its 1.5 s (`RecordingControl::visible`).
+const REC_BEAT: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// A first-person video recording in the headset, to say at the top of the view: its session and seconds (batch 1214).
+pub fn recording_shown(video: &crate::state::VideoRecStatus) -> Option<(u64, u64)> {
+    (video.first_person && video.from_vr && matches!(video.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording))
+        .then_some((video.session, video.seconds))
+}
+
 pub fn stop_shown(translating: bool, menu_open: bool, dashboard: bool, menu_shown: bool, just_pressed: bool) -> bool {
     translating && !menu_open && !dashboard && !menu_shown && !just_pressed
 }
@@ -923,6 +953,31 @@ mod tests {
 
     /// Batch 1213: "Stop translating" shows only while translation reads an uncovered view, never with a menu of N4N0's
     /// open or hanging in the play space, SteamVR's dashboard up, or just after its own press.
+    /// Batch 1214: a first-person video recording in the headset is said at the top of the view (its time and Stop) while it starts
+    /// and records, whatever menu is up; not a video of VRChat's camera (its tile says that), not one shown on the desktop.
+    #[test]
+    fn a_first_person_video_in_the_headset_is_said_by_the_capsule() {
+        use crate::state::{VideoRecState, VideoRecStatus};
+        let fpv = |state| VideoRecStatus { session: 9, seconds: 4, first_person: true, from_vr: true, state, ..Default::default() };
+        assert_eq!(recording_shown(&fpv(VideoRecState::Starting)), Some((9, 4)));
+        assert_eq!(recording_shown(&fpv(VideoRecState::Recording)), Some((9, 4)));
+        assert_eq!(recording_shown(&fpv(VideoRecState::Stopping)), None, "saving: nothing more to stop");
+        assert_eq!(recording_shown(&fpv(VideoRecState::Idle)), None);
+        assert_eq!(recording_shown(&VideoRecStatus { first_person: false, ..fpv(VideoRecState::Recording) }), None, "VRChat's camera's video: its tile");
+        assert_eq!(recording_shown(&VideoRecStatus { from_vr: false, ..fpv(VideoRecState::Recording) }), None, "on a screen: the badge");
+        // Its face paints in every language without a panic (the words fitted to the capsule).
+        for lang in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(lang, || {
+                let ctx = egui::Context::default();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let p = ui.painter();
+                    stop::paint_face(p, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(440.0, 96.0)), false, stop::Face::Recording { seconds: 3725 });
+                });
+                out.textures_delta.clear();
+            });
+        }
+    }
+
     #[test]
     fn stop_translating_shows_only_while_translating_with_no_menu_up() {
         assert!(stop_shown(true, false, false, false, false));

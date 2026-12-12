@@ -5113,7 +5113,8 @@ fn pages_painted_on_the_loop_never_start_the_page_worker() {
         person.panels.stage.async_pages = worker;
         person.around = Some(Around::QuickMenu);
         person.turns(3);
-        for page in [Action::All, Action::Pictures, Action::Settings, Action::All] {
+        // Settings is a tile of All tools.
+        for page in [Action::All, Action::Pictures, Action::All, Action::Settings] {
             person.press(page);
             person.turns(6);
         }

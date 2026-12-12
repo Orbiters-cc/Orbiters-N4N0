@@ -42,23 +42,59 @@ pub fn roots() -> Option<&'static Roots> {
     }
 }
 
+/// Whether a test process `pid` is still running (used to reap dead `orbiters-tests-<pid>` scratch folders promptly
+/// instead of letting gigabytes accumulate on C: for 24 hours).
+#[cfg(all(windows, any(test, feature = "test-support")))]
+fn test_pid_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain read-only process liveness probe; handle is closed immediately.
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code).is_ok();
+        let _ = CloseHandle(h);
+        ok && code == STILL_ACTIVE.0 as u32
+    }
+}
+
 /// Test builds: this process's own folders under the system's temporary folder (`orbiters-tests-<pid>`), made at the
-/// first ask. Folders of earlier test processes older than a day are removed then.
+/// first ask. Folders of earlier test processes that have exited (or are older than a day) are removed then.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_roots() -> &'static Roots {
     static TEST: OnceLock<Roots> = OnceLock::new();
     TEST.get_or_init(|| {
         let temp = std::env::temp_dir();
+        let my_pid = std::process::id();
         if let Ok(entries) = std::fs::read_dir(&temp) {
             let day = std::time::Duration::from_secs(24 * 3600);
             for e in entries.flatten() {
+                let name = e.file_name();
+                let Some(rest) = name.to_string_lossy().strip_prefix("orbiters-tests-").map(str::to_string) else {
+                    continue;
+                };
+                let dead = rest.parse::<u32>().ok().is_some_and(|pid| {
+                    if pid == my_pid {
+                        return false;
+                    }
+                    #[cfg(windows)]
+                    {
+                        !test_pid_alive(pid)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        false
+                    }
+                });
                 let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > day);
-                if old && e.file_name().to_string_lossy().starts_with("orbiters-tests-") {
+                if dead || old {
                     let _ = std::fs::remove_dir_all(e.path());
                 }
             }
         }
-        let root = temp.join(format!("orbiters-tests-{}", std::process::id()));
+        let root = temp.join(format!("orbiters-tests-{my_pid}"));
         let roots = Roots { config: root.join("config"), local_data: root.join("local"), cache: root.join("cache"), documents: root.join("documents") };
         for dir in [&roots.config, &roots.local_data, &roots.cache, &roots.documents] {
             let _ = std::fs::create_dir_all(dir);

@@ -22,6 +22,7 @@ orbiters-home = { workspace = true }
 qrcode = { version = "0.14", default-features = false }
 orbiters-version = { workspace = true }
 orbiters-i18n = { workspace = true }
+orbiters-i18n-catalogs = { workspace = true }
 orbiters-projects = { workspace = true }
 orbiters-core = { workspace = true }
 orbiters-addon = { workspace = true, features = ["package"] }
@@ -32,7 +33,9 @@ orbiters-sound = { workspace = true }
 orbiters-n4n0-core = { workspace = true }
 orbiters-n4n0 = { workspace = true }
 orbiters-update = { workspace = true, features = ["net"] }
-orbiters-reconstruct = { workspace = true }
+# Taken without its default `catalogs` feature (which only the standalone reconstruct binary needs) so catalog JSON
+# edits do not recompile the reconstruction library during desktop builds.
+orbiters-reconstruct = { path = "../orbiters-reconstruct", default-features = false }
 orbiters-translate = { workspace = true }
 # My devices: the device key, the sync key and the encrypted mailbox (controller/devices.rs).
 orbiters-sync = { workspace = true }

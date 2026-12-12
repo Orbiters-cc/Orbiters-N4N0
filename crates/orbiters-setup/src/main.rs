@@ -149,6 +149,7 @@ fn test_load(running: Option<PathBuf>) {
 
 #[cfg(windows)]
 fn main() {
+    orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS);
     let raw: Vec<String> = std::env::args().skip(1).collect();
     // A test's sandbox (`ORBITERS_SETUP_SANDBOX`): its private registry before anything reads one.
     if let Err(e) = system::enter_sandbox() {

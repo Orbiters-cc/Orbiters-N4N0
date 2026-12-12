@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 orbiters-i18n = { workspace = true }
+orbiters-i18n-catalogs = { workspace = true }
 # net: the feed's channel policy, whose default channel the welcome page preselects (CHANNELS.md, batch 1203).
 orbiters-update = { workspace = true, features = ["payload", "net"] }
 # SteamVR's start of the app (its application manifest), set while SteamVR runs.

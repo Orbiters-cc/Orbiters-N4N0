@@ -787,6 +787,8 @@ fn vrchat(args: &[String]) -> anyhow::Result<()> {
 fn main() {
     // The release's version, for the libraries too (orbiters-version says why it is given here).
     orbiters_version::set(env!("ORBITERS_VERSION"));
+    #[cfg(feature = "catalogs")]
+    orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS);
     // Its messages read as the window it reports to does.
     orbiters_core::settings::Settings::speak_saved_language();
     orbiters_core::panic_log::install();

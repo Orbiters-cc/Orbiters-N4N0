@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 orbiters-core = { workspace = true }
+orbiters-i18n = { workspace = true }
+orbiters-i18n-catalogs = { workspace = true }
 orbiters-n4n0 = { workspace = true }
 orbiters-n4n0-core = { workspace = true }
 serde = { workspace = true }

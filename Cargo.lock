@@ -5414,6 +5414,7 @@ dependencies = [
  "log",
  "orbiters-core",
  "orbiters-i18n",
+ "orbiters-i18n-catalogs",
  "orbiters-sound",
  "orbiters-version",
  "rtc",
@@ -5434,6 +5435,7 @@ dependencies = [
  "orbiters-contracts",
  "orbiters-core",
  "orbiters-i18n",
+ "orbiters-i18n-catalogs",
  "orbiters-openvr",
  "orbiters-spout",
  "orbiters-version",
@@ -5520,6 +5522,7 @@ dependencies = [
  "orbiters-core",
  "orbiters-home",
  "orbiters-i18n",
+ "orbiters-i18n-catalogs",
  "orbiters-link",
  "orbiters-n4n0",
  "orbiters-n4n0-core",
@@ -5593,8 +5596,13 @@ dependencies = [
 name = "orbiters-i18n"
 version = "0.3.12"
 dependencies = [
+ "orbiters-i18n-catalogs",
  "serde_json",
 ]
+
+[[package]]
+name = "orbiters-i18n-catalogs"
+version = "0.3.12"
 
 [[package]]
 name = "orbiters-link"
@@ -5659,6 +5667,8 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "orbiters-core",
+ "orbiters-i18n",
+ "orbiters-i18n-catalogs",
  "orbiters-n4n0",
  "orbiters-n4n0-core",
  "rosc",
@@ -5766,6 +5776,7 @@ dependencies = [
  "orbiters-contracts",
  "orbiters-core",
  "orbiters-i18n",
+ "orbiters-i18n-catalogs",
  "orbiters-openvr",
  "orbiters-version",
  "ort",
@@ -5790,6 +5801,7 @@ dependencies = [
  "orbiters-booster",
  "orbiters-home",
  "orbiters-i18n",
+ "orbiters-i18n-catalogs",
  "orbiters-openvr",
  "orbiters-smooth",
  "orbiters-ui",
@@ -5951,6 +5963,7 @@ dependencies = [
  "orbiters-audio",
  "orbiters-core",
  "orbiters-i18n",
+ "orbiters-i18n-catalogs",
  "orbiters-n4n0-core",
  "orbiters-version",
  "serde",

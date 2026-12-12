@@ -5,7 +5,7 @@
 #[path = "scan/mod.rs"]
 mod scan;
 
-use orbiters_i18n::{placeholders, Language, CATALOGS};
+use orbiters_i18n::{placeholders, Language};
 use scan::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -20,15 +20,20 @@ fn areas() -> Vec<std::path::PathBuf> {
     areas
 }
 
-/// Each language's texts as `(area, English, translation)`.
+/// Each language's texts as `(area, English, translation)`, read directly from `catalog/<area>/<tag>.json` so editing
+/// a catalog does not recompile the test binary either.
 fn entries(language: Language) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    for (area, tag, json) in CATALOGS.iter().filter(|c| c.1 == language.tag()) {
-        let value: serde_json::Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{area}/{tag}.json is not JSON: {e}"));
+    let tag = language.tag();
+    for area_path in areas() {
+        let area = area_path.file_name().unwrap().to_string_lossy().to_string();
+        let file = area_path.join(format!("{tag}.json"));
+        let Ok(json) = std::fs::read_to_string(&file) else { continue };
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{area}/{tag}.json is not JSON: {e}"));
         let serde_json::Value::Object(map) = value else { panic!("{area}/{tag}.json is not an object") };
         for (english, translated) in map {
             let serde_json::Value::String(translated) = translated else { panic!("{area}/{tag}.json: {english:?} is not a string") };
-            out.push((area.to_string(), english, translated));
+            out.push((area.clone(), english, translated));
         }
     }
     out

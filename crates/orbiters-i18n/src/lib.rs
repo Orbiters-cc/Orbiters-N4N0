@@ -121,8 +121,20 @@ pub fn in_language<R>(language: Language, f: impl FnOnce() -> R) -> R {
     out
 }
 
-/// The catalogs built in: (area, language tag, its JSON).
-pub const CATALOGS: &[(&str, &str, &str)] = include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
+/// The catalogs built in when the `embedded` feature is enabled: (area, language tag, its JSON).
+#[cfg(feature = "embedded")]
+pub const CATALOGS: &[(&str, &str, &str)] = orbiters_i18n_catalogs::CATALOGS;
+
+/// Built-in catalogs given by a binary at start (`orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS)`).
+pub type Builtin = &'static [(&'static str, &'static str, &'static str)];
+
+static BUILTIN: OnceLock<Builtin> = OnceLock::new();
+
+/// Registers the workspace's embedded translation catalogs once at program start, before any text is translated.
+/// Shipped binaries pass `orbiters_i18n_catalogs::CATALOGS` here so workspace libraries do not rebuild on catalog edits.
+pub fn set_catalogs(catalogs: Builtin) {
+    let _ = BUILTIN.set(catalogs);
+}
 
 /// A program's own catalogs, beside those built in here: (language tag, its JSON).
 pub type Own = &'static [(&'static str, &'static str)];
@@ -133,6 +145,48 @@ static OWN: OnceLock<Own> = OnceLock::new();
 /// anything is said.
 pub fn add(own: Own) {
     let _ = OWN.set(own);
+}
+
+/// Finds `crates/orbiters-i18n/catalog` on disk when running a workspace test binary without `main()` having called
+/// [`set_catalogs`]. Uses runtime directory walks only (never compile-time paths) so the compiled crate stays identical
+/// across worktrees.
+fn disk_catalog_dir() -> Option<std::path::PathBuf> {
+    let mut seeds = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        seeds.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            seeds.push(dir.to_path_buf());
+        }
+    }
+    for seed in seeds {
+        for dir in seed.ancestors() {
+            let direct = dir.join("catalog");
+            if direct.is_dir() && dir.file_name().is_some_and(|n| n == "orbiters-i18n") {
+                return Some(direct);
+            }
+            let nested = dir.join("crates").join("orbiters-i18n").join("catalog");
+            if nested.is_dir() {
+                return Some(nested);
+            }
+        }
+    }
+    None
+}
+
+fn load_json_into(table: &mut HashMap<&'static str, &'static str>, tag: &str, json: &str) {
+    let Ok(serde_json::Value::Object(entries)) = serde_json::from_str::<serde_json::Value>(json) else {
+        eprintln!("translations for {tag} could not be read");
+        return;
+    };
+    for (english, translated) in entries {
+        if let serde_json::Value::String(translated) = translated {
+            if !translated.is_empty() {
+                table.insert(&*Box::leak(english.into_boxed_str()), &*Box::leak(translated.into_boxed_str()));
+            }
+        }
+    }
 }
 
 static TABLES: [OnceLock<HashMap<&'static str, &'static str>>; 5] = [const { OnceLock::new() }; 5];
@@ -150,20 +204,32 @@ fn table(language: Language) -> Option<&'static HashMap<&'static str, &'static s
     }
     Some(TABLES[language as usize].get_or_init(|| {
         let mut table = HashMap::new();
-        let own = OWN.get().copied().unwrap_or_default().iter();
-        let all = CATALOGS.iter().map(|(_, tag, json)| (*tag, *json)).chain(own.copied());
-        for (tag, json) in all.filter(|c| c.0 == language.tag()) {
-            let Ok(serde_json::Value::Object(entries)) = serde_json::from_str::<serde_json::Value>(json) else {
-                eprintln!("translations for {tag} could not be read");
-                continue;
-            };
-            for (english, translated) in entries {
-                if let serde_json::Value::String(translated) = translated {
-                    if !translated.is_empty() {
-                        table.insert(&*Box::leak(english.into_boxed_str()), &*Box::leak(translated.into_boxed_str()));
-                    }
+        let builtin: Option<Builtin> = BUILTIN.get().copied().or_else(|| {
+            #[cfg(feature = "embedded")]
+            {
+                Some(CATALOGS)
+            }
+            #[cfg(not(feature = "embedded"))]
+            {
+                None
+            }
+        });
+        if let Some(catalogs) = builtin {
+            for (_, tag, json) in catalogs.iter().filter(|c| c.1 == language.tag()) {
+                load_json_into(&mut table, tag, json);
+            }
+        } else if let Some(root) = disk_catalog_dir() {
+            let mut areas: Vec<_> = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            areas.sort();
+            let file_name = format!("{}.json", language.tag());
+            for area in areas {
+                if let Ok(json) = std::fs::read_to_string(area.join(&file_name)) {
+                    load_json_into(&mut table, language.tag(), &json);
                 }
             }
+        }
+        for (tag, json) in OWN.get().copied().unwrap_or_default().iter().filter(|c| c.0 == language.tag()) {
+            load_json_into(&mut table, tag, json);
         }
         table
     }))

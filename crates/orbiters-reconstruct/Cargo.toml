@@ -9,9 +9,16 @@ publish.workspace = true
 name = "orbiters-reconstruct"
 path = "src/main.rs"
 
+[features]
+# Kept on by default for the worker binary (`cargo build -p orbiters-reconstruct`), off when orbiters-desktop takes
+# this crate as a library so editing a catalog JSON does not recompile the library.
+default = ["catalogs"]
+catalogs = ["dep:orbiters-i18n-catalogs"]
+
 [dependencies]
 orbiters-version = { workspace = true }
 orbiters-i18n = { workspace = true }
+orbiters-i18n-catalogs = { workspace = true, optional = true }
 orbiters-core = { workspace = true }
 orbiters-contracts = { workspace = true }
 orbiters-openvr = { workspace = true }

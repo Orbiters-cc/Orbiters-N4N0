@@ -1,0 +1,20 @@
+{
+  "from {first} to {last}": "{first}〜{last}",
+  "Needs {size} free on this drive": "このドライブに {size} の空きが必要です",
+  "Waiting for the import before it…": "前のインポートを待っています…",
+  "{count} friend's activity": "{count} 人のフレンドのアクティビティ",
+  "{count} friends' activity": "{count} 人のフレンドのアクティビティ",
+  "{count} visit": "訪問{count}回",
+  "{count} visits": "訪問{count}回",
+  "Imported {what} and {visits}, {span}": "{what}と{visits}をインポートしました（{span}）",
+  "Imported {what} and {visits}": "{what}と{visits}をインポートしました",
+  "Stopped: it needs {size} free on this drive": "停止しました：このドライブに {size} の空きが必要です",
+  "Stopped: its database could not be read. Close it, then try again": "停止しました：データベースを読み込めませんでした。アプリを閉じてから、もう一度お試しください",
+  "Stopped: the history could not be written. Try again": "停止しました：履歴を保存できませんでした。もう一度お試しください",
+  "{app} imported": "{app} をインポートしました",
+  "Import from {app}": "{app} からインポート",
+  "Import database": "データベースをインポート",
+  "Importing… {percent}% · {done} of {total} records": "インポート中… {percent}% · {total} 件中 {done} 件",
+  "{what} and {visits}, {span}": "{what}と{visits}（{span}）",
+  "{what} and {visits}": "{what}と{visits}"
+}

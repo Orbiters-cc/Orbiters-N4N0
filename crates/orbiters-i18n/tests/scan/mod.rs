@@ -1,7 +1,7 @@
 //! Reads Rust sources for the text a person sees. Shared by `tests/coverage.rs` and `examples/i18n_scan.rs`.
 //!
 //! A text is found in two steps. First where it is: inside [`NOT_SHOWN`] calls (logs, errors for developers, paths, ids), in attributes, comments
-//! and tests it is not read at all; inside `tr`, `tr_ctx`, `tr_n`, `tr!` or `mark` it is a key. Then what it looks like ([`looks_like_text`]): file names, paths,
+//! and tests it is not read at all; inside `tr`, `tr_ctx`, `tr_n`, `tr_n_grouped`, `tr!` or `mark` it is a key. Then what it looks like ([`looks_like_text`]): file names, paths,
 //! identifiers and constants are not text. What is left is what a person would read, not yet translated.
 //!
 //! A line that has text no person sees, which this cannot tell, ends with `// i18n: not shown`. Whole names that are never translated are in [`NAMES`].
@@ -38,7 +38,7 @@ pub const NAMES: &[&str] = &[
 pub struct Literal {
     pub line: usize,
     pub text: String,
-    /// `tr`, `tr_ctx`, `tr_n`, `tr!` or `mark` holds it.
+    /// `tr`, `tr_ctx`, `tr_n`, `tr_n_grouped`, `tr!` or `mark` holds it.
     pub key: bool,
     /// In a `tr_ctx`, whose text is looked up under its context: not a key on its own.
     pub context: bool,
@@ -263,7 +263,7 @@ pub fn literals(source: &str) -> Vec<Literal> {
     out
 }
 
-const KEY_CALLS: &[&str] = &["tr", "tr!", "tr_ctx", "tr_n", "tr_latin", "mark"];
+const KEY_CALLS: &[&str] = &["tr", "tr!", "tr_ctx", "tr_n", "tr_n_grouped", "tr_latin", "mark"];
 
 fn is_call(name: &str, list: &[&str]) -> bool {
     let last = name.rsplit("::").next().unwrap_or(name);

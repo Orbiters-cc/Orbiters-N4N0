@@ -67,6 +67,7 @@ pub mod shared_view;
 pub mod shares;
 pub mod slice;
 pub mod my_history;
+pub mod history_import;
 pub mod history_store;
 pub mod presence_history;
 pub mod social;

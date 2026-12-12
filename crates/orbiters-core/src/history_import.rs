@@ -1,0 +1,463 @@
+//! Home's "Import database" (batch 1214, owner: "auto-detect if the user has VRCX, VRCNext or VRCX-0 … show an 'Import
+//! database' card for each of them"): one press puts what a recorder kept on this computer into the account's own history
+//! ([`crate::history_store`]), after which the app never opens that recorder's database again for what was imported. Its
+//! folder is still looked at, so that a database that grew a lot since is offered again.
+//!
+//! What is imported, for the account the app follows (VRCX's tables of that account, VRCX-0's rows of its owner, VRCNext's
+//! file of that account), each row tagged with the recorder it came from:
+//! - friends' online time and when the recorder watched (the activity heatmap): [`crate::presence_history`]'s readers;
+//! - the owner's visits, time with people, videos played, avatars worn and favourite worlds (N4N0's answers about the
+//!   owner's own history): [`crate::my_history`]'s readers;
+//! - where each person was seen, and the instances shared with them (Social's history of a person): [`crate::social`]'s;
+//! - the avatars worn with what the recorders knew of them (Public Avatars' "You wore"): [`crate::avatar_history`]'s.
+//!
+//! The same readers the app used on the recorders' files read them once here, so what a feature shows after an import is
+//! what it showed before (tests compare both). Two recorders' copies of the same row are kept once (VRCX-0 continues
+//! VRCX's database: most rows are the same), each recorder's bit set on it. Writing is in transactions of [`BATCH`] rows;
+//! the count done is kept with each, so that a stopped import goes on where it was; writing a row twice changes nothing.
+//! Never sent anywhere; the recorder's database is opened read only (or copied, with room, when its app holds it).
+
+use crate::avatar_search::PublicAvatar;
+use crate::history_store::{self as hs, Source};
+use crate::my_history as mh;
+use crate::presence_history as ph;
+use crate::social;
+use crate::vrchat_accounts;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Rows written in one transaction.
+pub const BATCH: usize = 5_000;
+/// A database offered again after its import once it is this much larger (a quarter more).
+pub const GREW_NOTABLY: f64 = 1.25;
+/// Free space kept on the history's drive beyond what an import may write (AGENTS.md: never fill a disk).
+pub const KEEP_FREE: u64 = 1 << 30;
+
+/// A recorder's bit in a row's `source_mask`.
+pub fn bit(src: Source) -> i64 {
+    1 << src as i64
+}
+
+fn mh_source(src: Source) -> mh::Source {
+    match src {
+        Source::Vrcx => mh::Source::Vrcx,
+        Source::Vrcx0 => mh::Source::Vrcx0,
+        Source::Vrcnext => mh::Source::VrcNext,
+        Source::N4n0 => mh::Source::App,
+    }
+}
+
+fn seen_of(src: Source) -> social::Seen {
+    match src {
+        Source::Vrcx => social::Seen::Vrcx,
+        Source::Vrcx0 => social::Seen::Vrcx0,
+        _ => social::Seen::VrcNext,
+    }
+}
+
+/// The recorder's name as its app says it.
+pub fn app_name(src: Source) -> &'static str {
+    match src {
+        Source::Vrcx => "VRCX",       // i18n: not shown (an app's name)
+        Source::Vrcx0 => "VRCX-0",    // i18n: not shown (an app's name)
+        Source::Vrcnext => "VRCNext", // i18n: not shown (an app's name)
+        Source::N4n0 => "Orbiters - N4N0", // i18n: not shown (an app's name)
+    }
+}
+
+/// What a recorder's database holds, said on its card before anything is imported.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preview {
+    /// Unix seconds of its first and last row (0: none).
+    pub first_at: i64,
+    pub last_at: i64,
+    /// Friends it saw come and go.
+    pub people: u64,
+    /// The owner's visits of worlds (as many as the import brings).
+    pub visits: u64,
+    /// Rows of the tables imported.
+    pub rows: u64,
+    /// The database's size with its write-ahead log.
+    pub bytes: u64,
+}
+
+/// What an import put in the store: kept in `meta`, said on the card when it is done.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Imported {
+    /// When it finished (Unix seconds).
+    pub at: i64,
+    pub first_at: i64,
+    pub last_at: i64,
+    /// Friends whose online time came in.
+    pub people: u64,
+    /// The owner's visits of worlds.
+    pub visits: u64,
+    /// Rows read from the recorder (all kinds).
+    pub rows: u64,
+    /// The recorder's database size then: offered again once it grew [`GREW_NOTABLY`].
+    pub bytes: u64,
+    pub millis: u64,
+}
+
+/// Why an import stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// Not enough free space: the bytes it needs on the history's drive.
+    NoRoom(u64),
+    /// Its database could not be opened (or copied: the reason).
+    Unreadable(&'static str),
+    /// The history could not be written.
+    Store,
+    /// Asked to stop (the app quits): what was written stays, the next import goes on from there.
+    Stopped,
+}
+
+/// A database's size with its write-ahead log.
+pub fn size_with_wal(path: &Path) -> u64 {
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    [path.to_path_buf(), std::path::PathBuf::from(wal)].iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum()
+}
+
+fn scalar(db: &Connection, sql: &str) -> Option<i64> {
+    db.query_row(sql, [], |r| r.get::<_, Option<i64>>(0)).ok().flatten()
+}
+
+fn text_at(db: &Connection, sql: &str) -> Option<i64> {
+    db.query_row(sql, [], |r| r.get::<_, Option<String>>(0)).ok().flatten().and_then(|t| crate::launcher_feed::seconds(&t))
+}
+
+/// What the database at `path` holds for `account`: a few counts and its first and last rows (no table is read through).
+pub fn preview(src: Source, path: &Path, account: &str) -> Option<Preview> {
+    let db = vrchat_accounts::open_in_place(path).or_else(|| vrchat_accounts::open_copy_with_room(path).ok())?;
+    let mut p = Preview { bytes: size_with_wal(path), ..Preview::default() };
+    let mut times = Vec::new();
+    match src {
+        Source::Vrcnext => {
+            p.people = scalar(&db, "SELECT COUNT(DISTINCT friend_id) FROM friend_events WHERE type IN ('friend_online', 'friend_offline')").unwrap_or(0) as u64; // i18n: not shown (SQL)
+            p.visits = scalar(&db, "SELECT COUNT(*) FROM events WHERE type = 'instance_join'").unwrap_or(0) as u64; // i18n: not shown (SQL)
+            for table in ["friend_events", "events", "event_players"] {
+                p.rows += scalar(&db, &format!("SELECT COUNT(*) FROM {table}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
+            }
+            times.extend(text_at(&db, "SELECT timestamp FROM friend_events ORDER BY rowid LIMIT 1")); // i18n: not shown (SQL)
+            times.extend(text_at(&db, "SELECT timestamp FROM events ORDER BY rowid LIMIT 1")); // i18n: not shown (SQL)
+            times.extend(text_at(&db, "SELECT timestamp FROM friend_events ORDER BY rowid DESC LIMIT 1")); // i18n: not shown (SQL)
+            times.extend(text_at(&db, "SELECT timestamp FROM events ORDER BY rowid DESC LIMIT 1")); // i18n: not shown (SQL)
+        }
+        _ => {
+            let prefix = vrchat_accounts::vrcx_table_prefix(account);
+            if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return None;
+            }
+            let feed = format!("\"{prefix}_feed_online_offline\"");
+            p.people = scalar(&db, &format!("SELECT COUNT(DISTINCT user_id) FROM {feed}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
+            // The owner's own visits: VRCX-0 keeps several accounts' in one table (`owner_id`), as `my_history` reads them.
+            // Only stays in a world, as the import keeps them (not the rows of travelling or of being offline).
+            let owner = if vrchat_accounts::table_has_column(&db, "gamelog_location", "owner_id") {
+                match vrchat_accounts::vrcx_owner_row_id(&db, account) {
+                    Some(id) => format!(" AND owner_id IN (0, {id})"), // i18n: not shown (SQL)
+                    None => " AND owner_id = 0".to_string(), // i18n: not shown (SQL)
+                }
+            } else {
+                String::new()
+            };
+            p.visits = scalar(&db, &format!("SELECT COUNT(*) FROM gamelog_location WHERE world_id LIKE 'wrld_%'{owner}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
+            for table in [feed.clone(), format!("\"{prefix}_feed_gps\""), "gamelog_location".into(), "gamelog_join_leave".into()] {
+                p.rows += scalar(&db, &format!("SELECT COUNT(*) FROM {table}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
+            }
+            for table in [feed, "gamelog_location".into()] {
+                times.extend(text_at(&db, &format!("SELECT created_at FROM {table} ORDER BY id LIMIT 1"))); // i18n: not shown (SQL)
+                times.extend(text_at(&db, &format!("SELECT created_at FROM {table} ORDER BY id DESC LIMIT 1"))); // i18n: not shown (SQL)
+            }
+        }
+    }
+    p.first_at = times.iter().copied().min().unwrap_or(0);
+    p.last_at = times.iter().copied().max().unwrap_or(0);
+    Some(p)
+}
+
+/// The free space an import of a database of `bytes` wants on the history's drive: what it may write (with the
+/// write-ahead log; a quarter of the recorder's database is far above the tenth measured) and [`KEEP_FREE`] kept.
+pub fn needed(bytes: u64) -> u64 {
+    bytes / 4 + KEEP_FREE
+}
+
+/// What was imported from `src` into this history, if it was.
+pub fn imported(conn: &Connection, src: Source) -> Option<Imported> {
+    hs::meta(conn, &format!("imported:{}", src.key())).and_then(|v| serde_json::from_str(&v).ok())
+}
+
+/// Whether `src`'s database (now `bytes` large) is to be offered: never imported, or grown a lot since.
+pub fn to_offer(conn: &Connection, src: Source, bytes: u64) -> bool {
+    imported(conn, src).is_none_or(|i| bytes as f64 > i.bytes as f64 * GREW_NOTABLY)
+}
+
+/// One kind of row to write, in the order an import writes them (its count done is kept: a stopped import resumes).
+enum Row {
+    Stay(mh::Stay),
+    Met(mh::Met),
+    Watched(mh::Watched),
+    Wore(mh::Wore),
+    Favorite(mh::Favorite),
+    Place(String, social::Visit),
+    Avatar(i64, PublicAvatar),
+    AvatarDetails(PublicAvatar),
+}
+
+/// Everything read from one recorder for one account.
+struct Read {
+    presence: ph::ExternalAll,
+    rows: Vec<Row>,
+}
+
+fn read(db: &Connection, src: Source, account: &str, now: i64) -> Read {
+    let prefix = vrchat_accounts::vrcx_table_prefix(account);
+    let presence = match src {
+        Source::Vrcnext => ph::derive_vrcnext_all(db, now),
+        _ => ph::derive_vrcx_all(db, Some(account), &prefix, now),
+    };
+    let part = match src {
+        Source::Vrcnext => mh::vrcnext(db, 0),
+        _ => mh::vrcx_for(db, mh_source(src), Some(account), Some(&prefix), 0),
+    };
+    let places = match src {
+        Source::Vrcnext => social::vrcnext_places_all(db),
+        _ => social::vrcx_places_all(db, Some(account), &prefix, seen_of(src)),
+    };
+    let (worn, details) = match src {
+        Source::Vrcnext => (Vec::new(), crate::avatar_history::vrcnext_all(db)),
+        _ => (crate::avatar_history::vrcx_all(db, account, app_name(src)), Vec::new()),
+    };
+    let mut rows = Vec::new();
+    rows.extend(part.stays.into_iter().map(Row::Stay));
+    rows.extend(part.met.into_iter().map(Row::Met));
+    rows.extend(part.watched.into_iter().map(Row::Watched));
+    rows.extend(part.worn.into_iter().map(Row::Wore));
+    rows.extend(part.favorites.into_iter().map(Row::Favorite));
+    rows.extend(places.into_iter().map(|(p, v)| Row::Place(p, v)));
+    rows.extend(worn.into_iter().map(|(at, a)| Row::Avatar(at, a)));
+    rows.extend(details.into_iter().map(Row::AvatarDetails));
+    Read { presence, rows }
+}
+
+fn put(tx: &rusqlite::Transaction<'_>, row: &Row, b: i64, src: Source) -> rusqlite::Result<()> {
+    // A second recorder's copy of a row sets its bit; a name a first copy lacked is filled in.
+    match row {
+        Row::Stay(s) => tx.prepare_cached(
+            "INSERT INTO stays (world, start_at, seconds, name, source_mask) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (start_at, world, seconds) DO UPDATE SET source_mask = source_mask | excluded.source_mask, name = CASE WHEN name = '' THEN excluded.name ELSE name END", // i18n: not shown (SQL)
+        )?.execute(params![s.world_id, s.start, s.seconds.unwrap_or(-1), s.world, b]).map(drop),
+        Row::Met(m) => {
+            let user = hs::user_idx(tx, &m.user_id)?;
+            tx.prepare_cached(
+                "INSERT INTO met (user_idx, start_at, seconds, name, source_mask) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (user_idx, start_at, seconds) DO UPDATE SET source_mask = source_mask | excluded.source_mask, name = CASE WHEN name = '' THEN excluded.name ELSE name END", // i18n: not shown (SQL)
+            )?.execute(params![user, m.start, m.seconds, m.name, b]).map(drop)
+        }
+        Row::Watched(w) => tx.prepare_cached(
+            "INSERT INTO watched (at, url, title, world, source_mask) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (at, url) DO UPDATE SET source_mask = source_mask | excluded.source_mask, title = CASE WHEN title = '' THEN excluded.title ELSE title END, world = CASE WHEN world = '' THEN excluded.world ELSE world END", // i18n: not shown (SQL)
+        )?.execute(params![w.at, w.url, w.title, w.world, b]).map(drop),
+        Row::Wore(w) => tx.prepare_cached(
+            "INSERT INTO worn (avatar, at, seconds, name, source_mask) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (avatar, at) DO UPDATE SET source_mask = source_mask | excluded.source_mask, name = CASE WHEN name = '' THEN excluded.name ELSE name END, seconds = max(seconds, excluded.seconds)", // i18n: not shown (SQL)
+        )?.execute(params![w.avatar_id, w.at, w.seconds.unwrap_or(-1), w.name, b]).map(drop),
+        Row::Favorite(f) => tx.prepare_cached(
+            "INSERT INTO favorites (world, list, name, source_mask) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (world, list) DO UPDATE SET source_mask = source_mask | excluded.source_mask, name = CASE WHEN name = '' THEN excluded.name ELSE name END", // i18n: not shown (SQL)
+        )?.execute(params![f.world_id, f.list, f.world, b]).map(drop),
+        Row::Place(person, v) => {
+            let user = hs::user_idx(tx, person)?;
+            tx.prepare_cached(
+                "INSERT INTO places (user_idx, at, together, location, world_name, source_mask) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (user_idx, at, together, location) DO UPDATE SET source_mask = source_mask | excluded.source_mask", // i18n: not shown (SQL)
+            )?.execute(params![user, v.at, v.together, format!("{}:{}", v.place.world_id, v.place.instance_id), v.place.world_name, b]).map(drop)
+        }
+        Row::Avatar(at, a) => put_avatar(tx, src, 0, *at, a),
+        Row::AvatarDetails(a) => put_avatar(tx, src, 1, 0, a),
+    }
+}
+
+fn put_avatar(tx: &rusqlite::Transaction<'_>, src: Source, kind: i64, at: i64, a: &PublicAvatar) -> rusqlite::Result<()> {
+    let data = serde_json::to_string(a).unwrap_or_default();
+    tx.prepare_cached(
+        "INSERT INTO avatars (id, source, kind, at, data) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id, source, kind) DO UPDATE SET at = max(at, excluded.at), data = excluded.data", // i18n: not shown (SQL)
+    )?
+    .execute(params![a.id, src as i64, kind, at, data])
+    .map(drop)
+}
+
+/// Whether an import of `src` was stopped part way (the app quit): it goes on by itself at the next start.
+pub fn unfinished(conn: &Connection, src: Source) -> bool {
+    hs::meta(conn, &format!("import_run:{}", src.key())).is_some_and(|v| !v.is_empty())
+}
+
+/// Imports `src`'s database at `path` for `account` into its history `conn`: everything the app's features read from it.
+/// `progress(done, total)` after each transaction; `stop` makes it leave between two (what was written stays).
+pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, now: i64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Imported, Failed> {
+    let t0 = std::time::Instant::now();
+    let bytes = size_with_wal(path);
+    let needed = needed(bytes);
+    let folder = conn.path().map(Path::new).and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+    if crate::disk::free_space(&folder).is_some_and(|free| free < needed) {
+        return Err(Failed::NoRoom(needed));
+    }
+    let db = match vrchat_accounts::open_in_place(path) {
+        Some(db) => db,
+        None => vrchat_accounts::open_copy_with_room(path).map_err(Failed::Unreadable)?,
+    };
+    let preview = preview_of(&db, src, account, bytes);
+    let got = read(&db, src, account, now);
+    drop(db);
+    if stop.load(Ordering::Relaxed) {
+        return Err(Failed::Stopped);
+    }
+    let total = got.rows.len() as u64 + 1;
+    // A run of the same database goes on from where it stopped; another starts again (writing twice changes nothing).
+    let sig = format!("{bytes}|{}", got.rows.len());
+    let run_key = format!("import_run:{}", src.key());
+    let mut done = hs::meta(conn, &run_key)
+        .and_then(|v| v.split_once(' ').filter(|(s, _)| *s == sig).and_then(|(_, d)| d.parse::<usize>().ok()))
+        .unwrap_or(0)
+        .min(got.rows.len());
+    if done == 0 {
+        hs::apply_external(conn, account, src, &got.presence, now).map_err(|_| Failed::Store)?;
+    }
+    progress(done as u64 + 1, total);
+    let b = bit(src);
+    while done < got.rows.len() {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Failed::Stopped);
+        }
+        let end = (done + BATCH).min(got.rows.len());
+        let tx = conn.transaction().map_err(|_| Failed::Store)?;
+        for row in &got.rows[done..end] {
+            put(&tx, row, b, src).map_err(|_| Failed::Store)?;
+        }
+        tx.execute("INSERT INTO meta (key, val) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET val = excluded.val", params![run_key, format!("{sig} {end}")]) // i18n: not shown (SQL)
+            .map_err(|_| Failed::Store)?;
+        tx.commit().map_err(|_| Failed::Store)?;
+        done = end;
+        progress(done as u64 + 1, total);
+    }
+    let visits = got.rows.iter().filter(|r| matches!(r, Row::Stay(_))).count() as u64;
+    let imported = Imported {
+        at: now,
+        first_at: preview.first_at,
+        last_at: preview.last_at,
+        people: got.presence.people.len() as u64,
+        visits,
+        rows: total - 1,
+        bytes,
+        millis: t0.elapsed().as_millis() as u64,
+    };
+    let tx = conn.transaction().map_err(|_| Failed::Store)?;
+    for (key, val) in [(format!("imported:{}", src.key()), serde_json::to_string(&imported).unwrap_or_default()), (run_key, String::new())] {
+        tx.execute("INSERT INTO meta (key, val) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET val = excluded.val", params![key, val]) // i18n: not shown (SQL)
+            .map_err(|_| Failed::Store)?;
+    }
+    tx.commit().map_err(|_| Failed::Store)?;
+    Ok(imported)
+}
+
+fn preview_of(db: &Connection, src: Source, account: &str, bytes: u64) -> Preview {
+    // The same counts as the card's, from the database already open.
+    let mut p = Preview { bytes, ..Preview::default() };
+    let at = |sql: &str| text_at(db, sql);
+    let times: Vec<i64> = match src {
+        Source::Vrcnext => [at("SELECT timestamp FROM friend_events ORDER BY rowid LIMIT 1"), at("SELECT timestamp FROM events ORDER BY rowid LIMIT 1"), at("SELECT timestamp FROM friend_events ORDER BY rowid DESC LIMIT 1"), at("SELECT timestamp FROM events ORDER BY rowid DESC LIMIT 1")] // i18n: not shown (SQL)
+            .into_iter()
+            .flatten()
+            .collect(),
+        _ => {
+            let prefix = vrchat_accounts::vrcx_table_prefix(account);
+            let feed = format!("\"{prefix}_feed_online_offline\"");
+            [feed, "gamelog_location".to_string()]
+                .iter()
+                .filter(|_| prefix.chars().all(|c| c.is_ascii_alphanumeric()))
+                .flat_map(|t| [at(&format!("SELECT created_at FROM {t} ORDER BY id LIMIT 1")), at(&format!("SELECT created_at FROM {t} ORDER BY id DESC LIMIT 1"))]) // i18n: not shown (SQL)
+                .flatten()
+                .collect()
+        }
+    };
+    p.first_at = times.iter().copied().min().unwrap_or(0);
+    p.last_at = times.iter().copied().max().unwrap_or(0);
+    p
+}
+
+/// What the history holds of `src` for the owner's own history ([`mh::read_local`] after an import), since `since`.
+pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
+    let b = bit(src);
+    let s = mh_source(src);
+    let mut part = mh::Part::default();
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, String>(i);
+    if let Ok(mut q) = conn.prepare("SELECT world, name, start_at, seconds FROM stays WHERE source_mask & ?1 AND start_at >= ?2") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Stay { world_id: text(r, 0)?, world: text(r, 1)?, start: r.get(2)?, seconds: Some(r.get::<_, i64>(3)?).filter(|v| *v >= 0), sources: vec![s] })) {
+            part.stays.extend(rows.flatten());
+        }
+    }
+    if let Ok(mut q) = conn.prepare("SELECT u.vrc_id, m.name, m.start_at, m.seconds FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source_mask & ?1 AND m.start_at >= ?2") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Met { user_id: text(r, 0)?, name: text(r, 1)?, start: r.get(2)?, seconds: r.get(3)?, source: s })) {
+            part.met.extend(rows.flatten());
+        }
+    }
+    if let Ok(mut q) = conn.prepare("SELECT at, url, title, world FROM watched WHERE source_mask & ?1 AND at >= ?2") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Watched { at: r.get(0)?, url: text(r, 1)?, title: text(r, 2)?, world: text(r, 3)? })) {
+            part.watched.extend(rows.flatten());
+        }
+    }
+    if let Ok(mut q) = conn.prepare("SELECT avatar, name, at, seconds FROM worn WHERE source_mask & ?1 AND at >= ?2") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Wore { avatar_id: text(r, 0)?, name: text(r, 1)?, at: r.get(2)?, seconds: Some(r.get::<_, i64>(3)?).filter(|v| *v >= 0), source: s })) {
+            part.worn.extend(rows.flatten());
+        }
+    }
+    if let Ok(mut q) = conn.prepare("SELECT world, name, list FROM favorites WHERE source_mask & ?1") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map(params![b], |r| Ok(mh::Favorite { world_id: text(r, 0)?, world: text(r, 1)?, list: text(r, 2)?, source: s })) {
+            part.favorites.extend(rows.flatten());
+        }
+    }
+    part
+}
+
+/// Where `person` was seen and the instances shared with them, as `src` recorded it ([`social::local_history`] after an
+/// import): the newest `most` of each, as the recorder was read.
+pub fn places(conn: &Connection, src: Source, person: &str, most: usize) -> Vec<social::Visit> {
+    let Some(user) = hs::find_user(conn, person) else { return Vec::new() };
+    let mut out = Vec::new();
+    for together in [false, true] {
+        let Ok(mut q) = conn.prepare_cached("SELECT at, location, world_name FROM places WHERE user_idx = ?1 AND together = ?2 AND source_mask & ?3 ORDER BY at DESC LIMIT ?4") else { continue }; // i18n: not shown (SQL)
+        let Ok(rows) = q.query_map(params![user, together, bit(src), most as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) else { continue };
+        for (at, location, world) in rows.flatten() {
+            if let Some(place) = crate::launcher_feed::place(&location, &world) {
+                out.push(social::Visit { at, place, together, seen: seen_of(src) });
+            }
+        }
+    }
+    out
+}
+
+/// The avatars `src` saw worn, with when ([`crate::avatar_history`] after an import), newest first.
+pub fn avatars_worn(conn: &Connection, src: Source) -> Vec<(i64, PublicAvatar)> {
+    let Ok(mut q) = conn.prepare("SELECT at, data FROM avatars WHERE source = ?1 AND kind = 0 ORDER BY at DESC") else { return Vec::new() }; // i18n: not shown (SQL)
+    let Ok(rows) = q.query_map([src as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) else { return Vec::new() };
+    rows.flatten().filter_map(|(at, data)| Some((at, serde_json::from_str(&data).ok()?))).collect()
+}
+
+/// What `src` knew of these avatars (VRCNext's platforms, ranks and tags), by id.
+pub fn avatar_details(conn: &Connection, src: Source, ids: &[String]) -> HashMap<String, PublicAvatar> {
+    let mut out = HashMap::new();
+    let Ok(mut q) = conn.prepare("SELECT data FROM avatars WHERE id = ?1 AND source = ?2 AND kind = 1") else { return out }; // i18n: not shown (SQL)
+    for id in ids {
+        if let Some(a) = q.query_row(params![id, src as i64], |r| r.get::<_, String>(0)).ok().and_then(|d| serde_json::from_str::<PublicAvatar>(&d).ok()) {
+            out.insert(id.clone(), a);
+        }
+    }
+    out
+}
+
+/// The account's history opened to read what was imported, when something was.
+pub fn reader(account: &str) -> Option<Connection> {
+    let conn = hs::open_reader(&hs::file(account))?;
+    Source::ALL.iter().any(|s| imported(&conn, *s).is_some()).then_some(conn)
+}
+
+#[cfg(test)]
+mod tests;

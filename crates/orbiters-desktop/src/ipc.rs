@@ -433,6 +433,10 @@ pub enum ToService {
     QuickClean {
         ask: crate::parts::quick_clean::Ask,
     },
+    /// Home's "Import database" cards (batch 1214).
+    DbImport {
+        ask: crate::parts::db_import::Ask,
+    },
     /// A press about linking VRChat accounts (b1203: Home, its popup, Settings).
     VrchatLink {
         ask: crate::parts::vrchat_link::Ask,

@@ -1,0 +1,1232 @@
+{
+ "generated_by": "frontend/src/components/elements/events (eventFormDefaults, eventFormValidation, useEventSave eventBody, eventConfirmCopy)",
+ "timezone": "",
+ "offset": 120,
+ "communities": [
+  {
+   "id": "11111111-1111-4111-8111-1111111111d1",
+   "provider": "discord",
+   "targetId": "100000000000000001",
+   "name": "Lounge"
+  },
+  {
+   "id": "11111111-1111-4111-8111-1111111111c1",
+   "provider": "vrchat",
+   "targetId": "grp_00000000-0000-4000-8000-00000000a001",
+   "name": "Makers",
+   "roles": [
+    {
+     "id": "grol_a",
+     "name": "A"
+    }
+   ]
+  }
+ ],
+ "defaults": {
+  "now": "2035-06-01T10:00:00.000Z",
+  "data": {
+   "title": "",
+   "description": "",
+   "startsAt": "2035-06-01T18:00:00.000Z",
+   "endsAt": "2035-06-01T20:00:00.000Z",
+   "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+   "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+   "worldId": "",
+   "region": "eu",
+   "category": "hangout",
+   "instanceTiming": "scheduled",
+   "openMinutesBefore": 15,
+   "groupAccessType": "members",
+   "roleIds": [],
+   "notify": false,
+   "autoInvites": true,
+   "inviteSettings": {
+    "inviteMode": "start",
+    "threshold": 5
+   }
+  }
+ },
+ "validation": [
+  {
+   "name": "empty",
+   "data": {
+    "title": "",
+    "description": "",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "title",
+     "Name your event"
+    ],
+    [
+     "description",
+     "Add a short description"
+    ],
+    [
+     "world",
+     "Choose a world or let people vote"
+    ]
+   ]
+  },
+  {
+   "name": "valid",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": []
+  },
+  {
+   "name": "blank title",
+   "data": {
+    "title": "   ",
+    "description": " ",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "title",
+     "Name your event"
+    ],
+    [
+     "description",
+     "Add a short description"
+    ]
+   ]
+  },
+  {
+   "name": "past start",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-01T10:00:30.000Z",
+   "end": "2035-06-01T12:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "start",
+     "Choose a time in the future"
+    ]
+   ]
+  },
+  {
+   "name": "end before start",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T17:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "end",
+     "End after the start"
+    ]
+   ]
+  },
+  {
+   "name": "eight days",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-10T18:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "end",
+     "Keep it within seven days"
+    ]
+   ]
+  },
+  {
+   "name": "no start",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "start",
+     "Choose when it starts"
+    ]
+   ]
+  },
+  {
+   "name": "no end",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "end",
+     "Choose when it ends"
+    ]
+   ]
+  },
+  {
+   "name": "bad world",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_nope",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "world",
+     "Paste a world ID (wrld_…) or a VRChat world link"
+    ]
+   ]
+  },
+  {
+   "name": "no communities",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "",
+    "vrchatCommunityId": "",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "discordCommunityId",
+     "Choose a Discord server"
+    ],
+    [
+     "vrchatCommunityId",
+     "Choose a VRChat group"
+    ]
+   ]
+  },
+  {
+   "name": "steps",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    },
+    "steps": [
+     {
+      "id": "s1",
+      "title": "",
+      "startsAt": null,
+      "worldId": null,
+      "inviteMode": "start",
+      "threshold": 5
+     },
+     {
+      "id": "s2",
+      "title": "Next",
+      "startsAt": "2035-06-02T17:00:00.000Z",
+      "worldId": "wrld_00000000-0000-4000-8000-000000000002",
+      "inviteMode": "start",
+      "threshold": 5
+     },
+     {
+      "id": "s3",
+      "title": "Next",
+      "startsAt": "2035-06-02T19:00:00.000Z",
+      "worldId": "wrld_bad",
+      "inviteMode": "start",
+      "threshold": 5
+     }
+    ]
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "step:s1:title",
+     "Name this step"
+    ],
+    [
+     "step:s1:world",
+     "Choose a world for this step"
+    ],
+    [
+     "step:s2:start",
+     "Start after the previous step and before the end"
+    ],
+    [
+     "step:s3:world",
+     "Paste a world ID (wrld_…) or a VRChat world link"
+    ]
+   ]
+  },
+  {
+   "name": "steps in order",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    },
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Next",
+      "startsAt": "2035-06-02T18:30:00.000Z",
+      "worldId": "wrld_00000000-0000-4000-8000-000000000002",
+      "inviteMode": "start",
+      "threshold": 5
+     },
+     {
+      "id": "s2",
+      "title": "Next",
+      "startsAt": "2035-06-02T18:20:00.000Z",
+      "worldId": "wrld_00000000-0000-4000-8000-000000000002",
+      "inviteMode": "start",
+      "threshold": 5
+     },
+     {
+      "id": "s3",
+      "title": "Next",
+      "startsAt": "2035-06-02T20:00:00.000Z",
+      "worldId": "wrld_00000000-0000-4000-8000-000000000002",
+      "inviteMode": "start",
+      "threshold": 5
+     }
+    ]
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "step:s2:start",
+     "Start after the previous step and before the end"
+    ],
+    [
+     "step:s3:start",
+     "Start after the previous step and before the end"
+    ]
+   ]
+  },
+  {
+   "name": "announcement empty",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    },
+    "discordAnnouncement": {
+     "channelId": "",
+     "message": "  ",
+     "inviteMode": "off",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "announcementChannel",
+     "Choose a channel"
+    ],
+    [
+     "announcementMessage",
+     "Write the announcement"
+    ]
+   ]
+  },
+  {
+   "name": "announcement custom image",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    },
+    "discordAnnouncement": {
+     "channelId": "123",
+     "message": "Come!",
+     "inviteMode": "off",
+     "threshold": 5,
+     "banner": "custom"
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "announcementChannel",
+     "Choose a channel"
+    ],
+    [
+     "announcementImage",
+     "Add an image or choose another option"
+    ]
+   ]
+  },
+  {
+   "name": "announcement ok",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    },
+    "discordAnnouncement": {
+     "channelId": "100000000000000011",
+     "message": "Come!",
+     "inviteMode": "off",
+     "threshold": 5,
+     "banner": "none"
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": []
+  },
+  {
+   "name": "minutes out of range",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 2000,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "openMinutesBefore",
+     "Use 0 to 1,440 minutes"
+    ]
+   ]
+  },
+  {
+   "name": "minutes not whole",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 2.5,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": [
+    [
+     "openMinutesBefore",
+     "Use 0 to 1,440 minutes"
+    ]
+   ]
+  },
+  {
+   "name": "minutes manual",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "manual",
+    "openMinutesBefore": null,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "now": "2035-06-01T10:00:00.000Z",
+   "errors": []
+  }
+ ],
+ "bodies": [
+  {
+   "name": "defaults",
+   "data": {
+    "title": "",
+    "description": "",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "body": {
+    "title": "",
+    "description": "",
+    "startsAt": "2035-06-02T18:00:00.000Z",
+    "endsAt": "2035-06-02T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": null,
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   }
+  },
+  {
+   "name": "full",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "body": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-02T18:00:00.000Z",
+    "endsAt": "2035-06-02T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   }
+  },
+  {
+   "name": "blank first step title, announcement image dropped",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 20.5,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    },
+    "firstStepTitle": "  ",
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Next",
+      "startsAt": null,
+      "worldId": "wrld_00000000-0000-4000-8000-000000000002",
+      "inviteMode": "start",
+      "threshold": 5
+     }
+    ],
+    "discordAnnouncement": {
+     "channelId": "100000000000000011",
+     "message": "Come!",
+     "inviteMode": "off",
+     "threshold": 5,
+     "banner": "cover",
+     "bannerFileId": "f1",
+     "mentionRoleIds": [
+      "1"
+     ]
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "body": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-02T18:00:00.000Z",
+    "endsAt": "2035-06-02T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": null,
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    },
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Next",
+      "startsAt": null,
+      "worldId": "wrld_00000000-0000-4000-8000-000000000002",
+      "inviteMode": "start",
+      "threshold": 5
+     }
+    ],
+    "discordAnnouncement": {
+     "channelId": "100000000000000011",
+     "message": "Come!",
+     "inviteMode": "off",
+     "threshold": 5,
+     "banner": "cover",
+     "mentionRoleIds": [
+      "1"
+     ]
+    }
+   }
+  },
+  {
+   "name": "first step title kept, own image kept",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 1441,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    },
+    "firstStepTitle": "Warm-up",
+    "discordAnnouncement": {
+     "channelId": "100000000000000011",
+     "message": "Come!",
+     "inviteMode": "off",
+     "threshold": 5,
+     "banner": "custom",
+     "bannerFileId": "f1"
+    }
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "body": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-02T18:00:00.000Z",
+    "endsAt": "2035-06-02T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    },
+    "discordAnnouncement": {
+     "channelId": "100000000000000011",
+     "message": "Come!",
+     "inviteMode": "off",
+     "threshold": 5,
+     "banner": "custom",
+     "bannerFileId": "f1"
+    },
+    "firstStepTitle": "Warm-up"
+   }
+  },
+  {
+   "name": "invites off, minutes null",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": null,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": false,
+    "inviteSettings": {
+     "inviteMode": "attendance",
+     "threshold": 9,
+     "channelId": "100000000000000013"
+    },
+    "adultOnly": true
+   },
+   "start": "2035-06-02T18:00:00.000Z",
+   "end": "2035-06-02T20:00:00.000Z",
+   "body": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-02T18:00:00.000Z",
+    "endsAt": "2035-06-02T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": false,
+    "inviteSettings": {
+     "inviteMode": "attendance",
+     "threshold": 9,
+     "channelId": "100000000000000013"
+    },
+    "adultOnly": true
+   }
+  },
+  {
+   "name": "non-UTC instants",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "start": "2035-06-02T20:00:00+02:00",
+   "end": "2035-06-02T22:15:00+02:00",
+   "body": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-02T18:00:00.000Z",
+    "endsAt": "2035-06-02T20:15:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   }
+  }
+ ],
+ "publish": [
+  {
+   "name": "none",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    }
+   },
+   "description": "This creates the Discord event in Lounge and the calendar entry and group post in Makers."
+  },
+  {
+   "name": "invites",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5,
+     "channelId": "100000000000000013"
+    }
+   },
+   "description": "This creates the Discord event in Lounge and the calendar entry and group post in Makers, and posts the invite messages."
+  },
+  {
+   "name": "invites off",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": false,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5,
+     "channelId": "100000000000000013"
+    }
+   },
+   "description": "This creates the Discord event in Lounge and the calendar entry and group post in Makers."
+  },
+  {
+   "name": "announcement",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5
+    },
+    "discordAnnouncement": {
+     "channelId": "100000000000000011",
+     "message": "Come!",
+     "inviteMode": "off",
+     "threshold": 5
+    }
+   },
+   "description": "This creates the Discord event in Lounge and the calendar entry and group post in Makers, and posts your announcement."
+  },
+  {
+   "name": "both",
+   "data": {
+    "title": "Karaoke",
+    "description": "Sing!",
+    "startsAt": "2035-06-01T18:00:00.000Z",
+    "endsAt": "2035-06-01T20:00:00.000Z",
+    "discordCommunityId": "11111111-1111-4111-8111-1111111111d1",
+    "vrchatCommunityId": "11111111-1111-4111-8111-1111111111c1",
+    "worldId": "wrld_4f2a1c3e-8b7d-4e2f-9a10-6b3c4d5e6f01",
+    "region": "eu",
+    "category": "hangout",
+    "instanceTiming": "scheduled",
+    "openMinutesBefore": 15,
+    "groupAccessType": "members",
+    "roleIds": [],
+    "notify": false,
+    "autoInvites": true,
+    "inviteSettings": {
+     "inviteMode": "start",
+     "threshold": 5,
+     "channelId": "100000000000000013"
+    },
+    "discordAnnouncement": {
+     "channelId": "100000000000000011",
+     "message": "Come!",
+     "inviteMode": "off",
+     "threshold": 5
+    }
+   },
+   "description": "This creates the Discord event in Lounge and the calendar entry and group post in Makers, and posts your announcement and the invite messages."
+  }
+ ]
+}

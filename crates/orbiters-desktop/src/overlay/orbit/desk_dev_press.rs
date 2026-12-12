@@ -39,7 +39,7 @@ fn parse(line: &str) -> Option<Press> {
 
 fn file() -> Option<&'static std::path::PathBuf> {
     static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    FILE.get_or_init(|| std::env::var_os("ORBITERS_DEV_INPUT").map(std::path::PathBuf::from)).as_ref() // i18n: not shown (a developer's variable)
+    FILE.get_or_init(|| std::env::var_os("ORBITERS_DEV_INPUT").filter(|_| orbiters_home::developer_switches()).map(std::path::PathBuf::from)).as_ref() // i18n: not shown (a developer's variable)
 }
 
 /// New whole lines of the feed since the last read.

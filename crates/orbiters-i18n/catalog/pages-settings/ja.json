@@ -544,7 +544,7 @@
   "When SteamVR starts": "SteamVRの起動時",
   "When it is not found by itself (some routers keep devices from finding each other).": "自動で見つからない場合に使います（ルーターによっては、機器同士が見つけ合えないことがあります）。",
   "When someone asks to share further what you shared with them, you answer here.": "共有したものをさらに共有したいと誰かが申請してきたら、ここで返答します。",
-  "When you pick up VRChat's camera, the tools follow it once it is seen moving with your hand, then line up on its marks. A grip that doesn't pick it up never moves them.": "VRChatのカメラを手に取ると、手と一緒に動くことが確認でき次第ツールが追いかけ、カメラのマークに合わせます。カメラをつかんでいない握りでは、ツールは動きません。",
+  "With N4N0 on your avatar, the tools follow VRChat's camera once it is seen moving with your hand and line up on its marks while you hold it and for a few seconds after you put it down. A grip that doesn't pick it up never moves them.": "アバターにN4N0があると、VRChatのカメラが手と一緒に動くことが確認でき次第ツールが追いかけ、持っている間と置いてから数秒間、カメラのマークに合わせます。カメラをつかんでいない握りでは、ツールは動きません。",
   "Where Mixer's capture simulator writes.": "Mixerのキャプチャシミュレーターが書き込む場所です。",
   "While VRChat runs": "VRChat実行中",
   "While VRChat says you are away, the panel tells people around you.": "VRChatが離席中と判断している間、パネルが周りの人に知らせます。",

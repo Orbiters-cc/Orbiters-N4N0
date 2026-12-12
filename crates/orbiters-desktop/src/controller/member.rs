@@ -60,6 +60,21 @@ fn within(path: &str) -> bool {
     !path.is_empty() && !path.starts_with('/') && !plain.contains("..") && !path.contains(['\\', '\r', '\n', ' ']) && !plain.contains("://") && !plain.contains(':')
 }
 
+/// The request's own headers on what the service sends: its type, what it accepts, and the app's language, so Orbiters says
+/// its refusals in it (as it does to the website).
+fn headed(mut sent: ureq::http::request::Builder, request: &MemberRequest) -> ureq::http::request::Builder {
+    if let Some(t) = &request.content_type {
+        sent = sent.header("Content-Type", t);
+    }
+    if let Some(t) = &request.accept {
+        sent = sent.header("Accept", t);
+    }
+    if let Some(t) = request.language.as_deref().filter(|t| orbiters_core::relay::language_tag(t)) {
+        sent = sent.header("Accept-Language", t);
+    }
+    sent
+}
+
 impl super::Controller {
     /// Sends `request` as the member of `epoch`, whom the window showed. What changes something is sent while they are known
     /// to be signed in (a handover waits for it); a reading takes their credential then, and its answer is for them only
@@ -77,13 +92,7 @@ impl super::Controller {
         if reads {
             held = None;
         }
-        let mut sent = ureq::http::Request::builder().method(method).uri(api.url(&request.path)).header("Authorization", format!("Bearer {token}"));
-        if let Some(t) = &request.content_type {
-            sent = sent.header("Content-Type", t);
-        }
-        if let Some(t) = &request.accept {
-            sent = sent.header("Accept", t);
-        }
+        let sent = headed(ureq::http::Request::builder().method(method).uri(api.url(&request.path)).header("Authorization", format!("Bearer {token}")), &request);
         let unreachable = |e: ureq::Error| {
             log_warn!("member request: {e}", e = e);
             tr("Orbiters could not be reached").to_string()
@@ -132,6 +141,20 @@ impl super::Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1214 (Astra #10): the language the window asked in goes out with the service's request; anything that is
+    /// not a language tag does not.
+    #[test]
+    fn the_service_sends_the_language_asked_in() {
+        let request = |language: Option<&str>| MemberRequest { development: true, method: "POST".into(), path: "community-events".into(), content_type: Some("application/json".into()), accept: None, language: language.map(str::to_string), body: Vec::new() };
+        let sent = |language: Option<&str>| headed(ureq::http::Request::builder().method("POST").uri("https://api.invalid/v1/community-events"), &request(language)).body(()).unwrap();
+        let fr = sent(Some("fr"));
+        assert_eq!(fr.headers().get("accept-language").and_then(|v| v.to_str().ok()), Some("fr"));
+        assert_eq!(fr.headers().get("content-type").and_then(|v| v.to_str().ok()), Some("application/json"));
+        assert_eq!(sent(Some("pt-BR")).headers().get("accept-language").and_then(|v| v.to_str().ok()), Some("pt-BR"));
+        assert!(sent(Some("fr,en;q=0.5")).headers().get("accept-language").is_none());
+        assert!(sent(None).headers().get("accept-language").is_none());
+    }
 
     /// Verify5-r21 m5: a small answer goes over the link, a large one in a file, whole.
     #[test]

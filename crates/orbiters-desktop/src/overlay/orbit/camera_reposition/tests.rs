@@ -87,9 +87,6 @@ fn draw_on_panel(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34
     let r = rot(eye);
     let n = col(frame, 2);
     let numer = dot(sub(col(frame, 3), o), n);
-    let inv_w = 1.0 / WHOLE[0];
-    let inv_h = 1.0 / WHOLE[1];
-    let inv_unit = 1.0 / unit;
     for m in centres {
         let Some(q) = project(eye, mirror, WHOLE, on_panel(frame, unit, *m)) else { continue };
         let reach = 60.0;
@@ -107,9 +104,9 @@ fn draw_on_panel(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34
                 let mut sum2 = 0f32;
                 let mut covered = 0.0f32;
                 for sy in 0..4 {
-                    let v = (py_base + (sy as f32 + 0.5) * 0.25) * inv_h;
+                    let v = (py_base + (sy as f32 + 0.5) / 4.0) / WHOLE[1];
                     for sx in 0..4 {
-                        let u_norm = (px_base + (sx as f32 + 0.5) * 0.25) * inv_w;
+                        let u_norm = (px_base + (sx as f32 + 0.5) / 4.0) / WHOLE[0];
                         let t = mirror.tangent(u_norm, v);
                         let dx = t[0];
                         let dy = -t[1];
@@ -121,8 +118,8 @@ fn draw_on_panel(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34
                         let s = numer / (dir[0] * n[0] + dir[1] * n[1] + dir[2] * n[2]);
                         let hit = [o[0] + dir[0] * s, o[1] + dir[1] * s, o[2] + dir[2] * s];
                         let local = point(&back, hit);
-                        let du = local[0] * inv_unit - m[0];
-                        let dv = -local[1] * inv_unit - m[1];
+                        let du = local[0] / unit - m[0];
+                        let dv = -local[1] / unit - m[1];
                         if let Some(colour) = colour_at(du.hypot(dv)) {
                             sum0 += colour[0] as f32;
                             sum1 += colour[1] as f32;
@@ -145,9 +142,10 @@ fn draw_on_panel(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34
 
 fn blurred(c: &Crop, sigma: f32) -> Crop {
     let r = (sigma * 3.0).ceil() as i32;
-    let raw: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
-    let inv_total = 1.0 / raw.iter().sum::<f32>();
-    let kernel: Vec<f32> = raw.into_iter().map(|w| w * inv_total).collect();
+    // The same weights and the same division by their total, after the sums, as before: the blurred pictures stay
+    // byte for byte those the tests were written against (only the loops changed, for speed).
+    let kernel: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let total: f32 = kernel.iter().sum();
     let w_usize = c.width;
     let h_usize = c.height;
     let w_max = w_usize as i32 - 1;
@@ -166,9 +164,9 @@ fn blurred(c: &Crop, sigma: f32) -> Crop {
                 s2 += wt * c.rgba[idx + 2] as f32;
             }
             let out_idx = (row + x as usize) * 4;
-            mid[out_idx] = s0.round() as u8;
-            mid[out_idx + 1] = s1.round() as u8;
-            mid[out_idx + 2] = s2.round() as u8;
+            mid[out_idx] = (s0 / total).round() as u8;
+            mid[out_idx + 1] = (s1 / total).round() as u8;
+            mid[out_idx + 2] = (s2 / total).round() as u8;
         }
     }
     let mut out = mid.clone();
@@ -185,9 +183,9 @@ fn blurred(c: &Crop, sigma: f32) -> Crop {
                 s2 += wt * mid[idx + 2] as f32;
             }
             let out_idx = (out_row + x) * 4;
-            out[out_idx] = s0.round() as u8;
-            out[out_idx + 1] = s1.round() as u8;
-            out[out_idx + 2] = s2.round() as u8;
+            out[out_idx] = (s0 / total).round() as u8;
+            out[out_idx + 1] = (s1 / total).round() as u8;
+            out[out_idx + 2] = (s2 / total).round() as u8;
         }
     }
     Crop { rgba: out, width: c.width, height: c.height, from: c.from }

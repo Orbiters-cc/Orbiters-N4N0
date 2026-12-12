@@ -5719,6 +5719,9 @@ impl OrbitVr {
         use super::qm_buttons::{Ask, Sight, Verdict};
         let open = self.buttons.open();
         if open != self.qm_taken {
+            // What VRChat's menu is taken as, and why, at each change: everything of ours follows it (batch 1213: our parts went away with the
+            // wheel still up after a press on them, and nothing said why).
+            super::super::vr_log::line(&format!("menu buttons: {:?} -> {open:?}: {}", self.qm_taken, self.buttons.why())); // i18n: not shown (a log's line)
             self.qm_clicks.reset();
             match open {
                 // A wheel taken as open: looks for VRChat's Quick Menu go on, at the last hand's (round 2: ours a ring, VRChat its Quick Menu).

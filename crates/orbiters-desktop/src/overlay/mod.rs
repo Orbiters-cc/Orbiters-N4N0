@@ -939,8 +939,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let overlay = steamvr.overlay().context("SteamVR has no overlay interface")?; // i18n: not shown (the overlay process's own stderr, a log nobody reads in a window)
     let fail = |what: &'static str, code: i32| slots::failed(what, code);
     let (main, thumb) = overlay.create_dashboard(KEY, "Orbiters").map_err(|c| fail("dashboard tab: SteamVR overlay error", c))?; // i18n: not shown (an error text)
-    overlay.set_width_in_meters(main, 2.0).map_err(|c| fail("width: SteamVR overlay error", c))?;
-    overlay.set_mouse_input(main).map_err(|c| fail("input: SteamVR overlay error", c))?;
+    overlay.set_width_in_meters(main, 2.0).map_err(|c| fail("width: SteamVR overlay error", c))?; // i18n: not shown (an error text)
+    overlay.set_mouse_input(main).map_err(|c| fail("input: SteamVR overlay error", c))?; // i18n: not shown (an error text)
     overlay.set_mouse_scale(main, WIDTH as f32, HEIGHT as f32).map_err(|c| fail("mouse scale: SteamVR overlay error", c))?; // i18n: not shown (an error text)
     let _ = overlay.set_flag(main, vr::overlay_flag::ENABLE_CLICK_STABILIZATION, true);
     // Home scrolls: the laser's thumbstick or touchpad is its wheel.

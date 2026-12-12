@@ -343,7 +343,8 @@ impl N4n0 {
     pub(crate) fn models_check(self: &Shared) {
         let n = self.clone();
         let _ = std::thread::Builder::new().name("n4n0-models-check".into()).spawn(move || {
-            if n.models_installed() {
+            // Only files the start showed as installed (of their sizes) are looked at again: anything else already shows Install.
+            if !n.models_installed_by_sizes() || n.models_installed() {
                 return;
             }
             let installing = n.voice.locked().installer.is_some();

@@ -163,6 +163,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         let mismatch_on = crate::mismatch::switches(&snap.settings).buttons;
         crate::mismatch::set_on(mismatch_on);
+        // A developer's press from the dev feed (`desk_dev_press`), taken as a real one before the cards take their clicks.
+        super::desk_dev_press::step(|down, window| MOUSE.with(|m| m.borrow_mut().push((down, window))), card_window_at);
         // The corner's clicks: its own, kept apart from the panels'.
         let corner_clicks: Vec<bool> = MOUSE.with(|m| {
             let mut m = m.borrow_mut();
@@ -834,7 +836,38 @@ fn button_down() -> bool {
     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 }
 }
 
+/// This thread's shown window under the screen's point `p` (our cards' and panels' windows are all made on it), for a
+/// developer's press (`desk_dev_press`).
+fn card_window_at(p: (i32, i32)) -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetWindowRect, IsWindowVisible};
+    struct Ask {
+        p: (i32, i32),
+        found: Option<isize>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `data` is the `Ask` below, alive for the whole enumeration.
+        let ask = unsafe { &mut *(data.0 as *mut Ask) };
+        let mut r = RECT::default();
+        // SAFETY: plain queries on a window of this thread.
+        let shown = unsafe { IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() };
+        if shown && (r.left..r.right).contains(&ask.p.0) && (r.top..r.bottom).contains(&ask.p.1) {
+            ask.found = Some(hwnd.0 as isize);
+            return windows::core::BOOL(0);
+        }
+        windows::core::BOOL(1)
+    }
+    let mut ask = Ask { p, found: None };
+    // SAFETY: the callback only reads windows and writes `ask`, which outlives the call.
+    unsafe {
+        let _ = EnumThreadWindows(windows::Win32::System::Threading::GetCurrentThreadId(), Some(each), LPARAM(&mut ask as *mut Ask as isize));
+    }
+    ask.found
+}
+
 fn cursor_at() -> (i32, i32) {
+    if let Some(at) = super::desk_dev_press::cursor() {
+        return at;
+    }
     let mut p = POINT::default();
     // SAFETY: the output is valid.
     let _ = unsafe { GetCursorPos(&mut p) };
@@ -951,7 +984,7 @@ impl Game {
                 let n = unsafe { GetClassNameW(hwnd, &mut name) } as usize;
                 if String::from_utf16_lossy(&name[..n]) == UNITY_CLASS {
                     search.found = Some(hwnd.0 as isize);
-                    return false.into();
+                    return windows::core::BOOL(0);
                 }
             }
             true.into()

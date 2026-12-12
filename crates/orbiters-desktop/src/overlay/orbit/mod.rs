@@ -38,6 +38,8 @@ pub mod desk_translate;
 pub mod desk_notice;
 pub mod desk_stop;
 #[cfg(windows)]
+mod desk_dev_press;
+#[cfg(windows)]
 pub mod paint_bench;
 // The scroll bench is a developer's tool: built with `--features scroll-bench` (and in tests), never in the app people get.
 #[cfg(all(windows, any(test, feature = "scroll-bench")))]

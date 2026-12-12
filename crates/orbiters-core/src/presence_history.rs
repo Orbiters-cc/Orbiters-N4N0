@@ -1364,6 +1364,19 @@ pub fn load_raw_presence(
     friend_currently_online: bool,
     owner_currently_online: bool,
 ) -> PersonPresenceRaw {
+    load_raw_presence_but(account, person, now, friend_currently_online, owner_currently_online, Sources::default())
+}
+
+/// [`load_raw_presence`] without the recorders in `skip` (those imported into the history store are read from it, never
+/// where they are).
+pub fn load_raw_presence_but(
+    account: &str,
+    person: &str,
+    now: i64,
+    friend_currently_online: bool,
+    owner_currently_online: bool,
+    skip: Sources,
+) -> PersonPresenceRaw {
     let mut friend_all: Vec<Interval> = Vec::new();
     let mut friend_obs_all: Vec<Interval> = Vec::new();
     let mut owner_all: Vec<Interval> = Vec::new();
@@ -1408,6 +1421,13 @@ pub fn load_raw_presence(
     // 2. VRCX and VRCX-0 (read-only, strictly scoped by per-account feed prefix and positive `owner_id`).
     let prefix = vrchat_accounts::vrcx_table_prefix(account);
     for (variant, path) in vrchat_accounts::vrcx_dbs() {
+        let skipped = match variant {
+            VrcxVariant::Vrcx => skip.vrcx,
+            VrcxVariant::Vrcx0 => skip.vrcx0,
+        };
+        if skipped {
+            continue;
+        }
         if let Some(db) = vrchat_accounts::open(&path) {
             let ext = read_vrcx_presence(&db, Some(account), &prefix, person, now, friend_currently_online);
             // Named as a source only when it holds something of this friend (owner history alone is no source of theirs).
@@ -1426,7 +1446,7 @@ pub fn load_raw_presence(
     }
 
     // 3. VRCNext (read-only, strictly resolved to primary `VRCNData.db` or secondary `{account}_VRCNData.db`).
-    if let Some(dir) = vrchat_accounts::vrcnext_dir() {
+    if let Some(dir) = vrchat_accounts::vrcnext_dir().filter(|_| !skip.vrcnext) {
         if let Some(db_path) = vrchat_accounts::vrcnext_db_for_account(&dir, account) {
             if let Some(db) = vrchat_accounts::open(&db_path) {
                 let ext = read_vrcnext_presence(&db, person, now, friend_currently_online);

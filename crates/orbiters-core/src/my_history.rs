@@ -504,22 +504,32 @@ pub fn top_avatars(h: &History, since: i64, most: usize) -> Vec<AvatarStat> {
 
 /// What VRCX-0, VRCX and VRCNext on this computer logged since `since`, for VRChat account `account` (VRCNext only when
 /// it is of that account or says none; VRCX/VRCX-0's account tables only with one). Read only; nothing where none is (a Mac).
+///
+/// A recorder imported into the account's own history (Home's "Import database", batch 1214) is read from there, never
+/// from its database again.
 pub fn read_local(account: Option<&str>, since: i64) -> Vec<(Source, Part)> {
+    use crate::history_store::Source as Stored;
     let mut out = Vec::new();
     let prefix = account.map(crate::vrchat_accounts::vrcx_table_prefix);
+    let store = account.and_then(crate::history_import::reader);
+    let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
     for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
-        if let Some(db) = crate::vrchat_accounts::open(&path) {
-            let source = match variant {
-                crate::vrchat_accounts::VrcxVariant::Vrcx0 => Source::Vrcx0,
-                crate::vrchat_accounts::VrcxVariant::Vrcx => Source::Vrcx,
-            };
+        let (source, stored) = match variant {
+            crate::vrchat_accounts::VrcxVariant::Vrcx0 => (Source::Vrcx0, Stored::Vrcx0),
+            crate::vrchat_accounts::VrcxVariant::Vrcx => (Source::Vrcx, Stored::Vrcx),
+        };
+        if let Some(conn) = imported(stored) {
+            out.push((source, crate::history_import::part(conn, stored, since)));
+        } else if let Some(db) = crate::vrchat_accounts::open(&path) {
             out.push((source, vrcx_for(&db, source, account, prefix.as_deref(), since)));
         }
     }
     if let Some(dir) = crate::vrchat_accounts::vrcnext_dir() {
         let theirs = crate::vrchat_accounts::vrcnext_account(&dir);
         if theirs.as_deref().is_none_or(|a| account.is_none_or(|me| me == a)) {
-            if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
+            if let Some(conn) = imported(Stored::Vrcnext) {
+                out.push((Source::VrcNext, crate::history_import::part(conn, Stored::Vrcnext, since)));
+            } else if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
                 out.push((Source::VrcNext, vrcnext(&db, since)));
             }
         }

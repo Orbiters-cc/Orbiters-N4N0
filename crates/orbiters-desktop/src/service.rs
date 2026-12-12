@@ -822,6 +822,7 @@ impl Service {
             ToService::WatchTranslation => ctl.watch_translation(),
             ToService::WatchLive => ctl.watch_live(),
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
+            ToService::DbImport { ask } => ctl.db_import(ask),
             ToService::VrchatLink { ask } => ctl.vrchat_link(ask),
             ToService::MovePictures { destination } => ctl.move_pictures(destination),
             ToService::QuitEverything => ctl.quit_everything(),

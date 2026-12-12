@@ -592,10 +592,18 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, network: &m
         }
     }
     // (What N4N0 says no longer shows here: the assistant lives in Social, batch 1201 C round 4; All tools keeps it in its grid.)
+    // "Import database" (batch 1214): a card for each recorder found here whose history is not in the app's own yet.
+    let mut drawn = 0;
+    if orbiters_core::osc::VRCHAT_RUNS_HERE && !cx.snap.db_import.cards.is_empty() {
+        ui.add_space(if compact { COMPACT_GAP } else { GAP });
+    }
+    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+        drawn = super::db_import_card::cards(ui, cx, 1 + count);
+    }
     // Free space: Quick clean and Move VRC pics (batch 1201 C round 4), where VRChat runs on this computer.
     if orbiters_core::osc::VRCHAT_RUNS_HERE {
         ui.add_space(if compact { COMPACT_GAP } else { GAP });
-        super::vrchat_cache_card::card(ui, cx, 1 + count);
+        super::vrchat_cache_card::card(ui, cx, 1 + count + drawn);
     }
 }
 

@@ -171,3 +171,4 @@ crates/orbiters-desktop/src/pages/projects/photoshoot/dev_script.rs
 # The account history store's tests and timing bench (batch 1214): made-up people, numbers in the console.
 crates/orbiters-core/src/history_store/tests.rs
 crates/orbiters-core/examples/history_bench.rs
+crates/orbiters-core/src/history_import/tests.rs

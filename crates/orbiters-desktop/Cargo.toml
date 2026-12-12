@@ -14,6 +14,8 @@ default = []
 sandbox-eye-recording = []
 # `--orbit-scroll-bench` (overlay/orbit/scroll_bench.rs): the overlay's scroll measurements, for a developer's build only.
 scroll-bench = []
+# `--ram-study` (overlay/orbit/ram_study.rs + ram_alloc.rs): overlay RAM attribution harness, developer build only.
+ram-study = []
 
 [dependencies]
 parking_lot = "0.12"

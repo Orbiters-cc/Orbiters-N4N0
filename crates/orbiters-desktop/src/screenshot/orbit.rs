@@ -12,7 +12,7 @@ use orbiters_ui::offscreen::save_png;
 use std::path::{Path, PathBuf};
 
 /// Four recent captures, with stand-in pictures (dusk colours) that `paint` makes textures of.
-fn recent() -> panels::Gallery {
+pub(super) fn recent() -> panels::Gallery {
     [("Sky Dream", "3D picture, ready"), ("Rainy Skyline", "Reconstructing 42%"), ("Pacific Dreams (Night)", "Recording, waiting"), ("After The Rain", "3D picture, ready")]
         .iter()
         .map(|(title, state)| Recent { dir: PathBuf::from(title), title: title.to_string(), state: state.to_string(), progress: state.contains('%').then_some(0.42), picture: None, ..Default::default() })
@@ -1280,7 +1280,7 @@ pub(super) fn asktoggle_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn qm_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<usize>, sheet: Option<panels::Sheet>) -> anyhow::Result<()> {
+pub(super) fn qm_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<usize>, sheet: Option<panels::Sheet>) -> anyhow::Result<()> {
     qm_scene_pointed(name, out, client, facts, hover, sheet, None)
 }
 

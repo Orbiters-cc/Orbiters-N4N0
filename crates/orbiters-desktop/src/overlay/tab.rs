@@ -200,7 +200,7 @@ impl Backdrop {
         let (to, from) = mpsc::channel();
         let (appearance, mood) = look.clone();
         let made = std::thread::Builder::new().name("dashboard background".into()).spawn(move || { // i18n: not shown (a thread's name)
-            let _ = to.send(crate::appearance::still(&appearance, mood, PX, PPP));
+            let _ = to.send(crate::ground_helper::still(&appearance, mood, PX, PPP));
         });
         if made.is_ok() {
             self.coming = Some(from);

@@ -978,7 +978,7 @@ fn the_song_s_picture_arriving_paints_all_tools_again() {
 }
 
 /// The parts kept are bounded: one for a zone, those in use not among them, a part of another size made anew in its zone's place, all of them let go after
-/// [`super::RESTS_FOR`], and the ones kept longest first when they hold too much.
+/// [`super::RESTS_FOR`] ([`super::RESTS_FOR_BEST`] with Best look), and the ones kept longest first when they hold too much.
 #[test]
 fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     let mut person = Person::with_a_song();
@@ -1026,8 +1026,13 @@ fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     assert!(kept < both && held <= bytes / 2, "{kept} parts, {held} of {bytes} bytes");
     assert_eq!(person.panels.rested.last().map(|r| r.panel.zone), newest, "the newest stays");
     // And after a while with no opening, all of them.
-    person.panels.let_go(now + super::RESTS_FOR - Duration::from_secs(60));
+    person.panels.let_go(now + super::RESTS_FOR / 2);
     assert_eq!(person.panels.resting().0, kept, "not yet");
+    // Best look keeps them longer (it spends memory on looks).
+    super::ground::set_best(true);
+    person.panels.let_go(Instant::now() + super::RESTS_FOR + Duration::from_secs(1));
+    assert_eq!(person.panels.resting().0, kept, "kept longer with Best look");
+    super::ground::set_best(false);
     person.panels.let_go(Instant::now() + super::RESTS_FOR + Duration::from_secs(1));
     assert_eq!(person.panels.resting(), (0, 0));
     assert_eq!(person.panels.held_bytes().iter().filter(|h| h.0 != "page textures").map(|h| h.1).sum::<u64>(), 0, "nothing else of the menus either");
@@ -5132,47 +5137,85 @@ const LEFT_AT_REST: [(&str, Option<Around>, Option<Action>); 6] = [
 /// come back.
 #[test]
 fn an_idle_menu_draws_nothing_and_hands_steamvr_nothing() {
-    const IDLE_TURNS: usize = 300;
     for worker in [false, true] {
         for (name, around, page) in LEFT_AT_REST {
-            let mut person = Person::new();
-            person.panels.stage.async_pages = worker;
-            person.around = around;
-            person.turns(3);
-            if let Some(page) = page {
-                person.press(page);
-            }
-            // A first reading of what Orbiters uses (the pill over a sheet comes with it), in before counting starts.
-            let mut published = (*person.snap).clone();
-            published.n4n0.resources = usage(0);
-            person.snap = Arc::new(published);
-            person.turns_until_at_rest(name);
-            // What arrives late (the gallery's pictures, a worker's last part) is in before counting starts.
-            let began = Instant::now();
-            while person.panels.stage.painter.busy() {
-                assert!(began.elapsed() < AT_REST_HANG, "{name}: the page worker never went idle");
-                std::thread::sleep(Duration::from_millis(2));
-                person.turn();
-            }
-            person.turns(20);
-            person.panels.drawn.take();
-            let mut handed: Vec<Zone> = Vec::new();
-            for i in 0..IDLE_TURNS {
-                let mut published = (*person.snap).clone();
-                published.vrchat_wrists_ns = [i as u64 + 1; 2];
-                published.vrchat_world_moved_ns = i as u64 + 1;
-                // What Orbiters uses, read about every second and never quite the same, though the pill over a sheet says the
-                // same whole percents (b1212: with the side tiles up, every reading painted every part again, to the same pixels).
-                published.n4n0.resources = usage(i);
-                person.snap = Arc::new(published);
-                std::thread::sleep(Duration::from_micros(200));
-                handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).into_iter().map(|(zone, _, _)| zone));
-            }
-            let passes = person.panels.drawn.take();
-            assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}");
-            assert!(!person.panels.animating(), "{name}: nothing moves, so the loop is not paced as if it did");
+            left_at_rest_draws_nothing(name, around, page, worker);
         }
     }
+}
+
+/// Batch 1213: Best look at rest costs what Optimized does, nothing a turn. Its opening is over, its last frame is a still like any other, and the frosted glass
+/// under All tools and under a page's head is a small picture laid once: turn after turn at rest, no egui pass and nothing handed to SteamVR. (On this thread: a
+/// test's look and picture are its own thread's, so the page worker's way is the test above.)
+#[test]
+fn best_look_at_rest_draws_nothing() {
+    let (w, h) = (1408usize, 891usize);
+    let picture = egui::ColorImage::new([w, h], (0..w * h).map(|i| egui::Color32::from_rgb((i % w % 251) as u8, (i / w % 241) as u8, 40)).collect());
+    super::ground::set_best(true);
+    super::ground::with_picture(picture, || {
+        for (name, around, page) in LEFT_AT_REST {
+            left_at_rest_draws_nothing(name, around, page, false);
+        }
+    });
+    super::ground::set_best(false);
+}
+
+/// Batch 1213 (the overlay's memory): with its pages painted on its own loop (the desktop's way), the page worker's thread and its page-sized canvas are
+/// never made, whatever is opened; with the worker, the first page asks for them.
+#[test]
+fn pages_painted_on_the_loop_never_start_the_page_worker() {
+    for worker in [false, true] {
+        let mut person = Person::with_a_song();
+        person.panels.stage.async_pages = worker;
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        // Settings is a tile of All tools.
+        for page in [Action::All, Action::Pictures, Action::All, Action::Settings] {
+            person.press(page);
+            person.turns(6);
+        }
+        assert_eq!(person.panels.stage.painter.started(), worker, "worker {worker}");
+    }
+}
+
+fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<Action>, worker: bool) {
+    const IDLE_TURNS: usize = 300;
+    let mut person = Person::new();
+    person.panels.stage.async_pages = worker;
+    person.around = around;
+    person.turns(3);
+    if let Some(page) = page {
+        person.press(page);
+    }
+    // A first reading of what Orbiters uses (the pill over a sheet comes with it), in before counting starts.
+    let mut published = (*person.snap).clone();
+    published.n4n0.resources = usage(0);
+    person.snap = Arc::new(published);
+    person.turns_until_at_rest(name);
+    // What arrives late (the gallery's pictures, a worker's last part) is in before counting starts.
+    let began = Instant::now();
+    while person.panels.stage.painter.busy() {
+        assert!(began.elapsed() < AT_REST_HANG, "{name}: the page worker never went idle");
+        std::thread::sleep(Duration::from_millis(2));
+        person.turn();
+    }
+    person.turns(20);
+    person.panels.drawn.take();
+    let mut handed: Vec<Zone> = Vec::new();
+    for i in 0..IDLE_TURNS {
+        let mut published = (*person.snap).clone();
+        published.vrchat_wrists_ns = [i as u64 + 1; 2];
+        published.vrchat_world_moved_ns = i as u64 + 1;
+        // What Orbiters uses, read about every second and never quite the same, though the pill over a sheet says the
+        // same whole percents (b1212: with the side tiles up, every reading painted every part again, to the same pixels).
+        published.n4n0.resources = usage(i);
+        person.snap = Arc::new(published);
+        std::thread::sleep(Duration::from_micros(200));
+        handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).into_iter().map(|(zone, _, _)| zone));
+    }
+    let passes = person.panels.drawn.take();
+    assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}");
+    assert!(!person.panels.animating(), "{name}: nothing moves, so the loop is not paced as if it did");
 }
 
 /// What Orbiters uses, at reading `i`: never quite the same, though the usage pill over a sheet says the same whole percents.

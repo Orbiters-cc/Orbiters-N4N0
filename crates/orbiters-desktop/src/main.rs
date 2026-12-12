@@ -40,6 +40,7 @@ mod device_link_view;
 mod drag_out;
 mod drop_link;
 mod gpu;
+mod ground_helper;
 mod harness;
 mod idle_frames;
 mod idle_service;
@@ -119,6 +120,11 @@ mod quit_tests;
 mod sandbox_reach;
 #[cfg(test)]
 mod unseen;
+#[cfg(all(windows, feature = "ram-study", not(test)))]
+pub(crate) mod ram_alloc;
+#[cfg(all(windows, feature = "ram-study", not(test)))]
+#[global_allocator]
+static RAM_ALLOC: ram_alloc::RamAlloc = ram_alloc::RamAlloc;
 #[cfg(test)]
 mod test_alloc;
 #[cfg(all(test, windows))]
@@ -176,6 +182,10 @@ fn main() -> anyhow::Result<()> {
         ipc::SAY_STATE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     orbiters_core::panic_log::install();
+    // The window's background painted for the menus beside VRChat, and nothing else: no log of its own, no reports.
+    if args.first().map(String::as_str) == Some(ground_helper::ARGUMENT) {
+        return ground_helper::serve();
+    }
     // Which process of the app this is, in its log (`orbiters_core::app_log`).
     let role = args.first().and_then(|a| a.strip_prefix("--")).filter(|a| *a != "hidden" && *a != "page").unwrap_or("service");
     orbiters_core::app_log::open(&orbiters_core::paths::logs_dir(), role);
@@ -217,6 +227,8 @@ fn main() -> anyhow::Result<()> {
         Some("--orbit-paint-bench") => overlay::orbit::paint_bench::run(&args[1..]),
         #[cfg(all(windows, feature = "scroll-bench"))]
         Some("--orbit-scroll-bench") => overlay::orbit::scroll_bench::run(&args[1..], screenshot::idle_snapshot, std::sync::Arc::new(screenshot::Still)),
+        #[cfg(all(windows, feature = "ram-study"))]
+        Some("--ram-study") => overlay::orbit::ram_study::run(&args[1..], screenshot::idle_snapshot, std::sync::Arc::new(screenshot::Still)),
         Some("--n4n0-menu") => overlay::menu_pages::run(&args[1..]),
         Some("--world-view") => overlay::worlds::shots::run(&args[1..]),
         Some("--world-timing") => overlay::worlds::timing_lab::run(&args[1..]),

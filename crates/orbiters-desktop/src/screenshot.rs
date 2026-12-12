@@ -69,7 +69,9 @@ mod photos_capture;
 mod ui_window;
 mod b1213_window;
 mod b1214_db;
+mod b1214_fpv;
 mod b1214_events;
+mod b1214_clean;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -386,6 +388,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1201-c5") {
         return orbit::b1201c5_shots(&out);
     }
+    if only.as_deref() == Some("b1214-clean") {
+        return orbit::b1214_clean_shots(&out);
+    }
     if only.as_deref() == Some("b1213-translate") {
         return orbit::b1213_footprint_shots(&out);
     }
@@ -427,6 +432,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1212-ui-overlay") {
         return orbit::b1212_ui_overlay_shots(&out);
+    }
+    if only.as_deref() == Some("b1214-fpv-overlay") {
+        return orbit::b1214_fpv_overlay_shots(&out);
     }
     // Batch 1213: the wheel's Show along its top, the wheel's and the Quick Menu's Hide on their own, tiles' own colours whatever the accent.
     if only.as_deref() == Some("b1213-tools") {
@@ -3335,8 +3343,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1213: the quieter Free space shortcut, the project cards' Update, the studio's Save / Discard.
     b1213_window::append(&mut scenarios);
     b1214_db::append(&mut scenarios);
+    b1214_fpv::append(&mut scenarios);
     // Batch 1214 items 18-19: Create event from Events and from a group's page.
     b1214_events::append(&mut scenarios);
+    // Batch 1214: Quick clean's live amount while VRChat runs, its progress bar.
+    b1214_clean::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3591,6 +3602,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             if sc.name == "settings-video" {
                 app.open_settings("capture.video-folder", t);
             }
+            // Batch 1214: the Video recording card's 1st person switches.
+            if sc.name == "settings-fpv" {
+                app.open_settings("capture.video-overlay-record", t);
+            }
             if sc.name == "settings-vr-rings" {
                 app.open_settings("vr.wheel-left", t);
             }
@@ -3719,6 +3734,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             app.sessions_mut().stage_gallery(&ctx, sc.name);
         }
         ui_window::stage_app(&ctx, sc.name, f);
+        b1214_clean::stage_app(&ctx, sc.name, f);
         // A card growing into its window (a twelfth of a second in, or settled), the window landing back on its card,
         // the requests window growing out of its button.
         if sc.page == Page::Sessions {

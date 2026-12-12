@@ -221,7 +221,9 @@ pub fn size(path: &Path) -> (u64, bool) {
             unread = true;
             continue;
         };
-        let Ok(meta) = entry.path().symlink_metadata() else {
+        // The listing's own record of the entry (on Windows what the directory read returned, no file opened; elsewhere the entry
+        // itself, never what a link points to): the live estimate walks these folders again and again (batch 1214).
+        let Ok(meta) = entry.metadata() else {
             unread = true;
             continue;
         };
@@ -269,6 +271,11 @@ pub struct Cleaned {
 /// each entry. `running` is asked before anything, before each root and every [`RUNNING_EVERY`] within one: VRChat running
 /// stops the clean.
 pub fn clean(plan: &Plan, running: &mut dyn FnMut() -> bool) -> Cleaned {
+    clean_reporting(plan, running, &mut |_| {})
+}
+
+/// [`clean`], telling `freed` what it freed so far (all of it, each time) after each entry it removed.
+pub fn clean_reporting(plan: &Plan, running: &mut dyn FnMut() -> bool, freed: &mut dyn FnMut(u64)) -> Cleaned {
     let mut out = Cleaned::default();
     if running() {
         out.stopped = true;
@@ -339,6 +346,7 @@ pub fn clean(plan: &Plan, running: &mut dyn FnMut() -> bool) -> Cleaned {
                     out.failed += 1;
                 }
             }
+            freed(out.freed);
         }
     }
     out
@@ -374,6 +382,76 @@ pub(super) fn measure_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
 /// The same for Quick clean's checklist: every part of VRChat's it offers ([`EVERY_FOLDER`]).
 pub(super) fn measure_every_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
     measure_into_plan_of(data, &EVERY_FOLDER)
+}
+
+/// What the live estimate knew of each folder directly in a cache root: when it last changed, and its size then.
+static KNOWN: Mutex<Option<std::collections::HashMap<PathBuf, (std::time::SystemTime, u64)>>> = Mutex::new(None);
+
+/// How long after its last change a folder is still measured again each time: VRChat writes a download's files into the folder it made
+/// for it, which changes that folder's own time, not the time of the folder above it.
+const SETTLED_AFTER: Duration = Duration::from_secs(120);
+
+/// [`size`] of a cache root `root`, walking again only what changed: a folder directly in it (one per download in VRChat's cache) is
+/// measured again when its time changed since it was last measured, or changed less than [`SETTLED_AFTER`] ago; else its last size
+/// counts. One listing of `root` and what changed, where [`size`] reads every folder of every download.
+pub fn size_known(root: &Path, now: std::time::SystemTime) -> u64 {
+    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    let mut known = KNOWN.locked();
+    let known = known.get_or_insert_with(Default::default);
+    let mut total = 0;
+    let mut seen = std::collections::HashSet::new();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if is_link(&meta) {
+            continue;
+        }
+        if !meta.is_dir() {
+            total += if meta.is_file() { meta.len() } else { 0 };
+            continue;
+        }
+        let path = entry.path();
+        seen.insert(path.clone());
+        let changed = meta.modified().unwrap_or(now);
+        let settled = now.duration_since(changed).is_ok_and(|age| age >= SETTLED_AFTER);
+        let bytes = match known.get(&path) {
+            Some((at, bytes)) if *at == changed && settled => *bytes,
+            _ => {
+                let bytes = size(&path).0;
+                known.insert(path, (changed, bytes));
+                bytes
+            }
+        };
+        total += bytes;
+    }
+    // What is no longer there is forgotten.
+    known.retain(|path, _| path.parent() != Some(root) || seen.contains(path));
+    total
+}
+
+/// Quick clean's live estimate (batch 1214): [`measure_every_into_plan`] again, keeping the plan's number while its folders are the same
+/// ones (a clean pressed meanwhile still confirms what it showed; what VRChat downloaded since goes with them, as it always did). Each
+/// root is walked again only where it changed ([`size_known`]).
+pub(super) fn remeasure_every(data: &Path) -> (Vec<(Kind, u64)>, u64) {
+    let (roots, _) = roots_in(data, &EVERY_FOLDER);
+    let now = std::time::SystemTime::now();
+    let mut sizes: Vec<(Kind, u64)> = Vec::new();
+    for root in &roots {
+        let bytes = size_known(&root.path, now);
+        match sizes.iter_mut().find(|s| s.0 == root.kind) {
+            Some(s) => s.1 += bytes,
+            None => sizes.push((root.kind, bytes)),
+        }
+    }
+    let mut plan = PLAN.locked();
+    let id = match plan.as_ref() {
+        Some(p) if p.roots == roots => p.id,
+        _ => {
+            let id = NEXT_PLAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            *plan = Some(Plan { id, roots });
+            id
+        }
+    };
+    (sizes, id)
 }
 
 fn measure_into_plan_of(data: &Path, folders: &[(&str, Kind)]) -> (Vec<(Kind, u64)>, u64, bool) {

@@ -988,8 +988,8 @@ fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     assert_eq!(person.panels.resting().0, 0, "nothing closed yet");
     person.around = None;
     person.turns(2);
-    // Its Stop is there only while a recording runs.
-    let quick_menu = Zone::around(Around::QuickMenu).iter().filter(|z| !z.only_while_needed()).count();
+    // Its Stop is there only while a recording runs; Quit everything always in a headset (batch 1214), never on a screen.
+    let quick_menu = Zone::around(Around::QuickMenu).iter().filter(|z| !z.only_while_needed() || person.panels.needed(**z)).count();
     assert_eq!(person.panels.resting().0, quick_menu);
     // Opened and closed again: the same ones, not more.
     person.around = Some(Around::QuickMenu);
@@ -1004,7 +1004,7 @@ fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     person.turns(3);
     person.around = None;
     person.turns(2);
-    let both = quick_menu + Zone::around(Around::Wheel).iter().filter(|z| !z.only_while_needed()).count();
+    let both = quick_menu + Zone::around(Around::Wheel).iter().filter(|z| !z.only_while_needed() || person.panels.needed(**z)).count();
     assert_eq!(person.panels.resting().0, both);
     // A part asked for at another size (the game's window resized on a desktop) is made anew, and the one kept for its zone goes.
     let mut larger = zones::in_units(Zone::WingWorlds);
@@ -3644,6 +3644,7 @@ fn free_space_chip_opens_sheet_in_vr_and_desktop_without_idle_repaints() {
             vrchat_running: false,
             said: None,
             cleaned: false,
+            ..Default::default()
         };
         person.snap = Arc::new(snap);
         person.around = Some(Around::QuickMenu);
@@ -3725,6 +3726,55 @@ fn free_space_chip_opens_sheet_in_vr_and_desktop_without_idle_repaints() {
         person.press(Action::Back);
         person.turns(2);
         assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures), "desktop={desktop}: Back returns to Pictures");
+    }
+}
+
+/// Batch 1214 item 20 (the owner, img 05: "0 KB" in a world while VRChat downloaded avatars): the overlay's Free space amount follows
+/// the live re-measure, which changes the rows' sizes alone (no new state, clean or plan), and counts VRChat's downloads while VRChat
+/// runs (a press frees them once it is closed). Before, the amount was counted again only when a measure or a clean ended, and left
+/// VRChat's rows out while it ran: in a world it could only say what Orbiters' own caches held.
+#[test]
+fn the_overlay_s_free_space_amount_follows_what_vrchat_downloads() {
+    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+        return;
+    }
+    use crate::parts::quick_clean::{Row, State as CleanState, Status as CleanStatus};
+    for desktop in [false, true] {
+        let mut person = Person::new();
+        let mut snap = (*person.snap).clone();
+        snap.steamvr.running = !desktop;
+        snap.n4n0.desktop_mode = desktop;
+        snap.quick_clean = CleanStatus {
+            state: CleanState::Measured,
+            cache_plan: 7,
+            rows: vec![
+                Row { id: "vrchat-downloads".into(), title: "Worlds & avatars".into(), cost: "".into(), bytes: 0, default_on: true, vrchat: true, outcome: None },
+                Row { id: "recordings".into(), title: "Recordings".into(), cost: "".into(), bytes: 0, default_on: true, vrchat: false, outcome: None },
+            ],
+            vrchat_running: true,
+            ..Default::default()
+        };
+        person.snap = Arc::new(snap);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Pictures);
+        person.turns(3);
+        assert_eq!(person.panels.facts.free_space_bytes, 0, "desktop={desktop}: right after a clean");
+        // People arrive: the live re-measure finds VRChat's downloads grown, nothing else changes.
+        for grown in [180_000_000u64, 420_000_000] {
+            let mut later = (*person.snap).clone();
+            later.quick_clean.rows[0].bytes = grown;
+            person.snap = Arc::new(later);
+            person.turn();
+            assert_eq!(person.panels.facts.free_space_bytes, grown, "desktop={desktop}: the amount follows the downloads while VRChat runs");
+        }
+        // The sheet itself shows the size on VRChat's row, and says it waits for VRChat to close.
+        person.press(Action::FreeSpace);
+        person.turns(2);
+        let fs = &person.panels.facts.free_space;
+        assert_eq!(fs.status.row("vrchat-downloads").map(|r| r.bytes), Some(420_000_000), "desktop={desktop}");
+        assert_eq!(fs.status.estimate(&fs.choice, fs.now_day_secs), 420_000_000);
+        assert_eq!(fs.status.total(&fs.choice, fs.now_day_secs), 0, "a press now leaves VRChat's rows");
     }
 }
 

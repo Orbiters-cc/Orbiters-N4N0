@@ -21,7 +21,7 @@ pub(super) const NAMES: [&str; 5] = [
     "gallery-instance-pictures",
 ];
 
-fn sample_clean_status() -> CleanStatus {
+pub(super) fn sample_clean_status() -> CleanStatus {
     use crate::controller::quick_clean::{RECORDINGS_COST, RECORDINGS_TITLE, VRCHAT_ROWS};
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     CleanStatus {
@@ -75,6 +75,7 @@ fn sample_clean_status() -> CleanStatus {
         vrchat_running: false,
         said: None,
         cleaned: false,
+        ..Default::default()
     }
 }
 

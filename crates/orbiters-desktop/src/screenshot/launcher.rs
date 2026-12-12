@@ -844,7 +844,7 @@ fn quick_clean_sample() -> crate::parts::quick_clean::Status {
     let sizes = [212_000_000u64, 380_000_000, 96_000_000, 1_400_000_000, 31_000_000];
     let parts: Vec<(&str, &str, &str, u64)> = crate::controller::cleanable::PARTS.iter().zip(sizes).map(|(p, b)| (p.id(), p.title(), p.cost(), b)).collect();
     let rows = rows_of(Some(&[(Kind::WorldsAndAvatars, 27_100_000_000), (Kind::Pictures, 640_000_000), (Kind::Web, 120_000_000)]), &captures, &parts);
-    Status { state: State::Measured, cache_plan: 1, rows, captures, vrchat_running: false, said: None, cleaned: false }
+    Status { state: State::Measured, cache_plan: 1, rows, captures, vrchat_running: false, said: None, cleaned: false, ..Default::default() }
 }
 
 /// The same after a clean while VRChat ran: its rows left and saying why, the recordings and a cache freed.

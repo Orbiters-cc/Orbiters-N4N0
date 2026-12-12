@@ -28,6 +28,8 @@ use orbiters_core::cleanup::{self, Part};
 use orbiters_core::reconstruction;
 use orbiters_i18n::{mark, tr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// A capture whose recording the person keeps: Quick clean leaves it.
 pub const KEEP_FILE: &str = "keep-recording";
@@ -62,6 +64,55 @@ pub const VRCHAT_ROWS: [(&str, Kind, &str, &str, bool); 3] = [
     ),
     ("vrchat-web", Kind::Web, mark("VRChat's web cache"), mark("What VRChat's video players and web panels downloaded: fetched again when needed."), false),
 ];
+
+/// How often a clean's progress reaches the surfaces, at most (they spring between the steps).
+const PROGRESS_EVERY: Duration = Duration::from_millis(120);
+
+/// Bumped by each measure and clean: a live re-measure that began before one is not written over what it found.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The live re-measure's thread runs (one per process).
+static LIVE: AtomicBool = AtomicBool::new(false);
+
+/// The live estimate (batch 1214, the owner: the size showed 0 KB in a world after a clean while VRChat downloaded avatars; it was
+/// measured once, when first shown and right after a clean, and never again). VRChat's caches and Orbiters' own are measured again
+/// on their own, each time after a wait of [`LIVE_SHARE`] times what the last measure took (never more than a hundredth of one core),
+/// and at least [`LIVE_EVERY_IN_GAME`] while VRChat runs (avatars download as people arrive), [`LIVE_EVERY`] when it does not; at
+/// most [`LIVE_MOST`].
+pub const LIVE_SHARE: u32 = 100;
+pub const LIVE_EVERY_IN_GAME: Duration = Duration::from_secs(5);
+pub const LIVE_EVERY: Duration = Duration::from_secs(30);
+pub const LIVE_MOST: Duration = Duration::from_secs(120);
+
+/// How long the live estimate waits after a measure that took `cost`.
+pub fn live_wait(cost: Duration, vrchat_runs: bool) -> Duration {
+    let least = if vrchat_runs { LIVE_EVERY_IN_GAME } else { LIVE_EVERY };
+    cost.saturating_mul(LIVE_SHARE).clamp(least, LIVE_MOST)
+}
+
+/// What a live re-measure changes of `shown`: VRChat's rows and Orbiters' own as measured now (`vrchat`, `parts`), the recordings
+/// as they were (captures change only through the app, and a full measure looks at them again). None when nothing changed. Where a
+/// size changed, what the last clean said goes: those are no longer the sizes it left.
+pub fn refreshed(shown: &Status, vrchat: Option<&[(Kind, u64)]>, cache_plan: u64, running: bool, parts: &[(&str, &str, &str, u64)]) -> Option<Status> {
+    let mut rows = rows_of(vrchat, &shown.captures, parts);
+    let sizes = |rows: &[Row]| rows.iter().map(|r| (r.id.clone(), r.bytes)).collect::<Vec<_>>();
+    let changed = sizes(&rows) != sizes(&shown.rows);
+    if !changed && running == shown.vrchat_running && cache_plan == shown.cache_plan {
+        return None;
+    }
+    let mut next = shown.clone();
+    if changed {
+        next.said = None;
+        next.cleaned = false;
+    } else {
+        for row in &mut rows {
+            row.outcome = shown.row(&row.id).and_then(|r| r.outcome.clone());
+        }
+    }
+    next.rows = rows;
+    next.cache_plan = cache_plan;
+    next.vrchat_running = running;
+    Some(next)
+}
 
 /// The recordings' row.
 pub const RECORDINGS_TITLE: &str = mark("Recordings of reconstructed 3D captures");
@@ -103,6 +154,11 @@ pub fn captures(sessions: &[(PathBuf, String)], blocked: Blocked<'_>, shared_pen
 
 /// Frees the recordings of `list` that still qualify and are not kept, one after the other: (freed, left alone).
 pub fn clean_captures(list: &[Capture], blocked: Blocked<'_>, shared_pending: &dyn Fn(&Path) -> bool) -> (u64, usize) {
+    clean_captures_reporting(list, blocked, shared_pending, &mut |_| {})
+}
+
+/// [`clean_captures`], telling `freed` the bytes of each file as it goes.
+pub fn clean_captures_reporting(list: &[Capture], blocked: Blocked<'_>, shared_pending: &dyn Fn(&Path) -> bool, freed_now: &mut dyn FnMut(u64)) -> (u64, usize) {
     let (mut freed, mut left) = (0, 0);
     for c in list {
         if c.kept || c.dir.join(KEEP_FILE).is_file() {
@@ -112,7 +168,7 @@ pub fn clean_captures(list: &[Capture], blocked: Blocked<'_>, shared_pending: &d
             left += 1;
             continue;
         }
-        match cleanup::drop_recording(&c.dir, &mut |_| {}) {
+        match cleanup::drop_recording(&c.dir, freed_now) {
             Ok(bytes) => freed += bytes,
             Err(_) => left += 1,
         }
@@ -147,10 +203,11 @@ pub fn rows_of(vrchat: Option<&[(Kind, u64)]>, captures: &[Capture], parts: &[(&
 pub trait Doers {
     /// VRChat runs now.
     fn vrchat_runs(&mut self) -> bool;
-    /// Cleans VRChat's part `kind` as the measure shown planned it; none when that plan is no longer the one shown.
-    fn vrchat(&mut self, kind: Kind) -> Option<Cleaned>;
-    /// Frees the recordings of `chosen` that still qualify: (freed, left alone).
-    fn recordings(&mut self, chosen: &[Capture]) -> (u64, usize);
+    /// Cleans VRChat's part `kind` as the measure shown planned it; none when that plan is no longer the one shown. `freed` hears
+    /// what it freed so far (all of it, each time).
+    fn vrchat(&mut self, kind: Kind, freed: &mut dyn FnMut(u64)) -> Option<Cleaned>;
+    /// Frees the recordings of `chosen` that still qualify: (freed, left alone). `freed` hears each file's bytes as it goes.
+    fn recordings(&mut self, chosen: &[Capture], freed: &mut dyn FnMut(u64)) -> (u64, usize);
     /// Empties Orbiters' part `id`: (freed, could not go); none for a part not registered.
     fn part(&mut self, id: &str) -> Option<(u64, u64)>;
 }
@@ -159,15 +216,17 @@ fn freed_said(freed: u64) -> String {
     orbiters_i18n::fill(tr(DONE), &[("size", &super::vrchat_cache::bytes_said(freed))])
 }
 
-/// Cleans what `choice` ticks of the rows `shown` measured, at `now`, in their order: each row's outcome, by its id.
-pub fn clean_choice(shown: &Status, choice: &Choice, now: i64, d: &mut dyn Doers) -> Vec<(String, Outcome)> {
-    let mut out = Vec::new();
+/// Cleans what `choice` ticks of the rows `shown` measured, at `now`, in their order: each row's outcome, by its id. `progress`
+/// hears what the clean freed so far in all, as it goes (batch 1214: the progress bar).
+pub fn clean_choice(shown: &Status, choice: &Choice, now: i64, d: &mut dyn Doers, progress: &mut dyn FnMut(u64)) -> Vec<(String, Outcome)> {
+    let mut out: Vec<(String, Outcome)> = Vec::new();
     for row in shown.rows.iter().filter(|r| choice.ticked.contains(&r.id)) {
+        let before: u64 = out.iter().map(|(_, o)| o.freed).sum();
         let outcome = if let Some((_, kind, ..)) = VRCHAT_ROWS.iter().find(|r| r.0 == row.id) {
             if d.vrchat_runs() {
                 Outcome { freed: 0, said: tr(RUNNING).into(), whole: false }
             } else {
-                match d.vrchat(*kind) {
+                match d.vrchat(*kind, &mut |so_far| progress(before + so_far)) {
                     None => Outcome { freed: 0, said: tr(super::vrchat_cache::CHANGED).into(), whole: false },
                     Some(c) if c.stopped => Outcome { freed: c.freed, said: orbiters_i18n::fill(tr(super::vrchat_cache::STOPPED), &[("size", &super::vrchat_cache::bytes_said(c.freed))]), whole: false },
                     Some(c) if c.changed => Outcome { freed: c.freed, said: tr(super::vrchat_cache::CHANGED).into(), whole: false },
@@ -184,7 +243,11 @@ pub fn clean_choice(shown: &Status, choice: &Choice, now: i64, d: &mut dyn Doers
             if chosen.is_empty() {
                 Outcome { freed: 0, said: tr(NO_CAPTURE).into(), whole: true }
             } else {
-                let (freed, left) = d.recordings(&chosen);
+                let mut so_far = 0;
+                let (freed, left) = d.recordings(&chosen, &mut |bytes| {
+                    so_far += bytes;
+                    progress(before + so_far);
+                });
                 let said = if left == 0 {
                     freed_said(freed)
                 } else {
@@ -198,6 +261,7 @@ pub fn clean_choice(shown: &Status, choice: &Choice, now: i64, d: &mut dyn Doers
                 None => continue,
             }
         };
+        progress(before + outcome.freed);
         out.push((row.id.clone(), outcome));
     }
     out
@@ -224,15 +288,15 @@ impl Doers for Service<'_> {
         super::vrchat_cache::vrchat_runs_now()
     }
 
-    fn vrchat(&mut self, kind: Kind) -> Option<Cleaned> {
+    fn vrchat(&mut self, kind: Kind, freed: &mut dyn FnMut(u64)) -> Option<Cleaned> {
         let plan = self.plan.as_ref()?;
         let part = super::vrchat_cache::Plan { id: plan.id, roots: plan.roots.iter().filter(|r| r.kind == kind).cloned().collect() };
-        Some(super::vrchat_cache::clean(&part, &mut super::vrchat_cache::vrchat_runs_now))
+        Some(super::vrchat_cache::clean_reporting(&part, &mut super::vrchat_cache::vrchat_runs_now, freed))
     }
 
-    fn recordings(&mut self, chosen: &[Capture]) -> (u64, usize) {
+    fn recordings(&mut self, chosen: &[Capture], freed: &mut dyn FnMut(u64)) -> (u64, usize) {
         let ctl = self.ctl;
-        let out = clean_captures(chosen, &|d: &Path| ctl.cleanup_blocked(d), &|d: &Path| ctl.share_pending(d));
+        let out = clean_captures_reporting(chosen, &|d: &Path| ctl.cleanup_blocked(d), &|d: &Path| ctl.share_pending(d), freed);
         ctl.bump_library();
         out
     }
@@ -249,6 +313,65 @@ fn made_at(created_utc: &str) -> i64 {
 }
 
 impl Controller {
+    /// Starts the live estimate once a surface asked for Quick clean (one thread per process; it ends with the controller).
+    fn keep_live(self: &Shared) {
+        if cfg!(test) || LIVE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let weak = std::sync::Arc::downgrade(self);
+        let spawned = std::thread::Builder::new().name("quick-clean-live".into()).spawn(move || {
+            let mut wait = LIVE_EVERY_IN_GAME;
+            let mut said = None::<Instant>;
+            loop {
+                std::thread::sleep(wait);
+                let Some(ctl) = weak.upgrade() else { break };
+                let running = ctl.view().vrchat.running;
+                let cost = ctl.quick_clean_live_tick(orbiters_core::paths::vrchat_log_dir().as_deref(), running);
+                wait = live_wait(cost, running);
+                // What it costs, in the log now and then (the first time, then every ten minutes).
+                if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(600)) {
+                    said = Some(Instant::now());
+                    log_info!("quick clean: measured again in {ms:.1} ms, next in {next} s (VRChat running: {running})", ms = cost.as_secs_f64() * 1000.0, next = wait.as_secs()); // i18n: not shown (a log's line)
+                }
+            }
+            LIVE.store(false, Ordering::SeqCst);
+        });
+        if let Err(e) = spawned {
+            LIVE.store(false, Ordering::SeqCst);
+            Err::<(), _>(e).or_log("a thread could not be started");
+        }
+    }
+
+    /// One live re-measure of VRChat's folder `data` (none: not on this computer) and Orbiters' own parts, `running` VRChat; the state
+    /// changes only when a size did. What the measure took.
+    pub(super) fn quick_clean_live_tick(&self, data: Option<&Path>, running: bool) -> Duration {
+        let started = Instant::now();
+        let generation = GENERATION.load(Ordering::SeqCst);
+        if self.view().quick_clean.state != State::Measured {
+            return started.elapsed();
+        }
+        let (vrchat, cache_plan) = match data {
+            Some(d) => {
+                let (sizes, plan) = super::vrchat_cache::remeasure_every(d);
+                (Some(sizes), plan)
+            }
+            None => (None, 0),
+        };
+        let parts: Vec<(&str, &str, &str, u64)> = super::cleanable::PARTS.iter().map(|p| (p.id(), p.title(), p.cost(), p.measure(self))).collect();
+        let cost = started.elapsed();
+        if refreshed(&self.view().quick_clean, vrchat.as_deref(), cache_plan, running, &parts).is_some() {
+            self.update(|s| {
+                if s.quick_clean.state != State::Measured || GENERATION.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                if let Some(next) = refreshed(&s.quick_clean, vrchat.as_deref(), cache_plan, running, &parts) {
+                    s.quick_clean = next;
+                }
+            });
+        }
+        cost
+    }
+
     /// The library's sessions: their folders, names and when they were made.
     fn quick_clean_sessions(&self) -> Vec<(PathBuf, String, i64)> {
         super::list_sessions(&self.settings().sessions_dir)
@@ -294,12 +417,19 @@ impl Controller {
                 for r in &mut s.quick_clean.rows {
                     r.outcome = None;
                 }
+                // What the bar goes to: what the press frees as measured.
+                let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                s.quick_clean.to_free = if let Ask::Clean { choice, .. } = &ask { s.quick_clean.total(choice, now) } else { 0 };
+                s.quick_clean.freed = 0;
             }
             busy
         });
         if busy {
             return;
         }
+        // A live re-measure under way when this began is not written over what this finds.
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+        self.keep_live();
         let ctl = self.clone();
         let spawned = std::thread::Builder::new().name("quick-clean".into()).spawn(move || {
             let blocked = |d: &Path| ctl.cleanup_blocked(d);
@@ -310,7 +440,17 @@ impl Controller {
                 let shown = ctl.view().quick_clean.clone();
                 let plan = (shown.cache_plan == plan).then(|| Controller::vrchat_cache_plan(plan)).flatten();
                 let now = time::OffsetDateTime::now_utc().unix_timestamp();
-                outcomes = clean_choice(&shown, &choice, now, &mut Service { ctl: &ctl, plan });
+                // At most a few times a second: the surfaces' bar springs between the steps.
+                let mut told = std::time::Instant::now();
+                let mut progress = |freed: u64| {
+                    if told.elapsed() >= PROGRESS_EVERY {
+                        told = std::time::Instant::now();
+                        ctl.update(|s| s.quick_clean.freed = freed);
+                    }
+                };
+                outcomes = clean_choice(&shown, &choice, now, &mut Service { ctl: &ctl, plan }, &mut progress);
+                let freed: u64 = outcomes.iter().map(|(_, o)| o.freed).sum();
+                ctl.update(|s| s.quick_clean.freed = freed);
                 said = Some(summary(&outcomes));
             }
             // Measured (again, after a clean): VRChat's parts, the captures, Orbiters' own.
@@ -334,7 +474,10 @@ impl Controller {
                 row.outcome = outcomes.iter().find(|(id, _)| *id == row.id).map(|(_, o)| o.clone());
             }
             let cleaned = !outcomes.is_empty() && outcomes.iter().all(|(_, o)| o.whole);
-            ctl.update(|s| s.quick_clean = Status { state: State::Measured, cache_plan, rows, captures, vrchat_running: running, said, cleaned });
+            ctl.update(|s| {
+                let (freed, to_free) = (s.quick_clean.freed, s.quick_clean.to_free);
+                s.quick_clean = Status { state: State::Measured, cache_plan, rows, captures, vrchat_running: running, said, cleaned, freed, to_free };
+            });
         });
         if let Err(e) = spawned {
             self.update(|s| s.quick_clean.state = State::Unknown);
@@ -461,13 +604,19 @@ mod tests {
         fn vrchat_runs(&mut self) -> bool {
             self.running
         }
-        fn vrchat(&mut self, kind: Kind) -> Option<Cleaned> {
+        fn vrchat(&mut self, kind: Kind, freed: &mut dyn FnMut(u64)) -> Option<Cleaned> {
             self.asked.push(format!("vrchat {kind:?}"));
-            (!self.plan_gone).then(|| Cleaned { freed: 1_000, failed: self.vrchat_failed, ..Default::default() })
+            if self.plan_gone {
+                return None;
+            }
+            for so_far in [250, 500, 1_000] {
+                freed(so_far);
+            }
+            Some(Cleaned { freed: 1_000, failed: self.vrchat_failed, ..Default::default() })
         }
-        fn recordings(&mut self, chosen: &[Capture]) -> (u64, usize) {
+        fn recordings(&mut self, chosen: &[Capture], freed: &mut dyn FnMut(u64)) -> (u64, usize) {
             self.asked.push(format!("recordings {}", chosen.len()));
-            clean_captures(chosen, &never, &no_share)
+            clean_captures_reporting(chosen, &never, &no_share, freed)
         }
         fn part(&mut self, id: &str) -> Option<(u64, u64)> {
             self.asked.push(format!("part {id}"));
@@ -501,7 +650,7 @@ mod tests {
     fn nothing_ticked_cleans_nothing() {
         let shown = Status { rows: rows(&[]), ..Default::default() };
         let mut fake = Fake::default();
-        let out = clean_choice(&shown, &Choice::default(), 0, &mut fake);
+        let out = clean_choice(&shown, &Choice::default(), 0, &mut fake, &mut |_| {});
         assert!(out.is_empty() && fake.asked.is_empty());
         assert_eq!(summary(&out), "Nothing was chosen.");
     }
@@ -512,7 +661,7 @@ mod tests {
         let shown = Status { rows: rows(&[]), ..Default::default() };
         let mut fake = Fake { running: true, ..Default::default() };
         let choice = Choice { ticked: vec!["vrchat-downloads".into(), "vrchat-web".into(), "old-logs".into()], age_days: 0 };
-        let out = clean_choice(&shown, &choice, 0, &mut fake);
+        let out = clean_choice(&shown, &choice, 0, &mut fake, &mut |_| {});
         assert_eq!(fake.asked, ["part old-logs"]);
         assert_eq!(out.len(), 3);
         for (id, o) in &out[..2] {
@@ -529,15 +678,15 @@ mod tests {
         let shown = Status { rows: rows(&[]), ..Default::default() };
         let choice = Choice { ticked: vec!["vrchat-images".into(), "old-logs".into()], age_days: 0 };
         let mut fake = Fake { vrchat_failed: 3, part_fails: true, ..Default::default() };
-        let out = clean_choice(&shown, &choice, 0, &mut fake);
+        let out = clean_choice(&shown, &choice, 0, &mut fake, &mut |_| {});
         assert_eq!(fake.asked, ["vrchat Pictures", "part old-logs"]);
         assert!(!out[0].1.whole && out[0].1.said.contains("3 files could not be removed"), "{:?}", out[0]);
         assert!(!out[1].1.whole && out[1].1.said.contains("2 could not be removed"), "{:?}", out[1]);
         let mut gone = Fake { plan_gone: true, ..Default::default() };
-        let out = clean_choice(&shown, &Choice { ticked: vec!["vrchat-downloads".into()], age_days: 0 }, 0, &mut gone);
+        let out = clean_choice(&shown, &Choice { ticked: vec!["vrchat-downloads".into()], age_days: 0 }, 0, &mut gone, &mut |_| {});
         assert!(out[0].1.freed == 0 && !out[0].1.whole);
         let mut fine = Fake::default();
-        let out = clean_choice(&shown, &Choice { ticked: vec!["vrchat-downloads".into()], age_days: 0 }, 0, &mut fine);
+        let out = clean_choice(&shown, &Choice { ticked: vec!["vrchat-downloads".into()], age_days: 0 }, 0, &mut fine, &mut |_| {});
         assert!(out[0].1.whole && out[0].1.freed == 1_000 && summary(&out) == "1 KB freed in all.", "{out:?}");
     }
 
@@ -556,7 +705,7 @@ mod tests {
         }
         let shown = Status { rows: rows(&list), captures: list, ..Default::default() };
         let mut fake = Fake::default();
-        let out = clean_choice(&shown, &Choice { ticked: vec![RECORDINGS.into()], age_days: 30 }, now, &mut fake);
+        let out = clean_choice(&shown, &Choice { ticked: vec![RECORDINGS.into()], age_days: 30 }, now, &mut fake, &mut |_| {});
         assert_eq!(fake.asked, ["recordings 1"]);
         assert!(out[0].1.whole && out[0].1.freed >= 5_000, "{out:?}");
         assert!(!old.join(orbiters_core::contracts::manifest::KEYFRAMES_DIR).exists(), "the old one's recording went");
@@ -565,8 +714,156 @@ mod tests {
         }
         // Nothing old enough: said, nothing removed.
         let mut none = Fake::default();
-        let out = clean_choice(&shown, &Choice { ticked: vec![RECORDINGS.into()], age_days: 90 }, now, &mut none);
+        let out = clean_choice(&shown, &Choice { ticked: vec![RECORDINGS.into()], age_days: 90 }, now, &mut none, &mut |_| {});
         assert!(none.asked.is_empty() && out[0].1.said == "No capture to free with this choice.");
+    }
+
+    /// Batch 1214 (the owner: "a progress bar while cleaning"): the clean says what it freed so far, in all, as it goes: never
+    /// backwards, each row's bytes on top of the rows before, ending at what it freed.
+    #[test]
+    fn a_clean_tells_its_progress_as_it_goes() {
+        let s = scratch();
+        let old = session(&s.0, "old", true, false);
+        let list = captures(&[(old.clone(), "old".into())], &never, &no_share);
+        let shown = Status { rows: rows(&list), captures: list, ..Default::default() };
+        let choice = Choice { ticked: vec!["vrchat-downloads".into(), RECORDINGS.into(), "old-logs".into()], age_days: 0 };
+        assert_eq!(shown.total(&choice, 0), 1_000 + shown.captures[0].bytes + 10, "what the bar goes to");
+        let mut heard = Vec::new();
+        let out = clean_choice(&shown, &choice, 0, &mut Fake::default(), &mut |so_far| heard.push(so_far));
+        let freed: u64 = out.iter().map(|(_, o)| o.freed).sum();
+        assert!(heard.windows(2).all(|w| w[0] <= w[1]), "never backwards: {heard:?}");
+        assert_eq!(&heard[..3], [250, 500, 1_000], "VRChat's part as it goes");
+        assert!(heard.iter().any(|b| *b > 1_000 && *b < freed), "the recordings file by file: {heard:?}");
+        assert_eq!(heard.last(), Some(&freed), "ends at what it freed");
+        assert_eq!(freed, shown.total(&choice, 0));
+    }
+
+    /// A folder like VRChat's, with its worlds and avatars cache holding `bytes` in a first download.
+    fn vrchat_folder(root: &Path) -> PathBuf {
+        let data = root.join("VRChat");
+        std::fs::create_dir_all(data.join("Cache-WindowsPlayer").join("avtr_1").join("v1")).unwrap();
+        std::fs::write(data.join("Cache-WindowsPlayer").join("avtr_1").join("v1").join("__data"), vec![0u8; 1_000]).unwrap();
+        data
+    }
+
+    /// Batch 1214, the stale estimate's cause (the owner saw 0 KB in a world after a clean while VRChat downloaded avatars): Quick clean
+    /// was measured when first shown and right after a clean, never again. The live re-measure follows what VRChat downloads, keeps the
+    /// plan a press confirms while the folders are the same, counts VRChat's downloads in the estimate while it runs (a press frees them
+    /// once it is closed), lets go of the last clean's words once a size changed, and leaves a clean under way alone.
+    #[test]
+    fn the_estimate_follows_what_vrchat_downloads_after_a_clean() {
+        let s = scratch();
+        let data = vrchat_folder(&s.0);
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.update(|st| st.quick_clean = Status { state: State::Measured, said: Some("747 MB freed in all.".into()), cleaned: true, ..Default::default() });
+        ctl.quick_clean_live_tick(Some(&data), false);
+        let first = ctl.view().quick_clean.clone();
+        let downloads = |st: &Status| st.row("vrchat-downloads").map(|r| r.bytes);
+        assert_eq!(downloads(&first), Some(1_000));
+        assert!(first.said.is_none() && !first.cleaned, "the last clean's words went with the sizes they spoke of");
+        // People arrive: VRChat downloads their avatars.
+        for (i, bytes) in [(2, 4_000usize), (3, 20_000)] {
+            let dir = data.join("Cache-WindowsPlayer").join(format!("avtr_{i}")).join("v1");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("__data"), vec![0u8; bytes]).unwrap();
+        }
+        ctl.quick_clean_live_tick(Some(&data), true);
+        let grown = ctl.view().quick_clean.clone();
+        assert_eq!(downloads(&grown), Some(25_000), "the size follows the downloads");
+        assert_eq!(grown.cache_plan, first.cache_plan, "the same folders: a press still confirms the plan shown");
+        let choice = grown.default_choice();
+        assert_eq!(grown.estimate(&choice, 0), 25_000, "shown while VRChat runs");
+        assert_eq!(grown.total(&choice, 0), 0, "a press now leaves them for when VRChat is closed");
+        // Nothing changed: the state is not touched.
+        ctl.quick_clean_live_tick(Some(&data), true);
+        assert_eq!(ctl.view().quick_clean, grown);
+        // A clean under way is never written over.
+        ctl.update(|st| st.quick_clean.state = State::Cleaning);
+        std::fs::write(data.join("Cache-WindowsPlayer").join("avtr_1").join("v1").join("more"), vec![0u8; 9_000]).unwrap();
+        ctl.quick_clean_live_tick(Some(&data), true);
+        assert_eq!(downloads(&ctl.view().quick_clean), Some(25_000));
+    }
+
+    /// What a live re-measure costs on a large VRChat cache (run by hand: `-- --ignored live_measure_cost --nocapture`): 3,000
+    /// downloads of two files each, as VRChat files them (`<id>/<version>/__data` and `__info`), with the system's listing warm, as
+    /// it is from the second measure on.
+    #[test]
+    #[ignore]
+    fn live_measure_cost() {
+        let s = scratch();
+        let data = s.0.join("VRChat");
+        for i in 0..3_000 {
+            let dir = data.join("Cache-WindowsPlayer").join(format!("{i:016x}")).join("0123456789abcdef");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("__data"), vec![0u8; 512]).unwrap();
+            std::fs::write(dir.join("__info"), b"info").unwrap();
+        }
+        let cache = data.join("Cache-WindowsPlayer");
+        let whole = |label: &str| {
+            let mut costs = Vec::new();
+            for _ in 0..5 {
+                let at = Instant::now();
+                assert_eq!(super::super::vrchat_cache::size(&cache).0, 3_000 * (512 + 4));
+                costs.push(at.elapsed());
+            }
+            costs.sort();
+            println!("{label}: median {:?}, slowest {:?}; wait in a world {:?}", costs[2], costs[4], live_wait(costs[2], true));
+        };
+        whole("every folder walked (a full measure)");
+        // The live re-measure: the downloads settled (their folders' times older than two minutes, as an hour from now they are).
+        let later = std::time::SystemTime::now() + Duration::from_secs(3_600);
+        super::super::vrchat_cache::size_known(&cache, later);
+        let mut costs = Vec::new();
+        for _ in 0..5 {
+            let at = Instant::now();
+            assert_eq!(super::super::vrchat_cache::size_known(&cache, later), 3_000 * (512 + 4));
+            costs.push(at.elapsed());
+        }
+        costs.sort();
+        println!("live re-measure, only what changed walked: median {:?}, slowest {:?}; wait in a world {:?}", costs[2], costs[4], live_wait(costs[2], true));
+        // One download more: walked, the rest known.
+        let dir = cache.join("ffffffffffffffff").join("0123456789abcdef");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("__data"), vec![0u8; 1_000]).unwrap();
+        let at = Instant::now();
+        assert_eq!(super::super::vrchat_cache::size_known(&cache, std::time::SystemTime::now()), 3_000 * (512 + 4) + 1_000);
+        println!("live re-measure with a new download, now (every folder younger than two minutes walked again): {:?}", at.elapsed());
+    }
+
+    /// The live re-measure walks again only what changed: a download's folder while it is young (VRChat writes its files into it, which
+    /// does not change the time of the folder above), else when its time changed; a settled one counts what it held; one removed goes.
+    #[test]
+    fn the_live_walk_reads_again_only_what_changed() {
+        use super::super::vrchat_cache::size_known;
+        let s = scratch();
+        let root = s.0.join("Cache-WindowsPlayer");
+        std::fs::create_dir_all(root.join("a").join("v1")).unwrap();
+        std::fs::write(root.join("a").join("v1").join("__data"), vec![0u8; 100]).unwrap();
+        std::fs::write(root.join("loose"), vec![0u8; 7]).unwrap();
+        let now = std::time::SystemTime::now();
+        let settled = now + Duration::from_secs(3_600);
+        assert_eq!(size_known(&root, now), 107);
+        // VRChat goes on writing into the download's own folder.
+        std::fs::write(root.join("a").join("v1").join("__info"), vec![0u8; 50]).unwrap();
+        assert_eq!(size_known(&root, now), 157, "young: walked again");
+        assert_eq!(size_known(&root, settled), 157, "settled: its last size, not walked");
+        std::fs::write(root.join("a").join("v1").join("late"), vec![0u8; 9]).unwrap();
+        assert_eq!(size_known(&root, settled), 157, "settled and unchanged above: a full measure finds it");
+        // A new download changes the folder above it: walked.
+        std::fs::create_dir_all(root.join("b").join("v1")).unwrap();
+        std::fs::write(root.join("b").join("v1").join("__data"), vec![0u8; 1_000]).unwrap();
+        assert_eq!(size_known(&root, settled), 1_164, "the new one walked, the settled one known");
+        std::fs::remove_dir_all(root.join("a")).unwrap();
+        assert_eq!(size_known(&root, settled), 1_007, "one removed goes");
+    }
+
+    /// The live estimate's pace: a hundred times what a measure took, at least 5 s in a world and 30 s otherwise, at most 2 min.
+    #[test]
+    fn the_live_estimate_costs_at_most_a_hundredth_of_a_core() {
+        assert_eq!(live_wait(Duration::from_millis(3), true), LIVE_EVERY_IN_GAME);
+        assert_eq!(live_wait(Duration::from_millis(3), false), LIVE_EVERY);
+        assert_eq!(live_wait(Duration::from_millis(400), true), Duration::from_secs(40));
+        assert_eq!(live_wait(Duration::from_secs(10), true), LIVE_MOST);
     }
 
     #[test]

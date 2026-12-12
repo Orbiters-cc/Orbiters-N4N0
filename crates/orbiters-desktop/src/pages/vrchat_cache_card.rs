@@ -60,15 +60,31 @@ fn choice_from(snap: &crate::state::Snapshot, status: &crate::parts::quick_clean
     snap.settings.quick_clean_choice.clone().unwrap_or_else(|| status.default_choice())
 }
 
-/// Short amount string shown in the title bar shortcut when there is something to free (same number as Home's card).
+/// Short amount string shown in the title bar shortcut when there is something to free (same number as Home's card): the live
+/// estimate, VRChat's downloads counted while it runs (batch 1214).
 pub fn short_amount(snap: &crate::state::Snapshot) -> Option<String> {
     let status = &snap.quick_clean;
     if status.state != State::Measured {
         return None;
     }
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let total = status.total(&choice_from(snap, status), now);
+    let total = status.estimate(&choice_from(snap, status), now);
     (total > 0).then(|| bytes_said(total))
+}
+
+/// What a clean under way says of itself: what it freed so far, of what it set out to free (batch 1214).
+pub fn cleaning_words(status: &crate::parts::quick_clean::Status) -> String {
+    tr!("Cleaning… {freed} of {total}", freed = bytes_said(status.freed.min(status.to_free)), total = bytes_said(status.to_free))
+}
+
+/// The clean's bar in `rect`: its track, and what it freed so far, sprung between the steps it hears (batch 1214).
+fn clean_bar(ctx: &egui::Context, p: &egui::Painter, rect: Rect, id: Id, fraction: f32) {
+    let radius = theme::radius(rect.height() * 0.5);
+    p.rect_filled(rect, radius, theme::white(0.07));
+    let f = anim::spring_from(ctx, id, [0.0], [fraction.clamp(0.0, 1.0)], Spring::SOFT)[0].clamp(0.0, 1.0);
+    if f > 0.001 {
+        p.rect_filled(Rect::from_min_size(rect.min, vec2((rect.width() * f).max(rect.height()), rect.height())), radius, theme::accent());
+    }
 }
 
 /// Where the title bar's Free space shortcut sits when there is room, or `None` when the bar is too narrow.
@@ -215,7 +231,7 @@ fn clean_panel_desired_height(
     let inner_w = (width - 40.0).max(1.0);
     let row_w = (inner_w - 14.0).max(60.0);
     let vrchat_waits = status.vrchat_running && status.rows.iter().any(|r| r.vrchat && choice.ticked.contains(&r.id));
-    let foot_h = 34.0 + if status.said.is_some() { 24.0 } else { 0.0 } + if vrchat_waits { 22.0 } else { 0.0 };
+    let foot_h = 34.0 + if status.said.is_some() || status.state == State::Cleaning { 24.0 } else { 0.0 } + if vrchat_waits { 22.0 } else { 0.0 };
     let rows_h: f32 = if status.rows.is_empty() {
         30.0
     } else {
@@ -227,7 +243,7 @@ fn clean_panel_desired_height(
                     let job = Txt::new(tr(&row.cost), 12.0).color(theme::fg_3()).line_height(16.0).job((row_w - 28.0).max(40.0));
                     let cost_h = fonts.layout_job(job).size().y + 2.0;
                     let mut rh = 8.0 + 26.0 + cost_h + 8.0 + 1.0;
-                    if row.outcome.is_some() {
+                    if row.outcome.is_some() || (row.vrchat && status.vrchat_running) {
                         rh += 20.0;
                     }
                     if row.id == RECORDINGS && !status.captures.is_empty() {
@@ -340,13 +356,18 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
     widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y - 9.0), Align2::LEFT_CENTER, &title, room);
     let line = match status.state {
         State::Unknown | State::Measuring => tr("Measuring…").to_string(),
-        State::Cleaning => tr("Cleaning…").to_string(),
+        State::Cleaning => cleaning_words(&status),
         State::Measured => status.said.clone().unwrap_or_else(|| {
             let now = time::OffsetDateTime::now_utc().unix_timestamp();
-            tr!("{size} to free with your choice", size = bytes_said(status.total(&choice_of(cx, &status), now)))
+            tr!("{size} to free with your choice", size = bytes_said(status.estimate(&choice_of(cx, &status), now)))
         }),
     };
     widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), room);
+    // While it cleans, its bar along the tile's foot, under the words.
+    if let Some(fraction) = status.progress() {
+        let bar = Rect::from_min_size(pos2(chip.right() + 12.0, rect.bottom() - 9.0), vec2(room.max(40.0), 3.0));
+        clean_bar(&ctx, &p, bar, Id::unique("home-quick-clean-bar"), fraction);
+    }
     match ctx.data(|d| d.get_temp::<Dialog>(dialog_id()).unwrap_or_default()) {
         Dialog::None => {}
         Dialog::Clean => clean_dialog(ui, cx, rect),
@@ -448,13 +469,19 @@ fn clean_panel_content(ui: &mut Ui, ctl: &crate::backend::Ctl, snap: &crate::sta
     }
     // The foot, from the bottom: the buttons, what the last clean did, why VRChat's rows wait.
     let vrchat_waits = status.vrchat_running && status.rows.iter().any(|r| r.vrchat && choice.ticked.contains(&r.id));
-    let foot_h = 34.0 + if status.said.is_some() { 24.0 } else { 0.0 } + if vrchat_waits { 22.0 } else { 0.0 };
+    let cleaning = status.progress();
+    let foot_h = 34.0 + if status.said.is_some() || cleaning.is_some() { 24.0 } else { 0.0 } + if vrchat_waits { 22.0 } else { 0.0 };
     let mut fy = inner.bottom() - foot_h;
     if vrchat_waits {
         widgets::text_truncated(&p, pos2(inner.left(), fy + 9.0), Align2::LEFT_CENTER, &Txt::new(tr("VRChat is running: its rows are left until it is closed."), 12.0).color(theme::WARN), inner.width());
         fy += 22.0;
     }
-    if let Some(said) = &status.said {
+    if let Some(fraction) = cleaning {
+        // Batch 1214 (the owner: "a progress bar while cleaning"): what it freed so far, of what it set out to free.
+        let words = widgets::text_truncated(&p, pos2(inner.left(), fy + 8.0), Align2::LEFT_CENTER, &Txt::new(cleaning_words(&status), 12.5).color(theme::fg_2()), inner.width() * 0.5);
+        let bar = Rect::from_min_max(pos2(words.right() + 12.0, fy + 6.0), pos2(inner.right(), fy + 10.0));
+        clean_bar(&ctx, &p, bar, Id::unique("quick-clean-bar"), fraction);
+    } else if let Some(said) = &status.said {
         widgets::text_truncated(&p, pos2(inner.left(), fy + 10.0), Align2::LEFT_CENTER, &Txt::new(said, 12.5).color(if status.cleaned { theme::accent() } else { theme::fg_2() }), inner.width());
     }
     let buttons = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(inner.width(), 32.0));
@@ -491,9 +518,8 @@ fn clean_panel_content(ui: &mut Ui, ctl: &crate::backend::Ctl, snap: &crate::sta
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
             let painter = ui.painter().clone();
             tick(&painter, Rect::from_center_size(pos2(head.left() + 9.0, head.center().y), vec2(18.0, 18.0)), on, resp.hovered());
-            let size = if waits {
-                Txt::new(tr("Waits for VRChat to close"), 12.0).color(theme::fg_3())
-            } else {
+            // Its size as measured now, VRChat's too while it runs (batch 1214): it waits for VRChat to close, said under its cost.
+            let size = {
                 let bytes = if row.id == RECORDINGS { status.chosen_captures(&choice, now).map(|c| c.bytes).sum() } else { row.bytes };
                 Txt::new(bytes_said(bytes), 13.0).color(if on { theme::fg_2() } else { theme::fg_3() }).mono()
             };
@@ -512,11 +538,14 @@ fn clean_panel_content(ui: &mut Ui, ctl: &crate::backend::Ctl, snap: &crate::sta
             let galley = ui.painter().layout_job(job);
             let (cost, _) = ui.allocate_exact_size(vec2(w, galley.size().y + 2.0), Sense::hover());
             ui.painter().galley(pos2(cost.left() + 28.0, cost.top()), galley, theme::fg_3());
-            // What the last clean did of it.
+            // What the last clean did of it, else why it waits.
             if let Some(o) = &row.outcome {
                 let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
                 let ink = if o.whole { theme::accent() } else { theme::WARN };
                 widgets::text_truncated(ui.painter(), pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(&o.said, 12.0).color(ink), w - 28.0);
+            } else if waits {
+                let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+                widgets::text_truncated(ui.painter(), pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Waits for VRChat to close"), 12.0).color(theme::WARN), w - 28.0);
             }
             // The recordings: chosen by age, or one by one (a capture unticked is kept).
             if row.id == RECORDINGS && !status.captures.is_empty() {

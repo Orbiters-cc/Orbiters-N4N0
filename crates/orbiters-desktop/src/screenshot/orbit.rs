@@ -1102,6 +1102,57 @@ pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1214-clean` (batch 1214): in a headset, Quit everything over the wing's caption (at rest, waiting for its second press,
+/// closing VRChat; the wing on either hand's side is the app's own placing); the overlay's Free space sheet while VRChat runs (its rows'
+/// live sizes, each waiting for VRChat to close) and while it cleans (its bar); the same on the desktop. Made-up sizes.
+pub(super) fn b1214_clean_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::controller::quick_clean::rows_of;
+    use crate::controller::quit_all::State as Quit;
+    use crate::controller::vrchat_cache::Kind;
+    use crate::parts::quick_clean::{Capture, State as CleanState, Status as CleanStatus};
+    use panels::{Action, Corner, FreeSpaceFacts, FreeSpaceTab, Sheet};
+    let hd = vec2(1280.0, 720.0);
+    let corner = Corner { service: crate::controller::vrchat_service::Health::Operational, cpu_percent: Some(3.0), gpu_percent: Some(4.0), ..Default::default() };
+    let desk = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("Debate night - the full panel".into(), false)), can_copy_playing: true, corner: corner.clone(), ..Default::default() };
+    let vr = Facts { desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, ..desk.clone() };
+    // As a headset lays the wing (`vr::quick_menu_places`), seen straight on; pointed: the caption's card over it says what it does.
+    let pointed_item = |facts: &Facts, zone: Zone, logical: Vec2| facts.pointed.and_then(|a| panels::items(zone, logical, facts).iter().position(|i| i.action == a));
+    let armed = Facts { corner: Corner { armed: Some(Action::QuitAll), ..corner.clone() }, ..vr.clone() };
+    let closing = Facts { corner: Corner { quit: Quit::ClosingVrchat, ..corner.clone() }, ..vr.clone() };
+    for (name, facts) in [
+        ("b1214-vr-qm-quit", vr.clone()),
+        ("b1214-vr-qm-quit-pointed", Facts { pointed: Some(Action::QuitAll), ..vr.clone() }),
+        ("b1214-vr-qm-quit-armed", Facts { pointed: Some(Action::QuitAll), ..armed.clone() }),
+        ("b1214-vr-qm-quit-closing", closing.clone()),
+        ("b1214-vr-qm-worlds-pointed", Facts { pointed: Some(Action::Worlds), ..vr.clone() }),
+    ] {
+        vr_wing_flat(name, out, &facts, |zone, logical| pointed_item(&facts, zone, logical))?;
+    }
+    // All tools no longer has it in its head.
+    qm_scene("b1214-vr-all", out, hd, &Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), beside_wing: true, ..vr.clone() }, None, Some(Sheet::All))?;
+    qm_scene("b1214-desk-qm", out, hd, &desk, None, None)?;
+    let now = 200 * 86_400_i64;
+    let captures = vec![Capture { dir: PathBuf::from("sunset"), title: "Sunset Rooftop".into(), bytes: 1_150_000_000, kept: false, made_at: now - 3 * 86_400 }];
+    let sizes = [212_000_000u64, 380_000_000, 96_000_000, 1_400_000_000, 31_000_000];
+    let parts: Vec<(&str, &str, &str, u64)> = crate::controller::cleanable::PARTS.iter().zip(sizes).map(|(p, b)| (p.id(), p.title(), p.cost(), b)).collect();
+    let rows = rows_of(Some(&[(Kind::WorldsAndAvatars, 2_480_000_000), (Kind::Pictures, 310_000_000)]), &captures, &parts);
+    let in_world = CleanStatus { state: CleanState::Measured, cache_plan: 1, rows, captures, vrchat_running: true, ..Default::default() };
+    let choice = in_world.default_choice();
+    let sheet = |status: CleanStatus, base: &Facts| Facts {
+        sheet: Some(Sheet::FreeSpace),
+        sheet_title: panels::free_space_sheet::TITLE.into(),
+        free_space_bytes: status.estimate(&choice, now),
+        free_space: FreeSpaceFacts { tab: FreeSpaceTab::Clean, status, choice: choice.clone(), now_day_secs: now, ..Default::default() },
+        ..base.clone()
+    };
+    let cleaning = CleanStatus { state: CleanState::Cleaning, vrchat_running: false, to_free: 3_630_000_000, freed: 1_480_000_000, ..in_world.clone() };
+    for (tag, base) in [("vr", &vr), ("desk", &desk)] {
+        qm_scene(&format!("b1214-{tag}-free-space-in-world"), out, hd, &sheet(in_world.clone(), base), None, Some(Sheet::FreeSpace))?;
+        qm_scene(&format!("b1214-{tag}-free-space-cleaning"), out, hd, &sheet(cleaning.clone(), base), None, Some(Sheet::FreeSpace))?;
+    }
+    Ok(())
+}
+
 /// `--only b1213-translate` (batch 1213): the footprint sheet's Turn off beside each reason line (live translation's model, the
 /// speech model), at rest and pointed at, in a headset and on the desktop, in English, French and Japanese.
 pub(super) fn b1213_footprint_shots(out: &Path) -> anyhow::Result<()> {
@@ -4660,6 +4711,7 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
         vrchat_running: true,
         said: None,
         cleaned: false,
+        ..Default::default()
     };
     let choice = status.default_choice();
     let base = Facts {

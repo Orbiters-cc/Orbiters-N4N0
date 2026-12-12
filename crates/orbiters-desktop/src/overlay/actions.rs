@@ -526,8 +526,37 @@ pub struct Actions {
 pub enum Unavailable {
     /// An `EVRInputError` of SteamVR.
     Input(i32),
-    /// Something else said why (a file that could not be written, SteamVR's interface missing), in its own words.
-    Said(String),
+    /// Something else said why (a file that could not be written, SteamVR's interface missing), in its own words, after
+    /// the step it failed at and what the log may say of it (batch 1214, production 576: "SteamVR actions unavailable: …").
+    Said { step: &'static str, cause: String, words: String },
+}
+
+impl Unavailable {
+    /// [`Unavailable::Said`] for `step`, with `e`'s kind for the log and its words for the person.
+    fn said<E: std::fmt::Display>(step: &'static str, cause: String, e: E) -> Self {
+        Unavailable::Said { step, cause, words: e.to_string() }
+    }
+}
+
+/// The kind and code of a SteamVR client error, for the log (never its loading words, which may hold a path).
+fn vr_kind(e: &vr::Error) -> String {
+    match e {
+        vr::Error::NotInstalled => "not installed".into(), // i18n: not shown (the log)
+        vr::Error::Init(code) => format!("init error {code}"), // i18n: not shown (the log)
+        vr::Error::Interface(name, code) => format!("no {name} ({code})"), // i18n: not shown (the log)
+        vr::Error::Load(_) => "not loaded".into(), // i18n: not shown (the log)
+    }
+}
+
+/// What the log says of it: SteamVR's code, or the step and the kind of what failed; never words made while running.
+impl orbiters_core::app_log::Plain for Unavailable {
+    fn plain(&self) -> String {
+        match self {
+            Unavailable::Input(code) => format!("SteamVR input error {code}"), // i18n: not shown (the log)
+            Unavailable::Said { step, cause, .. } if cause.is_empty() => step.to_string(),
+            Unavailable::Said { step, cause, .. } => format!("{step}: {cause}"),
+        }
+    }
 }
 
 impl Unavailable {
@@ -535,7 +564,7 @@ impl Unavailable {
     pub fn text(&self) -> String {
         match self {
             Unavailable::Input(code) => tr!("SteamVR input error {code}", code = code),
-            Unavailable::Said(said) => said.clone(),
+            Unavailable::Said { words, .. } => words.clone(),
         }
     }
 }
@@ -559,8 +588,8 @@ struct Orbit {
 impl Actions {
     pub fn load(steamvr: &vr::Client) -> Self {
         let loaded = (|| -> Result<_, Unavailable> {
-            let input = steamvr.input().map_err(|e| Unavailable::Said(e.to_string()))?;
-            let path = write_manifest(&manifest_dir()).map_err(|e| Unavailable::Said(e.to_string()))?;
+            let input = steamvr.input().map_err(|e| Unavailable::said("SteamVR's input interface", vr_kind(&e), e))?; // i18n: not shown (the log)
+            let path = write_manifest(&manifest_dir()).map_err(|e| Unavailable::said("writing the action manifest", orbiters_core::app_log::Plain::plain(&e), e))?; // i18n: not shown (the log)
             keep_saved_bindings_whole(steamvr, &manifest_dir());
             let fail = Unavailable::Input;
             input.set_action_manifest(&path).map_err(fail)?;
@@ -647,7 +676,7 @@ impl Actions {
     /// SteamVR's saved bindings alone.
     #[cfg(test)]
     pub(crate) fn unavailable_for_tests() -> Self {
-        let e = Unavailable::Said("a live test of the panels".into());
+        let e = Unavailable::Said { step: "a live test of the panels", cause: String::new(), words: "a live test of the panels".into() }; // i18n: not shown (a test's)
         Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
     }
 
@@ -1091,7 +1120,19 @@ mod tests {
         assert_eq!(in_language(Language::Fr, || failed.text()), "erreur d’entrée SteamVR 5");
         assert_eq!(in_language(Language::Ja, || failed.to_string()), "SteamVRの入力エラー 5");
         // What something else said is its own words.
-        assert_eq!(in_language(Language::Es, || Unavailable::Said("disk full".into()).text()), "disk full");
+        let full = Unavailable::said("writing the action manifest", "StorageFull (os 112)".into(), "disk full");
+        assert_eq!(in_language(Language::Es, || full.text()), "disk full");
+    }
+
+    /// Production 576: "SteamVR actions unavailable: …" said nothing. The log has SteamVR's code, or the step and its kind.
+    #[test]
+    fn why_actions_are_unavailable_is_said_in_the_log() {
+        use orbiters_core::app_log::Plain as _;
+        assert_eq!(Unavailable::Input(3).plain(), "SteamVR input error 3");
+        let full = Unavailable::said("writing the action manifest", std::io::Error::from_raw_os_error(112).plain(), "disk full");
+        assert_eq!(full.plain(), "writing the action manifest: StorageFull (os 112)");
+        // And an overlay SteamVR would not make (production 512, "an error of words alone").
+        assert_eq!(crate::overlay::slots::failed("the small view's pane: SteamVR overlay error", 7).plain(), "the small view's pane: SteamVR overlay error 7");
     }
 
     #[test]

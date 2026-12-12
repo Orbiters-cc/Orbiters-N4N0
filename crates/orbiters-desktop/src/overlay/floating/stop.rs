@@ -120,7 +120,7 @@ pub struct Stop {
 
 impl Stop {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let handle = crate::overlay::slots::create(overlay, &format!("{key}.stop-translating"), "Orbiters stop translating").map_err(|c| anyhow::anyhow!("stop translating: SteamVR overlay error {c}"))?; // i18n: not shown (a name for SteamVR)
+        let handle = crate::overlay::slots::create(overlay, &format!("{key}.stop-translating"), "Orbiters stop translating").map_err(|c| crate::overlay::slots::failed("stop translating: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, SORT_ORDER);

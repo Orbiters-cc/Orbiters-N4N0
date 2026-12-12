@@ -191,7 +191,7 @@ pub struct SmallPane {
 
 impl SmallPane {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let handle = crate::overlay::slots::create(overlay, &format!("{key}.small-pane"), "Buttons beside a small 3D view").map_err(|c| anyhow::anyhow!("the small view's pane: {c:?}"))?; // i18n: not shown (the overlay's name in SteamVR)
+        let handle = crate::overlay::slots::create(overlay, &format!("{key}.small-pane"), "Buttons beside a small 3D view").map_err(|c| crate::overlay::slots::failed("the small view's pane: SteamVR overlay error", c))?; // i18n: not shown (the overlay's name in SteamVR)
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         let _ = overlay.set_flag(handle, vr::overlay_flag::IS_PREMULTIPLIED, true);
         // Over the capture, and under N4N0's menu and the panels, as the hint and the chips.

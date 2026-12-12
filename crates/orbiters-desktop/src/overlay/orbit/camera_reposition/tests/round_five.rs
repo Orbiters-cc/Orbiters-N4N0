@@ -125,7 +125,7 @@ fn the_fifth_disc_on_the_opposite_edge_recovers_a_half_turn_from_pixels() {
         draw_marks(&mut c, &eyes()[k], &mirrors()[k], &real, unit);
         c
     });
-    let parts = crops.each_ref().map(|c| Part { rgba: &c.rgba, width: c.width, height: c.height, from: c.from, size: WHOLE });
+    let parts = crops.each_ref().map(|c| Part { rgba: &c.rgba, width: c.width, height: c.height, from: c.from, size: WHOLE, guided: false });
     let near = [0, 1].map(|k| shot_in(parts[k], mirrors()[k], eyes()[k], None, Some((guess, unit)), || None));
     assert!(near.iter().all(|s| s.marks[..4].iter().all(Option::is_some) && s.marks[ODD_MARK].is_none()));
     let (seed, mut shots) = opposite_edge(parts, &near, None, (guess, unit)).expect("other edge contains the fifth disc");

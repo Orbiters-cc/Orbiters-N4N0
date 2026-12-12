@@ -341,20 +341,36 @@ fn lit(p: &[u8]) -> (i32, i32, i32) {
 /// N4N0's marks: a magenta disc in a green ring (contracts' `marks`), seen through VRChat's camera, its screen and the world's post-processing
 /// twice: looser than for our own markers, which the compositor lays as they are. Read as it is, or else as it would be without our matte over it.
 fn magenta_weight(p: &[u8]) -> f32 {
-    let at = |(r, g, b): (i32, i32, i32)| {
-        if r >= 100 && b >= 80 && r - g >= 55 && b - g >= 35 {
-            ((r.min(b) - g - 20) as f32 / 90.0).clamp(0.25, 1.0)
-        } else {
-            0.0
-        }
-    };
-    let plain = at((p[0] as i32, p[1] as i32, p[2] as i32));
-    if plain > 0.0 { plain } else { at(lit(p)) }
+    let plain = magenta_at((p[0] as i32, p[1] as i32, p[2] as i32));
+    if plain > 0.0 { plain } else { magenta_at(lit(p)) }
+}
+
+fn magenta_at((r, g, b): (i32, i32, i32)) -> f32 {
+    if r >= 100 && b >= 80 && r - g >= 55 && b - g >= 35 {
+        ((r.min(b) - g - 20) as f32 / 90.0).clamp(0.25, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// N4N0's disc colour only at the gain that undoes our matte ([`lit`]), not as it is.
+fn magenta_only_lit(p: &[u8]) -> bool {
+    magenta_at((p[0] as i32, p[1] as i32, p[2] as i32)) == 0.0 && magenta_at(lit(p)) > 0.0
 }
 
 fn green_like(p: &[u8]) -> bool {
-    let at = |(r, g, b): (i32, i32, i32)| g >= 100 && g - r >= 55 && g - b >= 25;
-    at((p[0] as i32, p[1] as i32, p[2] as i32)) || at(lit(p))
+    green_at((p[0] as i32, p[1] as i32, p[2] as i32))
+}
+
+fn green_at((r, g, b): (i32, i32, i32)) -> bool {
+    g >= 100 && g - r >= 55 && g - b >= 25
+}
+
+/// A pixel of our framing guide's that may lie across one of N4N0's marks ([`markers_within`]): its line's and corners' white (bright, no
+/// colour), or its halo's black over the matte (dark). Never the marks' colours, never VRChat's picture round a mark, which is the green ring.
+fn guide_like(p: &[u8]) -> bool {
+    let (hi, lo) = (p[0].max(p[1]).max(p[2]) as i32, p[0].min(p[1]).min(p[2]) as i32);
+    (lo >= 150 && hi - lo <= 70) || hi <= 60
 }
 
 /// Which marks a search is for: ours (a green disc in a magenta ring, laid by the compositor beside the panel) or N4N0's (the inverse, in the
@@ -363,19 +379,24 @@ fn green_like(p: &[u8]) -> bool {
 pub enum Kind {
     Ours,
     N4n0,
+    /// N4N0's marks with our framing guide shown on the copy (batch 1213): its matte and lines may lie over them wherever the copy is.
+    N4n0UnderGuide,
 }
 
 impl Kind {
     fn inner(self, p: &[u8]) -> f32 {
         match self {
             Kind::Ours => inner_weight(p),
-            Kind::N4n0 => magenta_weight(p),
+            Kind::N4n0 => magenta_at((p[0] as i32, p[1] as i32, p[2] as i32)),
+            // Every pixel of the disc alike: a weight by its colour would favour the part brightened back from under our matte.
+            Kind::N4n0UnderGuide => if magenta_weight(p) > 0.0 { 1.0 } else { 0.0 },
         }
     }
     fn ring(self, p: &[u8]) -> bool {
         match self {
             Kind::Ours => ring_like(p),
             Kind::N4n0 => green_like(p),
+            Kind::N4n0UnderGuide => green_like(p) || green_at(lit(p)),
         }
     }
 }
@@ -385,6 +406,8 @@ impl Kind {
 pub struct Marker {
     pub at: [f32; 2],
     pub radius_px: f32,
+    /// Seen only at the gain that undoes our framing guide's matte (N4N0's marks wholly under it), never as it is.
+    pub dim: bool,
 }
 
 /// The marker nearest `predicted` within `search` pixels of it, on a picture part (`rgba`, `width` x `height`, at `from` in the whole eye).
@@ -398,7 +421,8 @@ pub fn find_marker(rgba: &[u8], width: usize, height: usize, from: [f32; 2], pre
 #[allow(clippy::too_many_arguments)]
 pub fn find_marker_of(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f32; 2], predicted: [f32; 2], search: f32, radius_px: f32) -> Option<Marker> {
     let off = |m: &Marker| (m.at[0] - predicted[0]).hypot(m.at[1] - predicted[1]);
-    markers_within(kind, rgba, width, height, from, predicted, search, radius_px).into_iter().min_by(|a, b| off(a).total_cmp(&off(b)))
+    // A mark seen as it is before one seen only at our matte's gain undone.
+    markers_within(kind, rgba, width, height, from, predicted, search, radius_px).into_iter().min_by(|a, b| a.dim.cmp(&b.dim).then(off(a).total_cmp(&off(b))))
 }
 
 /// Every whole marker of `kind` within `search` pixels (each way) of `predicted`, on a picture part, its disc about `radius_px` across (from a
@@ -417,64 +441,79 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
     let px = |x: usize, y: usize| &rgba[(y * width + x) * 4..(y * width + x) * 4 + 4];
     // One byte per pixel even on a whole Quest eye. We need the fractional
     // colour weight only when summing a candidate disc, never for the background.
+    // 1: the inner colour. For N4N0's marks: 5, their disc's colour only at the gain that undoes our matte ([`lit`]); 3, a pixel of our framing
+    // guide's (`guide_like`) that a disc may be crossed by. Visited: 2, 6 and 4.
     let mut mask = vec![0u8; w * h];
     for (y, row) in mask.chunks_exact_mut(w).enumerate() {
         let start = ((y0 + y) * width + x0) * 4;
         for (cell, pixel) in row.iter_mut().zip(rgba[start..start + w * 4].chunks_exact(4)) {
-            *cell = u8::from(kind.inner(pixel) > 0.0);
+            *cell = if kind.inner(pixel) > 0.0 {
+                if kind == Kind::N4n0UnderGuide && magenta_only_lit(pixel) { 5 } else { 1 }
+            } else if kind == Kind::N4n0UnderGuide && guide_like(pixel) {
+                3
+            } else {
+                0
+            };
         }
     }
     let mut found = Vec::new();
     let expected_area = std::f32::consts::PI * radius_px.max(1.5).powi(2);
-    // N4N0's marks may have a line of ours across them (the framing guide's edge or corner, batch 1213: a pixel or three of white where the
-    // copy happens to lie): the disc's pixels this many apart are one disc, its middle is looked for that near, and its ring past that gap.
-    let gap = match kind {
-        Kind::Ours => 1,
-        Kind::N4n0 => (radius_px * 0.6).round().clamp(1.0, 4.0) as usize,
-    };
-    let mut stack = Vec::new();
+    // N4N0's marks may have a line of ours across them (the framing guide's edge or corner, batch 1213: a pixel or three of white and its
+    // dark halo, where the copy happens to lie). The disc goes on across at most this many of the guide's pixels, never across anything else.
+    let gap = (radius_px * 0.6).round().clamp(2.0, 4.0) as u8;
+    let mut stack: Vec<(usize, u8)> = Vec::new();
     let mut blob = Vec::new();
     for start in 0..w * h {
-        if mask[start] != 1 {
+        if mask[start] != 1 && mask[start] != 5 {
             continue;
         }
-        // One blob of the inner colour.
-        let (mut sum, mut sx, mut sy, mut area, mut cut) = (0f32, 0f32, 0f32, 0usize, false);
+        // One blob of the inner colour: what is seen as it is, and apart, what only our matte's gain undone shows.
+        let (mut sum, mut sx, mut sy, mut area, mut cut, mut crossed) = (0f32, 0f32, 0f32, 0usize, false, false);
+        let (mut dim_sum, mut dim_sx, mut dim_sy, mut dim_area, mut dim_cut) = (0f32, 0f32, 0f32, 0usize, false);
+        let mut dim_blob = Vec::new();
         stack.clear();
-        stack.push(start);
-        mask[start] = 2;
+        stack.push((start, 0));
+        mask[start] += 1;
         blob.clear();
-        while let Some(i) = stack.pop() {
+        while let Some((i, across)) = stack.pop() {
             let (x, y) = (i % w, i / w);
-            let k = kind.inner(px(x0 + x, y0 + y));
-            sum += k;
-            sx += k * (x as f32 + 0.5);
-            sy += k * (y as f32 + 0.5);
-            area += 1;
-            blob.push(i);
-            cut |= x == 0 || y == 0 || x + 1 == w || y + 1 == h;
-            let mut visit = |j: usize| {
-                if mask[j] == 1 {
-                    mask[j] = 2;
-                    stack.push(j);
-                }
-            };
-            if gap == 1 {
-                if x > 0 { visit(i - 1); }
-                if x + 1 < w { visit(i + 1); }
-                if y > 0 { visit(i - w); }
-                if y + 1 < h { visit(i + w); }
-            } else {
-                for ny in y.saturating_sub(gap)..(y + gap + 1).min(h) {
-                    for nx in x.saturating_sub(gap)..(x + gap + 1).min(w) {
-                        visit(ny * w + nx);
-                    }
+            if mask[i] == 2 || mask[i] == 6 {
+                let k = kind.inner(px(x0 + x, y0 + y));
+                let edge = x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+                if mask[i] == 2 {
+                    (sum, sx, sy, area, cut) = (sum + k, sx + k * (x as f32 + 0.5), sy + k * (y as f32 + 0.5), area + 1, cut || edge);
+                    blob.push(i);
+                } else {
+                    (dim_sum, dim_sx, dim_sy, dim_area, dim_cut) =
+                        (dim_sum + k, dim_sx + k * (x as f32 + 0.5), dim_sy + k * (y as f32 + 0.5), dim_area + 1, dim_cut || edge);
+                    dim_blob.push(i);
                 }
             }
+            let mut visit = |j: usize| match mask[j] {
+                1 | 5 => {
+                    mask[j] += 1;
+                    stack.push((j, 0));
+                }
+                3 if across < gap => {
+                    mask[j] = 4;
+                    crossed = true;
+                    stack.push((j, across + 1));
+                }
+                _ => {}
+            };
+            if x > 0 { visit(i - 1); }
+            if x + 1 < w { visit(i + 1); }
+            if y > 0 { visit(i - w); }
+            if y + 1 < h { visit(i + w); }
         }
-        if gap > 1 && !blob.is_empty() {
-            // A line of ours across the disc took a strip out of it: its middle would be off by the strip. The strip filled in (pixels
-            // between two of the disc's along a row or a column, at most `gap` apart), as the disc's own inside.
+        // The part seen only with the matte's gain undone is the disc's (the matte's edge across it). A blob seen only so is `dim`: the
+        // picture's own dark colours may make one, so a mark seen as it is goes before it.
+        let dim = area == 0;
+        (sum, sx, sy, area, cut) = (sum + dim_sum, sx + dim_sx, sy + dim_sy, area + dim_area, cut || dim_cut);
+        blob.append(&mut dim_blob);
+        if crossed && !blob.is_empty() {
+            // A line of ours across the disc took a strip out of it: its middle would be off by the strip. The guide's pixels between two of
+            // the disc's along a row or a column, at most `gap` apart, are the disc's own inside.
             let (bx0, bx1) = blob.iter().fold((w, 0), |(a, b), i| (a.min(i % w), b.max(i % w)));
             let (by0, by1) = blob.iter().fold((h, 0), |(a, b), i| (a.min(i / w), b.max(i / w)));
             let (bw, bh) = (bx1 - bx0 + 1, by1 - by0 + 1);
@@ -482,6 +521,7 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
             for i in &blob {
                 own[(i / w - by0) * bw + (i % w - bx0)] = true;
             }
+            let guide_at = |j: usize| matches!(mask[(by0 + j / bw) * w + bx0 + j % bw], 3 | 4);
             let mut filled = vec![false; bw * bh];
             for (along, across, step) in [(bw, bh, (1usize, bw)), (bh, bw, (bw, 1usize))] {
                 for line in 0..across {
@@ -489,9 +529,11 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
                     for t in 0..along {
                         let j = line * step.1 + t * step.0;
                         if own[j] {
-                            if let Some(l) = last.filter(|l| t - l > 1 && t - l <= gap + 1) {
-                                for u in l + 1..t {
-                                    filled[line * step.1 + u * step.0] = true;
+                            if let Some(l) = last.filter(|l| t - l > 1 && t - l <= gap as usize + 1) {
+                                if (l + 1..t).all(|u| guide_at(line * step.1 + u * step.0)) {
+                                    for u in l + 1..t {
+                                        filled[line * step.1 + u * step.0] = true;
+                                    }
                                 }
                             }
                             last = Some(t);
@@ -499,7 +541,7 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
                     }
                 }
             }
-            for (j, _) in filled.iter().enumerate().filter(|(j, f)| **f && !own[*j]) {
+            for (j, _) in filled.iter().enumerate().filter(|(_, f)| **f) {
                 let (x, y) = (bx0 + j % bw, by0 + j / bw);
                 sum += 1.0;
                 sx += x as f32 + 0.5;
@@ -518,12 +560,8 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
             continue;
         }
         let middle = [sx / sum, sy / sum];
-        let in_disc = |x: f32, y: f32| {
-            let (cx, cy) = ((x.max(0.0) as usize).min(w - 1), (y.max(0.0) as usize).min(h - 1));
-            let reach = gap - 1;
-            (cy.saturating_sub(reach)..(cy + reach + 1).min(h)).any(|yy| (cx.saturating_sub(reach)..(cx + reach + 1).min(w)).any(|xx| mask[yy * w + xx] != 0))
-        };
-        if !in_disc(middle[0], middle[1]) {
+        // Its middle in it (or on a line of ours across it).
+        if matches!(mask[(middle[1] as usize).min(h - 1) * w + (middle[0] as usize).min(w - 1)], 0 | 3) || sum <= 0.0 {
             continue;
         }
         let r = (a / std::f32::consts::PI).sqrt();
@@ -532,13 +570,10 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
         for k in 0..16 {
             let (s, c) = (k as f32 * std::f32::consts::PI / 8.0).sin_cos();
             let mut t = 0.0;
-            let on_disc = |t: f32| {
-                let (x, y) = (middle[0] + c * t, middle[1] + s * t);
-                x >= 0.0 && y >= 0.0 && x < w as f32 && y < h as f32 && mask[y as usize * w + x as usize] != 0
-            };
+            // Through the disc, and a line of ours across it (the guide's pixels this blob went across).
             while t < r * 3.0 {
-                // Past a line of ours across the disc (`gap`), still the disc.
-                if !on_disc(t) && !(1..gap).any(|k| on_disc(t + k as f32)) {
+                let (x, y) = (middle[0] + c * t, middle[1] + s * t);
+                if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 || !matches!(mask[y as usize * w + x as usize], 1 | 2 | 4 | 5 | 6) {
                     break;
                 }
                 t += 0.5;
@@ -558,7 +593,7 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
             continue;
         }
         let at = [x0 as f32 + middle[0] + from[0], y0 as f32 + middle[1] + from[1]];
-        found.push(Marker { at, radius_px: r });
+        found.push(Marker { at, radius_px: r, dim });
     }
     found
 }
@@ -632,12 +667,17 @@ pub fn coarse_search(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Mat
 
 fn search_discs(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Matrix34, f32), grabbing: bool) -> Coarse {
     let (frame, unit) = believed;
-    let Part { rgba, width, height, from, size } = part;
+    let kind = part.marks_kind();
+    let Part { rgba, width, height, from, size, .. } = part;
     let Some((all_q, radius, _)) = marks_predicted(eye, mirror, size, &frame, unit) else { return Coarse::default() };
     // The four corners (the fifth mark is found round where they put the panel, then measured with them).
     let q = corners(&all_q);
     let centre = [from[0] + width as f32 / 2.0, from[1] + height as f32 / 2.0];
-    let mut all = markers_within(Kind::N4n0, rgba, width, height, from, centre, width.max(height) as f32, radius);
+    let mut all = markers_within(kind, rgba, width, height, from, centre, width.max(height) as f32, radius);
+    // Four marks seen as they are leave out what only our matte's gain undone shows (the picture's own dark colours among it).
+    if all.iter().filter(|m| !m.dim).count() >= 4 {
+        all.retain(|m| !m.dim);
+    }
     let candidates = all.len();
     if grabbing {
         if let Some(frame) = grab_pattern(&all, mirror, eye, size, unit) {
@@ -3079,6 +3119,8 @@ pub struct Aim {
     pub record_grab: bool,
     pub markers: Option<[[f32; 3]; 4]>,
     pub believed: Option<(Matrix34, f32)>,
+    /// Our framing guide is shown on the copy: N4N0's marks are read under it too ([`Kind::N4n0UnderGuide`]).
+    pub guided: bool,
     pub eyes: [Matrix34; 2],
     pub eye_to_head: [Matrix34; 2],
     pub mirrors: [Mirror; 2],
@@ -3424,10 +3466,10 @@ fn similar(predicted: &[[f32; 2]; MARKS], found: &[Option<[f32; 2]>; MARKS]) -> 
 
 /// Our markers (when `markers`), N4N0's marks (when `believed`) and, when our markers show, VRChat's panel by its outline (unless N4N0's marks
 /// were all found: then it is not needed) on one eye's picture, read with the eye `eye`.
-pub fn shot_of(picture: &orbiters_openvr::mirror::EyePicture, mirror: Mirror, eye: Matrix34, markers: Option<&[[f32; 3]; 4]>, believed: Option<(Matrix34, f32)>) -> EyeShot {
+pub fn shot_of(picture: &orbiters_openvr::mirror::EyePicture, mirror: Mirror, eye: Matrix34, markers: Option<&[[f32; 3]; 4]>, believed: Option<(Matrix34, f32)>, guided: bool) -> EyeShot {
     let size = [picture.whole[0] as f32, picture.whole[1] as f32];
     let from = [picture.from[0] as f32, picture.from[1] as f32];
-    let part = Part { rgba: &picture.rgba, width: picture.width as usize, height: picture.height as usize, from, size };
+    let part = Part { rgba: &picture.rgba, width: picture.width as usize, height: picture.height as usize, from, size, guided };
     shot_in(part, mirror, eye, markers, believed, || None)
 }
 
@@ -3439,11 +3481,20 @@ pub struct Part<'a> {
     pub height: usize,
     pub from: [f32; 2],
     pub size: [f32; 2],
+    /// Our framing guide is shown on the copy ([`Kind::N4n0UnderGuide`]).
+    pub guided: bool,
+}
+
+impl Part<'_> {
+    fn marks_kind(&self) -> Kind {
+        if self.guided { Kind::N4n0UnderGuide } else { Kind::N4n0 }
+    }
 }
 
 /// [`shot_of`] on any part of a picture, VRChat's panel found by `panel_on` when it is wanted.
 pub fn shot_in(part: Part, mirror: Mirror, eye: Matrix34, markers: Option<&[[f32; 3]; 4]>, believed: Option<(Matrix34, f32)>, panel_on: impl FnOnce() -> Option<Found>) -> EyeShot {
-    let Part { rgba, width: w, height: h, from, size } = part;
+    let kind = part.marks_kind();
+    let Part { rgba, width: w, height: h, from, size, .. } = part;
     let mut found = [None; 4];
     if let Some(markers) = markers {
         if let [Some(a), Some(b), Some(c), Some(d)] = markers.map(|p| project(&eye, &mirror, size, p)) {
@@ -3458,7 +3509,7 @@ pub fn shot_in(part: Part, mirror: Mirror, eye: Matrix34, markers: Option<&[[f32
         let shot = EyeShot { size, mirror, eye, markers: found, panel: None, marks, frame: None };
         let looking = markers.and_then(|m| corrected_eye(&shot, m).ok()).map_or(eye, |(e, ..)| e);
         if let Some((q, radius, search)) = marks_predicted(&looking, &mirror, size, &frame, unit) {
-            marks = q.map(|q| find_marker_of(Kind::N4n0, rgba, w, h, from, q, search, radius).map(|m| m.at));
+            marks = q.map(|q| find_marker_of(kind, rgba, w, h, from, q, search, radius).map(|m| m.at));
             // Two or three found: where they are says where the others are (the panel drifted farther than the search), looked for again
             // close to there.
             let found_n = marks.iter().filter(|m| m.is_some()).count();
@@ -3475,7 +3526,7 @@ pub fn shot_in(part: Part, mirror: Mirror, eye: Matrix34, markers: Option<&[[f32
                     if marks[k].is_none() {
                         let expected = homography.map(|h| camera_track::project(h, on[k])).or_else(|| similarity.as_ref().map(|f| f(q[k])));
                         if let Some(at) = expected {
-                            marks[k] = find_marker_of(Kind::N4n0, rgba, w, h, from, at, search * 0.4, radius).map(|m| m.at);
+                            marks[k] = find_marker_of(kind, rgba, w, h, from, at, search * 0.4, radius).map(|m| m.at);
                         }
                     }
                 }
@@ -3502,7 +3553,7 @@ fn opposite_edge(
     for (s, part) in shots.iter().zip(parts) {
         let eye = markers.and_then(|m| corrected_eye(s, m).ok()).map_or(s.eye, |c| c.0);
         let Some((q, radius, search)) = marks_predicted(&eye, &s.mirror, s.size, &flipped, belief.1) else { continue };
-        if find_marker_of(Kind::N4n0, part.rgba, part.width, part.height, part.from, q[ODD_MARK], search, radius).is_some() {
+        if find_marker_of(part.marks_kind(), part.rgba, part.width, part.height, part.from, q[ODD_MARK], search, radius).is_some() {
             let reread = std::array::from_fn(|k| shot_in(parts[k], shots[k].mirror, shots[k].eye, markers, Some((flipped, belief.1)), || shots[k].panel));
             return Some((flipped, reread));
         }
@@ -3670,14 +3721,14 @@ fn look(
                     None => (now.eyes, Eyes::Now),
                 };
                 let mut shots = [
-                    shot_of(&left, now.mirrors[0], eyes[0], now.markers.as_ref(), now.believed),
-                    shot_of(&right, now.mirrors[1], eyes[1], now.markers.as_ref(), now.believed),
+                    shot_of(&left, now.mirrors[0], eyes[0], now.markers.as_ref(), now.believed, now.guided),
+                    shot_of(&right, now.mirrors[1], eyes[1], now.markers.as_ref(), now.believed, now.guided),
                 ];
                 let markers = now.markers.filter(|_| shots[0].markers.iter().all(Option::is_some));
                 let by = if markers.is_some() { Eyes::Markers } else { by };
                 if now.markers.is_some() && markers.is_none() {
                     // Some of our markers hidden (a hand, VRChat's own buttons): the marks alone, as the keeper reads them.
-                    shots = [shot_of(&left, now.mirrors[0], eyes[0], None, now.believed), shot_of(&right, now.mirrors[1], eyes[1], None, now.believed)];
+                    shots = [shot_of(&left, now.mirrors[0], eyes[0], None, now.believed, now.guided), shot_of(&right, now.mirrors[1], eyes[1], None, now.believed, now.guided)];
                 }
                 // N4N0's marks far from where the panel was believed: found on the whole picture, then looked for round there.
                 let mut believed = now.believed;
@@ -3691,13 +3742,13 @@ fn look(
                     if partial || now.every == GRAB_EVERY {
                         // Either eye's whole picture (Astra 2026-12-06: the left eye's alone, a hand over it, never found marks the right one showed).
                         for (k, picture) in [(0, &left), (1, &right)] {
-                            let part = Part { rgba: &picture.rgba, width: picture.width as usize, height: picture.height as usize, from: [picture.from[0] as f32, picture.from[1] as f32], size: [picture.whole[0] as f32, picture.whole[1] as f32] };
+                            let part = Part { rgba: &picture.rgba, width: picture.width as usize, height: picture.height as usize, from: [picture.from[0] as f32, picture.from[1] as f32], size: [picture.whole[0] as f32, picture.whole[1] as f32], guided: now.guided };
                             let coarse = search_discs(part, &now.mirrors[k], &eyes[k], b, now.every == GRAB_EVERY);
                             coarse_seen = Some(coarse);
                             // By four marks only: three put it 12-14 cm off on the sandbox's pictures, and the marks then found round there gave a
                             // wrong pose (24 mm, 21°: which three of a near-square's corners they are is ambiguous). Three are logged, not used.
                             if let Some(at) = coarse.frame.filter(|_| !coarse.three || coarse.edge_seed) {
-                                let reread = [shot_of(left, now.mirrors[0], eyes[0], markers.as_ref(), Some((at, b.1))), shot_of(right, now.mirrors[1], eyes[1], markers.as_ref(), Some((at, b.1)))];
+                                let reread = [shot_of(left, now.mirrors[0], eyes[0], markers.as_ref(), Some((at, b.1)), now.guided), shot_of(right, now.mirrors[1], eyes[1], markers.as_ref(), Some((at, b.1)), now.guided)];
                                 // A new asymmetric seed must recover four real common discs,
                                 // including the fifth, in one stereo exposure before fitting.
                                 if coarse.edge_seed && (index.is_none() || !reread.iter().all(|s| s.marks[ODD_MARK].is_some())
@@ -3714,7 +3765,7 @@ fn look(
                     }
                 }
                 if let Some(b) = believed {
-                    let parts = [&left, &right].map(|p| Part { rgba: &p.rgba, width: p.width as usize, height: p.height as usize, from: p.from.map(|v| v as f32), size: p.whole.map(|v| v as f32) });
+                    let parts = [&left, &right].map(|p| Part { rgba: &p.rgba, width: p.width as usize, height: p.height as usize, from: p.from.map(|v| v as f32), size: p.whole.map(|v| v as f32), guided: now.guided });
                     if let Some((flipped, reread)) = opposite_edge(parts, &shots, markers.as_ref(), b) {
                         believed = Some((flipped, b.1));
                         shots = reread;

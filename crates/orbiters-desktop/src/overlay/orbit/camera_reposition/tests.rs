@@ -452,7 +452,7 @@ fn untouched(c: &Crop) -> Crop {
 
 /// [`shot_in`] on a crop, `k` its eye.
 fn shot_on(c: &Crop, k: usize, eye: Matrix34, markers: Option<&[[f32; 3]; 4]>, believed: Option<(Matrix34, f32)>) -> EyeShot {
-    let part = Part { rgba: &c.rgba, width: c.width, height: c.height, from: c.from, size: WHOLE };
+    let part = Part { rgba: &c.rgba, width: c.width, height: c.height, from: c.from, size: WHOLE, guided: false };
     // Both eyes of one compositor frame, as the reader's pairs are when it says so.
     EyeShot { frame: Some(0), ..shot_in(part, mirrors()[k], eye, markers, believed, || found(c)) }
 }
@@ -883,7 +883,7 @@ fn marks_far_from_where_the_panel_was_believed_are_found_on_the_whole_picture() 
         for (by, deg) in [([0.25f32, 0.0, 0.0], [0.0f32, 20.0, 0.0]), ([-0.12, 0.18, 0.05], [10.0, -15.0, 25.0])] {
             let far = then(&truth, &with_rot(exp(deg.map(f32::to_radians)), by));
             assert!(measure(far).is_err(), "{name}: not found round where it was believed");
-            let part = Part { rgba: &crops[0].rgba, width: crops[0].width, height: crops[0].height, from: crops[0].from, size: WHOLE };
+            let part = Part { rgba: &crops[0].rgba, width: crops[0].width, height: crops[0].height, from: crops[0].from, size: WHOLE, guided: false };
             let blobs = markers_within(Kind::N4n0, part.rgba, part.width, part.height, part.from, [part.from[0] + part.width as f32 / 2.0, part.from[1] + part.height as f32 / 2.0], part.width.max(part.height) as f32, marks_predicted(&eyes()[0], &mirrors()[0], WHOLE, &truth, unit).unwrap().1);
             let coarse = coarse_by_marks(part, &mirrors()[0], &eyes()[0], (far, unit)).unwrap_or_else(|| panic!("{name}, believed {by:?} m {deg:?}° off: the marks not found on the whole picture ({} found: {:?})", blobs.len(), blobs.iter().map(|m| m.at).collect::<Vec<_>>()));
             let m = measure(coarse).expect("measured from where the marks roughly are");
@@ -1160,7 +1160,7 @@ fn the_whole_picture_search_by_three_marks_never_gives_a_wrong_pose() {
                     c
                 })
                 .collect();
-            let part = Part { rgba: &crops[0].rgba, width: crops[0].width, height: crops[0].height, from: crops[0].from, size: WHOLE };
+            let part = Part { rgba: &crops[0].rgba, width: crops[0].width, height: crops[0].height, from: crops[0].from, size: WHOLE, guided: false };
             let coarse = coarse_search(part, &mirrors()[0], &eyes()[0], (far, unit));
             let Some(at) = coarse.frame else {
                 eprintln!("{name}, mark {hidden} hidden: no panel ({} discs)", coarse.candidates);
@@ -1184,7 +1184,7 @@ fn the_whole_picture_search_by_three_marks_never_gives_a_wrong_pose() {
         // All four drawn: found by four.
         let mut c = crop(&format!("{name}-left.png"), origins[0]);
         draw_marks(&mut c, &eyes()[0], &mirrors()[0], &truth, unit);
-        let part = Part { rgba: &c.rgba, width: c.width, height: c.height, from: c.from, size: WHOLE };
+        let part = Part { rgba: &c.rgba, width: c.width, height: c.height, from: c.from, size: WHOLE, guided: false };
         let coarse = coarse_search(part, &mirrors()[0], &eyes()[0], (far, unit));
         assert!(coarse.frame.is_some() && !coarse.three, "{name}: four marks: {coarse:?}");
     }

@@ -2666,7 +2666,7 @@ impl OrbitVr {
                 if let Some(aim_at) = aim_at {
                     // Start with the believed panel whenever it projects into view, including on the first press.
                     let wide = !marks_in_view(&aim_at.0);
-                    looker.aim(rp::Aim { record_grab: false, trace_press: self.camera_press_trace.as_ref().map(|t| t.number), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                    looker.aim(rp::Aim { record_grab: false, trace_press: self.camera_press_trace.as_ref().map(|t| t.number), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), guided: self.panels.facts.camera.framing.is_active(), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }
                 let number = self.camera_reposition.number();
                 for look in looker.take(&mut self.camera_reposition, now + ahead) {
@@ -2866,7 +2866,7 @@ impl OrbitVr {
             if let Some(looker) = self.camera_looker.as_ref() {
                 if looking {
                     let aim = self.camera_keeper.marks_aim(now, held, hands).unwrap_or_else(|| (self.camera_reckon.search_aim(hands).unwrap_or(at), unit));
-                    looker.aim(rp::Aim { record_grab: sandbox && grab_only, trace_press: None, markers: None, believed: Some(aim), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim.1), every, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                    looker.aim(rp::Aim { record_grab: sandbox && grab_only, trace_press: None, markers: None, believed: Some(aim), guided: self.panels.facts.camera.framing.is_active(), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim.1), every, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                     for look in looker.take(&mut self.camera_reposition, now + ahead) {
                         let kept = look.result.and_then(|m| {
                             if self.camera_reckon.marks_control && m.method != rp::Method::Marks {
@@ -5057,8 +5057,6 @@ impl OrbitVr {
         let shown = self.camera_reposition.shown(now);
         let shown = super::camera_reposition::shown_with_marks(shown, cx.snap.worn_marks);
         self.panels.camera_reposition_state(reposition_offered.then_some(shown));
-        // While N4N0's marks are read and nothing has yet placed the tools on VRChat's panel at this opening, the framing guide draws no dim:
-        // its clear spots round the marks stand on our copy, which may then be centimetres off (batch 1213: the dim hid the marks).
         // The QR code mode from its turning on, while it looks for a code (Astra 2026-12-06: only its decoded page asked for keeping, so the
         // camera carried while the code was looked for was not kept).
         let qr_looking = !matches!(cx.snap.camera_tools.qr, crate::controller::camera_tools::Qr::Off);

@@ -88,11 +88,20 @@ fn n4n0_s_marks_are_read_through_the_framing_guide_wherever_the_copy_lies() {
                             let file = folder.join(format!("marks-under-{guide:?}-{}-{name}.png", copy_name.replace(' ', "-")));
                             let _ = image::RgbaImage::from_raw(framed.width as u32, framed.height as u32, framed.rgba.clone()).map(|i| i.save(file));
                         }
-                        shot_on(&framed, k, eyes()[k], None, Some((copy, unit)))
+                        let part = Part { rgba: &framed.rgba, width: framed.width, height: framed.height, from: framed.from, size: WHOLE, guided: true };
+                        EyeShot { frame: Some(0), ..shot_in(part, mirrors()[k], eyes()[k], None, Some((copy, unit)), || None) }
                     })
                     .collect();
                 let what = format!("{name}, {guide:?}, copy {copy_name}");
                 let seen = shots.iter().map(|s| s.marks.iter().flatten().count()).collect::<Vec<_>>();
+                // Each mark's reading off where the truth puts it, in pixels (an eye each).
+                let off: Vec<Vec<String>> = (0..2)
+                    .map(|k| {
+                        let (q, _, _) = marks_predicted(&eyes()[k], &mirrors()[k], WHOLE, &truth, unit).unwrap();
+                        shots[k].marks.iter().zip(q).map(|(m, q)| m.map_or("-".into(), |m| format!("{:.2}", (m[0] - q[0]).hypot(m[1] - q[1])))).collect()
+                    })
+                    .collect();
+                eprintln!("{name}, {guide:?}, copy {copy_name}: marks off by (px) {off:?}");
                 match measure_with(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((copy, unit))) {
                     Ok(m) => {
                         let (mm, deg) = (apart_m(&m.frame, &truth) * 1000.0, turned_deg(&m.frame, &truth));
@@ -149,9 +158,10 @@ fn a_mark_crossed_by_the_guide_s_line_and_half_under_its_matte_is_one_mark_where
                 }
             }
         }
-        let all = markers_within(Kind::N4n0, &rgba, w, h, [0.0, 0.0], [100.0, 100.0], 60.0, 7.0);
+        let all = markers_within(Kind::N4n0UnderGuide, &rgba, w, h, [0.0, 0.0], [100.0, 100.0], 60.0, 7.0);
         assert_eq!(all.len(), 1, "line at {line_at}, matte from {matte_from}: {:?}", all.iter().map(|m| m.at).collect::<Vec<_>>());
         let at = all[0].at;
         assert!((at[0] - cx).abs() < 0.5 && (at[1] - cy).abs() < 0.3, "line at {line_at}, matte from {matte_from}: {at:?}");
     }
 }
+

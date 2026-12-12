@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Who saw it: a row's `source`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[repr(i64)]
 pub enum Source {
     N4n0 = 0,
@@ -584,7 +584,7 @@ fn signature(path: &Path) -> String {
 /// Whether some recorder of `account` on this computer was never put in the store (its history is then read where it
 /// is, as before the store, until a pass has run).
 pub fn needs_a_pass(conn: &Connection, account: &str) -> bool {
-    detected(account).into_iter().any(|(src, _)| mirrored_at(conn, src).is_none())
+    detected(account).into_iter().any(|(src, _)| mirrored_at(conn, src).is_none() && crate::history_import::imported(conn, src).is_none())
 }
 
 /// Puts every recorder of `account` on this computer in its store: each database read once, in one pass for every
@@ -596,6 +596,12 @@ pub fn mirror_account(conn: &mut Connection, account: &str, now: i64) -> Vec<Mir
         let sig = signature(&path);
         let key = format!("mirror_sig:{}", src.key());
         let mut report = MirrorReport { source: src, rows: 0, people: 0, millis: 0, skipped: None, copied: false };
+        if crate::history_import::imported(conn, src).is_some() {
+            // Imported (Home's card): its database is not read again; the app's own list goes on from there.
+            report.skipped = Some("imported"); // i18n: not shown (the log)
+            out.push(report);
+            continue;
+        }
         if mirrored_at(conn, src).is_some() && meta(conn, &key).as_deref() == Some(sig.as_str()) {
             report.skipped = Some("unchanged"); // i18n: not shown (the log)
             out.push(report);

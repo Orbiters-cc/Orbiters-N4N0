@@ -787,6 +787,7 @@ pub mod world_favorites;
 pub mod vrchat_service;
 pub mod vrchat_cache;
 pub mod quick_clean;
+pub mod db_import;
 pub mod notify_sounds;
 pub mod vrchat_link;
 pub mod cleanable;
@@ -2354,6 +2355,9 @@ impl Controller {
         self.update_if(|s| {
             let marks = if kept { marks.or(s.worn_marks) } else { marks };
             let changed=s.worn_kit!=kit || s.worn_marks!=marks;
+            if s.worn_kit != kit {
+                log_info!("worn avatar {avatar}: N4N0 kit {kit:?} (from VRChat's OSCQuery tree)", avatar = epoch.1.as_deref().unwrap_or("?"), kit = kit); // i18n: not shown (a log's line)
+            }
             marks_came = marks == Some(true) && s.worn_marks != marks;
             s.worn_kit=kit;
             s.worn_marks=marks;

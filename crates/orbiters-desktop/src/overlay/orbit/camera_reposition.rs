@@ -325,20 +325,36 @@ fn ring_like(p: &[u8]) -> bool {
     r >= 130 && b >= 100 && r - g >= 80 && b - g >= 55
 }
 
+/// How much of a pixel the darkest thing we lay over VRChat's camera leaves: the framing guide's matte, black at 132 of 255 (batch 1213). Blended
+/// in the picture's own sRGB that is 48 %; blended in linear light it leaves more. The marks reader reads N4N0's colours at up to the gain that
+/// undoes it ([`lit`]), so a mark under the matte, wholly or in part, is read as one in the clear: where the copy lies, and so the matte, is
+/// what the reading is there to find out, so where the matte falls is never known to it.
+pub const UNDER_MATTE_LEFT: f32 = (255.0 - 132.0) / 255.0;
+
+/// `p` at the gain that undoes our matte ([`UNDER_MATTE_LEFT`]); the colour tests below hold on it when they hold on `p`, since each asks
+/// a channel, or a channel's lead over another, to reach a floor.
+fn lit(p: &[u8]) -> (i32, i32, i32) {
+    let g = 1.0 / UNDER_MATTE_LEFT;
+    ((p[0] as f32 * g) as i32, (p[1] as f32 * g) as i32, (p[2] as f32 * g) as i32)
+}
+
 /// N4N0's marks: a magenta disc in a green ring (contracts' `marks`), seen through VRChat's camera, its screen and the world's post-processing
-/// twice: looser than for our own markers, which the compositor lays as they are.
+/// twice: looser than for our own markers, which the compositor lays as they are. Read as it is, or else as it would be without our matte over it.
 fn magenta_weight(p: &[u8]) -> f32 {
-    let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
-    if r >= 100 && b >= 80 && r - g >= 55 && b - g >= 35 {
-        ((r.min(b) - g - 20) as f32 / 90.0).clamp(0.25, 1.0)
-    } else {
-        0.0
-    }
+    let at = |(r, g, b): (i32, i32, i32)| {
+        if r >= 100 && b >= 80 && r - g >= 55 && b - g >= 35 {
+            ((r.min(b) - g - 20) as f32 / 90.0).clamp(0.25, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let plain = at((p[0] as i32, p[1] as i32, p[2] as i32));
+    if plain > 0.0 { plain } else { at(lit(p)) }
 }
 
 fn green_like(p: &[u8]) -> bool {
-    let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
-    g >= 100 && g - r >= 55 && g - b >= 25
+    let at = |(r, g, b): (i32, i32, i32)| g >= 100 && g - r >= 55 && g - b >= 25;
+    at((p[0] as i32, p[1] as i32, p[2] as i32)) || at(lit(p))
 }
 
 /// Which marks a search is for: ours (a green disc in a magenta ring, laid by the compositor beside the panel) or N4N0's (the inverse, in the
@@ -410,7 +426,14 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
     }
     let mut found = Vec::new();
     let expected_area = std::f32::consts::PI * radius_px.max(1.5).powi(2);
+    // N4N0's marks may have a line of ours across them (the framing guide's edge or corner, batch 1213: a pixel or three of white where the
+    // copy happens to lie): the disc's pixels this many apart are one disc, its middle is looked for that near, and its ring past that gap.
+    let gap = match kind {
+        Kind::Ours => 1,
+        Kind::N4n0 => (radius_px * 0.6).round().clamp(1.0, 4.0) as usize,
+    };
     let mut stack = Vec::new();
+    let mut blob = Vec::new();
     for start in 0..w * h {
         if mask[start] != 1 {
             continue;
@@ -420,6 +443,7 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
         stack.clear();
         stack.push(start);
         mask[start] = 2;
+        blob.clear();
         while let Some(i) = stack.pop() {
             let (x, y) = (i % w, i / w);
             let k = kind.inner(px(x0 + x, y0 + y));
@@ -427,6 +451,7 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
             sx += k * (x as f32 + 0.5);
             sy += k * (y as f32 + 0.5);
             area += 1;
+            blob.push(i);
             cut |= x == 0 || y == 0 || x + 1 == w || y + 1 == h;
             let mut visit = |j: usize| {
                 if mask[j] == 1 {
@@ -434,10 +459,53 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
                     stack.push(j);
                 }
             };
-            if x > 0 { visit(i - 1); }
-            if x + 1 < w { visit(i + 1); }
-            if y > 0 { visit(i - w); }
-            if y + 1 < h { visit(i + w); }
+            if gap == 1 {
+                if x > 0 { visit(i - 1); }
+                if x + 1 < w { visit(i + 1); }
+                if y > 0 { visit(i - w); }
+                if y + 1 < h { visit(i + w); }
+            } else {
+                for ny in y.saturating_sub(gap)..(y + gap + 1).min(h) {
+                    for nx in x.saturating_sub(gap)..(x + gap + 1).min(w) {
+                        visit(ny * w + nx);
+                    }
+                }
+            }
+        }
+        if gap > 1 && !blob.is_empty() {
+            // A line of ours across the disc took a strip out of it: its middle would be off by the strip. The strip filled in (pixels
+            // between two of the disc's along a row or a column, at most `gap` apart), as the disc's own inside.
+            let (bx0, bx1) = blob.iter().fold((w, 0), |(a, b), i| (a.min(i % w), b.max(i % w)));
+            let (by0, by1) = blob.iter().fold((h, 0), |(a, b), i| (a.min(i / w), b.max(i / w)));
+            let (bw, bh) = (bx1 - bx0 + 1, by1 - by0 + 1);
+            let mut own = vec![false; bw * bh];
+            for i in &blob {
+                own[(i / w - by0) * bw + (i % w - bx0)] = true;
+            }
+            let mut filled = vec![false; bw * bh];
+            for (along, across, step) in [(bw, bh, (1usize, bw)), (bh, bw, (bw, 1usize))] {
+                for line in 0..across {
+                    let mut last: Option<usize> = None;
+                    for t in 0..along {
+                        let j = line * step.1 + t * step.0;
+                        if own[j] {
+                            if let Some(l) = last.filter(|l| t - l > 1 && t - l <= gap + 1) {
+                                for u in l + 1..t {
+                                    filled[line * step.1 + u * step.0] = true;
+                                }
+                            }
+                            last = Some(t);
+                        }
+                    }
+                }
+            }
+            for (j, _) in filled.iter().enumerate().filter(|(j, f)| **f && !own[*j]) {
+                let (x, y) = (bx0 + j % bw, by0 + j / bw);
+                sum += 1.0;
+                sx += x as f32 + 0.5;
+                sy += y as f32 + 0.5;
+                area += 1;
+            }
         }
         let a = area as f32;
         if a < (expected_area * 0.08).max(3.0) || a > expected_area * 9.0 {
@@ -450,7 +518,12 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
             continue;
         }
         let middle = [sx / sum, sy / sum];
-        if mask[(middle[1] as usize).min(h - 1) * w + (middle[0] as usize).min(w - 1)] == 0 {
+        let in_disc = |x: f32, y: f32| {
+            let (cx, cy) = ((x.max(0.0) as usize).min(w - 1), (y.max(0.0) as usize).min(h - 1));
+            let reach = gap - 1;
+            (cy.saturating_sub(reach)..(cy + reach + 1).min(h)).any(|yy| (cx.saturating_sub(reach)..(cx + reach + 1).min(w)).any(|xx| mask[yy * w + xx] != 0))
+        };
+        if !in_disc(middle[0], middle[1]) {
             continue;
         }
         let r = (a / std::f32::consts::PI).sqrt();
@@ -459,9 +532,13 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
         for k in 0..16 {
             let (s, c) = (k as f32 * std::f32::consts::PI / 8.0).sin_cos();
             let mut t = 0.0;
-            while t < r * 3.0 {
+            let on_disc = |t: f32| {
                 let (x, y) = (middle[0] + c * t, middle[1] + s * t);
-                if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 || mask[y as usize * w + x as usize] == 0 {
+                x >= 0.0 && y >= 0.0 && x < w as f32 && y < h as f32 && mask[y as usize * w + x as usize] != 0
+            };
+            while t < r * 3.0 {
+                // Past a line of ours across the disc (`gap`), still the disc.
+                if !on_disc(t) && !(1..gap).any(|k| on_disc(t + k as f32)) {
                     break;
                 }
                 t += 0.5;
@@ -2656,8 +2733,9 @@ pub fn keep_wanted(offered: bool, translate: bool, page_up: bool, qr_looking: bo
     offered && (translate || page_up || qr_looking)
 }
 
-/// Keep measuring through the movement of setting the camera down.
-pub const AFTER_RELEASE: Duration = Duration::from_secs(2);
+/// Keep measuring through the movement of setting the camera down, and for a few seconds after (batch 1213, the owner: "for a few seconds
+/// after dropping the camera"). Also how long the marks are read after VRChat's camera opened ([`super::vr`]'s spawn reading).
+pub const AFTER_RELEASE: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct GrabWindow {

@@ -1680,6 +1680,8 @@ mod turn9;
 
 mod history;
 
+mod under_framing;
+
 #[test]
 fn fallback_eyes_require_a_still_head_for_both_press_and_keeper() {
     let start = Instant::now();

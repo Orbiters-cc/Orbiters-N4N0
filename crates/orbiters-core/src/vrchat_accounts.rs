@@ -174,26 +174,48 @@ fn sqlite_uri(path: &Path, immutable: bool) -> String {
     encoded
 }
 
+/// A file's length and modification time (none: not there).
+fn stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
+/// Copies the database and its write-ahead log into `snap` as one state: retried while the app changes either during the
+/// copy (a checkpoint between the two copies would lose rows), failed if a copy fails or they never hold still.
+fn copy_still(path: &Path, snap: &Path) -> bool {
+    let wal = with_suffix(path, "-wal");
+    for _ in 0..4 {
+        let before = (stamp(path), stamp(&wal));
+        let mut ok = std::fs::copy(path, snap).is_ok();
+        let _ = std::fs::remove_file(with_suffix(snap, "-wal"));
+        let _ = std::fs::remove_file(with_suffix(snap, "-shm"));
+        if ok && before.1.is_some() {
+            ok = std::fs::copy(&wal, with_suffix(snap, "-wal")).is_ok();
+        }
+        if ok && (stamp(path), stamp(&wal)) == before {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    false
+}
+
 fn open_snapshot(path: &Path) -> Option<ReadOnlyDb> {
     let name = path.file_name()?.to_string_lossy().into_owned();
     let dir = std::env::temp_dir().join(format!("orbiters-vrcx-ro-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).ok()?;
     let snap = dir.join(&name);
-    if std::fs::copy(path, &snap).is_err() {
+    if !copy_still(path, &snap) {
         let _ = std::fs::remove_dir_all(&dir);
         return None;
     }
-    // Copy WAL/SHM sidecars if present so recent uncommitted WAL frames are visible in the snapshot.
-    for suffix in ["-wal", "-shm"] {
-        let mut src = path.as_os_str().to_owned();
-        src.push(suffix);
-        let src = PathBuf::from(src);
-        if src.is_file() {
-            let mut dst = snap.as_os_str().to_owned();
-            dst.push(suffix);
-            let _ = std::fs::copy(&src, PathBuf::from(dst));
-        }
-    }
+    let had_wal = with_suffix(&snap, "-wal").is_file();
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if let Ok(conn) = Connection::open_with_flags(&snap, flags) {
         configure_readonly(&conn);
@@ -201,11 +223,10 @@ fn open_snapshot(path: &Path) -> Option<ReadOnlyDb> {
             return Some(ReadOnlyDb { conn, snapshot_dir: Some(dir) });
         }
     }
-    // If WAL sidecars were inconsistent during copy, remove them from the snapshot and open immutable.
-    for suffix in ["-wal", "-shm"] {
-        let mut dst = snap.as_os_str().to_owned();
-        dst.push(suffix);
-        let _ = std::fs::remove_file(PathBuf::from(dst));
+    if had_wal {
+        // Read without its log, the copy would lack the rows the log holds: no copy rather than a partial one.
+        let _ = std::fs::remove_dir_all(&dir);
+        return None;
     }
     let uri = sqlite_uri(&snap, true);
     match Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI) {

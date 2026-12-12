@@ -979,6 +979,17 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
     }
 
+    /// Where a target of the panel of [`Worlds::alone`] is now, in its own units, by its `{:?}` name: the VR sandbox's press inlet
+    /// (batch 1213), whose emulated laser cannot press our parts. The first one of that name.
+    pub fn target_spot(&self, name: &str) -> Option<(f32, f32)> {
+        let entries = self.entries();
+        let status = self.status();
+        let (no_thumb, no_picture) = (|_: &Entry| -> Option<TextureId> { None }, |_: u64, _: bool| -> Option<TextureId> { None });
+        let picked = self.picked().cloned();
+        let d = Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &no_thumb, picture: &no_picture, now: unix_now() };
+        self.panel.targets(&d).into_iter().find(|(t, _)| format!("{t:?}") == name).map(|(_, r)| (r.center().x, r.center().y))
+    }
+
     /// A press where the pointer is on the panel of [`Worlds::alone`]. Returns whether something was hit.
     pub fn press_alone(&mut self) -> bool {
         let entries = self.entries();
@@ -1922,6 +1933,11 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// Where in the panel what shows small lies, when it may.
     pub fn small_place_on_panel(&self) -> Option<egui::Rect> {
         self.panel.small_place(&self.status())
+    }
+
+    /// Whether the page is on the capture `id`'s world now: its page or one of its own (its labels, comments, pictures, instances), not the list.
+    pub fn on_world(&self, id: u64) -> bool {
+        self.panel.selected == Some(id) && !matches!(self.panel.page, panel::Page::Browse | panel::Page::Typing | panel::Page::Filter)
     }
 
     /// The hole in the panel it shows through, when it lies there now.

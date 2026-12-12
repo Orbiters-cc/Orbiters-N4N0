@@ -35,7 +35,12 @@ pub trait Cleanable<C: ?Sized>: Sync {
     /// Its size on disk now.
     fn measure(&self, c: &C) -> u64;
     /// Empties it, safe at any time: the bytes freed, and how many entries could not go.
-    fn empty(&self, c: &C) -> (u64, u64);
+    fn empty(&self, c: &C) -> (u64, u64) {
+        self.empty_reporting(c, &mut |_| {})
+    }
+    /// [`Cleanable::empty`], telling `freed` the bytes of each entry as it goes (batch 1214: Quick clean's progress bar moves
+    /// while a large folder of Orbiters' empties, not only once it is done). A part that cannot tell says it all at the end.
+    fn empty_reporting(&self, c: &C, freed: &mut dyn FnMut(u64)) -> (u64, u64);
 }
 
 /// A part from a measuring and an emptying function.
@@ -60,8 +65,10 @@ impl<C: ?Sized + 'static> Cleanable<C> for Fns<C> {
     fn measure(&self, c: &C) -> u64 {
         (self.measure)(c)
     }
-    fn empty(&self, c: &C) -> (u64, u64) {
-        (self.empty)(c)
+    fn empty_reporting(&self, c: &C, freed: &mut dyn FnMut(u64)) -> (u64, u64) {
+        let out = (self.empty)(c);
+        freed(out.0);
+        out
     }
 }
 
@@ -88,9 +95,9 @@ impl<C: ?Sized> Cleanable<C> for Folders {
         let root = (self.root)();
         self.names.iter().map(|n| size_of(&root.join(n))).sum()
     }
-    fn empty(&self, _: &C) -> (u64, u64) {
+    fn empty_reporting(&self, _: &C, freed: &mut dyn FnMut(u64)) -> (u64, u64) {
         let root = (self.root)();
-        self.names.iter().map(|n| empty_dir(&root.join(n))).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+        self.names.iter().map(|n| empty_dir_reporting(&root.join(n), freed)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
     }
 }
 
@@ -116,8 +123,8 @@ impl<C: ?Sized> Cleanable<C> for OldFiles {
     fn measure(&self, _: &C) -> u64 {
         old_files(&(self.dir)(), self.days, std::time::SystemTime::now()).iter().map(|(_, b)| b).sum()
     }
-    fn empty(&self, _: &C) -> (u64, u64) {
-        remove_older(&(self.dir)(), self.days, std::time::SystemTime::now())
+    fn empty_reporting(&self, _: &C, freed: &mut dyn FnMut(u64)) -> (u64, u64) {
+        remove_older_reporting(&(self.dir)(), self.days, std::time::SystemTime::now(), freed)
     }
 }
 
@@ -153,6 +160,11 @@ pub fn size_of(dir: &Path) -> u64 {
 /// Empties `dir` (it stays): (freed, could not go). A link inside goes as a link, never what it points to; a link as
 /// `dir` itself is left alone.
 pub fn empty_dir(dir: &Path) -> (u64, u64) {
+    empty_dir_reporting(dir, &mut |_| {})
+}
+
+/// [`empty_dir`], telling `freed` each removed file's bytes as it goes.
+pub fn empty_dir_reporting(dir: &Path, freed_now: &mut dyn FnMut(u64)) -> (u64, u64) {
     let Ok(meta) = std::fs::symlink_metadata(dir) else { return (0, 0) };
     if is_link(&meta) || !meta.is_dir() {
         return (0, 0);
@@ -167,7 +179,7 @@ pub fn empty_dir(dir: &Path) -> (u64, u64) {
                 failed += 1;
             }
         } else if m.is_dir() {
-            let (f, n) = empty_dir(&path);
+            let (f, n) = empty_dir_reporting(&path, freed_now);
             freed += f;
             failed += n;
             if std::fs::remove_dir(&path).is_err() && n == 0 {
@@ -175,6 +187,7 @@ pub fn empty_dir(dir: &Path) -> (u64, u64) {
             }
         } else if std::fs::remove_file(&path).is_ok() {
             freed += m.len();
+            freed_now(m.len());
         } else {
             failed += 1;
         }
@@ -199,7 +212,19 @@ pub fn old_files(dir: &Path, days: u64, now: std::time::SystemTime) -> Vec<(Path
 
 /// Removes [`old_files`]: (freed, could not go).
 pub fn remove_older(dir: &Path, days: u64, now: std::time::SystemTime) -> (u64, u64) {
-    old_files(dir, days, now).into_iter().fold((0, 0), |(f, n), (path, bytes)| if std::fs::remove_file(&path).is_ok() { (f + bytes, n) } else { (f, n + 1) })
+    remove_older_reporting(dir, days, now, &mut |_| {})
+}
+
+/// [`remove_older`], telling `freed` each removed file's bytes as it goes.
+pub fn remove_older_reporting(dir: &Path, days: u64, now: std::time::SystemTime, freed: &mut dyn FnMut(u64)) -> (u64, u64) {
+    old_files(dir, days, now).into_iter().fold((0, 0), |(f, n), (path, bytes)| {
+        if std::fs::remove_file(&path).is_ok() {
+            freed(bytes);
+            (f + bytes, n)
+        } else {
+            (f, n + 1)
+        }
+    })
 }
 
 fn avatar_search_measure(c: &Controller) -> u64 {
@@ -307,6 +332,13 @@ mod tests {
         let pictures = Folders { id: "world-pictures", title: "", cost: "", names: &["worlds", "captures"], root };
         assert_eq!(Cleanable::<()>::measure(&pictures, &()), 150);
         assert_eq!(Cleanable::<()>::empty(&pictures, &()), (150, 0));
+        // Batch 1214: the progress bar hears each file as it goes, and they add up to what was freed.
+        file(&s.0.join("worlds/web/wrld_b.json"), 70);
+        file(&s.0.join("captures/c.img"), 30);
+        let mut heard = Vec::new();
+        assert_eq!(Cleanable::<()>::empty_reporting(&pictures, &(), &mut |b| heard.push(b)), (100, 0));
+        heard.sort_unstable();
+        assert_eq!(heard, [30, 70], "one report per file removed");
         assert_eq!(Cleanable::<()>::measure(&pictures, &()), 0);
         assert!(s.0.join("worlds").is_dir() && s.0.join("captures").is_dir(), "the folders stay");
         assert!(s.0.join("thumbs-v2/b.qoi").is_file() && s.0.join("settings-like.json").is_file(), "the rest stays");

@@ -208,8 +208,9 @@ pub trait Doers {
     fn vrchat(&mut self, kind: Kind, freed: &mut dyn FnMut(u64)) -> Option<Cleaned>;
     /// Frees the recordings of `chosen` that still qualify: (freed, left alone). `freed` hears each file's bytes as it goes.
     fn recordings(&mut self, chosen: &[Capture], freed: &mut dyn FnMut(u64)) -> (u64, usize);
-    /// Empties Orbiters' part `id`: (freed, could not go); none for a part not registered.
-    fn part(&mut self, id: &str) -> Option<(u64, u64)>;
+    /// Empties Orbiters' part `id`: (freed, could not go); none for a part not registered. `freed` hears each entry's bytes as it
+    /// goes.
+    fn part(&mut self, id: &str, freed: &mut dyn FnMut(u64)) -> Option<(u64, u64)>;
 }
 
 fn freed_said(freed: u64) -> String {
@@ -256,7 +257,11 @@ pub fn clean_choice(shown: &Status, choice: &Choice, now: i64, d: &mut dyn Doers
                 Outcome { freed, said, whole: left == 0 }
             }
         } else {
-            match d.part(&row.id) {
+            let mut so_far = 0;
+            match d.part(&row.id, &mut |bytes| {
+                so_far += bytes;
+                progress(before + so_far);
+            }) {
                 Some((freed, failed)) => Outcome { freed, said: super::cleanable::said(freed, failed), whole: failed == 0 },
                 None => continue,
             }
@@ -301,9 +306,9 @@ impl Doers for Service<'_> {
         out
     }
 
-    fn part(&mut self, id: &str) -> Option<(u64, u64)> {
+    fn part(&mut self, id: &str, freed: &mut dyn FnMut(u64)) -> Option<(u64, u64)> {
         let part = super::cleanable::PARTS.iter().find(|p| p.id() == id)?;
-        Some(part.empty(self.ctl))
+        Some(part.empty_reporting(self.ctl, freed))
     }
 }
 
@@ -618,8 +623,11 @@ mod tests {
             self.asked.push(format!("recordings {}", chosen.len()));
             clean_captures_reporting(chosen, &never, &no_share, freed)
         }
-        fn part(&mut self, id: &str) -> Option<(u64, u64)> {
+        fn part(&mut self, id: &str, freed: &mut dyn FnMut(u64)) -> Option<(u64, u64)> {
             self.asked.push(format!("part {id}"));
+            for bytes in [4, 6] {
+                freed(bytes);
+            }
             Some(if self.part_fails { (10, 2) } else { (10, 0) })
         }
     }
@@ -734,6 +742,8 @@ mod tests {
         assert!(heard.windows(2).all(|w| w[0] <= w[1]), "never backwards: {heard:?}");
         assert_eq!(&heard[..3], [250, 500, 1_000], "VRChat's part as it goes");
         assert!(heard.iter().any(|b| *b > 1_000 && *b < freed), "the recordings file by file: {heard:?}");
+        // Batch 1214's headset look: a clean of only Orbiters' own parts (3D worlds, 1.1 GB) kept the bar empty until the end.
+        assert!(heard.contains(&(freed - 6)), "Orbiters' own part entry by entry, not only once done: {heard:?}");
         assert_eq!(heard.last(), Some(&freed), "ends at what it freed");
         assert_eq!(freed, shown.total(&choice, 0));
     }

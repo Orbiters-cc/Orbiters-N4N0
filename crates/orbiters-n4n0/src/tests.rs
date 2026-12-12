@@ -3011,6 +3011,39 @@ fn the_ears_start_with_vrchat_listen_and_stop_and_a_crash_is_told() {
 }
 
 #[test]
+fn models_that_do_not_load_twice_show_install_again_and_a_cancelled_repair_keeps_it() {
+    let media = Arc::new(Watcher::new(|| Box::new(NoMedia)));
+    let (t, n, device) = n4n0_on(Settings::default(), media);
+    *device.ears.allowed.lock().unwrap() = true;
+    n.n4n0.lock().unwrap().voice.installed = true;
+    t.sign_in("http://127.0.0.1:1/".into(), "test");
+    t.scene(|s| s.vrchat = true);
+    n.voice_follow();
+    let worker = device.ears.workers.lock().unwrap()[0].clone();
+    // The recogniser does not load, twice, the worker still running (batch 1214, Astra #3): like two crashes while loading.
+    worker.say(VoiceEvent::Error { message: "did not load".into(), causes: Vec::new(), load: true });
+    assert!(t.view().voice.installed && !t.view().voice.repair, "once is not yet damaged");
+    worker.say(VoiceEvent::Error { message: "did not load".into(), causes: Vec::new(), load: true });
+    let view = t.view();
+    assert!(!view.voice.installed && view.voice.repair);
+    t.scene(|s| s.vrchat = false);
+    n.voice_stop();
+    // The repair starts, and is cancelled: still to be repaired, and the next install repairs.
+    n.command(Command::InstallVoice);
+    assert!(soon(|| t.view().voice.downloading == Some(0.0)));
+    let installer = device.ears.workers.lock().unwrap().last().unwrap().clone();
+    assert!(matches!(&installer.commands()[..], [VoiceCommand::Install { repair: true, .. }]));
+    n.voice_cancel_install();
+    installer.crash(0, "cancelled");
+    assert!(soon(|| t.view().voice.downloading.is_none()));
+    let view = t.view();
+    assert!(!view.voice.installed && view.voice.repair);
+    n.command(Command::InstallVoice);
+    assert!(soon(|| device.ears.workers.lock().unwrap().last().unwrap().commands().iter().any(|c| matches!(c, VoiceCommand::Install { repair: true, .. }))));
+    n.shutdown();
+}
+
+#[test]
 fn copying_goes_to_the_device_s_clipboard_with_its_press_sound() {
     let media = Arc::new(Watcher::new(|| Box::new(NoMedia)));
     let (t, n, device) = n4n0_on(Settings::default(), media);

@@ -23,6 +23,23 @@ use std::path::PathBuf;
 /// The environment variable that names the sandbox.
 pub const SANDBOX_VARIABLE: &str = "ORBITERS_SETUP_SANDBOX";
 
+/// Whether a developer's switches (`ORBITERS_DEV_INPUT`, `ORBITERS_DEV_API`) are read: in a development build, or in a
+/// process the test harness sandboxed (`--sandbox`); never in the release build people run.
+pub fn developer_switches() -> bool {
+    developer_switches_in(cfg!(debug_assertions), sandbox().is_some())
+}
+
+fn developer_switches_in(development_build: bool, sandboxed: bool) -> bool {
+    development_build || sandboxed
+}
+
+#[cfg(test)]
+#[test]
+fn a_release_build_reads_no_developer_switch_outside_the_harness() {
+    assert!(!developer_switches_in(false, false));
+    assert!(developer_switches_in(false, true) && developer_switches_in(true, false));
+}
+
 /// The sandbox standing in for the account, when one is set.
 pub fn sandbox() -> Option<PathBuf> {
     std::env::var_os(SANDBOX_VARIABLE).filter(|v| !v.is_empty()).map(PathBuf::from)

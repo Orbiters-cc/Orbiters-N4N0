@@ -153,33 +153,53 @@ pub fn title_bar_shortcut(
     let br = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.05 * press) * orbiters_ui::morph::bounce(&ctx, rect));
     let p = ui.painter();
     let radius = theme::radius(br.height() * 0.5);
-    let bg = if open {
-        theme::alpha(theme::BLUE, 0.18)
-    } else if label_txt.is_some() {
-        theme::white(0.05 + 0.07 * hover)
-    } else {
-        theme::white(0.08 * hover)
-    };
-    p.rect_filled(br, radius, bg);
-    if open || label_txt.is_some() {
-        let stroke = if open { theme::alpha(theme::BLUE, 0.42) } else { theme::white(0.08 + 0.08 * hover) };
-        p.rect_stroke(br, radius, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    let look = shortcut_look(open, label_txt.is_some(), hover);
+    p.rect_filled(br, radius, look.bg);
+    if look.stroke.a() > 0 {
+        p.rect_stroke(br, radius, Stroke::new(1.0, look.stroke), egui::StrokeKind::Inside);
     }
-    let icon_color = if open {
-        theme::BLUE
-    } else if label_txt.is_some() {
-        theme::mix(theme::BLUE, theme::fg(), 0.2 * (1.0 - hover))
-    } else {
-        theme::mix(theme::fg_3(), theme::fg(), hover)
-    };
     if let Some(t) = &label_txt {
-        widgets::icon(p, pos2(br.left() + 17.0, br.center().y), icons::BROOM, 14.0, icon_color);
-        let t = Txt::new(t.text.clone(), 11.5).weight(weight::MEDIUM).color(theme::mix(theme::fg_2(), theme::fg(), hover.max(f32::from(open))));
+        widgets::icon(p, pos2(br.left() + 17.0, br.center().y), icons::BROOM, 14.0, look.icon);
+        let t = Txt::new(t.text.clone(), 11.5).weight(weight::MEDIUM).color(look.text);
         widgets::text(p, pos2(br.left() + 30.0, br.center().y), Align2::LEFT_CENTER, &t);
     } else {
-        widgets::icon(p, br.center(), icons::BROOM, 15.0, icon_color);
+        widgets::icon(p, br.center(), icons::BROOM, 15.0, look.icon);
     }
     Some(rect)
+}
+
+/// How the title bar's Free space shortcut is painted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShortcutLook {
+    bg: egui::Color32,
+    /// Transparent: no outline.
+    stroke: egui::Color32,
+    icon: egui::Color32,
+    text: egui::Color32,
+}
+
+/// The shortcut's colours: `open` while its popup shows, `labelled` with the size beside the broom, `hover` 0 to 1. At rest it
+/// is a quiet pill (batch 1213, the owner: "just a liiittle bit less attention catching"): a faint fill and no outline, the broom
+/// a muted blue and the size in the bar's secondary grey; hovered or open, it is as strong as it was in nightly.48.
+fn shortcut_look(open: bool, labelled: bool, hover: f32) -> ShortcutLook {
+    let hover = hover.clamp(0.0, 1.0);
+    if open {
+        return ShortcutLook { bg: theme::alpha(theme::BLUE, 0.18), stroke: theme::alpha(theme::BLUE, 0.42), icon: theme::BLUE, text: theme::fg() };
+    }
+    if !labelled {
+        return ShortcutLook {
+            bg: theme::white(0.08 * hover),
+            stroke: egui::Color32::TRANSPARENT,
+            icon: theme::mix(theme::fg_3(), theme::fg(), hover),
+            text: theme::fg(),
+        };
+    }
+    ShortcutLook {
+        bg: theme::white(0.035 + 0.085 * hover),
+        stroke: theme::white(0.16 * hover),
+        icon: theme::mix(theme::mix(theme::fg_3(), theme::BLUE, 0.55), theme::BLUE, hover),
+        text: theme::mix(theme::mix(theme::fg_3(), theme::fg_2(), 0.5), theme::fg(), hover),
+    }
 }
 
 /// Measures the exact vertical height needed by [`clean_panel_content`] at `width` so the title bar popup
@@ -706,6 +726,26 @@ mod tests {
         let tiny_right = tiny.right() - buttons_w;
         let tiny_base = Strip::new(tiny, 40.0, left_end, tiny_right);
         assert!(shortcut_rect(tiny_title, &tiny_base, tiny_right, 32.0).is_none(), "icon-only hides at 680px");
+    }
+
+    /// Batch 1213: at rest the labelled shortcut is a step quieter than nightly.48's (fill 0.05 with a 0.08 outline, an 80 %
+    /// blue broom, the size in fg_2): no outline, a fainter fill, dimmer broom and size. Hovered, it is as strong as before.
+    #[test]
+    fn the_free_space_shortcut_is_quieter_at_rest_and_full_strength_on_hover() {
+        let luma = |c: egui::Color32| 0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b());
+        let rest = shortcut_look(false, true, 0.0);
+        assert_eq!(rest.stroke.a(), 0, "no outline at rest");
+        assert!(rest.bg.a() < theme::white(0.05).a(), "fainter fill than nightly.48");
+        assert!(luma(rest.text) < luma(theme::fg_2()), "the size is dimmer than the bar's secondary text");
+        assert!(rest.text.a() > 0 && luma(rest.text) > luma(theme::fg_3()) - 0.5, "still reads as a control: at least the tertiary grey");
+        assert!(luma(rest.icon) < luma(theme::mix(theme::BLUE, theme::fg(), 0.2)), "the broom is muted");
+        let hover = shortcut_look(false, true, 1.0);
+        assert_eq!(hover.bg, theme::white(0.12), "hover fill as before");
+        assert_eq!(hover.stroke, theme::white(0.16), "hover outline as before");
+        assert_eq!(hover.icon, theme::BLUE);
+        assert_eq!(hover.text, theme::fg());
+        let open = shortcut_look(true, true, 0.0);
+        assert_eq!((open.icon, open.stroke), (theme::BLUE, theme::alpha(theme::BLUE, 0.42)), "open stays lit");
     }
 
     #[test]

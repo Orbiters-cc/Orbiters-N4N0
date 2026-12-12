@@ -67,6 +67,7 @@ mod public_avatars;
 mod social;
 mod photos_capture;
 mod ui_window;
+mod b1213_window;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -327,6 +328,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("orbit-camera-b1209") {
         return orbit::b1209_kit_shots(&out);
+    }
+    if only.as_deref() == Some("b1213-social-media") {
+        return orbit::b1213_social_media_shots(&out);
     }
     if only.as_deref() == Some("b1211-social") {
         return orbit::b1211_social_shots(&out);
@@ -3319,6 +3323,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     gallery_folders::append(&mut scenarios);
     // Batch 1212: title bar Free space shortcut & popup, narrow title bar, video tiles/modal, Instance popup with pictures.
     ui_window::append(&mut scenarios);
+    // Batch 1213: the quieter Free space shortcut, the project cards' Update, the studio's Save / Discard.
+    b1213_window::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {

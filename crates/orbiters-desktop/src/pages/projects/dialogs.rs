@@ -798,7 +798,7 @@ fn choice_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State, avatar: &str) {
 // The setup's steps.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Stage {
+pub(super) enum Stage {
     Installing,
     Installed,
     OpenUnity,
@@ -830,7 +830,7 @@ fn stage(state: &State) -> Stage {
 }
 
 /// The dialog's stage for `flow` at `now`: Unity's answer first, then what the project shows of the request.
-fn stage_of(flow: Option<&super::state::Flow>, now: std::time::Instant) -> Stage {
+pub(super) fn stage_of(flow: Option<&super::state::Flow>, now: std::time::Instant) -> Stage {
     let Some(f) = flow else { return Stage::Installing };
     match f.result.as_ref().map(|r| r.status.clone()) {
         Some(setup::Status::Done) => return Stage::Done,

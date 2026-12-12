@@ -1455,7 +1455,7 @@ mod tests {
                             let page_facts = super::super::panels::Facts {
                                 desktop,
                                 sheet: Some(super::super::panels::Sheet::Pictures),
-                                sheet_title: "Pictures".into(),
+                                sheet_title: "Media".into(),
                                 free_space_bytes: bytes,
                                 corner: super::super::panels::Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
                                 ..Default::default()

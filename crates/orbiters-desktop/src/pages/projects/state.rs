@@ -330,6 +330,10 @@ pub struct State {
     pub(super) gallery_checked: Option<(PathBuf, Instant)>,
     /// The asset (avatar, asset) whose release notes are shown whole.
     pub(super) gallery_unfolded: Option<(String, u64)>,
+    /// Every listed project's avatar asset updates (batch 1213: the cards' Update), the look for them, and when it was taken.
+    pub(super) asset_looks: HashMap<PathBuf, super::gallery_card::Look>,
+    pub(super) asset_looks_job: Job<Vec<super::gallery_card::Look>>,
+    pub(super) asset_looks_checked: Option<Instant>,
     /// Whether each avatar of the shown project carries N4N0 (batch 1203), the look reading it, and when it was taken.
     pub(super) n4n0_on: Option<(PathBuf, HashMap<String, orbiters_projects::gallery_updates::N4n0On>)>,
     pub(super) n4n0_job: Job<(PathBuf, HashMap<String, orbiters_projects::gallery_updates::N4n0On>)>,
@@ -530,6 +534,9 @@ impl Default for State {
             gallery_job: Job::default(),
             gallery_checked: None,
             gallery_unfolded: None,
+            asset_looks: HashMap::new(),
+            asset_looks_job: Job::default(),
+            asset_looks_checked: None,
             n4n0_on: None,
             n4n0_job: Job::default(),
             n4n0_checked: None,
@@ -1070,7 +1077,8 @@ impl State {
         // The request followed until it ends one way or another (batch 1202): Unity's answer, My Avatar's work on it, or the item on
         // the avatar by any route (the person's own Update press in Unity included).
         let followed = |f: &Flow| f.sent.is_some() && f.result.is_none() && !matches!(f.progress, Some(setup::Progress::Reached { .. } | setup::Progress::Gone));
-        if !self.fixture && matches!(self.modal, Some(Modal::Setup)) && self.flow.as_ref().is_some_and(followed) {
+        // An asset update is also followed with its dialog closed (batch 1213): its project card shows how it goes.
+        if !self.fixture && (matches!(self.modal, Some(Modal::Setup)) || self.flow.as_ref().is_some_and(|f| f.update.is_some())) && self.flow.as_ref().is_some_and(followed) {
             ctx.request_repaint_after(Duration::from_secs(1));
             if !self.result_job.running() && self.result_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 let f = self.flow.as_ref().unwrap();
@@ -1091,6 +1099,11 @@ impl State {
                 // (A look at a request asked again since is not this one's.)
                 Ok((id, now)) => {
                     if let Some(f) = self.flow.as_mut().filter(|f| f.sent.as_ref().is_some_and(|s| s.id == id)) {
+                        // An asset update that ended is asked about again, so its card and panel drop the offer it answered.
+                        if f.update.is_some() && matches!(now, setup::Progress::Answered(_) | setup::Progress::Reached { .. }) {
+                            self.gallery_checked = None;
+                            self.asset_looks_checked = None;
+                        }
                         match now {
                             setup::Progress::Answered(result) => f.result = Some(result),
                             now => f.progress = Some(now),
@@ -1948,6 +1961,57 @@ impl State {
                     (a.id.clone(), on)
                 });
                 self.n4n0_on = Some((first.path.clone(), on.collect()));
+            }
+            // Batch 1213: the cards' Update: offered (one asset, two), under way with its dialog closed, stopped, done.
+            name if name.starts_with("projects-card-updat") => {
+                use orbiters_projects::gallery_updates::{Carried, Release, Update};
+                let with_avatars: Vec<Project> = self.scan.projects.iter().filter(|p| p.registered && !p.avatars.is_empty()).cloned().collect();
+                let offer = |p: &Project, asset_id: u64, asset: &str, from: &str, to: &str| Update {
+                    carried: Carried {
+                        avatar_id: p.avatars[0].id.clone(),
+                        avatar_name: p.avatars[0].name.clone(),
+                        scene: "Assets/Avatar.unity".into(),
+                        asset_id,
+                        name: asset.into(),
+                        version: from.into(),
+                    },
+                    latest: to.into(),
+                    notes: vec![Release { version: to.into(), title: asset.into(), changelog: String::new() }],
+                };
+                let (a, b) = (with_avatars[0].clone(), with_avatars[1].clone());
+                let look = |p: &Project, updates: Vec<Update>| super::gallery_card::Look { path: p.path.clone(), updates, in_place: true };
+                // Once it is on the avatar, the gallery asked again no longer offers it.
+                let first_offers = if name == "projects-card-updated" { vec![] } else { vec![offer(&a, 30, "N4N0", "1.0.19", "1.0.27")] };
+                self.asset_looks.insert(a.path.clone(), look(&a, first_offers));
+                self.asset_looks.insert(b.path.clone(), look(&b, vec![offer(&b, 30, "N4N0", "1.0.25", "1.0.27"), offer(&b, 41, "Avatar gun", "1.2.0", "1.3.1")])); // i18n: not shown (sample data of the screenshot scenes)
+                let item = super::gallery_card::ItemUpdate { asset_id: 30, name: "N4N0".into(), from: "1.0.19".into(), to: "1.0.27".into() };
+                let flow = |progress: Option<setup::Progress>, result: Option<(setup::Status, &str)>| Flow {
+                    project: a.clone(),
+                    avatar: a.avatars[0].clone(),
+                    request: Some("00000000-0000-4000-8000-000000000003".into()),
+                    unity_open: true,
+                    result: result.map(|(status, message)| setup::ResultFile {
+                        schema: 1,
+                        id: "00000000-0000-4000-8000-000000000003".into(),
+                        status,
+                        message: message.into(),
+                        finished_utc: "2026-12-11T10:00:00Z".into(),
+                        installed: vec![],
+                    }),
+                    packages_only: false,
+                    acknowledged: false,
+                    warning: None,
+                    update: Some(item.clone()),
+                    sent: None,
+                    progress,
+                    since: Instant::now(),
+                };
+                self.flow = match name {
+                    "projects-card-updating" => Some(flow(Some(setup::Progress::Working { step: None, asks: None }), None)),
+                    "projects-card-update-failed" => Some(flow(None, Some((setup::Status::Failed, "The avatar's scene has unsaved changes: save it in Unity, then try again.")))), // i18n: not shown (sample data of the screenshot scenes)
+                    "projects-card-updated" => Some(flow(Some(setup::Progress::Reached { version: "1.0.27".into() }), None)),
+                    _ => None,
+                };
             }
             name if name.starts_with("projects-asset-") => {
                 use orbiters_projects::gallery_updates::{Carried, Release, Update};

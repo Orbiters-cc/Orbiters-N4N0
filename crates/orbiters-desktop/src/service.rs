@@ -610,6 +610,7 @@ impl Service {
             ToService::StartVideo { from_vr, from_tools } => ctl.start_video_recording(from_vr, from_tools),
             ToService::VideoIndicator { session, shown_ns } => ctl.video_indicator(session, shown_ns),
             ToService::StopVideo => ctl.stop_video_recording(),
+            ToService::ViewVideo { from_vr } => ctl.toggle_view_video(from_vr),
             ToService::CameraQr { active } => ctl.camera_qr(active),
             ToService::WindowRest { offer } => ctl.window_rest(offer),
             ToService::WindowRestShown { id } => ctl.window_rest_shown(id),

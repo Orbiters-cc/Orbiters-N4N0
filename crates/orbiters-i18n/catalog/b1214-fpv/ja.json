@@ -1,0 +1,20 @@
+{
+  "SteamVR is not running.": "SteamVR が起動していません。",
+  "The headset's view did not deliver a frame. Make sure SteamVR shows VRChat.": "ヘッドセットの映像が届きませんでした。SteamVR に VRChat が表示されているか確認してください。",
+  "The headset's view stopped.": "ヘッドセットの映像が止まりました。",
+  "Saving the video…": "動画を保存中…",
+  "Record 1st person video": "一人称視点の動画を録画",
+  "Video recording is not available on this computer yet.": "このコンピューターではまだ動画録画を使えません。",
+  "Start VRChat first: you record what you see in it": "先に VRChat を起動してください：見ている画面を録画します",
+  "What you see in VRChat, with N4N0's menus": "VRChat で見ている画面（N4N0 のメニューあり）",
+  "What you see in VRChat, without N4N0's menus": "VRChat で見ている画面（N4N0 のメニューなし）",
+  "N4N0 menus": "N4N0 メニュー",
+  "What you see in VRChat, as a video. Press again to stop.": "VRChat で見ている画面を動画に。もう一度押すと停止します。",
+  "What you see in the headset, as a video. Press again to stop.": "ヘッドセットで見ている画面を動画に。もう一度押すと停止します。",
+  "N4N0's menus in 1st person videos": "一人称動画に N4N0 のメニューを入れる",
+  "Keep N4N0's menus and panels in a 1st person video. Off: VRChat alone.": "一人称視点の動画に N4N0 のメニューとパネルを残します。オフ：VRChat のみ。",
+  "Show record button in overlay": "オーバーレイに録画ボタンを表示",
+  "A record button above N4N0's pages, beside its status, starts and stops a 1st person video.": "N4N0 のページの上、ステータスの横に録画ボタンを置き、一人称視点の動画を開始・停止します。",
+  "first person video view menus panels overlay": "一人称 動画 視点 メニュー パネル オーバーレイ",
+  "record button overlay first person video": "録画 ボタン オーバーレイ 一人称 動画"
+}

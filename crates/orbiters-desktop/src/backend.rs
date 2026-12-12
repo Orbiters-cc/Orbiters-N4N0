@@ -97,6 +97,8 @@ pub trait Backend: Send + Sync {
     fn video_indicator(&self, _session: u64, _shown_ns: u64) {}
     fn start_video(&self, _from_vr: bool, _from_tools: bool) {}
     fn stop_video(&self) {}
+    /// "Record 1st person video": starts one, or stops the video recording (batch 1214).
+    fn view_video(&self, _from_vr: bool) {}
     fn camera_qr(&self, _active: bool) {}
     fn switch_demo_avatar(&self) {}
     /// Wears `avatar` for the VRChat account `account` (a card of N4N0's answers, the person's press): VRChat's own select,
@@ -404,6 +406,9 @@ impl Backend for Remote {
     }
     fn stop_video(&self) {
         self.0.send(&ToService::StopVideo);
+    }
+    fn view_video(&self, from_vr: bool) {
+        self.0.send(&ToService::ViewVideo { from_vr });
     }
 
     fn stop_capture(&self) {
@@ -763,6 +768,9 @@ impl Backend for Local {
     }
     fn stop_video(&self) {
         self.ctl.stop_video_recording();
+    }
+    fn view_video(&self, from_vr: bool) {
+        self.ctl.toggle_view_video(from_vr);
     }
 
     fn stop_capture(&self) {

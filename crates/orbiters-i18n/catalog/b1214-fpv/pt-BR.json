@@ -1,0 +1,20 @@
+{
+  "SteamVR is not running.": "O SteamVR não está aberto.",
+  "The headset's view did not deliver a frame. Make sure SteamVR shows VRChat.": "A visão do headset não enviou nenhuma imagem. Verifique se o SteamVR mostra o VRChat.",
+  "The headset's view stopped.": "A visão do headset parou.",
+  "Saving the video…": "Salvando o vídeo…",
+  "Record 1st person video": "Gravar vídeo em 1ª pessoa",
+  "Video recording is not available on this computer yet.": "A gravação de vídeo ainda não está disponível neste computador.",
+  "Start VRChat first: you record what you see in it": "Abra o VRChat primeiro: você grava o que vê nele",
+  "What you see in VRChat, with N4N0's menus": "O que você vê no VRChat, com os menus do N4N0",
+  "What you see in VRChat, without N4N0's menus": "O que você vê no VRChat, sem os menus do N4N0",
+  "N4N0 menus": "Menus do N4N0",
+  "What you see in VRChat, as a video. Press again to stop.": "O que você vê no VRChat, em vídeo. Toque de novo para parar.",
+  "What you see in the headset, as a video. Press again to stop.": "O que você vê no headset, em vídeo. Toque de novo para parar.",
+  "N4N0's menus in 1st person videos": "Menus do N4N0 nos vídeos em 1ª pessoa",
+  "Keep N4N0's menus and panels in a 1st person video. Off: VRChat alone.": "Mantém os menus e painéis do N4N0 em um vídeo em 1ª pessoa. Desligado: só o VRChat.",
+  "Show record button in overlay": "Botão de gravar no overlay",
+  "A record button above N4N0's pages, beside its status, starts and stops a 1st person video.": "Um botão de gravar acima das páginas do N4N0, ao lado do status, inicia e para um vídeo em 1ª pessoa.",
+  "first person video view menus panels overlay": "primeira pessoa vídeo visão menus painéis overlay",
+  "record button overlay first person video": "botão gravar overlay primeira pessoa vídeo"
+}

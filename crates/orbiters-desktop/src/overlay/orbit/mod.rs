@@ -2034,8 +2034,9 @@ impl Panels {
     #[cfg(windows)]
     fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
         let status = &snap.video_rec;
-        if status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            if !status.desktop_badge {
+        // A first-person video is shown by the capsule at the top of the view (`floating::rec`), not by the camera's tile.
+        if status.first_person || status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if !status.desktop_badge && !status.first_person {
                 self.video_last_shown = None;
             }
             return;
@@ -3475,6 +3476,7 @@ impl Panels {
                     || old.corner.service != self.facts.corner.service
                     || old.corner.cpu_percent != self.facts.corner.cpu_percent
                     || old.corner.gpu_percent != self.facts.corner.gpu_percent
+                    || old.corner.record != self.facts.corner.record
                     || panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes)
                     || old.desktop != self.facts.desktop;
                 old.gallery_scroll = self.facts.gallery_scroll;
@@ -3691,6 +3693,10 @@ impl Panels {
                 quit: snap.quit_all.state,
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),
+                record: (snap.settings.video.overlay_record_button && orbiters_video::is_supported() && orbiters_core::osc::VRCHAT_RUNS_HERE).then(|| panels::RecordPill {
+                    recording: snap.video_rec.state != crate::state::VideoRecState::Idle,
+                    seconds: snap.video_rec.seconds,
+                }),
             },
             recording,
             rec_starting: live && snap.capture.state == CaptureState::Starting,
@@ -4757,6 +4763,9 @@ impl Panels {
                 self.open_sheet(Sheet::Footprint, mark("Footprint"), snap);
                 panels::footprint_sheet::watch(&*self.backend);
             }
+            // A first-person video starts, or the video recording stops (batch 1214); shown in a headset by the capsule at the top
+            // of the view, on a screen by the floating badge.
+            Action::RecordView => self.backend.view_video(!self.facts.desktop),
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);

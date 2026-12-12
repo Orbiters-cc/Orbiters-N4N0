@@ -234,12 +234,29 @@ impl PresenceReader {
     }
 }
 
+/// Whether an account's recorders still wait for their first pass. Only "no pass needed" is remembered (for a
+/// minute): while a pass is due every heatmap asks again, so the first one after the pass reads the store.
+#[derive(Default)]
+struct FirstPass {
+    done: Option<(String, Instant)>,
+}
+
+impl FirstPass {
+    fn waiting(&mut self, account: &str, now: Instant, check: impl FnOnce() -> bool) -> bool {
+        if self.done.as_ref().is_some_and(|(a, at)| a == account && now.duration_since(*at) < Duration::from_secs(60)) {
+            return false;
+        }
+        let waiting = check();
+        self.done = (!waiting).then(|| (account.to_string(), now));
+        waiting
+    }
+}
+
 fn presence_reader_loop(rx: std::sync::mpsc::Receiver<PresenceAsk>) {
     use orbiters_core::history_store;
     use orbiters_core::presence_history as ph;
     let mut reader: Option<history_store::Reader> = None;
-    // Whether the account's recorders still wait for their first pass (asked again at most every minute).
-    let mut first_pass: Option<(String, Instant, bool)> = None;
+    let mut first_pass = FirstPass::default();
     while let Ok(first) = rx.recv() {
         // The newest ask of each surface (a quick run of presses keeps only its last).
         let mut asks = vec![first];
@@ -266,14 +283,9 @@ fn presence_reader_loop(rx: std::sync::mpsc::Receiver<PresenceAsk>) {
                 continue;
             }
             let Some(ctl) = ask.ctl.upgrade() else { continue };
-            let waiting = match &first_pass {
-                Some((a, at, w)) if a == &ask.account && at.elapsed() < Duration::from_secs(60) => *w,
-                _ => {
-                    let w = reader.as_ref().is_some_and(|r| history_store::needs_a_pass(r.conn(), &ask.account));
-                    first_pass = Some((ask.account.clone(), Instant::now(), w));
-                    w
-                }
-            };
+            let waiting = first_pass.waiting(&ask.account, Instant::now(), || {
+                reader.as_ref().is_some_and(|r| history_store::needs_a_pass(r.conn(), &ask.account))
+            });
             let stored = reader.as_mut().and_then(|r| r.raw(&ask.person, ask.now_ts).ok()).unwrap_or_default();
             let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
             let raw = if waiting {
@@ -371,7 +383,7 @@ impl HistoryMirror {
 }
 
 /// This thread below normal priority (a pass reads hundreds of megabytes of another app's database).
-fn lower_priority() {
+pub(super) fn lower_priority() {
     #[cfg(windows)]
     // SAFETY: the calling thread's own pseudo handle.
     unsafe {
@@ -1034,6 +1046,19 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_heatmap_after_the_first_pass_reads_the_store_at_once() {
+        let mut first = FirstPass::default();
+        let t = Instant::now();
+        // While the pass is due, every ask checks again (it was remembered for a minute before: 1.3-2.1 s presses).
+        assert!(first.waiting("usr_a", t, || true));
+        assert!(!first.waiting("usr_a", t + Duration::from_secs(5), || false));
+        // "No pass needed" is remembered for a minute, then checked again; another account always checks.
+        assert!(!first.waiting("usr_a", t + Duration::from_secs(30), || panic!("checked again within the minute")));
+        assert!(first.waiting("usr_b", t + Duration::from_secs(31), || true));
+        assert!(!first.waiting("usr_a", t + Duration::from_secs(70), || false));
+    }
 
     #[test]
     fn a_report_sends_what_was_confirmed_and_the_context_only_when_included() {

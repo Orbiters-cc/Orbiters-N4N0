@@ -31,11 +31,28 @@ struct Crop {
 /// markers (outside its corners) would be cut off.
 const PAD: usize = 160;
 fn crop(name: &str, from: [f32; 2]) -> Crop {
-    let image = image::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/sandbox").join(name)).expect("the picture").to_rgba8();
-    let (w, h) = (image.width() as usize, image.height() as usize);
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    // Decode each immutable sandbox PNG once across all 115 tests instead of re-reading and re-decoding from disk.
+    static PNG_CACHE: OnceLock<Mutex<HashMap<String, (Arc<Vec<u8>>, usize, usize)>>> = OnceLock::new();
+    let cache = PNG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let (raw, w, h) = {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = guard.get(name) {
+            (hit.0.clone(), hit.1, hit.2)
+        } else {
+            let image = image::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/sandbox").join(name)).expect("the picture").to_rgba8();
+            let (w, h) = (image.width() as usize, image.height() as usize);
+            let raw = Arc::new(image.into_raw());
+            guard.insert(name.to_string(), (raw.clone(), w, h));
+            (raw, w, h)
+        }
+    };
     let (width, height) = (w + 2 * PAD, h + 2 * PAD);
-    let mut rgba: Vec<u8> = std::iter::repeat([38u8, 40, 46, 255]).take(width * height).flatten().collect();
-    let raw = image.into_raw();
+    let mut rgba = vec![0u8; width * height * 4];
+    for p in rgba.chunks_exact_mut(4) {
+        p.copy_from_slice(&[38u8, 40, 46, 255]);
+    }
     for y in 0..h {
         let at = ((y + PAD) * width + PAD) * 4;
         rgba[at..at + w * 4].copy_from_slice(&raw[y * w * 4..(y + 1) * w * 4]);
@@ -66,39 +83,60 @@ fn draw_marks(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34, u
 
 fn draw_on_panel(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34, unit: f32, centres: &[[f32; 2]], colour_at: impl Fn(f32) -> Option<[u8; 3]>) {
     let back = undone(frame);
+    let o = col(eye, 3);
+    let r = rot(eye);
+    let n = col(frame, 2);
+    let numer = dot(sub(col(frame, 3), o), n);
+    let inv_w = 1.0 / WHOLE[0];
+    let inv_h = 1.0 / WHOLE[1];
+    let inv_unit = 1.0 / unit;
     for m in centres {
         let Some(q) = project(eye, mirror, WHOLE, on_panel(frame, unit, *m)) else { continue };
         let reach = 60.0;
-        for y in ((q[1] - reach - c.from[1]).max(0.0) as usize)..((q[1] + reach - c.from[1]).max(0.0) as usize).min(c.height) {
-            for x in ((q[0] - reach - c.from[0]).max(0.0) as usize)..((q[0] + reach - c.from[0]).max(0.0) as usize).min(c.width) {
-                let mut sum = [0f32; 3];
-                let mut covered = 0.0;
+        let y0 = (q[1] - reach - c.from[1]).max(0.0) as usize;
+        let y1 = ((q[1] + reach - c.from[1]).max(0.0) as usize).min(c.height);
+        let x0 = (q[0] - reach - c.from[0]).max(0.0) as usize;
+        let x1 = ((q[0] + reach - c.from[0]).max(0.0) as usize).min(c.width);
+        for y in y0..y1 {
+            let py_base = c.from[1] + y as f32;
+            let row = y * c.width;
+            for x in x0..x1 {
+                let px_base = c.from[0] + x as f32;
+                let mut sum0 = 0f32;
+                let mut sum1 = 0f32;
+                let mut sum2 = 0f32;
+                let mut covered = 0.0f32;
                 for sy in 0..4 {
+                    let v = (py_base + (sy as f32 + 0.5) * 0.25) * inv_h;
                     for sx in 0..4 {
-                        let px = [c.from[0] + x as f32 + (sx as f32 + 0.5) / 4.0, c.from[1] + y as f32 + (sy as f32 + 0.5) / 4.0];
-                        let t = mirror.tangent(px[0] / WHOLE[0], px[1] / WHOLE[1]);
-                        let d = [t[0], -t[1], -1.0];
-                        let o = col(eye, 3);
-                        let dir: [f32; 3] = std::array::from_fn(|i| dot(rot(eye)[i], d));
-                        let n = col(frame, 2);
-                        let s = dot(sub(col(frame, 3), o), n) / dot(dir, n);
-                        let hit: [f32; 3] = std::array::from_fn(|i| o[i] + dir[i] * s);
+                        let u_norm = (px_base + (sx as f32 + 0.5) * 0.25) * inv_w;
+                        let t = mirror.tangent(u_norm, v);
+                        let dx = t[0];
+                        let dy = -t[1];
+                        let dir = [
+                            r[0][0] * dx + r[0][1] * dy - r[0][2],
+                            r[1][0] * dx + r[1][1] * dy - r[1][2],
+                            r[2][0] * dx + r[2][1] * dy - r[2][2],
+                        ];
+                        let s = numer / (dir[0] * n[0] + dir[1] * n[1] + dir[2] * n[2]);
+                        let hit = [o[0] + dir[0] * s, o[1] + dir[1] * s, o[2] + dir[2] * s];
                         let local = point(&back, hit);
-                        let u = [local[0] / unit, -local[1] / unit];
-                        if let Some(colour) = colour_at((u[0] - m[0]).hypot(u[1] - m[1])) {
-                            for i in 0..3 {
-                                sum[i] += colour[i] as f32;
-                            }
+                        let du = local[0] * inv_unit - m[0];
+                        let dv = -local[1] * inv_unit - m[1];
+                        if let Some(colour) = colour_at(du.hypot(dv)) {
+                            sum0 += colour[0] as f32;
+                            sum1 += colour[1] as f32;
+                            sum2 += colour[2] as f32;
                             covered += 1.0;
                         }
                     }
                 }
                 if covered > 0.0 {
-                    let i = (y * c.width + x) * 4;
-                    for ch in 0..3 {
-                        let under = c.rgba[i + ch] as f32 * (16.0 - covered);
-                        c.rgba[i + ch] = ((sum[ch] + under) / 16.0).round() as u8;
-                    }
+                    let i = (row + x) * 4;
+                    let rest = 16.0 - covered;
+                    c.rgba[i] = ((sum0 + c.rgba[i] as f32 * rest) * 0.0625).round() as u8;
+                    c.rgba[i + 1] = ((sum1 + c.rgba[i + 1] as f32 * rest) * 0.0625).round() as u8;
+                    c.rgba[i + 2] = ((sum2 + c.rgba[i + 2] as f32 * rest) * 0.0625).round() as u8;
                 }
             }
         }
@@ -107,27 +145,52 @@ fn draw_on_panel(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34
 
 fn blurred(c: &Crop, sigma: f32) -> Crop {
     let r = (sigma * 3.0).ceil() as i32;
-    let kernel: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
-    let total: f32 = kernel.iter().sum();
-    let pass = |src: &[u8], horizontal: bool| -> Vec<u8> {
-        let mut out = src.to_vec();
-        for y in 0..c.height as i32 {
-            for x in 0..c.width as i32 {
-                for ch in 0..3 {
-                    let mut s = 0.0;
-                    for (k, w) in kernel.iter().enumerate() {
-                        let o = k as i32 - r;
-                        let (sx, sy) = if horizontal { ((x + o).clamp(0, c.width as i32 - 1), y) } else { (x, (y + o).clamp(0, c.height as i32 - 1)) };
-                        s += w * src[(sy as usize * c.width + sx as usize) * 4 + ch] as f32;
-                    }
-                    out[(y as usize * c.width + x as usize) * 4 + ch] = (s / total).round() as u8;
-                }
+    let raw: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let inv_total = 1.0 / raw.iter().sum::<f32>();
+    let kernel: Vec<f32> = raw.into_iter().map(|w| w * inv_total).collect();
+    let w_usize = c.width;
+    let h_usize = c.height;
+    let w_max = w_usize as i32 - 1;
+    let h_max = h_usize as i32 - 1;
+    let mut mid = c.rgba.clone();
+    // Horizontal pass: process all 3 RGB channels per kernel tap instead of repeating the kernel loop 3x.
+    for y in 0..h_usize {
+        let row = y * w_usize;
+        for x in 0..w_usize as i32 {
+            let (mut s0, mut s1, mut s2) = (0.0f32, 0.0f32, 0.0f32);
+            for (k, &wt) in kernel.iter().enumerate() {
+                let sx = (x + k as i32 - r).clamp(0, w_max) as usize;
+                let idx = (row + sx) * 4;
+                s0 += wt * c.rgba[idx] as f32;
+                s1 += wt * c.rgba[idx + 1] as f32;
+                s2 += wt * c.rgba[idx + 2] as f32;
             }
+            let out_idx = (row + x as usize) * 4;
+            mid[out_idx] = s0.round() as u8;
+            mid[out_idx + 1] = s1.round() as u8;
+            mid[out_idx + 2] = s2.round() as u8;
         }
-        out
-    };
-    let h = pass(&c.rgba, true);
-    Crop { rgba: pass(&h, false), width: c.width, height: c.height, from: c.from }
+    }
+    let mut out = mid.clone();
+    // Vertical pass.
+    for y in 0..h_usize as i32 {
+        let out_row = y as usize * w_usize;
+        for x in 0..w_usize {
+            let (mut s0, mut s1, mut s2) = (0.0f32, 0.0f32, 0.0f32);
+            for (k, &wt) in kernel.iter().enumerate() {
+                let sy = (y + k as i32 - r).clamp(0, h_max) as usize;
+                let idx = (sy * w_usize + x) * 4;
+                s0 += wt * mid[idx] as f32;
+                s1 += wt * mid[idx + 1] as f32;
+                s2 += wt * mid[idx + 2] as f32;
+            }
+            let out_idx = (out_row + x) * 4;
+            out[out_idx] = s0.round() as u8;
+            out[out_idx + 1] = s1.round() as u8;
+            out[out_idx + 2] = s2.round() as u8;
+        }
+    }
+    Crop { rgba: out, width: c.width, height: c.height, from: c.from }
 }
 
 fn jpeg(c: &Crop, quality: u8) -> Crop {

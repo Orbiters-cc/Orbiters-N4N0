@@ -420,7 +420,11 @@ impl Person {
             let state = || format!("after {turns} turns ({:?}): moving {moving:?}, unpainted {unpainted:?}, the list being read {reading}, the painter busy {}", began.elapsed(), self.panels.stage.painter.busy());
             assert!(since_in <= AT_REST_TURNS, "{what}: the springs never rested, {}", state());
             assert!(began.elapsed() < AT_REST_HANG, "{what}: the pictures or the list never came, {}", state());
-            std::thread::sleep(Duration::from_millis(2));
+            // Only sleep while waiting on another thread's pictures or gallery list: once those are in, the springs step
+            // on a fixed 11 ms/turn dt, so sleeping 2 ms (~15.6 ms per Windows timer tick) only stalled the serialized tests.
+            if !unpainted.is_empty() || reading {
+                std::thread::sleep(Duration::from_millis(2));
+            }
             self.turn();
             turns += 1;
         }

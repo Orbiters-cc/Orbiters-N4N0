@@ -102,8 +102,8 @@ pub(crate) struct GateContext {
 impl GateContext {
     /// Listens to the mouse only while `want` (VRChat in front, its view translated); the listener registers or drops its registration at once.
     pub(crate) fn want_input(&self, want: bool) {
-        if self.want_input.swap(want, Ordering::Relaxed) != want {
-            let rearm = self.rearm.load(Ordering::Relaxed);
+        if self.want_input.swap(want, Ordering::SeqCst) != want {
+            let rearm = self.rearm.load(Ordering::SeqCst);
             if rearm != 0 {
                 // SAFETY: the listener's live auto-reset event (cleared before it is closed).
                 let _ = unsafe { SetEvent(HANDLE(rearm as *mut _)) };
@@ -112,7 +112,7 @@ impl GateContext {
     }
 
     pub(crate) fn wants_input(&self) -> bool {
-        self.want_input.load(Ordering::Relaxed)
+        self.want_input.load(Ordering::SeqCst)
     }
 
     pub(crate) fn confirmed_menu_settled(&self) {
@@ -377,7 +377,7 @@ impl RawMouse {
         let wake_raw = wake.0 as isize;
         let stop_raw = stop.0 as isize;
         let rearm_raw = rearm.0 as isize;
-        gate.rearm.store(rearm_raw, Ordering::Relaxed);
+        gate.rearm.store(rearm_raw, Ordering::SeqCst);
         let gate_for_drop = gate.clone();
 
         let thread = std::thread::Builder::new()
@@ -397,8 +397,12 @@ impl RawMouse {
                     let module = GetModuleHandleW(None).unwrap_or_default();
                     let cls = WNDCLASSW { lpfnWndProc: Some(raw_wnd_proc), hInstance: module.into(), lpszClassName: class_name, ..Default::default() };
                     let _ = RegisterClassW(&cls);
-                    let Ok(hwnd) = CreateWindowExW(Default::default(), class_name, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(module.into()), None) else {
-                        return;
+                    let hwnd = match CreateWindowExW(Default::default(), class_name, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(module.into()), None) {
+                        Ok(hwnd) => hwnd,
+                        Err(e) => {
+                            log_warn!("desk translate raw mouse: CreateWindowExW failed: {e}"); // i18n: not shown (a log's line)
+                            return;
+                        }
                     };
                     if WaitForSingleObject(stop_handle, 0) == WAIT_OBJECT_0 {
                         let _ = DestroyWindow(hwnd);
@@ -430,11 +434,18 @@ impl RawMouse {
                     let mut msg = MSG::default();
                     // Process one message per wait so the stop event (index 0) always wins over continuous input.
                     loop {
-                        let wait = MsgWaitForMultipleObjectsEx(Some(&handles), u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE).0;
+                        // Reconcile before blocking so a change between startup and wait (or after a transient
+                        // RegisterRawInputDevices error) never stalls indefinitely.
+                        let want = gate_here.wants_input();
+                        if want != registered {
+                            register(want, &mut registered);
+                        }
+                        let wait_ms = if registered == gate_here.wants_input() { u32::MAX } else { 50 };
+                        let wait = MsgWaitForMultipleObjectsEx(Some(&handles), wait_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE).0;
                         if wait == 0 {
                             break;
                         }
-                        if wait == 1 {
+                        if wait == 1 || wait == 258 {
                             register(gate_here.wants_input(), &mut registered);
                         } else if wait == 2 {
                             if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -494,7 +505,7 @@ impl Drop for RawMouse {
             let _ = t.join();
         }
         // No one signals the event once it is closed.
-        self.gate.rearm.store(0, Ordering::Relaxed);
+        self.gate.rearm.store(0, Ordering::SeqCst);
         if self.rearm != 0 {
             // SAFETY: owned event, the worker thread gone.
             unsafe {
@@ -1211,31 +1222,41 @@ mod tests {
         let _one = RAW_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
         // The isolated test process has no game window. All real input fails the foreground gate.
         assert!(registered().is_empty());
+        let has_sink = || registered().iter().any(|(hwnd, flags)| *hwnd != 0 && flags & RIDEV_INPUTSINK.0 != 0);
+        // Under loaded parallel gate runs, spawning a Win32 message-window thread and calling RegisterRawInputDevices
+        // can exceed 3 s; wait on the exact registration state with a 15 s ceiling (still ~5 ms when idle).
         let wait_for = |want: bool| {
             let start = Instant::now();
-            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(3) {
+            while (if want { !has_sink() } else { !registered().is_empty() }) && start.elapsed() < Duration::from_secs(15) {
                 std::thread::sleep(Duration::from_millis(5));
             }
+            start.elapsed()
         };
-        for _ in 0..3 {
+        for session in 0..3 {
             let fusion = Arc::new(Mutex::new(MouseViewFusion::new(Default::default(), None)));
             let weak = Arc::downgrade(&fusion);
             let gate = Arc::new(GateContext::default());
             let listener = RawMouse::start(fusion, gate.clone(), Default::default()).unwrap();
             // Not wanted (VRChat not in front): no registration, so no packet ever wakes the listener.
             std::thread::sleep(Duration::from_millis(100));
-            assert!(registered().is_empty(), "listening while VRChat is not in front");
+            assert!(registered().is_empty(), "listening while VRChat is not in front (session {session})");
             gate.want_input(true);
-            wait_for(true);
-            assert!(registered().iter().any(|(hwnd, flags)| *hwnd != 0 && flags & RIDEV_INPUTSINK.0 != 0));
+            let waited = wait_for(true);
+            let reg = registered();
+            assert!(
+                reg.iter().any(|(hwnd, flags)| *hwnd != 0 && flags & RIDEV_INPUTSINK.0 != 0),
+                "session {session}: expected RIDEV_INPUTSINK registration after {waited:?}, got {reg:?} (wants={}, rearm={})",
+                gate.wants_input(),
+                gate.rearm.load(Ordering::SeqCst),
+            );
             gate.want_input(false);
-            wait_for(false);
-            assert!(registered().is_empty(), "still listening after VRChat left the front");
+            let waited_off = wait_for(false);
+            assert!(registered().is_empty(), "session {session}: still listening after VRChat left the front ({waited_off:?})");
             gate.want_input(true);
-            wait_for(true);
-            assert!(!registered().is_empty(), "listening again once VRChat is back in front");
+            let waited_on = wait_for(true);
+            assert!(has_sink(), "session {session}: listening again once VRChat is back in front ({waited_on:?})");
             drop(listener);
-            assert_eq!(gate.rearm.load(Ordering::Relaxed), 0, "the closed event is no longer signalled");
+            assert_eq!(gate.rearm.load(Ordering::SeqCst), 0, "the closed event is no longer signalled");
             assert!(registered().is_empty(), "a dead translate window still owns the mouse class");
             assert!(weak.upgrade().is_none());
         }

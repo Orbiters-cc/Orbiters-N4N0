@@ -13,6 +13,7 @@ HOST_INFO with an OSC_PORT the app's UDP socket has), and multicasts the app's a
 from this interpreter, which holds a firewall Allow rule already: no new program ever binds beyond loopback. Where this
 interpreter has no Allow rule, nothing is bound and the reason is said (`firewall_allows`)."""
 import json
+import os
 import socket
 import struct
 import subprocess
@@ -110,11 +111,38 @@ def mdns_sender():
     return s
 
 
-class Announcer:
-    """Announces one test app while its process lives; says goodbye (TTL 0) when it ends or `stop()`."""
+def vrchat_query(pid, connections=None, info=host_info):
+    """(name, port) of the OSCQuery service of the VRChat process `pid`, or None: its TCP listener (loopback or every
+    interface) answering HOST_INFO with a `VRChat-Client-*` NAME. The other way round from the announcements: the test app
+    cannot browse mDNS for it (that listens on the network), so the sandbox finds it here, without binding anything, and
+    hands it to the app in a file (ORBITERS_VRCHAT_OSCQUERY_FILE, read by orbiters_core::osc only in a no-listening run)."""
+    try:
+        conns = connections if connections is not None else psutil.Process(pid).connections(kind='inet4')
+    except (psutil.Error, OSError):
+        return None
+    tcp = sorted({c.laddr.port for c in conns if c.type == socket.SOCK_STREAM and c.status == psutil.CONN_LISTEN
+                  and c.laddr and c.laddr.ip in ('127.0.0.1', '0.0.0.0')})
+    for port in tcp:
+        h = info(port)
+        if h and str(h.get('NAME', '')).startswith('VRChat-Client-'):
+            return h['NAME'], port
+    return None
 
-    def __init__(self, pid, program, say=print, allows=firewall_allows, services=app_services, sender=mdns_sender, every=EVERY_S):
+
+def hand_line(found):
+    """The handed file's one line (orbiters_core::osc::handed_query)."""
+    return f'{found[0]} 127.0.0.1:{found[1]}\n'
+
+
+class Announcer:
+    """Announces one test app while its process lives; says goodbye (TTL 0) when it ends or `stop()`. With `vrchat` (a
+    callable giving the session's VRChat pid or None) and `handed` (a path), it also hands VRChat's OSCQuery service to the
+    app in that file, and takes the file away at the end; that needs no firewall rule."""
+
+    def __init__(self, pid, program, say=print, allows=firewall_allows, services=app_services, sender=mdns_sender, every=EVERY_S,
+                 vrchat=None, handed=None, query=vrchat_query):
         self.pid, self.program, self.say, self.allows, self.services, self.sender, self.every = pid, program, say, allows, services, sender, every
+        self.vrchat, self.handed, self.query, self.handed_now = vrchat, handed, query, None
         self.stopped = threading.Event()
         self.instance = f'Orbiters-Sandbox-{pid}'
         self.thread = threading.Thread(target=self.run, name='osc-announce', daemon=True)
@@ -125,14 +153,42 @@ class Announcer:
     def stop(self):
         self.stopped.set()
 
+    def hand(self):
+        """Writes the VRChat service found now in the handed file (atomically), or removes it when there is none."""
+        if not self.handed:
+            return
+        pid = self.vrchat()
+        found = self.query(pid) if pid else None
+        if found == self.handed_now:
+            return
+        self.handed_now = found
+        if found:
+            tmp = self.handed.with_name(self.handed.name + '.tmp')
+            tmp.write_text(hand_line(found), encoding='utf-8'); os.replace(tmp, self.handed)
+            self.say(f'osc hand: VRChat {pid} OSCQuery {found[0]} at 127.0.0.1:{found[1]} -> {self.handed}')
+        else:
+            self.unhand()
+            self.say('osc hand: no VRChat OSCQuery service now')
+
+    def unhand(self):
+        if self.handed:
+            try: self.handed.unlink()
+            except FileNotFoundError: pass
+
     def run(self):
-        if not self.allows(self.program):
+        announcing = self.allows(self.program)
+        if not announcing:
             self.say(f'osc announce: not done: {self.program} has no firewall Allow rule (binding beyond loopback could prompt the owner); '
                      'VRChat will not find the test app')
-            return
+            if not self.handed:
+                return
         sock, sent, ports = None, 0, None
         try:
             while not self.stopped.is_set() and psutil.pid_exists(self.pid):
+                try: self.hand()
+                except (OSError, KeyError, TypeError) as e: self.say(f'osc hand: {e!r}')
+                if not announcing:
+                    self.stopped.wait(self.every); continue
                 found = self.services(self.pid)
                 if found and found != ports:
                     if ports and sock:
@@ -153,3 +209,4 @@ class Announcer:
         finally:
             if sock:
                 sock.close()
+            self.unhand()

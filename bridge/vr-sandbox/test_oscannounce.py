@@ -4,6 +4,8 @@ import socket
 import struct
 import threading
 import unittest
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace as NS
 import psutil
 import sandbox_testbase  # noqa: F401  first: every machine path into a temp folder
@@ -77,6 +79,44 @@ class AnnouncerTests(unittest.TestCase):
         self.assertIn(sent[-1][0], oa.answers(a.instance, 50001, 40001, ttl=0), 'goodbye at the end')
         self.assertIn(sent[0][0], oa.answers(a.instance, 50001, 40001))
         self.assertIn('127.0.0.1:50001', said[0])
+
+
+class HandTests(unittest.TestCase):
+    def conn(self, port, kind=socket.SOCK_STREAM, ip='127.0.0.1', status=psutil.CONN_LISTEN):
+        return NS(type=kind, status=status, laddr=NS(ip=ip, port=port))
+
+    def test_vrchat_s_service_is_its_listener_answering_as_vrchat(self):
+        infos = {5000: {'NAME': 'Something else'}, 6000: {'NAME': 'VRChat-Client-ABC123', 'OSC_PORT': 9000}}
+        conns = [self.conn(5000), self.conn(6000, ip='0.0.0.0'), self.conn(7000, kind=socket.SOCK_DGRAM),
+                 self.conn(8000, ip='192.168.1.2')]
+        self.assertEqual(oa.vrchat_query(1, conns, info=infos.get), ('VRChat-Client-ABC123', 6000))
+        self.assertIsNone(oa.vrchat_query(1, [self.conn(5000)], info=infos.get))
+        self.assertIsNone(oa.vrchat_query(2**31 - 2), 'no such process')
+
+    def test_the_line_is_what_the_app_reads(self):
+        # orbiters_core::osc::handed_query: `VRChat-Client-ABCDEF 127.0.0.1:54321`.
+        self.assertEqual(oa.hand_line(('VRChat-Client-ABCDEF', 54321)), 'VRChat-Client-ABCDEF 127.0.0.1:54321\n')
+
+    def test_the_service_is_handed_replaced_and_taken_away_without_any_firewall_rule(self):
+        with tempfile.TemporaryDirectory() as d:
+            handed = Path(d) / 'h.txt'
+            vrchat = {'pid': 11, 'found': ('VRChat-Client-A', 6000)}
+            said, bound = [], []
+            a = oa.Announcer(psutil.Process().pid, 'python.exe', say=said.append, allows=lambda p: False,
+                             services=lambda pid: (1, 2), sender=lambda: bound.append(1), every=0.01,
+                             vrchat=lambda: vrchat['pid'], handed=handed, query=lambda pid: vrchat['found'])
+            a.hand()
+            self.assertEqual(handed.read_text(), 'VRChat-Client-A 127.0.0.1:6000\n')
+            vrchat['found'] = ('VRChat-Client-B', 6100); a.hand()
+            self.assertEqual(handed.read_text(), 'VRChat-Client-B 127.0.0.1:6100\n', 'VRChat started again')
+            vrchat['pid'] = None; a.hand()
+            self.assertFalse(handed.exists(), 'no VRChat, no service')
+            vrchat['pid'] = 11
+            t = threading.Thread(target=a.run); t.start()
+            while not handed.exists(): pass
+            a.stop(); t.join(5)
+            self.assertFalse(handed.exists(), 'taken away at the end')
+            self.assertEqual(bound, [], 'nothing bound without an Allow rule')
 
 
 if __name__ == '__main__':

@@ -296,7 +296,11 @@ class SessionTurns(unittest.TestCase):
                 patch.object(sandbox, 'announce_app') as announce:
             popen.return_value.pid = 7
             self.ask('a', 'app', app_exe=str(exe), logs=str(sandbox.ROOT / 'logs'))
-        announce.assert_called_once_with(7)
+        self.assertEqual(announce.call_args.args[0], 7)
+        handed = announce.call_args.args[2]
+        self.assertEqual(popen.call_args.kwargs['env']['ORBITERS_VRCHAT_OSCQUERY_FILE'], str(handed), 'the app reads the handed file')
+        self.assertEqual(handed.parent, sandbox.ROOT / 'handed')
+        self.assertIsNone(announce.call_args.args[1](), 'no VRChat in this session: nothing to hand')
         self.assertIsNone(sandbox.announce_app(7), 'a test base announces nothing')
 
 

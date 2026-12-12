@@ -97,6 +97,8 @@ impl App {
         pages::wake_when_work_ends(&cc.egui_ctx);
         #[cfg(windows)]
         round_corners(cc);
+        #[cfg(windows)]
+        crisp_window_icons(cc);
         if let Some(gate) = ctl.window_gate() {
             gate.attach(win32_hwnd(cc), &cc.egui_ctx);
         }
@@ -1301,6 +1303,34 @@ fn round_corners(cc: &eframe::CreationContext<'_>) {
     }
 }
 
+/// The window's icons from the program's own (`assets/icon.ico`, resource 1), at the sizes Windows draws them: the one picture
+/// given at the window's creation is 256 pixels, which Windows shrinks to the taskbar's and Alt+Tab's sizes with its soft shadow
+/// and a blurred glyph; the ICO has each small size drawn for legibility (batch 1213).
+#[cfg(windows)]
+fn crisp_window_icons(cc: &eframe::CreationContext<'_>) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, WM_SETICON,
+    };
+    let hwnd = win32_hwnd(cc);
+    if hwnd == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd as *mut _);
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let side = GetSystemMetrics(metric);
+            // Resource 1: the application icon winresource embeds (`crates/build_resources.rs`).
+            if let Ok(icon) = LoadImageW(Some(module.into()), PCWSTR(1 as *const u16), IMAGE_ICON, side, side, LR_DEFAULTCOLOR) {
+                let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+            }
+        }
+    }
+}
+
 /// The window's icon (taskbar, Alt+Tab).
 pub fn window_icon() -> egui::IconData {
     let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!("../assets/128x128@2x.png")));
@@ -1379,6 +1409,12 @@ impl eframe::App for App {
                 if self.go_named(name, anim::time(ctx)) {
                     bring_to_front(ctx);
                 }
+            } else if let Some(file) = page.strip_prefix("media:") {
+                // A video pressed in the overlay's Media page (batch 1213): it plays in Photos & captures' own player.
+                let now = anim::time(ctx);
+                self.set_page(Page::Sessions, now);
+                self.sessions.gallery_mut().ask_picture(std::path::Path::new(file), crate::pages::gallery::PictureAsk::Open, now);
+                bring_to_front(ctx);
             } else if let Some(dir) = page.strip_prefix("session:") {
                 // Asked from a capture turning on a sheet: it opens here, in the app's own 3D viewer.
                 self.set_page(Page::Sessions, anim::time(ctx));
@@ -1432,7 +1468,9 @@ impl eframe::App for App {
     /// A drag out of the window asked for in the last frame (Photos & captures' cards) runs here, once that frame is on
     /// screen: Windows' drag loop is modal (`drag_out`).
     /// Then the mouse wheel's button scrolls what is under it, as in browsers (`orbiters_ui::autoscroll`).
+    /// A developer's input feed, when set, joins the frame's input first (`dev_input`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::dev_input::raw_input(ctx, raw_input);
         crate::drag_out::run_pending(ctx, raw_input);
         orbiters_ui::autoscroll::raw_input(ctx, raw_input);
     }

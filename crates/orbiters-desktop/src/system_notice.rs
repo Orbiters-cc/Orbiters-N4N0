@@ -116,10 +116,12 @@ mod win {
     /// The app's mark as a picture file, for the toast (written once beside the settings).
     fn icon_file() -> Option<std::path::PathBuf> {
         let path = orbiters_core::paths::config_dir().join("notification-icon.png");
-        if path.is_file() {
+        let icon: &[u8] = include_bytes!("../assets/128x128@2x.png");
+        // Written again when the app's icon changed (batch 1213: an older copy kept the icon of before).
+        if std::fs::read(&path).is_ok_and(|kept| kept == icon) {
             return Some(path);
         }
-        std::fs::write(&path, include_bytes!("../assets/128x128@2x.png")).ok()?;
+        std::fs::write(&path, icon).ok()?;
         Some(path)
     }
 

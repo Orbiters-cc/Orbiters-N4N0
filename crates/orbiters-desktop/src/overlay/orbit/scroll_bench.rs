@@ -432,6 +432,7 @@ fn bench_recents_list(_sessions: &Path, _folders: &[PathBuf]) -> Vec<LoadedRecen
                         has_view: false,
                         session: false,
                         picture: false,
+                        video: None,
                         taken,
                         modified: taken,
                         source: crate::worlds::Picture::Shot { path: path.clone(), size: *size, width: crate::worlds::THUMB_WIDTH },
@@ -648,7 +649,7 @@ impl BenchRig {
                 self.panels.open_sheet(Sheet::VideoHistory, "Video history", &self.snap);
             }
             BenchSheet::Pictures => {
-                self.panels.open_sheet(Sheet::Pictures, "Pictures", &self.snap);
+                self.panels.open_sheet(Sheet::Pictures, "Media", &self.snap);
             }
         }
         self.reset_scroll();

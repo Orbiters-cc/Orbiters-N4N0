@@ -20,14 +20,8 @@ use std::time::{Duration, Instant};
 pub const THREAD_SHOWN: usize = 60;
 /// Places alone are written at most this often (a friend moving is no reason to write the file each time).
 const PLACES_EVERY: Duration = Duration::from_secs(60);
-/// Presence transitions flush to SQLite at most this often unless buffered count is high.
+/// What the live list showed is written to the account's history at most this often unless much waits.
 const PRESENCE_FLUSH_EVERY: Duration = Duration::from_secs(30);
-/// Presence SQLite pruning cadence.
-const PRESENCE_PRUNE_EVERY: Duration = Duration::from_secs(6 * 3600);
-/// Per-friend raw interval cache TTL so period switches and reopens are instant.
-const PRESENCE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
-/// Maximum cached friends in memory.
-const PRESENCE_CACHE_MAX: usize = 48;
 
 /// A press of the Social tab or of its window in the overlay (defined beside the link that carries it: `layers`).
 pub use crate::ipc::SocialCommand as Command;
@@ -61,14 +55,17 @@ pub(super) struct Runtime {
     /// shown as kept, is only what was written (review 1204 #5).
     rev: u64,
     saved: u64,
-    /// Dedicated background writer for local presence SQLite persistence (no SQLite I/O under `self.social`).
+    /// Dedicated background writer of the account's history (no SQLite I/O under `self.social`).
     presence_writer: Option<PresenceWriter>,
+    /// The heatmaps' reader thread, kept with the account's history open.
+    presence_reader: Option<PresenceReader>,
+    /// The recorders' passes into the history, and the account they were last asked for.
+    history_mirror: Option<HistoryMirror>,
+    mirror_asked: Option<String>,
     /// Monotonic id for presence heatmap requests across all surfaces (bumped on every request, hit or miss).
     presence_asked: u64,
     /// Independent active subscription per surface (Desktop modal vs Overlay Social sheet).
     presence_subs: std::collections::HashMap<crate::ipc::PresenceSurface, PresenceSubscription>,
-    /// Per-friend cached raw presence intervals `((account, person), loaded_at, raw)`.
-    presence_cache: Vec<((String, String), Instant, orbiters_core::presence_history::PersonPresenceRaw)>,
 }
 
 enum PresenceWriterMsg {
@@ -88,8 +85,9 @@ enum PresenceWriterMsg {
     Shutdown,
 }
 
-/// Dedicated background SQLite writer for presence spans: timer-driven flush and heartbeat independent of further
-/// UI/snapshot events, serialized in FIFO order with immediate row-cap enforcement and clean flush on drop.
+/// Dedicated background writer of the account's history (`orbiters_core::history_store`): what the live list shows,
+/// written at most every `flush_every` (or past a number of rows), on one connection kept open, with a heartbeat that
+/// carries open stretches while nothing new is published, and a clean flush on drop.
 struct PresenceWriter {
     tx: std::sync::mpsc::Sender<PresenceWriterMsg>,
     join: Option<std::thread::JoinHandle<()>>,
@@ -108,10 +106,6 @@ impl PresenceWriter {
     fn send(&self, msg: PresenceWriterMsg) {
         let _ = self.tx.send(msg);
     }
-
-    fn flush_handle(&self) -> std::sync::mpsc::Sender<PresenceWriterMsg> {
-        self.tx.clone()
-    }
 }
 
 impl Drop for PresenceWriter {
@@ -123,78 +117,35 @@ impl Drop for PresenceWriter {
     }
 }
 
-fn presence_writer_loop(
-    rx: std::sync::mpsc::Receiver<PresenceWriterMsg>,
-    flush_every: Duration,
-    wall_heartbeat: bool,
-) {
-    use orbiters_core::presence_history::{PresenceTracker, SpanRecord};
-    use std::collections::HashMap;
+/// Rows past which the writer does not wait for its timer.
+const PRESENCE_FLUSH_ROWS: usize = 64;
+
+fn presence_writer_loop(rx: std::sync::mpsc::Receiver<PresenceWriterMsg>, flush_every: Duration, wall_heartbeat: bool) {
+    use orbiters_core::history_store::{LiveRecorder, Writer};
     use std::sync::mpsc::RecvTimeoutError;
 
-    let mut tracker = PresenceTracker::default();
-    let mut pending_account: Option<String> = None;
-    let mut pending: HashMap<(String, i64, i64), i64> = HashMap::new();
-    let mut pending_ts: i64 = 0;
+    let mut recorder = LiveRecorder::default();
+    let mut out = Writer::default();
     let mut dirty_since: Option<Instant> = None;
-    let mut last_pruned: Option<Instant> = None;
-
-    let flush_pending = |pending_account: &mut Option<String>,
-                         pending: &mut HashMap<(String, i64, i64), i64>,
-                         pending_ts: i64,
-                         dirty_since: &mut Option<Instant>,
-                         last_pruned: &mut Option<Instant>| {
-        let Some(acct) = pending_account.as_deref() else {
-            pending.clear();
-            *dirty_since = None;
-            return;
-        };
-        if pending.is_empty() {
-            *dirty_since = None;
-            return;
-        }
-        let spans: Vec<SpanRecord> = pending
-            .drain()
-            .map(|((user_id, kind, start_at), end_at)| SpanRecord { user_id, kind, start_at, end_at })
-            .collect();
-        *dirty_since = None;
-        let prune = last_pruned.is_none_or(|t| t.elapsed() >= PRESENCE_PRUNE_EVERY);
-        if prune {
-            *last_pruned = Some(Instant::now());
-        }
-        flush_presence_spans(acct, pending_ts, &spans, prune);
-    };
-
-    let merge_spans = |pending: &mut HashMap<(String, i64, i64), i64>, spans: Vec<SpanRecord>| {
-        for s in spans {
-            let e = pending.entry((s.user_id, s.kind, s.start_at)).or_insert(s.end_at);
-            if s.end_at > *e {
-                *e = s.end_at;
-            }
-        }
-    };
 
     loop {
         let msg = if let Some(since) = dirty_since {
-            let wait = flush_every.saturating_sub(since.elapsed());
-            match rx.recv_timeout(wait) {
+            match rx.recv_timeout(flush_every.saturating_sub(since.elapsed())) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => {
-                    flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                    out.flush();
+                    dirty_since = None;
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => None,
             }
-        } else if wall_heartbeat && tracker.is_active() {
+        } else if wall_heartbeat && recorder.is_active() {
             match rx.recv_timeout(flush_every) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => {
-                    let ts = now();
-                    if let Some((acct, spans)) = tracker.heartbeat(ts) {
-                        pending_account = Some(acct);
-                        pending_ts = ts;
-                        merge_spans(&mut pending, spans);
-                        flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                    if let Some(batch) = recorder.heartbeat(now()) {
+                        out.pending.add(batch);
+                        out.flush();
                     }
                     continue;
                 }
@@ -206,47 +157,244 @@ fn presence_writer_loop(
 
         match msg {
             Some(PresenceWriterMsg::Observe { account, now_ts, friends, owner_observable, owner_online }) => {
-                if pending_account.as_deref().is_some_and(|a| a != account) {
-                    flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
-                    tracker.terminate();
+                if recorder.account().is_some_and(|a| a != account) {
+                    recorder.terminate();
                 }
-                pending_account = Some(account.clone());
-                pending_ts = now_ts;
-                let spans = tracker.observe(&account, now_ts, &friends, owner_observable, owner_online);
-                if !spans.is_empty() {
-                    merge_spans(&mut pending, spans);
-                    dirty_since.get_or_insert_with(Instant::now);
-                    if pending.len() >= 32 || dirty_since.is_some_and(|t| t.elapsed() >= flush_every) {
-                        flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
-                    }
+                out.switch(&account);
+                let batch = recorder.observe(&account, now_ts, &friends, owner_observable, owner_online);
+                out.pending.add(batch);
+                dirty_since.get_or_insert_with(Instant::now);
+                if out.pending.len() >= PRESENCE_FLUSH_ROWS || dirty_since.is_some_and(|t| t.elapsed() >= flush_every) {
+                    out.flush();
+                    dirty_since = None;
                 }
             }
-            Some(PresenceWriterMsg::Terminate { now_ts }) => {
-                tracker.terminate();
-                if pending_ts == 0 {
-                    pending_ts = now_ts;
-                }
-                flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
-                pending_account = None;
+            Some(PresenceWriterMsg::Terminate { .. }) => {
+                recorder.terminate();
+                out.flush();
+                dirty_since = None;
             }
             Some(PresenceWriterMsg::Flush { ack }) => {
-                flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                out.flush();
+                dirty_since = None;
                 let _ = ack.send(());
             }
             Some(PresenceWriterMsg::Shutdown) | None => {
-                tracker.terminate();
-                flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                recorder.terminate();
+                out.flush();
                 break;
             }
         }
     }
 }
 
+/// A heatmap asked by a surface, for the reader.
+struct PresenceAsk {
+    surface: crate::ipc::PresenceSurface,
+    asked: u64,
+    account: String,
+    person: String,
+    period: orbiters_core::presence_history::Period,
+    now_ts: i64,
+    friend_online: bool,
+    owner_online: bool,
+    /// Who publishes the answer. An ask without a person only opens the account's history ahead of the first heatmap.
+    ctl: std::sync::Weak<super::Controller>,
+}
+
+impl PresenceAsk {
+    /// Opens `account`'s history on the reader's thread, so the first heatmap asked is as quick as the next.
+    fn warm(account: &str) -> Self {
+        Self {
+            surface: crate::ipc::PresenceSurface::default(),
+            asked: 0,
+            account: account.to_string(),
+            person: String::new(),
+            period: orbiters_core::presence_history::Period::default(),
+            now_ts: now(),
+            friend_online: false,
+            owner_online: false,
+            ctl: std::sync::Weak::new(),
+        }
+    }
+}
+
+/// The heatmaps' reader (batch 1214): one thread kept for the app's life with the account's history open, so that a
+/// heatmap is a few indexed reads and an aggregation (milliseconds), published as soon as it is ready: no thread started
+/// per press, no wait for the writer, no "loading" state. Each surface's newest ask wins (older ones are skipped).
+struct PresenceReader {
+    tx: std::sync::mpsc::Sender<PresenceAsk>,
+}
+
+impl PresenceReader {
+    fn start() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<PresenceAsk>();
+        let _ = std::thread::Builder::new().name("presence-reader".into()).spawn(move || presence_reader_loop(rx));
+        Self { tx }
+    }
+}
+
+/// Whether an account's recorders still wait for their first pass. Only "no pass needed" is remembered (for a
+/// minute): while a pass is due every heatmap asks again, so the first one after the pass reads the store.
+#[derive(Default)]
+struct FirstPass {
+    done: Option<(String, Instant)>,
+}
+
+impl FirstPass {
+    fn waiting(&mut self, account: &str, now: Instant, check: impl FnOnce() -> bool) -> bool {
+        if self.done.as_ref().is_some_and(|(a, at)| a == account && now.duration_since(*at) < Duration::from_secs(60)) {
+            return false;
+        }
+        let waiting = check();
+        self.done = (!waiting).then(|| (account.to_string(), now));
+        waiting
+    }
+}
+
+fn presence_reader_loop(rx: std::sync::mpsc::Receiver<PresenceAsk>) {
+    use orbiters_core::history_store;
+    use orbiters_core::presence_history as ph;
+    let mut reader: Option<history_store::Reader> = None;
+    let mut first_pass = FirstPass::default();
+    while let Ok(first) = rx.recv() {
+        // The newest ask of each surface (a quick run of presses keeps only its last).
+        let mut asks = vec![first];
+        while let Ok(more) = rx.try_recv() {
+            // A warming ask never stands in for a heatmap's, nor one for it.
+            asks.retain(|a| a.person.is_empty() != more.person.is_empty() || a.surface != more.surface);
+            asks.push(more);
+        }
+        for ask in asks {
+            let t0 = Instant::now();
+            let cold = reader.as_ref().is_none_or(|r| r.account() != ask.account);
+            if cold {
+                // Opening creates the file and takes in the legacy presence store once (on this thread, not the UI's).
+                drop(history_store::open_account(&ask.account));
+                reader = history_store::Reader::open(&history_store::file(&ask.account), &ask.account);
+            }
+            if ask.person.is_empty() {
+                // Warming: the lists the heatmaps share, and the time zone's table, read now.
+                if reader.as_mut().is_some_and(|r| r.refresh().is_err()) {
+                    orbiters_core::log_warn!("presence: the history could not be read ahead"); // i18n: not shown (the log)
+                }
+                drop(ph::local_offsets(ask.now_ts));
+                orbiters_core::log_info!("presence: history opened ahead in {ms:.1} ms", ms = t0.elapsed().as_secs_f64() * 1000.0); // i18n: not shown (the log)
+                continue;
+            }
+            let Some(ctl) = ask.ctl.upgrade() else { continue };
+            let waiting = first_pass.waiting(&ask.account, Instant::now(), || {
+                reader.as_ref().is_some_and(|r| history_store::needs_a_pass(r.conn(), &ask.account))
+            });
+            let stored = reader.as_mut().and_then(|r| r.raw(&ask.person, ask.now_ts).ok()).unwrap_or_default();
+            let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let raw = if waiting {
+                // Until the recorders' first pass (a minute after the app starts, or now): read them where they are, as
+                // before the store, with what the store holds.
+                ctl.history_mirror(&ask.account, true);
+                ctl.presence_publish_if_active(
+                    ask.surface,
+                    ask.asked,
+                    &ask.account,
+                    &ask.person,
+                    ask.period,
+                    ph::PresenceHeatmap { person: ask.person.clone(), period: ask.period, loading: true, ..Default::default() },
+                );
+                let live = ph::load_raw_presence(&ask.account, &ask.person, ask.now_ts, ask.friend_online, ask.owner_online);
+                history_store::merge_raw(stored, live)
+            } else {
+                stored
+            };
+            let t1 = Instant::now();
+            let hm = ph::aggregate(&ask.person, &raw, ask.period, ask.now_ts);
+            let sum_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            ctl.presence_publish_if_active(ask.surface, ask.asked, &ask.account, &ask.person, ask.period, hm);
+            orbiters_core::log_info!(
+                "presence: {period:?} ready in {total:.1} ms (store {read_ms:.1} ms{cold}, sums {sum_ms:.1} ms, {n} sessions{fallback})", // i18n: not shown (the log)
+                period = ask.period,
+                total = t0.elapsed().as_secs_f64() * 1000.0,
+                read_ms = read_ms,
+                cold = if cold { ", opened" } else { "" }, // i18n: not shown (the log)
+                sum_ms = sum_ms,
+                n = raw.friend_sessions.len(),
+                fallback = if waiting { ", recorders read in place" } else { "" }, // i18n: not shown (the log)
+            );
+        }
+    }
+}
+
+/// The recorders' passes into the store: one thread, the account's databases read when they changed, at most every
+/// [`MIRROR_EVERY`], at low priority (it never takes time from VRChat). Until the history is imported (Home's cards),
+/// this keeps the store as complete as the recorders.
+const MIRROR_EVERY: Duration = Duration::from_secs(3600);
+/// The first pass waits this long after the app starts, unless a heatmap needs it.
+const MIRROR_FIRST_AFTER: Duration = Duration::from_secs(45);
+
+struct HistoryMirror {
+    tx: std::sync::mpsc::Sender<(String, bool)>,
+}
+
+impl HistoryMirror {
+    fn start() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<(String, bool)>();
+        let _ = std::thread::Builder::new().name("history-mirror".into()).spawn(move || {
+            lower_priority();
+            let mut account: Option<String> = None;
+            let mut due = Instant::now() + MIRROR_FIRST_AFTER;
+            loop {
+                match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                    Ok((a, now_please)) => {
+                        let changed = account.as_deref() != Some(a.as_str());
+                        account = Some(a);
+                        if now_please {
+                            due = Instant::now();
+                        } else if changed {
+                            due = due.min(Instant::now() + MIRROR_FIRST_AFTER);
+                        }
+                        if due > Instant::now() {
+                            continue;
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+                // Asks that came meanwhile are covered by this pass.
+                while let Ok((a, _)) = rx.try_recv() {
+                    account = Some(a);
+                }
+                due = Instant::now() + MIRROR_EVERY;
+                let Some(a) = account.clone() else { continue };
+                let Ok(mut conn) = orbiters_core::history_store::open_account(&a) else { continue };
+                for r in orbiters_core::history_store::mirror_account(&mut conn, &a, now()) {
+                    orbiters_core::log_info!(
+                        "history: {src} pass {what}: {rows} rows written, {people} people, {ms} ms{copied}", // i18n: not shown (the log)
+                        src = r.source.key(),
+                        what = r.skipped.unwrap_or("done"), // i18n: not shown (the log)
+                        rows = r.rows,
+                        people = r.people,
+                        ms = r.millis,
+                        copied = if r.copied { ", from a copy (its app held it)" } else { "" }, // i18n: not shown (the log)
+                    );
+                }
+            }
+        });
+        Self { tx }
+    }
+}
+
+/// This thread below normal priority (a pass reads hundreds of megabytes of another app's database).
+pub(super) fn lower_priority() {
+    #[cfg(windows)]
+    // SAFETY: the calling thread's own pseudo handle.
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
 /// One writer of Social files at a time, each writing the newest state held: an older copy never replaces a newer one, and
 /// two writers never share the temporary file (review 1204 #5).
 static DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-/// Serializes writes to the local presence SQLite store.
-static PRESENCE_DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The log of `account` held in `rt`: read first when another account's is held (what is read is what is on disk).
 fn hold<'a>(rt: &'a mut Runtime, path: &std::path::Path, account: &str) -> &'a mut Log {
@@ -580,43 +728,6 @@ impl Controller {
                 }
                 let snap = self.view();
                 let Some(account) = any_account_of(&snap).map(str::to_string) else { return };
-                let now_ts = now();
-                // Always allocate a monotonic request id and update this surface's active subscription
-                // BEFORE checking the raw cache so a cache hit invalidates any in-flight slower worker.
-                let (asked, cached) = {
-                    let _pub_guard = self.presence_pub.locked();
-                    let mut rt = self.social.locked();
-                    rt.presence_asked += 1;
-                    let asked = rt.presence_asked;
-                    rt.presence_subs.insert(
-                        surface,
-                        PresenceSubscription {
-                            req_id: asked,
-                            account: account.clone(),
-                            person: person.clone(),
-                            period,
-                        },
-                    );
-                    rt.presence_cache.retain(|(_, at, _)| at.elapsed() < PRESENCE_CACHE_TTL);
-                    let cached = rt
-                        .presence_cache
-                        .iter()
-                        .find(|((a, p), _, _)| a == &account && p == &person)
-                        .map(|(_, _, raw)| raw.clone());
-                    (asked, cached)
-                };
-                if let Some(raw) = cached {
-                    // Off the caller's thread too: a year or all of a busy friend's history takes tens of milliseconds,
-                    // and the overlay calls this from its own frame.
-                    let weak = std::sync::Arc::downgrade(self);
-                    let _ = std::thread::Builder::new().name("social-heatmap".into()).spawn(move || {
-                        let hm = orbiters_core::presence_history::aggregate(&person, &raw, period, now_ts);
-                        if let Some(ctl) = weak.upgrade() {
-                            ctl.presence_publish_if_active(surface, asked, &account, &person, period, hm);
-                        }
-                    });
-                    return;
-                }
                 let live_friends = is_live_roster(&snap);
                 let friend_online = live_friends
                     && snap
@@ -625,49 +736,16 @@ impl Controller {
                         .is_some_and(|f| f.presence == orbiters_core::launcher::Presence::InGame);
                 let roster = self.launcher_roster(&snap);
                 let (_, owner_online) = owner_presence_of(&snap, &roster, &account, live_friends);
-                // Publish a loading placeholder right away (checked against the active subscription).
-                self.presence_publish_if_active(
-                    surface,
-                    asked,
-                    &account,
-                    &person,
-                    period,
-                    orbiters_core::presence_history::PresenceHeatmap {
-                        person: person.clone(),
-                        period,
-                        loading: true,
-                        weighted_recent: false,
-                        ..Default::default()
-                    },
-                );
-                let writer_tx = self.social.locked().presence_writer.as_ref().map(PresenceWriter::flush_handle);
-                let weak = std::sync::Arc::downgrade(self);
-                let _ = std::thread::Builder::new().name("social-heatmap".into()).spawn(move || {
-                    if let Some(tx) = writer_tx {
-                        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
-                        if tx.send(PresenceWriterMsg::Flush { ack: ack_tx }).is_ok() {
-                            let _ = ack_rx.recv_timeout(Duration::from_secs(3));
-                        }
-                    }
-                    let raw = orbiters_core::presence_history::load_raw_presence(
-                        &account,
-                        &person,
-                        now_ts,
-                        friend_online,
-                        owner_online,
-                    );
-                    let hm = orbiters_core::presence_history::aggregate(&person, &raw, period, now_ts);
-                    let Some(ctl) = weak.upgrade() else { return };
-                    {
-                        let mut rt = ctl.social.locked();
-                        rt.presence_cache.retain(|((a, p), at, _)| !(a == &account && p == &person) && at.elapsed() < PRESENCE_CACHE_TTL);
-                        if rt.presence_cache.len() >= PRESENCE_CACHE_MAX {
-                            rt.presence_cache.remove(0);
-                        }
-                        rt.presence_cache.push(((account.clone(), person.clone()), Instant::now(), raw));
-                    }
-                    ctl.presence_publish_if_active(surface, asked, &account, &person, period, hm);
-                });
+                // A new request id and this surface's subscription first, so that an older answer still on its way is
+                // dropped; the reader publishes the answer as soon as it is ready (no loading state is shown).
+                let _pub_guard = self.presence_pub.locked();
+                let mut rt = self.social.locked();
+                rt.presence_asked += 1;
+                let asked = rt.presence_asked;
+                rt.presence_subs.insert(surface, PresenceSubscription { req_id: asked, account: account.clone(), person: person.clone(), period });
+                let ctl = std::sync::Arc::downgrade(self);
+                let reader = rt.presence_reader.get_or_insert_with(PresenceReader::start);
+                let _ = reader.tx.send(PresenceAsk { surface, asked, account, person, period, now_ts: now(), friend_online, owner_online, ctl });
             }
             Command::History { person } => {
                 if !orbiters_core::vrchat_accounts::is_user_id(&person) {
@@ -774,25 +852,6 @@ pub(crate) fn owner_presence_of(
     (live_friends, false)
 }
 
-/// Persists a batch of confirmed presence/observation spans to the account's bounded SQLite store.
-fn flush_presence_spans(account: &str, now_ts: i64, spans: &[orbiters_core::presence_history::SpanRecord], prune: bool) {
-    let _disk = PRESENCE_DISK.locked();
-    let path = orbiters_core::presence_history::db_file(account);
-    match orbiters_core::presence_history::open_store(&path) {
-        Ok(mut conn) => {
-            if let Err(e) = orbiters_core::presence_history::record_spans(&mut conn, now_ts, spans) {
-                orbiters_core::log_warn!("presence: {path} write failed ({e})", path = path.display(), e = e); // i18n: not shown (the log)
-            }
-            if prune {
-                let _ = orbiters_core::presence_history::prune_store(&conn, now_ts);
-            }
-        }
-        Err(e) => {
-            orbiters_core::log_warn!("presence: {path} open failed ({e})", path = path.display(), e = e); // i18n: not shown (the log)
-        }
-    }
-}
-
 impl Controller {
     /// Atomically verifies `surface`'s active subscription and current signed-in account inside publication,
     /// ensuring older workers, closed profiles, or switched accounts can never overwrite the current result.
@@ -825,6 +884,22 @@ impl Controller {
         published
     }
 
+    /// Asks the recorders' pass for `account`'s history: `now` at once (a heatmap waits for it), else on its schedule.
+    pub(crate) fn history_mirror(&self, account: &str, now: bool) {
+        let mut rt = self.social.locked();
+        if !now && rt.mirror_asked.as_deref() == Some(account) {
+            return;
+        }
+        if rt.mirror_asked.as_deref() != Some(account) {
+            // The account is known: its history is opened now, not at the first heatmap.
+            let reader = rt.presence_reader.get_or_insert_with(PresenceReader::start);
+            let _ = reader.tx.send(PresenceAsk::warm(account));
+        }
+        rt.mirror_asked = Some(account.to_string());
+        let mirror = rt.history_mirror.get_or_insert_with(HistoryMirror::start);
+        let _ = mirror.tx.send((account.to_string(), now));
+    }
+
     /// Terminates active presence observation coverage (sign-out, disconnect, stale/loading roster) and flushes pending spans.
     fn presence_terminate(&self, now_ts: i64) {
         let rt = self.social.locked();
@@ -852,6 +927,7 @@ impl Controller {
             .map(|f| (f.id.clone(), f.presence == orbiters_core::launcher::Presence::InGame))
             .collect();
 
+        self.history_mirror(account, false);
         let mut rt = self.social.locked();
         rt.presence_subs.retain(|_, sub| sub.account == account);
         let writer = rt
@@ -970,6 +1046,19 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_heatmap_after_the_first_pass_reads_the_store_at_once() {
+        let mut first = FirstPass::default();
+        let t = Instant::now();
+        // While the pass is due, every ask checks again (it was remembered for a minute before: 1.3-2.1 s presses).
+        assert!(first.waiting("usr_a", t, || true));
+        assert!(!first.waiting("usr_a", t + Duration::from_secs(5), || false));
+        // "No pass needed" is remembered for a minute, then checked again; another account always checks.
+        assert!(!first.waiting("usr_a", t + Duration::from_secs(30), || panic!("checked again within the minute")));
+        assert!(first.waiting("usr_b", t + Duration::from_secs(31), || true));
+        assert!(!first.waiting("usr_a", t + Duration::from_secs(70), || false));
+    }
 
     #[test]
     fn a_report_sends_what_was_confirmed_and_the_context_only_when_included() {
@@ -1218,8 +1307,17 @@ mod tests {
             ..Default::default()
         };
         {
-            let mut rt = ctl.social.locked();
-            rt.presence_cache.push(((acct1.clone(), friend_b.clone()), Instant::now(), raw_b1.clone()));
+            // B's hour in acct1's history, as the live list wrote it.
+            use orbiters_core::history_store;
+            let mut conn = history_store::open(&history_store::file(&acct1)).unwrap();
+            let mut rec = history_store::LiveRecorder::default();
+            let mut pending = history_store::Pending::default();
+            for i in 0..=30 {
+                let t = now_ts - 3600 + i * 60;
+                pending.add(rec.observe(&acct1, t, &[(friend_b.clone(), i < 30), (friend_a.clone(), false)], true, false));
+            }
+            history_store::apply_live(&mut conn, pending).unwrap();
+            let _ = &raw_b1;
         }
 
         // 1. Both surfaces open simultaneously: Desktop = friend_a (30d), Overlay = friend_b (90d).
@@ -1361,41 +1459,33 @@ mod tests {
 
     #[test]
     fn presence_writer_flushes_last_transition_after_silence_and_reopens_cleanly() {
-        use orbiters_core::presence_history::{self, Interval};
+        use orbiters_core::history_store;
+        use orbiters_core::presence_history::Interval;
 
         let account = format!("usr_{}", uuid::Uuid::new_v4());
         let friend_id = format!("usr_{}", uuid::Uuid::new_v4());
-        let db_path = presence_history::db_file(&account);
+        let db_path = history_store::file(&account);
         let t0 = now() - 7200;
+        let read = |at: i64| history_store::Reader::open(&db_path, &account).and_then(|mut r| r.raw(&friend_id, at).ok());
 
         {
             let writer = PresenceWriter::start(Duration::from_millis(40), false);
-            writer.send(PresenceWriterMsg::Observe {
-                account: account.clone(),
-                now_ts: t0,
-                friends: vec![(friend_id.clone(), true)],
-                owner_observable: true,
-                owner_online: false,
-            });
-            writer.send(PresenceWriterMsg::Observe {
-                account: account.clone(),
-                now_ts: t0 + 60,
-                friends: vec![(friend_id.clone(), true)],
-                owner_observable: true,
-                owner_online: false,
-            });
+            for t in [t0, t0 + 60] {
+                writer.send(PresenceWriterMsg::Observe {
+                    account: account.clone(),
+                    now_ts: t,
+                    friends: vec![(friend_id.clone(), true)],
+                    owner_observable: true,
+                    owner_online: false,
+                });
+            }
             // Total silence after the last observation: timer MUST flush without any unrelated event!
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut flushed = false;
             while Instant::now() < deadline {
-                if db_path.is_file() {
-                    if let Ok(conn) = presence_history::open_store(&db_path) {
-                        let (on, _, _) = presence_history::read_store_spans(&conn, &friend_id);
-                        if on == vec![Interval::new(t0, t0 + 60)] {
-                            flushed = true;
-                            break;
-                        }
-                    }
+                if read(t0 + 120).is_some_and(|raw| raw.friend_sessions == vec![Interval::new(t0, t0 + 60)]) {
+                    flushed = true;
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -1417,12 +1507,9 @@ mod tests {
             writer2.send(PresenceWriterMsg::Flush { ack: ack_tx });
             ack_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         }
-        let conn = presence_history::open_store(&db_path).unwrap();
-        let (on, obs, first) = presence_history::read_store_spans(&conn, &friend_id);
-        assert_eq!(first, Some(t0));
-        assert_eq!(on, vec![Interval::new(t0, t0 + 60)]);
-        assert_eq!(obs, vec![Interval::new(t0, t0 + 60)]);
-        drop(conn);
-        let _ = std::fs::remove_file(&db_path);
+        let raw = read(t0 + 3600).unwrap();
+        assert_eq!(raw.earliest_known, Some(t0));
+        assert_eq!(raw.friend_sessions, vec![Interval::new(t0, t0 + 60)]);
+        assert_eq!(raw.friend_observed, vec![Interval::new(t0, t0 + 60), Interval::new(t0 + 3600, t0 + 3600)].into_iter().filter(|iv| iv.len() > 0).collect::<Vec<_>>());
     }
 }

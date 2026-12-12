@@ -499,7 +499,7 @@ fn avatars(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
                 let link = Rect::from_min_size(pos2(r.right() - 32.0, r.top() + 2.0), vec2(32.0, 32.0));
                 state.anchors.insert(format!("avatar-vrchat-{i}"), link);
                 let url = format!("https://vrchat.com/home/avatar/{}", a.id);
-                let open = IconButton::new(icons::ARROW_SQUARE_OUT, mark("Open on VRChat")).size(32.0, 15.0).backdrop(theme::control()).id_salt(("avatar-vrchat", &a.id));
+                let open = IconButton::new(icons::ARROW_SQUARE_OUT, mark("Open on VRChat")).size(32.0, 15.0).backdrop(theme::control()).id_salt(("avatar-vrchat", &a.id, i));
                 if widgets::activated(&open.show_at(ui, link).on_hover_text(&url)) {
                     if let Err(e) = crate::controller::open_url(&url) {
                         cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Error, tr!("The page could not open: {error}", error = e));
@@ -536,7 +536,7 @@ fn avatars(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
                         // no room for both).
                         Some(update) => {
                             let label = tr!("Update N4N0 to {version}", version = update.latest);
-                            let b = Button::new(&label).icon(icons::CLOUD_ARROW_UP).size(Size::Sm).enabled(enabled).id_salt(("update-n4n0", &a.id, &a.scene));
+                            let b = Button::new(&label).icon(icons::CLOUD_ARROW_UP).size(Size::Sm).enabled(enabled).id_salt(("update-n4n0", &a.id, &a.scene, i));
                             let br = Rect::from_min_size(pos2(x, row_top), vec2(b.desired_width(ui).min(r.right() - x), 32.0));
                             state.anchors.insert(format!("update-n4n0-{i}"), br);
                             let hint = format!("{words} · {}", tr("Opens the project, updates N4N0 on the avatar with My Avatar, and opens the VRChat SDK's panel to upload it again"));
@@ -556,7 +556,7 @@ fn avatars(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
                         }
                     }
                 } else {
-                    let nano = Button::new(tr("Add N4N0")).icon(icons::N4N0_MARK).size(Size::Sm).enabled(enabled).id_salt(("add-n4n0", &a.id, &a.scene));
+                    let nano = Button::new(tr("Add N4N0")).icon(icons::N4N0_MARK).size(Size::Sm).enabled(enabled).id_salt(("add-n4n0", &a.id, &a.scene, i));
                     let nw = nano.desired_width(ui);
                     let nr = Rect::from_min_size(pos2(x, row_top), vec2(nw, 32.0));
                     state.anchors.insert(format!("add-n4n0-{i}"), nr);
@@ -578,6 +578,7 @@ fn avatars(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
                             "add-my-avatar",
                             &a.id,
                             &a.scene,
+                            i,
                         ));
                         let mw = mine.desired_width(ui);
                         let mr = Rect::from_min_size(pos2(nr.right() + 6.0, nr.top()), vec2(mw, 32.0));
@@ -591,7 +592,7 @@ fn avatars(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
                 super::blend::rows(ui, state, a, thumb.width() + 14.0);
                 // A right press anywhere on the row: what it offers.
                 let whole = Rect::from_min_max(r.min, pos2(r.right(), ui.min_rect().bottom().max(r.bottom())));
-                let row = ui.interact(whole, Id::unique(("avatar-row", &a.id, &a.scene)), Sense::hover());
+                let row = ui.interact(whole, Id::unique(("avatar-row", &a.id, &a.scene, i)), Sense::hover());
                 super::menus::row_menu(ui, cx, state, project, a, &row);
             }
         },

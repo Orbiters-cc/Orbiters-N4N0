@@ -41,6 +41,21 @@ pub const RECHECK_AWAY_S: f64 = 10.0;
 const FOLLOW: f32 = 0.35;
 /// Seconds a text found to move with the head (VRChat's notices, another app's overlay) is left alone.
 pub const HEAD_LOCKED_S: f64 = 60.0;
+/// A world row whose words were only ever read within this many seconds of their first read: a short-lived text, as far as
+/// anything tells (a VRChat or SteamVR notice read while the head stayed still looks like a sign on the world).
+pub const SHORT_LIVED_S: f64 = 10.0;
+/// Such a row's first source check is due this long after its words were last read, not [`SOURCE_RECHECK_S`].
+pub const SHORT_RECHECK_S: f64 = 4.0;
+/// And it goes once its words have gone this long unread. Its own label covers them, so only a source check reads them, and
+/// a check needs a still head with the row in the middle of the view: batch 1213, a notice's line ("Starting: OVR Advanced
+/// Settings") stayed 3.5 minutes over the place where the notice had been, its first check tried after 3 minutes and unproved.
+pub const SHORT_UNCONFIRMED_S: f64 = 12.0;
+/// The net: no line is kept, whatever kept it (covered, masked, at the edge, checks unproved), once its words have gone this
+/// long unread. A row restored by a read of its words keeps its identity ([`Tracker`]'s dormant rows).
+pub const UNCONFIRMED_MOST_S: f64 = 90.0;
+/// Visible, unchanged source checks grow from [`SOURCE_RECHECK_S`] to at most this, so that a still sign whose checks succeed
+/// is read again well within [`UNCONFIRMED_MOST_S`] (with room for two inconclusive tries, 10 and 20 s apart).
+const RECHECK_MOST_S: f64 = 40.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colours {
@@ -178,7 +193,20 @@ impl Track {
     }
 
     pub fn wants_peek(&self, now: f64) -> bool {
-        now >= self.retry_after && (self.returned || (self.world_source && now >= self.last_seen + self.check_interval))
+        let interval = if self.short_lived() { SHORT_RECHECK_S.min(self.check_interval) } else { self.check_interval };
+        now >= self.retry_after && (self.returned || (self.world_source && now >= self.last_seen + interval))
+    }
+
+    /// Its words were only ever read within [`SHORT_LIVED_S`] of their first read (a world row only: the desktop reads every
+    /// line's words at every look).
+    pub fn short_lived(&self) -> bool {
+        self.world_source && self.last_seen - self.first < SHORT_LIVED_S
+    }
+
+    /// Its words have gone unread longer than any line is kept: [`SHORT_UNCONFIRMED_S`] for a short-lived world row,
+    /// [`UNCONFIRMED_MOST_S`] for any other.
+    pub fn unconfirmed_too_long(&self, now: f64) -> bool {
+        now - self.last_seen > if self.short_lived() { SHORT_UNCONFIRMED_S } else { UNCONFIRMED_MOST_S }
     }
 
     pub(crate) fn new_check_view(&self, eye: V3) -> bool {
@@ -339,6 +367,9 @@ pub struct Tracker {
     /// The line whose label this look hid to read its words uncovered (set by the caller for that look): its read
     /// replaces where it was.
     pub verified_rows: Vec<u64>,
+    /// Lines that went because their words went unread too long ([`Track::unconfirmed_too_long`]): id and seconds unread,
+    /// for the log (taken by the caller).
+    pub expired: Vec<(u64, f64)>,
 }
 
 /// The signed angle about up (+Y) from `a` to `b`, seen from `about`, in the horizontal plane; `None` too near it.
@@ -393,7 +424,30 @@ impl Tracker {
         self.update_with_other_words(now, sightings, &[], seen)
     }
 
+    /// Lines whose words went unread too long go ([`Track::unconfirmed_too_long`]), whatever a look could tell of them or
+    /// whether any look comes at all (a menu over the view pauses the looks: the caller calls this meanwhile). An established
+    /// world row is remembered as dormant, so that the next read of its words gives it back its identity at once.
+    /// Returns whether any line went.
+    pub fn expire(&mut self, now: f64) -> bool {
+        let before = self.expired.len();
+        let mut i = 0;
+        while i < self.tracks.len() {
+            if !self.tracks[i].unconfirmed_too_long(now) {
+                i += 1;
+                continue;
+            }
+            let t = self.tracks.remove(i);
+            self.expired.push((t.id, now - t.last_seen));
+            if t.world_source && t.settled() && t.placed.measured {
+                if self.dormant.len() == crate::core::MOST_SHOWN { self.dormant.remove(0); }
+                self.dormant.push(t);
+            }
+        }
+        self.expired.len() > before
+    }
+
     pub(crate) fn update_with_other_words(&mut self, now: f64, sightings: Vec<Sighting>, other_words: &[Sighting], seen: &dyn Fn(&Track) -> Seen) -> Followed {
+        self.expire(now);
         // A provisional read may wait through an intervening ordinary crop or a slow
         // look. The user's long keep applies only after its words have repeated.
         self.tracks.retain(|t| !t.world_source || t.settled() || now - t.last_seen <= PROVISIONAL_S);
@@ -586,7 +640,7 @@ impl Tracker {
                         t.check_interval = if t.returned || t.first_failed_check.is_some() {
                             SOURCE_RECHECK_S
                         } else {
-                            (2.0 * t.check_interval).min(120.0)
+                            (2.0 * t.check_interval).min(RECHECK_MOST_S)
                         };
                     }
                     t.last_seen = now;
@@ -669,6 +723,9 @@ impl Tracker {
                         && now - *t.first_failed_check.get_or_insert(now) >= SETTLED_MISS_S;
                     missed(&mut t) && !failed_again
                 },
+                // A short-lived row's surroundings changed under its label: what it was read on went (a notice's panel), so
+                // it goes now; a read of its words gives it back (dormant) if they are still there.
+                Seen::Covered { changed: true } if t.world_source && t.settled() && t.short_lived() => false,
                 Seen::Covered { changed: true } if t.world_source && t.settled() => {
                     // Surroundings can expedite a source check, but cannot supply its first blank.
                     t.check_interval = SOURCE_RECHECK_S;
@@ -976,9 +1033,9 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_looked_at_never_goes() {
-        // Hundreds of looks at both paces with its translation over it; a noisy compare now and then (someone walking by)
-        // never twice in a row: it stays all along.
+    fn a_sign_looked_at_stays_until_the_net() {
+        // Looks at both paces with its translation over it; a noisy compare now and then (someone walking by) never twice in
+        // a row: it stays, until its words have gone unread longer than any line is kept (batch 1213).
         let mut t = Tracker::default();
         t.update(0.0, vec![seen("出口", 0.0)], &|_| Seen::Open);
         let mut now = 0.0;
@@ -986,7 +1043,7 @@ mod tests {
             now += if k % 3 == 0 { 0.35 } else { 1.5 };
             let changed = k % 17 == 5;
             t.update(now, vec![], &|_| Seen::Covered { changed });
-            assert_eq!(t.tracks.len(), 1, "look {k} at {now:.1} s");
+            assert_eq!(t.tracks.len(), usize::from(now <= UNCONFIRMED_MOST_S), "look {k} at {now:.1} s");
         }
     }
 
@@ -1235,6 +1292,12 @@ mod tests {
 
     /// A line read at `p` (anchor space), measured from both eyes; its place before the eye as if the head were at the
     /// origin looking down -Z.
+    /// Its rows read over more than [`SHORT_LIVED_S`] before (a sign seen a while): the tests of checks and misses of an
+    /// established row, not of a short-lived one's end.
+    fn established(t: &mut Tracker) {
+        for row in &mut t.tracks { row.first -= SHORT_LIVED_S; }
+    }
+
     fn seen_at(text: &str, p: V3) -> Sighting {
         let mut pose = IDENTITY;
         for i in 0..3 {
@@ -1263,6 +1326,7 @@ mod tests {
     fn a_clean_but_unreadable_opening_gets_one_immediate_retry_then_yields() {
         let mut tracker = Tracker { world_reads: true, ..Default::default() };
         for at in [0.,1.] { tracker.update(at, vec![seen("Entrance", 0.)], &|_| Seen::Open); }
+        established(&mut tracker);
         let id = tracker.tracks[0].id;
         assert!(!tracker.get(id).unwrap().wants_peek(20.99));
         tracker.verified_rows = vec![id];
@@ -1306,6 +1370,7 @@ mod tests {
     fn unchanged_border_schedules_bounded_source_reads_while_a_still_row_keeps_its_identity() {
         let mut tracker = Tracker { world_reads: true, ..Tracker::default() };
         for time in [0., 1.] { tracker.update(time, vec![seen("Entrance", 0.)], &|_| Seen::Open); }
+        established(&mut tracker);
         let id = tracker.tracks[0].id;
         let pose = tracker.tracks[0].placed.pose;
         let mut reads = Vec::new();
@@ -1323,30 +1388,32 @@ mod tests {
             assert!(t.settled() && t.last_seen <= at);
             assert_eq!(t.placed.pose, pose);
         }
-        assert_eq!(reads, [21,61,141,261]);
+        // Every 40 s at most (batch 1213: read again well within the net), the first after 20.
+        assert_eq!(reads, [21,61,101,141,181,221,261,301]);
         let stable = tracker.get(id).unwrap();
-        assert_eq!(stable.check_interval, 120.);
-        assert!(!stable.wants_peek(380.) && stable.wants_peek(381.));
+        assert_eq!(stable.check_interval, 40.);
+        assert!(!stable.wants_peek(340.) && stable.wants_peek(341.));
         // Same border, new lettering at the first due check after the last confirmation.
-        tracker.update(381., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        tracker.update(341., vec![seen("Exit", 0.)], &|_| Seen::Open);
         assert!(tracker.get(id).is_none());
         assert!(!tracker.tracks[0].settled());
-        tracker.update(382., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        tracker.update(342., vec![seen("Exit", 0.)], &|_| Seen::Open);
         assert!(tracker.tracks[0].settled());
         assert_eq!(tracker.tracks[0].key, "Exit");
         assert_eq!(tracker.tracks[0].check_interval, 20.);
-        tracker.update(402., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        established(&mut tracker);
+        tracker.update(362., vec![seen("Exit", 0.)], &|_| Seen::Open);
         assert_eq!(tracker.tracks[0].check_interval, 40.);
-        tracker.update(403., vec![], &|_| Seen::Covered { changed: true });
+        tracker.update(363., vec![], &|_| Seen::Covered { changed: true });
         let reset = &tracker.tracks[0];
         assert_eq!(reset.check_interval, 20.);
-        assert!(!reset.wants_peek(402.99) && reset.wants_peek(403.));
+        assert!(!reset.wants_peek(362.99) && reset.wants_peek(363.));
         let id = reset.id;
-        for at in [410.,411.,412.] { tracker.update(at, vec![], &|_| Seen::Covered { changed: true }); }
+        for at in [370.,371.,372.] { tracker.update(at, vec![], &|_| Seen::Covered { changed: true }); }
         tracker.verified_rows = vec![id];
-        tracker.update(413., vec![], &|_| Seen::Open);
+        tracker.update(373., vec![], &|_| Seen::Open);
         assert!(tracker.get(id).is_some(), "the changed ring cannot count as a blank check");
-        tracker.update(416., vec![], &|_| Seen::Open);
+        tracker.update(376., vec![], &|_| Seen::Open);
         assert!(tracker.get(id).is_none());
     }
 
@@ -1408,6 +1475,7 @@ mod tests {
         let start = || {
             let mut t = Tracker { world_reads: true, ..Tracker::default() };
             for at in [0., 0.5] { t.update(at, vec![seen("Gate", 0.)], &|_| Seen::Open); }
+            established(&mut t);
             t
         };
         let mut t = start();

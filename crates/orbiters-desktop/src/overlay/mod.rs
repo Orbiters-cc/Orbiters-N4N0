@@ -952,6 +952,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let repaint = tab::Repaint::of(&ctx);
     let mut stall = Stalls::default();
     let mut mismatch_noted = MismatchNoted::default();
+    // Live translation read an uncovered view as of the last turn: "Stop translating" shows at the top of the view (batch 1213).
+    let mut translating_uncovered = false;
     let mut input_log = vr_log::Every::default();
     // Whose stick VRChat does not get, while it moves in a 3D capture or flips captures (K-small-stick).
     let mut stick_take = actions::StickTake::default();
@@ -1251,8 +1253,15 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 dashboard,
                 menu: &pointables,
                 menu_open,
+                translating: translating_uncovered,
             };
             let turn = floating.update(cx);
+            if turn.stop_translating {
+                vr_log::line("stop translating pressed: live translation off"); // i18n: not shown (a log's line)
+                if let Some(patch) = crate::footprint_view::TurnOff::Translation.patch() {
+                    backend.patch_settings(patch);
+                }
+            }
             if turn.clicked {
                 sounds.click();
             }
@@ -1447,6 +1456,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let covered = dashboard || menus_up || t.menu.host.menu.open || t.menu.worlds.small_showing() || !vrchat_scene;
         // What the camera shows is read with only VRChat's camera and our tools round it up.
         let covered_but_camera = dashboard || (menus_up && !camera_only) || t.menu.host.menu.open || t.menu.worlds.small_showing() || !vrchat_scene;
+        translating_uncovered = t.translate.running() && !covered;
         let began = Instant::now();
         // The sticks, while translating: walking and turning with them move VRChat's world, and the translations with it.
         let sticks = if t.translate.running() {

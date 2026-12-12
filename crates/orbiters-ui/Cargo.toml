@@ -13,6 +13,8 @@ bytemuck = { workspace = true }
 pollster = { workspace = true }
 png = { workspace = true }
 tiny-skia = { workspace = true }
+# The app's icon is drawn from its SVG (`assets/app-icon.svg`); the version orbiters-projects already uses.
+resvg = { version = "0.49", default-features = false }
 anyhow = { workspace = true }
 # System fonts mapped instead of read, and their character maps (skrifa is egui's own font reader).
 memmap2 = "0.9"

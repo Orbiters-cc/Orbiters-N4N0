@@ -1,0 +1,17 @@
+{
+  "Save or discard your changes first": "Salve ou descarte suas alterações primeiro",
+  "Uploads this picture as the avatar's thumbnail on VRChat and keeps the studio's arrangement, then closes": "Envia esta imagem como miniatura do avatar no VRChat e guarda a composição do estúdio; depois fecha",
+  "Save to project": "Salvar no projeto",
+  "Saves this picture in the project and keeps the studio's arrangement, then closes": "Salva esta imagem no projeto e guarda a composição do estúdio; depois fecha",
+  "Saves the reference sheet in the project and keeps the studio's arrangement, then closes": "Salva a folha de referência no projeto e guarda a composição do estúdio; depois fecha",
+  "Closes the studio without keeping this picture or the changes made since the last save": "Fecha o estúdio sem guardar esta imagem nem as alterações feitas desde o último salvamento",
+  "Save PNG": "Salvar PNG",
+  "Saves the reference sheet at full size (1920 × 1080) where you choose": "Salva a folha de referência em tamanho real (1920 × 1080) onde você escolher",
+  "Save the ref sheet as PNG": "Salvar a folha de referência como PNG",
+  "{avatar} ref sheet": "Folha de referência de {avatar}",
+  "Could not write {path}: {error}": "Não foi possível gravar {path}: {error}",
+  "{count} update": "{count} atualização",
+  "{count} updates": "{count} atualizações",
+  "Opens the project's panel, where each update has its own button": "Abre o painel do projeto, onde cada atualização tem seu próprio botão",
+  "Update failed": "Falha na atualização"
+}

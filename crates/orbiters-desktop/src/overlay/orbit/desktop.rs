@@ -138,6 +138,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // Group photo announcement & "Want to play with you" cards (batch 1211).
     let mut group_photo_card = super::desk_notice::Card::<crate::parts::social_notice::GroupPhotoCard>::default();
     let mut want_to_play_card = super::desk_notice::Card::<crate::parts::social_notice::WantToPlayCard>::default();
+    // "Stop translating" at the top centre while translation reads the window and no menu is open (batch 1213), and the times
+    // translation came on (a press puts it away for that time only).
+    let mut stop_card = super::desk_notice::Card::<super::desk_stop::StopChip>::default();
+    let mut stop_session = 0_u64;
+    let mut stop_was = false;
     // The picture whose card was up last turn: a card comes up only while its sharing is undecided (batch 1205, `offer_card::wanted`).
     let mut capture_up: Option<u64> = None;
     let mut settling = crate::backend::Settling::default();
@@ -158,6 +163,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         let mismatch_on = crate::mismatch::switches(&snap.settings).buttons;
         crate::mismatch::set_on(mismatch_on);
+        // A developer's press from the dev feed (`desk_dev_press`), taken as a real one before the cards take their clicks.
+        super::desk_dev_press::step(|down, window| MOUSE.with(|m| m.borrow_mut().push((down, window))), card_window_at);
         // The corner's clicks: its own, kept apart from the panels'.
         let corner_clicks: Vec<bool> = MOUSE.with(|m| {
             let mut m = m.borrow_mut();
@@ -193,6 +200,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let want_to_play_clicks: Vec<bool> = MOUSE.with(|m| {
             let mut m = m.borrow_mut();
             let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| want_to_play_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        let stop_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| stop_card.owns(*h));
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
@@ -239,7 +252,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // Laid again, in order, when the layer changes or another window came between VRChat's and ours.
             let layer = (!keyboard).then_some(game);
             let changed = stack::set(layer);
-            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), video_badge.window.as_ref()]))) {
+            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), stop_card.window.as_ref(), video_badge.window.as_ref()]))) {
                 // The translations lowest: they lie on VRChat's text, under anything of ours.
                 translations.raise();
                 windows.raise_all();
@@ -249,6 +262,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 capture_card.raise();
                 group_photo_card.raise();
                 want_to_play_card.raise();
+                stop_card.raise();
                 pointer.raise();
                 corner.raise();
             }
@@ -268,7 +282,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             &pill,
             &video_badge,
             &translations,
-            &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref()],
+            &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), stop_card.window.as_ref()],
         );
         panels.video_badge_visibility(&snap, video_badge.presented_for(&snap));
         let Some(window) = shown_on else {
@@ -281,6 +295,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             capture_card.hide();
             group_photo_card.hide();
             want_to_play_card.hide();
+            stop_card.hide();
             // The parts of menus that closed are kept for a while; with the game behind another window nothing else comes by to let them go.
             panels.let_go(turn);
             pill.show(None, pos2(0.0, 0.0), vec2(0.0, 0.0));
@@ -435,7 +450,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // VRChat's own frame with ours laid over it: never the screen, which may hold another program's window or a notification by then
             // (verify2-r15 blocker 2). No frame within half a second: no picture.
             let picture = if crate::mismatch::switches(&snap.settings).picture {
-                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(group_photo_card.window.as_ref()).chain(want_to_play_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
+                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(group_photo_card.window.as_ref()).chain(want_to_play_card.window.as_ref()).chain(stop_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
                 let extra = windows.gpu_sheet.as_mut().and_then(DesktopGpuSheet::readback_bgra);
                 report_picture_with_extra(window, origin, size, &ours, extra.as_ref())
             } else {
@@ -550,6 +565,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 clicks.play();
             }
             if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none() && group_photo.is_none() && want_to_play.is_none()), &room, &input(notice_clicks), turn) {
+                clicks.play();
+            }
+            // "Stop translating" (batch 1213): its own window's clicks; Left Alt and 1 only while no corner card has the keys.
+            let reads = super::desk_translate::reads_window(&snap.settings.translate);
+            if reads && !stop_was {
+                stop_session += 1;
+            }
+            stop_was = reads;
+            let vrchat_menu = open.is_some() || menu_up || matches!(seen, Seen::Open(_)) || snap.vrchat.world.main_menu.up();
+            let stop = super::desk_stop::shown(reads, vrchat_menu, !panels.is_empty() || pointer.active()).then_some(super::desk_stop::StopChip { session: stop_session });
+            let cards_keyed = gun_card.showing() || capture_card.showing() || group_photo_card.showing() || want_to_play_card.showing() || notice.showing();
+            let stop_room = super::desk_notice::Room { away: room.away, parts: room.parts, origin, client: size, hold: false, keys: room.keys && !cards_keyed, alt: room.alt };
+            let stop_input = super::desk_notice::Input { clicks: stop_clicks, cursor: cursor_at(), key: key.filter(|_| !cards_keyed) };
+            if stop_card.update(&backend, stop.as_ref(), &stop_room, &stop_input, turn) {
                 clicks.play();
             }
         }
@@ -807,7 +836,38 @@ fn button_down() -> bool {
     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 }
 }
 
+/// This thread's shown window under the screen's point `p` (our cards' and panels' windows are all made on it), for a
+/// developer's press (`desk_dev_press`).
+fn card_window_at(p: (i32, i32)) -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetWindowRect, IsWindowVisible};
+    struct Ask {
+        p: (i32, i32),
+        found: Option<isize>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `data` is the `Ask` below, alive for the whole enumeration.
+        let ask = unsafe { &mut *(data.0 as *mut Ask) };
+        let mut r = RECT::default();
+        // SAFETY: plain queries on a window of this thread.
+        let shown = unsafe { IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() };
+        if shown && (r.left..r.right).contains(&ask.p.0) && (r.top..r.bottom).contains(&ask.p.1) {
+            ask.found = Some(hwnd.0 as isize);
+            return windows::core::BOOL(0);
+        }
+        windows::core::BOOL(1)
+    }
+    let mut ask = Ask { p, found: None };
+    // SAFETY: the callback only reads windows and writes `ask`, which outlives the call.
+    unsafe {
+        let _ = EnumThreadWindows(windows::Win32::System::Threading::GetCurrentThreadId(), Some(each), LPARAM(&mut ask as *mut Ask as isize));
+    }
+    ask.found
+}
+
 fn cursor_at() -> (i32, i32) {
+    if let Some(at) = super::desk_dev_press::cursor() {
+        return at;
+    }
     let mut p = POINT::default();
     // SAFETY: the output is valid.
     let _ = unsafe { GetCursorPos(&mut p) };
@@ -924,7 +984,7 @@ impl Game {
                 let n = unsafe { GetClassNameW(hwnd, &mut name) } as usize;
                 if String::from_utf16_lossy(&name[..n]) == UNITY_CLASS {
                     search.found = Some(hwnd.0 as isize);
-                    return false.into();
+                    return windows::core::BOOL(0);
                 }
             }
             true.into()

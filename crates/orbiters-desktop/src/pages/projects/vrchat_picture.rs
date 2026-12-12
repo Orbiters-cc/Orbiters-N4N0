@@ -203,7 +203,8 @@ pub(super) fn avatar_thumbnail(
     if is_signed_in && !p.asked.contains(&a.id) {
         p.wanted.push(a.id.clone());
     }
-    let id = Id::unique(("vrchat-picture", &a.id));
+    // The row too: a PC avatar and its Quest copy, or one avatar in two scenes, share the blueprint id (batch 1213).
+    let id = Id::unique(("vrchat-picture", &a.id, i));
     let running = cx.snap.vrchat_login.upload.as_ref().filter(|u| u.running());
     if let Some(u) = running.filter(|u| u.id == a.id) {
         let k = anim::value(&ctx, id.with("progress"), u.step.map_or(0.0, |s| s.progress()), Spring::SOFT);
@@ -270,7 +271,8 @@ pub(super) fn thumbnail(ui: &mut Ui, cx: &Cx, state: &mut State, a: &Avatar, rec
     if !p.asked.contains(&a.id) {
         p.wanted.push(a.id.clone());
     }
-    let id = Id::unique(("vrchat-picture", &a.id));
+    // The row too: a PC avatar and its Quest copy, or one avatar in two scenes, share the blueprint id (batch 1213).
+    let id = Id::unique(("vrchat-picture", &a.id, i));
     let running = cx.snap.vrchat_login.upload.as_ref().filter(|u| u.running());
     if let Some(u) = running.filter(|u| u.id == a.id) {
         let k = anim::value(&ctx, id.with("progress"), u.step.map_or(0.0, |s| s.progress()), Spring::SOFT);

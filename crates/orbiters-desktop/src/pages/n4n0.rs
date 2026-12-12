@@ -128,18 +128,40 @@ pub fn usage_cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: 
             if i > 0 && !p.part {
                 widgets::separator(ui);
             }
-            let tall = if p.part { 30.0 } else { 40.0 } + if p.note.is_some() { 14.0 } else { 0.0 };
+            // A reason line with its Turn off (batch 1213) is a little taller, for the button.
+            let off = p.off.filter(|_| p.note.is_some());
+            let tall = if p.part { 30.0 } else { 40.0 } + match (&p.note, off) {
+                (Some(_), Some(_)) => 22.0,
+                (Some(_), None) => 14.0,
+                _ => 0.0,
+            };
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
-            let painter = ui.painter();
+            let painter = ui.painter().clone();
             let name_w = column_x(row.right(), 0) - COLUMNS[0] - row.left() - 16.0;
             let name = if p.part { Txt::new(&p.name, 12.5).color(theme::fg_2()) } else { Txt::new(&p.name, 13.5).weight(weight::MEDIUM) };
             let left = row.left() + if p.part { 16.0 } else { 0.0 };
-            let name_y = if p.note.is_some() { row.center().y - 7.0 } else { row.center().y };
-            widgets::text_truncated(painter, pos2(left, name_y), Align2::LEFT_CENTER, &name, name_w);
+            let name_y = if p.note.is_some() { row.center().y - if off.is_some() { 11.0 } else { 7.0 } } else { row.center().y };
+            widgets::text_truncated(&painter, pos2(left, name_y), Align2::LEFT_CENTER, &name, name_w);
             if let Some(why) = &p.note {
-                // On its own line under the figures: the row's whole width.
-                widgets::text_truncated(painter, pos2(left, name_y + 15.0), Align2::LEFT_CENTER, &Txt::new(why, 11.5).color(theme::fg_3()), row.right() - left);
+                // On its own line under the figures: the row's whole width, its Turn off right after it (batch 1213, Enzo:
+                // "add buttons to disable translation or text recognition in one click when they are activated").
+                let note_y = name_y + if off.is_some() { 19.0 } else { 15.0 };
+                let button = off.map(|off| Button::new(off.label()).icon(if off == crate::footprint_view::TurnOff::SpeechDownload { icons::X } else { icons::POWER }).variant(Variant::Ghost).size(Size::Sm).id_salt(("footprint-off", i)));
+                let button_w = button.as_ref().map_or(0.0, |b| b.desired_width(ui));
+                let room = row.right() - left - if button.is_some() { button_w + 8.0 } else { 0.0 };
+                let said = widgets::text_truncated(&painter, pos2(left, note_y), Align2::LEFT_CENTER, &Txt::new(why, 11.5).color(theme::fg_3()), room);
+                if let (Some(button), Some(off)) = (button, off) {
+                    let at = egui::Rect::from_min_size(pos2(said.right() + 8.0, note_y - 13.0), vec2(button_w, 26.0));
+                    if button.show_at(ui, at).on_hover_text(off.says()).clicked() {
+                        off.apply(draft);
+                        apply = true;
+                        if let Some(command) = off.command() {
+                            cx.ctl.n4n0(command);
+                        }
+                    }
+                }
             }
+            let painter = &painter;
             let ink = if p.part { theme::fg_3() } else { theme::fg_2() };
             for (c, value) in [&p.ram, &p.cpu, &p.gpu, &p.vram, &p.shared].into_iter().enumerate() {
                 widgets::text(painter, pos2(column_x(row.right(), c), name_y), Align2::RIGHT_CENTER, &Txt::new(value, if p.part { 12.0 } else { 12.5 }).color(ink).mono());

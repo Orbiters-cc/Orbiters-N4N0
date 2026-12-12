@@ -148,6 +148,19 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             session.style.tab = StyleTab::Background;
             session.preview = Some(make_refsheet_texture(ctx, "ps-fix-refsheet"));
         }
+        // Batch 1213: a change not saved, so Discard stands beside Save where the X was; then Esc pressed over it.
+        "projects-thumbshoot-pending" | "projects-thumbshoot-nudge" => {
+            session.phase = WorkerPhase::Ready { mode: WorkerMode::Player };
+            session.swatches = make_swatches(ctx, &catalog);
+            session.catalog = Some(catalog);
+            session.saved_state = state.clone();
+            state.body_pose_index = 4;
+            session.state = state;
+            session.preview = Some(make_preview_texture(ctx, "ps-fix-pending", [26, 46, 58], [62, 198, 152], false, false));
+            if name == "projects-thumbshoot-nudge" {
+                session.nudged_at = Some(0.0);
+            }
+        }
         // How the studio reaches the avatar, when it cannot show it yet (appended, batch 1211).
         "projects-thumbshoot-no-build" => {
             session.route = super::Route::NoBuild { why: None, old_toolkit: false };

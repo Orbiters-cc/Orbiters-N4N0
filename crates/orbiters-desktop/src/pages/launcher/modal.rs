@@ -244,6 +244,7 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
                         if state.modal.as_ref().is_some_and(|m| m.heatmap_asked.as_ref() != Some(&want)) {
                             if let Some(m) = state.modal.as_mut() {
                                 m.heatmap_asked = Some(want);
+                                m.heatmap_asked_at = Some(std::time::Instant::now());
                             }
                             cx.ctl.social(crate::controller::social::Command::Presence {
                                 surface: crate::ipc::PresenceSurface::Desktop,
@@ -252,12 +253,24 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
                             });
                         }
                     }
+                    // Another period of the same friend stays on show for the few milliseconds the new one takes (never
+                    // a loading frame between two grids).
                     let hm = state
                         .stand_in_heatmap
                         .as_ref()
                         .or_else(|| cx.snap.social.heatmap(crate::ipc::PresenceSurface::Desktop))
-                        .filter(|h| h.person == friend.id && h.period == selected_period)
+                        .filter(|h| h.person == friend.id && (h.period == selected_period || !h.loading))
                         .cloned();
+                    if let Some(h) = hm.as_ref().filter(|h| h.period == selected_period && !h.loading) {
+                        if let Some(at) = state.modal.as_mut().and_then(|m| m.heatmap_asked_at.take()) {
+                            orbiters_core::log_info!(
+                                "presence: the window had the {period:?} heatmap {ms:.1} ms after asking ({n} sessions)", // i18n: not shown (the log)
+                                period = h.period,
+                                ms = at.elapsed().as_secs_f64() * 1000.0,
+                                n = h.session_count,
+                            );
+                        }
+                    }
                     let hm_h = crate::presence_heatmap_ui::modal_card_height(hm.as_ref(), ui.available_width());
                     let now_unix = state.now();
                     let mut picked_period = None;

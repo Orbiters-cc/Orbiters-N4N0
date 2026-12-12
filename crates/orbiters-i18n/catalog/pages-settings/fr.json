@@ -544,7 +544,7 @@
   "When SteamVR starts": "Au démarrage de SteamVR",
   "When it is not found by itself (some routers keep devices from finding each other).": "Quand il n’est pas trouvé tout seul (certains routeurs empêchent les appareils de se trouver entre eux).",
   "When someone asks to share further what you shared with them, you answer here.": "Quand quelqu’un demande à repartager ce que tu lui as partagé, tu réponds ici.",
-  "When you pick up VRChat's camera, the tools follow it once it is seen moving with your hand, then line up on its marks. A grip that doesn't pick it up never moves them.": "Quand tu prends la caméra de VRChat, les outils la suivent dès qu’on la voit bouger avec ta main, puis s’alignent sur ses repères. Une prise qui ne la saisit pas ne les déplace jamais.",
+  "With N4N0 on your avatar, the tools follow VRChat's camera once it is seen moving with your hand and line up on its marks while you hold it and for a few seconds after you put it down. A grip that doesn't pick it up never moves them.": "Avec N4N0 sur ton avatar, les outils suivent la caméra de VRChat dès qu’on la voit bouger avec ta main et s’alignent sur ses repères tant que tu la tiens et quelques secondes après l’avoir posée. Une prise qui ne la saisit pas ne les déplace jamais.",
   "Where Mixer's capture simulator writes.": "L’endroit où écrit le simulateur de capture de Mixer.",
   "While VRChat runs": "Pendant que VRChat tourne",
   "While VRChat says you are away, the panel tells people around you.": "Tant que VRChat te dit absent, le panneau le signale aux gens autour de toi.",

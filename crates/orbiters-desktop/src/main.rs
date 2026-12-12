@@ -258,3 +258,19 @@ fn main() -> anyhow::Result<()> {
     if let Some(private_roots) = private_roots { private_roots.cleanup()?; }
     result
 }
+
+#[cfg(all(test, windows))]
+mod main_stack {
+    /// The SizeOfStackReserve of the executable's PE header (the main thread's stack). The unit tests link with the same
+    /// `/STACK` as the program (build.rs): a debug build's SteamVR overlay overflowed the default 1 MB (2026-12-12).
+    #[test]
+    fn main_stack_is_reserved() {
+        let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let pe = u32::from_le_bytes(exe[0x3C..0x40].try_into().unwrap()) as usize;
+        assert_eq!(&exe[pe..pe + 4], b"PE\0\0");
+        let optional = pe + 24;
+        assert_eq!(u16::from_le_bytes(exe[optional..optional + 2].try_into().unwrap()), 0x20B, "a PE32+ (64-bit) header");
+        let reserve = u64::from_le_bytes(exe[optional + 72..optional + 80].try_into().unwrap());
+        assert!(reserve >= 8 << 20, "the main thread's stack is {reserve} bytes; the overlay needs 8 MB in a debug build");
+    }
+}

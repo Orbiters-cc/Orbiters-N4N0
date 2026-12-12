@@ -299,6 +299,8 @@ struct Rig {
     /// Where the panels take the pointer to be, when the game holds the cursor in its middle (no Quick Menu): the wheel goes through the
     /// real hook all the same, and Windows' cursor in the middle of the screen lies over the sheet.
     point_at: Option<(i32, i32)>,
+    /// What the run sets in the facts each turn that only the service would give (batch 1213: what plays, for Now playing's copy-link button).
+    facts_fix: Option<fn(&mut super::super::panels::Facts)>,
 }
 
 impl Rig {
@@ -313,7 +315,7 @@ impl Rig {
         Recorder::set(&rec.area, [origin.x as i32, origin.y as i32, client.x as i32, client.y as i32]);
         let pacer = super::super::pacing::ScrollPacer::new(super::super::pacing::monitor_refresh_hz(Some(window)));
         out.ev("rig", serde_json::json!({"origin": [origin.x, origin.y], "client": [client.x, client.y], "refresh_hz": pacer.refresh_hz(), "software_switch": super::super::gpu_sheet::switched_off()}));
-        Self { out, rec, window, pid, panels, windows: Windows::default(), snap, pacer, timer: super::super::pacing::HighResTimer::new(), origin, client, last: Instant::now(), presents: Vec::new(), point_at: None }
+        Self { out, rec, window, pid, panels, windows: Windows::default(), snap, pacer, timer: super::super::pacing::HighResTimer::new(), origin, client, last: Instant::now(), presents: Vec::new(), point_at: None, facts_fix: None }
     }
 
     /// A turn of the desktop loop's panel half (`run`, from the placement down), with VRChat's Quick Menu open.
@@ -339,6 +341,12 @@ impl Rig {
         }
         self.panels.follow(&self.snap, 0);
         self.panels.menu_turn(&self.snap);
+        if let Some(fix) = self.facts_fix {
+            fix(&mut self.panels.facts);
+            if let Some(panel) = self.panels.takeover.as_mut() {
+                panel.dirty = true;
+            }
+        }
         let cursor = self.point_at.unwrap_or_else(cursor_at);
         let on = hit(&self.panels, pos2(cursor.0 as f32, cursor.1 as f32) - origin.to_vec2());
         self.panels.hover(on);
@@ -533,7 +541,7 @@ fn live_sheets_over_vrchat() {
     rec.burst(&out, 800);
     out.ev("phase", serde_json::json!({"name": "panels"}));
     rig.turns_for(true, Duration::from_secs(3));
-    let titles = [(Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Pictures, "Pictures"), (Sheet::Settings, "Settings"), (Sheet::VideoHistory, "Video history")];
+    let titles = [(Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Pictures, "Media"), (Sheet::Settings, "Settings"), (Sheet::VideoHistory, "Video history")];
     for (sheet, title) in titles {
         let name = format!("{sheet:?}");
         rec.burst(&out, 900);
@@ -755,4 +763,162 @@ fn live_sheet_cycles_beside_vrchat() {
     let (b, a) = (&before, &after);
     assert!(a["handles"].as_u64().unwrap() <= b["handles"].as_u64().unwrap() + 30, "handles grew: {b} -> {a}");
     assert!(a["gdi"].as_u64().unwrap() <= b["gdi"].as_u64().unwrap() + 4 && a["user"].as_u64().unwrap() <= b["user"].as_u64().unwrap() + 4, "GDI or USER objects grew: {b} -> {a}");
+}
+
+/// Batch 1213 over a real desktop VRChat: a friend's activity in their head row, then opened and its period changed with the conversation scrolled
+/// (where it stays), Only friends with N4N0 on and off, the Media page's head buttons under the real cursor, a picture saved in VRChat's picture
+/// folder while Media shows (how soon it is at the top, and what the view did), and Now playing's copy-link button. Presses are the page's own
+/// actions (this rig takes no clicks); the pointer, the wheel and what is seen are real. Stills in `ORBITERS_LIVE_OUT`.
+#[test]
+#[ignore = "drives a real VRChat window: see the module's comment"]
+fn live_b1213_social_media() {
+    use super::super::panels::{social_sheet, Action, Sheet, SocialKey};
+    use orbiters_core::presence_history::{sample_heatmap, Period, PresenceHeatmap};
+    init_dpi_and_winrt();
+    let (out, rec, pid, scratch) = live_setup();
+    let window = vrchat_window(pid);
+    vrchat_in_front_with_its_menu(window, &out);
+    let mut rig = Rig::new(out.clone(), rec.clone(), pid, &scratch);
+    let recorder = {
+        let (rec, out) = (rec.clone(), out.clone());
+        std::thread::spawn(move || record(rec, out))
+    };
+    let now = orbiters_core::launcher_seen::now() as i64;
+    let act = |rig: &mut Rig, action: Action| {
+        let snap = rig.snap.clone();
+        rig.panels.act(action, &snap, &mut super::super::Pressed::default());
+        rig.turns_for(true, Duration::from_millis(400));
+    };
+    // Screen position of a point of the sheet's page (1024 units wide).
+    let on_screen = |rig: &Rig, x: f32, y: f32| -> (i32, i32) {
+        let place = rig.panels.takeover_place.expect("the sheet's place").rect;
+        let unit = place.width() / 1024.0;
+        ((rig.origin.x + place.min.x + x * unit) as i32, (rig.origin.y + place.min.y + y * unit) as i32)
+    };
+    let point = |rig: &mut Rig, at: (i32, i32)| {
+        // SAFETY: a plain call; VRChat's Quick Menu leaves the cursor free.
+        let _ = unsafe { SetCursorPos(at.0, at.1) };
+        rig.turns_for(true, Duration::from_millis(500));
+    };
+
+    // 1) Social: a friend who has N4N0, their activity in their head row.
+    let friends: Vec<String> = rig.snap.launcher.friends.iter().map(|f| f.id.clone()).collect();
+    let friend = friends.first().cloned().expect("the bench's friends");
+    let publish = |rig: &mut Rig, hm: PresenceHeatmap| {
+        let mut social = (*rig.snap.social).clone();
+        social.heatmap_overlay = Some(hm);
+        social.play_intents.open = true;
+        social.play_intents.eligible = friends.iter().step_by(3).cloned().collect();
+        rig.snap.social.set(social);
+        rig.turns_for(true, Duration::from_millis(400));
+    };
+    publish(&mut rig, sample_heatmap(&friend, Period::Days90, now));
+    let snap = rig.snap.clone();
+    rig.panels.open_sheet(Sheet::Social, social_sheet::TITLE, &snap);
+    rig.panels.social.open = SocialKey::Person(super::super::panels::share_sheet::person_key(&friend));
+    let ready = rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
+    out.ev("social", serde_json::json!({"ready": ready, "strip": social_sheet::head_strip(&rig.panels.facts).map(|(r, c, cell)| ([r.min.x, r.min.y, r.width(), r.height()], c, cell))}));
+    rig.turns_for(true, Duration::from_millis(1200));
+    if let Some((r, _, _)) = social_sheet::head_strip(&rig.panels.facts) {
+        let at = on_screen(&rig, r.center().x, r.center().y);
+        point(&mut rig, at);
+    }
+    rig.still("1-social-activity-in-head-row-pointed");
+
+    // 2) The activity opened, the conversation scrolled into it with the real wheel, then another period chosen.
+    act(&mut rig, Action::SocialHeatmapToggle);
+    let talk = on_screen(&rig, 760.0, 380.0);
+    point(&mut rig, talk);
+    rig.still("2-activity-open");
+    scroll_while_turning(&mut rig, vec![-1, -1], Duration::from_millis(250));
+    let before = rig.panels.facts.gallery_scroll;
+    out.ev("activity_scrolled", serde_json::json!({"scroll": before, "state": rig.scroll_state()}));
+    rig.still("3-activity-scrolled");
+    let mut seen = Vec::new();
+    act(&mut rig, Action::SocialHeatmapPeriod(Period::Days30));
+    seen.push(("pressed", rig.panels.facts.gallery_scroll));
+    publish(&mut rig, PresenceHeatmap { person: friend.clone(), period: Period::Days30, loading: true, ..Default::default() });
+    seen.push(("loading", rig.panels.facts.gallery_scroll));
+    rig.still("4-period-loading");
+    rig.turns_for(true, Duration::from_millis(700));
+    publish(&mut rig, sample_heatmap(&friend, Period::Days30, now));
+    rig.turns_for(true, Duration::from_millis(800));
+    seen.push(("read", rig.panels.facts.gallery_scroll));
+    rig.still("5-period-30-days");
+    out.ev("period_changed", serde_json::json!({"before": before, "seen": seen, "max": social_sheet::talk_max(&rig.panels.facts), "period": rig.panels.facts.social.heatmap.as_ref().map(|h| format!("{:?} loading {}", h.period, h.loading))}));
+    act(&mut rig, Action::SocialHeatmapToggle);
+
+    // 3) Only friends with N4N0, on then off.
+    act(&mut rig, Action::SocialWithN4n0);
+    rig.turns_for(true, Duration::from_millis(600));
+    out.ev("only_n4n0_on", serde_json::json!({"on": rig.panels.facts.social.with_n4n0, "eligible": friends.iter().step_by(3).count()}));
+    rig.still("6-only-friends-with-n4n0-on");
+    act(&mut rig, Action::SocialWithN4n0);
+    rig.turns_for(true, Duration::from_millis(600));
+    rig.still("7-only-friends-with-n4n0-off");
+
+    // 4) Media: the real listing of a picture folder of VRChat's (the bench's own list let go), its head buttons under the real cursor.
+    let vrchat_pictures = scratch.join("VRChat-pictures");
+    std::fs::create_dir_all(&vrchat_pictures).unwrap();
+    for n in 0..6 {
+        let path = vrchat_pictures.join("2026-12").join(format!("VRChat_2026-12-0{}_20-00-00.000_1280x720.png", n + 1));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image::RgbaImage::from_fn(320, 180, |x, y| image::Rgba([(n * 40) as u8, x as u8, y as u8, 255])).save(&path).unwrap();
+    }
+    let mut settings = (*rig.snap.settings).clone();
+    settings.picture_folders = vec![vrchat_pictures.clone()];
+    rig.snap.settings.set(settings);
+    rig.panels.recents.lister = None;
+    let snap = rig.snap.clone();
+    rig.panels.open_sheet(Sheet::Pictures, super::super::panels::MEDIA, &snap);
+    let listed = rig.turns_until(Duration::from_secs(20), |rig| rig.panels.facts.recent.len() >= 6);
+    rig.turns_for(true, Duration::from_millis(1500));
+    out.ev("media", serde_json::json!({"listed": listed, "tiles": rig.panels.facts.recent.len(), "title": rig.panels.facts.sheet_title}));
+    rig.still("8-media");
+    let head: Vec<(String, egui::Rect)> = super::super::panels::sheet_items(Sheet::Pictures, &rig.panels.facts)
+        .into_iter()
+        .filter(|i| i.rect.top() < super::super::panels::GALLERY_TOP)
+        .map(|i| (format!("{:?}", i.look), i.rect))
+        .collect();
+    for (n, (look, r)) in head.iter().enumerate() {
+        let at = on_screen(&rig, r.center().x, r.center().y);
+        point(&mut rig, at);
+        out.ev("head_pointed", serde_json::json!({"n": n, "look": look}));
+        rig.still(&format!("9-media-head-pointed-{n}"));
+    }
+    // A picture saved by VRChat while Media shows, the view scrolled down a little: how soon it is at the top, and where the view is then.
+    let tiles = on_screen(&rig, 512.0, 360.0);
+    point(&mut rig, tiles);
+    scroll_while_turning(&mut rig, vec![-1], Duration::from_millis(250));
+    let top_before = rig.panels.facts.recent.first().map(|r| r.dir.clone());
+    let scroll_before = rig.panels.facts.gallery_scroll;
+    rig.still("10-media-before-the-new-picture");
+    let path = vrchat_pictures.join("2026-12").join("VRChat_2026-12-11_23-59-00.000_1280x720.png");
+    let saved = Instant::now();
+    image::RgbaImage::from_fn(320, 180, |x, y| image::Rgba([250, x as u8, y as u8, 255])).save(&path).unwrap();
+    let came = rig.turns_until(Duration::from_secs(5), |rig| rig.panels.facts.recent.first().is_some_and(|r| r.dir == path));
+    let after_ms = saved.elapsed().as_millis() as u64;
+    rig.turns_for(true, Duration::from_millis(300));
+    out.ev("new_picture", serde_json::json!({"came": came, "after_ms": after_ms, "top_before": top_before, "scroll_before": scroll_before, "scroll_after": rig.panels.facts.gallery_scroll, "notices": crate::worlds::media_notices()}));
+    rig.still("11-media-after-the-new-picture");
+    // Scrolled back to the top: the new picture first.
+    scroll_while_turning(&mut rig, vec![3], Duration::from_millis(200));
+    rig.still("12-media-top-with-the-new-picture");
+    rig.panels.close_sheet();
+    rig.turns_for(true, Duration::from_millis(800));
+
+    // 5) Now playing on the wing, with a link to copy.
+    rig.facts_fix = Some(|f| {
+        f.music = Some(("Sample Band - Night Drive".into(), true));
+        f.can_copy_playing = true;
+    });
+    rig.turns_for(true, Duration::from_millis(1000));
+    out.ev("wing", serde_json::json!({"ours": rig.ours_visible()}));
+    if let Some(r) = grab([rig.origin.x as i32, rig.origin.y as i32, rig.client.x as i32, rig.client.y as i32]) {
+        save_png(&out.dir.join("13-now-playing-copy-link.png"), &r, rig.client.x as u32, rig.client.y as u32);
+    }
+    rig.facts_fix = None;
+    rig.turns_for(false, Duration::from_millis(600));
+    rec.stop.store(true, Ordering::Relaxed);
+    recorder.join().unwrap();
 }

@@ -28,7 +28,7 @@ fn instant(s: &str) -> OffsetDateTime {
 fn a_new_event_starts_as_the_website_s() {
     let f = fixture();
     let offset = UtcOffset::from_whole_seconds(f["offset"].as_i64().unwrap() as i32 * 60).unwrap();
-    let form = Form::new(&communities(&f), instant(f["defaults"]["now"].as_str().unwrap()), offset, None);
+    let form = Form::new(&communities(&f), instant(f["defaults"]["now"].as_str().unwrap()), &offset, None);
     assert_eq!(Value::Object(form.data.clone()), f["defaults"]["data"]);
     assert_eq!(Some(form.start.as_str()), f["defaults"]["data"]["startsAt"].as_str());
     assert_eq!(Some(form.end.as_str()), f["defaults"]["data"]["endsAt"].as_str());
@@ -52,9 +52,15 @@ fn the_same_input_sends_the_website_s_request_body() {
     let f = fixture();
     for case in f["bodies"].as_array().unwrap() {
         let form = Form::from_parts(object(&case["data"]), case["start"].as_str().unwrap(), case["end"].as_str().unwrap());
-        assert_eq!(form.event_body(), case["body"], "{}", case["name"]);
+        // One knowing difference: with no extra step the website still sends firstStepTitle, which the server then
+        // gives the VRChat instance over the event's title; the app has no field for it then, so it leaves it out.
+        let mut body = case["body"].clone();
+        if body["steps"].as_array().is_none_or(|s| s.is_empty()) {
+            body.as_object_mut().unwrap().remove("firstStepTitle");
+        }
+        assert_eq!(form.event_body(), body, "{}", case["name"]);
         let request = form.request("22222222-2222-4222-8222-222222222222");
-        assert_eq!(request["data"], case["body"]);
+        assert_eq!(request["data"], body);
         assert_eq!(request["requestId"], "22222222-2222-4222-8222-222222222222");
         assert_eq!(request["confirmedStepRemovals"], serde_json::json!({}));
     }

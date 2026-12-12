@@ -550,6 +550,11 @@ impl State {
             self.hydrate_again.clear();
             self.open = None;
             self.studio = None;
+            // Create event's form was for that VRChat account's group page (Astra 1214 #2); one sending keeps going until
+            // its answer is shown, nothing more.
+            if !self.creator.as_ref().is_some_and(|c| c.busy()) {
+                self.creator = None;
+            }
             self.ledger.clear();
             self.lost.clear();
             self.observed.clear();

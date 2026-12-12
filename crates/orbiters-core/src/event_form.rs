@@ -133,12 +133,89 @@ pub const ACCESS: [&str; 3] = ["members", "plus", "public"];
 pub const TIMINGS: [&str; 3] = ["scheduled", "publish", "manual"];
 pub const CATEGORIES: [&str; 13] = ["arts", "avatars", "dance", "education", "exploration", "film_media", "gaming", "hangout", "music", "other", "performance", "roleplaying", "wellness"];
 
-/// The next 20:00 at least two hours away, in the organiser's time (`nextStartSlot`).
-pub fn next_start_slot(now: OffsetDateTime, offset: UtcOffset) -> OffsetDateTime {
-    let local = now.to_offset(offset);
-    let mut slot = local.replace_time(time::Time::from_hms(20, 0, 0).unwrap());
-    if slot - local < Duration::hours(2) {
-        slot += Duration::days(1);
+/// A time zone's offset at any instant: the computer's ([`SystemZone`], summer and winter time as they apply on each
+/// date) or a fixed one (a [`UtcOffset`], for tests and the website's fixtures).
+pub trait Zone {
+    fn offset_at(&self, utc: OffsetDateTime) -> UtcOffset;
+}
+
+impl Zone for UtcOffset {
+    fn offset_at(&self, _: OffsetDateTime) -> UtcOffset {
+        *self
+    }
+}
+
+/// This computer's time zone, with its rules for every date (not today's offset carried to another season).
+pub struct SystemZone;
+
+impl Zone for SystemZone {
+    /// Windows answers for any instant (its rules for that year); elsewhere `time` refuses in a process with several
+    /// threads, and chrono reads the zone's rules instead.
+    #[cfg(windows)]
+    fn offset_at(&self, utc: OffsetDateTime) -> UtcOffset {
+        UtcOffset::local_offset_at(utc).unwrap_or(UtcOffset::UTC)
+    }
+
+    #[cfg(not(windows))]
+    fn offset_at(&self, utc: OffsetDateTime) -> UtcOffset {
+        use chrono::{Offset, TimeZone};
+        let Some(at) = chrono::DateTime::from_timestamp(utc.unix_timestamp(), 0) else { return UtcOffset::UTC };
+        let seconds = chrono::Local.offset_from_utc_datetime(&at.naive_utc()).fix().local_minus_utc();
+        UtcOffset::from_whole_seconds(seconds).unwrap_or(UtcOffset::UTC)
+    }
+}
+
+/// `t` as the zone shows it: with the offset of its own date.
+pub fn local(zone: &dyn Zone, t: OffsetDateTime) -> OffsetDateTime {
+    t.to_offset(zone.offset_at(t))
+}
+
+/// A date and time picked on a clock of `zone`, as an instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picked {
+    pub at: OffsetDateTime,
+    /// The time picked does not exist that day (the clocks went forward over it): `at` is the first minute after.
+    pub moved: bool,
+}
+
+/// The instant of `date` at `time` on `zone`'s clocks, with that date's offset. A time the clocks skip moves forward to
+/// the first time that exists; a time they show twice (going back) is the first of the two.
+pub fn resolve(zone: &dyn Zone, date: time::Date, time: time::Time) -> Picked {
+    let wall = time::PrimitiveDateTime::new(date, time);
+    let guess = wall.assume_utc();
+    let mut offsets = vec![zone.offset_at(guess - Duration::days(1)), zone.offset_at(guess), zone.offset_at(guess + Duration::days(1))];
+    offsets.sort_by_key(|o| o.whole_seconds());
+    offsets.dedup();
+    let valid = offsets.iter().map(|o| wall.assume_offset(*o)).filter(|t| zone.offset_at(*t) == t.offset()).min();
+    if let Some(at) = valid {
+        return Picked { at, moved: false };
+    }
+    // Skipped: the instant the clocks jumped, found between the two readings of that wall time.
+    let (before, after) = (zone.offset_at(guess - Duration::days(1)), zone.offset_at(guess + Duration::days(1)));
+    let (mut lo, mut hi) = (wall.assume_offset(after).unix_timestamp(), wall.assume_offset(before).unix_timestamp());
+    if lo > hi {
+        std::mem::swap(&mut lo, &mut hi);
+    }
+    let after_at = |s: i64| OffsetDateTime::from_unix_timestamp(s).map(|t| zone.offset_at(t) == after).unwrap_or(true);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if after_at(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let at = OffsetDateTime::from_unix_timestamp(lo).unwrap_or(guess).to_offset(after);
+    Picked { at, moved: true }
+}
+
+/// The next 20:00 at least two hours away, in the organiser's time (`nextStartSlot`), each day with its own offset.
+pub fn next_start_slot(now: OffsetDateTime, zone: &dyn Zone) -> OffsetDateTime {
+    let eight = time::Time::from_hms(20, 0, 0).unwrap();
+    let today = local(zone, now).date();
+    let slot = resolve(zone, today, eight).at;
+    if slot - now < Duration::hours(2) {
+        return resolve(zone, today.next_day().unwrap_or(today), eight).at;
     }
     slot
 }
@@ -182,6 +259,31 @@ pub fn add_minutes(iso_time: &str, minutes: i64) -> String {
     parse(iso_time).map(|t| iso(t + Duration::minutes(minutes))).unwrap_or_default()
 }
 
+/// Text's length as the server and the website count it (JavaScript's `length`: UTF-16 units), after the server's trim.
+pub fn text_len(s: &str) -> usize {
+    s.trim().encode_utf16().count()
+}
+
+/// `s` cut to at most `max` UTF-16 units (the server's count), never inside a character or an emoji (a whole grapheme
+/// goes or stays).
+pub fn clip(s: &str, max: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    if s.encode_utf16().count() <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for g in s.graphemes(true) {
+        let n = g.encode_utf16().count();
+        if used + n > max {
+            break;
+        }
+        used += n;
+        out.push_str(g);
+    }
+    out
+}
+
 /// A field of the form, in the order the website lists its problems (`orderedErrorKeys`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
@@ -199,6 +301,8 @@ pub enum Field {
     AnnouncementChannel,
     AnnouncementMessage,
     AnnouncementImage,
+    /// A role to mention that the Discord server no longer has (as last read): the app's own check, before publishing.
+    AnnouncementMentions,
     OpenMinutesBefore,
 }
 
@@ -219,6 +323,7 @@ impl Field {
             Field::AnnouncementChannel => "announcementChannel".into(),
             Field::AnnouncementMessage => "announcementMessage".into(),
             Field::AnnouncementImage => "announcementImage".into(),
+            Field::AnnouncementMentions => "mentionRoleIds".into(),
             Field::OpenMinutesBefore => "openMinutesBefore".into(),
         }
     }
@@ -226,7 +331,7 @@ impl Field {
     /// The section of "More options" it is in, when it is in one (`sectionOf`).
     pub fn section(&self) -> Option<Section> {
         match self {
-            Field::AnnouncementChannel | Field::AnnouncementMessage | Field::AnnouncementImage => Some(Section::Discord),
+            Field::AnnouncementChannel | Field::AnnouncementMessage | Field::AnnouncementImage | Field::AnnouncementMentions => Some(Section::Discord),
             Field::OpenMinutesBefore => Some(Section::Vrchat),
             _ => None,
         }
@@ -261,6 +366,34 @@ pub mod say {
     pub const WRITE_ANNOUNCEMENT: &str = mark("Write the announcement");
     pub const ANNOUNCEMENT_IMAGE: &str = mark("Add an image or choose another option");
     pub const MINUTES_RANGE: &str = mark("Use 0 to 1,440 minutes");
+    /// The app's own (not the website's): a role chosen that the server no longer has, after its roles were read again.
+    pub const MENTION_ROLES: &str = mark("Remove the roles this server no longer has");
+}
+
+/// Sorts problems in the order the website lists them (`orderedErrorKeys`), a step's by the step's place.
+pub fn order_problems(form: &Form, out: &mut [(Field, &'static str)]) {
+    let steps = form.steps();
+    let step_at = |id: &str| steps.iter().position(|s| s.get("id").and_then(Value::as_str) == Some(id)).unwrap_or(0);
+    let order = |f: &Field| -> (usize, usize) {
+        match f {
+            Field::Title => (0, 0),
+            Field::Description => (1, 0),
+            Field::Start => (2, 0),
+            Field::End => (3, 0),
+            Field::DiscordCommunity => (5, 0),
+            Field::VrchatCommunity => (6, 0),
+            Field::World => (7, 0),
+            Field::StepTitle(id) => (8, step_at(id) * 3),
+            Field::StepWorld(id) => (8, step_at(id) * 3 + 1),
+            Field::StepStart(id) => (8, step_at(id) * 3 + 2),
+            Field::AnnouncementChannel => (9, 0),
+            Field::AnnouncementMessage => (10, 0),
+            Field::AnnouncementImage => (11, 0),
+            Field::AnnouncementMentions => (12, 0),
+            Field::OpenMinutesBefore => (15, 0),
+        }
+    };
+    out.sort_by_key(|(f, _)| order(f));
 }
 
 /// `wrld_` and a UUID, as the website and the server check a world id.
@@ -300,10 +433,11 @@ pub struct Form {
 }
 
 impl Form {
-    /// A new event (`newEventData`): `now` and the organiser's `offset`; `group` (a VRChat group's id) chosen as the VRChat
-    /// group when the member may create events for it, else the first, as on the website.
-    pub fn new(communities: &Communities, now: OffsetDateTime, offset: UtcOffset, group: Option<&str>) -> Self {
-        let start = iso(next_start_slot(now, offset));
+    /// A new event (`newEventData`): `now` and the organiser's time `zone`; `group` (a VRChat group's id) chosen as the
+    /// VRChat group when the member may create events for it, else the first, as on the website.
+    pub fn new(communities: &Communities, now: OffsetDateTime, zone: &dyn Zone, group: Option<&str>) -> Self {
+        let offset = zone.offset_at(now);
+        let start = iso(next_start_slot(now, zone));
         let end = add_minutes(&start, DEFAULT_DURATION);
         let discord = communities.of("discord").next().map(|c| c.id.clone()).unwrap_or_default();
         let vrchat = group
@@ -470,9 +604,10 @@ impl Form {
         }
     }
 
-    /// Minutes before the start typed: a number not whole or out of range stays (to be said), as on the website.
+    /// Minutes before the start typed: whole minutes only (20.5 is said as a problem, never sent as 21); out of range it
+    /// stays, to be said, as on the website.
     pub fn set_minutes(&mut self, typed: &str) {
-        let value = typed.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| json!(v.round() as i64)).unwrap_or(Value::Null);
+        let value = typed.trim().parse::<f64>().ok().filter(|v| v.is_finite() && v.fract() == 0.0 && v.abs() < 1e12).map(|v| json!(v as i64)).unwrap_or(Value::Null);
         self.set("openMinutesBefore", value);
     }
 
@@ -551,27 +686,7 @@ impl Form {
         if self.str("instanceTiming") == "scheduled" && !self.data.get("openMinutesBefore").and_then(Value::as_i64).is_some_and(|m| (0..=1440).contains(&m)) {
             put(Field::OpenMinutesBefore, say::MINUTES_RANGE);
         }
-        let order = |f: &Field| -> (usize, usize) {
-            let steps = self.steps();
-            let step_at = |id: &str| steps.iter().position(|s| s.get("id").and_then(Value::as_str) == Some(id)).unwrap_or(0);
-            match f {
-                Field::Title => (0, 0),
-                Field::Description => (1, 0),
-                Field::Start => (2, 0),
-                Field::End => (3, 0),
-                Field::DiscordCommunity => (5, 0),
-                Field::VrchatCommunity => (6, 0),
-                Field::World => (7, 0),
-                Field::StepTitle(id) => (8, step_at(id) * 3),
-                Field::StepWorld(id) => (8, step_at(id) * 3 + 1),
-                Field::StepStart(id) => (8, step_at(id) * 3 + 2),
-                Field::AnnouncementChannel => (9, 0),
-                Field::AnnouncementMessage => (10, 0),
-                Field::AnnouncementImage => (11, 0),
-                Field::OpenMinutesBefore => (15, 0),
-            }
-        };
-        out.sort_by_key(|(f, _)| order(f));
+        order_problems(self, &mut out);
         out
     }
 
@@ -588,7 +703,10 @@ impl Form {
         let world = self.str("worldId");
         rest.insert("worldId".into(), if world.is_empty() { Value::Null } else { json!(world) });
         rest.insert("openMinutesBefore".into(), json!(minutes));
-        if let Some(Value::String(f)) = first {
+        // Step 1's own name only while there are other steps: alone, the event's instance is named after the event
+        // (its field is not shown then, so nothing hidden is sent).
+        let stepped = self.data.get("steps").and_then(Value::as_array).is_some_and(|s| !s.is_empty());
+        if let Some(Value::String(f)) = first.filter(|_| stepped) {
             if !f.trim().is_empty() {
                 rest.insert("firstStepTitle".into(), json!(f));
             }
@@ -655,6 +773,13 @@ impl crate::account::Api {
         crate::community::answer(self.agent().post(&self.url("community-events")).header("Authorization", &format!("Bearer {token}")).header("Accept-Language", orbiters_i18n::language().tag()).send_json(request)?)
     }
 
+    /// Where the member's own event stands (its status and revision): read back when an answer was lost, before anything
+    /// is sent again.
+    pub fn event_status(&self, token: &str, id: &str) -> anyhow::Result<Saved> {
+        let url = self.url(&format!("community-events/{}/status", uuid_piece(id)?));
+        crate::community::answer(self.agent().get(&url).header("Authorization", &format!("Bearer {token}")).header("Accept-Language", orbiters_i18n::language().tag()).call()?)
+    }
+
     /// Publishes a saved draft: Discord, the VRChat calendar and the group get it.
     pub fn publish_event(&self, token: &str, id: &str, revision: i64) -> anyhow::Result<Saved> {
         let url = self.url(&format!("community-events/{}/publish", uuid_piece(id)?));
@@ -683,9 +808,9 @@ mod tests {
     fn the_group_of_the_page_is_chosen_and_others_fall_back_to_the_first_as_on_the_website() {
         let c = communities();
         let now = at("2026-12-12T10:00:00Z");
-        assert_eq!(Form::new(&c, now, UtcOffset::UTC, Some("grp_bbbbbbbb-0000-4000-8000-000000000002")).str("vrchatCommunityId"), "v2");
-        assert_eq!(Form::new(&c, now, UtcOffset::UTC, Some("grp_unknown")).str("vrchatCommunityId"), "v1");
-        assert_eq!(Form::new(&c, now, UtcOffset::UTC, None).str("vrchatCommunityId"), "v1");
+        assert_eq!(Form::new(&c, now, &UtcOffset::UTC, Some("grp_bbbbbbbb-0000-4000-8000-000000000002")).str("vrchatCommunityId"), "v2");
+        assert_eq!(Form::new(&c, now, &UtcOffset::UTC, Some("grp_unknown")).str("vrchatCommunityId"), "v1");
+        assert_eq!(Form::new(&c, now, &UtcOffset::UTC, None).str("vrchatCommunityId"), "v1");
         // Without a Discord server the website's button is off: no group is offered either.
         let only_vrchat = Communities { items: c.items.iter().filter(|x| x.provider == "vrchat").cloned().collect() };
         assert!(!only_vrchat.can_create());
@@ -696,12 +821,118 @@ mod tests {
     #[test]
     fn the_start_is_the_next_evening_at_least_two_hours_away() {
         let paris = UtcOffset::from_hms(1, 0, 0).unwrap();
-        assert_eq!(iso(next_start_slot(at("2026-12-12T10:00:00Z"), paris)), "2026-12-12T19:00:00.000Z");
-        assert_eq!(iso(next_start_slot(at("2026-12-12T17:30:00Z"), paris)), "2026-12-13T19:00:00.000Z");
+        assert_eq!(iso(next_start_slot(at("2026-12-12T10:00:00Z"), &paris)), "2026-12-12T19:00:00.000Z");
+        assert_eq!(iso(next_start_slot(at("2026-12-12T17:30:00Z"), &paris)), "2026-12-13T19:00:00.000Z");
         assert_eq!(region_for_offset(60), "eu");
         assert_eq!(region_for_offset(-480), "us");
         assert_eq!(region_for_offset(-300), "use");
         assert_eq!(region_for_offset(540), "jp");
+    }
+
+    /// Paris's rules (the EU's): summer time from the last Sunday of March to the last Sunday of October, 01:00 UTC.
+    struct Paris;
+    impl Zone for Paris {
+        fn offset_at(&self, utc: OffsetDateTime) -> UtcOffset {
+            let y = utc.year();
+            let last_sunday = |m: time::Month| {
+                let last = time::Date::from_calendar_date(y, m, m.length(y)).unwrap();
+                last - Duration::days(last.weekday().number_days_from_sunday() as i64)
+            };
+            let one = time::Time::from_hms(1, 0, 0).unwrap();
+            let (on, off) = (last_sunday(time::Month::March).with_time(one).assume_utc(), last_sunday(time::Month::October).with_time(one).assume_utc());
+            UtcOffset::from_hms(if utc >= on && utc < off { 2 } else { 1 }, 0, 0).unwrap()
+        }
+    }
+
+    fn day(y: i32, m: u8, d: u8) -> time::Date {
+        time::Date::from_calendar_date(y, time::Month::try_from(m).unwrap(), d).unwrap()
+    }
+
+    fn hm(h: u8, m: u8) -> time::Time {
+        time::Time::from_hms(h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn a_time_picked_in_another_season_is_that_day_s_local_time() {
+        // In December (winter, +1), 20:00 on 1 July is 18:00 UTC (summer, +2), not 19:00.
+        let july = resolve(&Paris, day(2030, 7, 1), hm(20, 0));
+        assert_eq!((iso(july.at), july.moved), ("2030-07-01T18:00:00.000Z".into(), false));
+        assert_eq!(local(&Paris, july.at).hour(), 20, "shown at the hour picked");
+        // In summer, 20:00 on 15 January is 19:00 UTC.
+        let january = resolve(&Paris, day(2031, 1, 15), hm(20, 0));
+        assert_eq!(iso(january.at), "2031-01-15T19:00:00.000Z");
+        assert_eq!(local(&Paris, january.at).hour(), 20);
+        // The default start, on the evening the clocks go forward: 20:00 that day is 18:00 UTC.
+        assert_eq!(iso(next_start_slot(at("2030-03-30T19:30:00Z"), &Paris)), "2030-03-31T18:00:00.000Z");
+        assert_eq!(iso(next_start_slot(at("2030-10-26T19:30:00Z"), &Paris)), "2030-10-27T19:00:00.000Z");
+        let c = communities();
+        let form = Form::new(&c, at("2030-03-30T19:30:00Z"), &Paris, None);
+        assert_eq!(form.start, "2030-03-31T18:00:00.000Z");
+        assert_eq!(form.end, "2030-03-31T20:00:00.000Z", "two hours later, whatever the offset");
+    }
+
+    #[test]
+    fn a_skipped_time_moves_to_the_next_minute_that_exists_and_a_doubled_one_takes_the_first() {
+        // 31 March 2030: 02:00 to 02:59 never happen in Paris.
+        let skipped = resolve(&Paris, day(2030, 3, 31), hm(2, 30));
+        assert!(skipped.moved);
+        assert_eq!(iso(skipped.at), "2030-03-31T01:00:00.000Z");
+        assert_eq!((local(&Paris, skipped.at).hour(), local(&Paris, skipped.at).minute()), (3, 0));
+        // 27 October 2030: 02:00 to 02:59 happen twice; the first (still summer time) is taken.
+        let twice = resolve(&Paris, day(2030, 10, 27), hm(2, 30));
+        assert_eq!((iso(twice.at), twice.moved), ("2030-10-27T00:30:00.000Z".into(), false));
+        let after = resolve(&Paris, day(2030, 10, 27), hm(3, 30));
+        assert_eq!(iso(after.at), "2030-10-27T02:30:00.000Z");
+        // A fixed zone has nothing to resolve.
+        assert_eq!(iso(resolve(&UtcOffset::UTC, day(2030, 3, 31), hm(2, 30)).at), "2030-03-31T02:30:00.000Z");
+    }
+
+    #[test]
+    fn a_span_across_a_change_keeps_its_length_when_the_start_moves() {
+        // Saturday 20:00 (winter) to Sunday 20:00 (summer): 23 hours elapse.
+        let start = resolve(&Paris, day(2030, 3, 30), hm(20, 0)).at;
+        let end = resolve(&Paris, day(2030, 3, 31), hm(20, 0)).at;
+        let mut form = Form::from_parts(Map::new(), &iso(start), &iso(end));
+        assert_eq!(form.length(), 23 * 60);
+        // Moved a day earlier, the same 23 hours: it now ends at 19:00 on Saturday, before the change.
+        form.move_start(&iso(resolve(&Paris, day(2030, 3, 29), hm(20, 0)).at));
+        assert_eq!(form.length(), 23 * 60);
+        let ends = local(&Paris, parse(&form.end).unwrap());
+        assert_eq!((ends.day(), ends.hour(), ends.offset().whole_hours()), (30, 19, 1));
+        // And autumn's: Saturday 20:00 (summer) to Sunday 20:00 (winter) is 25 hours.
+        let (s, e) = (resolve(&Paris, day(2030, 10, 26), hm(20, 0)).at, resolve(&Paris, day(2030, 10, 27), hm(20, 0)).at);
+        assert_eq!((e - s).whole_hours(), 25);
+    }
+
+    #[test]
+    fn opening_minutes_are_whole_and_step_one_s_name_goes_with_the_other_steps() {
+        let c = communities();
+        let mut form = Form::new(&c, at("2030-01-10T10:00:00Z"), &UtcOffset::UTC, None);
+        form.set_minutes("20.5");
+        assert_eq!(form.data["openMinutesBefore"], Value::Null);
+        assert!(form.problems(at("2030-01-10T10:00:00Z")).iter().any(|(f, m)| *f == Field::OpenMinutesBefore && *m == say::MINUTES_RANGE));
+        form.set_minutes(" 20 ");
+        assert_eq!(form.data["openMinutesBefore"], json!(20));
+        form.set_minutes("1e3");
+        assert_eq!(form.data["openMinutesBefore"], json!(1000));
+        // Step 1 named, a second step added, then removed: the name is not sent with no other step.
+        let id = form.add_step("33333333-3333-4333-8333-333333333333".into()).unwrap();
+        form.set_first_step_title("Warm-up");
+        assert_eq!(form.event_body()["firstStepTitle"], json!("Warm-up"));
+        form.remove_step(&id);
+        assert!(form.event_body().get("firstStepTitle").is_none());
+    }
+
+    #[test]
+    fn lengths_are_counted_as_the_server_counts_them() {
+        let rocket = format!("{}\u{1F680}", "a".repeat(63));
+        assert_eq!((rocket.chars().count(), text_len(&rocket)), (64, 65));
+        assert_eq!(clip(&rocket, TITLE_MAX), "a".repeat(63), "the emoji goes whole, never half");
+        let flag = format!("{}\u{1F1EB}\u{1F1F7}", "a".repeat(60));
+        assert_eq!(clip(&flag, TITLE_MAX), flag, "64 units fit");
+        assert_eq!(clip(&format!("{flag}b"), TITLE_MAX), flag);
+        assert_eq!(clip(&format!("{}\u{1F1EB}\u{1F1F7}", "a".repeat(61)), TITLE_MAX), "a".repeat(61), "a flag is never split");
+        assert_eq!(text_len("  abc  "), 3, "after the server's trim");
     }
 
     #[test]

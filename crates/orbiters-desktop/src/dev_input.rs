@@ -44,7 +44,8 @@ struct Feed {
 
 fn file() -> Option<&'static PathBuf> {
     static FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
-    FILE.get_or_init(|| std::env::var_os(VARIABLE).map(PathBuf::from)).as_ref()
+    // Never in the release build people run (Astra 1214): a development build or a harness's sandboxed process only.
+    FILE.get_or_init(|| std::env::var_os(VARIABLE).filter(|_| orbiters_home::developer_switches()).map(PathBuf::from)).as_ref()
 }
 
 fn feed() -> &'static Mutex<Feed> {

@@ -789,7 +789,7 @@ fn do_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, scope: &crate::co
         }
         Act::CreateEvent(origin) => {
             let group = state.open.as_ref().map(|o| o.id.clone());
-            if let (None, Some(group), Some(c)) = (&state.creator, group, state.create_access.communities()) {
+            if let (true, Some(group), Some(c)) = (crate::pages::event_create::may_open(&state.creator), group, state.create_access.communities()) {
                 state.creator = Some(crate::pages::event_create::Creator::new(origin, server_of(cx), c.clone(), Some(&group)));
             }
         }
@@ -948,7 +948,7 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
     let creates = state.open.as_ref().is_some_and(|o| state.create_access.offers(Some(&o.id)));
     let mut text_w = w - tx + hero.left();
     if creates {
-        let b = widgets::Button::new(tr("Create event")).icon(icons::PLUS).variant(widgets::Variant::Primary).enabled(state.creator.is_none()).id_salt("group-create-event");
+        let b = widgets::Button::new(tr("Create event")).icon(icons::PLUS).variant(widgets::Variant::Primary).enabled(crate::pages::event_create::may_open(&state.creator)).id_salt("group-create-event");
         let bw = b.desired_width(ui);
         let at = Rect::from_min_size(pos2(hero.right() - bw, banner.bottom() + 14.0), vec2(bw, 40.0));
         text_w = (at.left() - 16.0 - tx).max(80.0);

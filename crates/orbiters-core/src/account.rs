@@ -69,10 +69,11 @@ fn follow_in(chosen: &std::sync::atomic::AtomicU8, development: bool) -> bool {
 
 /// The development API: the server on this machine at port 4100 or, for a developer testing a server branch beside it,
 /// another port of this machine named by `ORBITERS_DEV_API` (`http://127.0.0.1:<port>/` only: a development credential never
-/// leaves this machine). Production is never moved.
+/// leaves this machine), and only in a development build or a harness's sandboxed process ([`orbiters_home::developer_switches`]).
+/// Production is never moved.
 fn development_api() -> &'static str {
     static API: OnceLock<&'static str> = OnceLock::new();
-    API.get_or_init(|| std::env::var("ORBITERS_DEV_API").ok().and_then(|v| loopback_api(&v)).map(|s| &*Box::leak(s.into_boxed_str())).unwrap_or("http://127.0.0.1:4100/"))
+    API.get_or_init(|| std::env::var("ORBITERS_DEV_API").ok().filter(|_| orbiters_home::developer_switches()).and_then(|v| loopback_api(&v)).map(|s| &*Box::leak(s.into_boxed_str())).unwrap_or("http://127.0.0.1:4100/"))
 }
 
 fn loopback_api(v: &str) -> Option<String> {

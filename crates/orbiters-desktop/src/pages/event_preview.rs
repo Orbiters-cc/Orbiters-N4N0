@@ -17,7 +17,7 @@ use orbiters_ui::{fonts, svg_glyph, widgets};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use time::{OffsetDateTime, UtcOffset};
+use time::OffsetDateTime;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Platform {
@@ -33,7 +33,8 @@ pub struct Look<'a> {
     pub channels: Option<&'a Channels>,
     pub worlds: &'a HashMap<String, World>,
     pub now: OffsetDateTime,
-    pub offset: UtcOffset,
+    /// This computer's time zone: every instant shown with its own date's offset.
+    pub zone: &'a dyn ef::Zone,
 }
 
 // Discord's glyphs (`DiscordEventIcons.jsx`) and VRChat's day chevron.
@@ -166,7 +167,7 @@ fn round_picture(ui: &Ui, rect: Rect, texture: Option<TextureHandle>) -> bool {
 }
 
 fn shield(ui: &Ui) -> TextureHandle {
-    let id = egui::Id::new("event-preview-shield");
+    let id = egui::Id::unique("event-preview-shield");
     if let Some(t) = ui.ctx().data_mut(|d| d.get_temp::<TextureHandle>(id)) {
         return t;
     }
@@ -194,8 +195,8 @@ fn bot_picture(ui: &Ui, look: &Look, pictures: &mut Option<Pictures>) -> Texture
 // Discord.
 
 /// Discord's start label: "Today at 4:00 AM", "Tomorrow at 4:00 AM", else "Sat Oct 10th · 4:00 AM" (`discordEventTime`).
-pub fn discord_event_time(start: OffsetDateTime, now: OffsetDateTime, offset: UtcOffset) -> String {
-    let (date, today) = (start.to_offset(offset), now.to_offset(offset).date());
+pub fn discord_event_time(start: OffsetDateTime, now: OffsetDateTime, zone: &dyn ef::Zone) -> String {
+    let (date, today) = (ef::local(zone, start), ef::local(zone, now).date());
     let time = clock_12(date);
     if date.date() == today {
         return format!("Today at {time}"); // i18n: not shown (Discord's English client, mirrored)
@@ -279,6 +280,8 @@ pub struct Step {
     pub starts_at: Option<OffsetDateTime>,
     pub world_id: String,
     pub invites: bool,
+    /// The event's own first step (the tests read it; the previews tell it by its place).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub main: bool,
 }
 
@@ -319,7 +322,7 @@ fn discord_event(ui: &mut Ui, look: &Look, pictures: &mut Option<Pictures>) {
     let text_w = w - 2.0 * pad - 2.0 - 2.0 * body_pad;
     let start = ef::parse(&look.form.start);
     let when = match start {
-        Some(s) => discord_event_time(s, look.now, look.offset),
+        Some(s) => discord_event_time(s, look.now, look.zone),
         None => "Time chosen after the vote".into(), // i18n: not shown (Discord's card, mirrored)
     };
     let count = sans(ui, "1", 12.0, 700.0, hex(0xd6ddf6), 16.0, f32::INFINITY, 1);
@@ -506,7 +509,7 @@ fn announcement(ui: &mut Ui, look: &Look, pictures: &mut Option<Pictures>) {
         if steps.len() > 1 {
             for s in &steps {
                 let dt = sans(col, &s.title, 13.0, 600.0, hex(0xf2f3f5), 18.0, inner, 0);
-                let when = s.starts_at.map(|t| clock_12(t.to_offset(look.offset))).unwrap_or_else(|| "Organizer starts this step".into()); // i18n: not shown (the bot's English post, mirrored)
+                let when = s.starts_at.map(|t| clock_12(ef::local(look.zone, t))).unwrap_or_else(|| "Organizer starts this step".into()); // i18n: not shown (the bot's English post, mirrored)
                 let mut job = Txt::new(format!("{when} · "), 13.0).color(hex(0xdbdee1)).line_height(18.0).job(inner);
                 job.append("World", 0.0, Txt::new("World", 13.0).color(hex(0x00a8fc)).line_height(18.0).format()); // i18n: not shown (the bot's English post, mirrored)
                 fields.push((dt, col.painter().layout_job(job)));
@@ -568,7 +571,7 @@ fn invites(ui: &mut Ui, look: &Look, pictures: &mut Option<Pictures>) {
             };
             let g_name = sans(col, &name, 15.0, 600.0, color, 22.0, text_w, 0);
             let line1 = sans(col, &if several { format!("{title} · {}", s.title) } else { title.clone() }, 13.0, 400.0, hex(0xdbdee1), 18.0, text_w, 0);
-            let when = s.starts_at.map(|t| long_time(t.to_offset(look.offset))).unwrap_or_else(|| "The organizer starts this step".into()); // i18n: not shown (the bot's English post, mirrored)
+            let when = s.starts_at.map(|t| long_time(ef::local(look.zone, t))).unwrap_or_else(|| "The organizer starts this step".into()); // i18n: not shown (the bot's English post, mirrored)
             let line2 = sans(col, &when, 13.0, 400.0, hex(0xdbdee1), 18.0, text_w, 0);
             let text_h = g_name.size().y + line1.size().y + line2.size().y;
             let h = 8.0 + text_h.max(if texture.is_some() { 68.0 } else { 0.0 }) + 12.0;
@@ -622,7 +625,7 @@ pub fn vrchat_category(key: &str) -> &'static str {
 /// The group's card in VRChat's calendar, under its day (`EventVrchatPreview`).
 fn vrchat(ui: &mut Ui, look: &Look, pictures: &mut Option<Pictures>) {
     let w = ui.available_width();
-    let start = ef::parse(&look.form.start).map(|t| t.to_offset(look.offset));
+    let start = ef::parse(&look.form.start).map(|t| ef::local(look.zone, t));
     let day_text = start.map(|t| format!("{} {}, {}", month_name(t.month()), t.day(), t.year())).unwrap_or_else(|| "Date to be decided".into()); // i18n: not shown (VRChat's calendar, mirrored)
     // VRChat's 38 px day, made smaller when the column is narrower than its line (the website's runs past its panel).
     let mut day = nunito(ui, &day_text, 38.0, 900.0, Color32::WHITE, 1.0, 47.5, f32::INFINITY);
@@ -685,12 +688,28 @@ mod tests {
     fn discord_says_today_tomorrow_or_the_day_as_its_client_does() {
         let now = datetime!(2026-12-12 10:00 UTC);
         let paris = offset!(+1);
-        assert_eq!(discord_event_time(datetime!(2026-12-12 19:00 UTC), now, paris), "Today at 8:00 PM");
-        assert_eq!(discord_event_time(datetime!(2026-12-13 11:30 UTC), now, paris), "Tomorrow at 12:30 PM");
-        assert_eq!(discord_event_time(datetime!(2026-12-21 23:05 UTC), now, paris), "Tue Dec 22nd · 12:05 AM");
-        assert_eq!(discord_event_time(datetime!(2027-01-11 08:00 UTC), now, paris), "Mon Jan 11th · 9:00 AM");
+        assert_eq!(discord_event_time(datetime!(2026-12-12 19:00 UTC), now, &paris), "Today at 8:00 PM");
+        assert_eq!(discord_event_time(datetime!(2026-12-13 11:30 UTC), now, &paris), "Tomorrow at 12:30 PM");
+        assert_eq!(discord_event_time(datetime!(2026-12-21 23:05 UTC), now, &paris), "Tue Dec 22nd · 12:05 AM");
+        assert_eq!(discord_event_time(datetime!(2027-01-11 08:00 UTC), now, &paris), "Mon Jan 11th · 9:00 AM");
         assert_eq!(long_time(datetime!(2026-12-12 20:00 +1)), "December 12, 2026 at 8:00 PM");
         assert_eq!(clock_12(datetime!(2026-12-12 00:05 UTC)), "12:05 AM");
+    }
+
+    /// Astra 1214 #3: from December, a July evening shows at the hour picked (its summer offset), on Discord's card too.
+    #[test]
+    fn an_evening_in_another_season_shows_at_its_own_hour() {
+        struct Paris;
+        impl ef::Zone for Paris {
+            fn offset_at(&self, utc: OffsetDateTime) -> time::UtcOffset {
+                let summer = utc >= datetime!(2027-03-28 01:00 UTC) && utc < datetime!(2027-10-31 01:00 UTC);
+                if summer { offset!(+2) } else { offset!(+1) }
+            }
+        }
+        let now = datetime!(2026-12-12 10:00 UTC);
+        let july = ef::resolve(&Paris, time::macros::date!(2027 - 07 - 01), time::macros::time!(20:00)).at;
+        assert_eq!(discord_event_time(july, now, &Paris), "Thu Jul 1st · 8:00 PM");
+        assert_eq!(long_time(ef::local(&Paris, july)), "July 1, 2027 at 8:00 PM");
     }
 
     #[test]

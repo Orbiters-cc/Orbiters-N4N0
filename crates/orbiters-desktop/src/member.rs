@@ -21,6 +21,9 @@ pub struct MemberRequest {
     pub content_type: Option<String>,
     #[serde(default)]
     pub accept: Option<String>,
+    /// The app's language (`Accept-Language`), for the words of the answer.
+    #[serde(default)]
+    pub language: Option<String>,
     #[serde(default, with = "bytes")]
     pub body: Vec<u8>,
 }
@@ -122,8 +125,8 @@ pub fn prefix(server: Server) -> &'static str {
 
 impl Relay for Member {
     fn send(&self, asked: Asked) -> Result<Answered, String> {
-        let Asked { method, path, content_type, accept, body } = asked;
-        let request = MemberRequest { development: self.server == Server::Development, method, path, content_type, accept, body };
+        let Asked { method, path, content_type, accept, language, body } = asked;
+        let request = MemberRequest { development: self.server == Server::Development, method, path, content_type, accept, language, body };
         let a = self.ctl.member_request(self.epoch, request)?;
         Ok(Answered { status: a.status, content_type: a.content_type, retry_after: a.retry_after, body: a.body, file: a.file })
     }
@@ -170,7 +173,7 @@ mod tests {
     fn only_the_apis_own_addresses_are_asked() {
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         ctl.sign_in_for_test("1");
-        let request = |method: &str, path: &str, development: bool| MemberRequest { development, method: method.into(), path: path.into(), content_type: None, accept: None, body: Vec::new() };
+        let request = |method: &str, path: &str, development: bool| MemberRequest { development, method: method.into(), path: path.into(), content_type: None, accept: None, language: None, body: Vec::new() };
         let development = Server::current() == Server::Development;
         for bad in [
             request("GET", "https://evil.example/", development),

@@ -622,6 +622,11 @@ pub const PAD_X: f32 = 32.0;
 
 pub use crate::words::{local_clock, local_span, local_time, local_time_unix, offset};
 
+/// `t` on this computer's clocks with its own date's offset (summer or winter time as it is that day, not today's).
+pub fn zoned(t: time::OffsetDateTime) -> time::OffsetDateTime {
+    orbiters_core::event_form::local(&orbiters_core::event_form::SystemZone, t)
+}
+
 /// "5 min ago" for the moment `epoch` at `now` (Unix seconds; `orbiters_ui::format::relative_time`), and a frame asked
 /// for when that would read otherwise: the pages draw only when something changed, and this text changes by the clock
 /// alone. For text on screen: ask it for the rows in view.

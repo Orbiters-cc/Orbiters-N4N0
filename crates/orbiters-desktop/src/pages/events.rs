@@ -49,8 +49,9 @@ fn unix(iso: Option<&str>) -> Option<i64> {
 
 use super::offset;
 
+/// With the offset of its own date: an event in July shows its summer time, read in December too.
 fn local(t: OffsetDateTime) -> OffsetDateTime {
-    t.to_offset(offset())
+    super::zoned(t)
 }
 
 const MONTHS: [&str; 12] = [mark("Jan"), mark("Feb"), mark("Mar"), mark("Apr"), mark("May"), mark("Jun"), mark("Jul"), mark("Aug"), mark("Sep"), mark("Oct"), mark("Nov"), mark("Dec")];
@@ -1721,7 +1722,7 @@ impl State {
 
     /// An event's or a picture's window is open (`crate::window_rest`).
     pub fn holds(&self) -> bool {
-        self.window.is_some() || self.picture.is_some() || self.creator.is_some()
+        self.window.is_some() || self.picture.is_some() || super::event_create::shown(&self.creator)
     }
 
     fn busy_now(&self) -> bool {
@@ -1988,7 +1989,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let creates = state.create_access.offers(None);
     let mut actions = Vec::new();
     if creates {
-        actions.push(super::header::Action::new("create", tr("Create event"), icons::PLUS).primary().lead().enabled(state.creator.is_none()));
+        actions.push(super::header::Action::new("create", tr("Create event"), icons::PLUS).primary().lead().enabled(super::event_create::may_open(&state.creator)));
     }
     actions.push(
         super::header::Action::new("refresh", tr("Refresh"), icons::ARROW_CLOCKWISE)
@@ -2018,7 +2019,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
     // The open window's card sits under it (hidden while it is out, back as it lands).
     let open_id = state.window.as_ref().map(|w| (w.id.clone(), w.card_shown()));
-    let modal = state.window.is_some() || state.picture.is_some() || state.creator.is_some();
+    let modal = state.window.is_some() || state.picture.is_some() || super::event_create::shown(&state.creator);
     let from = orbiters_ui::blur::next_shape(ui);
     let mut gu = ui.new_child(UiBuilder::new().max_rect(page).id_salt("events-grid"));
     let mut clicked: Option<(Listed, Rect, f32)> = None;
@@ -2145,8 +2146,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         Some("refresh") if state.fixture.is_none() => {
             state.fetch(&ctx, server, false);
             state.force = true;
+            // Who may create events is read again too (a community connected or taken away since).
+            state.create_access.invalidate();
         }
-        Some("create") if state.creator.is_none() => {
+        Some("create") if super::event_create::may_open(&state.creator) => {
             if let Some(c) = state.create_access.communities() {
                 state.creator = Some(super::event_create::Creator::new(placed.actions[0], server, c.clone(), None));
             }
@@ -2156,7 +2159,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if let Some(creator) = state.creator.as_mut() {
         if creator.show(&ctx, cx) {
             // Published: it is among the upcoming events now.
-            let published = matches!(creator.outcome, Some(super::event_create::Outcome::Published(_)));
+            let published = matches!(creator.outcome(), Some(super::event_create::Outcome::Published(_)));
             state.creator = None;
             if published && state.fixture.is_none() {
                 state.fetch(&ctx, server, false);

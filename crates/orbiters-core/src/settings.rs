@@ -539,8 +539,13 @@ pub struct OrbitSettings {
     pub camera_pattern: bool,
     /// Reposition on grab (b1209): a grip that picks VRChat's camera up re-aligns the tools on it, once VRChat's own camera poses or the
     /// avatar's marks show the camera going with that hand; any other grip moves nothing. A new name: rel5's test opt-in
-    /// (`camera_auto_reposition`) is not read back.
+    /// (`camera_auto_reposition`) is not read back. On by default since batch 1213 (the owner: "enables the reposition when grabbing and
+    /// for a few seconds after dropping the camera by default ... when the user have N4N0 on their avatar"); it acts only on an avatar
+    /// with N4N0's camera marks.
     pub camera_grab_reposition: bool,
+    /// The default of [`OrbitSettings::camera_grab_reposition`] when these were saved: a file from while it was off by default (no such
+    /// field) takes today's, on, once (`migrate_fields`); turned off after that, it stays off.
+    pub camera_grab_reposition_default: bool,
     /// What shows around the person, or small in the room, stays in VRChat's world as the player walks, turns, jumps or is moved
     /// there (`overlay::world_motion`; before batch 2026-11-30 only the turning stick turned it). The name is the setting's from then.
     pub immersive_turn: bool,
@@ -698,7 +703,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
+        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
     }
 }
 
@@ -1538,8 +1543,22 @@ fn migrate_fields(value: &mut serde_json::Value) -> bool {
     }
     let rendered = cfg!(target_os = "macos") && saved_on_a_mac(fields) && fields.get_mut("launch").is_some_and(earlier_render_default);
     let held = fields.get_mut("orbit").is_some_and(earlier_wheel_hold);
+    let grab = fields.get_mut("orbit").is_some_and(earlier_grab_reposition);
     let look = fields.get_mut("appearance").is_some_and(earlier_appearance);
-    moved || rendered || held || look
+    moved || rendered || held || grab || look
+}
+
+/// Reposition on grab saved while it was off by default (before batch 1213, no `camera_grab_reposition_default`): today's default, on, once,
+/// whatever was saved then (every file wrote the default's off, chosen or not). From then on the file says the default it was saved under,
+/// and what is turned off stays off.
+fn earlier_grab_reposition(orbit: &mut serde_json::Value) -> bool {
+    let Some(orbit) = orbit.as_object_mut() else { return false };
+    if orbit.contains_key("camera_grab_reposition_default") {
+        return false;
+    }
+    orbit.insert("camera_grab_reposition".into(), true.into());
+    orbit.insert("camera_grab_reposition_default".into(), true.into());
+    true
 }
 
 /// Appearance saved before its version 2 (2026-12-08): every file wrote the whole look, chosen or not. One still at that version's
@@ -1788,10 +1807,34 @@ mod tests {
         assert!(on.orbit.camera_pattern);
         let enabled: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_auto_reposition": true } })).unwrap();
         assert!(serde_json::to_value(enabled.orbit).unwrap().get("camera_auto_reposition").is_none());
-        // Reposition on grab: off unless turned on, and rel5's test opt-in does not turn it on.
-        assert!(!OrbitSettings::default().camera_grab_reposition && !enabled.orbit.camera_grab_reposition && !saved.orbit.camera_grab_reposition);
+        // Reposition on grab: on by default since batch 1213.
+        assert!(OrbitSettings::default().camera_grab_reposition && OrbitSettings::default().camera_grab_reposition_default);
         let grab: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_grab_reposition": true } })).unwrap();
         assert!(grab.orbit.camera_grab_reposition);
+    }
+
+    /// Batch 1213, item 3: Reposition on grab is on by default, and a file saved while it was off by default (every file then wrote
+    /// `"camera_grab_reposition": false`, chosen or not: the owner's own did) takes the new default once; turned off afterwards, it stays off.
+    #[test]
+    fn reposition_on_grab_is_on_by_default_and_an_old_off_takes_it_once() {
+        let migrated = |saved: serde_json::Value| {
+            let mut value = serde_json::json!({ "orbit": saved });
+            let changed = migrate_fields(&mut value);
+            (changed, serde_json::from_value::<Settings>(value).unwrap().orbit)
+        };
+        // The owner's file from nightly.48.
+        let (changed, orbit) = migrated(serde_json::json!({ "camera_grab_reposition": false, "camera_tiles": true }));
+        assert!(changed && orbit.camera_grab_reposition && orbit.camera_grab_reposition_default);
+        // Nothing saved of it at all.
+        let (_, orbit) = migrated(serde_json::json!({}));
+        assert!(orbit.camera_grab_reposition);
+        // Turned off after the new default: kept off, and the file is not changed again.
+        let (changed, orbit) = migrated(serde_json::json!({ "camera_grab_reposition": false, "camera_grab_reposition_default": true }));
+        assert!(!changed && !orbit.camera_grab_reposition);
+        // What today's default writes reads back the same.
+        let today = serde_json::to_value(OrbitSettings::default()).unwrap();
+        let (changed, orbit) = migrated(today);
+        assert!(!changed && orbit == OrbitSettings::default());
     }
 
     #[test]

@@ -4772,6 +4772,10 @@ fn spiral() -> Vec<[f32; 3]> {
 /// A backend that does nothing: the overlay shots press buttons (Calibrate) without touching the app's files.
 pub(crate) struct Still;
 
+/// What the settings' presses asked [`Still`] to save, in order, in tests: a live test reads it back as the service would apply it.
+#[cfg(test)]
+pub(crate) static STILL_PATCHES: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+
 impl crate::backend::Backend for Still {
     fn n4n0(&self, _command: crate::ipc::N4n0Command) {}
 
@@ -4790,7 +4794,10 @@ impl crate::backend::Backend for Still {
     fn pause_capture(&self, _paused: bool) {}
     fn start_test_capture(&self) {}
     fn import_raw_capture(&self, _dir: PathBuf) {}
-    fn patch_settings(&self, _patch: serde_json::Value) {}
+    fn patch_settings(&self, _patch: serde_json::Value) {
+        #[cfg(test)]
+        STILL_PATCHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(_patch);
+    }
     fn trash_session(&self, _dir: PathBuf) {}
     fn clean_up(&self, _trim: Vec<PathBuf>, _delete: Vec<PathBuf>) {}
     fn reconstruct(&self, _dir: PathBuf) {}

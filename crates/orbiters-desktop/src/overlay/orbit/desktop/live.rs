@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, SRCCOPY,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_MENU,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SetCursorPos, SetForegroundWindow,
@@ -121,6 +121,14 @@ fn wheel(notches: i32) {
         Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: (notches * 120) as u32, dwFlags: MOUSEEVENTF_WHEEL, time: 0, dwExtraInfo: 0 } },
     };
     send(&[input]);
+}
+
+/// The left button pressed and let go, wherever the cursor is.
+fn left_click() {
+    let button = |flags| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+    send(&[button(MOUSEEVENTF_LEFTDOWN)]);
+    std::thread::sleep(Duration::from_millis(90));
+    send(&[button(MOUSEEVENTF_LEFTUP)]);
 }
 
 /// VRChat in front (an Alt tap first: Windows lets the program that gave the last input choose the window in front), then its Quick Menu
@@ -342,7 +350,14 @@ impl Rig {
         let cursor = self.point_at.unwrap_or_else(cursor_at);
         let on = hit(&self.panels, pos2(cursor.0 as f32, cursor.1 as f32) - origin.to_vec2());
         self.panels.hover(on);
-        let _ = take_presses();
+        // The presses our windows heard, as the desktop's loop takes them (`press`): what they choose is saved through the backend.
+        for (down, _) in take_presses() {
+            if down {
+                let _ = self.panels.press(&self.snap);
+            } else {
+                self.panels.release();
+            }
+        }
         let notches = WHEEL.swap(0, Ordering::Relaxed);
         if notches != 0 {
             self.panels.wheel(notches as f32 / 120.0);
@@ -391,6 +406,55 @@ impl Rig {
         // SAFETY: a plain query of a live window of this thread.
         unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
         Some([r.left, r.top, r.right - r.left, r.bottom - r.top])
+    }
+
+    /// Where on the screen the open page's target that `wanted` picks is: the middle of the points the panels' own hit testing puts on it.
+    fn point_of(&mut self, wanted: impl Fn(&super::super::panels::Action) -> bool) -> Option<(i32, i32)> {
+        let [x, y, w, h] = self.sheet_rect()?;
+        let (mut sum, mut n) = ((0i64, 0i64), 0i64);
+        for py in (y..y + h).step_by(3) {
+            for px in (x..x + w).step_by(3) {
+                let on = hit(&self.panels, pos2(px as f32, py as f32) - self.origin.to_vec2());
+                self.panels.hover(on);
+                let page = self.panels.takeover.as_ref();
+                if page.and_then(|p| p.hover.and_then(|i| p.items.get(i))).is_some_and(|item| wanted(&item.action)) {
+                    (sum, n) = ((sum.0 + px as i64, sum.1 + py as i64), n + 1);
+                }
+            }
+        }
+        self.panels.hover(None);
+        (n > 0).then(|| ((sum.0 / n) as i32, (sum.1 / n) as i32))
+    }
+
+    /// A press on the page's target that `wanted` picks, as a person gives it: the cursor taken there and the left button clicked (Windows sends it
+    /// to our window under the cursor); when VRChat keeps the cursor in its middle, the panels told the pointer is there and the window's press
+    /// recorded as its procedure records it. What it saved is applied as the service applies it. Whether the cursor was free.
+    fn press_target(&mut self, wanted: impl Fn(&super::super::panels::Action) -> bool) -> Option<bool> {
+        let (cx, cy) = self.point_of(wanted)?;
+        // SAFETY: a plain call.
+        let _ = unsafe { SetCursorPos(cx, cy) };
+        self.turns_for(true, Duration::from_millis(400));
+        let free = cursor_at() == (cx, cy);
+        let _ = crate::screenshot::STILL_PATCHES.lock().map(|mut p| p.clear());
+        if free {
+            left_click();
+        } else {
+            self.point_at = Some((cx, cy));
+            self.turns_for(true, Duration::from_millis(200));
+            let id = self.sheet_hwnd().map_or(0, |h| h.0 as isize);
+            super::record_mouse(true, id);
+            self.turn(true);
+            super::record_mouse(false, id);
+        }
+        self.turns_for(true, Duration::from_millis(400));
+        self.point_at = None;
+        let patches = std::mem::take(&mut *crate::screenshot::STILL_PATCHES.lock().unwrap());
+        for patch in &patches {
+            self.snap.settings = self.snap.settings.patched(patch).0.into();
+        }
+        super::super::panels::set_style(&self.snap.settings.orbit);
+        self.out.ev("pressed", serde_json::json!({"at": [cx, cy], "cursor_free": free, "saved": patches}));
+        Some(free)
     }
 
     fn sheet_ready(&self) -> bool {
@@ -665,8 +729,12 @@ fn live_looks_over_vrchat() {
     rig.turns_for(true, Duration::from_secs(3));
     for rendering in [MenuRendering::Optimized, MenuRendering::BestLook] {
         let look = if rendering == MenuRendering::BestLook { "best" } else { "optimized" };
-        rig.snap.settings.orbit.rendering = rendering;
-        super::super::panels::set_style(&rig.snap.settings.orbit);
+        // Best look is chosen on the Settings page itself, with the mouse (below); Optimized is where a person starts.
+        if rendering == MenuRendering::Optimized {
+            rig.snap.settings.orbit.rendering = rendering;
+            super::super::panels::set_style(&rig.snap.settings.orbit);
+        }
+        assert_eq!(rig.snap.settings.orbit.rendering, rendering, "the look chosen on the Settings page");
         rig.turns_for(true, Duration::from_millis(500));
         for (sheet, title) in [(Sheet::All, "All tools"), (Sheet::Pictures, "Pictures"), (Sheet::Settings, "Settings"), (Sheet::All, "All tools")] {
             let name = format!("{look}-{sheet:?}");
@@ -684,6 +752,31 @@ fn live_looks_over_vrchat() {
             let from = out.t();
             rig.turns_for(true, Duration::from_secs(4));
             out.ev("frame_times", serde_json::json!({"sheet": name, "how": "rest", "times": rig.frame_times(from, out.t())}));
+            if sheet == Sheet::Settings && rendering == MenuRendering::Optimized {
+                use super::super::panels::{Action, Pick};
+                phase(&out, "settings-press-best-look");
+                rec.burst(&out, 3000);
+                let free = rig.press_target(|a| matches!(a, Action::Set(Pick::Rendering(MenuRendering::BestLook))));
+                assert!(free.is_some(), "Best look is on the Settings page");
+                assert_eq!(rig.snap.settings.orbit.rendering, MenuRendering::BestLook, "the press chose Best look");
+                rig.turns_for(true, Duration::from_secs(2));
+                rig.still("settings-pressed-best-look");
+                // Back to Optimized for the rest of this look's round, by the page again.
+                let free = rig.press_target(|a| matches!(a, Action::Set(Pick::Rendering(MenuRendering::Optimized))));
+                assert!(free.is_some() && rig.snap.settings.orbit.rendering == MenuRendering::Optimized, "the press chose Optimized");
+                rig.turns_for(true, Duration::from_secs(1));
+                rig.still("settings-pressed-optimized");
+                phase(&out, "settings-pressed");
+            }
+        }
+        if rendering == MenuRendering::Optimized {
+            // Best look for the next round, chosen on the Settings page with the mouse.
+            use super::super::panels::{Action, Pick};
+            rig.panels.open_sheet(Sheet::Settings, "Settings", &rig.snap);
+            rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
+            rig.turns_for(true, Duration::from_millis(800));
+            let free = rig.press_target(|a| matches!(a, Action::Set(Pick::Rendering(MenuRendering::BestLook))));
+            assert!(free.is_some() && rig.snap.settings.orbit.rendering == MenuRendering::BestLook, "the press chose Best look");
         }
         rig.panels.close_sheet();
         rig.turns_until(Duration::from_secs(3), |r| r.panels.takeover.is_none());

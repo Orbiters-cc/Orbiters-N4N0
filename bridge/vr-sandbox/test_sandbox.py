@@ -68,6 +68,57 @@ class AppComesBackTests(unittest.TestCase):
         self.assertEqual(result['running'],False)
         self.assertEqual(len(launched),2)
 
+class SafeModeTests(unittest.TestCase):
+    """2026-12-12: SteamVR's watchdog aborted vrserver; the next start said "Found saved crash timestamp ... Using safe mode",
+    blocked orbiters_sandbox, and every capture failed "HMD Not Known" (a launch lost)."""
+    BLOCKED=("Sat Dec 12 2026 03:08:16.501 [Warning] - Not loading driver orbiters_sandbox because it was blocked by a previous safe mode event\n"
+             "Sat Dec 12 2026 03:08:16.501 [Error] - Can't load forced driver orbiters_sandbox\n")
+    LOADED="Sat Dec 12 2026 02:09:13.331 [Info] - Loaded server driver orbiters_sandbox (IServerTrackedDeviceProvider_004) from C:\\x\n"
+
+    def test_the_log_says_blocked_loaded_or_not_yet(self):
+        self.assertEqual(sandbox.driver_verdict(self.BLOCKED),'blocked')
+        self.assertEqual(sandbox.driver_verdict(self.LOADED),'loaded')
+        self.assertIsNone(sandbox.driver_verdict('Sat Dec 12 [Info] - starting'))
+
+    def test_the_session_s_settings_turn_safe_mode_off_and_unblock_the_driver(self):
+        config={'steamvr':{'forcedDriver':'orbiters_sandbox'},'driver_orbiters_sandbox':{'blocked_by_safe_mode':True,'enable':True},
+                'driver_pico':{'blocked_by_safe_mode':True}}
+        got=sandbox.unblock_sandbox(config)
+        self.assertEqual(got['driver_orbiters_sandbox'],{'enable':True})
+        self.assertIs(got['steamvr']['enableSafeMode'],False)
+        self.assertEqual(got['steamvr']['forcedDriver'],'orbiters_sandbox')
+        self.assertEqual(got['driver_pico'],{'blocked_by_safe_mode':True})   # the owner's own block is not ours to touch
+
+    def run_start(self,logs):
+        """start_steamvr with each SteamVR start writing the next of `logs` to vrserver.txt."""
+        folder=Path(tempfile.mkdtemp());log=folder/'vrserver.txt';settings=folder/'steamvr.vrsettings'
+        settings.write_text(json.dumps({'driver_orbiters_sandbox':{'blocked_by_safe_mode':True,'enable':True}}))
+        starts=[]
+        def popen(*a,**k):
+            log.write_text(logs[len(starts)]);starts.append(a[0]);return 'proc'
+        s=sandbox.Session.__new__(sandbox.Session)
+        s.eac=type('E',(),{'write':lambda self,*a,**k:None})()
+        with patch.object(sandbox.subprocess,'Popen',popen),patch.object(sandbox,'SETTINGS',settings),\
+             patch.object(sandbox.psutil,'process_iter',lambda *a,**k:[]),patch.object(sandbox.time,'sleep',lambda s:None):
+            try:return s.start_steamvr(log=log,wait_s=5),starts,json.loads(settings.read_text())
+            except RuntimeError as e:return e,starts,json.loads(settings.read_text())
+
+    def test_a_safe_mode_start_is_stopped_unblocked_and_started_once_more(self):
+        got,starts,settings=self.run_start([self.BLOCKED,self.LOADED])
+        self.assertEqual(got,'proc')
+        self.assertEqual(len(starts),2)
+        self.assertEqual(settings['driver_orbiters_sandbox'],{'enable':True})
+
+    def test_a_clean_start_is_started_once(self):
+        got,starts,_=self.run_start([self.LOADED])
+        self.assertEqual((got,len(starts)),('proc',1))
+
+    def test_blocked_twice_says_so_plainly(self):
+        got,starts,_=self.run_start([self.BLOCKED,self.BLOCKED])
+        self.assertIsInstance(got,RuntimeError)
+        self.assertIn("Safe Mode blocked the sandbox driver twice",str(got))
+        self.assertEqual(len(starts),2)
+
 class JournalTests(unittest.TestCase):
     def test_temporary_windows_reader_does_not_abort_the_session(self):
         with tempfile.TemporaryDirectory() as folder:

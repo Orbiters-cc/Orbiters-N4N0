@@ -946,6 +946,21 @@ def service_args(cmdlines):
         if not any(a in args for a in ('--window','--overlay','--orbit-desktop')):return args
     return None
 
+def unblock_sandbox(config):
+    """The session's own steamvr.vrsettings (journalled, the owner's bytes come back at the end): the sandbox driver on and never
+    blocked, and SteamVR's Safe Mode off (`steamvr.enableSafeMode`), so a crash's record cannot block it at the next start."""
+    config.setdefault('steamvr', {})['enableSafeMode'] = False
+    config['driver_orbiters_sandbox'] = {'enable': True}
+    return config
+
+def driver_verdict(text):
+    """The sandbox driver's fate in one SteamVR start's vrserver.txt: 'blocked' (Safe Mode), 'loaded', or None (not yet said)."""
+    if "Can't load forced driver orbiters_sandbox" in text or 'Not loading driver orbiters_sandbox because it was blocked' in text:
+        return 'blocked'
+    if 'Loaded server driver orbiters_sandbox' in text:
+        return 'loaded'
+    return None
+
 INHERIT_APP_S = 1800   # a journal this recent that stopped the person's app, which is not back: its record is carried over
 
 def app_record(found, cmdlines, visible, install, before, now):
@@ -1265,7 +1280,7 @@ class Session:
         # the eye pictures. Disable it only in this journalled test session;
         # restore_contents restores the original settings bytes afterward.
         config.setdefault('dashboard', {})['enableDashboard'] = False
-        config['driver_orbiters_sandbox'] = {'enable': True}
+        unblock_sandbox(config)
         for directory in (RUNTIME/'drivers').iterdir():
             if directory.is_dir():
                 config.setdefault('driver_'+directory.name,{})['enable']=False
@@ -1288,10 +1303,39 @@ class Session:
         self.j['keep_app']=bool(keep_app);atomic_json(JOURNAL,self.j)
         if not keep_app:self.stop_installed_app()
         self.eac.write('session_start', session=identity, render=self.render, keep_app=bool(keep_app))
-        proc = subprocess.Popen([str(RUNTIME/'bin/win64/vrstartup.exe')], creationflags=subprocess.CREATE_NO_WINDOW)
+        proc = self.start_steamvr()
         self.record()
         self.publish()
         return proc
+
+    def start_steamvr(self, log=None, wait_s=60):
+        """SteamVR started, proven to have loaded the sandbox driver from this start's vrserver.txt. Safe Mode (a crash's record:
+        2026-12-12 its watchdog aborted vrserver, the next start blocked `orbiters_sandbox` and every capture failed "HMD Not Known")
+        gets our own SteamVR stopped, the session's settings unblocked, and one more start; twice blocked: a plain error."""
+        log=log or STEAM/'logs/vrserver.txt'
+        for attempt in (1,2):
+            began=time.time()
+            proc=subprocess.Popen([str(RUNTIME/'bin/win64/vrstartup.exe')], creationflags=subprocess.CREATE_NO_WINDOW)
+            verdict=None;end=time.monotonic()+wait_s
+            while verdict is None and time.monotonic()<end:
+                time.sleep(1)
+                try:
+                    if log.stat().st_mtime>=began-1:verdict=driver_verdict(log.read_text(encoding='utf-8',errors='replace'))
+                except OSError:pass
+            self.eac.write('steamvr_driver',attempt=attempt,verdict=verdict)
+            if verdict!='blocked':return proc
+            # Every VR process is ours here: start() refused to begin while any ran.
+            ours=[p for p in psutil.process_iter(['name']) if (p.info['name'] or '').lower() in NAMES-{'vrchat.exe'}]
+            for p in ours:
+                try:p.terminate()
+                except psutil.Error:pass
+            _,alive=psutil.wait_procs(ours,timeout=15)
+            for p in alive:
+                try:p.kill()
+                except psutil.Error:pass
+            atomic_json(SETTINGS,unblock_sandbox(json.loads(SETTINGS.read_text(encoding='utf-8-sig'))))
+        raise RuntimeError("SteamVR's Safe Mode blocked the sandbox driver twice (vrserver.txt: \"Can't load forced driver "
+                           "orbiters_sandbox\"); its settings were unblocked between the two starts. Nothing of the owner's changed.")
 
     def stop_installed_app(self):
         install,previous=installed_app_processes()

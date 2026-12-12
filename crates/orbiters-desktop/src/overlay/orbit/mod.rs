@@ -548,7 +548,8 @@ const MEDIA_POLL: Duration = Duration::from_secs(4);
 /// notices of them ([`crate::worlds::watch_media`]), or a look every few seconds where it gives none.
 #[derive(Default)]
 struct MediaNews {
-    seen: u64,
+    /// The notices so far; none before the first look at them (those before it are of before the page was made: it lists anyway).
+    seen: Option<u64>,
     /// The last notice not yet acted on.
     pending: Option<Instant>,
     polled: Option<Instant>,
@@ -559,8 +560,9 @@ impl MediaNews {
     /// gallery shows (out of it, the news waits for it).
     fn due(&mut self, notices: Option<u64>, in_gallery: bool, now: Instant) -> bool {
         match notices {
-            Some(n) if n != self.seen => {
-                self.seen = n;
+            Some(n) if self.seen.is_none() => self.seen = Some(n),
+            Some(n) if self.seen != Some(n) => {
+                self.seen = Some(n);
                 self.pending = Some(now);
             }
             Some(_) => {}
@@ -746,7 +748,13 @@ impl Recents {
     fn follow(&mut self, version: (u64, u64), sessions: PathBuf, folders: Vec<PathBuf>, videos: Option<PathBuf>) -> bool {
         let mut changed = false;
         if let Some(rx) = &self.rx {
-            if let Ok(mut list) = rx.try_recv() {
+            let fresh = rx.try_recv().ok();
+            if fresh.is_some() {
+                if let Some(took) = self.took_rx.take().and_then(|t| *t.locked()) {
+                    self.took = took;
+                }
+            }
+            if let Some(mut list) = fresh {
                 // What was read already stays.
                 let mut had: HashMap<crate::worlds::Picture, Option<std::sync::Arc<ColorImage>>> = HashMap::new();
                 for i in &self.asked {
@@ -774,9 +782,6 @@ impl Recents {
                 }
                 self.arranged = None;
                 self.rx = None;
-                if let Some(took) = self.took_rx.take().and_then(|t| *t.locked()) {
-                    self.took = took;
-                }
                 changed = true;
             }
         }
@@ -1324,6 +1329,8 @@ pub struct Panels {
     recents: Recents,
     /// What tells the gallery a picture or video was just saved (batch 1213).
     media_news: MediaNews,
+    /// The folders asked to be watched for it, by the settings they come from (VRChat's own settings are read once for them).
+    media_watched: Option<(Vec<PathBuf>, Option<PathBuf>)>,
     pub facts: Facts,
     /// Pixels of picture a placed pixel.
     sharp: f32,
@@ -1599,6 +1606,7 @@ impl Panels {
             open: None,
             recents: Recents::default(),
             media_news: MediaNews::default(),
+            media_watched: None,
             facts: Facts::default(),
             sharp,
             mac: false,
@@ -3334,7 +3342,9 @@ impl Panels {
         let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set, picking)| *filter != self.facts.gallery_filter || set != &self.recents.set || *picking != pick_rule);
         // A picture or video saved: the folders are looked at again and the list read again, once their changes have gone quiet (batch 1213).
         let videos = orbiters_core::here::HERE.video_recording.then(|| snap.settings.video.dir.clone());
-        if in_gallery && self.recents.lister.is_none() {
+        let watch_key = (snap.settings.picture_folders.clone(), videos.clone());
+        if in_gallery && self.recents.lister.is_none() && self.media_watched.as_ref() != Some(&watch_key) {
+            self.media_watched = Some(watch_key);
             let mut watched = orbiters_core::visited::screenshot_dirs_with(&snap.settings.picture_folders);
             watched.extend(videos.clone());
             crate::worlds::watch_media(watched);
@@ -9175,9 +9185,12 @@ mod b1213_media_tests {
     fn a_picture_saved_while_the_page_shows_is_at_its_top_within_a_second_and_a_half() {
         let _one = super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let mut panels = Panels::new(std::sync::Arc::new(crate::screenshot::Still), 2.0, false);
-        let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
-        let vrchat = orbiters_core::paths::pictures_dir().expect("the test's pictures folder").join("VRChat");
+        // A picture folder of its own (an added one, as the settings name them): the test's shared Pictures\VRChat is other tests' (the devices'
+        // pictures count what is in it).
+        let vrchat = std::env::temp_dir().join(format!("orbiters-b1213-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vrchat);
         std::fs::create_dir_all(&vrchat).unwrap();
+        let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings { picture_folders: vec![vrchat.clone()], ..Default::default() }, &[]);
         panels.open = Some(Around::QuickMenu);
         panels.facts.sheet = Some(Sheet::Pictures);
         // The page opens and lists what is there.
@@ -9208,6 +9221,14 @@ mod b1213_media_tests {
         }
         eprintln!("at the top after {:?}", saved.elapsed());
         let _ = std::fs::remove_file(&path);
+        // Nothing of it left running for the tests after it (some count the process's handles).
+        let began = Instant::now();
+        while crate::worlds::picture_scan_running() || panels.recents.rx.is_some() {
+            panels.follow(&snap, 0);
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&vrchat);
     }
 
     /// The library said a capture ended: the list is read again at once, not five seconds after the last time.

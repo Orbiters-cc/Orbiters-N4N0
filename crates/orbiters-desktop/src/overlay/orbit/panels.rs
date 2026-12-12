@@ -10019,6 +10019,52 @@ mod b1213_tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// The owner's picture of the gallery's head, nightly.48: pointed, "3D picture of this world" showed a lit pill inside an accent squircle, two outlines
+    /// at once. Every shape a head button draws over its whole rectangle, at rest, pointed and pressed, is one outline: the same kind, the same corners.
+    #[test]
+    fn a_head_button_draws_one_outline_in_every_state() {
+        fn outlines(zone: Zone, item: &Item, facts: &Facts, hovered: bool, pressed: bool) -> Vec<String> {
+            let ctx = egui::Context::default();
+            orbiters_ui::install(&ctx);
+            let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))), ..Default::default() };
+            ctx.run_ui(input(), |_| {}).textures_delta.clear();
+            orbiters_ui::follow(&ctx);
+            let mut out = ctx.run_ui(input(), |ui| draw(ui.painter(), zone, item, facts, hovered, pressed));
+            out.textures_delta.clear();
+            let whole = |r: Rect| r.width() >= item.rect.width() - 4.0 && r.height() >= item.rect.height() - 4.0 && item.rect.expand(3.0).contains_rect(r);
+            fn walk(shape: &Shape, whole: &dyn Fn(Rect) -> bool, out: &mut Vec<String>) {
+                match shape {
+                    Shape::Vec(list) => list.iter().for_each(|s| walk(s, whole, out)),
+                    Shape::Rect(r) if whole(r.rect) => out.push(format!("rounded rect, corner {}", r.corner_radius.nw)),
+                    Shape::Path(path) if path.closed && whole(path.visual_bounding_rect()) => out.push("squircle".into()),
+                    _ => {}
+                }
+            }
+            let mut found = Vec::new();
+            out.shapes.iter().for_each(|c| walk(&c.shape, &whole, &mut found));
+            found
+        }
+        let base = Facts { n4n0: true, ..Default::default() };
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for desktop in [false, true] {
+            for facts in [base.clone(), Facts { no_kit: true, ..base.clone() }, Facts { countdown: Some(3), picture_mode: Some(PhotoMode::World), ..base.clone() }] {
+                let facts = Facts { sheet: Some(Sheet::Pictures), desktop, ..facts };
+                for item in sheet_items(Sheet::Pictures, &facts).into_iter().filter(|i| i.rect.top() < GALLERY_TOP) {
+                    let mut kinds: Vec<String> = [(false, false), (true, false), (true, true)].into_iter().flat_map(|(h, p)| outlines(Zone::Takeover, &item, &facts, h, p)).collect();
+                    kinds.sort();
+                    kinds.dedup();
+                    checked += 1;
+                    if kinds.len() > 1 {
+                        wrong.push(format!("{:?} ({}): {kinds:?}", item.look, if desktop { "desktop" } else { "headset" }));
+                    }
+                }
+            }
+        }
+        assert!(checked >= 6, "head buttons checked: {checked}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// The owner, nightly.48: the wing's Now playing had YouTube's mark on its Copy link chip, which read as "open YouTube". It is a copy, and a tick once copied.
     #[test]
     fn the_copy_link_chip_shows_a_copy() {

@@ -44,7 +44,7 @@ const ROW_GAP: f32 = 6.0;
 /// list starts under it.
 const FIND_H: f32 = 44.0;
 /// Under the search, its "only friends with N4N0" box (batch 1213): a quiet row, laser-sized.
-const ONLY_H: f32 = 30.0;
+const ONLY_H: f32 = 34.0;
 const PEOPLE_TOP: f32 = LIST_TOP + FIND_H + 4.0 + ONLY_H + 4.0;
 /// A section's header in the list (the window's friends column's: in the game, on the website, offline; a favourite group's).
 const SECTION_H: f32 = 34.0;
@@ -1105,7 +1105,7 @@ fn head_strip_width(columns: usize, cell: f32) -> f32 {
 /// compressed view of the friend activity on the top part of the window between the name and the action buttons"): its place, how many columns of hours its
 /// grid shows (24, or 12 of two hours each where a day's 24 do not fit, or none: its caret alone) and how wide a cell is. The name keeps its room first; the
 /// grid's cells shrink, then pair up, then go, before the name or a button would be crowded.
-pub(super) fn head_strip(facts: &Facts) -> Option<(Rect, usize, f32)> {
+pub fn head_strip(facts: &Facts) -> Option<(Rect, usize, f32)> {
     let f = &facts.social;
     if !has_heatmap(f) || f.heatmap_expanded {
         return None;

@@ -345,6 +345,12 @@ pub fn watch_media(folders: Vec<PathBuf>) {
 /// A walk of the picture folders is running ([`scan_pictures`]; tests wait for it).
 static SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether a walk of the picture folders runs (tests wait for it).
+#[cfg(test)]
+pub fn picture_scan_running() -> bool {
+    SCANNING.load(std::sync::atomic::Ordering::Acquire)
+}
+
 fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) -> bool {
     let file = file.to_path_buf();
     one_at_a_time(&SCANNING, "picture-scan", move || {

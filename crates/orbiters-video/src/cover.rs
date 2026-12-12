@@ -5,7 +5,10 @@
 //! notification, the taskbar, a browser dragged across) is blacked out of the frame where it covers the game, frame by frame.
 //! Kept: the game's own windows and Orbiters - N4N0's (its main window keeps itself out of captures while such a video
 //! records; its panels are what the video is for). Windows that show nothing (hidden, minimized, cloaked, fully transparent)
-//! are not counted.
+//! are not counted, and neither are click-through overlays drawn over games (Discord's, Steam's, the GPU driver's): they
+//! span the whole game, are empty but for what they pop up, and blacking them out would black out the whole video.
+//! Measured 2026-12-12 with Discord running: its overlay window covered VRChat's client area exactly and the video was
+//! black from start to end.
 
 use std::collections::HashMap;
 use windows::core::BOOL;
@@ -14,7 +17,7 @@ use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_
 use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetLayeredWindowAttributes, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 /// A window above the game, as a first-person video with N4N0's menus treats it.
@@ -99,6 +102,9 @@ fn shows_something(hwnd: HWND) -> bool {
         return false;
     }
     let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    if is_game_overlay(style) {
+        return false;
+    }
     if style & WS_EX_LAYERED.0 != 0 {
         let mut alpha = 255u8;
         let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
@@ -107,6 +113,12 @@ fn shows_something(hwnd: HWND) -> bool {
         }
     }
     true
+}
+
+/// A click-through layered window: an overlay drawn over games, which the mouse passes through to the game under it.
+fn is_game_overlay(ex_style: u32) -> bool {
+    let both = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+    ex_style & both == both
 }
 
 fn bounds(hwnd: HWND) -> Option<RECT> {
@@ -162,5 +174,15 @@ mod tests {
         ];
         assert_eq!(masks(game, &above), vec![r(100, 100, 400, 300), r(100, 780, 1380, 820)]);
         assert!(masks(game, &[(r(600, 400, 900, 600), Above::Kept)]).is_empty());
+    }
+
+    /// Discord's overlay (ex style 0x2800a8 as measured) lies over the whole game and the mouse goes through it: not
+    /// counted. A layered window that takes clicks (a chat with a translucent background) and a plain one are.
+    #[test]
+    fn a_click_through_game_overlay_does_not_black_out_the_video() {
+        assert!(is_game_overlay(0x2800a8));
+        assert!(!is_game_overlay(WS_EX_LAYERED.0));
+        assert!(!is_game_overlay(WS_EX_TRANSPARENT.0));
+        assert!(!is_game_overlay(0x100));
     }
 }

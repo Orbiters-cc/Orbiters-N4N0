@@ -12,7 +12,7 @@
 //! Nothing of this history leaves the computer.
 
 use crate::vrchat_accounts::{self, VrcxVariant};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1167,6 +1167,45 @@ pub struct ExternalAll {
     pub owner_observed: Vec<Interval>,
     pub people: Vec<PersonDerived>,
     pub had_any_table: bool,
+    /// A table that is there could not be read whole (a missing column, a busy or damaged file): this read must not
+    /// replace or complete anything.
+    pub incomplete: bool,
+}
+
+/// Whether `db` has the table `name`.
+pub(crate) fn has_table(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", [name], |_| Ok(())).optional().map(|o| o.is_some()) // i18n: not shown (SQL)
+}
+
+/// Runs `sql` (reading `table`), giving each row to `each`. A table that is not there gives no rows; any other failure
+/// sets `incomplete`. Whether the table is there.
+fn each_row<T>(db: &Connection, table: &str, sql: &str, incomplete: &mut bool, map: impl FnMut(&rusqlite::Row) -> rusqlite::Result<T>, mut each: impl FnMut(T)) -> bool {
+    match has_table(db, table) {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(_) => {
+            *incomplete = true;
+            return false;
+        }
+    }
+    let Ok(mut q) = db.prepare(sql) else {
+        *incomplete = true;
+        return true;
+    };
+    let Ok(rows) = q.query_map([], map) else {
+        *incomplete = true;
+        return true;
+    };
+    for row in rows {
+        match row {
+            Ok(v) => each(v),
+            Err(_) => {
+                *incomplete = true;
+                break;
+            }
+        }
+    }
+    true
 }
 
 impl ExternalAll {
@@ -1226,21 +1265,17 @@ pub fn derive_vrcx_all(db: &Connection, account: Option<&str>, prefix: &str, now
     } else {
         format!("SELECT user_id, created_at, type, 0 FROM \"{feed_table}\"") // i18n: not shown (SQL)
     };
-    if let Ok(mut q) = db.prepare(&feed_sql) {
-        res.had_any_table = true;
-        if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?, text_col(r, 2)?, int_col(r, 3)?))) {
-            for (uid, at_str, kind, ms) in rows.flatten() {
-                let Some(at) = recorded_at(&at_str) else { continue };
-                rows_at.push(at);
-                let online = kind.eq_ignore_ascii_case("online");
-                if !online && !kind.eq_ignore_ascii_case("offline") {
-                    continue;
-                }
-                let duration_secs = (!online && ms > 0).then_some(ms / 1000);
-                by_user.entry(uid).or_default().push(PresenceEvent { at, online, duration_secs });
-            }
+    let mut incomplete = false;
+    res.had_any_table |= each_row(db, &feed_table, &feed_sql, &mut incomplete, |r| Ok((text_col(r, 0)?, text_col(r, 1)?, text_col(r, 2)?, int_col(r, 3)?)), |(uid, at_str, kind, ms)| {
+        let Some(at) = recorded_at(&at_str) else { return };
+        rows_at.push(at);
+        let online = kind.eq_ignore_ascii_case("online");
+        if !online && !kind.eq_ignore_ascii_case("offline") {
+            return;
         }
-    }
+        let duration_secs = (!online && ms > 0).then_some(ms / 1000);
+        by_user.entry(uid).or_default().push(PresenceEvent { at, online, duration_secs });
+    });
     // Every person's last row of any kind (a place, a status, an avatar…), and more proof that VRCX ran.
     let mut last_seen: HashMap<String, i64> = HashMap::new();
     for (uid, events) in &by_user {
@@ -1249,16 +1284,15 @@ pub fn derive_vrcx_all(db: &Connection, account: Option<&str>, prefix: &str, now
         }
     }
     for kind in ["gps", "status", "avatar", "bio"] {
-        let sql = format!("SELECT created_at, user_id FROM \"{prefix}_feed_{kind}\""); // i18n: not shown (SQL)
-        let Ok(mut q) = db.prepare(&sql) else { continue };
-        let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?))) else { continue };
-        for (at, user) in rows.flatten() {
-            let Some(at) = recorded_at(&at) else { continue };
+        let table = format!("{prefix}_feed_{kind}");
+        let sql = format!("SELECT created_at, user_id FROM \"{table}\""); // i18n: not shown (SQL)
+        each_row(db, &table, &sql, &mut incomplete, |r| Ok((text_col(r, 0)?, text_col(r, 1)?)), |(at, user)| {
+            let Some(at) = recorded_at(&at) else { return };
             rows_at.push(at);
             if let Some(l) = last_seen.get_mut(&user) {
                 *l = (*l).max(at);
             }
-        }
+        });
     }
     let mut measured_all = Vec::new();
     let mut people: Vec<(String, PersonEvidence)> = Vec::with_capacity(by_user.len());
@@ -1270,45 +1304,39 @@ pub fn derive_vrcx_all(db: &Connection, account: Option<&str>, prefix: &str, now
     if let Some(oid) = owner_row {
         if vrchat_accounts::table_has_column(db, "gamelog_location", "owner_id") {
             let loc_sql = format!("SELECT created_at, time FROM gamelog_location WHERE owner_id = {oid}"); // i18n: not shown (SQL)
-            if let Ok(mut q) = db.prepare(&loc_sql) {
-                res.had_any_table = true;
-                if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, int_col(r, 1)?))) {
-                    for (at_str, ms) in rows.flatten() {
-                        let Some(start) = recorded_at(&at_str) else { continue };
-                        let secs = ms / 1000;
-                        if start <= now && secs >= MIN_SESSION_SECS {
-                            res.owner_sessions.push(Interval::new(start, (start + secs.min(MAX_PAIRED_SESSION_SECS)).min(now)));
-                        }
-                    }
+            let owner_sessions = &mut res.owner_sessions;
+            res.had_any_table |= each_row(db, "gamelog_location", &loc_sql, &mut incomplete, |r| Ok((text_col(r, 0)?, int_col(r, 1)?)), |(at_str, ms)| {
+                let Some(start) = recorded_at(&at_str) else { return };
+                let secs = ms / 1000;
+                if start <= now && secs >= MIN_SESSION_SECS {
+                    owner_sessions.push(Interval::new(start, (start + secs.min(MAX_PAIRED_SESSION_SECS)).min(now)));
                 }
-            }
+            });
         }
         if vrchat_accounts::table_has_column(db, "gamelog_join_leave", "owner_id") {
             let index: HashMap<String, usize> = people.iter().enumerate().map(|(i, (u, _))| (u.clone(), i)).collect();
             let jl_sql = format!(
                 "SELECT user_id, created_at, time FROM gamelog_join_leave WHERE type = 'OnPlayerLeft' AND time > 0 AND owner_id = {oid}" // i18n: not shown (SQL)
             );
-            if let Ok(mut q) = db.prepare(&jl_sql) {
-                if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?, int_col(r, 2)?))) {
-                    for (uid, at_str, ms) in rows.flatten() {
-                        let Some(left) = recorded_at(&at_str) else { continue };
-                        let secs = (ms / 1000).min(MAX_PAIRED_SESSION_SECS);
-                        let end = left.min(now);
-                        if secs < MIN_SESSION_SECS || end <= 0 {
-                            continue;
-                        }
-                        let iv = Interval::new(end - secs, end);
-                        res.owner_sessions.push(iv);
-                        if let Some(&i) = index.get(&uid) {
-                            let ev = &mut people[i].1;
-                            ev.measured.push(iv);
-                            ev.first_seen = Some(ev.first_seen.map_or(iv.start, |f| f.min(iv.start)));
-                        }
-                    }
+            let owner_sessions = &mut res.owner_sessions;
+            each_row(db, "gamelog_join_leave", &jl_sql, &mut incomplete, |r| Ok((text_col(r, 0)?, text_col(r, 1)?, int_col(r, 2)?)), |(uid, at_str, ms)| {
+                let Some(left) = recorded_at(&at_str) else { return };
+                let secs = (ms / 1000).min(MAX_PAIRED_SESSION_SECS);
+                let end = left.min(now);
+                if secs < MIN_SESSION_SECS || end <= 0 {
+                    return;
                 }
-            }
+                let iv = Interval::new(end - secs, end);
+                owner_sessions.push(iv);
+                if let Some(&i) = index.get(&uid) {
+                    let ev = &mut people[i].1;
+                    ev.measured.push(iv);
+                    ev.first_seen = Some(ev.first_seen.map_or(iv.start, |f| f.min(iv.start)));
+                }
+            });
         }
     }
+    res.incomplete = incomplete;
     finish_all(res, rows_at, measured_all, people, now)
 }
 
@@ -1318,20 +1346,17 @@ pub fn derive_vrcnext_all(db: &Connection, now: i64) -> ExternalAll {
     let mut rows_at: Vec<i64> = Vec::new();
     let mut by_user: HashMap<String, Vec<PresenceEvent>> = HashMap::new();
     let mut last_seen: HashMap<String, i64> = HashMap::new();
-    if let Ok(mut q) = db.prepare("SELECT timestamp, friend_id, type FROM friend_events") { // i18n: not shown (SQL)
-        res.had_any_table = true;
-        if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?, text_col(r, 2)?))) {
-            for (at_str, user, kind) in rows.flatten() {
-                let Some(at) = recorded_at(&at_str) else { continue };
-                rows_at.push(at);
-                let l = last_seen.entry(user.clone()).or_insert(at);
-                *l = (*l).max(at);
-                if kind == "friend_online" || kind == "friend_offline" {
-                    by_user.entry(user).or_default().push(PresenceEvent { at, online: kind == "friend_online", duration_secs: None });
-                }
-            }
+    let mut incomplete = false;
+    let sql = "SELECT timestamp, friend_id, type FROM friend_events"; // i18n: not shown (SQL)
+    res.had_any_table |= each_row(db, "friend_events", sql, &mut incomplete, |r| Ok((text_col(r, 0)?, text_col(r, 1)?, text_col(r, 2)?)), |(at_str, user, kind)| {
+        let Some(at) = recorded_at(&at_str) else { return };
+        rows_at.push(at);
+        let l = last_seen.entry(user.clone()).or_insert(at);
+        *l = (*l).max(at);
+        if kind == "friend_online" || kind == "friend_offline" {
+            by_user.entry(user).or_default().push(PresenceEvent { at, online: kind == "friend_online", duration_secs: None });
         }
-    }
+    });
     let people: Vec<(String, PersonEvidence)> = by_user
         .into_iter()
         .map(|(uid, mut events)| {
@@ -1339,19 +1364,17 @@ pub fn derive_vrcnext_all(db: &Connection, now: i64) -> ExternalAll {
             (uid, ev)
         })
         .collect();
-    if let Ok(mut q) = db.prepare("SELECT timestamp, left_at FROM events WHERE type = 'instance_join'") { // i18n: not shown (SQL)
-        res.had_any_table = true;
-        if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?))) {
-            for (start_str, left_str) in rows.flatten() {
-                let Some(start) = recorded_at(&start_str).filter(|&s| s <= now) else { continue };
-                let Some(left) = recorded_at(&left_str).filter(|&l| l > start) else { continue };
-                let end = left.min(start + MAX_PAIRED_SESSION_SECS).min(now);
-                if end - start >= MIN_SESSION_SECS {
-                    res.owner_sessions.push(Interval::new(start, end));
-                }
-            }
+    let sql = "SELECT timestamp, left_at FROM events WHERE type = 'instance_join'"; // i18n: not shown (SQL)
+    let owner_sessions = &mut res.owner_sessions;
+    res.had_any_table |= each_row(db, "events", sql, &mut incomplete, |r| Ok((text_col(r, 0)?, text_col(r, 1)?)), |(start_str, left_str)| {
+        let Some(start) = recorded_at(&start_str).filter(|&s| s <= now) else { return };
+        let Some(left) = recorded_at(&left_str).filter(|&l| l > start) else { return };
+        let end = left.min(start + MAX_PAIRED_SESSION_SECS).min(now);
+        if end - start >= MIN_SESSION_SECS {
+            owner_sessions.push(Interval::new(start, end));
         }
-    }
+    });
+    res.incomplete = incomplete;
     finish_all(res, rows_at, Vec::new(), people, now)
 }
 

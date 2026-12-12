@@ -286,6 +286,99 @@ fn put_avatar(tx: &rusqlite::Transaction<'_>, src: Source, kind: i64, at: i64, a
     .map(drop)
 }
 
+/// The columns the readers ask of each table of `src`'s database, when the table is there (a recorder that never had a
+/// table has none of its rows; one whose table lacks a column would be read as if it had none): the import's (`whole`)
+/// or the presence pass's.
+fn required(src: Source, prefix: &str, whole: bool) -> Vec<(String, &'static [&'static str])> {
+    if !whole {
+        return match src {
+            Source::Vrcnext => vec![("friend_events".into(), &["timestamp", "friend_id", "type"][..]), ("events".into(), &["timestamp", "left_at", "type"][..])],
+            _ => vec![
+                (format!("{prefix}_feed_online_offline"), &["user_id", "created_at", "type"][..]),
+                (format!("{prefix}_feed_gps"), &["user_id", "created_at"][..]),
+                (format!("{prefix}_feed_status"), &["user_id", "created_at"][..]),
+                (format!("{prefix}_feed_avatar"), &["user_id", "created_at"][..]),
+                (format!("{prefix}_feed_bio"), &["user_id", "created_at"][..]),
+                ("gamelog_location".into(), &["created_at", "time"][..]),
+                ("gamelog_join_leave".into(), &["created_at", "type", "user_id", "time"][..]),
+            ],
+        };
+    }
+    match src {
+        Source::Vrcnext => vec![
+            ("friend_events".into(), &["timestamp", "friend_id", "type", "location", "world_name"][..]),
+            ("events".into(), &["id", "timestamp", "left_at", "world_id", "world_name", "type", "message"][..]),
+            ("event_players".into(), &["event_id", "user_id", "display_name", "joined_at", "left_at"][..]),
+            ("local_fav_items".into(), &["entity_id", "group_name", "name", "kind"][..]),
+            ("avatar_tracking".into(), &["avatar_id"][..]),
+        ],
+        _ => vec![
+            (format!("{prefix}_feed_online_offline"), &["user_id", "created_at", "type"][..]),
+            (format!("{prefix}_feed_gps"), &["user_id", "created_at", "location", "world_name"][..]),
+            (format!("{prefix}_feed_status"), &["user_id", "created_at"][..]),
+            (format!("{prefix}_feed_avatar"), &["user_id", "created_at"][..]),
+            (format!("{prefix}_feed_bio"), &["user_id", "created_at"][..]),
+            (format!("{prefix}_avatar_history"), &["avatar_id", "created_at", "time"][..]),
+            ("gamelog_location".into(), &["created_at", "location", "world_id", "world_name", "time"][..]),
+            ("gamelog_join_leave".into(), &["created_at", "type", "display_name", "location", "user_id", "time"][..]),
+            ("gamelog_video_play".into(), &["created_at", "video_url", "video_name", "location"][..]),
+            ("favorite_world".into(), &["world_id", "group_name"][..]),
+            ("cache_world".into(), &["id", "name"][..]),
+            ("cache_avatar".into(), &["id", "name"][..]),
+            ("vrcx0_favorite_item".into(), &["entity_id", "group_id"][..]),
+            ("vrcx0_favorite_group".into(), &["id", "name", "kind", "owner_id"][..]),
+        ],
+    }
+}
+
+/// Whether every table of `src`'s database that is there has the columns the readers ask (the import's: `whole`) and
+/// reads to its end.
+pub(crate) fn complete(db: &Connection, src: Source, account: &str, whole: bool) -> Result<(), &'static str> {
+    let prefix = vrchat_accounts::vrcx_table_prefix(account);
+    if src != Source::Vrcnext && !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("not an account's database"); // i18n: not shown (the log)
+    }
+    for (table, columns) in required(src, &prefix, whole) {
+        if !ph::has_table(db, &table).map_err(|_| "its tables could not be listed")? { // i18n: not shown (the log)
+            continue;
+        }
+        if !columns.iter().all(|c| vrchat_accounts::table_has_column(db, &table, c)) {
+            return Err("a table lacks a column"); // i18n: not shown (the log)
+        }
+        // Every page of the table, as the readers will go through them (a damaged one fails here).
+        let scan = format!("SELECT count(*) FROM \"{table}\" WHERE coalesce(length({}), 0) >= 0", columns[0]); // i18n: not shown (SQL)
+        if db.query_row(&scan, [], |r| r.get::<_, i64>(0)).is_err() {
+            return Err("a table could not be read"); // i18n: not shown (the log)
+        }
+    }
+    Ok(())
+}
+
+/// Runs `f` over `db` as one snapshot: what an app writes meanwhile is either all seen or not at all.
+pub(crate) fn in_one_read<T>(db: &Connection, f: impl FnOnce() -> Result<T, &'static str>) -> Result<T, &'static str> {
+    db.execute_batch("BEGIN;").map_err(|_| "busy")?; // i18n: not shown (SQL)
+    // The snapshot starts with the first read.
+    let got = match db.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)) { // i18n: not shown (SQL)
+        Ok(_) => f(),
+        Err(_) => Err("busy"), // i18n: not shown (the log)
+    };
+    let _ = db.execute_batch("COMMIT;"); // i18n: not shown (SQL)
+    got
+}
+
+/// Everything an import takes from the database, read whole and as one snapshot, or why not.
+fn read_whole(db: &Connection, src: Source, account: &str, now: i64, bytes: u64) -> Result<(Preview, Read), &'static str> {
+    in_one_read(db, || {
+        complete(db, src, account, true)?;
+        let preview = preview_of(db, src, account, bytes);
+        let got = read(db, src, account, now);
+        if got.presence.incomplete {
+            return Err("a table could not be read"); // i18n: not shown (the log)
+        }
+        Ok((preview, got))
+    })
+}
+
 /// Whether an import of `src` was stopped part way (the app quit): it goes on by itself at the next start.
 pub fn unfinished(conn: &Connection, src: Source) -> bool {
     hs::meta(conn, &format!("import_run:{}", src.key())).is_some_and(|v| !v.is_empty())
@@ -305,8 +398,7 @@ pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, no
         Some(db) => db,
         None => vrchat_accounts::open_copy_with_room(path).map_err(Failed::Unreadable)?,
     };
-    let preview = preview_of(&db, src, account, bytes);
-    let got = read(&db, src, account, now);
+    let (preview, got) = read_whole(&db, src, account, now, bytes).map_err(Failed::Unreadable)?;
     drop(db);
     if stop.load(Ordering::Relaxed) {
         return Err(Failed::Stopped);

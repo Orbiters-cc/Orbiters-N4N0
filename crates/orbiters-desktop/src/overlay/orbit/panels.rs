@@ -1445,6 +1445,8 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
         Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
+        // In a headset, on Windows (batch 1214): what Quit everything closes is SteamVR's and VRChat's there.
+        Zone::QmQuit => quit_shown(facts),
         // Where Stop is: never while a recording runs (the capture being made is not one to share yet).
         Zone::QmShare => facts.share_here.is_some() && !stop_shown(facts),
         Zone::CameraAct => line_up_shown(facts),
@@ -1933,6 +1935,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         }
         Zone::WheelStop | Zone::QmStop if stop_shown(facts) => vec![Item { action: stop_action(facts), rect: whole, look: Look::Stop }],
         Zone::WheelStop | Zone::QmStop => Vec::new(),
+        Zone::QmQuit if quit_shown(facts) => vec![Item { action: Action::QuitAll, rect: whole, look: Look::QuitPill }],
+        Zone::QmQuit => Vec::new(),
         Zone::QmShare => facts.share_here.as_ref().filter(|_| !stop_shown(facts)).map_or_else(Vec::new, |t| share_here::items(w, h, t)),
         Zone::WheelVeil => vec![Item { action: Action::Idle, rect: whole, look: Look::Blank }],
         Zone::WheelHide => vec![Item { action: Action::Hide, rect: whole, look: Look::HideWord }],
@@ -2009,6 +2013,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
     }
 }
 
+/// Whether Quit everything shows over the wing's caption ([`Zone::QmQuit`]): in a headset on Windows, the tiles not hidden.
+pub fn quit_shown(facts: &Facts) -> bool {
+    !facts.desktop && cfg!(windows) && !facts.hidden
+}
+
 /// All tools' corner pills, laid from the head's end leftwards: Orbiters' memory last, VRChat's servers before it.
 pub fn corner_items(facts: &Facts, head: &Head) -> Vec<Item> {
     // In a headset the status and usage pills float over the window ([`corner_place`]): the head keeps Quit everything as its power sign alone, and its room
@@ -2042,15 +2051,8 @@ fn corner_laid(facts: &Facts, head: &Head, compact_quit: bool) -> Vec<Item> {
         end -= wide + 6.0;
         true
     };
-    // Quit everything (batch 1201 C): in a headset, on Windows; pressed twice. Its pill as wide as its longest words; where those
-    // do not fit, its power sign alone (pointing at it says what it does).
-    if !facts.desktop && cfg!(windows) {
-        let words = [tr("Quit everything"), tr_ctx("tile", "Press again"), tr("Closing VRChat…"), tr("Closing SteamVR…")];
-        let wide = (words.iter().map(|w| measure(w, &font)).fold(0.0, f32::max) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
-        if compact_quit || !lay(Action::QuitAll, Look::QuitPill, wide) {
-            lay(Action::QuitAll, Look::QuitPill, high);
-        }
-    }
+    // Quit everything (batch 1201 C) left All tools' head for the wing, over its caption (batch 1214 item 22: [`Zone::QmQuit`]).
+    let _ = (compact_quit, &font, high);
     if !corner_floats(facts) {
         for (action, look, wide) in corner_pills(facts, (head.end - title_end).max(0.0)) {
             lay(action, look, wide);

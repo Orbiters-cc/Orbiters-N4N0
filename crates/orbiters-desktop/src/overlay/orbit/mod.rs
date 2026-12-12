@@ -80,6 +80,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use zones::{Around, Group, Placed, Zone};
 
+/// What the Free space chip's amount is counted from ([`Panels::free_space_clean_key`]).
+type FreeSpaceKey = (crate::parts::quick_clean::State, bool, u64, usize, Vec<u64>, bool);
+
+fn free_space_key(status: &crate::parts::quick_clean::Status, kept: usize) -> FreeSpaceKey {
+    (status.state, status.cleaned, status.cache_plan, kept, status.rows.iter().map(|r| r.bytes).collect(), status.vrchat_running)
+}
+
 /// How long a tile pressed once waits for the second press that confirms it (Clean VRChat cache, Quit everything).
 const ARM_FOR: Duration = Duration::from_secs(6);
 /// How many screens the way back keeps: older ones go first.
@@ -1452,7 +1459,9 @@ pub struct Panels {
     /// Cached freeable bytes shown on the floating Free space chip: refreshed on page open,
     /// after a background measure/clean completes, or on user selection change (never per frame).
     free_space_bytes: u64,
-    free_space_clean_key: Option<(crate::parts::quick_clean::State, bool, u64, usize)>,
+    /// What the chip's amount was counted from: the state, the clean's end, the plan, the captures kept, and (batch 1214, the live
+    /// estimate) the rows' sizes and whether VRChat ran, which a re-measure changes alone.
+    free_space_clean_key: Option<FreeSpaceKey>,
     /// The saved choice `free_space_bytes` was counted with: one made in the window counts again here too.
     free_space_choice_seen: Option<Option<crate::parts::quick_clean::Choice>>,
     free_space_measure_asked: bool,
@@ -3558,7 +3567,7 @@ impl Panels {
             } else {
                 0
             };
-            let key = (snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept);
+            let key = free_space_key(&snap.quick_clean, kept);
             if self.free_space_clean_key != Some(key) || self.free_space_choice_seen.as_ref() != Some(&snap.settings.quick_clean_choice) {
                 self.refresh_free_space_bytes(snap);
             }
@@ -4760,13 +4769,14 @@ impl Panels {
     fn refresh_free_space_bytes(&mut self, snap: &Snapshot) {
         let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
         let choice = self.free_space_choice_now(snap);
-        let bytes = snap.quick_clean.total(&choice, now_day_secs);
+        // The live estimate (batch 1214): VRChat's downloads counted while it runs, as in the window.
+        let bytes = snap.quick_clean.estimate(&choice, now_day_secs);
         let kept = if self.facts.sheet == Some(Sheet::FreeSpace) {
             snap.quick_clean.captures.iter().filter(|c| c.kept).count()
         } else {
             0
         };
-        self.free_space_clean_key = Some((snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept));
+        self.free_space_clean_key = Some(free_space_key(&snap.quick_clean, kept));
         self.free_space_choice_seen = Some(snap.settings.quick_clean_choice.clone());
         let prev_text = panels::free_space_chip_words(self.free_space_bytes);
         let next_text = panels::free_space_chip_words(bytes);

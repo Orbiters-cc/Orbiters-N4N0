@@ -198,6 +198,25 @@ struct PresenceAsk {
     now_ts: i64,
     friend_online: bool,
     owner_online: bool,
+    /// Who publishes the answer. An ask without a person only opens the account's history ahead of the first heatmap.
+    ctl: std::sync::Weak<super::Controller>,
+}
+
+impl PresenceAsk {
+    /// Opens `account`'s history on the reader's thread, so the first heatmap asked is as quick as the next.
+    fn warm(account: &str) -> Self {
+        Self {
+            surface: crate::ipc::PresenceSurface::default(),
+            asked: 0,
+            account: account.to_string(),
+            person: String::new(),
+            period: orbiters_core::presence_history::Period::default(),
+            now_ts: now(),
+            friend_online: false,
+            owner_online: false,
+            ctl: std::sync::Weak::new(),
+        }
+    }
 }
 
 /// The heatmaps' reader (batch 1214): one thread kept for the app's life with the account's history open, so that a
@@ -208,14 +227,14 @@ struct PresenceReader {
 }
 
 impl PresenceReader {
-    fn start(ctl: std::sync::Weak<super::Controller>) -> Self {
+    fn start() -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<PresenceAsk>();
-        let _ = std::thread::Builder::new().name("presence-reader".into()).spawn(move || presence_reader_loop(rx, ctl));
+        let _ = std::thread::Builder::new().name("presence-reader".into()).spawn(move || presence_reader_loop(rx));
         Self { tx }
     }
 }
 
-fn presence_reader_loop(rx: std::sync::mpsc::Receiver<PresenceAsk>, ctl: std::sync::Weak<super::Controller>) {
+fn presence_reader_loop(rx: std::sync::mpsc::Receiver<PresenceAsk>) {
     use orbiters_core::history_store;
     use orbiters_core::presence_history as ph;
     let mut reader: Option<history_store::Reader> = None;
@@ -225,18 +244,28 @@ fn presence_reader_loop(rx: std::sync::mpsc::Receiver<PresenceAsk>, ctl: std::sy
         // The newest ask of each surface (a quick run of presses keeps only its last).
         let mut asks = vec![first];
         while let Ok(more) = rx.try_recv() {
-            asks.retain(|a| a.surface != more.surface);
+            // A warming ask never stands in for a heatmap's, nor one for it.
+            asks.retain(|a| a.person.is_empty() != more.person.is_empty() || a.surface != more.surface);
             asks.push(more);
         }
         for ask in asks {
             let t0 = Instant::now();
-            let Some(ctl) = ctl.upgrade() else { return };
             let cold = reader.as_ref().is_none_or(|r| r.account() != ask.account);
             if cold {
                 // Opening creates the file and takes in the legacy presence store once (on this thread, not the UI's).
                 drop(history_store::open_account(&ask.account));
                 reader = history_store::Reader::open(&history_store::file(&ask.account), &ask.account);
             }
+            if ask.person.is_empty() {
+                // Warming: the lists the heatmaps share, and the time zone's table, read now.
+                if reader.as_mut().is_some_and(|r| r.refresh().is_err()) {
+                    orbiters_core::log_warn!("presence: the history could not be read ahead"); // i18n: not shown (the log)
+                }
+                drop(ph::local_offsets(ask.now_ts));
+                orbiters_core::log_info!("presence: history opened ahead in {ms:.1} ms", ms = t0.elapsed().as_secs_f64() * 1000.0); // i18n: not shown (the log)
+                continue;
+            }
+            let Some(ctl) = ask.ctl.upgrade() else { continue };
             let waiting = match &first_pass {
                 Some((a, at, w)) if a == &ask.account && at.elapsed() < Duration::from_secs(60) => *w,
                 _ => {
@@ -702,9 +731,9 @@ impl Controller {
                 rt.presence_asked += 1;
                 let asked = rt.presence_asked;
                 rt.presence_subs.insert(surface, PresenceSubscription { req_id: asked, account: account.clone(), person: person.clone(), period });
-                let weak = std::sync::Arc::downgrade(self);
-                let reader = rt.presence_reader.get_or_insert_with(|| PresenceReader::start(weak));
-                let _ = reader.tx.send(PresenceAsk { surface, asked, account, person, period, now_ts: now(), friend_online, owner_online });
+                let ctl = std::sync::Arc::downgrade(self);
+                let reader = rt.presence_reader.get_or_insert_with(PresenceReader::start);
+                let _ = reader.tx.send(PresenceAsk { surface, asked, account, person, period, now_ts: now(), friend_online, owner_online, ctl });
             }
             Command::History { person } => {
                 if !orbiters_core::vrchat_accounts::is_user_id(&person) {
@@ -848,6 +877,11 @@ impl Controller {
         let mut rt = self.social.locked();
         if !now && rt.mirror_asked.as_deref() == Some(account) {
             return;
+        }
+        if rt.mirror_asked.as_deref() != Some(account) {
+            // The account is known: its history is opened now, not at the first heatmap.
+            let reader = rt.presence_reader.get_or_insert_with(PresenceReader::start);
+            let _ = reader.tx.send(PresenceAsk::warm(account));
         }
         rt.mirror_asked = Some(account.to_string());
         let mirror = rt.history_mirror.get_or_insert_with(HistoryMirror::start);

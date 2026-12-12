@@ -1318,8 +1318,7 @@ pub fn derive_vrcnext_all(db: &Connection, now: i64) -> ExternalAll {
     let mut rows_at: Vec<i64> = Vec::new();
     let mut by_user: HashMap<String, Vec<PresenceEvent>> = HashMap::new();
     let mut last_seen: HashMap<String, i64> = HashMap::new();
-    if let Ok(mut q) = db.prepare("SELECT timestamp, friend_id, type FROM friend_events") {
-        // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare("SELECT timestamp, friend_id, type FROM friend_events") { // i18n: not shown (SQL)
         res.had_any_table = true;
         if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?, text_col(r, 2)?))) {
             for (at_str, user, kind) in rows.flatten() {
@@ -1340,8 +1339,7 @@ pub fn derive_vrcnext_all(db: &Connection, now: i64) -> ExternalAll {
             (uid, ev)
         })
         .collect();
-    if let Ok(mut q) = db.prepare("SELECT timestamp, left_at FROM events WHERE type = 'instance_join'") {
-        // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare("SELECT timestamp, left_at FROM events WHERE type = 'instance_join'") { // i18n: not shown (SQL)
         res.had_any_table = true;
         if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?))) {
             for (start_str, left_str) in rows.flatten() {

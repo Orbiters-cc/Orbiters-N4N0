@@ -305,12 +305,53 @@ pub fn rescan_pictures(folders: &[PathBuf]) {
     scan_pictures(&visited::shot_index_file(), visited::screenshot_dirs_with(folders));
 }
 
+/// [`rescan_pictures`], saying whether the walk started: one asked while another runs is not, and is to be asked again once that one is over (it may
+/// have passed the folder of a picture saved meanwhile).
+pub fn rescan_pictures_started(folders: &[PathBuf]) -> bool {
+    scan_pictures(&visited::shot_index_file(), visited::screenshot_dirs_with(folders))
+}
+
+/// How many times the system told of a change in the folders [`watch_media`] follows (batch 1213); `None` while none is followed that way (a Mac, a
+/// folder on a drive that gives no notice): who shows them looks by itself then.
+pub fn media_notices() -> Option<u64> {
+    MEDIA_WATCHED.load(std::sync::atomic::Ordering::Acquire).then(|| MEDIA_NOTICES.load(std::sync::atomic::Ordering::Acquire))
+}
+static MEDIA_NOTICES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MEDIA_WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MEDIA_FOLLOWED: Mutex<Vec<Vec<PathBuf>>> = Mutex::new(Vec::new());
+
+/// Has the system tell of every picture or video made, written, renamed or removed in `folders` and below them (VRChat's month folders), from now on
+/// and for as long as the process runs: what shows them learns it at once ([`media_notices`]) instead of at its next look (batch 1213: a picture taken
+/// did not show in the overlay's gallery until something else made it look again). Each set of folders is followed once.
+pub fn watch_media(folders: Vec<PathBuf>) {
+    let mut followed = MEDIA_FOLLOWED.locked();
+    if folders.is_empty() || followed.contains(&folders) {
+        return;
+    }
+    followed.push(folders.clone());
+    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders, || {
+        MEDIA_NOTICES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        for ctx in &*PICTURE_WAKE.locked() {
+            orbiters_ui::anim::wake(ctx);
+        }
+    });
+    if told {
+        MEDIA_WATCHED.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// One walk of `dirs` at a time, on a thread: a walk asked for while one runs is not started (the next one asked sees
 /// what it would have).
 /// A walk of the picture folders is running ([`scan_pictures`]; tests wait for it).
 static SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) {
+/// Whether a walk of the picture folders runs (tests wait for it).
+#[cfg(test)]
+pub fn picture_scan_running() -> bool {
+    SCANNING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) -> bool {
     let file = file.to_path_buf();
     one_at_a_time(&SCANNING, "picture-scan", move || {
         let _one = shot_index_lock();
@@ -319,7 +360,7 @@ fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) {
             let _ = current.save(&file);
             publish_pictures(&current);
         }
-    });
+    })
 }
 
 /// Runs `work` on a thread named `name` unless one started with the same `running` flag still runs; says whether it

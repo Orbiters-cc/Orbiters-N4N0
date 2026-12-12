@@ -248,6 +248,7 @@ fn list(_sessions: &Path, _folders: &[PathBuf]) -> Vec<LoadedRecent> {
                         has_view: false,
                         session: false,
                         picture: false,
+                        video: None,
                         taken,
                         modified: taken,
                         source: crate::worlds::Picture::Shot { path: path.clone(), size: *size, width: crate::worlds::THUMB_WIDTH },
@@ -1133,7 +1134,7 @@ mod review_fixture {
                 let facts = Facts { sheet: Some(sheet), sheet_title: title.into(), orbit: style, ..Default::default() };
                 canvas.paint(1.0, |p| panels::paint(p, Zone::SheetBack, size, &facts, None, None));
             };
-            draw(&mut a, panels::Sheet::Pictures, "Pictures");
+            draw(&mut a, panels::Sheet::Pictures, "Media");
             draw(&mut a, panels::Sheet::Worlds, "Worlds");
             draw(&mut b, panels::Sheet::Settings, "Settings");
             draw(&mut b, panels::Sheet::Instances, "Instances");

@@ -69,6 +69,7 @@ mod photos_capture;
 mod ui_window;
 mod b1213_window;
 mod b1214_db;
+mod b1214_fpv;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -426,6 +427,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1212-ui-overlay") {
         return orbit::b1212_ui_overlay_shots(&out);
+    }
+    if only.as_deref() == Some("b1214-fpv-overlay") {
+        return orbit::b1214_fpv_overlay_shots(&out);
     }
 
     let sessions = controller::list_sessions(&settings.sessions_dir);
@@ -3330,6 +3334,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1213: the quieter Free space shortcut, the project cards' Update, the studio's Save / Discard.
     b1213_window::append(&mut scenarios);
     b1214_db::append(&mut scenarios);
+    b1214_fpv::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3583,6 +3588,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1210: Settings' Video recording card.
             if sc.name == "settings-video" {
                 app.open_settings("capture.video-folder", t);
+            }
+            // Batch 1214: the Video recording card's 1st person switches.
+            if sc.name == "settings-fpv" {
+                app.open_settings("capture.video-overlay-record", t);
             }
             if sc.name == "settings-vr-rings" {
                 app.open_settings("vr.wheel-left", t);

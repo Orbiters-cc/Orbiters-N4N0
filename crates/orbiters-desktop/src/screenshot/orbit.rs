@@ -4756,6 +4756,55 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1214-fpv-overlay` (batch 1214 item 17): "Show record button in overlay" on: the record button left of Free space
+/// above the Pictures sheet, at rest and recording, on the desktop and in a headset, in English, French and Japanese; and
+/// the top-of-view capsule that says a first-person video records in the headset, at rest and with a laser on it.
+pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::floating::{space, stop};
+    use panels::{RecordPill, Sheet};
+    let hd = vec2(1280.0, 720.0);
+    let base = Facts {
+        desktop: true,
+        n4n0: true,
+        can_states: true,
+        can_light: true,
+        recent: recent(),
+        free_space_bytes: 567 << 20,
+        sheet: Some(Sheet::Pictures),
+        sheet_title: "Pictures".into(),
+        ..Default::default()
+    };
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        for (desktop, place) in [(true, "desktop"), (false, "vr")] {
+            for (pill, state) in [(RecordPill { recording: false, seconds: 0 }, "rest"), (RecordPill { recording: true, seconds: 75 }, "recording")] {
+                let mut facts = Facts { desktop, vr_close: !desktop, ..base.clone() };
+                facts.corner.record = Some(pill);
+                qm_scene(&format!("b1214-record-{place}-{state}-{tag}"), out, hd, &facts, None, Some(Sheet::Pictures))?;
+            }
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    let ground_rgb = image::RgbImage::from_pixel(1920, 1080, image::Rgb([18, 34, 40]));
+    let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        for (pointed, state) in [(false, "rest"), (true, "pointed")] {
+            let at = stop::Lazy::default().step(&head, 0.011, true);
+            let mut canvas = Canvas::new(stop::PX[0], stop::PX[1]);
+            let all = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(stop::PX[0] as f32, stop::PX[1] as f32));
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75 }));
+            }
+            let mut eye = Eye::seeing([1600, 1200], &ground_rgb, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
+            eye.quad(&Quad { transform: at, width: stop::WIDTH_M, height: stop::height_m() }, canvas.pixels(), stop::PX, if pointed { stop::POINTED_ALPHA } else { stop::REST_ALPHA });
+            eye.save(out, &format!("b1214-vr-capsule-recording-{state}-{tag}"))?;
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
 /// Batch 1213 (social and media): the Media page's head buttons under the pointer (their light in their own outline), its name in the tabs, on the
 /// wing and in All tools; Only friends with N4N0 in Social (off, on, nobody); Now playing's copy-link button; a friend's activity in their head row.
 /// `--only b1213-social-media`: `b1213-*.png`, in English, French and Japanese.

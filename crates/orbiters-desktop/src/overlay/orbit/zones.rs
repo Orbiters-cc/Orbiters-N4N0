@@ -57,6 +57,30 @@ pub const BLOOM_OUTER: f32 = 250.0;
 const RING_GAP: f32 = 6.0;
 const RING_CORNER: f32 = 9.0;
 
+/// Where the wheel's "Show Orbiters" lies while its ring is hidden (batch 1213, Enzo: "with smaller text and bending a bit around the top of the wheel"): a short
+/// band along the top of VRChat's wheel, just off its rim where the ring's own cells start, as the ring's cells are attached to it. The band drawn is as long as
+/// its words need ([`super::panels`]), centred on the top; this is the most it may take.
+pub const WHEEL_SHOW: Ring = Ring { from: -42.0, to: 42.0, inner: RING_INNER, outer: RING_INNER + 24.0 };
+
+/// The wheel's "Show Orbiters" while its ring is hidden ([`WHEEL_SHOW`]): around VRChat's window of `client` pixels on a screen, or in the wheel's units (a headset).
+pub fn wheel_show(client: Option<Vec2>) -> Option<Placed> {
+    let bounds = WHEEL_SHOW.bounds();
+    match client {
+        None => Some(Placed { zone: Zone::WheelHide, rect: bounds, center: pos2(0.0, 0.0), unit: 1.0 }),
+        Some(client) => {
+            let (center, unit) = frame(Around::Wheel, client);
+            let rect = Rect::from_min_max(center + bounds.min.to_vec2() * unit, center + bounds.max.to_vec2() * unit);
+            let rect = Rect::from_min_max(rect.min.round(), rect.max.round());
+            Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE).contains_rect(rect).then_some(Placed { zone: Zone::WheelHide, rect, center, unit })
+        }
+    }
+}
+
+/// Whether `placed` is the wheel's Show bent along its top ([`wheel_show`]), not its Hide.
+pub fn is_wheel_show(placed: &Placed) -> bool {
+    placed.zone == Zone::WheelHide && (placed.logical() - WHEEL_SHOW.bounds().size()).length() < 3.0
+}
+
 /// A cell of a ring: from and to, in degrees clockwise from straight up, and its radii.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ring {

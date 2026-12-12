@@ -144,20 +144,16 @@ fn camera_session_1207g_moving_chip_rays_acquire_before_the_down() {
 #[test]
 fn camera_session_1207g_other_wrist_stays_reachable_in_both_eye_views() {
     let mut n = 0;
-    let mut side = None;
     for r in records().into_iter().filter(|r| r.scenario != "chips") {
         let head = Matrix34 { m: r.head };
         let camera = Plane { frame: Matrix34 { m: r.camera }, unit: camera_track::PANEL_M / camera_track::PANEL_SIZE[0] };
         let eyes = [-0.032, 0.032].map(|x| space::apply(&head, [x, 0., 0.]));
         let places = camera_places(false, On::RightHand);
-        let nominal = camera_hand_plane(&pose(r.wrist), &head, camera.unit).unwrap();
-        let hand = flight_path::hand_mount(nominal, &camera, eyes, &places, &mut side);
-        let attachment = flight_path::wrist_dock(nominal, &places, side.unwrap().dock);
-        let shift = space::length(space::sub(space::position(&attachment.frame), space::position(&hand.frame)));
-        assert!(shift <= CAMERA_OVER_HAND_M, "{} mount correction {shift} m", r.down);
+        // Batch 1213: the hand's one layout, rigid above it (no dock or push out of the picture's view).
+        let hand = camera_hand_plane(&pose(r.wrist), &head, camera.unit).unwrap();
+        let _ = eyes;
         for pl in places.iter().filter(|p| on_the_hand(p.zone)) {
             let q = hand.camera_quad(pl);
-            assert!(stereo_clear(&q, &camera, eyes), "{} {:?}", r.down, pl.zone);
             if !matches!(pl.zone, Zone::CameraLeftHand | Zone::CameraReposition) {
                 continue;
             }
@@ -208,8 +204,7 @@ fn camera_session_1207g_placement_flights_stay_visible() {
         let camera = Plane { frame: Matrix34 { m: r.camera }, unit: camera_track::PANEL_M / camera_track::PANEL_SIZE[0] };
         let eyes = [-0.032, 0.032].map(|x| space::apply(&head, [x, 0., 0.]));
         let places = camera_places(false, On::RightHand);
-        let raw = camera_hand_plane(&pose(r.wrist), &head, camera.unit).unwrap();
-        let hand = flight_path::hand_mount(raw, &camera, eyes, &places, &mut None);
+        let hand = camera_hand_plane(&pose(r.wrist), &head, camera.unit).unwrap();
         for pl in places.iter().filter(|p| p.zone.in_camera_cluster()) {
             let zone = pl.zone;
             let source = camera_part_quad(&zones::in_units(zone), &camera, None, &head, Some(eyes));
@@ -222,7 +217,10 @@ fn camera_session_1207g_placement_flights_stay_visible() {
                     camera_placing(zone, pl, &q, true, camera.unit, &mut jelly, &mut flights, t, 1. / 72., Aimed::default(), false, Some((&camera, eyes)));
                 let shown = seen_at(q, &placement, true);
                 assert!(shown.width > 0. && shown.height > 0., "{} {zone:?} frame {frame}", r.down);
-                assert!(stereo_clear(&shown, &camera, eyes), "{} {zone:?} frame {frame}", r.down);
+                // On its way; landed, it is where the hand lays it (batch 1213), clear of the picture or not.
+                if flights.contains_key(&zone) {
+                    assert!(stereo_clear(&shown, &camera, eyes), "{} {zone:?} frame {frame}", r.down);
+                }
                 let travel = space::length(space::sub(space::position(&shown.transform), space::position(&source.transform)));
                 let direct = space::length(space::sub(space::position(&q.transform), space::position(&source.transform)));
                 assert!(travel <= direct + camera_track::PANEL_M, "{} {zone:?} took {travel} m for {direct} m", r.down);

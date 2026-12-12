@@ -41,6 +41,11 @@ pub mod paint_bench;
 // The scroll bench is a developer's tool: built with `--features scroll-bench` (and in tests), never in the app people get.
 #[cfg(all(windows, any(test, feature = "scroll-bench")))]
 pub mod scroll_bench;
+// Overlay RAM attribution harness: built only with `--features ram-study`, never in shipped builds.
+#[cfg(all(windows, feature = "ram-study"))]
+mod gpu_sheet_dxbc;
+#[cfg(all(windows, feature = "ram-study"))]
+pub mod ram_study;
 pub mod pacing;
 pub mod panels;
 pub mod pose_timer;
@@ -359,7 +364,17 @@ impl Panel {
             placed,
             px,
             logical,
-            canvas: Canvas::zoomed(px[0], px[1], zoom).in_orbit_look(),
+            canvas: {
+                #[cfg(all(windows, feature = "ram-study"))]
+                let c = if ram_study::cuts().shared_panel_ctx && placed.zone != Zone::Takeover {
+                    Canvas::with_shared_ctx(ram_study::shared_panel_ctx(), px[0], px[1], zoom).in_orbit_look()
+                } else {
+                    Canvas::zoomed(px[0], px[1], zoom).in_orbit_look()
+                };
+                #[cfg(not(all(windows, feature = "ram-study")))]
+                let c = Canvas::zoomed(px[0], px[1], zoom).in_orbit_look();
+                c
+            },
             out: Vec::new(), shown_pixels: None, shown_rows: None, holds: 0, acknowledged: None, retry_at: None,
             mask,
             items: Vec::new(),
@@ -1025,7 +1040,18 @@ impl Stage {
         let canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / layout::WIDTH as f32).in_orbit_look();
         let host = MenuHost::with_media(canvas.ctx().clone(), media.clone()).holding(orbiters_n4n0::MenuHolder::Panels);
         let worlds = with_worlds.then(|| Worlds::alone(canvas.ctx().clone()));
-        Self { remote_pictures: crate::worlds::Pictures::new(&canvas.ctx()).within(super::PICTURES_HOLD), async_pages: false, worker_phases: Default::default(), painter: page_painter::Painter::with_context(px, canvas.ctx().clone()), epoch: 0, cache: Vec::new(), retired: Vec::new(), sheet_picture: None, restore: false, presented: None, presented_scene: None, navigation: None, stale: false, canvas, host, worlds, px, retro: false, skin: page_skin(DEFAULT_PAGE_ACCENT), skin_for: (DEFAULT_PAGE_ACCENT, orbiters_i18n::language(), u32::MAX) }
+        let painter = {
+            #[cfg(all(windows, feature = "ram-study"))]
+            let p = if ram_study::cuts().no_idle_page_painter {
+                page_painter::Painter::inert(canvas.ctx().clone())
+            } else {
+                page_painter::Painter::with_context(px, canvas.ctx().clone())
+            };
+            #[cfg(not(all(windows, feature = "ram-study")))]
+            let p = page_painter::Painter::with_context(px, canvas.ctx().clone());
+            p
+        };
+        Self { remote_pictures: crate::worlds::Pictures::new(&canvas.ctx()).within(super::PICTURES_HOLD), async_pages: false, worker_phases: Default::default(), painter, epoch: 0, cache: Vec::new(), retired: Vec::new(), sheet_picture: None, restore: false, presented: None, presented_scene: None, navigation: None, stale: false, canvas, host, worlds, px, retro: false, skin: page_skin(DEFAULT_PAGE_ACCENT), skin_for: (DEFAULT_PAGE_ACCENT, orbiters_i18n::language(), u32::MAX) }
     }
 }
 

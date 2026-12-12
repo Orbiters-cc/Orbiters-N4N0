@@ -398,7 +398,11 @@ impl GpuTexBank {
                 match d.pos {
                     None => {
                         let is_pic = Self::is_picture(id, image);
-                        let (upload_img, plain) = if is_pic {
+                        #[cfg(feature = "ram-study")]
+                        let drop_plain = super::ram_study::cuts().no_sw_mirror && self.picture_look.is_none();
+                        #[cfg(not(feature = "ram-study"))]
+                        let drop_plain = false;
+                        let (upload_img, plain) = if is_pic && !drop_plain {
                             match self.picture_look {
                                 Some(look_fn) => (Arc::new(look_fn(image)), Some(image.clone())),
                                 None => (image.clone(), Some(image.clone())),
@@ -481,6 +485,14 @@ impl GpuTexBank {
 
     fn version_of(&self, id: TextureId) -> u64 {
         self.textures.get(&id).map_or(0, |t| t.version)
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    fn ram_stats(&self) -> (usize, usize, usize) {
+        let count = self.textures.len();
+        let gpu_bytes: usize = self.textures.values().map(|t| (t.size[0] as usize) * (t.size[1] as usize) * 4).sum();
+        let plain_bytes: usize = self.textures.values().filter_map(|t| t.plain.as_ref()).map(|img| img.pixels.len() * 4).sum();
+        (count, gpu_bytes, plain_bytes)
     }
 }
 
@@ -578,10 +590,31 @@ pub(crate) struct GpuSheetRenderer {
 
 impl GpuSheetRenderer {
     pub(crate) fn new(device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self, String> {
-        let egui_vs_bc = compile_hlsl(c"vs_egui", c"vs_4_0")?;
-        let egui_ps_bc = compile_hlsl(c"ps_egui", c"ps_4_0")?;
-        let post_vs_bc = compile_hlsl(c"vs_post", c"vs_4_0")?;
-        let post_ps_bc = compile_hlsl(c"ps_post", c"ps_4_0")?;
+        #[cfg(feature = "ram-study")]
+        let use_precompiled = super::ram_study::cuts().precompiled_shaders;
+        #[cfg(not(feature = "ram-study"))]
+        let use_precompiled = false;
+        let (egui_vs_bc, egui_ps_bc, post_vs_bc, post_ps_bc): (std::borrow::Cow<'static, [u8]>, std::borrow::Cow<'static, [u8]>, std::borrow::Cow<'static, [u8]>, std::borrow::Cow<'static, [u8]>) = if use_precompiled {
+            #[cfg(feature = "ram-study")]
+            {
+                use super::gpu_sheet_dxbc::*;
+                (
+                    std::borrow::Cow::Borrowed(VS_EGUI_DXBC),
+                    std::borrow::Cow::Borrowed(PS_EGUI_DXBC),
+                    std::borrow::Cow::Borrowed(VS_POST_DXBC),
+                    std::borrow::Cow::Borrowed(PS_POST_DXBC),
+                )
+            }
+            #[cfg(not(feature = "ram-study"))]
+            unreachable!()
+        } else {
+            (
+                std::borrow::Cow::Owned(compile_hlsl(c"vs_egui", c"vs_4_0")?),
+                std::borrow::Cow::Owned(compile_hlsl(c"ps_egui", c"ps_4_0")?),
+                std::borrow::Cow::Owned(compile_hlsl(c"vs_post", c"vs_4_0")?),
+                std::borrow::Cow::Owned(compile_hlsl(c"ps_post", c"ps_4_0")?),
+            )
+        };
 
         let mut egui_vs = None;
         let mut egui_ps = None;
@@ -1168,6 +1201,40 @@ impl GpuSheetRenderer {
             MaxDepth: 1.0,
         };
         self.run_post_pass(&dst_rtv, &page_srv, page_px, vp, true, &page_post)
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn clear_all_textures(&mut self) {
+        self.page_bank.textures.clear();
+        self.page_bank.canvas_id = 0;
+        self.back_bank.textures.clear();
+        self.back_bank.canvas_id = 0;
+        self.clear_caches();
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+        }
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn ram_stats(&self) -> serde_json::Value {
+        let (pb_n, pb_gpu, pb_plain) = self.page_bank.ram_stats();
+        let (bb_n, bb_gpu, bb_plain) = self.back_bank.ram_stats();
+        let page_rt_bytes = self.page_rt.as_ref().map_or(0usize, |rt| (rt.size[0] as usize) * (rt.size[1] as usize) * 4);
+        let back_rt_bytes = self.back_rt.as_ref().map_or(0usize, |rt| (rt.size[0] as usize) * (rt.size[1] as usize) * 4);
+        let vb_bytes = self.vb.as_ref().map_or(0usize, |(_, cap)| *cap * std::mem::size_of::<Vertex>());
+        let ib_bytes = self.ib.as_ref().map_or(0usize, |(_, cap)| *cap * std::mem::size_of::<u32>());
+        serde_json::json!({
+            "page_bank_count": pb_n,
+            "page_bank_gpu_bytes": pb_gpu,
+            "page_bank_plain_cpu_bytes": pb_plain,
+            "back_bank_count": bb_n,
+            "back_bank_gpu_bytes": bb_gpu,
+            "back_bank_plain_cpu_bytes": bb_plain,
+            "page_rt_bytes": page_rt_bytes,
+            "back_rt_bytes": back_rt_bytes,
+            "vb_ib_bytes": vb_bytes + ib_bytes,
+        })
     }
 
     /// On-demand readback of the cached desktop sheet as premultiplied BGRA8 (used ONLY for menu mismatch screenshots

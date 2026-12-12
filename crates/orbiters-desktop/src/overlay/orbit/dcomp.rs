@@ -262,6 +262,10 @@ impl DCompWindow {
         }
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
+        #[cfg(feature = "ram-study")]
+        let buf_count = if super::ram_study::cuts().evict_caches { 2 } else { 3 };
+        #[cfg(not(feature = "ram-study"))]
+        let buf_count = 3;
         let mut desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width,
             Height: height,
@@ -269,7 +273,7 @@ impl DCompWindow {
             Stereo: BOOL(0),
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 3,
+            BufferCount: buf_count,
             Scaling: DXGI_SCALING_STRETCH,
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,

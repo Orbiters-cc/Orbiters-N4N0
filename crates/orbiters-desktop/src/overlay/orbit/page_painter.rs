@@ -446,6 +446,10 @@ impl Painter {
         self.shared.0.lock().unwrap().gate = Some((ready, wait)); (at, go)
     }
     pub fn new(px: [u32; 2]) -> Self { Self::with_context(px, Canvas::new(1, 1).ctx().clone()) }
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn inert(ctx: egui::Context) -> Self {
+        Self { shared: Arc::new((Mutex::new(Mailbox::default()), Condvar::new())), ctx }
+    }
     pub fn with_context(px: [u32; 2], ctx: egui::Context) -> Self {
         let mut page = Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
         page.textures = crate::overlay::PaintTextures::of(&ctx); page.ctx = ctx.clone(); page.painter.set_parallel(true);

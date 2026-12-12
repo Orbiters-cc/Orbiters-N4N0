@@ -490,6 +490,35 @@ impl Canvas {
         Self { size: egui::vec2(width as f32, height as f32) / zoom, zoom, ..Self::new(width, height) }
     }
 
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn with_shared_ctx(ctx: egui::Context, width: u32, height: u32, zoom: f32) -> Self {
+        let textures = PaintTextures::of(&ctx);
+        Self {
+            id: Self::next_id(),
+            ctx,
+            textures,
+            painter: Software::new(width, height),
+            size: egui::vec2(width as f32, height as f32) / zoom,
+            zoom,
+            restyle: None,
+            restyle_off: false,
+            ran: false,
+            gpu_behind: false,
+            #[cfg(test)]
+            direct_paints: 0,
+        }
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn release_sw_textures(&mut self) {
+        self.painter.forget_textures();
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn mark_gpu_behind(&mut self) {
+        self.gpu_behind = true;
+    }
+
     /// Of `width` x `height` pixels at `zoom` pixels a point from now on: the same interface, its textures and its look, painted whole next.
     pub fn resize(&mut self, width: u32, height: u32, zoom: f32) {
         self.painter.resize(width, height);
@@ -545,6 +574,15 @@ impl Canvas {
         self.textures.0.read().meta(egui::TextureId::Managed(0)).map_or(0, |m| m.size[0] * m.size[1] * 8)
     }
 
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn ram_sw_stats(&self) -> (usize, usize, usize) {
+        let px_bytes = self.painter.pixels().len();
+        let imgs = self.painter.texture_images();
+        let tex_count = imgs.len();
+        let tex_bytes: usize = imgs.iter().map(|(_, img, _)| img.pixels.len() * 4).sum();
+        (px_bytes, tex_bytes, tex_count)
+    }
+
     /// Runs egui layout and tessellation without invoking CPU rasterization (used by the Windows D3D11 sheet renderer).
     #[cfg(windows)]
     pub(crate) fn tessellate_frame(&mut self, time: f64, mut draw: impl FnMut(&egui::Painter)) -> TessellatedFrame {
@@ -584,9 +622,15 @@ impl Canvas {
             owed.free.extend(full.textures_delta.free.drain());
             full.textures_delta = owed;
         }
-        let mut mirror = full.textures_delta.clone();
-        self.painter.set_textures(&mut mirror);
-        self.painter.free_textures(&mut mirror);
+        #[cfg(feature = "ram-study")]
+        let skip_mirror = orbit::ram_study::cuts().no_sw_mirror;
+        #[cfg(not(feature = "ram-study"))]
+        let skip_mirror = false;
+        if !skip_mirror {
+            let mut mirror = full.textures_delta.clone();
+            self.painter.set_textures(&mut mirror);
+            self.painter.free_textures(&mut mirror);
+        }
         let phase = Instant::now();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
         record_phase(1, phase.elapsed());

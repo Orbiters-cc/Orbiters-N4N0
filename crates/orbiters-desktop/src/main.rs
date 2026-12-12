@@ -118,6 +118,11 @@ mod quit_tests;
 mod sandbox_reach;
 #[cfg(test)]
 mod unseen;
+#[cfg(all(windows, feature = "ram-study", not(test)))]
+pub(crate) mod ram_alloc;
+#[cfg(all(windows, feature = "ram-study", not(test)))]
+#[global_allocator]
+static RAM_ALLOC: ram_alloc::RamAlloc = ram_alloc::RamAlloc;
 #[cfg(test)]
 mod test_alloc;
 #[cfg(all(test, windows))]
@@ -216,6 +221,8 @@ fn main() -> anyhow::Result<()> {
         Some("--orbit-paint-bench") => overlay::orbit::paint_bench::run(&args[1..]),
         #[cfg(all(windows, feature = "scroll-bench"))]
         Some("--orbit-scroll-bench") => overlay::orbit::scroll_bench::run(&args[1..], screenshot::idle_snapshot, std::sync::Arc::new(screenshot::Still)),
+        #[cfg(all(windows, feature = "ram-study"))]
+        Some("--ram-study") => overlay::orbit::ram_study::run(&args[1..], screenshot::idle_snapshot, std::sync::Arc::new(screenshot::Still)),
         Some("--n4n0-menu") => overlay::menu_pages::run(&args[1..]),
         Some("--world-view") => overlay::worlds::shots::run(&args[1..]),
         Some("--world-timing") => overlay::worlds::timing_lab::run(&args[1..]),

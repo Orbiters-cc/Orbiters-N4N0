@@ -215,6 +215,13 @@ fn mean_of(image: &ColorImage) -> Color32 {
 #[cfg(not(test))]
 fn make(key: &Key) -> anyhow::Result<Made> {
     let (a, px) = key;
+    #[cfg(all(windows, feature = "ram-study"))]
+    let still = if super::ram_study::cuts().no_dx12_ground {
+        super::ram_study::render_still_in_subprocess(a, *px, px[0] as f32 / SHEET.x)?
+    } else {
+        crate::appearance::still(a, orbiters_ui::glow::Mood::Idle, *px, px[0] as f32 / SHEET.x)?
+    };
+    #[cfg(not(all(windows, feature = "ram-study")))]
     let still = crate::appearance::still(a, orbiters_ui::glow::Mood::Idle, *px, px[0] as f32 / SHEET.x)?;
     anyhow::ensure!(still.px == *px && still.rgba.len() == px[0] as usize * px[1] as usize * 4, "a picture of another size"); // i18n: not shown (a log's line)
     let mut image = ColorImage::from_rgba_premultiplied([px[0] as usize, px[1] as usize], &still.rgba);
@@ -407,6 +414,14 @@ pub fn paint(p: &Painter, rect: Rect, radius: egui::CornerRadius, part: Rect) ->
     let Some((texture, uv)) = laid(p, rect, part) else { return false };
     p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, Rect::from_min_max(uv(rect.min), uv(rect.max))));
     true
+}
+
+#[cfg(all(windows, feature = "ram-study"))]
+pub(crate) fn ram_stats() -> (usize, usize) {
+    let state = STATE.locked();
+    let count = state.made.len();
+    let bytes: usize = state.made.iter().map(|m| m.image.pixels.len() * 4).sum();
+    (count, bytes)
 }
 
 /// The same around `hole`, rounded by `hole_radius`, where what is behind shows (a world turning in a sheet). As [`crate::overlay::worlds::panel::fill_around`]

@@ -1646,7 +1646,10 @@ class Session:
             if logs==real or logs.is_relative_to(real):raise ValueError("logs must not be the owner's own Orbiters folder")
             install=LOCAL/'Programs/Orbiters - N4N0/orbiters-desktop.exe'
             if not self.j.get('installed_app_stopped'):self.stop_installed_app()
-            env=os.environ.copy();env['ORBITERS_VR_SANDBOX_ROOT']=str(Path(__file__).parent.resolve());env.pop('ORBITERS_NO_NETWORK_LISTENING',None)
+            env=os.environ.copy();env['ORBITERS_VR_SANDBOX_ROOT']=str(Path(__file__).parent.resolve())
+            # Never listens beyond loopback: a test build at a new path that binds every interface (mDNS) raises Windows' firewall
+            # prompt, which dims and holds the owner's whole screen until he answers it (2026-12-12, 03:56 to 05:00+).
+            env['ORBITERS_NO_NETWORK_LISTENING']='1'
             # The bridge inside the test program calls sandbox.py with these, so its requests count as this turn's.
             env['ORBITERS_VR_SANDBOX_OWNER']=holder['owner'];env['ORBITERS_VR_SANDBOX_LEASE']=holder['token']
             # The test app's logs stay in the sandbox: the person's own Orbiters logs folder is never written by a test build.

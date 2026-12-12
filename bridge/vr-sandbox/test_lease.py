@@ -269,6 +269,22 @@ class SessionTurns(unittest.TestCase):
             self.ask('a', 'app', app_exe=str(exe), logs=str(real))
 
 
+    def test_the_test_app_never_listens_on_the_network(self):
+        # 2026-12-12: a test app that bound every interface raised the firewall's screen-wide prompt on the owner's desktop.
+        self.s.handle({'action': 'acquire', 'owner': 'a'})
+        self.s.j['installed_app_stopped'] = True
+        exe = sandbox.ROOT / 'test.exe'
+        exe.write_bytes(b'')
+        with patch.dict(sandbox.os.environ, {}, clear=False), \
+                patch.object(sandbox.subprocess, 'Popen') as popen, \
+                patch.object(sandbox, 'app_account', return_value=(sandbox.ROOT / 'account', {})), \
+                patch.object(sandbox.psutil, 'Process'), patch.object(sandbox, 'atomic_json'):
+            sandbox.os.environ.pop('ORBITERS_NO_NETWORK_LISTENING', None)
+            popen.return_value.pid = 7
+            self.ask('a', 'app', app_exe=str(exe), logs=str(sandbox.ROOT / 'logs'))
+        self.assertEqual(popen.call_args.kwargs['env'].get('ORBITERS_NO_NETWORK_LISTENING'), '1')
+
+
 class TurnTokens(unittest.TestCase):
     def test_autolaunch_is_switched_off_and_restored_byte_for_byte(self):
         with tempfile.TemporaryDirectory() as folder:

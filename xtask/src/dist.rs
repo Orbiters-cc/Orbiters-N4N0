@@ -250,17 +250,19 @@ impl Clock {
     }
 }
 
-/// Bundled `rust-lld.exe` for faster linking on Windows development/nightly builds (`Profile::Dev`), without changing
-/// `RUSTFLAGS` (so compiled dependencies stay shared). Stable builds always keep the default MSVC linker, and
-/// `ORBITERS_LINKER=msvc` or an explicit `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER` overrides this.
+/// Whether a build of `profile` links with the bundled `rust-lld.exe`: only a development/nightly build (`Profile::Dev`)
+/// whose caller asked with `ORBITERS_LINKER=lld`, and never over a linker the caller set itself. Off by default: the
+/// nightly programs people install stay linked by MSVC's link.exe until a release built with rust-lld has been checked
+/// (crash reports and the footprint tooling read its PDBs, the installed programs started and used). Stable never.
+fn wants_lld(profile: Profile, linker_set: bool, orbiters_linker: Option<&str>) -> bool {
+    profile == Profile::Dev && !linker_set && orbiters_linker.is_some_and(|v| v.eq_ignore_ascii_case("lld"))
+}
+
+/// Bundled `rust-lld.exe` for faster linking, without changing `RUSTFLAGS` (so compiled dependencies stay shared), when
+/// [`wants_lld`] says so.
 fn dev_linker(profile: Profile) -> Option<PathBuf> {
-    if profile != Profile::Dev {
-        return None;
-    }
-    if std::env::var_os("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER").is_some_and(|v| !v.is_empty()) {
-        return None;
-    }
-    if std::env::var("ORBITERS_LINKER").ok().is_some_and(|v| v.eq_ignore_ascii_case("msvc")) {
+    let linker_set = std::env::var_os("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER").is_some_and(|v| !v.is_empty());
+    if !wants_lld(profile, linker_set, std::env::var("ORBITERS_LINKER").ok().as_deref()) {
         return None;
     }
     static LLD: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
@@ -538,6 +540,16 @@ fn find_signtool() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shipped_programs_link_with_msvc_unless_rust_lld_is_asked_for_a_nightly() {
+        assert!(!wants_lld(Profile::Dev, false, None), "a nightly links with MSVC by default");
+        assert!(!wants_lld(Profile::Dev, false, Some("msvc")));
+        assert!(wants_lld(Profile::Dev, false, Some("lld")));
+        assert!(wants_lld(Profile::Dev, false, Some("LLD")));
+        assert!(!wants_lld(Profile::Dev, true, Some("lld")), "a linker the caller set wins");
+        assert!(!wants_lld(Profile::Stable, false, Some("lld")), "stable never");
+    }
 
     #[test]
     fn shipping_rejects_an_executable_with_the_sandbox_eye_patch_writer() {

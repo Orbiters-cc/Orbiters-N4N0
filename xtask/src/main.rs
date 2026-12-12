@@ -647,16 +647,10 @@ fn release(config: &Config, channel: &str, notes: String, unsigned: bool) -> any
     let dist = make(config, &source, unsigned, channel, notes.clone(), None, Profile::Stable)?;
     // The tag first: it is the version's, taken once, before anybody hears of the release.
     source.tag(&tag, &format!("Orbiters - N4N0 {version}"))?;
-    let (published, gh) = std::thread::scope(|s| {
-        let pub_h = s.spawn(|| publish::publish(config, &version, channel, false));
-        let gh_h = s.spawn(|| publish::github(&version, &notes, unsigned));
-        (
-            pub_h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("publish thread panicked"))),
-            gh_h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("github release thread panicked"))),
-        )
-    });
-    let published = published?;
-    gh?;
+    // The feed first, GitHub after it, one after the other: a feed upload that fails then leaves no GitHub release
+    // naming a version nobody can update to (and the release can simply be run again).
+    let published = publish::publish(config, &version, channel, false)?;
+    publish::github(&version, &notes, unsigned)?;
     published.served()?;
     println!("\nOrbiters - N4N0 {version} is released on {channel} and GitHub ({}), from {}.", dist.display(), source.commit);
     mirror_to_development(config, &version, channel);
@@ -865,16 +859,10 @@ fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: b
         }
     };
     source.tag(&tag, &format!("Orbiters - N4N0 {version}"))?;
-    let (published, gh) = std::thread::scope(|s| {
-        let pub_h = s.spawn(|| publish::publish(config, &version, channel, false));
-        let gh_h = s.spawn(|| publish::github(&version, &notes, unsigned));
-        (
-            pub_h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("publish thread panicked"))),
-            gh_h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("github release thread panicked"))),
-        )
-    });
-    let published = published?;
-    gh?;
+    // The feed first, GitHub after it, one after the other: a feed upload that fails then leaves no GitHub release
+    // naming a version nobody can update to (and the release can simply be run again).
+    let published = publish::publish(config, &version, channel, false)?;
+    publish::github(&version, &notes, unsigned)?;
     published.served()?;
     println!("\nOrbiters - N4N0 {version} is out on nightly ({}) and on GitHub's releases (a pre-release), from {}.", dist.display(), source.commit);
     mirror_to_development(config, &version, channel);

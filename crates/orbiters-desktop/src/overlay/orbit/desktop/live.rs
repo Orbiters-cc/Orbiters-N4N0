@@ -779,15 +779,6 @@ fn live_looks_over_vrchat() {
                 phase(&out, &format!("{look}-settings-pressed"));
             }
         }
-        if rendering == MenuRendering::Optimized {
-            // Best look for the next round, chosen on the Settings page with the mouse.
-            use super::super::panels::{Action, Pick};
-            rig.panels.open_sheet(Sheet::Settings, "Settings", &rig.snap);
-            rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
-            rig.turns_for(true, Duration::from_millis(800));
-            let free = rig.press_target(|a| matches!(a, Action::Set(Pick::Rendering(MenuRendering::BestLook))));
-            assert!(free.is_some() && rig.snap.settings.orbit.rendering == MenuRendering::BestLook, "the press chose Best look");
-        }
         rig.panels.close_sheet();
         rig.turns_until(Duration::from_secs(3), |r| r.panels.takeover.is_none());
         rig.turns_for(true, Duration::from_secs(1));
@@ -814,6 +805,17 @@ fn live_looks_over_vrchat() {
         phase(&out, &format!("{look}-closed-rest-end"));
         // The menu up again for the next look's round.
         rig.turns_for(true, Duration::from_secs(2));
+        if rendering == MenuRendering::Optimized {
+            // Best look for the next round, chosen on the Settings page with the mouse.
+            use super::super::panels::{Action, Pick};
+            rig.panels.open_sheet(Sheet::Settings, "Settings", &rig.snap);
+            rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
+            rig.turns_for(true, Duration::from_millis(800));
+            let free = rig.press_target(|a| matches!(a, Action::Set(Pick::Rendering(MenuRendering::BestLook))));
+            assert!(free.is_some() && rig.snap.settings.orbit.rendering == MenuRendering::BestLook, "the press chose Best look");
+        }
+        rig.panels.close_sheet();
+        rig.turns_until(Duration::from_secs(3), |r| r.panels.takeover.is_none());
     }
     phase(&out, "closed");
     rig.turns_for(false, Duration::from_secs(25));

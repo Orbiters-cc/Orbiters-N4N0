@@ -417,6 +417,11 @@ pub fn set_best(on: bool) {
         }
         GENERATION.fetch_add(1, Ordering::Relaxed);
     }
+    // Chosen with a menu up (its Settings page): the helper is started now, as at a menu's opening, so the next page plays at once rather than
+    // ≈ 1.6 s in (seen live over VRChat).
+    if on && MENU_UP.load(Ordering::Relaxed) {
+        warm();
+    }
 }
 
 pub fn best() -> bool {

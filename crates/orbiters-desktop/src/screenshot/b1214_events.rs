@@ -7,6 +7,7 @@
 //! - `events-create-confirm`: Publish's question, what is posted where;
 //! - `events-create-saved`: the draft saved;
 //! - `events-create-refused`: what the server said, in its words;
+//! - `events-create-preview-vrchat`: the form filled in, its live preview on VRChat's side (the calendar card);
 //! - `groups-create-event`: Create event at the end of the group's name row;
 //! - `groups-create-event-form`: the form from the group's page, that group chosen.
 //!
@@ -17,7 +18,7 @@ use crate::pages::event_create::{Creator, Outcome};
 use orbiters_core::event_form::{Channel, Channels, Communities, Community, DiscordRole, GroupRole, Saved, Section, World};
 use serde_json::json;
 
-const EVENTS: [&str; 7] = ["events-create-button", "events-create-form", "events-create-form-errors", "events-create-form-more", "events-create-confirm", "events-create-saved", "events-create-refused"];
+const EVENTS: [&str; 8] = ["events-create-button", "events-create-form", "events-create-form-errors", "events-create-form-more", "events-create-confirm", "events-create-saved", "events-create-refused", "events-create-preview-vrchat"];
 const GROUPS: [&str; 2] = ["groups-create-event", "groups-create-event-form"];
 
 fn scene(name: &'static str, from: &Scenario, frames: u32) -> Scenario {
@@ -60,6 +61,7 @@ fn channels() -> Channels {
     Channels {
         items: vec![Channel { id: "100000000000000011".into(), name: "announcements".into() }, Channel { id: "100000000000000012".into(), name: "events".into() }, Channel { id: "100000000000000013".into(), name: "invites".into() }],
         roles: vec![DiscordRole { id: "100000000000000021".into(), name: "Event pings".into(), color: None }, DiscordRole { id: "100000000000000022".into(), name: "Members".into(), color: None }],
+        bot: None,
     }
 }
 
@@ -104,6 +106,10 @@ fn prepare(c: &mut Creator, name: &str) {
         "events-create-refused" => {
             fill(c);
             c.stage_outcome(None, Some("You can no longer create events for this VRChat group. Reconnect it in Community.".into()));
+        }
+        "events-create-preview-vrchat" => {
+            fill(c);
+            c.stage_vrchat_preview();
         }
         "events-create-form" | "groups-create-event-form" => fill(c),
         _ => {}

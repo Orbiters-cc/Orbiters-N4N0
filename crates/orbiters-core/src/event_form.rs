@@ -67,6 +67,15 @@ impl Communities {
 pub struct Channels {
     pub items: Vec<Channel>,
     pub roles: Vec<DiscordRole>,
+    /// The community's bot as Discord shows it (its name in that server, its picture): who posts the messages.
+    pub bot: Option<Bot>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Bot {
+    pub name: String,
+    pub avatar_url: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

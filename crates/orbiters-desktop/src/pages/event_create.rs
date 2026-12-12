@@ -136,6 +136,11 @@ pub struct Creator {
     /// Worlds seen, for their names and pictures once chosen.
     worlds: HashMap<String, ef::World>,
     pictures: Option<Pictures>,
+    /// The live preview: which platform, how tall it was last drawn (it stays in view while the form scrolls), and
+    /// on a narrow window whether it is shown instead of the form (the website's Details / Preview).
+    platform: super::event_preview::Platform,
+    preview_h: f32,
+    previewing: bool,
     channels: Option<(String, Channels)>,
     channels_job: Job<(String, anyhow::Result<Channels>)>,
     channels_error: Option<String>,
@@ -178,6 +183,9 @@ impl Creator {
             world_error: HashMap::new(),
             worlds: HashMap::new(),
             pictures: None,
+            platform: Default::default(),
+            preview_h: 0.0,
+            previewing: false,
             channels: None,
             channels_job: Job::default(),
             channels_error: None,
@@ -214,6 +222,11 @@ impl Creator {
     /// Screenshots: a section of More options open.
     pub fn stage_open(&mut self, section: Section) {
         self.open.insert(section);
+    }
+
+    /// Screenshots: the live preview on VRChat's side.
+    pub fn stage_vrchat_preview(&mut self) {
+        self.platform = super::event_preview::Platform::Vrchat;
     }
 
     /// Screenshots: Publish pressed, its question asked.
@@ -256,7 +269,7 @@ impl Creator {
         let busy = self.busy();
         let mut acts: Vec<Act> = Vec::new();
         let response = Dialog::new(self.id, self.origin, title)
-            .width(760.0)
+            .width(1120.0)
             .glyph(icons::CALENDAR_DOTS)
             .subtitle(tr("Private until you publish"))
             .footer(true)
@@ -361,6 +374,7 @@ impl Creator {
                 if !self.problems().is_empty() {
                     self.attempted = true;
                     self.jump = true;
+                    self.previewing = false;
                     self.confirm = false;
                     for (f, _) in self.problems() {
                         if let Some(s) = f.section() {
@@ -464,19 +478,68 @@ impl Creator {
         ui.add_enabled_ui(enabled, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 12.0);
             self.title_field(ui, &problems);
-            self.when(ui, &problems);
-            self.where_field(ui, &problems);
-            self.program(ui, &problems, acts);
-            self.audience(ui);
-            self.descriptions(ui, &problems);
-            ui.add_space(4.0);
-            heading(ui, tr("More options"));
-            self.auto_invites(ui, acts);
-            self.announcement(ui, &problems, acts);
-            self.vrchat(ui, &problems);
-            caption(ui, tr("Covers, staff, prizes, the event gallery, polls and movies are set on the website: once saved, the draft opens there in one press."));
+            // As the website: the form, and beside it the live preview, which stays in view while the form scrolls. A
+            // narrow window shows one or the other (Details / Preview).
+            let total = ui.available_width();
+            let wide = total >= 880.0;
+            if !wide {
+                let options = [widgets::SegOption::new(false, tr("Details")), widgets::SegOption::new(true, tr("Preview"))];
+                widgets::segmented(ui, "event-create-view", &mut self.previewing, &options, true);
+                if self.previewing && !self.jump {
+                    self.preview(ui);
+                } else {
+                    self.form_column(ui, &problems, acts);
+                }
+                return;
+            }
+            let (aside, gap) = (400.0, 28.0);
+            let top = ui.cursor().min;
+            let mut left = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(top, vec2(total - aside - gap, f32::INFINITY))).layout(egui::Layout::top_down(egui::Align::Min)));
+            left.spacing_mut().item_spacing = vec2(0.0, 12.0);
+            self.form_column(&mut left, &problems, acts);
+            let bottom = left.min_rect().bottom();
+            let y = top.y.max(ui.clip_rect().top() + 8.0).min((bottom - self.preview_h).max(top.y));
+            let mut right = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(top.x + total - aside, y), vec2(aside, f32::INFINITY))).layout(egui::Layout::top_down(egui::Align::Min)));
+            self.preview(&mut right);
+            self.preview_h = right.min_rect().height();
+            ui.allocate_rect(Rect::from_min_max(top, pos2(top.x + total, bottom.max(top.y + self.preview_h))), Sense::hover());
         });
         self.jump = false;
+    }
+
+    /// The form under its name: the essentials in one panel, then More options (the website's `event-panel`).
+    fn form_column(&mut self, ui: &mut Ui, problems: &[(Field, &'static str)], acts: &mut Vec<Act>) {
+        egui::Frame::new().fill(theme::surface_soft()).corner_radius(theme::radius(24.0)).inner_margin(20.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 12.0);
+            ui.set_width(ui.available_width());
+            self.when(ui, problems);
+            self.where_field(ui, problems);
+            self.program(ui, problems, acts);
+            self.audience(ui);
+            self.descriptions(ui, problems);
+        });
+        ui.add_space(4.0);
+        heading(ui, tr("More options"));
+        self.auto_invites(ui, acts);
+        self.announcement(ui, problems, acts);
+        self.vrchat(ui, problems);
+        caption(ui, tr("Covers, staff, prizes, the event gallery, polls and movies are set on the website: once saved, the draft opens there in one press."));
+    }
+
+    /// The live preview of what members will see ([`super::event_preview`]).
+    fn preview(&mut self, ui: &mut Ui) {
+        let vrchat = self.form.str("vrchatCommunityId").to_string();
+        let discord = self.form.str("discordCommunityId").to_string();
+        let channels = self.channels.as_ref().filter(|(c, _)| *c == discord).map(|(_, c)| c);
+        let look = super::event_preview::Look {
+            form: &self.form,
+            group: self.communities.items.iter().find(|c| c.id == vrchat),
+            channels,
+            worlds: &self.worlds,
+            now: OffsetDateTime::now_utc(),
+            offset: super::offset(),
+        };
+        super::event_preview::panel(ui, &mut self.platform, &look, &mut self.pictures);
     }
 
     /// A problem under its field; the first one shown is scrolled to after Publish or Save draft found problems.
@@ -558,8 +621,19 @@ impl Creator {
         };
         let color = if issues > 0 { theme::DANGER } else { theme::fg_3() };
         let w = ui.available_width();
-        let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
-        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(status, 12.5).color(color), w);
+        // The problems' count takes to the first of them, as on the website.
+        let (r, response) = ui.allocate_exact_size(vec2(w, 36.0), if issues > 0 { Sense::click() } else { Sense::hover() });
+        let txt = Txt::new(status, 12.5).color(color).weight(if issues > 0 { weight::SEMIBOLD } else { weight::REGULAR });
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &txt, w);
+        if issues > 0 && response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.jump = true;
+            self.previewing = false;
+            for (f, _) in self.problems() {
+                if let Some(s) = f.section() {
+                    self.open.insert(s);
+                }
+            }
+        }
     }
 
     fn result(&mut self, ui: &mut Ui, outcome: &Outcome, acts: &mut Vec<Act>) {
@@ -654,9 +728,27 @@ impl Creator {
         if let Some(m) = self.shown_problem(problems, &Field::End) {
             self.fix_line(ui, tr(m));
         }
-        let meta = format!("{} · {}", super::events::when(Some(&self.form.start), Some(&self.form.end)), super::events::zone());
+        // As the website: the time zone, the length and when it ends, how far off the start is.
         let _ = w;
-        caption(ui, &meta);
+        let start = ef::parse(&self.form.start).map(|t| t.to_offset(super::offset()));
+        let end = ef::parse(&self.form.end).map(|t| t.to_offset(super::offset()));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+            meta_chip(ui, Some(icons::GLOBE), &zone_label(start.map_or(super::offset(), |t| t.offset())), false);
+            if let (Some(s), Some(e)) = (start, end) {
+                let minutes = (e - s).whole_minutes();
+                if minutes > 0 {
+                    let time = if s.date() == e.date() { super::events::clock(e) } else { format!("{} {}", super::events::date_short(e, s), super::events::clock(e)) };
+                    let txt = Txt::new(orbiters_i18n::tr!("{duration} · ends {time}", duration = duration_label(minutes), time = time), 12.0).color(theme::fg_3());
+                    let size = widgets::text_size(ui, &txt);
+                    let (r, _) = ui.allocate_exact_size(vec2(size.x, 26.0), Sense::hover());
+                    widgets::text(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &txt);
+                }
+            }
+            if let Some(s) = start {
+                meta_chip(ui, None, &relative_start(s, OffsetDateTime::now_utc()), true);
+            }
+        });
     }
 
     /// A date (a calendar opens from it) and a time typed as 20:00, for `key` (`start`, `end` or a step's id).
@@ -1066,8 +1158,13 @@ impl Creator {
                 }
             }
         }
+        // The website's option row: its own soft card.
         let mut on = adult;
-        if switch_row(ui, self.id.with("adult"), tr("18+ event"), Some(tr("Every instance is restricted to the group's 18 Plus role. Set it up in Community → VRChat.")), &mut on) {
+        let changed = egui::Frame::new().fill(theme::alpha(theme::fg(), 0.05)).corner_radius(theme::radius(14.0)).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            switch_row(ui, self.id.with("adult"), tr("18+ event"), Some(tr("Every instance is restricted to the group's 18 Plus role. Set it up in Community → VRChat.")), &mut on)
+        }).inner;
+        if changed {
             self.form.set("adultOnly", json!(on));
         }
     }
@@ -1075,8 +1172,11 @@ impl Creator {
     fn descriptions(&mut self, ui: &mut Ui, problems: &[(Field, &'static str)]) {
         let w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-        let used = widgets::text(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Short description"), 15.0).weight(weight::SEMIBOLD));
-        widgets::text(ui.painter(), pos2(used.right() + 10.0, r.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(tr("Shown on Discord and VRChat"), 12.0).color(theme::fg_3()));
+        // As the website: the part's name, and on the right where the text is shown.
+        let note = Txt::new(tr("Shown on Discord and VRChat"), 11.0).color(theme::fg_3());
+        let note_w = widgets::text_size(ui, &note).x;
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y + 2.0), Align2::LEFT_CENTER, &eyebrow(tr("Short description")), r.width() - note_w - 12.0);
+        widgets::text(ui.painter(), pos2(r.right(), r.center().y + 2.0), Align2::RIGHT_CENTER, &note);
         let mut short = self.form.str("description").to_string();
         let resp = multiline(ui, self.id.with("short"), &mut short, tr("One or two lines: what's happening and why people should come"), ef::SHORT_MAX, 2);
         if short != self.form.str("description") {
@@ -1387,6 +1487,85 @@ pub fn category_name(key: &str) -> &'static str {
     }
 }
 
+/// The website's `event-meta-chip`: 26 high, round, grey; `accent` in the accent colour.
+fn meta_chip(ui: &mut Ui, glyph: Option<&str>, text: &str, accent: bool) {
+    let txt = Txt::new(text, 12.0).weight(if accent { weight::SEMIBOLD } else { weight::REGULAR }).color(if accent { theme::accent() } else { theme::alpha(theme::fg(), 0.85) });
+    let tw = widgets::text_size(ui, &txt).x;
+    let gw = if glyph.is_some() { 14.0 + 6.0 } else { 0.0 };
+    let (r, _) = ui.allocate_exact_size(vec2(10.0 + gw + tw + 10.0, 26.0), Sense::hover());
+    let fill = if accent { theme::alpha(theme::accent(), 0.14) } else { theme::alpha(theme::fg(), 0.08) };
+    ui.painter().rect_filled(r, egui::CornerRadius::same(13), fill);
+    if let Some(g) = glyph {
+        widgets::icon(ui.painter(), pos2(r.left() + 10.0 + 7.0, r.center().y), g, 14.0, theme::fg_2());
+    }
+    widgets::text(ui.painter(), pos2(r.left() + 10.0 + gw, r.center().y), Align2::LEFT_CENTER, &txt);
+}
+
+/// This computer's time zone as the website names it: "Europe / Paris · GMT+1" (its offset alone when unknown).
+fn zone_label(offset: time::UtcOffset) -> String {
+    let (h, m) = (offset.whole_hours(), offset.minutes_past_hour().abs());
+    let gmt = match (h, m) {
+        (0, 0) => "GMT".to_string(),
+        (h, 0) => format!("GMT{}{}", if offset.is_negative() { "-" } else { "+" }, h.abs()),
+        (h, m) => format!("GMT{}{}:{m:02}", if offset.is_negative() { "-" } else { "+" }, h.abs()),
+    };
+    match iana_time_zone::get_timezone() {
+        Ok(name) if !name.is_empty() => format!("{} · {gmt}", name.replace('_', " ").replace('/', " / ")),
+        _ => gmt,
+    }
+}
+
+/// A length as the website writes it: "2 h", "1 h 30 min", "1 d 2 h".
+fn duration_label(minutes: i64) -> String {
+    let (d, h, m) = (minutes / 1440, minutes % 1440 / 60, minutes % 60);
+    let mut parts = Vec::new();
+    if d > 0 {
+        parts.push(orbiters_i18n::tr!("{count} d", count = d));
+    }
+    if h > 0 {
+        parts.push(orbiters_i18n::tr!("{count} h", count = h));
+    }
+    if m > 0 {
+        parts.push(orbiters_i18n::tr!("{count} min", count = m));
+    }
+    parts.join(" ")
+}
+
+/// How far off the start is, as the website says it (`relativeEventTime`): "Starting now", "in 40 minutes",
+/// "in 7 hours", "tomorrow", "in 3 days", "in 2 weeks", "in 3 months"; a start already passed says how long ago.
+pub fn relative_start(start: OffsetDateTime, now: OffsetDateTime) -> String {
+    let diff = (start - now).whole_seconds();
+    if diff.abs() < 60 {
+        return tr("Starting now").to_string();
+    }
+    if diff < 0 {
+        return orbiters_ui::format::relative_time(start.unix_timestamp().max(0) as u64, now.unix_timestamp().max(0) as u64);
+    }
+    let n = |v: i64| v.max(1) as u64;
+    let local = |t: OffsetDateTime| t.to_offset(super::offset()).date();
+    let days = (local(start) - local(now)).whole_days();
+    if diff < 3600 {
+        let c = n((diff as f64 / 60.0).round() as i64);
+        return tr_n("in {count} minute", "in {count} minutes", c);
+    }
+    if diff < 12 * 3600 || days == 0 {
+        let c = n((diff as f64 / 3600.0).round() as i64);
+        return tr_n("in {count} hour", "in {count} hours", c);
+    }
+    if days == 1 {
+        return tr("tomorrow").to_string();
+    }
+    if days < 7 {
+        return tr_n("in {count} day", "in {count} days", days as u64);
+    }
+    if days < 60 {
+        let c = n((days as f64 / 7.0).round() as i64);
+        return tr_n("in {count} week", "in {count} weeks", c);
+    }
+    let c = n((days as f64 / 30.0).round() as i64);
+    tr_n("in {count} month", "in {count} months", c)
+}
+
 fn flip(set: &mut HashSet<Section>, s: Section) {
     if !set.remove(&s) {
         set.insert(s);
@@ -1396,9 +1575,16 @@ fn flip(set: &mut HashSet<Section>, s: Section) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The form's pieces.
 
+/// A part of the form, named as the website names it: its `ui-eyebrow` (10 px, bold, tracked, upper case).
 fn heading(ui: &mut Ui, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-    widgets::text(ui.painter(), pos2(r.left(), r.center().y + 2.0), Align2::LEFT_CENTER, &Txt::new(text, 15.0).weight(weight::SEMIBOLD));
+    widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y + 2.0), Align2::LEFT_CENTER, &eyebrow(text), r.width());
+}
+
+fn eyebrow(text: &str) -> Txt {
+    let japanese = text.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{4e00}'..='\u{9fff}').contains(&c));
+    let t = Txt::new(if japanese { text.to_string() } else { text.to_uppercase() }, 10.0).weight(700.0).color(theme::fg_3());
+    if japanese { t } else { t.tracking(0.15) }
 }
 
 fn mini_label(ui: &mut Ui, text: &str) {

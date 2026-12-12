@@ -1064,6 +1064,10 @@ fn shown_for(causes: &[InstallCause]) -> String {
     }
     match causes.last() {
         Some(InstallCause::Http { status, .. }) => tr!("the download servers did not send the speech models (HTTP {status}). Try again later.", status = status),
+        // Nothing came from any of them: no connection.
+        Some(InstallCause::Network { .. }) if causes.iter().all(|c| matches!(c, InstallCause::Network { have: 0, .. })) => {
+            tr("the download servers could not be reached. Check the internet connection and try again.").to_string()
+        }
         Some(InstallCause::Network { have, expected, .. }) => tr!("the download stopped at {have} of {expected} bytes. Try again: it goes on from there.", have = have, expected = expected),
         _ => tr("the download failed. Try again later.").to_string(),
     }
@@ -1216,10 +1220,9 @@ fn download(agent: &ureq::Agent, url: &str, source: Source, to: &Path, expected:
     }
     let network = |have: u64| {
         uncount();
-        Failed {
-            causes: vec![InstallCause::Network { file: file.clone(), host: host.clone(), source, have, expected: expected.size }],
-            shown: orbiters_i18n::tr!("the download stopped at {have} of {expected} bytes. Try again: it goes on from there.", have = have, expected = expected.size),
-        }
+        let cause = InstallCause::Network { file: file.clone(), host: host.clone(), source, have, expected: expected.size };
+        let shown = shown_for(std::slice::from_ref(&cause));
+        Failed { causes: vec![cause], shown }
     };
     let size_mismatch = |actual: Option<u64>| InstallCause::Size { file: file.clone(), host: host.clone(), source, expected: expected.size, actual };
     if have < expected.size {
@@ -1902,6 +1905,20 @@ mod tests {
         server.join().unwrap();
         assert!(matches!(e.causes[..], [InstallCause::Network { have: 0, .. }]), "{:?}", e.causes);
         assert!(!part.exists(), "what came before is not joined to a part of another place");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_server_reached_says_so() {
+        let dir = temp("unreachable");
+        let part = dir.join("model.part");
+        // Nothing listens there (a port just let go of).
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let model = model_of(&format!("http://127.0.0.1:{port}/model"), b"pinned");
+        let e = fetch(&model, &format!("http://127.0.0.1:{port}/mirror"), &part, &Progress::new()).unwrap_err();
+        let causes = causes_of(&e);
+        assert!(matches!(causes[..], [InstallCause::Network { have: 0, source: Source::Mirror, .. }, InstallCause::Network { have: 0, source: Source::Upstream, .. }]), "{causes:?}");
+        assert!(format!("{e:#}").contains("could not be reached"), "{e:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -62,9 +62,11 @@ impl InstallCause {
 /// The servers a report may name; any other is "another server" (an address set for a test may be anyone's).
 const KNOWN_HOSTS: [&str; 6] = ["orbiters.cc", "127.0.0.1:4100", "localhost:4100", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
 /// The files a report may name.
-const KNOWN_FILES: [&str; 4] = [VAD_FILE, "silero_vad_v5-6b99cbfd.onnx", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8-1495e91b.tar.bz2"];
+const KNOWN_FILES: [&str; 2] = [VAD_FILE, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"];
 
 fn known(text: &str, list: &[&'static str], other: &'static str) -> &'static str {
+    // Orbiters' copy is named after its hash (which a report's masking hides): the model's own name says the same.
+    let text = MODELS.iter().find(|m| m.mirror_file == text).map_or(text, |m| m.upstream.rsplit('/').next().unwrap_or(text));
     list.iter().copied().find(|k| *k == text).unwrap_or(other)
 }
 
@@ -371,6 +373,9 @@ mod tests {
         assert_eq!(InstallCause::host_of("http://127.0.0.1:4100/downloads/desktop/models/a"), "127.0.0.1:4100");
         let both = [odd, cause];
         assert!(Causes(&both).plain().contains("; then size mismatch"));
+        // Orbiters' copy is said by the model's name (its own is a hash, which a report's masking hides).
+        let mirror = InstallCause::Network { file: ASR_MODEL.mirror_file.into(), host: "orbiters.cc".into(), source: Source::Mirror, have: 0, expected: 9 };
+        assert_eq!(mirror.plain(), "connection failed: sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2 from orbiters.cc (mirror) at 0 of 9 bytes");
         // The worker's line reads back as it was written.
         let line = serde_json::to_string(&both[1]).unwrap();
         assert_eq!(serde_json::from_str::<InstallCause>(&line).unwrap(), both[1]);

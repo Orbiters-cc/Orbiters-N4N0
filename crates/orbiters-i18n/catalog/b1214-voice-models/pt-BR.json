@@ -5,5 +5,6 @@
   "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows (their content differs), so nothing was installed. Update Orbiters - N4N0, or try again later.": "os modelos de voz dos servidores de download não são os que esta versão do Orbiters - N4N0 conhece (o conteúdo é diferente), então nada foi instalado. Atualize o Orbiters - N4N0 ou tente de novo mais tarde.",
   "the download servers did not send the speech models (HTTP {status}). Try again later.": "os servidores de download não enviaram os modelos de voz (HTTP {status}). Tente de novo mais tarde.",
   "the download stopped at {have} of {expected} bytes. Try again: it goes on from there.": "o download parou em {have} de {expected} bytes. Tente de novo: ele continua de onde parou.",
-  "the download failed. Try again later.": "o download falhou. Tente de novo mais tarde."
+  "the download failed. Try again later.": "o download falhou. Tente de novo mais tarde.",
+  "the download servers could not be reached. Check the internet connection and try again.": "não foi possível acessar os servidores de download. Verifique a conexão com a internet e tente de novo."
 }

@@ -1008,7 +1008,8 @@ impl Controller {
                         orbiters_core::diagnostics::event("avatar change: applied through VRChat's API", &[]); // i18n: not shown (a diagnostics event)
                         return true;
                     }
-                    log_warn!("avatar gun: VRChat did not follow its API within {} s", gun::CHANGE_WAIT_S); // i18n: not shown (a log's line)
+                    // Not a failure yet: OSC is tried next, and only its outcome is (batch 1214, production 547).
+                    log_info!("avatar gun: VRChat did not follow its API within {} s", gun::CHANGE_WAIT_S); // i18n: not shown (a log's line)
                 }
                 Err(e) => log_warn!("avatar gun: VRChat's API refused the selection: {e:#}", e = e), // i18n: not shown (a log's line)
             }
@@ -1033,7 +1034,12 @@ impl Controller {
         }
         let worn = self.avatar_gun_wait(id, asked);
         orbiters_core::diagnostics::event(if worn { "avatar change: applied through OSC" } else { "avatar change: not applied, VRChat did not follow OSC" }, &[]); // i18n: not shown (a diagnostics event)
-        log_warn!("avatar gun: {id} {}", if worn { "worn: VRChat followed OSC" } else { "not worn: VRChat did not follow OSC" }, id = id); // i18n: not shown (a log's line)
+        // A success is no warning (batch 1214, production 506: every switch through OSC was reported).
+        if worn {
+            log_info!("avatar gun: {id} worn: VRChat followed OSC", id = id); // i18n: not shown (a log's line)
+        } else {
+            log_warn!("avatar gun: {id} not worn: VRChat did not follow OSC", id = id); // i18n: not shown (a log's line)
+        }
         worn
     }
 }

@@ -503,7 +503,7 @@ impl Service {
             // The windows and the overlay were told to close first, the workers were asked to leave: what is still there
             // now (one that hangs) is ended, by its own handle.
             for (pid, what) in crate::children::end_all(LEAVE_WITHIN) {
-                log_warn!("quitting: {what} (process {pid}) had not left; ended", what = what, pid = pid); // i18n: not shown (a log's line)
+                log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
         }
         #[cfg(windows)]
@@ -1082,7 +1082,7 @@ fn leave_anyway_after(limit: Duration) {
             std::thread::sleep(limit);
             log_warn!("quitting took more than {} s: what of the app still runs is ended, and the app with it", limit.as_secs()); // i18n: not shown (a log's line)
             for (pid, what) in crate::children::end_all(Duration::ZERO) {
-                log_warn!("quitting: {what} (process {pid}) ended", what = what, pid = pid); // i18n: not shown (a log's line)
+                log_warn!("quitting: {what} (process {pid}) ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
             orbiters_core::app_log::flush(Duration::from_secs(1));
             #[cfg(windows)]

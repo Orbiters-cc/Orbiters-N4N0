@@ -10,7 +10,7 @@ fn the_complete_grab_pattern_finds_a_rolled_panel_but_four_corners_never_give_it
     for roll in [0.0f32, 80.0, 150.0, 180.0] {
         let frame = with_rot(exp([0.3, -0.5, roll.to_radians()]), [0.12, -0.04, -0.5]);
         let (points, radius, _) = marks_predicted(&eye, &mirror, size, &frame, U4).unwrap();
-        let discs = points.map(|at| Marker { at, radius_px: radius });
+        let discs = points.map(|at| Marker { at, radius_px: radius, dim: false });
         let recovered = grab_pattern(&discs, &mirror, &eye, size, U4).expect("five oriented discs");
         assert!(apart_m(&frame, &recovered) < 0.001 && turned_deg(&frame, &recovered) < 0.15);
         assert!(grab_pattern(&discs[..4], &mirror, &eye, size, U4).is_none());
@@ -53,7 +53,7 @@ fn replay_automatic_pickup_films() {
                 let mirror = camera_track::Mirror { from: xy(&row["mirror"]["from"]), spans: xy(&row["mirror"]["spans"]) };
                 let im = image::open(folder.join(row["image"].as_str().unwrap())).unwrap().into_rgba8();
                 let size = [im.width() as f32, im.height() as f32];
-                let part = Part { rgba: im.as_raw(), width: im.width() as usize, height: im.height() as usize, from: [0.0; 2], size };
+                let part = Part { rgba: im.as_raw(), width: im.width() as usize, height: im.height() as usize, from: [0.0; 2], size, guided: false };
                 let shot = |at| shot_in(part, mirror, eye, None, Some((at, unit)), || None);
                 let usable = |s: &EyeShot| s.marks[ODD_MARK].is_some() && s.marks.iter().flatten().count() >= 4;
                 let base = shot(belief);

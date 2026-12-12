@@ -2765,7 +2765,8 @@ impl Controller {
                 if matches!(values.first(), Some(OscValue::Int(0))) { osc.camera_read_since = at_ns; }
                 let snap = self.view();
                 let video = &snap.video_rec;
-                if !video.window_mode && (video.state == state::VideoRecState::Recording ||
+                // A first-person video does not read VRChat's camera: its modes are the person's.
+                if !video.window_mode && !video.first_person && (video.state == state::VideoRecState::Recording ||
                     (video.state == state::VideoRecState::Starting && (video.switched_stream || matches!(values.first(), Some(OscValue::Int(0)))))) {
                     interrupted = Some(video.session);
                 }

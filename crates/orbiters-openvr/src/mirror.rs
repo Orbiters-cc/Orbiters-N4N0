@@ -10,7 +10,7 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
-    D3D11_CREATE_DEVICE_FLAG, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
@@ -78,21 +78,18 @@ fn make_device(adapter: Option<u32>) -> Result<(ID3D11Device, ID3D11DeviceContex
     let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
     let (mut device, mut context) = (None, None);
     let driver = if chosen.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
-    // SAFETY: out parameters are valid; the adapter (if any) lives through the call.
-    unsafe {
-        D3D11CreateDevice(
-            chosen.as_ref(),
-            driver,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_FLAG(0),
-            Some(&levels),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )
+    // With video support where the driver has it: a first-person video encodes the eye's picture on this same device
+    // (`orbiters-video`'s headset target), its GPU colour conversion needing it. Without, as before.
+    let video = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    let mut made = Err(windows::core::Error::empty());
+    for flags in [video, D3D11_CREATE_DEVICE_FLAG(0)] {
+        // SAFETY: out parameters are valid; the adapter (if any) lives through the call.
+        made = unsafe { D3D11CreateDevice(chosen.as_ref(), driver, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)) };
+        if made.is_ok() {
+            break;
+        }
     }
-    .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
+    made.map_err(|e| format!("D3D11CreateDevice: {e}"))?;
     Ok((device.ok_or("no device")?, context.ok_or("no context")?)) // i18n: not shown (a graphics call named in an error detail)
 }
 
@@ -234,6 +231,22 @@ impl EyeReader {
         unsafe { self.context.Unmap(&staging, 0) };
         (out.width, out.height, out.from, out.whole) = (part_w, part_h, [x0, y0], whole);
         Ok(())
+    }
+
+    /// The reader's device and context: what a texture of [`EyeReader::eye_texture`] is copied and encoded with.
+    pub fn device(&self) -> (&ID3D11Device, &ID3D11DeviceContext) {
+        (&self.device, &self.context)
+    }
+
+    /// `eye`'s mirror texture itself, on the GPU, for a reader that copies it there (a first-person video): SteamVR keeps
+    /// drawing into it, so it is copied before it is used, and not kept past the reader.
+    pub fn eye_texture(&self, source: MirrorSource, eye: Eye) -> Result<ID3D11Texture2D, String> {
+        let raw = self.mirror(source, eye)?;
+        // SAFETY: SteamVR's view, kept alive by this reader's mirror streams; borrowed, never released by us.
+        let view = unsafe { ID3D11ShaderResourceView::from_raw_borrowed(&raw) }.ok_or("no mirror view")?; // i18n: not shown (a graphics call named in an error detail)
+        // SAFETY: a valid view.
+        let resource: ID3D11Resource = unsafe { view.GetResource() }.map_err(|e| format!("mirror texture: {e}"))?; // i18n: not shown (a graphics call named in an error detail)
+        resource.cast().map_err(|e| format!("mirror texture: {e}")) // i18n: not shown (a graphics call named in an error detail)
     }
 
     /// Lets go of SteamVR's mirror streams of the eyes; the device stays, and the next read asks for them again.

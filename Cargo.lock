@@ -5938,6 +5938,7 @@ dependencies = [
  "orbiters-audio",
  "orbiters-core",
  "orbiters-i18n",
+ "orbiters-openvr",
  "orbiters-spout",
  "serde",
  "serde_json",

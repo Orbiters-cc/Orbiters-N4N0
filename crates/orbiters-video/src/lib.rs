@@ -20,6 +20,8 @@ pub mod player;
 #[cfg(windows)]
 pub mod capture;
 #[cfg(windows)]
+mod cover;
+#[cfg(windows)]
 pub mod encoder;
 #[cfg(windows)]
 pub mod probe;
@@ -59,6 +61,12 @@ pub enum VideoTarget {
     /// `hwnd` is `None` in production (looks up the visible `UnityWndClass` window owned by `vrchat_pid`),
     /// or `Some(raw_hwnd)` in tests (still verified to belong to `vrchat_pid`).
     DesktopWindow { hwnd: Option<isize> },
+    /// What the player sees on a screen, N4N0's panels included: the part of VRChat's monitor that VRChat's window's client
+    /// area covers (Windows Graphics Capture of that monitor, cropped), with whatever lies over the game. `hwnd` as above.
+    DesktopScreen { hwnd: Option<isize> },
+    /// What the player sees in a headset, overlays included: SteamVR's picture of the left eye (`GetMirrorTextureD3D11`),
+    /// its middle at the 16:9 VRChat's own window shows.
+    HeadsetEye,
 }
 
 /// Progress update emitted during recording.

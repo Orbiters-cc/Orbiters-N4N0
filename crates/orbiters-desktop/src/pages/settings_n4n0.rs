@@ -41,6 +41,19 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
                 }
             });
         });
+        // What N4N0 takes of the avatar's 256 synced bits, and what an update would free (screen version 18).
+        if let Some((bits, updated)) = n4n0.synced_bits {
+            widgets::separator(ui);
+            let line = match updated {
+                None => orbiters_i18n::tr!("N4N0 uses {bits} of this avatar's 256 synced parameter bits.", bits = bits),
+                Some(after) => orbiters_i18n::tr!(
+                    "N4N0 uses {bits} of this avatar's 256 synced parameter bits. Update N4N0 in My Avatar and upload the avatar again: it then uses {after}, leaving more room for the avatar's own toggles.",
+                    bits = bits,
+                    after = after
+                ),
+            };
+            widgets::field(ui, tr("Synced parameters"), Some(&line), 0.0, |_| {});
+        }
         widgets::separator(ui);
         let mut step = draft.n4n0.text_step_ms as f32;
         widgets::field(ui, tr("Panel speed"), Some(tr("Time between two blocks of text. Faster than 250 ms, people around you miss blocks.")), 284.0, |ui| {

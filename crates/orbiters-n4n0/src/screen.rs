@@ -91,6 +91,9 @@ const PLACE_EVERY: Duration = Duration::from_secs(1);
 /// A place that held still this long gets `Settle` again every so often, for whoever arrived since.
 const PLACE_QUIET: Duration = Duration::from_secs(3);
 const SETTLE_AGAIN: Duration = Duration::from_secs(30);
+/// Screen version 18: the place block goes again this often while the screen is open, for whoever loaded the avatar since
+/// (it carries the size, which their screen shows at once).
+const PLACE_RESEND: Duration = Duration::from_secs(10);
 /// Two grabs closer than this are one (both hands, a hand brushing it twice).
 const GRAB_AGAIN: Duration = Duration::from_millis(1500);
 
@@ -193,6 +196,15 @@ pub(crate) struct ScreenRuntime {
     log_open: bool,
     /// The avatar's screen takes `N4N0/Screen/Busy`, the place floats and `Settle` (screen version 16).
     pub(crate) place_sync: bool,
+    /// Screen version 18: the place and the size go to everyone else as a block of the text channel, not as parameters.
+    pub(crate) place_channel: bool,
+    /// That block's sender, the place last measured (steps of the contract's range), the size (0 to 1) and what of it
+    /// went last, when the block last went.
+    pub(crate) place: screen::PlaceSender,
+    place_steps: [i32; 3],
+    pub(crate) size_value: f32,
+    place_size_sent: Option<u8>,
+    place_resent_at: Option<Instant>,
     /// `N4N0/Screen/Placed` and the hands on its handle, as VRChat says: the screen at rest, a touch then may press.
     pub(crate) placed: bool,
     pub(crate) held: [bool; 2],
@@ -356,6 +368,12 @@ impl Default for ScreenRuntime {
             pointer_log: Default::default(),
             log_open: false,
             place_sync: false,
+            place_channel: false,
+            place: screen::PlaceSender::new(8),
+            place_steps: orbiters_contracts::n4n0::place::HOME_STEPS,
+            size_value: orbiters_contracts::n4n0::SCREEN_SIZE_DEFAULT,
+            place_size_sent: None,
+            place_resent_at: None,
             placed: true,
             held: [false; 2],
             busy_at: None,
@@ -466,6 +484,11 @@ impl ScreenRuntime {
         self.owner = Audience::new(LOCAL_VALUES, thumbnail);
         self.owner.forget();
         self.open_sent = None;
+        // Everyone's copy of the place starts at the home again: the next block says it whole.
+        self.place = screen::PlaceSender::new(self.sync.unwrap_or(8));
+        self.place_steps = orbiters_contracts::n4n0::place::HOME_STEPS;
+        self.place_size_sent = None;
+        self.place_resent_at = None;
         self.reset_pictures();
         // A loaded avatar starts without its card out: the card is said again, whole.
         if let Some(card) = self.card.as_mut() {
@@ -1050,6 +1073,17 @@ impl ScreenRuntime {
         if !self.place_sync {
             return;
         }
+        if self.place_channel {
+            // Screen version 18: the settling block in place of Settle (it stays up as long as Settle did).
+            self.settle_off_at = None;
+            if self.settle_on_at.is_some_and(|at| now >= at) {
+                self.settle_on_at = None;
+                self.place.send(orbiters_contracts::n4n0::place::bytes(self.place_steps, self.size_value), true);
+                self.place_resent_at = Some(now);
+                self.place_size_sent = Some(orbiters_contracts::n4n0::place::bytes(self.place_steps, self.size_value)[3]);
+                self.pointer_log.note("place: settle block"); // i18n: not shown
+            }
+        }
         if let Some(off) = self.settle_off_at.filter(|at| now >= *at) {
             let _ = off;
             self.settle_off_at = None;
@@ -1081,8 +1115,13 @@ impl ScreenRuntime {
             self.place_sent = Some(steps);
             self.place_sent_at = Some(now);
             self.place_changed_at = Some(now);
-            for (name, step) in [params::SCREEN_PLACE_X, params::SCREEN_PLACE_Y, params::SCREEN_PLACE_Z].into_iter().zip(steps) {
-                out.push((crate::runtime::parameter(name), OscType::Float(step as f32 / 127.0)));
+            if self.place_channel {
+                // Nothing moves on a place without a settle: it waits for the next settling block (or resend).
+                self.place_steps = steps;
+            } else {
+                for (name, step) in [params::SCREEN_PLACE_X, params::SCREEN_PLACE_Y, params::SCREEN_PLACE_Z].into_iter().zip(steps) {
+                    out.push((crate::runtime::parameter(name), OscType::Float(step as f32 / 127.0)));
+                }
             }
         }
         if rested {
@@ -1090,6 +1129,21 @@ impl ScreenRuntime {
             self.settle_on_at = Some(now + SETTLE_AFTER_PLACE);
             self.settled_at = Some(now);
             self.pointer_log.note(&format!("place: at rest, {:.2} {:.2} {:.2} from the eyes", place[0], place[1], place[2])); // i18n: not shown
+        }
+    }
+
+    /// Screen version 18: while the screen is open, the place block goes when the size changed and again every
+    /// [`PLACE_RESEND`], quiet (nobody's screen moves on it), for whoever loaded the avatar since.
+    fn place_resend_step(&mut self, now: Instant) {
+        if !self.place_channel || !self.available || !self.menu.open {
+            return;
+        }
+        let bytes = orbiters_contracts::n4n0::place::bytes(self.place_steps, self.size_value);
+        let due = self.place_resent_at.is_none_or(|at| now.saturating_duration_since(at) >= PLACE_RESEND);
+        if due || self.place_size_sent != Some(bytes[3]) {
+            self.place.send(bytes, false);
+            self.place_resent_at = Some(now);
+            self.place_size_sent = Some(bytes[3]);
         }
     }
 
@@ -2165,6 +2219,7 @@ pub(crate) fn tick(
         out.push((crate::runtime::parameter(params::SCREEN_BUSY), OscType::Bool(busy)));
     }
     s.place_step(now, &mut out);
+    s.place_resend_step(now);
     followups.pressed |= s.presses != presses;
     if s.pressed.is_some_and(|(_, at)| now.duration_since(at) > PRESS_SHOWN && !s.holding.iter().any(|h| *h) && !s.clicking) {
         s.pressed = None;
@@ -2236,17 +2291,21 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
     let screen_wants = s.close_everyone || (s.menu.open && s.available);
     let card_wants = s.card.as_ref().is_some_and(|c| c.sender.wants(now));
     let pictures_want = s.picture_everyone.as_ref().is_some_and(Synced::wants);
-    if !(screen_wants || card_wants || pictures_want) || now < s.next_synced || panel_mid_block {
+    s.place.set_sync(sync);
+    let place_wants = s.place_channel && s.place.wants();
+    if !(screen_wants || card_wants || pictures_want || place_wants) || now < s.next_synced || panel_mid_block {
         return Vec::new();
     }
     let screen_mid = s.everyone.as_ref().is_some_and(Audience::mid_block);
     let card_mid = s.card.as_ref().is_some_and(|c| c.sender.mid_block());
     let picture_mid = s.picture_everyone.as_ref().is_some_and(Synced::mid_block);
+    let place_mid = s.place.mid_block();
     // The panel wants the channel too: they take turns, a whole block each.
-    if panel_wants && !s.screen_turn && !screen_mid && !card_mid && !picture_mid {
+    if panel_wants && !s.screen_turn && !screen_mid && !card_mid && !picture_mid && !place_mid {
         s.screen_turn = true;
         s.next_synced = now + step;
         // The panel moves the pointer onto its own blocks.
+        s.place.moved_elsewhere();
         s.everyone.as_mut().unwrap().moved_elsewhere();
         if let Some(card) = s.card.as_mut() {
             card.sender.moved_elsewhere();
@@ -2255,6 +2314,29 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
             pictures.moved_elsewhere();
         }
         return Vec::new();
+    }
+    // The screen's place block (screen version 18): a block between its steps finishes first; else it goes before the others
+    // (it is one block, now and then). The settling pointer stays up as long as Settle did.
+    if place_wants && (place_mid || (!screen_mid && !card_mid && !picture_mid)) {
+        s.screen_turn = false;
+        let send = s.place.step();
+        let mut wait = orbiters_n4n0_core::text::PHASE_GAP;
+        if let screen::PlaceSend::Pointer(settle) = send {
+            s.everyone.as_mut().unwrap().moved_elsewhere();
+            if let Some(card) = s.card.as_mut() {
+                card.sender.moved_elsewhere();
+            }
+            if let Some(pictures) = s.picture_everyone.as_mut() {
+                pictures.moved_elsewhere();
+            }
+            wait = if settle { SETTLE_HELD.max(step) } else { step };
+        }
+        let out = s.place.messages(&send);
+        s.next_synced = now + wait;
+        if let Some(sender) = rt.sender.as_mut() {
+            sender.hold_until(now + wait);
+        }
+        return out;
     }
     // Full pictures (contracts Docs/n4n0-picture.md): a chunk between its steps finishes first; else, once the screen's page
     // went whole (its blocks only go again) or the screen wants nothing, three turns of every four, when the card waits for
@@ -2270,6 +2352,7 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
             Some(p) => {
                 if p.moves_to_block() {
                     // The pointer on a picture chunk: the screen's and the card's next blocks rest first.
+                    s.place.moved_elsewhere();
                     s.everyone.as_mut().unwrap().moved_elsewhere();
                     if let Some(card) = s.card.as_mut() {
                         card.sender.moved_elsewhere();
@@ -2304,6 +2387,7 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
         let send = card.sender.step(now);
         if send.moves_to_block() {
             // The pointer on the card's block: the screen's next block rests first; the screen goes next.
+            s.place.moved_elsewhere();
             s.everyone.as_mut().unwrap().moved_elsewhere();
             s.card_turn = false;
             if let Some(pictures) = s.picture_everyone.as_mut() {
@@ -2316,6 +2400,7 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
         screen::card_messages(sync, s.thumbnail, &send)
     } else if s.close_everyone {
         s.close_everyone = false;
+        s.place.moved_elsewhere();
         // Closing clears everyone else's memory, and leaves the pointer where it writes nothing.
         s.everyone.as_mut().unwrap().cleared(true);
         s.card_turn = true;
@@ -2326,6 +2411,7 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
         let send = s.everyone.as_mut().unwrap().step(&frame.bank);
         if send.moves_to_block() {
             // The pointer on the screen's block: the card's next block rests first; the card goes next.
+            s.place.moved_elsewhere();
             if let Some(card) = s.card.as_mut() {
                 card.sender.moved_elsewhere();
             }
@@ -2815,6 +2901,138 @@ mod tests {
         assert!((z as f64 * orbiters_contracts::n4n0::SCREEN_PLACE_RANGE - 0.603).abs() < 0.02, "{z}");
         s.place_step(ms(6000), &mut out);
         assert!(sent(&out, "Settle").is_none());
+    }
+
+    /// The eyes' and the gaze's contact readings for eyes at `eyes` looking at the screen's middle.
+    fn see(s: &mut ScreenRuntime, eyes: [f64; 3]) {
+        let reading = |at: [f64; 3], radius: f64| {
+            touch::RECEIVERS.map(|c| {
+                let d = ((at[0] - c[0]).powi(2) + (at[1] - c[1]).powi(2) + (at[2] - c[2]).powi(2)).sqrt() - 0.01;
+                (1.0 - d / radius).clamp(0.0, 1.0) as f32
+            })
+        };
+        for (i, v) in reading(eyes, touch::RADIUS).into_iter().enumerate() {
+            assert!(s.gaze_value(&format!("{}{i}", screen::local::EYE_PREFIX), v));
+        }
+        let along = [-eyes[0], -eyes[1], -eyes[2]];
+        let l = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
+        let gaze = [0, 1, 2].map(|i| eyes[i] + along[i] / l * 0.38);
+        for (i, v) in reading(gaze, touch::RADIUS).into_iter().enumerate() {
+            assert!(s.gaze_value(&format!("{}{i}", screen::local::GAZE_PREFIX), v));
+        }
+    }
+
+    #[test]
+    fn on_the_packed_layout_the_place_goes_as_a_settling_block_and_never_as_parameters() {
+        use orbiters_contracts::n4n0::{place, SCREEN_PLACE_RANGE};
+        let mut s = pointing();
+        s.place_sync = true;
+        s.place_channel = true;
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        s.placed_value(Some(false), None, t0);
+        s.placed_value(Some(true), None, ms(10));
+        let mut out = Vec::new();
+        for t in [100, 500, 1200, 2500] {
+            see(&mut s, [0.0, 0.06, -0.45]);
+            s.place_step(ms(t), &mut out);
+            s.place_resend_step(ms(t));
+        }
+        assert!(
+            !out.iter().any(|(n, _)| n.contains("Screen/Place") || n.contains("Screen/Settle")),
+            "version 18 has no place floats nor Settle: {out:?}"
+        );
+        assert!(s.place.wants());
+        // The settling block: rest, the values, the settling pointer; the place is the one at rest, the size the setting's.
+        assert_eq!(s.place.step(), screen::PlaceSend::Rest);
+        let screen::PlaceSend::Values(bytes) = s.place.step() else { panic!("values") };
+        let z = bytes[2] as i8 as f64 / 127.0 * SCREEN_PLACE_RANGE;
+        assert!((z - 0.454).abs() < 0.02, "{z}");
+        assert_eq!(bytes[3], place::bytes([0; 3], s.size_value)[3]);
+        assert_eq!(s.place.step(), screen::PlaceSend::Pointer(true), "it settles");
+        // A new size goes at once, quietly; then nothing until the resend is due.
+        s.size_value = 0.8;
+        s.place_resend_step(ms(2600));
+        assert!(s.place.wants());
+        s.place.step();
+        let screen::PlaceSend::Values(sized) = s.place.step() else { panic!("values") };
+        assert_eq!(sized[3], 102);
+        assert_eq!(s.place.step(), screen::PlaceSend::Pointer(false), "a size moves nobody's screen");
+        s.place_resend_step(ms(5000));
+        assert!(!s.place.wants());
+        s.place_resend_step(ms(12_700));
+        assert!(s.place.wants(), "again for whoever loaded the avatar since");
+        // The menu closed: no more resends.
+        let mut closed = pointing();
+        closed.place_channel = true;
+        let _ = closed.menu.close();
+        closed.place_resend_step(ms(0));
+        assert!(!closed.place.wants());
+    }
+
+    #[test]
+    fn version_17_still_sends_the_place_floats_and_settle_and_no_block() {
+        let mut s = pointing();
+        s.place_sync = true;
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        s.placed_value(Some(false), None, t0);
+        s.placed_value(Some(true), None, ms(10));
+        let mut out = Vec::new();
+        for t in [100, 500, 1200] {
+            see(&mut s, [0.0, 0.06, -0.45]);
+            s.place_step(ms(t), &mut out);
+            s.place_resend_step(ms(t));
+        }
+        assert!(out.iter().any(|(n, _)| n.ends_with("Screen/PlaceZ")));
+        assert!(out.iter().any(|(n, v)| n.ends_with("Screen/Settle") && *v == OscType::Bool(true)));
+        assert!(!s.place.wants());
+    }
+
+    #[test]
+    fn the_place_block_takes_its_turn_on_the_text_channel_with_the_screen() {
+        use orbiters_contracts::n4n0::params;
+        let mut rt = N4n0Runtime::default();
+        rt.screen.avatar(true, true, Some(8), 72);
+        rt.screen.place_sync = true;
+        rt.screen.place_channel = true;
+        rt.screen.menu.open();
+        let pointer = crate::runtime::parameter(params::TEXT_POINTER);
+        let first = crate::runtime::parameter(&params::text_sync(2));
+        let start = Instant::now();
+        let mut pointers = Vec::new();
+        let mut settled_at = None;
+        let mut values_went = false;
+        for step in 0..200u64 {
+            let now = start + Duration::from_millis(step * 25);
+            if step == 40 {
+                rt.screen.place.send(orbiters_contracts::n4n0::place::bytes([0, 5, 50], 0.5), true);
+            }
+            let out = super::synced(&mut rt, now);
+            for (n, v) in &out {
+                if *n == pointer {
+                    if let OscType::Int(p) = v {
+                        if pointers.last() != Some(p) {
+                            pointers.push(*p);
+                        }
+                        if *p == 187 {
+                            settled_at = Some(now);
+                        }
+                    }
+                }
+            }
+            // The block's values go on their own, without a pointer.
+            if out.iter().any(|(n, v)| *n == first && *v == OscType::Float(50.0 / 127.0)) && out.len() == 8 {
+                assert!(!out.iter().any(|(n, _)| *n == pointer));
+                values_went = true;
+            }
+        }
+        let at = pointers.iter().position(|p| *p == 187).expect("the settling pointer went");
+        assert_eq!(pointers[at - 1], 0, "it rested first: {pointers:?}");
+        assert!(pointers[at + 1..].iter().any(|p| (17..130).contains(p)), "the screen's blocks go on: {pointers:?}");
+        assert!(pointers[..at].iter().any(|p| (17..130).contains(p)), "they went before too: {pointers:?}");
+        assert!(settled_at.is_some() && values_went);
+        assert!(!rt.screen.place.wants());
     }
 
     #[test]

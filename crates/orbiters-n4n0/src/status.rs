@@ -243,6 +243,10 @@ pub struct N4n0Status {
     /// An older screen hides with the bot, and the menu goes to the overlay meanwhile.
     #[serde(default)]
     pub bot_keeps_menu: bool,
+    /// The synced parameter bits the worn avatar's N4N0 takes of its 256, and what it would take once updated (only when
+    /// fewer: an N4N0 before screen version 18). `None` until its screen version is known.
+    #[serde(default)]
+    pub synced_bits: Option<(u16, Option<u16>)>,
     /// Testing: the avatar's screen shows the full pictures' diagnostics.
     #[serde(default)]
     pub test_pictures: bool,
@@ -360,7 +364,7 @@ pub enum SignedAs {
 orbiters_core::parts!(N4n0Status {
     plain: [
         avatar_id, prop_sync, manifest, avatar_read, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
-        bot, bot_keeps_menu, test_pictures, screen, screen_open, desktop_mode, menu_request, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
+        bot, bot_keeps_menu, synced_bits, test_pictures, screen, screen_open, desktop_mode, menu_request, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
         can_drop, card, tracking, tracking_note, suggestion, versions, keys, world_video, photo_note, invite, qr, feedback, input_params, mirror,
         account_epoch, signed_as, conversation,
     ],

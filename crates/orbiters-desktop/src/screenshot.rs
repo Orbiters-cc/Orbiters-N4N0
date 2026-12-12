@@ -3322,6 +3322,27 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     ui_window::append(&mut scenarios);
     // Batch 1213: the quieter Free space shortcut, the project cards' Update, the studio's Save / Discard.
     b1213_window::append(&mut scenarios);
+    // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
+    if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
+        for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(83u16))), ("n4n0-synced-bits", (83, None))] {
+            let mut snapshot = base.clone();
+            snapshot.n4n0.synced_bits = Some(bits);
+            scenarios.push(Scenario {
+                name,
+                page: Page::Settings,
+                snapshot,
+                frames: 90,
+                splash: false,
+                open_detail: false,
+                toasts: vec![],
+                pointer: None,
+                scroll: 0.0,
+                world: None,
+                home: None,
+                library: None,
+            });
+        }
+    }
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3567,6 +3588,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1211: the Translation card's Follow mouse turns switch.
             if sc.name == "settings-follow-mouse" {
                 app.open_settings("translate.mouse", t);
+            }
+            // Batch 1214: Settings' N4N0 card, its synced parameter bits line under Show N4N0.
+            if sc.name.starts_with("n4n0-synced-bits") {
+                app.open_settings("n4n0.show-bot", t);
             }
             // Batch 1211: Settings' "Pose across avatars" card.
             if sc.name == "settings-pose-carry" {

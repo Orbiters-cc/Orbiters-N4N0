@@ -700,6 +700,7 @@ impl N4n0Runtime {
         self.screen.menu.pages = Pages::Four;
         self.screen.pointing = false;
         self.screen.place_sync = false;
+        self.screen.place_channel = false;
         self.screen.avatar(false, false, None, contract::thumbnail::SIZES[0]);
         self.screen.set_gaze(false);
         // VRChat loaded the avatar again (another avatar, another world): no card of the last load is out.
@@ -833,6 +834,17 @@ impl N4n0Runtime {
         self.afk || self.test_afk
     }
 
+    /// The synced bits the worn avatar's N4N0 takes, and what an update would take when fewer (screen version 18), once its
+    /// screen version and text values are known.
+    fn synced_bits(&self) -> Option<(u16, Option<u16>)> {
+        let version = self.screen_version_seen.or(self.screen_version)?;
+        let sync = self.sender.as_ref()?.sync();
+        let light = self.params.contains(params::LIGHT);
+        let now = contract::synced_bits(Some(version), sync, light) as u16;
+        let updated = contract::synced_bits(Some(contract::SCREEN_PACKED), sync, light) as u16;
+        Some((now, (updated < now).then_some(updated)))
+    }
+
     fn status(&self) -> N4n0Status {
         N4n0Status {
             avatar_id: self.avatar_id.clone(),
@@ -856,6 +868,7 @@ impl N4n0Runtime {
             test_afk: self.test_afk,
             bot: self.bot,
             bot_keeps_menu: !self.screen_present || self.screen_version_seen.or(self.screen_version).is_some_and(|v| v >= contract::SCREEN_WITHOUT_BOT),
+            synced_bits: self.synced_bits(),
             test_pictures: self.screen.pictures_diagnostics,
             calls: Default::default(),
             screen: self.screen.available,
@@ -1420,6 +1433,8 @@ impl N4n0 {
             // The screen's size as Settings say (screens of version 7), again after each avatar change.
             let size = settings.screen_size;
             rt.screen.geometry = orbiters_n4n0_core::menu::touch::Geometry::of(size as f64, rt.eye_height.map(f64::from));
+            // Everyone else's size goes with the place block on screens of version 18.
+            rt.screen.size_value = ((size - contract::SCREEN_SIZES.0) / (contract::SCREEN_SIZES.1 - contract::SCREEN_SIZES.0)).clamp(0.0, 1.0);
             if rt.params.contains(params::SCREEN_SIZE) && rt.size_sent != Some(size) {
                 rt.size_sent = Some(size);
                 let (small, large) = contract::SCREEN_SIZES;
@@ -1744,6 +1759,7 @@ impl N4n0 {
             rt.screen.menu.pages = Pages::of_screen(rt.screen_version);
             rt.screen.pointing = pointing(rt.screen_version);
             rt.screen.place_sync = rt.screen_version.is_some_and(|v| v >= contract::SCREEN_STAY_HERE);
+            rt.screen.place_channel = rt.screen_version.is_some_and(|v| v >= contract::SCREEN_PACKED);
         } else {
             rt.screen_replace = Some(value.truthy());
         }
@@ -2314,6 +2330,7 @@ impl N4n0 {
                     rt.screen.menu.pages = Pages::of_screen(screen_version);
                     rt.screen.pointing = pointing(screen_version);
                     rt.screen.place_sync = screen_version.is_some_and(|v| v >= contract::SCREEN_STAY_HERE);
+                    rt.screen.place_channel = screen_version.is_some_and(|v| v >= contract::SCREEN_PACKED);
                 }
                 rt.light = light;
                 // A Show N4N0 heard while this was read wins; a tree not read keeps what was heard of this avatar over the default.

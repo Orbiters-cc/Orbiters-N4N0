@@ -22,7 +22,7 @@ use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The first look, a moment after the app starts: a newer version shows beside its name at once.
@@ -151,11 +151,43 @@ fn verified(setup: &Path, ready: &Ready) -> bool {
 /// Removes what the updates folder holds but the setup of `keep` and its note (an installed update's setup, a
 /// download given up).
 fn tidy(keep: Option<&str>) {
-    let Ok(entries) = std::fs::read_dir(orbiters_update::updates_dir()) else { return };
-    let kept = keep.map(orbiters_update::setup_file);
+    tidy_in(&orbiters_update::updates_dir(), keep, &UNDER_WAY.locked());
+}
+
+/// The versions whose download is under way in this app: [`tidy`] leaves their files alone. "Install Stable now" and the
+/// update check can download at once; the first to be ready tidied the folder, the other's part with it, and the other
+/// failed naming it (batch 1214, production 574: "updates: NotFound (os 2)" 5 s after 0.3.13 was ready).
+static UNDER_WAY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// [`UNDER_WAY`] for one download, while it lives.
+struct UnderWay(String);
+
+impl UnderWay {
+    fn new(version: &str) -> Self {
+        UNDER_WAY.locked().push(version.to_string());
+        Self(version.to_string())
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        let mut all = UNDER_WAY.locked();
+        if let Some(at) = all.iter().position(|v| *v == self.0) {
+            all.remove(at);
+        }
+    }
+}
+
+/// [`tidy`] in `dir`, sparing the setups (and their parts) of the versions `under_way`.
+fn tidy_in(dir: &Path, keep: Option<&str>, under_way: &[String]) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let name_of = |version: &str| orbiters_update::setup_file(version).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let spared: Vec<String> = under_way.iter().flat_map(|v| { let n = name_of(v); [format!("{n}.part"), n] }).collect();
+    let kept = keep.map(name_of);
     for entry in entries.flatten() {
         let path = entry.path();
-        let keep_this = kept.as_ref().is_some_and(|k| *k == path) || (keep.is_some() && path.file_name().is_some_and(|n| n == READY_FILE));
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let keep_this = kept.as_ref().is_some_and(|k| *k == name) || (keep.is_some() && name == READY_FILE) || spared.contains(&name);
         if !keep_this {
             // One still running (the setup that just started this app) goes next time.
             let _ = std::fs::remove_file(&path);
@@ -543,10 +575,12 @@ impl Controller {
             feed: orbiters_update::feed(),
         };
         let noted = same_note(read_ready(), &ready);
+        let _under_way = UnderWay::new(&version);
         if !verified(&setup, &ready) {
             self.update(|s| s.update.state = UpdateState::Downloading { version: version.clone(), fraction: 0.0 });
             let mut shown = 0.0f32;
-            let downloaded = orbiters_update::net::download(
+            let mut step = orbiters_update::net::Step("starting"); // i18n: not shown (the log)
+            let downloaded = orbiters_update::net::download_noting(
                 &release.installer,
                 &setup,
                 |have, total| {
@@ -561,14 +595,19 @@ impl Controller {
                     }
                 },
                 &self.quitting,
+                &mut step,
             );
             if let Err(e) = downloaded {
-                log_warn!("updates: {e:#}", e = e);
-                if !self.quitting.load(Ordering::Relaxed) {
-                    orbiters_core::diagnostics::event("update: the download failed", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
-                    let message = tr!("Version {version} could not be downloaded: {error}", version = version, error = e);
-                    self.update(|s| s.update.state = UpdateState::Failed { message });
+                // Stopped as the app quits: no failure (batch 1214, production 545: "updates: an error of words alone").
+                if self.quitting.load(Ordering::Relaxed) || step == orbiters_update::net::STOPPED {
+                    log_info!("updates: the download of {version} stopped", version = version); // i18n: not shown (a log's line)
+                    return;
                 }
+                // Where it failed, and what (production 574: "updates: NotFound (os 2)" said no step).
+                log_warn!("updates: {step}: {e:#}", step = orbiters_core::app_log::Word(step.0), e = e);
+                orbiters_core::diagnostics::event("update: the download failed", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
+                let message = tr!("Version {version} could not be downloaded: {error}", version = version, error = e);
+                self.update(|s| s.update.state = UpdateState::Failed { message });
                 return;
             }
         }
@@ -659,6 +698,28 @@ impl Controller {
 mod tests {
     /// Every way the app reaches an update (the one ready at start, the updates loop, a person's Check, Restart and Install
     /// Stable) stops first in a sandboxed service: none of them may read the person's updates folder or start a setup.
+    /// Production 574: two downloads at once ("Install Stable now" and the update check); the first one ready tidied the
+    /// other's part away. What is under way is spared; the rest goes as before.
+    #[test]
+    fn tidying_spares_a_download_under_way() {
+        let dir = std::env::temp_dir().join(format!("orbiters-tidy-under-way-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = |v: &str| orbiters_update::setup_file(v).file_name().unwrap().to_string_lossy().into_owned();
+        for file in [name("0.3.13"), format!("{}.part", name("0.3.14-nightly.32")), name("0.3.14-nightly.30"), READY_FILE.to_string()] {
+            std::fs::write(dir.join(file), b"x").unwrap();
+        }
+        tidy_in(&dir, Some("0.3.13"), &["0.3.14-nightly.32".to_string()]);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut want = vec![name("0.3.13"), format!("{}.part", name("0.3.14-nightly.32")), READY_FILE.to_string()];
+        want.sort();
+        assert_eq!(left, want);
+        tidy_in(&dir, None, &[]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_sandboxed_service_never_updates() {
         let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/update.rs")).unwrap();

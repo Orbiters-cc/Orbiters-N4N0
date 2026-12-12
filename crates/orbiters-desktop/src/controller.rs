@@ -208,6 +208,8 @@ pub struct Controller {
     capture_serial: AtomicU64,
     /// Bumped by every capture worker process started; and the one the recording under way was started on.
     worker_incarnation: AtomicU64,
+    /// When the app may next start the worker on its own after a failed start, and which causes the log was told.
+    worker_retry: Mutex<worker_retry::WorkerRetry>,
     recording_worker: AtomicU64,
     /// The worker installed now (set under `worker` when it is), and the number of the recording `recording_worker`
     /// was started for (verify2-controller: an end is judged by both, in the same update that acts on it).
@@ -717,6 +719,7 @@ mod calls;
 mod calls_access;
 mod event_stream;
 pub(crate) mod streak;
+mod worker_retry;
 mod cleanup;
 mod dolly;
 pub mod friend_watch;
@@ -851,6 +854,7 @@ impl Controller {
             recording_camera: Mutex::new(None),
             capture_serial: AtomicU64::new(0),
             worker_incarnation: AtomicU64::new(0),
+            worker_retry: Mutex::new(worker_retry::WorkerRetry::default()),
             recording_worker: AtomicU64::new(0),
             worker_installed: AtomicU64::new(0),
             recording_worker_number: AtomicU64::new(0),
@@ -1002,11 +1006,7 @@ impl Controller {
             }
         }).or_log("a thread could not be started");
         let c = self.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = c.ensure_worker() {
-                log_warn!("capture worker: {e}", e = e);
-            }
-        });
+        std::thread::spawn(move || c.send_in_background(None));
         self.start_loops();
     }
 
@@ -1306,7 +1306,40 @@ impl Controller {
             handle
         };
         *guard = Some(handle);
+        self.worker_retry.locked().started();
         Ok(())
+    }
+
+    /// What the app asks the worker on its own, not for a person's request (its start, the microphones every 15 ticks,
+    /// the world): a worker that could not start is tried again only after [`worker_retry::WorkerRetry`]'s wait, and each
+    /// cause is said once per run. Production (batch 1214, reports 478-486): a copy of the app without its worker program
+    /// tried and warned at every tick that asked, 138 reports from one account, each "an error of words alone".
+    fn send_in_background(self: &Shared, cmd: Option<&WorkerCommand>) {
+        #[cfg(test)]
+        if let (Some(cmd), Some(commands)) = (cmd, self.test_commands.lock().unwrap().as_mut()) { commands.push(cmd.clone()); return; }
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        let running = self.worker.locked().as_mut().is_some_and(WorkerHandle::alive);
+        if !running {
+            if !self.worker_retry.locked().may_try(Instant::now()) {
+                return;
+            }
+            if let Err(e) = self.ensure_worker() {
+                if self.quitting.load(Ordering::Relaxed) {
+                    return;
+                }
+                use orbiters_core::app_log::Plain as _;
+                let (say, wait) = self.worker_retry.locked().failed(Instant::now(), e.plain());
+                if say {
+                    log_warn!("capture worker: could not start ({e:#}), tried again in {wait:?}", e = e, wait = wait);
+                }
+                return;
+            }
+        }
+        if let Some(cmd) = cmd {
+            self.send_if_running(cmd).or_log("what a worker was asked did not reach it");
+        }
     }
 
     /// Whether what worker `incarnation` says still counts: it is the newest worker, or the recording under way was
@@ -4323,7 +4356,7 @@ fn spawn_watchers(ctl: Shared) {
                     }
                     // Microphones come and go (headsets): ask the worker again now and then.
                     if !private && tick.is_multiple_of(15) && tick > 0 {
-                        ctl.send(&WorkerCommand::ListSources).or_log("what a worker was asked did not reach it");
+                        ctl.send_in_background(Some(&WorkerCommand::ListSources));
                     }
                 }
 
@@ -4393,7 +4426,7 @@ fn spawn_watchers(ctl: Shared) {
                             }
                         }
                     } else {
-                        ctl.send(&WorkerCommand::SetWorld { world: ctl.current_world() }).or_log("what a worker was asked did not reach it");
+                        ctl.send_in_background(Some(&WorkerCommand::SetWorld { world: ctl.current_world() }));
                     }
                 }
                 ctl.check_stopping();

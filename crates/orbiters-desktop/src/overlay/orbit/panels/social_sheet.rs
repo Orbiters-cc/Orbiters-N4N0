@@ -43,7 +43,9 @@ const ROW_GAP: f32 = 6.0;
 /// The search over the people (batch 1202 round 5, Enzo: "Put a search bar on the top left of this window"), and where the people's
 /// list starts under it.
 const FIND_H: f32 = 44.0;
-const PEOPLE_TOP: f32 = LIST_TOP + FIND_H + 8.0;
+/// Under the search, its "only friends with N4N0" box (batch 1213): a quiet row, laser-sized.
+const ONLY_H: f32 = 34.0;
+const PEOPLE_TOP: f32 = LIST_TOP + FIND_H + 4.0 + ONLY_H + 4.0;
 /// A section's header in the list (the window's friends column's: in the game, on the website, offline; a favourite group's).
 const SECTION_H: f32 = 34.0;
 /// "Want to play with you" grid header and one row (4 circular profile pics) in the People list (batch 1211).
@@ -70,7 +72,6 @@ const HEAD_TOP: f32 = 10.0;
 const HEAD_H: f32 = 52.0;
 /// Compressed friend-only presence heatmap strip under a friend's head (batch 1211).
 const STRIP_TOP: f32 = 66.0;
-const STRIP_H: f32 = 48.0;
 const TALK_TOP: f32 = 74.0;
 const TALK_BOTTOM: f32 = 480.0;
 const STATUS_Y: f32 = 492.0;
@@ -133,6 +134,9 @@ pub enum ListFoot {
     SignedOut,
     /// Signed in, read, and no friend at all.
     Empty,
+    /// Only friends with N4N0 asked for, and none of them has it (batch 1213); or who has it is not known (not signed in to Orbiters with this VRChat account).
+    NoneWithN4n0,
+    N4n0Unknown,
 }
 
 /// "Want to play with you" button state for the currently open eligible friend.
@@ -187,6 +191,8 @@ struct Laid {
     query: String,
     room: bool,
     play_sig: u64,
+    /// The friends kept, when only those with N4N0 are: their ids' digest.
+    only_sig: Option<u64>,
     /// Each entry with its top.
     entries: Vec<(Entry, f32)>,
     /// Where the entries end, and how many friends they hold.
@@ -204,6 +210,7 @@ impl Laid {
         play_sig: u64,
         play_active: Vec<(String, i64)>,
         keys: HashMap<u64, usize>,
+        only: Option<(&std::collections::BTreeSet<String>, u64)>,
     ) -> Self {
         let mut laid: Vec<Entry> = Vec::new();
         // N4N0 and the room while nothing is searched; then "Want to play with you" grid (when non-empty),
@@ -220,7 +227,8 @@ impl Laid {
                 laid.push(Entry::PlayRow(chunk.to_vec()));
             }
         }
-        for row in column::rows(&launcher, &query, &HashSet::new()) {
+        let keep = |f: &Friend| only.is_none_or(|(ids, _)| ids.contains(&f.id));
+        for row in column::rows_kept(&launcher, &query, &HashSet::new(), &keep) {
             match row {
                 column::Row::Header { section, name, count, .. } => laid.push(Entry::Header { section, name, count }),
                 column::Row::Person { friend, .. } => laid.push(Entry::Person(friend)),
@@ -237,7 +245,7 @@ impl Laid {
                 (e, top)
             })
             .collect();
-        Laid { launcher, query, room, play_sig, entries, end: y, people, keys }
+        Laid { launcher, query, room, play_sig, only_sig: only.map(|o| o.1), entries, end: y, people, keys }
     }
 }
 
@@ -263,8 +271,15 @@ impl std::fmt::Debug for Listing {
 
 impl Listing {
     /// `see` reads the list for `snap`'s friends, `query`, the room, and active play intents, laid again only when one changed.
-    fn with<R>(&self, snap: &Snapshot, query: &str, room: bool, now: i64, see: impl FnOnce(&Laid) -> R) -> R {
+    fn with<R>(&self, snap: &Snapshot, query: &str, room: bool, now: i64, only: bool, see: impl FnOnce(&Laid) -> R) -> R {
         let launcher = snap.launcher.arc();
+        let kept = only.then(|| with_n4n0(snap));
+        let only_sig = kept.as_ref().map(|ids| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ids.hash(&mut h);
+            h.finish()
+        });
         let query = query.trim().to_lowercase();
         let play_active: Vec<(String, i64)> = snap
             .social
@@ -285,16 +300,35 @@ impl Listing {
             h.finish()
         };
         let mut held = self.0.locked();
-        let fresh = held.as_ref().is_some_and(|l| Arc::ptr_eq(&l.launcher, &launcher) && l.query == query && l.room == room && l.play_sig == play_sig);
+        let fresh = held.as_ref().is_some_and(|l| Arc::ptr_eq(&l.launcher, &launcher) && l.query == query && l.room == room && l.play_sig == play_sig && l.only_sig == only_sig);
         if !fresh {
             let keys = match held.take() {
                 Some(l) if Arc::ptr_eq(&l.launcher, &launcher) => l.keys,
                 _ => launcher.friends.iter().enumerate().map(|(i, f)| (share_sheet::person_key(&f.id), i)).collect(),
             };
-            *held = Some(Laid::new(launcher, query, room, play_sig, play_active, keys));
+            *held = Some(Laid::new(launcher, query, room, play_sig, play_active, keys, kept.as_ref().zip(only_sig)));
         }
         see(held.as_ref().expect("laid just now"))
     }
+}
+
+/// The friends every N4N0 feature works with (batch 1213): they run Orbiters - N4N0 signed in to Orbiters with their VRChat account linked, as Orbiters
+/// answers for "Want to play with you" (`PlayIntents::eligible`) and for Orbiters messages (`Orbiters::reachable`). Service accounts are never among them.
+pub fn with_n4n0(snap: &Snapshot) -> std::collections::BTreeSet<String> {
+    let social = &snap.social;
+    let play = social.play_intents.open.then_some(&social.play_intents.eligible).into_iter().flatten();
+    let messages = social.orbiters.open.then_some(&social.orbiters.reachable).into_iter().flatten();
+    play.chain(messages).filter(|id| !orbiters_core::service_accounts::is_service(id)).cloned().collect()
+}
+
+/// Whether the friends list shows only those with N4N0: as pressed, else as the settings keep it.
+pub fn only_with_n4n0(snap: &Snapshot, state: &SocialState) -> bool {
+    state.with_n4n0.unwrap_or(snap.settings.orbit.friends_with_n4n0)
+}
+
+/// Whether Orbiters has said who among the friends has N4N0: signed in to Orbiters with this VRChat account linked.
+fn knows_who_has_n4n0(snap: &Snapshot) -> bool {
+    snap.social.play_intents.open || snap.social.orbiters.open
 }
 
 /// A section's words, as the window's friends column says them.
@@ -439,6 +473,8 @@ pub struct SocialFacts {
     pub list_h: f32,
     pub list_end: f32,
     pub foot: ListFoot,
+    /// The list shows only the friends with N4N0 (batch 1213).
+    pub with_n4n0: bool,
     /// What the search holds, its caret, and whether the keys type in it now (else in the composer's field).
     pub search: String,
     pub search_cursor: FieldCursor,
@@ -570,6 +606,11 @@ pub struct SocialState {
     pub heatmap_expanded: bool,
     pub heatmap_period: orbiters_core::presence_history::Period,
     pub heatmap_hover: Option<(bool, u8, u8)>,
+    /// The activity shown when another period was chosen, shown as loading in its place until the new one is read: the page keeps its height, and so its
+    /// scroll (batch 1213: it shrank to a loading line, then grew back, and the conversation's "keep the newest in view" took it to the bottom).
+    pub heatmap_held: Option<orbiters_core::presence_history::PresenceHeatmap>,
+    /// "Only friends with N4N0" as pressed, until the settings say it back (batch 1213).
+    pub with_n4n0: Option<bool>,
 }
 
 fn me(snap: &Snapshot) -> Option<&str> {
@@ -697,9 +738,13 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
     let room = room(snap);
     let people = people(snap);
     let searching = !state.search.trim().is_empty();
-    let (rows, play_head, play_grid, list_h, list_end, foot, open_friend) = state.listing.with(snap, &state.search, !room.is_empty(), now, |laid| {
+    let only = only_with_n4n0(snap, state);
+    let (rows, play_head, play_grid, list_h, list_end, foot, open_friend) = state.listing.with(snap, &state.search, !room.is_empty(), now, only, |laid| {
         let foot = if laid.launcher.loading {
             ListFoot::Reading
+        } else if only && laid.people == 0 && !laid.launcher.friends.is_empty() {
+            // Honest about why the list is empty: none has N4N0, or who has it is not known here.
+            if knows_who_has_n4n0(snap) { ListFoot::NoneWithN4n0 } else { ListFoot::N4n0Unknown }
         } else if searching && laid.people == 0 {
             ListFoot::Nobody
         } else if laid.launcher.friends.is_empty() && signed_in(snap).is_none() {
@@ -777,6 +822,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         list_h,
         list_end,
         foot,
+        with_n4n0: only,
         search: state.search.clone(),
         search_cursor: state.search_cursor,
         finding: state.typing && state.finding,
@@ -829,12 +875,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             f.head_face = face_of(snap, &id);
             f.friend = fr.is_some();
             if f.friend {
-                f.heatmap = snap
-                    .social
-                    .heatmap(crate::ipc::PresenceSurface::Overlay)
-                    // Another period of the same friend stays on show while the new one comes (milliseconds).
-                    .filter(|h| h.person == id && (h.period == state.heatmap_period || !h.loading))
-                    .cloned();
+                f.heatmap = shown_heatmap(snap.social.heatmap(crate::ipc::PresenceSurface::Overlay), state, &id);
             }
             f.can_boop = f.friend && signed;
             f.can_request = f.friend && signed;
@@ -1001,6 +1042,23 @@ pub fn talk_bottom(f: &SocialFacts) -> f32 {
     }
 }
 
+/// The open friend's activity for the period chosen: Orbiters' once read; while it is read, the one shown before marked as loading, so that what is
+/// laid under it stays where it was.
+fn shown_heatmap(
+    published: Option<&orbiters_core::presence_history::PresenceHeatmap>,
+    state: &SocialState,
+    id: &str,
+) -> Option<orbiters_core::presence_history::PresenceHeatmap> {
+    let read = published.filter(|h| h.person == id && h.period == state.heatmap_period);
+    if let Some(h) = read.filter(|h| !h.loading) {
+        return Some(h.clone());
+    }
+    match state.heatmap_held.as_ref().filter(|h| h.person == id) {
+        Some(held) => Some(orbiters_core::presence_history::PresenceHeatmap { period: state.heatmap_period, loading: true, ..held.clone() }),
+        None => read.cloned(),
+    }
+}
+
 /// Whether a friend's presence heatmap strip / expanded panel applies to the current Social view.
 pub fn has_heatmap(f: &SocialFacts) -> bool {
     matches!(f.open, SocialKey::Person(_)) && f.friend && f.report.is_none() && !f.instances
@@ -1019,9 +1077,8 @@ fn strip_top(f: &SocialFacts) -> f32 {
 /// under the five head buttons), then their activity (the compressed strip, or the expanded heatmaps scrolling with
 /// the conversation), then the conversation.
 fn pane_top(f: &SocialFacts) -> f32 {
-    if has_heatmap(f) && !f.heatmap_expanded {
-        strip_top(f) + STRIP_H + 6.0
-    } else if has_heatmap(f) && f.heatmap_expanded {
+    // Collapsed, the activity lies in the head's row (batch 1213): no row of its own.
+    if has_heatmap(f) && f.heatmap_expanded {
         strip_top(f)
     } else if f.play_intent.is_some() {
         PLAY_BTN_TOP + PLAY_BTN_H + 10.0
@@ -1030,9 +1087,47 @@ fn pane_top(f: &SocialFacts) -> f32 {
     }
 }
 
-/// Compressed friend-only heatmap strip under the head (and under the "Want to play with you" row).
-fn strip_rect(f: &SocialFacts) -> Rect {
-    r(PANE_X, strip_top(f), PANE_R - PANE_X, STRIP_H)
+/// The name's room the collapsed activity leaves it in the head, at least (or the whole name when shorter).
+const HEAD_NAME_KEEPS: f32 = 170.0;
+/// The collapsed activity in the head: its grid's cells, gap, the padding before it and the caret's room after it.
+const HEAD_CELL_MOST: f32 = 6.0;
+const HEAD_CELL_LEAST: f32 = 3.2;
+const HEAD_CELL_GAP: f32 = 1.4;
+const HEAD_STRIP_PAD: f32 = 10.0;
+const HEAD_STRIP_CARET: f32 = 34.0;
+
+/// How wide the collapsed activity is with `columns` of hours `cell` wide.
+fn head_strip_width(columns: usize, cell: f32) -> f32 {
+    HEAD_STRIP_PAD + columns as f32 * (cell + HEAD_CELL_GAP) - HEAD_CELL_GAP + 8.0 + HEAD_STRIP_CARET
+}
+
+/// The friend's collapsed activity, in the head's row between their name and line and the head's buttons (batch 1213, the owner: "squish the
+/// compressed view of the friend activity on the top part of the window between the name and the action buttons"): its place, how many columns of hours its
+/// grid shows (24, or 12 of two hours each where a day's 24 do not fit, or none: its caret alone) and how wide a cell is. The name keeps its room first; the
+/// grid's cells shrink, then pair up, then go, before the name or a button would be crowded.
+pub fn head_strip(facts: &Facts) -> Option<(Rect, usize, f32)> {
+    let f = &facts.social;
+    if !has_heatmap(f) || f.heatmap_expanded {
+        return None;
+    }
+    let right = head_buttons(facts).first().map_or(PANE_R, |(_, _, r)| r.left()) - 10.0;
+    let x = PANE_X + 62.0;
+    let words = measure(&f.head.0, &look::font(22.0, weight::BOLD)).max(measure(&f.head.1, &look::font(14.5, weight::MEDIUM)));
+    let left = x + words.min(HEAD_NAME_KEEPS).ceil() + 14.0;
+    let room = right - left;
+    let top = HEAD_TOP + (HEAD_H - BUTTON_H) / 2.0;
+    let fitted = |columns: usize| {
+        let cell = ((room - head_strip_width(columns, 0.0)) / columns as f32).min(HEAD_CELL_MOST);
+        (cell >= HEAD_CELL_LEAST).then_some(cell)
+    };
+    let (columns, cell) = match (fitted(24), fitted(12)) {
+        (Some(cell), _) => (24, cell),
+        (None, Some(cell)) => (12, cell),
+        _ => (0, 0.0),
+    };
+    let width = if columns == 0 { BUTTON_H } else { head_strip_width(columns, cell).ceil() };
+    // At the buttons' end of the room: the name's side stays open.
+    Some((r(right - width, top, width, BUTTON_H), columns, cell))
 }
 
 /// Geometry of the expanded heatmap view inside the single right-pane scroll.
@@ -1104,12 +1199,13 @@ fn expanded_geom(f: &SocialFacts, offset: f32) -> ExpandedGeom {
         sx += sw;
     }
 
+    // Laid out as what it holds, read or still loading: the activity held while another period is read keeps its place (`shown_heatmap`).
     let hm = f.heatmap.as_ref();
-    let has_data = hm.is_some_and(|h| !h.loading && h.session_count > 0);
-    let has_owner = hm.is_some_and(|h| !h.loading && h.session_count > 0 && h.has_owner_data);
+    let has_data = hm.is_some_and(|h| h.session_count > 0);
+    let has_owner = hm.is_some_and(|h| h.session_count > 0 && h.has_owner_data);
     let has_overlap = has_owner && hm.is_some_and(|h| !h.overlap.is_empty());
-    let has_short = hm.is_some_and(|h| !h.loading && h.session_count > 0 && h.partial_history && h.collecting_since.is_some());
-    let has_footer = hm.is_some_and(|h| !h.loading && h.session_count > 0 && !ui_hm::coverage_note(h).is_empty());
+    let has_short = hm.is_some_and(|h| h.session_count > 0 && h.partial_history && h.collecting_since.is_some());
+    let has_footer = hm.is_some_and(|h| h.session_count > 0 && !ui_hm::coverage_note(h).is_empty());
 
     let (_, grid_h, _) = ui_hm::grid_metrics(w, OV_HM_LABEL_W, OV_HM_GAP);
 
@@ -1257,6 +1353,11 @@ fn find_rect() -> Rect {
 
 fn find_clear_rect() -> Rect {
     r(LIST_X + LIST_W - FIND_H, LIST_TOP, FIND_H, FIND_H)
+}
+
+/// "Only friends with N4N0", under the search: its whole row takes the press, its box and words at its start.
+fn only_rect() -> Rect {
+    r(LIST_X, LIST_TOP + FIND_H + 4.0, LIST_W, ONLY_H)
 }
 
 /// The end of `s` that fits in `room` (the caret's side), and how wide it is.
@@ -1473,8 +1574,10 @@ fn head_buttons(facts: &Facts) -> Vec<(Action, SocialButton, Rect)> {
     let font = look::font(14.0, weight::SEMIBOLD);
     let gap = 6.0;
     let worded: f32 = list.iter().map(|(_, b)| measure(&b.words().1, &font) + 50.0).sum::<f32>() + gap * list.len().saturating_sub(1) as f32;
-    // With their words where the name keeps at least this much (the window's Social has them so); round icons otherwise.
-    let words = worded <= (PANE_R - PANE_X) - 236.0;
+    // With their words where the name keeps at least this much (the window's Social has them so), and the collapsed activity its room beside it; round icons
+    // otherwise.
+    let activity = if has_heatmap(f) && !f.heatmap_expanded { head_strip_width(24, HEAD_CELL_LEAST) + 10.0 } else { 0.0 };
+    let words = worded <= (PANE_R - PANE_X) - 236.0 - activity;
     let mut x = PANE_R;
     let mut out: Vec<(Action, SocialButton, Rect)> = list
         .into_iter()
@@ -1491,8 +1594,11 @@ fn head_buttons(facts: &Facts) -> Vec<(Action, SocialButton, Rect)> {
     out
 }
 
-/// Where the head's name may run to.
+/// Where the head's name may run to: its buttons, or the collapsed activity before them.
 fn head_name_end(facts: &Facts) -> f32 {
+    if let Some((strip, _, _)) = head_strip(facts) {
+        return strip.left() - 12.0;
+    }
     head_buttons(facts).first().map_or(PANE_R, |(_, _, r)| r.left() - 12.0)
 }
 
@@ -1545,11 +1651,13 @@ fn report_items(view: &ReportView) -> Vec<Item> {
     out
 }
 
-/// Compressed friend-only presence heatmap strip rendered directly under a friend's head.
-fn draw_heatmap_strip(p: &Painter, rect: Rect, f: &SocialFacts, hovered: bool, pressed: bool) {
+/// The friend's collapsed activity in the head's row ([`head_strip`]): a pill with their week's grid (two hours a cell where the row is short) and the caret
+/// that opens it all below; its words are its caption's, pointed at.
+fn draw_heatmap_strip(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, pressed: bool) {
     use crate::presence_heatmap_ui as ui_hm;
-    use orbiters_core::presence_history::{DAYS, HOURS};
-
+    use orbiters_core::presence_history::DAYS;
+    let f = &facts.social;
+    let (columns, cell) = head_strip(facts).map_or((0, 0.0), |(_, c, w)| (c, w));
     let bg = if pressed {
         look::tile_down()
     } else if hovered {
@@ -1557,75 +1665,36 @@ fn draw_heatmap_strip(p: &Painter, rect: Rect, f: &SocialFacts, hovered: bool, p
     } else {
         look::tile()
     };
-    p.tile_filled(rect, look::radius(12.0), bg);
-
-    // Expand caret as the app's normal circular icon button on the right.
-    let btn_d = 32.0;
-    let btn_c = pos2(rect.right() - 10.0 - btn_d * 0.5, rect.center().y);
-    let btn_bg = if pressed {
-        look::tile_down()
-    } else if hovered {
-        theme::white(0.12)
-    } else {
-        theme::white(0.06)
-    };
-    p.circle_filled(btn_c, btn_d * 0.5, btn_bg);
-    widgets::icon(
-        p,
-        btn_c,
-        icons::CARET_DOWN,
-        15.0,
-        if hovered { look::label() } else { look::muted() },
-    );
-
-    // Compressed 7×24 friend-only heatmap micro-grid, right-aligned beside the caret button.
-    let gap = 1.6;
-    let cell_h = 4.2;
-    let cell_w = 6.5;
-    let grid_w = cell_w * HOURS as f32 + gap * (HOURS - 1) as f32;
+    let round = look::radius(rect.height() / 2.0);
+    p.tile_filled(rect, round, bg);
+    let caret = if columns == 0 { rect.center() } else { pos2(rect.right() - HEAD_STRIP_CARET / 2.0 - 2.0, rect.center().y) };
+    widgets::icon(p, caret, icons::CARET_DOWN, 15.0, if hovered { look::label() } else { look::muted() });
+    if columns == 0 {
+        return;
+    }
+    let gap = HEAD_CELL_GAP;
+    let cell_h = ((rect.height() - 12.0 - gap * (DAYS - 1) as f32) / DAYS as f32).min(cell.max(3.0));
     let grid_h = cell_h * DAYS as f32 + gap * (DAYS - 1) as f32;
-    let grid_right = btn_c.x - btn_d * 0.5 - 14.0;
-    let grid_left = grid_right - grid_w;
-    let grid_top = rect.center().y - grid_h * 0.5;
-    let grid = f.heatmap.as_ref().filter(|h| !h.loading && h.session_count > 0).map(|h| &h.friend);
-
-    if let Some(g) = grid {
-        for day in 0..DAYS as u8 {
-            let cy = grid_top + day as f32 * (cell_h + gap);
-            for hour in 0..HOURS as u8 {
-                if let Some(fill) = ui_hm::cell_fill(g, day, hour, false, true) {
-                    let cx = grid_left + hour as f32 * (cell_w + gap);
-                    let cell = Rect::from_min_size(pos2(cx, cy), vec2(cell_w, cell_h));
-                    p.rect_filled(cell, egui::CornerRadius::same(1), fill);
-                }
+    let left = rect.left() + HEAD_STRIP_PAD;
+    let top = rect.center().y - grid_h / 2.0;
+    let Some(grid) = f.heatmap.as_ref().filter(|h| !h.loading && h.session_count > 0).map(|h| &h.friend) else {
+        // Read, or nothing yet: the grid's place, quiet.
+        let width = columns as f32 * (cell + gap) - gap;
+        p.rect_filled(Rect::from_min_size(pos2(left, rect.center().y - 1.0), vec2(width, 2.0)), 1.0, theme::white(0.08));
+        return;
+    };
+    let hours = 24 / columns;
+    for day in 0..DAYS as u8 {
+        let cy = top + day as f32 * (cell_h + gap);
+        for column in 0..columns {
+            // Two hours a cell: the busier of the two.
+            let hour = (0..hours).map(|k| (column * hours + k) as u8).max_by_key(|h| if grid.is_observed(day, *h) { grid.intensity_at(day, *h) as i32 } else { -1 }).unwrap_or(0);
+            if let Some(fill) = ui_hm::cell_fill(grid, day, hour, false, true) {
+                let cx = left + column as f32 * (cell + gap);
+                p.rect_filled(Rect::from_min_size(pos2(cx, cy), vec2(cell, cell_h)), egui::CornerRadius::same(1), fill);
             }
         }
     }
-
-    // Left text column: title + peak summary strictly in the two text colours.
-    let left_x = rect.left() + 14.0;
-    let text_room = (grid_left - left_x - 14.0).max(80.0);
-    let title_font = look::font(13.5, weight::BOLD);
-    p.text(
-        pos2(left_x, rect.top() + 15.0),
-        Align2::LEFT_CENTER,
-        fit(p, tr("Activity"), &title_font, text_room),
-        title_font,
-        look::label(),
-    );
-
-    let sub = match &f.heatmap {
-        Some(hm) if hm.loading => tr("Loading…").to_string(),
-        Some(hm) if hm.session_count > 0 => match (hm.peak_day, hm.peak_hours) {
-            (Some(d), Some((s, e))) => format!("{} · {}", ui_hm::day_short(d), ui_hm::fmt_range(s, e)),
-            (Some(d), None) => ui_hm::day_short(d).to_string(),
-            _ => ui_hm::sessions_label(hm.session_count),
-        },
-        Some(_) => tr("No activity yet").to_string(),
-        None => tr("Loading…").to_string(),
-    };
-    let sub_font = look::font(12.0, weight::MEDIUM);
-    p.text(pos2(left_x, rect.bottom() - 14.0), Align2::LEFT_CENTER, fit(p, &sub, &sub_font, text_room), sub_font, look::muted());
 }
 
 /// Full expanded presence + common-presence view inside the single right-pane scroll, sitting directly on the sheet.
@@ -1927,7 +1996,10 @@ fn keys(layout: KeyboardLayout) -> Vec<(Action, Rect, Look)> {
 /// the composer and, while typing in a headset, the keys.
 pub fn items(facts: &Facts) -> Vec<Item> {
     let f = &facts.social;
-    let mut out = vec![Item { action: Action::SocialFind, rect: find_rect(), look: Look::SocialFind }];
+    let mut out = vec![
+        Item { action: Action::SocialFind, rect: find_rect(), look: Look::SocialFind },
+        Item { action: Action::SocialWithN4n0, rect: only_rect(), look: Look::SocialWithN4n0 },
+    ];
     // Inside the field, at its right end: after it, so a press there clears.
     if !f.search.is_empty() {
         out.push(Item { action: Action::SocialFindClear, rect: find_clear_rect(), look: Look::SocialFindClear });
@@ -1993,7 +2065,9 @@ pub fn items(facts: &Facts) -> Vec<Item> {
                 }
             }
         } else {
-            out.push(Item { action: Action::SocialHeatmapToggle, rect: strip_rect(f), look: Look::SocialHeatmapStrip });
+            if let Some((rect, _, _)) = head_strip(facts) {
+                out.push(Item { action: Action::SocialHeatmapToggle, rect, look: Look::SocialHeatmapStrip });
+            }
         }
     }
     // A press on a bubble selects it (Copy, Report… over the composer); a drag still scrolls.
@@ -2111,6 +2185,9 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         ListFoot::Nobody => Some((Some(icons::MAGNIFYING_GLASS), tr!("Nobody matches “{text}”", text = f.search.trim()))),
         ListFoot::SignedOut => Some((None, tr("Sign in to VRChat in Orbiters to see your friends here.").to_string())),
         ListFoot::Empty => Some((None, tr("No friends yet").to_string())),
+        ListFoot::NoneWithN4n0 if !f.search.trim().is_empty() => Some((Some(icons::MAGNIFYING_GLASS), tr!("No friend with N4N0 matches “{text}”", text = f.search.trim()))),
+        ListFoot::NoneWithN4n0 => Some((None, tr("None of your friends has N4N0 with their VRChat account linked yet.").to_string())),
+        ListFoot::N4n0Unknown => Some((None, tr("Sign in to Orbiters with this VRChat account linked to see which friends have N4N0.").to_string())),
     };
     if let Some((icon, words)) = foot {
         let y = PEOPLE_TOP + f.list_end - offset + 12.0;
@@ -2389,6 +2466,25 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let font = look::font(15.0, weight::MEDIUM);
             draw_field_text(p, x, rect.center().y, room, &f.search, tr("Search friends, worlds, notes"), f.search_cursor, font, look::label(), look::muted(), look::label(), f.finding);
         }
+        Look::SocialWithN4n0 => {
+            // Quiet: a small box and its words, no surface of its own (it filters, it is not a place to go).
+            let rect = item.rect;
+            let on = f.with_n4n0;
+            let side = 18.0;
+            let tick = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - side / 2.0), Vec2::splat(side));
+            let round = look::radius(5.0);
+            if on {
+                p.tile_filled(tick, round, if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() });
+                widgets::icon(p, tick.center(), icons::CHECK, 13.0, look::on_accent());
+            } else {
+                p.tile_filled(tick, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+                p.tile_stroke(tick, round, Stroke::new(1.5, if hovered { look::label() } else { theme::fg_4() }), egui::StrokeKind::Inside);
+            }
+            let font = look::font(13.5, weight::MEDIUM);
+            let ink = if on || hovered { look::label() } else { look::muted() };
+            let x = tick.right() + 9.0;
+            p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Only friends with N4N0"), &font, rect.right() - x - 6.0), font, ink);
+        }
         Look::SocialFindClear => {
             let rect = item.rect;
             if hovered || pressed {
@@ -2508,7 +2604,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let font = look::font(15.0, weight::BOLD);
             p.text(rect.center(), Align2::CENTER_CENTER, fit(p, words, &font, rect.width() - 20.0), font, ink);
         }
-        Look::SocialHeatmapStrip => draw_heatmap_strip(p, item.rect, f, hovered, pressed),
+        Look::SocialHeatmapStrip => draw_heatmap_strip(p, item.rect, facts, hovered, pressed),
         Look::SocialHeatmapCollapse => {
             let geom = expanded_geom(f, talk_offset(facts));
             let rect = geom.collapse;
@@ -2681,6 +2777,10 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::SocialInvite => (tr("Invite").into(), tr!("Invites {name} into your instance.", name = name)),
         Action::SocialRequest => (tr("Invite request").into(), tr!("Asks {name} for an invite.", name = name)),
         Action::SocialFind => (tr("Search friends, worlds, notes").into(), String::new()),
+        Action::SocialWithN4n0 => (
+            tr("Only friends with N4N0").into(),
+            tr("Friends who run Orbiters - N4N0 with their VRChat account linked: every N4N0 feature works with them.").into(),
+        ),
         Action::SocialFindClear => (tr("Clear the search").into(), String::new()),
         Action::SocialWrite => (tr("Write").into(), tr("Type here: what you write goes with an invite or an invite request (64 characters), or to N4N0.").into()),
         Action::SocialSend => (tr_ctx("social", "Send").into(), String::new()),
@@ -3366,12 +3466,12 @@ mod tests {
             social.heatmap_overlay = Some(sample);
             s.social.set(social);
         }
-        // Collapsed: compressed strip right under the head, laser-sized, no period pills yet.
+        // Collapsed: compressed strip in the head's row (batch 1213), laser-sized, no period pills yet.
         let collapsed = of(&s, &SocialState { open: key, ..Default::default() });
         let laid = items(&collapsed);
-        let strip = laid.iter().find(|i| i.look == Look::SocialHeatmapStrip).expect("compressed heatmap strip under head");
+        let strip = laid.iter().find(|i| i.look == Look::SocialHeatmapStrip).expect("compressed heatmap strip in the head");
         assert_eq!(strip.action, Action::SocialHeatmapToggle);
-        assert!(strip.rect.top() >= HEAD_TOP + HEAD_H && strip.rect.height() >= 44.0);
+        assert!(strip.rect.top() >= HEAD_TOP && strip.rect.bottom() <= HEAD_TOP + HEAD_H && strip.rect.height() >= 44.0);
         assert!(!laid.iter().any(|i| matches!(i.look, Look::SocialHeatmapPeriod(_))));
 
         // Expanded: in-place single scroll with collapse button, all 6 period pills, and cell hover hit-testing.
@@ -3440,7 +3540,7 @@ mod tests {
 
         // 1. Collapsed strip: first and last lines sit completely inside talk_view below the strip.
         let collapsed = of(&s, &SocialState { open: key, ..Default::default() });
-        let strip = strip_rect(&collapsed.social);
+        let strip = head_strip(&collapsed).expect("the activity in the head").0;
         let view = talk_view(&collapsed.social);
         assert!(view.top() > strip.bottom(), "conversation viewport starts strictly below strip");
         let offset = talk_offset(&collapsed);
@@ -3496,6 +3596,105 @@ mod tests {
         assert!((tall.width() - 1.0).abs() < 1e-4 && (tall.height() - 1080.0 / 1920.0).abs() < 1e-4);
         assert!((tall.center().y - 0.5).abs() < 1e-4);
         assert_eq!(cover_uv(sq, [100, 100]), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+    }
+
+    /// The owner, nightly.48: "squish the compressed view of the friend activity on the top part of the window between the name and the action buttons". The
+    /// collapsed activity lies in the head's row, after the name and its line and before the buttons, clear of both; it takes no row of its own; pressed, it
+    /// opens the whole activity below. A long name keeps its room: the grid's cells shrink, pair up into two hours, then go, before the name is cut short.
+    #[test]
+    fn the_collapsed_activity_lies_in_the_head_between_the_name_and_the_buttons() {
+        let now = 1_795_000_000;
+        for (name, can_call) in [("Friend 00", false), ("Friend 00", true), ("A friend with a very long display name indeed", true), ("友達のとても長い名前の人です", true)] {
+            let mut s = snap(3, 2);
+            let id = s.launcher.friends[0].id.clone();
+            {
+                let mut l = (*s.launcher).clone();
+                l.friends[0].name = name.into();
+                s.launcher.set(l);
+                let mut social = (*s.social).clone();
+                social.heatmap_overlay = Some(orbiters_core::presence_history::sample_heatmap(&id, orbiters_core::presence_history::Period::Days90, now));
+                s.social.set(social);
+            }
+            let key = SocialKey::Person(share_sheet::person_key(&id));
+            let facts = Facts { can_call, ..of(&s, &SocialState { open: key, ..Default::default() }) };
+            let (strip, columns, cell) = head_strip(&facts).expect("the activity in the head");
+            let first = head_buttons(&facts).first().map(|b| b.2).expect("its buttons");
+            let words = measure(&facts.social.head.0, &look::font(22.0, weight::BOLD)).max(measure(&facts.social.head.1, &look::font(14.5, weight::MEDIUM)));
+            let name_x = PANE_X + 62.0;
+            assert!(strip.left() >= name_x + words.min(HEAD_NAME_KEEPS) + 12.0, "{name}: the name keeps its room ({strip:?})");
+            assert!(strip.right() <= first.left() - 8.0, "{name}: clear of the buttons ({strip:?}, {first:?})");
+            assert!(strip.top() >= HEAD_TOP && strip.bottom() <= HEAD_TOP + HEAD_H, "{name}: in the head's row");
+            assert!(head_name_end(&facts) <= strip.left() - 10.0, "{name}: the name ends before it");
+            assert!(columns == 0 || (cell >= HEAD_CELL_LEAST && cell <= HEAD_CELL_MOST), "{name}: {columns} columns of {cell}");
+            assert!(matches!(columns, 0 | 12 | 24));
+            // No row of its own: the conversation starts under the head.
+            assert_eq!(pane_top(&facts.social), TALK_TOP, "{name}");
+            let laid = items(&facts);
+            let item = laid.iter().find(|i| i.look == Look::SocialHeatmapStrip).expect("pressable");
+            assert_eq!((item.action, item.rect), (Action::SocialHeatmapToggle, strip));
+        }
+        // A short name has the whole day's grid.
+        let s = snap(3, 2);
+        let id = s.launcher.friends[0].id.clone();
+        let mut s = s;
+        let mut social = (*s.social).clone();
+        social.heatmap_overlay = Some(orbiters_core::presence_history::sample_heatmap(&id, orbiters_core::presence_history::Period::Days90, now));
+        s.social.set(social);
+        let facts = of(&s, &SocialState { open: SocialKey::Person(share_sheet::person_key(&id)), ..Default::default() });
+        assert_eq!(head_strip(&facts).map(|h| h.1), Some(24));
+        // Opened, it is no longer in the head.
+        let open = of(&s, &SocialState { open: SocialKey::Person(share_sheet::person_key(&id)), heatmap_expanded: true, ..Default::default() });
+        assert!(head_strip(&open).is_none());
+    }
+
+    /// The owner, nightly.48: "in the friendlist, add a small checkbox to only include people with Orbiters N4N0 and logged in with associated vrchat
+    /// account". A small box under the search keeps the friends Orbiters says run N4N0 with their VRChat account linked ("Want to play with you"'s eligible
+    /// friends, and those Orbiters messages reach), each section counting them alone; the settings keep the choice; with nobody kept, one honest line says why.
+    #[test]
+    fn only_friends_with_n4n0_keeps_those_orbiters_says_have_it() {
+        let mut s = snap(4, 4);
+        let ids: Vec<String> = s.launcher.friends.iter().map(|f| f.id.clone()).collect();
+        let names = |f: &Facts| f.social.rows.iter().filter(|r| r.header.is_none() && matches!(r.key, SocialKey::Person(_))).map(|r| r.name.clone()).collect::<Vec<_>>();
+        let headers = |f: &Facts| f.social.rows.iter().filter_map(|r| r.header.map(|h| h.0)).collect::<Vec<_>>();
+        // Off: everyone, and its box is there, unticked.
+        let all = of(&s, &SocialState::default());
+        assert_eq!(names(&all).len(), 4);
+        assert!(!all.social.with_n4n0);
+        let laid = items(&all);
+        let only = laid.iter().find(|i| i.look == Look::SocialWithN4n0).expect("the box under the search");
+        assert_eq!(only.action, Action::SocialWithN4n0);
+        assert!(only.rect.top() >= find_rect().bottom() && only.rect.bottom() <= PEOPLE_TOP && only.rect.height() >= 30.0, "{:?}", only.rect);
+        assert!(laid.iter().filter(|i| matches!(i.look, Look::SocialRow(_))).all(|i| i.rect.top() >= PEOPLE_TOP - 0.1), "the list under it");
+        // Not signed in to Orbiters with this VRChat account: who has N4N0 is not known, and it says so.
+        let on = SocialState { with_n4n0: Some(true), ..Default::default() };
+        let unknown = of(&s, &on);
+        assert!(names(&unknown).is_empty());
+        assert_eq!(unknown.social.foot, ListFoot::N4n0Unknown);
+        // Known, and nobody has it.
+        let mut social = (*s.social).clone();
+        social.play_intents.open = true;
+        s.social.set(social.clone());
+        assert_eq!(of(&s, &on).social.foot, ListFoot::NoneWithN4n0);
+        // One eligible for "Want to play with you", another reached by Orbiters messages: those two, counted alone.
+        social.play_intents.eligible.insert(ids[1].clone());
+        social.orbiters.open = true;
+        social.orbiters.reachable.insert(ids[3].clone());
+        s.social.set(social);
+        let kept = of(&s, &on);
+        assert_eq!(names(&kept), vec!["Friend 01".to_string(), "Friend 03".to_string()]);
+        assert_eq!(headers(&kept).iter().sum::<usize>(), 2, "{:?}", headers(&kept));
+        assert_eq!(kept.social.foot, ListFoot::None);
+        assert!(kept.social.with_n4n0);
+        // The search looks among them alone.
+        let searched = of(&s, &SocialState { search: "Friend 00".into(), ..on.clone() });
+        assert!(names(&searched).is_empty());
+        assert_eq!(searched.social.foot, ListFoot::NoneWithN4n0);
+        // Remembered: the settings' choice when nothing is pressed.
+        let mut settings = s.settings.clone();
+        settings.orbit.friends_with_n4n0 = true;
+        s.settings = settings;
+        assert_eq!(names(&of(&s, &SocialState::default())).len(), 2);
+        assert_eq!(names(&of(&s, &SocialState { with_n4n0: Some(false), ..Default::default() })).len(), 4);
     }
 }
 

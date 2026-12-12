@@ -241,7 +241,7 @@ fn live_vr_sheets_in_the_sandbox() {
     out.capture("history-device-came");
     rig.turns_for(&mut out, Duration::from_millis(1500));
 
-    for (sheet, title) in [(Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Pictures, "Pictures"), (Sheet::Settings, "Settings"), (Sheet::VideoHistory, "Video history")] {
+    for (sheet, title) in [(Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Pictures, "Media"), (Sheet::Settings, "Settings"), (Sheet::VideoHistory, "Video history")] {
         let name = format!("{sheet:?}");
         out.ev("open", serde_json::json!({"sheet": name}));
         rig.orbit.panels.open_sheet(sheet, title, &rig.snap.clone());

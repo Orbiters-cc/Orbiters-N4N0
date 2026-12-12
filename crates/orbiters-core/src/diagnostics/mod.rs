@@ -27,6 +27,7 @@
 //! of its own; `ORBITERS_DIAGNOSTICS_API=<base>`: to a server under test, from another queue, never with a credential), nor do
 //! the developer's commands (`--screenshot`, benches): only the app's own processes ([`ROLES`]).
 
+mod ended;
 pub mod mask;
 pub mod send;
 pub mod spool;
@@ -866,6 +867,14 @@ pub(crate) struct Running {
     /// The sign-in session of the person on the computer (Windows' logon id): a run of another sign-in was ended by its sign-out.
     #[serde(default)]
     pub logon: Option<String>,
+    /// Its last sign of life (seconds since 1970; 0 before its first), rewritten every [`ended::ALIVE_EVERY`], with its own
+    /// memory then; and whether it was the installed app (batch 1214: what a report of its end says, [`ended::why`]).
+    #[serde(default)]
+    pub alive: i64,
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    #[serde(default)]
+    pub installed: Option<bool>,
 }
 
 /// Whether a mark left by `before` says its run ended without quitting, seen from a start at `boot` in sign-in `logon`.
@@ -890,33 +899,61 @@ pub fn service_started(logs: &Path) {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let boot = boot_time(now);
     let logon = logon_session();
+    // What a crash of the run before left (it is that run's alone: read and gone, reported or not).
+    let crash = ended::take_crash_note(&p.dir);
     if let Some(before) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Running>(&b).ok()) {
         if ended_badly(&before, &p.session, boot, logon.as_deref()) {
             let since = time::OffsetDateTime::from_unix_timestamp(before.started).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
             let trail: Vec<TrailLine> = crate::app_log::last_lines(logs, TRAIL_MAX, since, started).iter().filter_map(|l| trail_line(l)).collect();
-            let mut raw = raw(
-                Severity::Warn,
-                Kind::Log,
-                "unclean-exit".into(),
-                "The previous run of the app ended without quitting: it crashed, or it was ended from outside.".into(), // i18n: not shown (a report)
-                "service · the previous run's mark was still there at this start".into(),                               // i18n: not shown (a report)
-            );
+            let panic = ended::panic_of(&p.dir, &before.session);
+            let panic = panic.as_ref().map(|(place, message)| ended::Panic { place, message });
+            let why = ended::why(&before, crash.as_deref(), panic, now);
+            let mut raw = raw(Severity::Warn, Kind::Log, "unclean-exit".into(), why.message, why.facts);
             raw.session = Some(before.session);
             raw.version = Some(before.version);
             raw.trail = Some(trail);
             p.note(Note::Report(Box::new(raw)));
         }
     }
-    let mark = Running { session: p.session.clone(), version: crate::app_version().to_string(), started: now, boot: boot.unwrap_or(0), logon };
+    let mut mark = Running {
+        session: p.session.clone(),
+        version: crate::app_version().to_string(),
+        started: now,
+        boot: boot.unwrap_or(0),
+        logon,
+        alive: 0,
+        memory_mb: None,
+        installed: ended::installed(),
+    };
     if let Ok(bytes) = serde_json::to_vec(&mark) {
         let _ = std::fs::create_dir_all(&p.dir);
         let _ = crate::write_atomic(&path, &bytes);
     }
+    ended::install_crash_note(&p.dir);
+    // Its sign of life, until it quits ([`closing`] takes the mark away: then it stops).
+    let _ = std::thread::Builder::new().name("diagnostics-alive".into()).spawn(move || loop {
+        std::thread::sleep(ended::ALIVE_EVERY);
+        mark.alive = time::OffsetDateTime::now_utc().unix_timestamp();
+        mark.memory_mb = ended::memory_mb();
+        // Under the lock `closing` takes: a quit's mark, once taken away, is never written again.
+        let closed = CLOSED.locked();
+        if *closed {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec(&mark) {
+            let _ = crate::write_atomic(&path, &bytes);
+        }
+    });
 }
+
+/// Set by [`closing`]: the run's mark is not written again.
+static CLOSED: Mutex<bool> = Mutex::new(false);
 
 /// The service quits on purpose (Quit, an update's restart): its run ended as it should.
 pub fn closing() {
     if let Some(p) = PROCESS.get().filter(|p| p.role == "service") {
+        let mut closed = CLOSED.locked();
+        *closed = true;
         let _ = std::fs::remove_file(p.dir.join(RUNNING));
     }
 }

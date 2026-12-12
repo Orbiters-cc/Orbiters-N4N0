@@ -1075,7 +1075,11 @@ fn crash_for_a_test() {
         #[link(name = "kernel32")]
         extern "system" {
             fn RaiseException(code: u32, flags: u32, count: u32, arguments: *const usize);
+            fn SetErrorMode(mode: u32) -> u32;
         }
+        // No Windows Error Reporting dialog on the screen for a test's crash.
+        // SAFETY: this process's own error mode.
+        unsafe { SetErrorMode(0x0001 | 0x0002) };
         let _ = std::thread::Builder::new().name("test-crash".into()).spawn(move || {
             std::thread::sleep(Duration::from_secs(after));
             log_info!("a test's crash, as asked"); // i18n: not shown (a log's line)

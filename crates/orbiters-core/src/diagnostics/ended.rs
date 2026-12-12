@@ -347,8 +347,12 @@ mod tests {
         #[link(name = "kernel32")]
         extern "system" {
             fn RaiseException(code: u32, flags: u32, count: u32, arguments: *const usize);
+            fn SetErrorMode(mode: u32) -> u32;
         }
         let Some(dir) = std::env::var_os("ORBITERS_TEST_CRASH_DIR") else { return };
+        // No Windows Error Reporting dialog on the screen for a test's crash.
+        // SAFETY: this process's own error mode.
+        unsafe { SetErrorMode(0x0001 | 0x0002) };
         install_crash_note(std::path::Path::new(&dir));
         // SAFETY: an exception of the test's own; nothing handles it and the process ends.
         unsafe { RaiseException(0xE04F_5242, 1, 0, std::ptr::null()) };

@@ -1068,6 +1068,8 @@ pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
     let row = |name: &str, note: Option<&str>, part: bool, ram: f32, c: f32, gpu: f32, vram: f32| crate::footprint_view::Row {
         name: name.into(),
         note: note.map(|n| orbiters_i18n::tr(n).to_string()),
+        // Each reason line with its Turn off (batch 1213).
+        off: note.map(|n| if n == crate::footprint_view::SPEECH_LOADED { crate::footprint_view::TurnOff::Speech } else { crate::footprint_view::TurnOff::Translation }),
         part,
         ram: mb(ram),
         cpu: cpu(c),
@@ -1097,6 +1099,96 @@ pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
     // Not read yet at all: the shimmering graphs and the summary being read.
     let first = Facts { status: Status { details: Details { loading: true, metrics: MetricKind::ALL.iter().map(|k| Metric { kind: *k, loading: true, ..Default::default() }).collect(), ..Default::default() }, ..Default::default() }, ..sheet(&base, Sheet::ServiceStatus, "VRChat servers") };
     qm_scene("b1201c5-vr-status-first", out, hd, &first, None, Some(Sheet::ServiceStatus))?;
+    Ok(())
+}
+
+/// `--only b1213-translate` (batch 1213): the footprint sheet's Turn off beside each reason line (live translation's model, the
+/// speech model), at rest and pointed at, in a headset and on the desktop, in English, French and Japanese.
+pub(super) fn b1213_footprint_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::footprint_view::TurnOff;
+    use panels::footprint_sheet::FootprintFacts;
+    use panels::Sheet;
+    let hd = vec2(1280.0, 720.0);
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        let mb = crate::footprint_view::mb;
+        let cpu = |p: f32| crate::footprint_view::cpu(p, 20.0);
+        let row = |name: &str, note: Option<(&str, TurnOff)>, part: bool, ram: f32, c: f32, gpu: f32, vram: f32| crate::footprint_view::Row {
+            name: name.into(),
+            note: note.map(|(n, _)| orbiters_i18n::tr(n).to_string()),
+            off: note.map(|(_, off)| off),
+            part,
+            ram: mb(ram),
+            cpu: cpu(c),
+            gpu: format!("{gpu:.0} %"),
+            vram: mb(vram),
+            shared: mb(vram / 2.0),
+        };
+        // The owner's sheet of 2026-12-11 (made-up figures as his): the overlay holding the translation model, and N4N0's ears.
+        let footprint = FootprintFacts {
+            rows: vec![
+                row("Orbiters - N4N0", None, false, 1840.0, 1.0, 0.0, 574.0),
+                row(orbiters_i18n::tr("Window"), None, true, 104.0, 0.0, 0.0, 254.0),
+                row(orbiters_i18n::tr("Background service"), None, true, 42.0, 0.5, 0.0, 0.0),
+                row(orbiters_i18n::tr("SteamVR overlay"), Some((crate::footprint_view::TRANSLATION_LOADED, TurnOff::Translation)), true, 1640.0, 0.0, 0.0, 320.0),
+                row(orbiters_i18n::tr("N4N0's ears"), Some((crate::footprint_view::SPEECH_LOADED, TurnOff::Speech)), true, 712.0, 0.4, 0.0, 0.0),
+                row(orbiters_i18n::tr("Capture worker"), None, true, 1.0, 0.0, 0.0, 0.0),
+                row("VRChat", None, false, 3580.0, 1.0, 28.0, 3686.0),
+            ],
+            machine: Some("CPU 1 % of 20 cores · RAM 35.6 GB of 63.8 GB · GPU 42 % · GPU memory 9.6 GB".into()),
+            gpu_note: None,
+        };
+        let base = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, beside_wing: true, ..Default::default() };
+        let sheet = |f: &Facts| Facts { sheet: Some(Sheet::Footprint), sheet_title: orbiters_i18n::tr("Footprint").into(), footprint: footprint.clone(), ..f.clone() };
+        qm_scene(&format!("b1213-vr-footprint-off-{tag}"), out, hd, &sheet(&base), None, Some(Sheet::Footprint))?;
+        let pointed = Facts { pointed: Some(panels::Action::FootprintOff(TurnOff::Translation)), ..sheet(&base) };
+        qm_scene(&format!("b1213-vr-footprint-off-pointed-{tag}"), out, hd, &pointed, None, Some(Sheet::Footprint))?;
+        let desk = Facts { desktop: true, vr_close: false, ..base.clone() };
+        qm_scene(&format!("b1213-desk-footprint-off-{tag}"), out, hd, &sheet(&desk), None, Some(Sheet::Footprint))?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    b1213_stop_shots(out)
+}
+
+/// `--only b1213-translate`, item 2: "Stop translating" while live translation runs with no menu up, over a frame of the game
+/// (`ORBIT_STOP_FRAME`, else a plain dark ground): as a headset's eye sees it at the top of the view, at rest and with a laser
+/// on it, and at the top centre of VRChat's window on the desktop, at rest and with the pointer on it.
+fn b1213_stop_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::floating::{space, stop};
+    let frame = std::env::var("ORBIT_STOP_FRAME").ok().and_then(|p| image::open(p).ok());
+    let ground_rgb = frame.as_ref().map_or_else(|| image::RgbImage::from_pixel(1920, 1080, image::Rgb([18, 34, 40])), |f| f.to_rgb8());
+    let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+    let eyes = [0.0, 1.6, 0.0];
+    let client = vec2(1920.0, 1080.0);
+    let (w, h) = (client.x as u32, client.y as u32);
+    let desk_ground = image::imageops::resize(&frame.as_ref().map_or_else(|| image::RgbaImage::from_pixel(w, h, image::Rgba([18, 34, 40, 255])), |f| f.to_rgba8()), w, h, image::imageops::FilterType::Triangle);
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        for (pointed, state) in [(false, "rest"), (true, "pointed")] {
+            // The headset: where the lazy follow puts it before the eyes, at its alpha.
+            let at = stop::Lazy::default().step(&head, 0.011, true);
+            let mut canvas = Canvas::new(stop::PX[0], stop::PX[1]);
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| stop::paint(p, pointed));
+            }
+            let mut eye = Eye::seeing([1600, 1200], &ground_rgb, eyes, VR_SHOT_HALF_FOV);
+            eye.quad(&Quad { transform: at, width: stop::WIDTH_M, height: stop::height_m() }, canvas.pixels(), stop::PX, if pointed { stop::POINTED_ALPHA } else { stop::REST_ALPHA });
+            eye.save(out, &format!("b1213-vr-stop-translating-{state}-{tag}"))?;
+            // The desktop: its corner-card window at the top centre of VRChat's window.
+            let (rect, zoom) = crate::overlay::orbit::desk_stop::place(client, &[]).expect("it fits");
+            let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
+            let mut chip = Canvas::new(px[0], px[1]);
+            for _ in 0..2 {
+                chip.paint(0.0, |p| stop::paint_in(p, egui::Rect::from_min_size(egui::Pos2::ZERO, crate::overlay::orbit::desk_stop::SIZE * zoom), pointed));
+            }
+            let mut image: Vec<u8> = desk_ground.as_raw().clone();
+            blit(&mut image, w, chip.pixels(), px, rect.min);
+            let path = out.join(format!("b1213-desk-stop-translating-{state}-{tag}.png"));
+            save_png(&path, &egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &image))?;
+            println!("{}", path.display());
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())
 }
 

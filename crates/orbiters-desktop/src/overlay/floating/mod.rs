@@ -17,6 +17,7 @@
 pub mod input;
 pub mod laser;
 pub mod prompt;
+pub mod stop;
 pub mod space;
 pub mod strip;
 pub mod watch;
@@ -50,6 +51,9 @@ pub struct Cx<'a, 'o> {
     pub menu: &'a [Pointable],
     /// N4N0's menu is open (in the play space or on the avatar's screen): the watch's ring is lit.
     pub menu_open: bool,
+    /// Live translation reads the view and nothing covers it (no menu of N4N0's, VRChat's or SteamVR's up, as of the last
+    /// turn): "Stop translating" shows at the top of the view ([`stop`]).
+    pub translating: bool,
 }
 
 /// An overlay of N4N0's menu that the lasers use as SteamVR's laser mouse would: where it is, and its mouse scale
@@ -78,6 +82,8 @@ pub struct Turn {
     pub share_friends: Option<String>,
     /// "Open in Social" pressed on a "Want to play with you" notification: pre-select this friend in the Social sheet.
     pub open_social: Option<String>,
+    /// "Stop translating" was pressed: live translation is to be turned off.
+    pub stop_translating: bool,
 }
 
 /// The mouse events the lasers make for N4N0's menu's overlays (surfaces [`MENU`] onwards): moves, the button down and
@@ -222,6 +228,10 @@ pub struct Floating {
     strip: Option<strip::Strip>,
     /// "Talk with N4N0?", or the window's "will minimize to save memory" (none when SteamVR would not make its overlay).
     prompt: Option<prompt::Prompt>,
+    /// "Stop translating" (none when SteamVR would not make its overlay).
+    stop: Option<stop::Stop>,
+    /// When it was pressed: it stays away while translation stops (a second or two), unless that does not come.
+    stopped: Option<Instant>,
     /// The window's offer to close the band last told the service it shows (`None`: it said it shows none).
     rest_said: Option<u64>,
     /// When the world notice was last said to be held back behind a menu (once a second at most).
@@ -262,6 +272,8 @@ impl Floating {
             watch: Watch::new(overlay, key)?,
             strip: strip::Strip::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
             prompt: prompt::Prompt::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
+            stop: stop::Stop::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
+            stopped: None,
             rest_said: None,
             notice_held: None,
             notice_pointed: None,
@@ -291,6 +303,9 @@ impl Floating {
         }
         if let Some(prompt) = &self.prompt {
             prompt.destroy(overlay);
+        }
+        if let Some(stop) = &self.stop {
+            stop.destroy(overlay);
         }
         self.lasers.destroy(overlay);
     }
@@ -401,7 +416,12 @@ impl Floating {
         } else if let Some(p) = self.prompt.as_mut().filter(|_| band.is_some()) {
             p.fit(cx.overlay, prompt::Face::Talk);
         }
-        if !settings.watch && !strip_on && band.is_none() && cx.menu.is_empty() {
+        // "Stop translating": while translation reads an uncovered view and is not already being stopped by it.
+        if !cx.translating || self.stopped.is_some_and(|at| now.duration_since(at) > STOPPING) {
+            self.stopped = None;
+        }
+        let stop_on = stop_shown(cx.translating, cx.menu_open, cx.dashboard, !cx.menu.is_empty(), self.stopped.is_some()) && self.stop.is_some();
+        if !settings.watch && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on {
             if !self.resting {
                 self.rest(cx.overlay, cx.presenter, cx.backend);
             }
@@ -434,6 +454,7 @@ impl Floating {
         let strip = self.strip.as_mut().and_then(|s| s.place(cx.overlay, strip_at, head.as_ref()));
         // Before the eyes, unless SteamVR's dashboard has the controllers.
         let prompt = self.prompt.as_mut().and_then(|p| p.place(cx.overlay, band.filter(|_| !cx.dashboard), head.as_ref()));
+        let stop = self.stop.as_mut().and_then(|s| s.place(cx.overlay, stop_on, head.as_ref(), dt, live));
         // The window counts down only while the band is before the eyes showing its offer: said each time that changes,
         // both ways (hidden by SteamVR's dashboard, replaced by "Talk with N4N0?", gone), never once for good (SWEEP-7).
         let showing = rest.filter(|o| self.prompt.as_ref().is_some_and(|p| p.showing(BandOffer::Rest(o.id).id()))).map(|o| o.id);
@@ -442,8 +463,8 @@ impl Floating {
         }
 
         // Who points at what.
-        self.reachable = watch.is_some() || strip.is_some() || prompt.is_some() || self.input.holding().is_some();
-        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || strip.is_some() || prompt.is_some() || !cx.menu.is_empty());
+        self.reachable = watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || self.input.holding().is_some();
+        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || !cx.menu.is_empty());
         let outcome = match head.filter(|_| pointing) {
             Some(head) => {
                 let lasers = cx.actions.lasers(cx.steamvr, seconds);
@@ -463,6 +484,7 @@ impl Floating {
                     watch: watch.map(|q| (watch_hand, q)),
                     strip: strip.map(|q| (watch_hand, q)),
                     prompt,
+                    stop,
                 };
                 let mut outcome = self.input.step(&head, hands, &targets);
                 withhold(&mut outcome, Current {
@@ -471,6 +493,7 @@ impl Floating {
                     watch: self.watch.current(),
                     strip: self.strip.as_ref().is_none_or(|s| s.current()),
                     prompt: self.prompt.as_ref().is_none_or(|p| p.current()),
+                    stop: self.stop.as_ref().is_none_or(|s| s.current()),
                 });
                 self.lasers_for(cx.overlay, cx.presenter, &outcome, &hands, &devices, &head, &targets);
                 outcome
@@ -493,6 +516,15 @@ impl Floating {
         if outcome.watch_press {
             clicked = true;
             turn.toggle_menu = true;
+        }
+        // "Stop translating": translation off; it goes at once.
+        if outcome.stop_press {
+            clicked = true;
+            turn.stop_translating = true;
+            self.stopped = Some(now);
+            if let Some(s) = self.stop.as_mut() {
+                s.place(cx.overlay, false, None, 0.0, live);
+            }
         }
         // The mismatch strip: a report, nothing else.
         if let Some(kind) = outcome.strip_press.and_then(|uv| strip::row_at(uv[1])) {
@@ -659,6 +691,9 @@ impl Floating {
             }
         }
         self.watch.paint(cx.overlay, cx.presenter, outcome.watch_hover, cx.menu_open);
+        if let Some(s) = self.stop.as_mut() {
+            s.paint(cx.overlay, cx.presenter, outcome.stop_hover);
+        }
         if let Some(s) = self.strip.as_mut() {
             s.paint(cx.overlay, cx.presenter, outcome.strip_hover.and_then(|uv| strip::row_at(uv[1])), now);
         }
@@ -733,6 +768,7 @@ impl Floating {
                     Target::Watch => targets.watch?.1.transform,
                     Target::Strip => targets.strip?.1.transform,
                     Target::Prompt => targets.prompt?.transform,
+                    Target::Stop => targets.stop?.transform,
                 };
                 Some(laser::Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(head), end: hit.point, surface, pressed: h.trigger })
             });
@@ -754,6 +790,9 @@ impl Floating {
         }
         if let Some(p) = self.prompt.as_mut() {
             p.place(overlay, None, None);
+        }
+        if let Some(s) = self.stop.as_mut() {
+            s.place(overlay, false, None, 0.0, false);
         }
         for hand in 0..2 {
             self.lasers.update(overlay, presenter, hand, None);
@@ -797,6 +836,7 @@ struct Current {
     watch: bool,
     strip: bool,
     prompt: bool,
+    stop: bool,
 }
 
 /// Takes out of a turn's outcome the pointing and pressing on a piece whose picture SteamVR has not taken yet (verify2: its
@@ -820,6 +860,21 @@ fn withhold(outcome: &mut Outcome, current: Current) {
         outcome.prompt_at = None;
         outcome.prompt_release = None;
     }
+    if !current.stop {
+        outcome.stop_hover = false;
+        outcome.stop_press = false;
+    }
+}
+
+/// How long "Stop translating" stays away after its press while translation is still said to run (its reader ends within a
+/// second or two); past it, if translation still runs (the switch was turned on again at once), it shows again.
+const STOPPING: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether "Stop translating" shows: translation reads an uncovered view (`translating`), N4N0's menu is not open (in the
+/// play space or on the avatar's screen), SteamVR's dashboard is not up, no menu of N4N0's hangs in the play space, and it
+/// was not just pressed.
+pub fn stop_shown(translating: bool, menu_open: bool, dashboard: bool, menu_shown: bool, just_pressed: bool) -> bool {
+    translating && !menu_open && !dashboard && !menu_shown && !just_pressed
 }
 
 #[cfg(test)]
@@ -841,9 +896,11 @@ mod tests {
             prompt_press: true,
             prompt_at: Some([0.5, 0.5]),
             prompt_release: Some([0.5, 0.5]),
+            stop_hover: true,
+            stop_press: true,
             ..Default::default()
         };
-        let every = Current { bar: true, watch: true, strip: true, prompt: true };
+        let every = Current { bar: true, watch: true, strip: true, prompt: true, stop: true };
         let mut kept = all;
         withhold(&mut kept, every);
         assert_eq!(kept, all, "all current: nothing withheld");
@@ -859,6 +916,21 @@ mod tests {
         let mut o = all;
         withhold(&mut o, Current { prompt: false, ..every });
         assert!(!o.prompt_hover && !o.prompt_press && o.prompt_at.is_none() && o.prompt_release.is_none() && o.strip_press.is_some());
+        let mut o = all;
+        withhold(&mut o, Current { stop: false, ..every });
+        assert!(!o.stop_hover && !o.stop_press && o.prompt_press);
+    }
+
+    /// Batch 1213: "Stop translating" shows only while translation reads an uncovered view, never with a menu of N4N0's
+    /// open or hanging in the play space, SteamVR's dashboard up, or just after its own press.
+    #[test]
+    fn stop_translating_shows_only_while_translating_with_no_menu_up() {
+        assert!(stop_shown(true, false, false, false, false));
+        assert!(!stop_shown(false, false, false, false, false), "translation off");
+        assert!(!stop_shown(true, true, false, false, false), "N4N0's menu open");
+        assert!(!stop_shown(true, false, true, false, false), "SteamVR's dashboard");
+        assert!(!stop_shown(true, false, false, true, false), "a menu of N4N0's in the play space");
+        assert!(!stop_shown(true, false, false, false, true), "just pressed");
     }
 
     /// Every kind of offer on the band in turn (night4/window and explorer-app together): one at a time in the band's

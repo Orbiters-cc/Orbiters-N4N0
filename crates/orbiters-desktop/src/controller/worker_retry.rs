@@ -13,7 +13,7 @@ pub(crate) const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
 /// Any other cause may pass by itself: its wait never grows past this (Astra 1214 #9).
 pub(crate) const LONGEST_TRANSIENT_WAIT: Duration = Duration::from_secs(2 * 60);
 /// The cause of a worker whose program is not there (`worker::missing`'s log words).
-pub(crate) const MISSING: &str = "capture worker missing";
+pub(crate) const MISSING: &str = "capture worker missing"; // i18n: not shown (the log)
 
 #[derive(Debug, Default)]
 pub(crate) struct WorkerRetry {

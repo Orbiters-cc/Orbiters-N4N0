@@ -568,7 +568,7 @@ enum Play {
 }
 
 /// The menu opens (Best look): the helper that plays the openings is started now, if it is not there, so that the page opened next plays at once
-/// rather than once a helper process and its GPU device are made (about a second). At the size of the last picture kept; nothing before one was.
+/// rather than once a helper process and its GPU device are made (1.5 to 2 s in a release build).
 pub fn warm() {
     if !best() || STILL.load(Ordering::Relaxed) {
         return;
@@ -583,7 +583,9 @@ pub fn warm() {
         return;
     }
     let Some(look) = state.look.clone().map(|(look, _)| look).filter(pictured) else { return };
-    let Some(px) = state.made.iter().find(|m| m.of.0 == look).map(|m| m.of.1).filter(|px| px[0] >= LEAST && px[1] >= LEAST) else { return };
+    // At the size of the last picture, or before any (the first opening after a start) at a sheet's size on a 1080p screen: what costs is the helper and
+    // its device, and an opening at another size starts on them at once.
+    let px = state.made.iter().find(|m| m.of.0 == look).map(|m| m.of.1).filter(|px| px[0] >= LEAST && px[1] >= LEAST).unwrap_or([(SHEET.x * 2.0) as u32, (SHEET.y * 2.0) as u32]);
     spawn_player(&mut state, Play::Warm((look, px)));
 }
 

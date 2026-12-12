@@ -514,7 +514,7 @@ impl PhotoshootSession {
     fn dirty(&self) -> bool {
         matches!(self.phase, WorkerPhase::Ready { .. })
             && self.custom_image_path.is_none()
-            && !same_arrangement(&self.state, &self.saved_state)
+            && !(same_arrangement(&self.state, &self.saved_state) && same_sheet(&self.state, &self.saved_state))
     }
 
     fn is_busy_saving(&self, cx: &Cx) -> bool {
@@ -856,7 +856,16 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
                 meta.warning = meta.warning.map(|w| route::player_words(&w));
             }
             s.capturing = false;
-            s.saved_state = s.state.clone();
+            // Saved only what was really kept (batch 1213, seen in the running window: after Save PNG the header said Close
+            // and the thumbnail's turn was gone at the next opening). A ref sheet keeps the sheet's own settings only (the
+            // Toolkit's `KeepArrangement(refSheetOnly)`), a thumbnail all of it; nothing when the arrangement was not kept.
+            if meta.arrangement_saved {
+                if meta.kind.eq_ignore_ascii_case("refSheet") {
+                    keep_sheet(&mut s.saved_state, &s.state);
+                } else {
+                    s.saved_state = s.state.clone();
+                }
+            }
             s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));
             if let Some(ref lp) = meta.local_path {
                 s.saved_local_folder = PathBuf::from(lp).parent().map(PathBuf::from);
@@ -1041,6 +1050,25 @@ fn after_drain(ctx: &egui::Context, cx: &Cx, s: &mut PhotoshootSession) {
             }
         }
     }
+}
+
+/// The ref sheet's own settings of `from`, now kept in `saved`.
+fn keep_sheet(saved: &mut StateDto, from: &StateDto) {
+    saved.ref_sheet_lift = from.ref_sheet_lift;
+    saved.ref_sheet_zoom = from.ref_sheet_zoom;
+    saved.ref_sheet_side_faces_right = from.ref_sheet_side_faces_right;
+    saved.ref_sheet_background = from.ref_sheet_background;
+}
+
+/// The ref sheet's own settings (where its views sit, their zoom, the side view's direction, its background), which the
+/// thumbnail's arrangement leaves out: a change to them is unsaved too, so the header offers Discard and Esc nudges rather
+/// than closing it away (batch 1213, seen in the running window: a sheet dragged after Save PNG closed without a word).
+fn same_sheet(a: &StateDto, b: &StateDto) -> bool {
+    let near = |x: f32, y: f32| (x - y).abs() < 1e-3;
+    near(a.ref_sheet_lift, b.ref_sheet_lift)
+        && near(a.ref_sheet_zoom, b.ref_sheet_zoom)
+        && a.ref_sheet_side_faces_right == b.ref_sheet_side_faces_right
+        && a.ref_sheet_background.iter().zip(b.ref_sheet_background).all(|(x, y)| near(*x, y))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2000,6 +2028,40 @@ mod b1213_tests {
         assert_eq!(render_size(false, false), SETTLED_SIZE, "the thumbnail's sizes are as they were");
     }
 
+    /// Seen in the running window (batch 1213): after Save PNG the header went back to Close, and the thumbnail's turn, which
+    /// a ref sheet does not keep, was gone at the next opening. A capture marks saved only what it kept.
+    #[test]
+    fn a_capture_saves_the_changes_only_when_the_arrangement_was_kept() {
+        let ctx = egui::Context::default();
+        let capture = |kind: &str, kept: bool| WorkerUpdate::Captured {
+            meta: orbiters_projects::photoshoot::CapturedMetaPayload {
+                seq: 1,
+                kind: kind.into(),
+                width: 1,
+                height: 1,
+                local_path: None,
+                arrangement_saved: kept,
+                warning: None,
+                staged: Default::default(),
+            },
+            png: Vec::new(),
+            image: orbiters_projects::photoshoot::DecodedImage { width: 1, height: 1, rgba: vec![0; 4] },
+        };
+        let mut s = ready_fixture();
+        s.state.rotation_degrees = -58.0;
+        s.state.ref_sheet_lift = 0.4;
+        absorb(&ctx, &mut s, capture("refSheet", false), &mut None);
+        assert!(s.pending(), "not kept: still Discard beside Save, and Esc nudges");
+        absorb(&ctx, &mut s, capture("refSheet", true), &mut None);
+        assert!(s.pending(), "a ref sheet keeps the sheet only: the thumbnail's turn is still unsaved");
+        assert_eq!(s.saved_state.ref_sheet_lift, 0.4, "the sheet's own settings are kept");
+        s.state.rotation_degrees = 0.0;
+        assert!(!s.pending(), "turned back: nothing left to save");
+        s.state.rotation_degrees = -58.0;
+        absorb(&ctx, &mut s, capture("thumbnail", true), &mut None);
+        assert!(!s.pending(), "a thumbnail keeps all of it: Close");
+    }
+
     fn ready_fixture() -> PhotoshootSession {
         let project = Project { name: "Sample".into(), ..Project::default() };
         let avatar = Avatar { id: "avtr_00000000-0000-4000-8000-000000000000".into(), name: "Sample".into(), ..Avatar::default() };
@@ -2023,6 +2085,13 @@ mod b1213_tests {
         s.state.ref_sheet_open = false;
         s.saved_state = s.state.clone();
         assert!(!s.pending(), "saved: Close again");
+        s.state.ref_sheet_lift += 0.2;
+        assert!(s.pending(), "the ref sheet's views moved: Discard beside Save");
+        s.saved_state = s.state.clone();
+        s.state.ref_sheet_side_faces_right = !s.state.ref_sheet_side_faces_right;
+        assert!(s.pending(), "the side view turned the other way");
+        s.saved_state = s.state.clone();
+        assert!(!s.pending());
         s.custom_image_path = Some(PathBuf::from("picked.png"));
         assert!(s.pending(), "a picture chosen from the computer is not saved yet");
         assert_eq!(s.save_kind(false), None, "signed out, a chosen picture has nowhere to go");

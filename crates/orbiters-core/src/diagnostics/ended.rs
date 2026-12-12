@@ -291,13 +291,19 @@ fn span(seconds: i64) -> String {
     }
 }
 
-/// The panic of run `session` among the crash records waiting in `dir`, if one is, from `since_ms` on (the consent's
-/// generation): its place, its words and whether its thread was the main one.
-pub(crate) fn panic_of(dir: &Path, session: &str, since_ms: u64) -> Option<(String, String, bool)> {
+/// The panic of run `session` among the crash records waiting in `dir`, if one is, collected under consent `generation` (the
+/// one its hook took when the panic began, second look D): its place, its words and whether its thread was the main one.
+pub(crate) fn panic_of(dir: &Path, session: &str, generation: u128) -> Option<(String, String, bool)> {
     super::spool::crash_records(dir).iter().rev().find_map(|path| {
         let crash: super::Crash = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        (crash.session == session && crash.role == "service" && crash.at_ms >= since_ms).then(|| (crash.place, crash.message, crash.thread == "main"))
+        (generation != 0 && crash.generation == generation && crash.session == session && crash.role == "service")
+            .then(|| (crash.place, crash.message, crash.thread == "main"))
     })
+}
+
+/// What a crash record keeps of consent `generation` (its low 64 bits: the record's field).
+pub(crate) fn record_generation(generation: u128) -> u64 {
+    generation as u64
 }
 
 /// Whether this process is the installed app's (its folder has the installer's `install.json`), not a copy elsewhere.
@@ -326,8 +332,8 @@ pub(crate) fn memory_mb() -> Option<u64> {
     }
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetCurrentProcess() -> isize;
-        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn K32GetProcessMemoryInfo(process: *mut std::ffi::c_void, counters: *mut Counters, cb: u32) -> i32;
     }
     let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Counters::default() };
     // SAFETY: this process's pseudo-handle and a structure of ours with its size.
@@ -368,6 +374,15 @@ pub(crate) fn refresh_modules() {
 
 #[cfg(not(windows))]
 pub(crate) fn refresh_modules() {}
+
+/// A record [`disarm`] could not let go of while a filter was writing it is let go of now, if none is (the heartbeat).
+#[cfg(windows)]
+pub(crate) fn retry_cleanup() {
+    crash::retry_cleanup();
+}
+
+#[cfg(not(windows))]
+pub(crate) fn retry_cleanup() {}
 
 /// The filter and what it writes. In the filter only reads of tables made before and writes into a view mapped before: no
 /// call into the system (no loader query, no file opened, nothing flushed), no allocation, no lock; then the filter of before
@@ -417,6 +432,8 @@ pub(crate) mod crash {
         fn CreateFileMappingW(file: *mut c_void, attributes: *const c_void, protect: u32, high: u32, low: u32, name: *const u16) -> *mut c_void;
         fn MapViewOfFile(mapping: *mut c_void, access: u32, high: u32, low: u32, bytes: usize) -> *mut c_void;
         fn UnmapViewOfFile(view: *const c_void) -> i32;
+        fn VirtualLock(address: *mut c_void, size: usize) -> i32;
+        fn VirtualUnlock(address: *mut c_void, size: usize) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
@@ -533,6 +550,24 @@ pub(crate) mod crash {
             let _ = std::fs::remove_file(path);
             return Err(e);
         }
+        // The page is touched and kept in memory (Astra 1214 #6, second look I): the filter's write never waits on a page
+        // fault. If it cannot be kept, nothing is recorded.
+        // SAFETY: the view just mapped, RECORD_SIZE bytes; a read of its first byte and a lock of its page.
+        let locked = unsafe {
+            let _ = std::ptr::read_volatile(view.cast::<u8>());
+            VirtualLock(view, RECORD_SIZE) != 0
+        };
+        if !locked {
+            let e = std::io::Error::last_os_error();
+            // SAFETY: the view and the mapping just made, not used.
+            unsafe {
+                UnmapViewOfFile(view);
+                CloseHandle(mapping);
+            }
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
         refresh_modules();
         *ARM.locked() = Some(Armed { file, mapping: mapping as usize, view: view as usize, path: path.to_path_buf() });
         WRITTEN.store(false, Ordering::SeqCst);
@@ -556,13 +591,28 @@ pub(crate) mod crash {
             std::thread::sleep(Duration::from_millis(5));
         }
         if BUSY.load(Ordering::SeqCst) > 0 {
-            // A filter is still writing: the process ends with it; its view stays.
+            // A filter is still writing: the process ends with it, or, if it goes on, the heartbeat lets go of the view
+            // ([`retry_cleanup`]).
             return;
         }
+        let_go(&mut arm);
+    }
+
+    /// A view [`disarm`] had to leave, let go of once no filter writes.
+    pub(crate) fn retry_cleanup() {
+        let mut arm = ARM.locked();
+        if arm.is_some() && !ARMED.load(Ordering::SeqCst) && BUSY.load(Ordering::SeqCst) == 0 {
+            let_go(&mut arm);
+        }
+    }
+
+    /// The view unlocked and unmapped, the mapping closed, the record removed (not armed, none busy).
+    fn let_go(arm: &mut Option<Armed>) {
         VIEW.store(std::ptr::null_mut(), Ordering::SeqCst);
         if let Some(armed) = arm.take() {
             // SAFETY: the view and the mapping made by `arm`, no longer used by the filter (not armed, none busy).
             unsafe {
+                VirtualUnlock(armed.view as *mut c_void, RECORD_SIZE);
                 UnmapViewOfFile(armed.view as *const c_void);
                 CloseHandle(armed.mapping as *mut c_void);
             }
@@ -616,6 +666,37 @@ pub(crate) mod crash {
             std::ptr::write_volatile(view.add(AT_MODULE).cast::<u16>(), module.to_le());
             std::ptr::write_volatile(view.add(AT_OFFSET).cast::<u64>(), offset.to_le());
             AtomicU32::from_ptr(view.add(AT_DONE).cast::<u32>()).store(1u32.to_le(), Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Second look I: armed, the record's page is locked in memory; a disarm while a filter writes leaves it, and it is let
+        /// go of (unlocked, unmapped, removed) once none writes.
+        #[test]
+        fn the_record_s_page_is_kept_in_memory_and_let_go_of_once_no_filter_writes() {
+            let dir = std::env::temp_dir().join(format!("orbiters-crash-page-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("service-crash.bin");
+            arm(&path, [3; 16], 7).unwrap();
+            let view = VIEW.load(Ordering::SeqCst);
+            // SAFETY: the view armed just now; unlocking succeeds only on a locked page, and it is locked again at once.
+            unsafe {
+                assert!(VirtualUnlock(view.cast(), RECORD_SIZE) != 0, "the page was locked");
+                assert!(VirtualLock(view.cast(), RECORD_SIZE) != 0);
+            }
+            BUSY.fetch_add(1, Ordering::SeqCst);
+            disarm();
+            assert!(path.exists() && ARM.locked().is_some(), "left while a filter writes");
+            retry_cleanup();
+            assert!(path.exists(), "not while one writes");
+            BUSY.fetch_sub(1, Ordering::SeqCst);
+            retry_cleanup();
+            assert!(!path.exists() && ARM.locked().is_none(), "let go of once none writes");
+            std::fs::remove_dir_all(&dir).ok();
         }
     }
 }

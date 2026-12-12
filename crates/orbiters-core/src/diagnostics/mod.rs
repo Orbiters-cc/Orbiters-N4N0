@@ -127,9 +127,9 @@ pub struct Waiting {
     pub tool_version: String,
     #[serde(default)]
     pub trail: Vec<TrailLine>,
-    /// The consent's generation it was collected under ([`spool::State`]).
+    /// The consent it was collected under ([`spool::State::generation`]).
     #[serde(default)]
-    pub generation: u64,
+    pub generation: u128,
     /// The Orbiters API it was collected for: it goes there and nowhere else.
     #[serde(default)]
     pub env: String,
@@ -157,6 +157,9 @@ pub struct Raw {
     pub session: Option<String>,
     pub version: Option<String>,
     pub trail: Option<Vec<TrailLine>>,
+    /// When it was made, by this process's steady clock: one made before the consent the collector holds now is not kept,
+    /// whatever the wall clock says (second look C).
+    pub made: Instant,
 }
 
 /// How this build reports, if at all.
@@ -225,7 +228,8 @@ pub fn account_now(env: &str) -> Option<String> {
 }
 
 enum Note {
-    Line(TrailLine),
+    /// A line and when it was made (this process's steady clock).
+    Line(TrailLine, Instant),
     Report(Box<Raw>),
 }
 
@@ -235,8 +239,9 @@ struct Process {
     session: String,
     role: String,
     lost: AtomicU64,
-    /// The trail, shared with the panic hook.
+    /// The trail, shared with the panic hook, and the consent its lines were kept under.
     trail: Arc<Mutex<VecDeque<TrailLine>>>,
+    trail_consent: Arc<Mutex<u128>>,
 }
 
 static PROCESS: OnceLock<Process> = OnceLock::new();
@@ -278,11 +283,17 @@ pub fn start(logs: &Path, role: &str) {
     let (tx, rx) = sync_channel(NOTES);
     let dir = spool_dir(logs);
     let trail = Arc::new(Mutex::new(VecDeque::new()));
-    let process = Process { tx, dir: dir.clone(), session: session.clone(), role: role.to_string(), lost: AtomicU64::new(0), trail: trail.clone() };
+    let mut collector = Collector::new(dir.clone(), session.clone(), role.to_string(), trail.clone());
+    // What this process makes from now on is of the consent that holds now (until it changes).
+    collector.consent();
+    let trail_consent = collector.trail_consent.clone();
+    let process = Process { tx, dir, session, role: role.to_string(), lost: AtomicU64::new(0), trail, trail_consent };
     if PROCESS.set(process).is_err() {
         return;
     }
-    let mut collector = Collector::new(dir, session, role.to_string(), trail);
+    if role == "service" {
+        crate::app_log::marker(&run_marker(PROCESS.get().map_or("", |p| p.session.as_str())));
+    }
     let started = std::thread::Builder::new().name("diagnostics".into()).spawn(move || {
         QUIET.with(|q| q.set(true));
         work(&rx, &mut collector);
@@ -306,17 +317,76 @@ impl Process {
     }
 }
 
-/// The service applied the settings: the shared consent follows them at once (written before the next line is kept or the next
-/// report sent), and the run's mark and crash record with it ([`Run::follow`]). Nothing in another process.
+/// The service applied the settings ([`choose`]). Nothing in another process.
 pub fn setting_applied(enabled: bool, told: bool) {
     if let Some(p) = PROCESS.get().filter(|p| p.role == "service") {
-        let state = spool::apply(&p.dir, enabled, told, now_ms()).unwrap_or_else(|_| spool::state(&p.dir));
-        // Off is off for the run's mark and crash record too, even when the shared state could not be written.
-        let state = if enabled { state } else { spool::State { on: false, ..state } };
-        if let Some(run) = RUN.locked().as_mut() {
-            run.follow(state, time::OffsetDateTime::now_utc().unix_timestamp());
+        choose(&p.dir, enabled, told, &RUN);
+    }
+}
+
+/// Whether diagnostics are on at a start in `logs` with the settings saying `enabled` (second look B): not when a turn off is
+/// kept on disk ([`spool::veto`]: the app ended before the settings were saved), until the person turns them on.
+pub fn enabled_at_start(logs: &Path, enabled: bool) -> bool {
+    enabled_in(&spool_dir(logs), enabled)
+}
+
+pub(crate) fn enabled_in(dir: &Path, enabled: bool) -> bool {
+    enabled && !spool::vetoed(dir)
+}
+
+/// The choice the service is to write, by folder (the last one wins), while it could not be written yet.
+static WANTED: Mutex<Vec<(PathBuf, bool, bool)>> = Mutex::new(Vec::new());
+/// One writer of the consent at a time in this process.
+static CONSENT: Mutex<()> = Mutex::new(());
+/// How often a consent that could not be written is tried again.
+const CONSENT_RETRY: Duration = Duration::from_millis(500);
+
+/// The person chose `on` (and `told`) for `dir` (second look A, B): a turn off is first off in this process and on disk at
+/// once ([`spool::revoke`], [`spool::veto`]; neither waits for a lock), and the run's mark and record go; then the shared state
+/// is written, now or, while the queue's lock is held, again every [`CONSENT_RETRY`] until it is (what waited is deleted then).
+/// A turn on lifts the turn off only once its new consent is written.
+pub(crate) fn choose(dir: &Path, on: bool, told: bool, run: &'static Mutex<Option<Run>>) {
+    if !on {
+        spool::revoke(dir);
+        let _ = spool::veto(dir);
+        if let Some(run) = run.locked().as_mut() {
+            run.follow(spool::State::default(), time::OffsetDateTime::now_utc().unix_timestamp());
         }
     }
+    {
+        let mut wanted = WANTED.locked();
+        wanted.retain(|(d, ..)| d != dir);
+        wanted.push((dir.to_path_buf(), on, told));
+    }
+    if !settle(dir, run) {
+        let (dir, retry) = (dir.to_path_buf(), std::thread::Builder::new().name("diagnostics-consent".into()));
+        let _ = retry.spawn(move || {
+            QUIET.with(|q| q.set(true));
+            loop {
+                std::thread::sleep(CONSENT_RETRY);
+                if settle(&dir, run) {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+/// Writes the choice waiting for `dir`, if one is. `false`: it waits still (the lock was held).
+fn settle(dir: &Path, run: &'static Mutex<Option<Run>>) -> bool {
+    let _one = CONSENT.locked();
+    let Some(&(_, on, told)) = WANTED.locked().iter().find(|(d, ..)| d == dir) else { return true };
+    if spool::apply(dir, on, told, now_ms()).is_err() {
+        return false;
+    }
+    WANTED.locked().retain(|(d, ..)| d != dir);
+    if on {
+        spool::lift(dir);
+        if let Some(run) = run.locked().as_mut() {
+            run.follow(spool::state(dir), time::OffsetDateTime::now_utc().unix_timestamp());
+        }
+    }
+    true
 }
 
 /// A line of the log written (every level): the trail of the next report. From [`crate::app_log`].
@@ -325,7 +395,7 @@ pub(crate) fn trail(level: Level, text: &str) {
         return;
     }
     let Some(p) = PROCESS.get() else { return };
-    p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: level.into(), text: keep(text, LINE_KEEP), offset_ms: None, at_ms: now_ms() }));
+    p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: level.into(), text: keep(text, LINE_KEEP), offset_ms: None, at_ms: now_ms() }, Instant::now()));
 }
 
 /// A warning or an error written by [`crate::log_warn!`]/[`crate::log_error!`]: `said` is the line as the log has it.
@@ -355,7 +425,7 @@ fn module_of(source: &str) -> String {
 }
 
 pub fn raw(severity: Severity, kind: Kind, error_type: String, message: String, stack: String) -> Raw {
-    Raw { severity, kind, error_type, message, stack, at: crate::now_utc_iso(), at_ms: now_ms(), session: None, version: None, trail: None }
+    Raw { severity, kind, error_type, message, stack, at: crate::now_utc_iso(), at_ms: now_ms(), session: None, version: None, trail: None, made: Instant::now() }
 }
 
 /// One fact of an [`event`]: a count, a duration, a measure, a version or a word of the app's, never free text.
@@ -432,23 +502,38 @@ pub struct Crash {
     pub message: String,
     pub frames: String,
     pub trail: Vec<(String, Severity, String, u64)>,
+    /// The consent it was collected under, taken when the panic began ([`panic_consent`]): another's is never sent.
+    #[serde(default)]
+    pub generation: u128,
+}
+
+/// The consent a panic beginning now is collected under, taken first in the hook, before its backtrace is made: `None` when
+/// this process reports nothing or diagnostics are off (then nothing of the panic is a diagnostic's; the local panic log
+/// stays as it is).
+pub(crate) fn panic_consent() -> Option<u128> {
+    if quiet() {
+        return None;
+    }
+    let p = PROCESS.get()?;
+    let state = spool::state(&p.dir);
+    state.on.then_some(state.generation)
 }
 
 /// A panic of this process, from [`crate::panic_log`]'s hook, on the thread that panicked: a small crash record of its own (no
-/// lock, no queue read, no masking here), bounded. `static_message`: the payload when it is a text of the source. One raised
-/// while reporting is not reported.
-pub(crate) fn panicked(thread: &str, static_message: Option<&'static str>, location: &str, backtrace: &str) {
+/// queue read, no masking here), bounded, for `consent` as the hook took it at the panic's start ([`panic_consent`]; `None`:
+/// nothing). It is written only while that very consent holds, under the queue's lock if it is free at once
+/// ([`spool::write_crash_under`]); the trail only if its lines were kept under that consent. `static_message`: the payload when
+/// it is a text of the source. One raised while reporting is not reported.
+pub(crate) fn panicked(consent: Option<u128>, thread: &str, static_message: Option<&'static str>, location: &str, backtrace: &str) {
     if quiet() {
         return;
     }
-    let Some(p) = PROCESS.get() else { return };
+    let (Some(p), Some(consent)) = (PROCESS.get(), consent) else { return };
     QUIET.with(|q| q.set(true));
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let at_ms = now_ms();
-        if !spool::state(&p.dir).keeps(at_ms) {
-            return;
-        }
-        let trail = p.trail.try_locked().map(|t| t.iter().map(|l| (l.at.clone(), l.level, l.text.clone(), l.at_ms)).collect()).unwrap_or_default();
+        let same = p.trail_consent.try_locked().is_some_and(|c| *c == consent);
+        let trail = if same { p.trail.try_locked().map(|t| t.iter().map(|l| (l.at.clone(), l.level, l.text.clone(), l.at_ms)).collect()).unwrap_or_default() } else { Vec::new() };
         let crash = Crash {
             at: crate::now_utc_iso(),
             at_ms,
@@ -462,9 +547,10 @@ pub(crate) fn panicked(thread: &str, static_message: Option<&'static str>, locat
             message: static_message.map_or_else(|| PANIC_TEXT_WITHHELD.to_string(), |m| keep(m, 500)),
             frames: frames(backtrace),
             trail,
+            generation: consent,
         };
         if let Ok(bytes) = serde_json::to_vec(&crash) {
-            let _ = spool::write_crash(&p.dir, &bytes);
+            let _ = spool::write_crash_under(&p.dir, consent, &bytes);
         }
     }));
     QUIET.with(|q| q.set(false));
@@ -569,7 +655,7 @@ impl log::Log for Bridge {
         }
         let Some(p) = PROCESS.get() else { return };
         let text = capped(format_args!("{}: {}", record.target(), record.args()), LINE_KEEP);
-        p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: Severity::Error, text: text.clone(), offset_ms: None, at_ms: now_ms() }));
+        p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: Severity::Error, text: text.clone(), offset_ms: None, at_ms: now_ms() }, Instant::now()));
         p.note(Note::Report(Box::new(raw(Severity::Error, Kind::Log, record.target().to_string(), text, format!("{} · {}", p.role, record.target())))));
     }
 
@@ -611,14 +697,18 @@ pub fn reconstruction_reason(message: &str) -> &'static str {
 // A process's collecting.
 
 /// What a process's diagnostics thread does with what its process logs: the trail, the folds, the masking, the queue. Each line
-/// and report is kept only under the consent the shared state says now ([`spool::State::keeps`]); a new generation empties the
+/// and report is kept only under the consent the shared state says now ([`spool::state`], by its id: what was made before this collector saw it is another's); a new generation empties the
 /// trail.
 pub struct Collector {
     dir: PathBuf,
     session: String,
     role: String,
     trail: Arc<Mutex<VecDeque<TrailLine>>>,
-    generation: u64,
+    /// The consent the trail's lines were kept under (read by the panic hook).
+    trail_consent: Arc<Mutex<u128>>,
+    generation: u128,
+    /// When this collector first saw the consent it holds (steady clock): what was made before is another consent's.
+    since: Instant,
     folds: HashMap<String, i64>,
     masker: Option<(Arc<Masker>, Instant, u64, Option<String>)>,
     /// A fixed masking (tests): never read again from this computer.
@@ -627,7 +717,7 @@ pub struct Collector {
 
 impl Collector {
     pub fn new(dir: PathBuf, session: String, role: String, trail: Arc<Mutex<VecDeque<TrailLine>>>) -> Self {
-        Self { dir, session, role, trail, generation: 0, folds: HashMap::new(), masker: None, fixed: None }
+        Self { dir, session, role, trail, trail_consent: Arc::new(Mutex::new(0)), generation: 0, since: Instant::now(), folds: HashMap::new(), masker: None, fixed: None }
     }
 
     /// With `masker` for every report (tests).
@@ -636,19 +726,24 @@ impl Collector {
         self
     }
 
-    /// The consent now; a new generation empties the trail and the folds.
-    fn consent(&mut self) -> spool::State {
+    /// The consent now (off as soon as this process or the disk says so, [`spool::state`]); a new one empties the trail and the
+    /// folds, and what was made before it is not kept.
+    pub(crate) fn consent(&mut self) -> spool::State {
         let state = spool::state(&self.dir);
         if state.generation != self.generation {
             self.generation = state.generation;
+            self.since = Instant::now();
             self.trail.locked().clear();
+            *self.trail_consent.locked() = state.generation;
             self.folds.clear();
         }
         state
     }
 
-    pub fn line(&mut self, line: TrailLine) {
-        if !self.consent().keeps(line.at_ms) {
+    /// `line`, made at `made` (this process's steady clock), kept for the trail if the consent holds and it was made under it.
+    pub fn line(&mut self, line: TrailLine, made: Instant) {
+        let state = self.consent();
+        if !state.on || made < self.since {
             return;
         }
         let mut trail = self.trail.locked();
@@ -663,20 +758,16 @@ impl Collector {
         trail.push_back(line);
     }
 
-    /// `raw` masked and queued, if the consent keeps it and this process did not queue the same problem within the hour.
-    /// Info-level reports are never queued or uploaded (they stay in the trail ring carried on warnings/errors).
-    /// Marked as queued only once it is on disk.
-    pub fn report(&mut self, mut raw: Raw, lost: u64) -> std::io::Result<bool> {
+    /// `raw` masked and queued, if the consent holds, it was made under it, and this process did not queue the same problem
+    /// within the hour. Info-level reports are never queued or uploaded (they stay in the trail ring carried on warnings/errors).
+    /// Marked as queued only once it is on disk. `_lost`: notes this process lost: not said (a count may span consents).
+    pub fn report(&mut self, raw: Raw, _lost: u64) -> std::io::Result<bool> {
         if raw.severity == Severity::Info {
             return Ok(false);
         }
         let state = self.consent();
-        if !state.keeps(raw.at_ms) {
+        if !state.on || raw.made < self.since {
             return Ok(false);
-        }
-        // A trail another run left (its unclean end) is kept line by line by each line's own time, not the report's.
-        if let Some(trail) = raw.trail.as_mut() {
-            trail.retain(|l| state.keeps(l.at_ms));
         }
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         self.folds.retain(|_, at| now - *at < REPEAT_SECONDS && *at <= now + 60);
@@ -691,13 +782,9 @@ impl Collector {
             .trail
             .locked()
             .iter()
-            .filter(|l| state.keeps(l.at_ms) && (raw.at_ms == 0 || l.at_ms == 0 || raw.at_ms.saturating_sub(l.at_ms) <= TRAIL_WINDOW_MS))
+            .filter(|l| raw.at_ms == 0 || l.at_ms == 0 || raw.at_ms.saturating_sub(l.at_ms) <= TRAIL_WINDOW_MS)
             .cloned()
             .collect();
-        if lost > 0 {
-            raw.stack.push_str(&format!("\n({lost} lines before this one were lost)"));
-            // i18n: not shown (a report)
-        }
         let mut report = made(&masker, raw, &self.session, &trail);
         report.generation = state.generation;
         report.env = env;
@@ -732,10 +819,22 @@ impl Collector {
     }
 }
 
+/// How often the collector looks at the consent while nothing comes: a new one is seen within this, and only what was made
+/// before it was seen is not kept.
+const CONSENT_LOOK: Duration = Duration::from_millis(200);
+
 fn work(rx: &Receiver<Note>, collector: &mut Collector) {
-    for note in rx {
+    loop {
+        let note = match rx.recv_timeout(CONSENT_LOOK) {
+            Ok(note) => note,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                collector.consent();
+                continue;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        };
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match note {
-            Note::Line(line) => collector.line(line),
+            Note::Line(line, made) => collector.line(line, made),
             Note::Report(raw) => {
                 let lost = PROCESS.get().map_or(0, |p| p.lost.swap(0, Ordering::Relaxed));
                 let _ = collector.report(*raw, lost);
@@ -882,10 +981,10 @@ pub(crate) struct Running {
     pub memory_mb: Option<u64>,
     #[serde(default)]
     pub installed: Option<bool>,
-    /// The consent's generation the mark was made under ([`spool::State`]): a mark of another is never reported (a mark of a
+    /// The consent the mark was made under ([`spool::State::generation`]): a mark of another is never reported (a mark of a
     /// build before this field: 0, never).
     #[serde(default)]
-    pub generation: u64,
+    pub generation: u128,
     /// The error the service stopped on, its kinds and codes ([`ended_on_error`]).
     #[serde(default)]
     pub error: Option<String>,
@@ -947,6 +1046,9 @@ impl Run {
         if self.marked && self.mark.generation == state.generation {
             return;
         }
+        // The log says from where the lines are this consent's and this run's ([`consent_marker`]): what an unclean end of it
+        // carries starts there, in the order of the file, whatever their times.
+        crate::app_log::marker(&consent_marker(state.generation, &self.mark.session));
         self.mark = Running {
             started: now,
             alive: 0,
@@ -959,7 +1061,7 @@ impl Run {
         self.marked = put_mark(&self.dir, &self.mark, "tmp").is_ok();
         if self.marked && self.arms {
             if let Some(session) = ended::session_bytes(&self.mark.session) {
-                let _ = ended::arm(&self.dir, session, state.generation);
+                let _ = ended::arm(&self.dir, session, ended::record_generation(state.generation));
             }
         }
     }
@@ -968,7 +1070,7 @@ impl Run {
         if self.arms {
             ended::disarm();
         }
-        let _ = std::fs::remove_file(self.dir.join(RUNNING));
+        remove_marks(&self.dir);
         self.marked = false;
     }
 
@@ -988,13 +1090,41 @@ fn put_mark(dir: &Path, mark: &Running, tmp: &str) -> std::io::Result<()> {
     std::fs::rename(&beside, &path)
 }
 
+/// The mark and what its writes leave beside it: gone.
+fn remove_marks(dir: &Path) {
+    for name in [RUNNING, ALIVE, MARK_TMP] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
+/// Where a sign of life is written before it is named the mark, and where a new mark is.
+const ALIVE: &str = "service-running.json.alive";
+const MARK_TMP: &str = "service-running.json.tmp";
+
+/// The line of the log from which the lines are consent `generation`'s and run `session`'s (written in the service's own
+/// order, after all it said before).
+pub(crate) fn consent_marker(generation: u128, session: &str) -> String {
+    format!("diagnostics: reports from here (consent {generation:032x}, run {session})") // i18n: not shown (the log)
+}
+
+/// The line of the log a run of the service starts with ([`start`]): an unclean end's lines stop at the next run's.
+pub(crate) fn run_marker(session: &str) -> String {
+    format!("diagnostics: run {session} starts") // i18n: not shown (the log)
+}
+
 /// The service's run, once [`service_started`].
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 
-/// A sign of life of the run in `cell` at `now`, with its `memory`: made and written outside the lock (a slow disk never
-/// holds a quit or a change of consent), then checked under it: a run closed, turned off or turned on again meanwhile has its
-/// mark as that says. `false`: the run is over, no more signs.
-pub(crate) fn beat(cell: &Mutex<Option<Run>>, now: i64, memory: Option<u64>) -> bool {
+/// A sign of life of the run in `cell` at `now` ([`beat_with`]).
+pub(crate) fn beat(cell: &Mutex<Option<Run>>, now: i64, memory: impl FnOnce() -> Option<u64>) -> bool {
+    beat_with(cell, now, memory, || {})
+}
+
+/// A sign of life of the run in `cell` at `now` (second look E): the run and its consent taken first, then its memory
+/// sampled (`sample`) and the sign written beside the mark, outside the lock (a slow disk never holds a quit or a change of
+/// consent); then (`before_publish` in between, for the tests), under the lock, it becomes the mark only if the run is still
+/// marked by that very consent and start, and the consent still holds; else it is deleted. `false`: the run is over.
+pub(crate) fn beat_with(cell: &Mutex<Option<Run>>, now: i64, sample: impl FnOnce() -> Option<u64>, before_publish: impl FnOnce()) -> bool {
     let (dir, mut mark) = {
         let run = cell.locked();
         match run.as_ref() {
@@ -1005,27 +1135,30 @@ pub(crate) fn beat(cell: &Mutex<Option<Run>>, now: i64, memory: Option<u64>) -> 
         }
     };
     mark.alive = now;
-    mark.memory_mb = memory;
-    let written = put_mark(&dir, &mark, "alive").is_ok();
+    mark.memory_mb = sample();
+    let staged = dir.join(ALIVE);
+    let written = serde_json::to_vec(&mark).is_ok_and(|bytes| std::fs::write(&staged, bytes).is_ok());
+    before_publish();
     let mut run = cell.locked();
-    let Some(run) = run.as_mut() else { return false };
-    if run.closed || !run.marked {
-        let _ = std::fs::remove_file(dir.join(RUNNING));
-        return !run.closed;
+    let Some(run) = run.as_mut() else {
+        let _ = std::fs::remove_file(&staged);
+        return false;
+    };
+    let consent = spool::state(&dir);
+    let same = !run.closed && run.marked && run.mark.generation == mark.generation && run.mark.started == mark.started;
+    if written && same && consent.on && consent.generation == mark.generation && std::fs::rename(&staged, dir.join(RUNNING)).is_ok() {
+        run.mark.alive = mark.alive;
+        run.mark.memory_mb = mark.memory_mb;
+    } else {
+        let _ = std::fs::remove_file(&staged);
     }
-    if run.mark.generation != mark.generation || run.mark.started != mark.started {
-        // Turned off and on again while it was written: the new mark, as it is.
-        let _ = put_mark(&run.dir, &run.mark, "tmp");
-    } else if written {
-        run.mark.alive = now;
-        run.mark.memory_mb = memory;
-    }
-    true
+    !run.closed
 }
 
 /// The report of `before`, a run that ended without quitting, if what it left is the consent `state`'s now: its mark of this
-/// very generation (never one made while off or before the last turn on), its crash record if it is that run's and
-/// generation's, its panic, and its lines of the log from the generation's start on (each by its own time).
+/// very consent (never one made while off or before the last turn on), its crash record if it is that run's and consent's,
+/// its panic (of that consent, [`ended::panic_of`]), and `lines`: its lines of the log after its consent's marker
+/// ([`trail_after_marker`]).
 pub(crate) fn unclean_report(
     before: Running,
     state: spool::State,
@@ -1038,8 +1171,8 @@ pub(crate) fn unclean_report(
         return None;
     }
     let session = ended::session_bytes(&before.session);
-    let record = record.filter(|r| r.generation == before.generation && Some(r.session) == session);
-    let trail: Vec<TrailLine> = lines.into_iter().filter(|l| state.keeps(l.at_ms)).collect();
+    let record = record.filter(|r| r.generation == ended::record_generation(before.generation) && Some(r.session) == session);
+    let trail = lines;
     let panic = panic.as_ref().map(|(place, message, fatal)| ended::Panic { place, message, fatal: *fatal });
     let why = ended::why(&before, record.as_ref(), panic, now);
     let mut raw = raw(Severity::Warn, Kind::Log, "unclean-exit".into(), why.message, why.facts);
@@ -1056,8 +1189,6 @@ pub(crate) fn unclean_report(
 pub fn service_started(logs: &Path) {
     let Some(p) = PROCESS.get().filter(|p| p.role == "service") else { return };
     let path = p.dir.join(RUNNING);
-    // This run's own first lines are not the run of before's.
-    let started = PROCESS_STARTED.get().copied().unwrap_or_else(time::OffsetDateTime::now_utc);
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let boot = boot_time(now);
     let logon = logon_session();
@@ -1066,15 +1197,14 @@ pub fn service_started(logs: &Path) {
     let record = ended::take_crash_record(&p.dir);
     if let Some(before) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Running>(&b).ok()) {
         if ended_badly(&before, &p.session, boot, logon.as_deref()) {
-            let since = time::OffsetDateTime::from_unix_timestamp(before.started).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-            let lines = crate::app_log::last_lines(logs, TRAIL_MAX, since, started).iter().filter_map(|l| trail_line(l)).collect();
-            let panic = ended::panic_of(&p.dir, &before.session, state.since_ms);
+            let lines = trail_after_marker(&crate::app_log::all_lines(logs), &before, TRAIL_MAX);
+            let panic = ended::panic_of(&p.dir, &before.session, before.generation);
             if let Some(raw) = unclean_report(before, state, record, panic, lines, now) {
                 p.note(Note::Report(Box::new(raw)));
             }
         }
     }
-    let _ = std::fs::remove_file(&path);
+    remove_marks(&p.dir);
     let mut run = Run::new(p.dir.clone(), p.session.clone(), boot, logon);
     run.arms = true;
     run.follow(state, now);
@@ -1084,9 +1214,11 @@ pub fn service_started(logs: &Path) {
         std::thread::sleep(ended::ALIVE_EVERY);
         // Modules loaded since (a driver, SteamVR's) are named by a crash in them from now on.
         ended::refresh_modules();
-        if !beat(&RUN, time::OffsetDateTime::now_utc().unix_timestamp(), ended::memory_mb()) {
+        if !beat(&RUN, time::OffsetDateTime::now_utc().unix_timestamp(), ended::memory_mb) {
             return;
         }
+        // A record its run could not let go of while it was being written is let go of now.
+        ended::retry_cleanup();
     });
 }
 
@@ -1105,6 +1237,37 @@ pub fn ended_on_error(e: &anyhow::Error) {
         run.mark.error = Some(keep(&e.plain(), 200));
         let _ = put_mark(&run.dir, &run.mark, "tmp");
     }
+}
+
+/// The trail of `before`'s unclean end in `lines` (the app's log, the oldest first): the service's lines after the last marker
+/// of its consent and run ([`consent_marker`]), in the order of the file whatever their times, up to the next run's start
+/// ([`run_marker`]), the newest `most` of them. No marker: nothing (second look C).
+pub(crate) fn trail_after_marker(lines: &[String], before: &Running, most: usize) -> Vec<TrailLine> {
+    let marker = consent_marker(before.generation, &before.session);
+    let words = |l: &String| -> Option<(String, String)> {
+        let mut parts = l.splitn(4, ' ');
+        let (_, _, role, words) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        Some((role.to_string(), words.to_string()))
+    };
+    let Some(from) = lines.iter().rposition(|l| words(l).is_some_and(|(role, w)| role == "service" && w == marker)) else { return Vec::new() };
+    let mut out = Vec::new();
+    for line in &lines[from + 1..] {
+        let Some((role, w)) = words(line) else { continue };
+        if role != "service" {
+            continue;
+        }
+        if w.starts_with("diagnostics: run ") && w.ends_with(" starts") {
+            break;
+        }
+        if w.starts_with("diagnostics: reports from here") {
+            continue;
+        }
+        if let Some(line) = trail_line(line) {
+            out.push(line);
+        }
+    }
+    let cut = out.len().saturating_sub(most);
+    out.split_off(cut)
 }
 
 /// `<at> <level> <role> <words>`, a line of the app's log, as a trail's line.
@@ -1159,17 +1322,17 @@ pub(crate) fn logon_session() -> Option<String> {
     use std::ffi::c_void;
     #[link(name = "advapi32")]
     extern "system" {
-        fn OpenProcessToken(process: isize, access: u32, token: *mut isize) -> i32;
-        fn GetTokenInformation(token: isize, class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
+        fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+        fn GetTokenInformation(token: *mut c_void, class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
     }
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetCurrentProcess() -> isize;
-        fn CloseHandle(handle: isize) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
     }
     const TOKEN_QUERY: u32 = 0x0008;
     const TOKEN_STATISTICS: i32 = 10;
-    let mut token = 0isize;
+    let mut token: *mut c_void = std::ptr::null_mut();
     // SAFETY: this process's own pseudo-handle and a handle of ours, closed below.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
         return None;

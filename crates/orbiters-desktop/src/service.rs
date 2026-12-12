@@ -1408,7 +1408,10 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         crate::startup::mac::follow_this_program();
     }
 
-    let settings = Settings::load();
+    let mut settings = Settings::load();
+    // Diagnostics turned off and the app ended before the settings were saved: off still (the turn off is kept on disk at
+    // once, orbiters_core::diagnostics::spool::veto), until the person turns them on.
+    settings.diagnostics.enabled = orbiters_core::diagnostics::enabled_at_start(&orbiters_core::paths::logs_dir(), settings.diagnostics.enabled);
     std::fs::create_dir_all(&settings.sessions_dir).or_log("a folder could not be made");
     std::fs::create_dir_all(&settings.raw_captures_dir).or_log("a folder could not be made");
     let ctl = Controller::new(settings);

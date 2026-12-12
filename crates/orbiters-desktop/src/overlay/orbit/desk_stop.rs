@@ -18,12 +18,14 @@ pub(crate) const SIZE: Vec2 = vec2(200.0, 44.0);
 const TOP: f32 = 10.0;
 
 /// The one part it has.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Part {
     Stop,
 }
 
 /// It, while it shows: `session` counts the times translation came on, so that after a press it shows again the next time.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StopChip {
     pub session: u64,
@@ -40,6 +42,7 @@ pub(crate) fn place(client: Vec2, parts: &[Rect]) -> Option<(Rect, f32)> {
 
 /// Whether it shows: translation reads VRChat's window, and no menu of VRChat's (`vrchat_menu`: its Quick Menu, wheel, main
 /// menu or camera panel) or of ours (`ours`) is open.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn shown(reads_window: bool, vrchat_menu: bool, ours: bool) -> bool {
     reads_window && !vrchat_menu && !ours
 }

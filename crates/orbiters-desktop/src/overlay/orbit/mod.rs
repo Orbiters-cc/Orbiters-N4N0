@@ -36,6 +36,9 @@ pub(crate) mod desk_mouse;
 pub mod desk_translate;
 #[cfg(windows)]
 pub mod desk_notice;
+pub mod desk_stop;
+#[cfg(windows)]
+mod desk_dev_press;
 #[cfg(windows)]
 pub mod paint_bench;
 // The scroll bench is a developer's tool: built with `--features scroll-bench` (and in tests), never in the app people get.
@@ -4824,6 +4827,15 @@ impl Panels {
             }
             Action::StatusPage => self.open_in_browser(crate::controller::vrchat_service::PAGE),
             Action::StatusRetry => self.backend.vrchat_status(true),
+            // One press, the feature its row's reason names off (batch 1213): the same settings as its own switch.
+            Action::FootprintOff(off) => {
+                if let Some(patch) = off.patch() {
+                    self.backend.patch_settings(patch);
+                }
+                if let Some(command) = off.command() {
+                    self.backend.n4n0(command);
+                }
+            }
             Action::Pictures => {
                 self.social_picking = false;
                 self.open_sheet(Sheet::Pictures, panels::MEDIA, snap);

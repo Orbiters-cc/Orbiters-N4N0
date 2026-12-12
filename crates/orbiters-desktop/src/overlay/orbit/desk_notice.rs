@@ -109,6 +109,11 @@ pub(crate) trait Shown {
     fn up(&self, now_ms: u64) -> bool;
     /// Its size in its units.
     fn size(&self) -> Vec2;
+    /// Where it lies with `parts` over a VRChat window of `client` pixels, and its zoom: a bottom corner ([`place`]) unless it
+    /// has a place of its own ("Stop translating" at the top centre, [`super::desk_stop`]).
+    fn place(&self, client: Vec2, parts: &[Rect]) -> Option<(Rect, f32)> {
+        place(client, self.size(), parts)
+    }
     fn part_at(&self, p: Pos2) -> Option<Self::Part>;
     /// A digest of what its picture shows besides its part under the pointer and the language.
     fn look(&self, now_ms: u64) -> u64;
@@ -440,6 +445,11 @@ impl<T: Shown> Card<T> {
         self.at.is_some_and(|r| r.contains(p))
     }
 
+    /// Whether it shows now.
+    pub(super) fn showing(&self) -> bool {
+        self.at.is_some()
+    }
+
     pub(super) fn hide(&mut self) {
         if let Some(w) = self.window.as_mut() {
             w.hide();
@@ -469,7 +479,7 @@ impl<T: Shown> Card<T> {
             self.hide();
             return false;
         };
-        let placed = (!room.away).then(|| place(room.client, n.size(), room.parts)).flatten();
+        let placed = (!room.away).then(|| n.place(room.client, room.parts)).flatten();
         let Some((rect, zoom)) = placed else {
             self.hide();
             self.hold(n, backend, now);

@@ -1,0 +1,298 @@
+//! Tests of the account history store (batch 1214). Made-up people and databases only, in the test process's own folders.
+
+use super::*;
+use crate::presence_history::{aggregate_with_tz, Period};
+
+const ME: &str = "usr_11111111-1111-4111-8111-111111111111";
+const BOB: &str = "usr_22222222-2222-4222-8222-222222222222";
+const ANN: &str = "usr_33333333-3333-4333-8333-333333333333";
+const CY: &str = "usr_44444444-4444-4444-8444-444444444444";
+
+fn utc(year: i32, month: u8, day: u8, hour: u8, min: u8) -> i64 {
+    let d = time::Date::from_calendar_date(year, time::Month::try_from(month).unwrap(), day).unwrap();
+    d.with_hms(hour, min, 0).unwrap().assume_utc().unix_timestamp()
+}
+
+fn temp_store() -> (Connection, PathBuf) {
+    let dir = crate::paths::test_roots().config.join(format!("history-{}", uuid::Uuid::new_v4().simple()));
+    let path = file_in(&dir, ME);
+    (open(&path).unwrap(), path)
+}
+
+fn count(conn: &Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+}
+
+/// Looks every 30 s from `from` to `to` (one stretch), `online` saying who is in game at each look.
+fn watch(rec: &mut LiveRecorder, pending: &mut Pending, from: i64, to: i64, roster: &[&str], online: &dyn Fn(&str, i64) -> bool, me_on: &dyn Fn(i64) -> bool) {
+    let mut t = from;
+    while t <= to {
+        let friends: Vec<(String, bool)> = roster.iter().map(|id| (id.to_string(), online(id, t))).collect();
+        pending.add(rec.observe(ME, t, &friends, true, me_on(t)));
+        t += 30;
+    }
+}
+
+#[test]
+fn the_live_list_is_one_watched_row_a_stretch_and_one_membership_a_friendship() {
+    let (mut conn, path) = temp_store();
+    let mut rec = LiveRecorder::default();
+    let mut pending = Pending::default();
+    let day = utc(2026, 12, 1, 0, 0);
+    let bob_on = |id: &str, t: i64| id == BOB && t >= day + 20 * 3600 && t < day + 22 * 3600;
+    // First stretch 18:00-23:00 with Bob, Ann and Cy; the app is closed; second stretch the next evening, Ann gone.
+    watch(&mut rec, &mut pending, day + 18 * 3600, day + 23 * 3600, &[BOB, ANN, CY], &bob_on, &|t| t >= day + 21 * 3600);
+    apply_live(&mut conn, std::mem::take(&mut pending)).unwrap();
+    let next = day + 86_400;
+    watch(&mut rec, &mut pending, next + 18 * 3600, next + 19 * 3600, &[BOB, CY], &|_, _| false, &|_| false);
+    // Cy leaves the list during the second stretch.
+    watch(&mut rec, &mut pending, next + 19 * 3600 + 30, next + 20 * 3600, &[BOB], &|_, _| false, &|_| false);
+    apply_live(&mut conn, std::mem::take(&mut pending)).unwrap();
+
+    assert_eq!(count(&conn, "observed"), 4, "per stretch: the list watched and the account's own state known, never a row per friend");
+    assert_eq!(count(&conn, "members"), 3, "one membership per friend");
+    let mut reader = Reader::open(&path, ME).unwrap();
+    let now = next + 21 * 3600;
+    let bob = reader.raw(BOB, now).unwrap();
+    assert_eq!(bob.friend_sessions, vec![Interval::new(day + 20 * 3600, day + 22 * 3600 - 30)]);
+    assert_eq!(bob.friend_observed, vec![Interval::new(day + 18 * 3600, day + 23 * 3600), Interval::new(next + 18 * 3600, next + 20 * 3600)]);
+    assert!(bob.sources.n4n0 && !bob.sources.vrcx);
+    let ann = reader.raw(ANN, now).unwrap();
+    assert_eq!(ann.friend_observed, vec![Interval::new(day + 18 * 3600, day + 23 * 3600)], "Ann was not on the list the next day");
+    let cy = reader.raw(CY, now).unwrap();
+    assert_eq!(cy.friend_observed, vec![Interval::new(day + 18 * 3600, day + 23 * 3600), Interval::new(next + 18 * 3600, next + 19 * 3600)], "Cy until last seen");
+    assert_eq!(bob.owner_sessions, vec![Interval::new(day + 21 * 3600, day + 23 * 3600)]);
+    assert_eq!(bob.owner_observed, vec![Interval::new(day + 18 * 3600, day + 23 * 3600), Interval::new(next + 18 * 3600, next + 20 * 3600)]);
+}
+
+#[test]
+fn sixty_days_of_restarts_keep_the_first_day_and_stay_small() {
+    // The legacy store wrote a watched row per friend at every restart (~3,800 rows a day with 222 friends and 17
+    // restarts) and deleted its oldest rows past 200,000: some 50 days of history. The same life here keeps everything.
+    let (mut conn, path) = temp_store();
+    let roster: Vec<String> = (0..222).map(|i| format!("usr_{i:08x}-0000-4000-8000-000000000000")).collect();
+    let first = roster[0].clone();
+    let mut rec = LiveRecorder::default();
+    let start = utc(2026, 9, 1, 0, 0);
+    for d in 0..60 {
+        for r in 0..17 {
+            let s = start + d * 86_400 + r * 5000;
+            let mut pending = Pending::default();
+            for k in 0..3 {
+                let t = s + k * 30;
+                let friends: Vec<(String, bool)> = roster.iter().map(|id| (id.clone(), id == &first && d == 0 && r == 0)).collect();
+                pending.add(rec.observe(ME, t, &friends, true, false));
+            }
+            apply_live(&mut conn, pending).unwrap();
+            // The app is closed for longer than the gap: the next stretch is new.
+        }
+    }
+    let rows = count(&conn, "observed") + count(&conn, "members") + count(&conn, "sessions");
+    assert!(rows < 60 * 17 * 2 + 222 + 10, "rows grow by stretch, not by friend: {rows}");
+    let mut reader = Reader::open(&path, ME).unwrap();
+    let raw = reader.raw(&first, start + 61 * 86_400).unwrap();
+    assert_eq!(raw.friend_sessions, vec![Interval::new(start, start + 60)], "the first day's session is still there");
+    let hm = aggregate_with_tz(&first, &raw, Period::All, start + 61 * 86_400, &|_| 0);
+    assert_eq!(hm.session_count, 1);
+}
+
+#[test]
+fn a_heartbeat_extends_and_a_long_silence_ends_the_stretch() {
+    let mut rec = LiveRecorder::default();
+    let t = utc(2026, 12, 1, 20, 0);
+    rec.observe(ME, t, &[(BOB.into(), true)], true, false);
+    let b = rec.heartbeat(t + 60).unwrap();
+    assert_eq!(b.watched, Some((t, t + 60)));
+    assert_eq!(b.online, vec![(BOB.to_string(), t, t + 60)]);
+    assert!(rec.heartbeat(t + 60 + MAX_GAP_SECS + 1).is_none(), "a sleep is never bridged");
+    let b = rec.observe(ME, t + 4000, &[(BOB.into(), false)], true, false);
+    assert_eq!(b.watched, Some((t + 4000, t + 4000)));
+    assert_eq!(b.run_roster, Some(vec![BOB.to_string()]));
+    assert!(b.online.is_empty());
+}
+
+/// A VRCX database of `ME` on disk: `(user, at, "Online"|"Offline", ms)` and other real-time rows at `busy`.
+fn vrcx_file(transitions: &[(&str, i64, &str, i64)], busy: &[i64], stays: &[(i64, i64)]) -> PathBuf {
+    let dir = crate::paths::test_roots().config.join(format!("vrcx-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("VRCX-0.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    let p = vrchat_accounts::vrcx_table_prefix(ME);
+    db.execute_batch(&format!(
+        "CREATE TABLE \"{p}_feed_online_offline\" (id INTEGER PRIMARY KEY, created_at TEXT, user_id TEXT, type TEXT, time INTEGER);
+         CREATE TABLE \"{p}_feed_gps\" (id INTEGER PRIMARY KEY, created_at TEXT, user_id TEXT);
+         CREATE TABLE owners (id INTEGER PRIMARY KEY, user_id TEXT);
+         INSERT INTO owners (id, user_id) VALUES (1, '{ME}');
+         CREATE TABLE gamelog_location (id INTEGER PRIMARY KEY, created_at TEXT, time INTEGER, owner_id INTEGER);
+         CREATE TABLE gamelog_join_leave (id INTEGER PRIMARY KEY, created_at TEXT, user_id TEXT, type TEXT, time INTEGER, owner_id INTEGER);"
+    ))
+    .unwrap();
+    let iso = |ts: i64| {
+        let t = time::OffsetDateTime::from_unix_timestamp(ts).unwrap();
+        format!("{}Z", t.format(time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].000")).unwrap())
+    };
+    for (user, at, kind, ms) in transitions {
+        db.execute(&format!("INSERT INTO \"{p}_feed_online_offline\" (created_at, user_id, type, time) VALUES (?1, ?2, ?3, ?4)"), params![iso(*at), user, kind, ms]).unwrap();
+    }
+    for at in busy {
+        db.execute(&format!("INSERT INTO \"{p}_feed_gps\" (created_at, user_id) VALUES (?1, ?2)"), params![iso(*at), CY]).unwrap();
+    }
+    for (s, e) in stays {
+        db.execute("INSERT INTO gamelog_location (created_at, time, owner_id) VALUES (?1, ?2, 1)", params![iso(*s), (e - s) * 1000]).unwrap();
+    }
+    path
+}
+
+#[test]
+fn a_recorder_in_the_store_gives_the_heatmap_the_per_friend_reader_gave() {
+    let d = utc(2026, 11, 2, 0, 0);
+    let mut busy: Vec<i64> = Vec::new();
+    for day in 0..20 {
+        busy.extend((0..36).map(|i| d + day * 86_400 + 10 * 3600 + i * 1200));
+    }
+    let mut tr: Vec<(&str, i64, &str, i64)> = Vec::new();
+    for day in 0..20i64 {
+        let b = d + day * 86_400;
+        tr.push((BOB, b + 19 * 3600, "Online", 0));
+        tr.push((BOB, b + 21 * 3600 + day * 60, "Offline", if day % 3 == 0 { (2 * 3600 + day * 60) * 1000 } else { 0 }));
+        if day % 4 == 0 {
+            tr.push((ANN, b + 12 * 3600, "Online", 0));
+            if day != 8 {
+                tr.push((ANN, b + 14 * 3600, "Offline", 0));
+            }
+        }
+    }
+    tr.push((CY, d + 3 * 86_400 + 11 * 3600, "Online", 0));
+    let stays: Vec<(i64, i64)> = (0..20).filter(|x| x % 2 == 0).map(|x| (d + x * 86_400 + 20 * 3600, d + x * 86_400 + 23 * 3600)).collect();
+    let path = vrcx_file(&tr, &busy, &stays);
+    let now = d + 21 * 86_400;
+    let db = vrchat_accounts::open(&path).unwrap();
+    let prefix = vrchat_accounts::vrcx_table_prefix(ME);
+    let all = ph::derive_vrcx_all(&db, Some(ME), &prefix, now);
+    let (mut conn, store) = temp_store();
+    apply_external(&mut conn, ME, Source::Vrcx0, &all, now).unwrap();
+    let mut reader = Reader::open(&store, ME).unwrap();
+    for person in [BOB, ANN, CY] {
+        let old = ph::read_vrcx_presence(&db, Some(ME), &prefix, person, now, false);
+        let raw = reader.raw(person, now).unwrap();
+        assert_eq!(raw.friend_sessions, old.friend_intervals, "{person} online");
+        assert_eq!(raw.friend_observed, old.friend_observed, "{person} observed");
+        assert_eq!(raw.earliest_known, old.earliest, "{person} since");
+        assert_eq!(raw.owner_sessions, old.owner_intervals, "owner");
+        assert_eq!(raw.owner_observed, old.owner_observed, "owner observed");
+        let old_raw = PersonPresenceRaw {
+            friend_sessions: old.friend_intervals.clone(),
+            friend_observed: old.friend_observed.clone(),
+            owner_sessions: old.owner_intervals.clone(),
+            owner_observed: old.owner_observed.clone(),
+            earliest_known: old.earliest,
+            sources: raw.sources,
+        };
+        for period in Period::ALL {
+            let a = aggregate_with_tz(person, &raw, period, now, &|_| 3600);
+            let b = aggregate_with_tz(person, &old_raw, period, now, &|_| 3600);
+            assert_eq!(a, b, "{person} {period:?}");
+        }
+    }
+    assert!(reader.raw(BOB, now).unwrap().sources.vrcx0);
+    assert_eq!(apply_external(&mut conn, ME, Source::Vrcx0, &all, now).unwrap(), 0, "a second pass over the same history writes nothing");
+}
+
+#[test]
+fn two_recorders_of_the_same_evening_count_it_once() {
+    let d = utc(2026, 11, 2, 0, 0);
+    let busy: Vec<i64> = (0..30).map(|i| d + 18 * 3600 + i * 600).collect();
+    let path = vrcx_file(&[(BOB, d + 19 * 3600, "Online", 0), (BOB, d + 21 * 3600, "Offline", 0)], &busy, &[]);
+    let db = vrchat_accounts::open(&path).unwrap();
+    let all = ph::derive_vrcx_all(&db, Some(ME), &vrchat_accounts::vrcx_table_prefix(ME), d + 86_400);
+    let (mut conn, store) = temp_store();
+    apply_external(&mut conn, ME, Source::Vrcx, &all, d + 86_400).unwrap();
+    apply_external(&mut conn, ME, Source::Vrcx0, &all, d + 86_400).unwrap();
+    let raw = Reader::open(&store, ME).unwrap().raw(BOB, d + 86_400).unwrap();
+    assert_eq!(raw.friend_sessions, vec![Interval::new(d + 19 * 3600, d + 21 * 3600)]);
+    assert!(raw.sources.vrcx && raw.sources.vrcx0);
+    let hm = aggregate_with_tz(BOB, &raw, Period::Days7, d + 86_400, &|_| 0);
+    assert!((hm.friend_hours - 2.0).abs() < 0.01, "two hours once, not four: {}", hm.friend_hours);
+}
+
+#[test]
+fn the_legacy_presence_store_is_taken_in_once_and_removed() {
+    let (mut conn, store) = temp_store();
+    let legacy = store.with_file_name("presence-legacy.sqlite3");
+    let t = utc(2026, 12, 10, 18, 0);
+    {
+        let mut old = ph::open_store(&legacy).unwrap();
+        let spans = vec![
+            ph::SpanRecord { user_id: BOB.into(), kind: ph::SPAN_OBSERVED, start_at: t, end_at: t + 7200 },
+            ph::SpanRecord { user_id: ANN.into(), kind: ph::SPAN_OBSERVED, start_at: t, end_at: t + 3600 },
+            ph::SpanRecord { user_id: BOB.into(), kind: ph::SPAN_ONLINE, start_at: t + 600, end_at: t + 3000 },
+            ph::SpanRecord { user_id: ME.into(), kind: ph::SPAN_OBSERVED, start_at: t, end_at: t + 7200 },
+            ph::SpanRecord { user_id: ME.into(), kind: ph::SPAN_ONLINE, start_at: t + 1200, end_at: t + 2400 },
+        ];
+        ph::record_spans(&mut old, t + 7200, &spans).unwrap();
+        ph::record_transitions(&mut old, t, &[(CY.to_string(), t - 7200, true), (CY.to_string(), t - 3600, false)]).unwrap();
+    }
+    assert!(take_in_legacy(&mut conn, ME, &legacy).unwrap() > 0);
+    assert!(!legacy.exists(), "the old file goes once taken in");
+    assert_eq!(take_in_legacy(&mut conn, ME, &legacy).unwrap(), 0);
+    let mut reader = Reader::open(&store, ME).unwrap();
+    let bob = reader.raw(BOB, t + 8000).unwrap();
+    assert_eq!(bob.friend_sessions, vec![Interval::new(t + 600, t + 3000)]);
+    assert_eq!(bob.friend_observed, vec![Interval::new(t, t + 7200)]);
+    let ann = reader.raw(ANN, t + 8000).unwrap();
+    assert_eq!(ann.friend_observed, vec![Interval::new(t, t + 3600)], "Ann's last sight ends her membership");
+    assert_eq!(bob.owner_sessions, vec![Interval::new(t + 1200, t + 2400)]);
+    let cy = reader.raw(CY, t + 8000).unwrap();
+    assert_eq!(cy.friend_sessions, vec![Interval::new(t - 7200, t - 3600)], "legacy transitions become sessions");
+    assert!(cy.sources.n4n0);
+}
+
+#[test]
+fn the_time_zone_table_answers_as_the_system_does_across_daylight_saving() {
+    // A zone at +1 h, +2 h between the last Sundays of March and October at 01:00 UTC (Central Europe).
+    fn cet(ts: i64) -> i32 {
+        let t = time::OffsetDateTime::from_unix_timestamp(ts).unwrap();
+        let last_sunday = |m: time::Month| {
+            let mut d = time::Date::from_calendar_date(t.year(), m, 31).unwrap();
+            while d.weekday() != time::Weekday::Sunday {
+                d = d.previous_day().unwrap();
+            }
+            d.with_hms(1, 0, 0).unwrap().assume_utc().unix_timestamp()
+        };
+        if ts >= last_sunday(time::Month::March) && ts < last_sunday(time::Month::October) {
+            7200
+        } else {
+            3600
+        }
+    }
+    let now = utc(2026, 12, 12, 12, 0);
+    let table = crate::presence_history::tz_table_for_tests(now, &cet);
+    let mut t = now - 5 * 365 * 86_400;
+    while t < now {
+        assert_eq!(table(t), cet(t), "at {t}");
+        t += 1793;
+    }
+    for edge in [utc(2026, 3, 29, 1, 0), utc(2026, 10, 25, 1, 0)] {
+        for dt in [-1, 0, 1] {
+            assert_eq!(table(edge + dt), cet(edge + dt));
+        }
+    }
+}
+
+#[test]
+fn every_period_and_common_presence_come_from_the_store_alone() {
+    let (mut conn, store) = temp_store();
+    let now = utc(2026, 12, 12, 12, 0);
+    synthetic(&mut conn, ME, 5, 1200, now, Source::Vrcx).unwrap();
+    let mut reader = Reader::open(&store, ME).unwrap();
+    let id = "usr_00000002-0000-4000-8000-000000000002";
+    let raw = reader.raw(id, now).unwrap();
+    assert!(raw.friend_sessions.len() > 200, "{}", raw.friend_sessions.len());
+    for period in [Period::Days30, Period::Days90, Period::Days180, Period::Days365, Period::All] {
+        let hm = aggregate_with_tz(id, &raw, period, now, &|_| 0);
+        assert!(hm.session_count > 0 && hm.has_owner_data && hm.overlap_hours > 0.0, "{period:?}");
+        assert!(!hm.friend.is_empty() && !hm.partial_history, "{period:?}");
+    }
+    let unknown_person = reader.raw("usr_99999999-9999-4999-8999-999999999999", now).unwrap();
+    assert!(unknown_person.friend_sessions.is_empty() && unknown_person.earliest_known.is_none());
+}

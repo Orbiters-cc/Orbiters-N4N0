@@ -87,6 +87,8 @@ struct Modal {
     heatmap_period: orbiters_core::presence_history::Period,
     /// Last `(person_id, period)` requested from the service for this modal.
     heatmap_asked: Option<(String, orbiters_core::presence_history::Period)>,
+    /// When it was asked, until its answer was on show (the window's timing of a heatmap, in the app's log).
+    heatmap_asked_at: Option<std::time::Instant>,
 }
 
 #[cfg(test)]
@@ -475,6 +477,7 @@ impl State {
             closing: None,
             heatmap_period: orbiters_core::presence_history::Period::default(),
             heatmap_asked: None,
+            heatmap_asked_at: None,
         });
     }
 
@@ -1198,6 +1201,7 @@ mod tests {
             closing: None,
             heatmap_period: orbiters_core::presence_history::Period::default(),
             heatmap_asked: None,
+            heatmap_asked_at: None,
         });
         state.drawer = Some(0.0);
         // Signed out: the service has not looked again yet, A's list is still the data.

@@ -232,7 +232,7 @@ impl Core {
     /// A core keeping its settings and N4N0's files where it is told; `run` starts OSC, N4N0 and the account check
     /// (tests and screenshots leave it off).
     pub fn start(config: Config, phone: Arc<dyn Phone>, settings_file: PathBuf, prefs_file: PathBuf, files: Files, run: bool) -> Arc<Core> {
-        orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS);
+        orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::catalogs());
         let settings = silenced(Settings::load_from(&settings_file));
         let prefs = Prefs::load_from(&prefs_file);
         let carry = !settings.n4n0.carry_parameters.is_empty();

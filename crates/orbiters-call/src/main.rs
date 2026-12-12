@@ -423,7 +423,7 @@ async fn serve(no_sound: bool) {
 fn main() {
     // The release's version, for the libraries too (orbiters-version says why it is given here).
     orbiters_version::set(env!("ORBITERS_VERSION"));
-    orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS);
+    orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::catalogs());
     orbiters_core::panic_log::install();
     orbiters_core::leave_with_parent();
     // What it reports is written in the language of the app that reads it.

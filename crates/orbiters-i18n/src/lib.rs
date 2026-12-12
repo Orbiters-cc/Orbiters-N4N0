@@ -121,11 +121,7 @@ pub fn in_language<R>(language: Language, f: impl FnOnce() -> R) -> R {
     out
 }
 
-/// The catalogs built in when the `embedded` feature is enabled: (area, language tag, its JSON).
-#[cfg(feature = "embedded")]
-pub const CATALOGS: &[(&str, &str, &str)] = orbiters_i18n_catalogs::CATALOGS;
-
-/// Built-in catalogs given by a binary at start (`orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS)`).
+/// Built-in catalogs given by a binary at start (`orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::catalogs())`).
 pub type Builtin = &'static [(&'static str, &'static str, &'static str)];
 
 static BUILTIN: OnceLock<Builtin> = OnceLock::new();
@@ -207,7 +203,7 @@ fn table(language: Language) -> Option<&'static HashMap<&'static str, &'static s
         let builtin: Option<Builtin> = BUILTIN.get().copied().or_else(|| {
             #[cfg(feature = "embedded")]
             {
-                Some(CATALOGS)
+                Some(orbiters_i18n_catalogs::catalogs())
             }
             #[cfg(not(feature = "embedded"))]
             {

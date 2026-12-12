@@ -63,8 +63,6 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     options.profile.for_version(&version)?;
     crate::ensure_versions_agree(&version)?;
     let mut clock = Clock::start();
-    crate::licenses::check(&PROGRAMS)?;
-    clock.lap("licences");
     let target = crate::target_dir();
     let signer = Signer::new(config)?;
     anyhow::ensure!(signer.is_some() || options.unsigned, "{}", SIGNING_HELP);
@@ -83,27 +81,40 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
 
     // One program for both: the uninstaller kept in the install folder, and with the payload appended, the setup.
     // Giving it its own target folder beside `target` (unless configured) lets it build in parallel with the five programs
-    // without contending on Cargo's target lock.
+    // without contending on Cargo's target lock. Licence verification runs on a thread beside them so waiting on Cargo's
+    // package cache lock never delays program compilation.
     let setup_target = config.setup_target_dir.clone().unwrap_or_else(|| target.join("setup"));
 
     println!("\n== Programs {version}");
     let (bin, parallel_stub) = match &options.programs {
         Some(dir) => {
+            crate::licenses::check(&PROGRAMS)?;
+            clock.lap("licences");
             println!("Taken from {} (a test build)", dir.display());
             (dir.clone(), None)
         }
         None if setup_target != target => {
-            println!("Building setup program in parallel ({})", setup_target.display());
+            println!("Building setup program and checking licences in parallel ({})", setup_target.display());
             std::thread::scope(|s| -> anyhow::Result<(PathBuf, Option<PathBuf>)> {
+                let lic_handle = s.spawn(|| {
+                    let t0 = std::time::Instant::now();
+                    crate::licenses::check(&PROGRAMS)?;
+                    println!("[time] licences {:.1} s (parallel with programs)", t0.elapsed().as_secs_f64());
+                    Ok::<(), anyhow::Error>(())
+                });
                 let setup_handle = s.spawn(|| build_setup(&setup_target, options.profile));
                 let programs_res = build_programs(&target, options.profile);
                 let setup_res = setup_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("setup build thread panicked")));
+                let lic_res = lic_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("licence check thread panicked")));
+                lic_res?;
                 programs_res?;
                 let stub = setup_res?;
                 Ok((target.join("release"), Some(stub)))
             })?
         }
         None => {
+            crate::licenses::check(&PROGRAMS)?;
+            clock.lap("licences");
             build_programs(&target, options.profile)?;
             (target.join("release"), None)
         }

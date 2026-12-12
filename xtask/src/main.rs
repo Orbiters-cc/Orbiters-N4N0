@@ -1075,10 +1075,10 @@ mod tests {
             let body = main.split("\nfn main()").nth(1).unwrap_or_else(|| panic!("{crate_name} has no main"));
             let first: String = body.lines().skip(1).filter(|l| !l.trim_start().starts_with("//")).take(1).collect();
             assert_eq!(first.trim(), "orbiters_version::set(env!(\"ORBITERS_VERSION\"));", "{crate_name}");
-            assert!(body.contains("orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS);"), "{crate_name} does not register embedded catalogs");
+            assert!(body.contains("orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::catalogs());"), "{crate_name} does not register embedded catalogs");
         }
         let setup_main = std::fs::read_to_string(root().join("crates").join("orbiters-setup").join("src").join("main.rs")).unwrap();
-        assert!(setup_main.contains("orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS);"), "orbiters-setup does not register embedded catalogs");
+        assert!(setup_main.contains("orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::catalogs());"), "orbiters-setup does not register embedded catalogs");
         for (crate_name, file) in [("orbiters-setup", "ui.rs"), ("orbiters-smooth-driver", "lib.rs")] {
             let text = std::fs::read_to_string(root().join("crates").join(crate_name).join("src").join(file)).unwrap();
             assert!(text.contains("env!(\"ORBITERS_VERSION\")") && !text.contains("CARGO_PKG_VERSION"), "{crate_name}");

@@ -167,7 +167,7 @@ pub(crate) fn hold_the_mta() {
 fn main() -> anyhow::Result<()> {
     // The release's version, for the libraries too (orbiters-version says why it is given here).
     orbiters_version::set(env!("ORBITERS_VERSION"));
-    orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS);
+    orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::catalogs());
     #[cfg(windows)]
     hold_the_mta();
     sandbox_switches();

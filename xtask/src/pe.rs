@@ -5,13 +5,45 @@
 use anyhow::Context as _;
 use std::path::{Path, PathBuf};
 
+/// The raw bytes of the `.rsrc` section of a PE image, or `None` when `d` is not a PE image or has no `.rsrc` section.
+/// Reading version resources from `.rsrc` alone avoids scanning hundreds of megabytes of code and appended installer payload.
+pub fn rsrc_section(d: &[u8]) -> Option<&[u8]> {
+    let u16_at = |o: usize| d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if d.get(0..2) != Some(b"MZ".as_slice()) {
+        return None;
+    }
+    let pe = u32_at(0x3c)? as usize;
+    if d.get(pe..pe + 4) != Some(b"PE\0\0".as_slice()) {
+        return None;
+    }
+    let sections = u16_at(pe + 6)? as usize;
+    let optional = pe + 24;
+    let table = optional + u16_at(pe + 20)? as usize;
+    for i in 0..sections {
+        let s = table + i * 40;
+        let name = d.get(s..s + 8)?;
+        if name == b".rsrc\0\0\0" {
+            let raw_size = u32_at(s + 16)? as usize;
+            let raw = u32_at(s + 20)? as usize;
+            return d.get(raw..raw.checked_add(raw_size)?);
+        }
+    }
+    None
+}
+
 /// The DLLs `path` names in its import tables.
 pub fn imports(path: &Path) -> anyhow::Result<Vec<String>> {
     let d = std::fs::read(path).with_context(|| format!("{}", path.display()))?;
+    imports_from_bytes(&d, path)
+}
+
+/// The DLLs `d` (the contents of `label`) names in its import tables.
+pub fn imports_from_bytes(d: &[u8], label: &Path) -> anyhow::Result<Vec<String>> {
     let u16_at = |o: usize| d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).context("not a whole PE file");
     let u32_at = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).context("not a whole PE file");
     let pe = u32_at(0x3c)? as usize;
-    anyhow::ensure!(d.get(pe..pe + 4) == Some(b"PE\0\0".as_slice()), "{} is not a Windows program or library", path.display());
+    anyhow::ensure!(d.get(pe..pe + 4) == Some(b"PE\0\0".as_slice()), "{} is not a Windows program or library", label.display());
     let sections = u16_at(pe + 6)? as usize;
     let optional = pe + 24;
     let table = optional + u16_at(pe + 20)? as usize;
@@ -89,6 +121,10 @@ mod tests {
         }
         let names = imports(&notepad).unwrap();
         assert!(names.iter().any(|n| n.eq_ignore_ascii_case("kernel32.dll") || n.to_ascii_lowercase().starts_with("api-ms-win-")), "{names:?}");
+        let bytes = std::fs::read(&notepad).unwrap();
+        let rsrc = rsrc_section(&bytes).expect("notepad has a .rsrc section");
+        assert!(rsrc.len() < bytes.len(), ".rsrc is smaller than the whole executable");
+        assert!(rsrc_section(b"not a PE file").is_none());
     }
 
     #[test]

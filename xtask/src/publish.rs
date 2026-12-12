@@ -199,17 +199,27 @@ pub fn publish(config: &Config, version: &str, channel: &str, force: bool) -> an
         download = format!("{remote}/{version}/{}", file_name(image));
         upload(&host, image, &download, None)?;
     }
+    // Upload the signed release file once, then atomically place it both beside the version's setup (for `--back-to`)
+    // and as the channel's live release (plus `OrbitersSetup.exe` for stable) in a single SSH round-trip.
+    let archived = format!("{remote}/{version}/{channel}.json");
+    let archived_part = format!("{archived}.part");
+    let live = format!("{remote}/{channel}.json");
+    let live_part = format!("{live}.part");
+    run(Command::new("scp").args(["-q", "-o", "BatchMode=yes"]).arg(&release_file).arg(format!("{host}:{archived_part}")))?;
+    let mut finalize = String::new();
     if channel == orbiters_update::STABLE {
         let latest = format!("{remote}/{}", files.latest);
-        ssh(
-            &host,
-            &format!("cp -f {} {} && mv -f {} {}", quote(&download), quote(&format!("{latest}.part")), quote(&format!("{latest}.part")), quote(&latest)),
-        )?;
+        let latest_part = format!("{latest}.part");
+        finalize.push_str(&format!("cp -f {} {} && mv -f {} {} && ", quote(&download), quote(&latest_part), quote(&latest_part), quote(&latest)));
     }
-    // Kept beside the version's setup too: `cargo xtask channels --back-to <version>` puts it back as the channel's release
-    // (signed when it was made: nothing is signed again to go back).
-    upload(&host, &release_file, &format!("{remote}/{version}/{channel}.json"), None)?;
-    upload(&host, &release_file, &format!("{remote}/{channel}.json"), None)?;
+    finalize.push_str(&format!(
+        "chmod 644 {ap} && cp -f {ap} {lp} && mv -f {ap} {a} && mv -f {lp} {l}",
+        ap = quote(&archived_part),
+        lp = quote(&live_part),
+        a = quote(&archived),
+        l = quote(&live),
+    ));
+    ssh(&host, &finalize)?;
 
     // As an app sees it.
     Ok(Published::seen(version, channel, orbiters_update::net::fetch_release(channel, &key()?)))
@@ -413,10 +423,16 @@ pub fn server_runs_main(config: &crate::Config) -> anyhow::Result<String> {
         .with_context(|| format!("{remote} is not a server checkout's docker-data/downloads/desktop: the server's commit cannot be found"))?;
     let host = config.host();
     let ask = |command: &str| output(Command::new("ssh").args(["-o", "BatchMode=yes", &host, command]));
-    let url = ask(&format!("git -C {0} remote get-url github 2>/dev/null || git -C {0} remote get-url origin", quote(server)))?.trim().to_string();
+    // Fetch remote URL and deployed HEAD in a single SSH round-trip.
+    let info = ask(&format!(
+        "(git -C {0} remote get-url github 2>/dev/null || git -C {0} remote get-url origin) && git -C {0} rev-parse HEAD",
+        quote(server)
+    ))?;
+    let mut info_lines = info.lines().map(str::trim).filter(|l| !l.is_empty());
+    let url = info_lines.next().context("production's server checkout has no git remote")?.to_string();
+    let runs = info_lines.next().context("production's server checkout has no HEAD")?.to_string();
     let main = output(Command::new("git").args(["ls-remote", &url, "refs/heads/main"]))?;
     let main = main.split_whitespace().next().with_context(|| format!("{url} has no main"))?.to_string();
-    let runs = ask(&format!("git -C {} rev-parse HEAD", quote(server)))?.trim().to_string();
     let has = ask(&format!("git -C {0} cat-file -e {1}^{{commit}} 2>/dev/null && git -C {0} merge-base --is-ancestor {1} HEAD && echo yes || echo no", quote(server), main))?;
     anyhow::ensure!(
         has.trim() == "yes",
@@ -483,15 +499,26 @@ pub fn github(version: &str, notes: &str, unsigned: bool) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Copies `local` to `remote` through `<remote>.part`, checked against `sha256` there when given, then renamed.
+/// Copies `local` to `remote` through `<remote>.part`, checked against `sha256` there when given, then renamed in one SSH call.
 pub(crate) fn upload(host: &str, local: &Path, remote: &str, sha256: Option<&str>) -> anyhow::Result<()> {
     let part = format!("{remote}.part");
     run(Command::new("scp").args(["-q", "-o", "BatchMode=yes"]).arg(local).arg(format!("{host}:{part}")))?;
     if let Some(expected) = sha256 {
-        let line = output(Command::new("ssh").args(["-o", "BatchMode=yes", host, &format!("sha256sum {}", quote(&part))]))?;
-        anyhow::ensure!(line.split_whitespace().next() == Some(expected), "{part} arrived damaged ({})", line.trim());
+        let cmd = format!(
+            "got=$(sha256sum {p} | awk '{{print $1}}'); if [ \"$got\" != {e} ]; then echo \"$got\"; exit 42; fi; chmod 644 {p} && mv -f {p} {r}",
+            p = quote(&part),
+            e = quote(expected),
+            r = quote(remote),
+        );
+        let out = Command::new("ssh").args(["-o", "BatchMode=yes", host, &cmd]).output().context("ssh could not start")?;
+        if out.status.code() == Some(42) {
+            anyhow::bail!("{part} arrived damaged ({})", String::from_utf8_lossy(&out.stdout).trim());
+        }
+        anyhow::ensure!(out.status.success(), "ssh finalize {remote} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        Ok(())
+    } else {
+        ssh(host, &format!("chmod 644 {} && mv -f {} {}", quote(&part), quote(&part), quote(remote)))
     }
-    ssh(host, &format!("chmod 644 {} && mv -f {} {}", quote(&part), quote(&part), quote(remote)))
 }
 
 fn ssh(host: &str, command: &str) -> anyhow::Result<()> {

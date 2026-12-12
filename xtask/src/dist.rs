@@ -81,25 +81,35 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     let stage = dist.join("stage");
     std::fs::create_dir_all(&stage)?;
 
+    // One program for both: the uninstaller kept in the install folder, and with the payload appended, the setup.
+    // Giving it its own target folder beside `target` (unless configured) lets it build in parallel with the five programs
+    // without contending on Cargo's target lock.
+    let setup_target = config.setup_target_dir.clone().unwrap_or_else(|| target.join("setup"));
+
     println!("\n== Programs {version}");
-    let bin = match &options.programs {
+    let (bin, parallel_stub) = match &options.programs {
         Some(dir) => {
             println!("Taken from {} (a test build)", dir.display());
-            dir.clone()
+            (dir.clone(), None)
+        }
+        None if setup_target != target => {
+            println!("Building setup program in parallel ({})", setup_target.display());
+            std::thread::scope(|s| -> anyhow::Result<(PathBuf, Option<PathBuf>)> {
+                let setup_handle = s.spawn(|| build_setup(&setup_target, options.profile));
+                let programs_res = build_programs(&target, options.profile);
+                let setup_res = setup_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("setup build thread panicked")));
+                programs_res?;
+                let stub = setup_res?;
+                Ok((target.join("release"), Some(stub)))
+            })?
         }
         None => {
-            let mut build = cargo();
-            build.args(["build", "--release", "--locked"]).args(options.profile.cargo_args()).env("CARGO_TARGET_DIR", &target);
-            for program in PROGRAMS {
-                build.args(["-p", program]);
-            }
-            build.args(["-p", "orbiters-smooth-driver"]);
-            run(&mut build)?;
-            target.join("release")
+            build_programs(&target, options.profile)?;
+            (target.join("release"), None)
         }
     };
     clock.lap("programs");
-    check_programs(&bin, &version)?;
+    check_program_dates(&bin)?;
     let mut ours = Vec::new();
     for program in PROGRAMS {
         let name = format!("{program}.exe");
@@ -116,7 +126,8 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     let driver_size = std::fs::metadata(stage.join(DRIVER))?.len();
     anyhow::ensure!(driver_size < DRIVER_MOST, "{DRIVER} is {driver_size} bytes: more than a driver with nothing of the app in it ({DRIVER_MOST})");
     ours.push(stage.join(DRIVER));
-    check_staged(&stage, &version)?;
+    // Verify version marker, eye-patch exclusion and version resources in one read per file.
+    check_staged_and_resources(&stage, &version)?;
     let runtime = vcruntime(config)?;
     copy(&runtime, &stage.join(VCRUNTIME))?;
     // The camera/WebView desktop also imports the x64 exception-handling runtime. Keep both from the same redist.
@@ -127,18 +138,17 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     }
 
     println!("\n== Setup program");
-    // One program for both: the uninstaller kept in the install folder, and with the payload appended, the setup.
-    let setup_target = config.setup_target_dir.clone().unwrap_or_else(|| target.clone());
-    let stub = build_setup(&setup_target, options.profile)?;
+    let stub = match parallel_stub {
+        Some(stub) => stub,
+        None => build_setup(&setup_target, options.profile)?,
+    };
     // Appended to before any signature: the copy in the payload is signed on its own, this one stays as built.
     let unsigned_stub = dist.join("setup-program.exe");
     copy(&stub, &unsigned_stub)?;
     copy(&stub, &stage.join(SETUP_EXE))?;
-    ours.push(stage.join(SETUP_EXE));
-    // Every file of ours says who made it, what it is, and this release's version.
-    for file in &ours {
-        check_resources(file, &version)?;
-    }
+    let staged_setup = stage.join(SETUP_EXE);
+    check_resources(&staged_setup, &version)?;
+    ours.push(staged_setup);
     clock.lap("uninstaller");
 
     // Everything a file needs is Windows' or shipped: a clean Windows runs it.
@@ -229,7 +239,45 @@ impl Clock {
     }
 }
 
-/// Builds the setup with the C runtime inside, with `payload` in it or none (the uninstaller); returns where it is.
+/// Bundled `rust-lld.exe` for faster linking on Windows development/nightly builds (`Profile::Dev`), without changing
+/// `RUSTFLAGS` (so compiled dependencies stay shared). Stable builds always keep the default MSVC linker, and
+/// `ORBITERS_LINKER=msvc` or an explicit `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER` overrides this.
+fn dev_linker(profile: Profile) -> Option<PathBuf> {
+    if profile != Profile::Dev {
+        return None;
+    }
+    if std::env::var_os("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    if std::env::var("ORBITERS_LINKER").ok().is_some_and(|v| v.eq_ignore_ascii_case("msvc")) {
+        return None;
+    }
+    static LLD: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    LLD.get_or_init(|| {
+        let out = Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let candidate = PathBuf::from(sysroot).join("lib").join("rustlib").join(SETUP_TRIPLE).join("bin").join("rust-lld.exe");
+        candidate.is_file().then_some(candidate)
+    })
+    .clone()
+}
+
+fn build_programs(target: &Path, profile: Profile) -> anyhow::Result<()> {
+    let mut build = cargo();
+    build.args(["build", "--release", "--locked"]).args(profile.cargo_args()).env("CARGO_TARGET_DIR", target);
+    if let Some(lld) = dev_linker(profile) {
+        build.env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", lld);
+    }
+    for program in PROGRAMS {
+        build.args(["-p", program]);
+    }
+    build.args(["-p", "orbiters-smooth-driver"]);
+    run(&mut build)
+}
+
 /// Builds the setup program: the uninstaller as it is, the setup once [`append_payload`] gave it the programs.
 fn build_setup(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
     let mut build = cargo();
@@ -242,6 +290,9 @@ fn build_setup(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         // Control Flow Guard, as Windows' own programs have it: the one program people download and run by hand.
         .env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", "-C target-feature=+crt-static -C control-flow-guard");
+    if let Some(lld) = dev_linker(profile) {
+        build.env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", lld);
+    }
     run(&mut build)?;
     Ok(target.join(SETUP_TRIPLE).join("release").join(SETUP_EXE))
 }
@@ -272,10 +323,12 @@ fn check_resources(path: &Path, version: &str) -> anyhow::Result<()> {
 /// What is missing or wrong in a file's version resource, its name being `file` (the setup's is the program's own).
 fn resource_problems(bytes: &[u8], file: &str, version: &str) -> Vec<String> {
     use crate::build_resources::{COMPANY, COPYRIGHT, PRODUCT};
+    // For real PE executables, search only the `.rsrc` section (~tens of KB instead of scanning hundreds of MB).
+    let scope = pe::rsrc_section(bytes).unwrap_or(bytes);
     let own_name = if file.starts_with("OrbitersSetup-") { SETUP_EXE } else { file };
     let mut wrong = Vec::new();
     for (key, want) in [("CompanyName", Some(COMPANY)), ("ProductName", Some(PRODUCT)), ("LegalCopyright", Some(COPYRIGHT)), ("ProductVersion", Some(version)), ("FileVersion", Some(version)), ("OriginalFilename", Some(own_name)), ("FileDescription", None)] {
-        match (resource_string(bytes, key), want) {
+        match (resource_string(scope, key), want) {
             (None, _) => wrong.push(format!("has no {key}")),
             (Some(got), Some(want)) if got != want => wrong.push(format!("says {key} {got:?}, not {want:?}")),
             _ => {}
@@ -362,27 +415,37 @@ impl Signer {
 }
 
 /// Refuses programs from before this version: each built after the workspace's version last changed in Cargo.toml (a
-/// stable bump rebuilds them all), and the window's program saying this version in its Windows version resource. A
-/// program the running app holds open cannot be replaced, and cargo then leaves the old one in place: 0.2.1's setup
-/// shipped a window labelled 0.2.0 that way. A development bump writes only `.cargo/config.toml`, so the dates say
-/// nothing then: [`check_staged`] reads what each staged file says.
-fn check_programs(bin: &Path, version: &str) -> anyhow::Result<()> {
+/// stable bump rebuilds them all). A development bump writes only `.cargo/config.toml`, so the dates say nothing then:
+/// [`check_staged_and_resources`] reads what each staged file says.
+fn check_program_dates(bin: &Path) -> anyhow::Result<()> {
     let bumped = std::fs::metadata(crate::root().join("Cargo.toml"))?.modified()?;
     for program in PROGRAMS {
         let path = bin.join(format!("{program}.exe"));
         let built = std::fs::metadata(&path).with_context(|| format!("{} is missing", path.display()))?.modified()?;
         anyhow::ensure!(built >= bumped, "{} is older than the version in Cargo.toml: it was not rebuilt (is the app running from there?)", path.display());
     }
-    let window = bin.join("orbiters-desktop.exe");
-    let embedded = product_version(&std::fs::read(&window)?);
-    anyhow::ensure!(embedded.as_deref() == Some(version), "{} says version {:?}, not {version}", window.display(), embedded);
     Ok(())
 }
 
-/// Refuses a staged program or driver that was not built for `version`, from the bytes that are packed: each is built
-/// with `env!("ORBITERS_VERSION")` (`orbiters_version::set` in each program's `main`, `DRIVER_VERSION` in the driver),
-/// so the version's text is in it. Before a development bump stopped touching Cargo.toml, a worker cargo could not
-/// replace passed the date check unseen (BUILD-16).
+/// Refuses a staged program or driver that was not built for `version`, or lacks its version resource, in a single read
+/// per file.
+fn check_staged_and_resources(stage: &Path, version: &str) -> anyhow::Result<()> {
+    let files = PROGRAMS.iter().map(|p| format!("{p}.exe")).chain([DRIVER.to_string()]);
+    for name in files {
+        let path = stage.join(&name);
+        let bytes = std::fs::read(&path).with_context(|| format!("{} cannot be read", path.display()))?;
+        if name == "orbiters-desktop.exe" {
+            ensure_no_eye_patch_writer(&bytes)?;
+        }
+        ensure_says_version(&path, &bytes, version)?;
+        let wrong = resource_problems(&bytes, &name, version);
+        anyhow::ensure!(wrong.is_empty(), "{}: its version resource {}", path.display(), wrong.join(", "));
+    }
+    Ok(())
+}
+
+/// Refuses a staged program or driver that was not built for `version`, from the bytes that are packed (used by unit tests).
+#[cfg(test)]
 fn check_staged(stage: &Path, version: &str) -> anyhow::Result<()> {
     let files = PROGRAMS.iter().map(|p| format!("{p}.exe")).chain([DRIVER.to_string()]);
     for name in files {
@@ -438,8 +501,9 @@ fn says_version(bytes: &[u8], version: &str) -> bool {
 }
 
 /// The ProductVersion string of a Windows version resource.
+#[cfg(test)]
 fn product_version(bytes: &[u8]) -> Option<String> {
-    resource_string(bytes, "ProductVersion")
+    resource_string(pe::rsrc_section(bytes).unwrap_or(bytes), "ProductVersion")
 }
 
 /// A string of a Windows version resource (UTF-16: the key, its padding to 4 bytes, the value).

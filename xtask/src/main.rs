@@ -647,8 +647,16 @@ fn release(config: &Config, channel: &str, notes: String, unsigned: bool) -> any
     let dist = make(config, &source, unsigned, channel, notes.clone(), None, Profile::Stable)?;
     // The tag first: it is the version's, taken once, before anybody hears of the release.
     source.tag(&tag, &format!("Orbiters - N4N0 {version}"))?;
-    let published = publish::publish(config, &version, channel, false)?;
-    publish::github(&version, &notes, unsigned)?;
+    let (published, gh) = std::thread::scope(|s| {
+        let pub_h = s.spawn(|| publish::publish(config, &version, channel, false));
+        let gh_h = s.spawn(|| publish::github(&version, &notes, unsigned));
+        (
+            pub_h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("publish thread panicked"))),
+            gh_h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("github release thread panicked"))),
+        )
+    });
+    let published = published?;
+    gh?;
     published.served()?;
     println!("\nOrbiters - N4N0 {version} is released on {channel} and GitHub ({}), from {}.", dist.display(), source.commit);
     mirror_to_development(config, &version, channel);
@@ -857,8 +865,16 @@ fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: b
         }
     };
     source.tag(&tag, &format!("Orbiters - N4N0 {version}"))?;
-    let published = publish::publish(config, &version, channel, false)?;
-    publish::github(&version, &notes, unsigned)?;
+    let (published, gh) = std::thread::scope(|s| {
+        let pub_h = s.spawn(|| publish::publish(config, &version, channel, false));
+        let gh_h = s.spawn(|| publish::github(&version, &notes, unsigned));
+        (
+            pub_h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("publish thread panicked"))),
+            gh_h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("github release thread panicked"))),
+        )
+    });
+    let published = published?;
+    gh?;
     published.served()?;
     println!("\nOrbiters - N4N0 {version} is out on nightly ({}) and on GitHub's releases (a pre-release), from {}.", dist.display(), source.commit);
     mirror_to_development(config, &version, channel);
@@ -1050,7 +1066,8 @@ mod tests {
     }
 
     /// Each program gives the libraries its version first thing (a worker that did not would report the crates'
-    /// version, and the shell refuses a worker of another version); setup and the SteamVR driver read it directly.
+    /// version, and the shell refuses a worker of another version), and registers the embedded translation catalogs so
+    /// shared library crates stay decoupled from catalog edits; setup and the SteamVR driver read it directly.
     #[test]
     fn every_program_gives_the_release_version_at_start() {
         for crate_name in ["orbiters-desktop", "orbiters-capture", "orbiters-reconstruct", "orbiters-voice", "orbiters-call"] {
@@ -1058,7 +1075,10 @@ mod tests {
             let body = main.split("\nfn main()").nth(1).unwrap_or_else(|| panic!("{crate_name} has no main"));
             let first: String = body.lines().skip(1).filter(|l| !l.trim_start().starts_with("//")).take(1).collect();
             assert_eq!(first.trim(), "orbiters_version::set(env!(\"ORBITERS_VERSION\"));", "{crate_name}");
+            assert!(body.contains("orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS);"), "{crate_name} does not register embedded catalogs");
         }
+        let setup_main = std::fs::read_to_string(root().join("crates").join("orbiters-setup").join("src").join("main.rs")).unwrap();
+        assert!(setup_main.contains("orbiters_i18n::set_catalogs(orbiters_i18n_catalogs::CATALOGS);"), "orbiters-setup does not register embedded catalogs");
         for (crate_name, file) in [("orbiters-setup", "ui.rs"), ("orbiters-smooth-driver", "lib.rs")] {
             let text = std::fs::read_to_string(root().join("crates").join(crate_name).join("src").join(file)).unwrap();
             assert!(text.contains("env!(\"ORBITERS_VERSION\")") && !text.contains("CARGO_PKG_VERSION"), "{crate_name}");

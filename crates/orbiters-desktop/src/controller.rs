@@ -1322,7 +1322,8 @@ impl Controller {
         }
         let running = self.worker.locked().as_mut().is_some_and(WorkerHandle::alive);
         if !running {
-            if !self.worker_retry.locked().may_try(Instant::now()) {
+            let program_there = crate::worker::sibling_exe("orbiters-capture").is_file();
+            if !self.worker_retry.locked().may_try(Instant::now(), program_there) {
                 return;
             }
             if let Err(e) = self.ensure_worker() {

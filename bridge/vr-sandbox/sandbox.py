@@ -1097,6 +1097,15 @@ def watch(identity, session, sleep=time.sleep, clock=time.monotonic):
             note_unrestored(session,why,'watcher');last=(why,clock())
         sleep(delay);delay=min(delay*2,120)
 
+def announce_app(pid):
+    """Starts the sandbox's mDNS answers for a test app (oscannounce, 2026-12-12), logged in osc-announce.log. A test base
+    announces nothing: tests never bind the network."""
+    if BASE:return None
+    import oscannounce
+    def said(line,path=ROOT/'osc-announce.log'):
+        with path.open('a',encoding='utf-8') as f:f.write(time.strftime('%Y-%m-%dT%H:%M:%S ')+line+'\n')
+    return oscannounce.Announcer(pid,sys.executable,say=said).start()
+
 def stop_app(app,timeout=20):
     """Stops one test program of a turn: its own --quit, then a kill if it stays. Never another program."""
     if not app:return None
@@ -1666,7 +1675,8 @@ class Session:
             if not self.j.get('installed_app_stopped'):self.stop_installed_app()
             env=os.environ.copy();env['ORBITERS_VR_SANDBOX_ROOT']=str(Path(__file__).parent.resolve())
             # Never listens beyond loopback: a test build at a new path that binds every interface (mDNS) raises Windows' firewall
-            # prompt, which dims and holds the owner's whole screen until he answers it (2026-12-12, 03:56 to 05:00+).
+            # prompt, which dims and holds the owner's whole screen until he answers it (2026-12-12, 03:56 to 05:00+). Its mDNS
+            # answers, without which VRChat never sends it OSC, are made by the sandbox instead (oscannounce, below).
             env['ORBITERS_NO_NETWORK_LISTENING']='1'
             # The bridge inside the test program calls sandbox.py with these, so its requests count as this turn's.
             env['ORBITERS_VR_SANDBOX_OWNER']=holder['owner'];env['ORBITERS_VR_SANDBOX_LEASE']=holder['token']
@@ -1676,6 +1686,10 @@ class Session:
             account,stand_ins=app_account(holder['owner']);env.update(stand_ins)
             with (ROOT/'app-out.log').open('a') as out,(ROOT/'app-err.log').open('a') as err:
                 proc=subprocess.Popen([str(exe),'--hidden'],env=env,stdout=out,stderr=err,creationflags=subprocess.CREATE_NO_WINDOW,cwd=exe.parent)
+            # VRChat finds it through the sandbox's own mDNS answers (oscannounce: this interpreter has a firewall rule; the app may not).
+            old=getattr(self,'announcer',None)
+            if old:old.stop()
+            self.announcer=announce_app(proc.pid)
             app={'pid':proc.pid,'create_time':psutil.Process(proc.pid).create_time(),'exe':str(exe),'logs':str(logs),'account':str(account)}
             holder['app']=app;self.j['turn_app']=app;self.j['app_test_exe']=str(exe);atomic_json(JOURNAL,self.j);self.publish()
             return {'app_pid':proc.pid,'restore':str(install),'logs':str(logs),'account':str(account)}

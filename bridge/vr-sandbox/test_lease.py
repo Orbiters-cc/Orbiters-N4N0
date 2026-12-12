@@ -284,6 +284,21 @@ class SessionTurns(unittest.TestCase):
             self.ask('a', 'app', app_exe=str(exe), logs=str(sandbox.ROOT / 'logs'))
         self.assertEqual(popen.call_args.kwargs['env'].get('ORBITERS_NO_NETWORK_LISTENING'), '1')
 
+    def test_the_test_app_is_announced_to_vrchat_by_the_sandbox(self):
+        # 2026-12-12: without its own mDNS answers VRChat sent the test app no OSC (no camera pose, b1213-cam 13:10).
+        self.s.handle({'action': 'acquire', 'owner': 'a'})
+        self.s.j['installed_app_stopped'] = True
+        exe = sandbox.ROOT / 'test.exe'
+        exe.write_bytes(b'')
+        with patch.object(sandbox.subprocess, 'Popen') as popen, \
+                patch.object(sandbox, 'app_account', return_value=(sandbox.ROOT / 'account', {})), \
+                patch.object(sandbox.psutil, 'Process'), patch.object(sandbox, 'atomic_json'), \
+                patch.object(sandbox, 'announce_app') as announce:
+            popen.return_value.pid = 7
+            self.ask('a', 'app', app_exe=str(exe), logs=str(sandbox.ROOT / 'logs'))
+        announce.assert_called_once_with(7)
+        self.assertIsNone(sandbox.announce_app(7), 'a test base announces nothing')
+
 
 class TurnTokens(unittest.TestCase):
     def test_autolaunch_is_switched_off_and_restored_byte_for_byte(self):

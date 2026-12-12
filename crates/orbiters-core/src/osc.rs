@@ -442,10 +442,28 @@ fn dechunk(mut data: &[u8]) -> anyhow::Result<Vec<u8>> {
     }
 }
 
+/// What VRChat's OSCQuery answers for `/avatar` while it has no avatar tree (404: just started, no avatar loaded yet).
+/// VRChat answered: no failure to count, nor to warn of (batch 1214, production 489: "VRChat has not answered for 60 s
+/// (31 reads in a row), the last: HTTP status 404", from 6 people). What was known of the avatar stays, as for a miss.
+pub const NO_AVATAR_TREE: &str = "no avatar tree"; // i18n: not shown (the log)
+
+/// Whether `e` is VRChat answering that it has no avatar tree ([`NO_AVATAR_TREE`]).
+pub fn no_avatar_tree(e: &anyhow::Error) -> bool {
+    crate::app_log::fault_of(e).is_some_and(|f| f.what == NO_AVATAR_TREE)
+}
+
 /// Current values VRChat reports through its OSCQuery tree at `addr` ([`OscService::vrchat_query`]): the avatar
-/// (`/avatar/change`) and every avatar parameter, by address. `timeout` bounds the whole request.
+/// (`/avatar/change`) and every avatar parameter, by address. `timeout` bounds the whole request. VRChat answering 404 is
+/// the error [`no_avatar_tree`] tells apart.
 pub fn vrchat_values(addr: SocketAddr, timeout: Duration) -> anyhow::Result<Vec<(String, OscValue)>> {
-    let tree: serde_json::Value = serde_json::from_str(&http_get(addr, "/avatar", timeout)?)?;
+    let (status, body) = http_request(addr, "/avatar", timeout)?;
+    if status == 404 {
+        return Err(crate::app_log::fault(NO_AVATAR_TREE, Some(404), tr!("HTTP status {status}", status = status)));
+    }
+    if status != 200 {
+        return Err(http_status(status));
+    }
+    let tree: serde_json::Value = serde_json::from_str(&String::from_utf8(body)?)?;
     let mut out = Vec::new();
     tree_values(&tree, &mut out);
     Ok(out)
@@ -2114,6 +2132,30 @@ mod tests {
         // Nothing listens: VRChat cannot tell, which is not a no.
         let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         assert!(vrchat_value(gone, "/avatar/parameters/Nope", Duration::from_millis(500)).is_err());
+    }
+
+    /// Production (batch 1214, report 489): VRChat answers 404 for `/avatar` for a minute after it starts; that is an
+    /// answer, told apart from VRChat not answering.
+    #[test]
+    fn a_404_for_the_avatar_tree_is_an_answer_without_a_tree() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for answer in ["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"] {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = s.read(&mut [0u8; 1024]).unwrap();
+                s.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let e = vrchat_values(addr, PATIENCE).unwrap_err();
+        assert!(no_avatar_tree(&e), "{e:#}");
+        use crate::app_log::Plain as _;
+        assert_eq!(e.plain(), "no avatar tree 404");
+        let e = vrchat_values(addr, PATIENCE).unwrap_err();
+        assert!(!no_avatar_tree(&e), "another status is a failure: {e:#}");
+        server.join().unwrap();
+        let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert!(!no_avatar_tree(&vrchat_values(gone, Duration::from_millis(500)).unwrap_err()), "not reached is a miss");
     }
 
     #[test]

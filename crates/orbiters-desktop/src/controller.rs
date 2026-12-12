@@ -2513,6 +2513,11 @@ impl Controller {
                 self.osc_reads_ended(now, true);
                 (query, Some(values))
             }
+            // VRChat answered that it has no avatar tree (just started): it answers, and what was known stays.
+            Err(e) if orbiters_core::osc::no_avatar_tree(&e) => {
+                self.osc_reads_ended(now, true);
+                (query, None)
+            }
             Err(e) => {
                 self.osc_read_failed(now, &e);
                 (query, None)
@@ -5410,9 +5415,20 @@ mod tests {
             miss(s);
         }
         assert_eq!(ctl.osc_misses.locked().count(), 50);
+        // VRChat answers 404 for its avatar tree (batch 1214, production 489): an answer, the streak ends, nothing is
+        // said; what was known of the avatar stays (None, as for a miss).
+        let no_tree = || Err(orbiters_core::app_log::fault(orbiters_core::osc::NO_AVATAR_TREE, Some(404), "HTTP status 404"));
+        assert_eq!(ctl.read_vrchat_avatar_tree(start + Duration::from_secs(201), |_| no_tree()), (Some(Some(addr)), None));
+        assert_eq!(ctl.osc_misses.locked().count(), 0);
+        for s in (202..300).step_by(2) {
+            ctl.read_vrchat_avatar_tree(start + Duration::from_secs(s), |_| no_tree());
+        }
+        assert_eq!(ctl.osc_misses.locked().count(), 0, "a minute of 404 is no streak");
+        miss(300);
+        assert_eq!(ctl.osc_misses.locked().count(), 1);
         // Its OSCQuery gone: the streak is over.
         ctl.with_osc(|o| o.set_vrchat_query(None)).unwrap();
-        assert_eq!(ctl.read_vrchat_avatar_tree(start + Duration::from_secs(200), |_| panic!("nothing to ask")), (Some(None), Some(Vec::new())));
+        assert_eq!(ctl.read_vrchat_avatar_tree(start + Duration::from_secs(400), |_| panic!("nothing to ask")), (Some(None), Some(Vec::new())));
         assert_eq!(ctl.osc_misses.locked().count(), 0);
         ctl.shutdown();
     }

@@ -392,6 +392,11 @@ fn apply_guide_in_rect(client: CropRect, guide: FramingGuide, crop_to_guide: boo
 /// The client area of `hwnd` inside a WGC frame of its whole monitor `monitor` (`frame_w` x `frame_h` pixels): what the player
 /// sees of the game there, N4N0's panels over it included. `None` while minimized.
 fn client_crop_on_monitor(hwnd: HWND, monitor: HMONITOR, frame_w: u32, frame_h: u32) -> Option<CropRect> {
+    client_on_monitor(hwnd, monitor, frame_w, frame_h).map(|(crop, _, _)| crop)
+}
+
+/// [`client_crop_on_monitor`], with the client area in screen coordinates and the monitor's top-left corner.
+fn client_on_monitor(hwnd: HWND, monitor: HMONITOR, frame_w: u32, frame_h: u32) -> Option<(CropRect, RECT, POINT)> {
     if unsafe { IsIconic(hwnd) }.as_bool() {
         return None;
     }
@@ -406,7 +411,24 @@ fn client_crop_on_monitor(hwnd: HWND, monitor: HMONITOR, frame_w: u32, frame_h: 
         return None;
     }
     let on_screen = RECT { left: corner.x, top: corner.y, right: corner.x + (client.right - client.left), bottom: corner.y + (client.bottom - client.top) };
-    screen_crop(on_screen, info.rcMonitor, frame_w, frame_h)
+    let crop = screen_crop(on_screen, info.rcMonitor, frame_w, frame_h)?;
+    Some((crop, on_screen, POINT { x: info.rcMonitor.left, y: info.rcMonitor.top }))
+}
+
+/// `masks` (screen coordinates) in a frame of the monitor whose top-left corner is `origin`, clipped to `frame_w` x `frame_h`.
+fn masks_in_frame(masks: &[RECT], origin: POINT, frame_w: u32, frame_h: u32) -> Vec<RECT> {
+    masks
+        .iter()
+        .filter_map(|m| {
+            let r = RECT {
+                left: (m.left - origin.x).max(0),
+                top: (m.top - origin.y).max(0),
+                right: (m.right - origin.x).min(frame_w as i32),
+                bottom: (m.bottom - origin.y).min(frame_h as i32),
+            };
+            (r.right > r.left && r.bottom > r.top).then_some(r)
+        })
+        .collect()
 }
 
 /// The part of `client` (screen coordinates) on `monitor`, in that monitor's frame of `frame_w` x `frame_h`. `None` for a queued
@@ -620,6 +642,9 @@ struct WgcWindowCapture {
     staging: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
     /// Capturing the window's whole monitor (a first-person video with N4N0's panels), cropped to the window.
     monitor: Option<HMONITOR>,
+    /// With `monitor`: the windows over the game, and the view that blacks out other programs' (`cover.rs`).
+    cover: Option<crate::cover::Cover>,
+    target_view: Option<windows::Win32::Graphics::Direct3D11::ID3D11RenderTargetView>,
 }
 
 impl Drop for WgcWindowCapture {
@@ -657,7 +682,8 @@ impl WgcWindowCapture {
             Ok(())
         }))?;
         session.StartCapture().context("StartCapture")?; // i18n: not shown
-        Ok(Self { device, context, winrt, pool, session, _item: item, closed, size: (size.Width, size.Height), snapshot: None, staging: None, monitor })
+        let cover = monitor.map(|_| crate::cover::Cover::new());
+        Ok(Self { device, context, winrt, pool, session, _item: item, closed, size: (size.Width, size.Height), snapshot: None, staging: None, monitor, cover, target_view: None })
     }
 
     /// Drains the frame pool, handles resize/monitor-DPI pool recreation, and copies the newest frame
@@ -684,9 +710,13 @@ impl WgcWindowCapture {
         if (desc.Width, desc.Height) != (content.Width as u32, content.Height as u32) {
             return None;
         }
-        let client = match self.monitor {
-            Some(monitor) => client_crop_on_monitor(hwnd, monitor, desc.Width, desc.Height)?,
-            None => client_crop_in_frame(hwnd, desc.Width, desc.Height)?,
+        let (client, masks) = match self.monitor {
+            Some(monitor) => {
+                let (crop, on_screen, origin) = client_on_monitor(hwnd, monitor, desc.Width, desc.Height)?;
+                let above = self.cover.as_mut().map(|c| c.above(hwnd)).unwrap_or_default();
+                (crop, masks_in_frame(&crate::cover::masks(on_screen, &above), origin, desc.Width, desc.Height))
+            }
+            None => (client_crop_in_frame(hwnd, desc.Width, desc.Height)?, Vec::new()),
         };
         let need_new = self
             .snapshot
@@ -708,10 +738,22 @@ impl WgcWindowCapture {
             let mut tex = None;
             unsafe { self.device.CreateTexture2D(&copy_desc, None, Some(&mut tex)) }.ok()?;
             self.snapshot = Some((tex?, desc.Width, desc.Height, desc.Format));
+            self.target_view = None;
         }
         let dst = self.snapshot.as_ref()?.0.clone();
         unsafe {
             self.context.CopyResource(&dst, &src);
+        }
+        if !masks.is_empty() {
+            // Another program's window over the game: black where it covers it, never its pixels. No frame rather than one with them.
+            if self.target_view.is_none() {
+                let mut view = None;
+                unsafe { self.device.CreateRenderTargetView(&dst, None, Some(&mut view)) }.ok()?;
+                self.target_view = view;
+            }
+            let context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext1 = self.context.cast().ok()?;
+            let view = self.target_view.as_ref()?;
+            unsafe { context.ClearView(view, &[0.0, 0.0, 0.0, 1.0], Some(&masks)) };
         }
         Some((dst, client))
     }
@@ -1824,8 +1866,9 @@ mod tests {
         std::fs::remove_dir(dir).unwrap();
     }
     /// Batch 1214 (a first-person video with or without N4N0's panels): the same game window under a topmost window of ours that
-    /// is not kept out of captures. The screen target records what lies over the game (the panel's magenta in the middle); the
-    /// window target records the game alone (no magenta anywhere). Both stay at the game's client size.
+    /// is not kept out of captures, and under another program's window (cyan) over its lower-left part. The screen target records
+    /// what of ours lies over the game (the panel's magenta in the middle) and blacks out the other program's window (never a
+    /// cyan pixel); the window target records the game alone (no magenta, no cyan). Both stay at the game's client size.
     #[test]
     fn screen_capture_keeps_what_lies_over_the_game_and_window_capture_does_not() {
         let _screen = ON_SCREEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -1857,7 +1900,7 @@ mod tests {
                 _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
             }
         }
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<isize>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<(isize, isize)>(1);
         let stop_ui = Arc::new(AtomicBool::new(false));
         let stop_ui_t = stop_ui.clone();
         let ui = std::thread::spawn(move || {
@@ -1878,13 +1921,20 @@ mod tests {
                 CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class_name, w!("OrbitersScreenPanel"), WS_POPUP, corner.x + 110, corner.y + 80, 100, 80, None, None, None, None)
             }
             .unwrap();
+            // Another program's window (a chat, say) over the game's lower-left part.
+            let other = unsafe {
+                CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class_name, w!("OrbitersScreenOther"), WS_POPUP, corner.x + 10, corner.y + 150, 60, 60, None, None, None, None)
+            }
+            .unwrap();
             unsafe {
                 SetWindowLongPtrW(panel, GWLP_USERDATA, 0x00FF_00FFisize);
+                SetWindowLongPtrW(other, GWLP_USERDATA, 0x00FF_FF00isize);
                 let _ = ShowWindow(game, SW_SHOWNOACTIVATE);
                 let _ = ShowWindow(panel, SW_SHOWNOACTIVATE);
+                let _ = ShowWindow(other, SW_SHOWNOACTIVATE);
             }
             let mut msg = MSG::default();
-            let _ = ready_tx.send(game.0 as isize);
+            let _ = ready_tx.send((game.0 as isize, other.0 as isize));
             while !stop_ui_t.load(Ordering::Acquire) {
                 while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
                     let _ = unsafe { TranslateMessage(&msg) };
@@ -1893,15 +1943,18 @@ mod tests {
                 unsafe {
                     let _ = InvalidateRect(Some(game), None, false);
                     let _ = InvalidateRect(Some(panel), None, false);
+                    let _ = InvalidateRect(Some(other), None, false);
                 }
                 std::thread::sleep(Duration::from_millis(16));
             }
             unsafe {
+                let _ = DestroyWindow(other);
                 let _ = DestroyWindow(panel);
                 let _ = DestroyWindow(game);
             }
         });
-        let game = ready_rx.recv_timeout(Duration::from_secs(5)).expect("test windows created");
+        let (game, other) = ready_rx.recv_timeout(Duration::from_secs(5)).expect("test windows created");
+        crate::cover::TEST_FOREIGN.lock().unwrap_or_else(|e| e.into_inner()).push(other);
         std::thread::sleep(Duration::from_millis(200));
         let record = |screen: bool| {
             let dir = std::env::temp_dir().join(format!("orbiters-wgc-screen-{}-{}-{screen}", std::process::id(), now_ns()));
@@ -1943,15 +1996,20 @@ mod tests {
             let green = |px: &[u8]| px[1] > 160 && px[0] < 70;
             let (_, _, last) = frames.last().unwrap();
             let at = |x: usize, y: usize| &last[(y * 320 + x) * 4..(y * 320 + x) * 4 + 4];
-            assert!(green(at(10, 10)) && green(at(310, 230)), "screen={screen}: the game's corners are the game's");
+            assert!(green(at(10, 10)) && green(at(310, 230)), "screen={screen}: the game's corners are the game's: {:?} {:?}", at(10, 10), at(310, 230));
             let middle_magenta = magenta(at(160, 120));
             let any_magenta = frames.iter().any(|(_, _, rgba)| rgba.chunks_exact(4).any(magenta));
+            let cyan = |px: &[u8]| px[1] > 180 && px[2] > 180 && px[0] < 80;
+            assert!(!frames.iter().any(|(_, _, rgba)| rgba.chunks_exact(4).any(cyan)), "screen={screen}: another program's window is never in the video");
+            let black = |px: &[u8]| px[0] < 30 && px[1] < 30 && px[2] < 30;
+            assert!(if screen { black(at(40, 180)) } else { green(at(40, 180)) }, "screen={screen}: under the other program's window: {:?}", at(40, 180));
             std::fs::remove_file(&result.path).unwrap();
             let _ = std::fs::remove_dir(dir);
             (middle_magenta, any_magenta)
         };
         let with_panels = record(true);
         let game_alone = record(false);
+        crate::cover::TEST_FOREIGN.lock().unwrap_or_else(|e| e.into_inner()).clear();
         stop_ui.store(true, Ordering::Release);
         ui.join().unwrap();
         assert!(with_panels.0, "with N4N0's panels: the panel over the game is in the video");

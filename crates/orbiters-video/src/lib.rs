@@ -20,6 +20,8 @@ pub mod player;
 #[cfg(windows)]
 pub mod capture;
 #[cfg(windows)]
+mod cover;
+#[cfg(windows)]
 pub mod encoder;
 #[cfg(windows)]
 pub mod probe;

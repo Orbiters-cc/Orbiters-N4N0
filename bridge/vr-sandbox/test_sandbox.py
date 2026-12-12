@@ -127,6 +127,20 @@ class SafeModeTests(unittest.TestCase):
         self.assertIn("Safe Mode blocked the sandbox driver twice",str(got))
         self.assertEqual(len(starts),2)
 
+class SeededSettingsTests(unittest.TestCase):
+    """2026-12-12: settings.video.dir (new 12-09) kept the owner's Documents\\Orbiters\\Videos in the seeded copy; the
+    preflight then refused the app as not isolated."""
+    def test_the_seeded_video_folder_moves_into_the_account(self):
+        with tempfile.TemporaryDirectory() as folder:
+            account=Path(folder)/'acct';path=sandbox._account_settings(account);path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({'sessions_dir':r'C:\Users\someone\Documents\Orbiters\Sessions',
+                                        'video':{'dir':r'C:\Users\someone\Documents\Orbiters\Videos','fps':'fps60'}}),encoding='utf-8')
+            self.assertIn('outside its account',sandbox.account_settings_problem(account))
+            sandbox.settle_account(account)
+            settings=json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(settings['video'],{'dir':str(account/'Documents'/'Orbiters'/'Videos'),'fps':'fps60'})
+            self.assertIsNone(sandbox.account_settings_problem(account))
+
 class JournalTests(unittest.TestCase):
     def test_temporary_windows_reader_does_not_abort_the_session(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -269,6 +269,9 @@ def settle_account(account):
           'picture_folders':[p for p in settings.get('picture_folders') or [] if isinstance(p,str) and _inside(p,[account])]}
     booster=dict(settings.get('booster')) if isinstance(settings.get('booster'),dict) else {}
     booster['level']='off';want['booster']=booster
+    # Quick video recordings (settings.video.dir, new on 2026-12-09): the seeded copy named the owner's Documents\Orbiters\Videos.
+    if isinstance(settings.get('video'),dict):
+        video=dict(settings['video']);video['dir']=str(documents/'Videos');want['video']=video
     if all(settings.get(k)==v for k,v in want.items()):return
     settings.update(want)
     atomic_json(path,settings)

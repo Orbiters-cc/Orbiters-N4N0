@@ -1057,6 +1057,7 @@ fn two_of(world: &str) -> Vec<super::LoadedRecent> {
                 has_view: false,
                 session: false,
                 picture: false,
+                video: None,
                 taken: 1_700_000_000,
                 modified: 1_700_000_000,
                 aspect: 16.0 / 9.0,
@@ -1131,10 +1132,10 @@ fn a_screen_is_as_it_was_left() {
     let snap = person.snap.clone();
     person.panels.open_sheet(Sheet::All, "All tools", &snap);
     assert_eq!(person.panels.facts.gallery_scroll, 0.0, "a screen of its own");
-    person.panels.open_sheet(Sheet::Pictures, "Pictures", &snap);
+    person.panels.open_sheet(Sheet::Pictures, "Media", &snap);
     assert_eq!(person.panels.gallery_to, 60.0, "and that one where it was");
     person.panels.stage.host.menu.states_ready = true;
-    person.panels.open_sheet(Sheet::Pictures, "Pictures", &snap);
+    person.panels.open_sheet(Sheet::Pictures, "Media", &snap);
     person.turns(2);
     // N4N0's page, on an inner page of it.
     person.press(Action::All);
@@ -3474,7 +3475,7 @@ fn the_side_tiles_stay_in_every_headset_layout() {
         let tiles = |panels: &Panels| panels.all().filter(|p| Zone::WING.contains(&p.zone) || matches!(p.zone, Zone::QmStrip | Zone::QmCaption)).map(|p| p.zone).collect::<Vec<_>>();
         let before = tiles(&person.panels);
         assert!(!before.is_empty(), "{layout}");
-        person.panels.open_sheet(Sheet::Pictures, "Pictures", &snap);
+        person.panels.open_sheet(Sheet::Pictures, "Media", &snap);
         for _ in 0..3 { turn(&mut person.panels); }
         assert!(person.panels.sheet_open(), "{layout}");
         assert_eq!(tiles(&person.panels), before, "{layout}: the side tiles stay with a page up");
@@ -4755,7 +4756,7 @@ fn back_returns_to_the_screen_each_route_came_from() {
     // (name, what opens it, its sheet, whether its scroll is the sheet's own)
     let screens: &[(&str, Action, Sheet, bool)] = &[
         ("All tools", Action::All, Sheet::All, false),
-        ("Pictures", Action::Pictures, Sheet::Pictures, false),
+        ("Media", Action::Pictures, Sheet::Pictures, false),
         ("Instances", Action::Page(Target::Instances), Sheet::Instances, false),
         ("YouTube", Action::Page(Target::YouTube), Sheet::Menu, false),
         ("Avatar state", Action::Page(Target::States), Sheet::Menu, false),
@@ -4882,7 +4883,7 @@ fn the_status_pills_float_over_every_page_clear_of_the_tabs_and_side_tiles() {
     for sheet in sheets {
         for cpu in [None, Some(7.0)] {
             // In a headset.
-            let facts = Facts { desktop: false, sheet: Some(sheet), sheet_title: "Pictures".into(), corner: Corner { cpu_percent: cpu, gpu_percent: cpu, ..Default::default() }, ..Facts::default() };
+            let facts = Facts { desktop: false, sheet: Some(sheet), sheet_title: "Media".into(), corner: Corner { cpu_percent: cpu, gpu_percent: cpu, ..Default::default() }, ..Facts::default() };
             for size in OrbitSettings::PAGE_SIZES_VR {
                 let back = super::vr::sheet_place_at(Zone::SheetBack, size);
                 let corner = super::corner_placed(&facts, back).expect("floats on every page");
@@ -5188,5 +5189,59 @@ fn a_visible_change_reaches_steamvr_on_the_next_turn() {
         // And once lit, nothing more: no pass, no picture.
         let after: usize = (0..50).map(|_| turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).len()).sum();
         assert_eq!((after, person.panels.drawn.take()), (0, 0), "page worker {worker}: lit, then at rest");
+    }
+}
+
+/// The owner, nightly.48: "In the overlay, in the friend presence graph, when changing history range, it scrolls all the way down." A friend's activity opened
+/// in Social stays where it is read when another period is chosen: while the new one is read (its loading placeholder, then the activity) and once it is.
+#[test]
+fn a_friend_s_activity_stays_where_it_is_read_when_its_period_changes() {
+    use orbiters_core::launcher::{Friend, LauncherState, Presence, Source, Whereabouts};
+    use orbiters_core::presence_history::{sample_heatmap, Period, PresenceHeatmap};
+    use super::panels::social_sheet::{talk_max, SocialKey};
+    let id = "usr_00000000-0000-4000-8000-000000000001".to_string();
+    let now = 1_795_000_000;
+    let publish = |person: &mut Person, hm: PresenceHeatmap| {
+        let snap = Arc::make_mut(&mut person.snap);
+        let mut social = (*snap.social).clone();
+        social.heatmap_overlay = Some(hm);
+        snap.social.set(social);
+        person.turns(4);
+    };
+    let act = |person: &mut Person, action: Action| {
+        let snap = person.snap.clone();
+        person.panels.act(action, &snap, &mut super::Pressed::default());
+        person.turns(3);
+    };
+    for at in [0.0, 30.0] {
+        let mut person = Person::new();
+        person.around = Some(Around::QuickMenu);
+        {
+            let snap = Arc::make_mut(&mut person.snap);
+            let mut l = LauncherState { source: Source::SignedIn { user_id: "usr_00000000-0000-4000-8000-0000000000ff".into(), name: "Me".into() }, ..Default::default() };
+            l.friends.push(Friend { id: id.clone(), name: "Friend".into(), presence: Presence::InGame, whereabouts: Whereabouts::Private, ..Default::default() });
+            orbiters_core::launcher_feed::regroup(&mut l, &[]);
+            snap.launcher.set(l);
+        }
+        publish(&mut person, sample_heatmap(&id, Period::Days90, now));
+        let snap = person.snap.clone();
+        person.panels.open_sheet(Sheet::Social, super::panels::social_sheet::TITLE, &snap);
+        person.panels.social.open = SocialKey::Person(super::panels::share_sheet::person_key(&id));
+        person.turns(3);
+        act(&mut person, Action::SocialHeatmapToggle);
+        assert!(person.panels.facts.social.heatmap_expanded, "the activity opened");
+        let max = talk_max(&person.panels.facts);
+        assert!(max > at + 40.0, "the activity is longer than the pane: {max}");
+        // Read from its top, or a little way down with its periods still in view.
+        (person.panels.facts.gallery_scroll, person.panels.gallery_to) = (at, at);
+        person.turns(3);
+        act(&mut person, Action::SocialHeatmapPeriod(Period::Days30));
+        let scroll = |person: &Person| person.panels.facts.gallery_scroll;
+        assert!((scroll(&person) - at).abs() < 0.5, "{at}: as it was pressed, {}", scroll(&person));
+        publish(&mut person, PresenceHeatmap { person: id.clone(), period: Period::Days30, loading: true, ..Default::default() });
+        assert!((scroll(&person) - at).abs() < 0.5, "{at}: while it is read, {}", scroll(&person));
+        publish(&mut person, sample_heatmap(&id, Period::Days30, now));
+        assert!((scroll(&person) - at).abs() < 0.5, "{at}: once read, {} of {}", scroll(&person), talk_max(&person.panels.facts));
+        assert_eq!(person.panels.facts.social.heatmap.as_ref().map(|h| (h.period, h.loading)), Some((Period::Days30, false)));
     }
 }

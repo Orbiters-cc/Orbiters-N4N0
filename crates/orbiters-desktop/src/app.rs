@@ -1409,6 +1409,12 @@ impl eframe::App for App {
                 if self.go_named(name, anim::time(ctx)) {
                     bring_to_front(ctx);
                 }
+            } else if let Some(file) = page.strip_prefix("media:") {
+                // A video pressed in the overlay's Media page (batch 1213): it plays in Photos & captures' own player.
+                let now = anim::time(ctx);
+                self.set_page(Page::Sessions, now);
+                self.sessions.gallery_mut().ask_picture(std::path::Path::new(file), crate::pages::gallery::PictureAsk::Open, now);
+                bring_to_front(ctx);
             } else if let Some(dir) = page.strip_prefix("session:") {
                 // Asked from a capture turning on a sheet: it opens here, in the app's own 3D viewer.
                 self.set_page(Page::Sessions, anim::time(ctx));

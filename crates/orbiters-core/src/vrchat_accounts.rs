@@ -227,17 +227,36 @@ fn open_snapshot(path: &Path) -> Option<ReadOnlyDb> {
 }
 
 pub(crate) fn open(path: &Path) -> Option<ReadOnlyDb> {
+    open_in_place(path).or_else(|| open_snapshot(path))
+}
+
+/// [`open`] without the copy: the database read where it is, or nothing when its app holds it so that it cannot be read.
+pub(crate) fn open_in_place(path: &Path) -> Option<ReadOnlyDb> {
     if !path.is_file() {
         return None;
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if let Ok(conn) = Connection::open_with_flags(path, flags) {
-        configure_readonly(&conn);
-        if readable_schema(&conn) {
-            return Some(ReadOnlyDb { conn, snapshot_dir: None });
-        }
+    let conn = Connection::open_with_flags(path, flags).ok()?;
+    configure_readonly(&conn);
+    readable_schema(&conn).then_some(ReadOnlyDb { conn, snapshot_dir: None })
+}
+
+/// [`open`]'s copy, for a database its app holds: made only with room for it and 2 GB more on the drive of the
+/// temporary folder (AGENTS.md's disk rule); `Err` says why not.
+pub(crate) fn open_copy_with_room(path: &Path) -> Result<ReadOnlyDb, &'static str> {
+    let size: u64 = ["", "-wal"]
+        .iter()
+        .map(|suffix| {
+            let mut p = path.as_os_str().to_owned();
+            p.push(suffix);
+            std::fs::metadata(PathBuf::from(p)).map_or(0, |m| m.len())
+        })
+        .sum();
+    let free = crate::disk::free_space(&std::env::temp_dir()).unwrap_or(0);
+    if free < size + (2u64 << 30) {
+        return Err("not enough free space for a copy"); // i18n: not shown (the log)
     }
-    open_snapshot(path)
+    open_snapshot(path).ok_or("the copy could not be read") // i18n: not shown (the log)
 }
 
 /// The folder these apps keep their own in: none of the person's where the app's folders were given (a test, a harness).

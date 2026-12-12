@@ -56,12 +56,12 @@ pub struct Lasers {
 
 impl Lasers {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let fail = |what: &str, code: i32| anyhow::anyhow!("{what}: SteamVR overlay error {code}"); // i18n: not shown (the overlay process's own stderr, a log nobody reads in a window)
+        let fail = |what: &'static str, code: i32| crate::overlay::slots::failed(what, code);
         let mut beams = [0; 2];
         let mut dots = [0; 2];
         for (i, side) in ["left", "right"].into_iter().enumerate() {
-            beams[i] = crate::overlay::slots::create(overlay, &format!("{key}.laser.{side}"), &format!("Orbiters laser ({side} hand)")).map_err(|c| fail("laser", c))?; // i18n: not shown (a name for SteamVR)
-            dots[i] = crate::overlay::slots::create(overlay, &format!("{key}.laser-dot.{side}"), &format!("Orbiters laser's dot ({side} hand)")).map_err(|c| fail("laser dot", c))?; // i18n: not shown (a name for SteamVR)
+            beams[i] = crate::overlay::slots::create(overlay, &format!("{key}.laser.{side}"), &format!("Orbiters laser ({side} hand)")).map_err(|c| fail("laser: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
+            dots[i] = crate::overlay::slots::create(overlay, &format!("{key}.laser-dot.{side}"), &format!("Orbiters laser's dot ({side} hand)")).map_err(|c| fail("laser dot: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
             let _ = overlay.set_width_in_meters(beams[i], BEAM_WIDTH_M);
             let _ = overlay.set_width_in_meters(dots[i], DOT_WIDTH_M);
             for h in [beams[i], dots[i]] {

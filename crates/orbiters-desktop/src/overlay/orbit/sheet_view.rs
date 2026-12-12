@@ -141,8 +141,13 @@ impl SheetView {
         let spawned = std::thread::Builder::new().name("orbit-sheet-view".into()).spawn(move || {
             let mut step = Step("reading the capture"); // i18n: not shown (the log)
             if let Err(e) = run(&for_thread, load, turning, &mut step) {
-                // The step it failed at, and the kinds of what failed (batch 1209: "an error of words alone" told nothing).
-                log_warn!("the sheet's 3D view: {step}: {e:#}", step = orbiters_core::app_log::Word(step.0), e = e);
+                if stopped(&for_thread, &e) {
+                    // The person left the page as it loaded: no failure (batch 1214, production 550).
+                    log_info!("the sheet's 3D view: stopped while {step}", step = orbiters_core::app_log::Word(step.0));
+                } else {
+                    // The step it failed at, and the kinds of what failed (batch 1209: "an error of words alone" told nothing).
+                    log_warn!("the sheet's 3D view: {step}: {e:#}", step = orbiters_core::app_log::Word(step.0), e = e);
+                }
                 *for_thread.state.locked() = ViewState::Failed(format!("{e:#}"));
             }
         });
@@ -233,6 +238,11 @@ fn lift(rgba: &mut [u8], table: &[u8; 256]) {
 
 /// The step [`run`] is at, said with what failed there (words of the source alone).
 struct Step(&'static str);
+
+/// Whether the view's work ended because it is no longer wanted (the view closed, or its load told to stop), not failed.
+fn stopped(shared: &Shared, e: &anyhow::Error) -> bool {
+    shared.stop.load(Ordering::Relaxed) || catalog::no_longer_wanted(e)
+}
 
 fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning: bool, step: &mut Step) -> anyhow::Result<()> {
     let started = Instant::now();
@@ -341,6 +351,30 @@ fn pause_after(ms: f32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Production 550: "the sheet's 3D view: reading the capture: no longer wanted" was a warning; the person had left.
+    #[test]
+    fn a_load_no_longer_wanted_is_a_stop_not_a_failure() {
+        let view = SheetView::open_with(
+            || {
+                let progress = catalog::Progress::default();
+                progress.stop.store(true, Ordering::Relaxed);
+                Err(progress.check().unwrap_err())
+            },
+            false,
+            0,
+        );
+        let until = Instant::now() + Duration::from_secs(10);
+        while matches!(*view.shared.state.locked(), ViewState::Loading) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(*view.shared.state.locked(), ViewState::Failed(_)));
+        let left = catalog::Progress::default();
+        left.stop.store(true, Ordering::Relaxed);
+        assert!(stopped(&view.shared, &left.check().unwrap_err()));
+        assert!(!stopped(&view.shared, &anyhow::anyhow!("the GPU could not be opened")));
+        drop(view);
+    }
 
     /// Round 16's judges: a night capture stood dim. A dark one is lifted toward a middle brightness; a bright one is left as it is.
     #[test]

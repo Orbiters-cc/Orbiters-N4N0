@@ -146,8 +146,8 @@ pub fn in_front(head: &Matrix34, distance: f32, below: f32) -> Matrix34 {
 
 impl MenuOverlay {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let fail = |what: &str, code: i32| anyhow::anyhow!("{what}: SteamVR overlay error {code}"); // i18n: not shown (the overlay process's own stderr, a log nobody reads in a window)
-        let handle = super::slots::create(overlay, &format!("{key}.menu"), "N4N0's menu").map_err(|c| fail("menu", c))?; // i18n: not shown (a name for SteamVR)
+        let fail = |what: &'static str, code: i32| super::slots::failed(what, code);
+        let handle = super::slots::create(overlay, &format!("{key}.menu"), "N4N0's menu").map_err(|c| fail("menu: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         // No SteamVR input method: its laser mouse would take VRChat's input while the menu shows. The controllers'
         // own lasers send it the same mouse events instead (`Overlay::inject_event`, from `overlay::floating`).

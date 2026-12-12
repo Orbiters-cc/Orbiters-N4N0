@@ -24,6 +24,9 @@ use orbiters_i18n::{fill, mark, tr};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+/// The avatar gun's event stream, opened again quietly ([`super::streak::Quiet`]).
+static AVATAR_GUN_EVENTS: super::streak::Quiet = super::streak::Quiet::new("avatar gun events"); // i18n: not shown (the log)
+
 /// How often the thread looks; while desktop mode's trigger is read, faster.
 const TURN: Duration = Duration::from_millis(100);
 const TRIGGER_TURN: Duration = Duration::from_millis(33);
@@ -720,6 +723,7 @@ impl Controller {
         std::thread::Builder::new().name("avatar-gun-events".into()).spawn(move || {
             let url = member.api.url(&format!("{}?instance={instance}", gun::routes::EVENTS));
             log_info!("avatar gun: event stream opening"); // i18n: not shown (a log's line)
+            let opened = Instant::now();
             let still = || {
                 let mut rt = ctl.avatar_gun.locked();
                 let current = !rt.stop && rt.streaming.as_ref().is_some_and(|(n, ..)| *n == number);
@@ -735,24 +739,28 @@ impl Controller {
                 }
                 true
             });
-            if let Err(e) = &result {
-                log_warn!("avatar gun events: {e:#}", e = e); // i18n: not shown (a log's line)
+            // Opened again quietly, as the other live streams (batch 1214, production 580: a warning at every end).
+            match &result {
+                Ok(true) => {
+                    AVATAR_GUN_EVENTS.answered();
+                }
+                Err(e) if !super::account::refused_credential(e) => AVATAR_GUN_EVENTS.failed(e),
+                _ => {}
             }
-            ctl.avatar_gun_stream_ended(number, matches!(result, Ok(true)));
+            ctl.avatar_gun_stream_ended(number, opened.elapsed());
         }).or_log("a thread could not be started");
     }
 
-    /// The stream `number` ended, `well` or not: when the next one is tried, unless another took its place meanwhile (its
-    /// waits are its own).
-    fn avatar_gun_stream_ended(&self, number: u64, well: bool) {
+    /// The stream `number` ended after it `lived` so long: when the next one is tried (by how long it lived, Astra 1214 #4),
+    /// unless another took its place meanwhile (its waits are its own).
+    fn avatar_gun_stream_ended(&self, number: u64, lived: Duration) {
         let mut rt = self.avatar_gun.locked();
         if !rt.streaming.as_ref().is_some_and(|(n, ..)| *n == number) {
             return;
         }
         rt.streaming = None;
         rt.connected = false;
-        rt.failures = if well { 0 } else { rt.failures + 1 };
-        let pause = if well { STREAM_RETRY } else { STREAM_RETRY.saturating_mul(1 << (rt.failures - 1).min(5)).min(STREAM_RETRY_MOST) };
+        let pause = super::event_stream::retry_pause(&mut rt.failures, lived, STREAM_RETRY, STREAM_RETRY_MOST);
         rt.retry_at = Some(Instant::now() + pause);
     }
 
@@ -1000,7 +1008,8 @@ impl Controller {
                         orbiters_core::diagnostics::event("avatar change: applied through VRChat's API", &[]); // i18n: not shown (a diagnostics event)
                         return true;
                     }
-                    log_warn!("avatar gun: VRChat did not follow its API within {} s", gun::CHANGE_WAIT_S); // i18n: not shown (a log's line)
+                    // Not a failure yet: OSC is tried next, and only its outcome is (batch 1214, production 547).
+                    log_info!("avatar gun: VRChat did not follow its API within {} s", gun::CHANGE_WAIT_S); // i18n: not shown (a log's line)
                 }
                 Err(e) => log_warn!("avatar gun: VRChat's API refused the selection: {e:#}", e = e), // i18n: not shown (a log's line)
             }
@@ -1025,7 +1034,12 @@ impl Controller {
         }
         let worn = self.avatar_gun_wait(id, asked);
         orbiters_core::diagnostics::event(if worn { "avatar change: applied through OSC" } else { "avatar change: not applied, VRChat did not follow OSC" }, &[]); // i18n: not shown (a diagnostics event)
-        log_warn!("avatar gun: {id} {}", if worn { "worn: VRChat followed OSC" } else { "not worn: VRChat did not follow OSC" }, id = id); // i18n: not shown (a log's line)
+        // A success is no warning (batch 1214, production 506: every switch through OSC was reported).
+        if worn {
+            log_info!("avatar gun: {id} worn: VRChat followed OSC", id = id); // i18n: not shown (a log's line)
+        } else {
+            log_warn!("avatar gun: {id} not worn: VRChat did not follow OSC", id = id); // i18n: not shown (a log's line)
+        }
         worn
     }
 }

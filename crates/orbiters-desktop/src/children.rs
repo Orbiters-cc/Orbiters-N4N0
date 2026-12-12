@@ -11,6 +11,7 @@
 //!
 //! What a program of ours starts in turn (a browser, Unity, VRChat itself) is not ours to end: it is never in this list.
 
+use orbiters_core::app_log::Word;
 use orbiters_core::locks::*;
 use std::process::{Child, Command};
 use std::sync::Mutex;
@@ -78,7 +79,7 @@ pub fn count(child: &Child, what: &'static str) {
     family.known.retain(Known::alive);
     match Known::of(child, what) {
         Ok(known) => family.known.push(known),
-        Err(e) => log_warn!("{what} (process {}) is not counted in the footprint: {e}", child.id(), what = what, e = e), // i18n: not shown (a log's line)
+        Err(e) => log_warn!("{what} (process {}) is not counted in the footprint: {e}", child.id(), what = Word(what), e = e), // i18n: not shown (a log's line)
     }
 }
 
@@ -112,7 +113,7 @@ impl Family {
         match Known::of(&child, what) {
             Ok(known) => family.known.push(known),
             // Its job still ends it with the service; an own one leaves when its input closes.
-            Err(e) => log_warn!("{what} (process {}) is not in the app's list: {e}", child.id(), what = what, e = e), // i18n: not shown (a log's line)
+            Err(e) => log_warn!("{what} (process {}) is not in the app's list: {e}", child.id(), what = Word(what), e = e), // i18n: not shown (a log's line)
         }
         Ok(child)
     }
@@ -140,9 +141,10 @@ impl Family {
         }
         let mut ended = Vec::new();
         for k in &known {
-            match k.end() {
-                Ok(()) => ended.push((k.pid, k.what)),
-                Err(e) => log_warn!("{} (process {}) could not be ended: {e}", k.what, k.pid, e = e), // i18n: not shown (a log's line)
+            match k.finish() {
+                Ending::Ended => ended.push((k.pid, k.what)),
+                Ending::Gone => {}
+                Ending::Refused(e) => log_warn!("{what} (process {}) could not be ended: {e}", k.pid, what = Word(k.what), e = e), // i18n: not shown (a log's line)
             }
         }
         // What was ended is waited for a moment, so that it is gone when this returns.
@@ -154,7 +156,26 @@ impl Family {
     }
 }
 
+/// What ending a program came to.
+#[derive(Debug)]
+enum Ending {
+    Ended,
+    /// It left by itself between the look and the end.
+    Gone,
+    Refused(std::io::Error),
+}
+
 impl Known {
+    /// Ends it. Windows refuses to end a process that is already exiting (0x80070005, production 513: "could not be ended:
+    /// Other: 0x80070005" at the quits of one computer): one that left between the look and the end is [`Ending::Gone`].
+    fn finish(&self) -> Ending {
+        match self.end() {
+            Ok(()) => Ending::Ended,
+            Err(_) if !self.alive() => Ending::Gone,
+            Err(e) => Ending::Refused(e),
+        }
+    }
+
     /// Not yet gone, after it was ended.
     fn still_there(&self) -> bool {
         #[cfg(unix)]
@@ -322,6 +343,28 @@ mod tests {
         assert_eq!(ended, vec![(pid, "a test's sleeper")]);
         assert!(matches!(hung.try_wait(), Ok(Some(_))), "it is gone when end_all returns");
         assert!(family.running().is_empty());
+    }
+
+    /// Production 513 (nightly.31 to .53): "could not be ended: Other: 0x80070005" at quit. Windows answers access denied to
+    /// ending a process that has already exited (a child that left between the look and the end): that is no failure.
+    #[cfg(windows)]
+    #[test]
+    fn a_child_that_just_left_is_not_a_failure_to_end_it() {
+        let mut quick = Command::new("cmd");
+        quick.args(["/C", "exit 0"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+        let mut child = quick.spawn().unwrap();
+        let known = Known::of(&child, "a test's quick one").unwrap();
+        child.wait().unwrap();
+        assert!(!known.alive());
+        // What Windows says: the very error of the reports.
+        let refused = known.end().unwrap_err();
+        let code = refused.get_ref().and_then(|e| e.downcast_ref::<windows::core::Error>()).map(|e| e.code().0 as u32);
+        assert_eq!(code, Some(0x8007_0005), "{refused:?}");
+        // It is no failure: it is gone.
+        assert!(matches!(known.finish(), Ending::Gone), "{:?}", known.finish());
+        let family = Family::new();
+        family.0.locked().known.push(known);
+        assert!(family.end_all(Duration::ZERO).is_empty());
     }
 
     /// One that leaves by itself within its moment is not ended; one that ended long ago is not touched (its number may be

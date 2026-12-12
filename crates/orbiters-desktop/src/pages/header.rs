@@ -27,11 +27,13 @@ pub struct Action<'a> {
     pub enabled: bool,
     /// A spinner instead of its icon (a refresh under way).
     pub spinning: bool,
+    /// Placed before the search field (left of it) rather than after it.
+    pub lead: bool,
 }
 
 impl<'a> Action<'a> {
     pub fn new(key: &'static str, label: &'a str, glyph: &'a str) -> Self {
-        Self { key, label, glyph, primary: false, icon_only: false, enabled: true, spinning: false }
+        Self { key, label, glyph, primary: false, icon_only: false, enabled: true, spinning: false, lead: false }
     }
 
     pub fn primary(mut self) -> Self {
@@ -51,6 +53,12 @@ impl<'a> Action<'a> {
 
     pub fn spinning(mut self, s: bool) -> Self {
         self.spinning = s;
+        self
+    }
+
+    /// Before the search field, at its left (Events' Create event).
+    pub fn lead(mut self) -> Self {
+        self.lead = true;
         self
     }
 }
@@ -119,17 +127,27 @@ impl Header<'_> {
                 (full_w, row, rest)
             }
         };
-        // Right to left: the last action at the row's right edge.
+        // Right to left: the last action at the row's right edge, then the search field, then the actions that lead it.
         let mut x = row.right();
         let mut actions = vec![Rect::NOTHING; widths.len()];
-        for (i, w) in widths.iter().enumerate().rev() {
+        for (i, w) in widths.iter().enumerate().rev().filter(|(i, _)| !self.actions[*i].lead) {
             actions[i] = Rect::from_min_size(pos2(x - w, row.top()), vec2(*w, ROW_H));
             x -= w + GAP;
         }
+        let leads: f32 = widths.iter().zip(&self.actions).filter(|(_, a)| a.lead).map(|(w, _)| w + GAP).sum();
         let search = has_search.then(|| match fit {
-            Fit::Below => Rect::from_min_size(row.min, vec2(search_w, ROW_H)),
+            Fit::Below => Rect::from_min_size(row.min + vec2(leads, 0.0), vec2(search_w, ROW_H)),
             _ => Rect::from_min_size(pos2(x - search_w, row.top()), vec2(search_w, ROW_H)),
         });
+        let mut x = match (fit, search) {
+            (Fit::Below, _) => row.left() + leads - GAP,
+            (_, Some(s)) => s.left() - GAP,
+            (_, None) => x,
+        };
+        for (i, w) in widths.iter().enumerate().rev().filter(|(i, _)| self.actions[*i].lead) {
+            actions[i] = Rect::from_min_size(pos2(x - w, row.top()), vec2(*w, ROW_H));
+            x -= w + GAP;
+        }
         let bottom = if fit == Fit::Below { row.bottom() } else { head.bottom() };
         Placed { head, fit, search, actions, content_top: bottom + 20.0, band_bottom: bottom + 8.0 }
     }

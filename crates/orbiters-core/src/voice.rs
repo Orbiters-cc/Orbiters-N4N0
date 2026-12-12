@@ -72,21 +72,21 @@ fn known(text: &str, list: &[&'static str], other: &'static str) -> &'static str
 impl crate::app_log::Plain for InstallCause {
     fn plain(&self) -> String {
         let at = |file: &str, host: &str, source: &Source| {
-            let source = match source { Source::Mirror => "mirror", Source::Upstream => "upstream" };
-            format!("{} from {} ({source})", known(file, &KNOWN_FILES, "another file"), known(host, &KNOWN_HOSTS, "another server"))
+            let source = match source { Source::Mirror => "mirror", Source::Upstream => "upstream" }; // i18n: not shown (the log)
+            format!("{} from {} ({source})", known(file, &KNOWN_FILES, "another file"), known(host, &KNOWN_HOSTS, "another server")) // i18n: not shown (the log)
         };
         match self {
             InstallCause::Size { file, host, source, expected, actual } => {
-                let actual = actual.map_or_else(|| format!("more than {expected}"), |a| a.to_string());
-                format!("size mismatch: {}: {actual} bytes, {expected} pinned", at(file, host, source))
+                let actual = actual.map_or_else(|| format!("more than {expected}"), |a| a.to_string()); // i18n: not shown (the log)
+                format!("size mismatch: {}: {actual} bytes, {expected} pinned", at(file, host, source)) // i18n: not shown (the log)
             }
-            InstallCause::Digest { file, host, source, size } => format!("SHA-256 mismatch: {}: {size} bytes of other content", at(file, host, source)),
-            InstallCause::Http { file, host, source, status } => format!("HTTP {status}: {}", at(file, host, source)),
-            InstallCause::Network { file, host, source, have, expected } => format!("connection failed: {} at {have} of {expected} bytes", at(file, host, source)),
-            InstallCause::Archive => "the pinned archive did not unpack".into(),
-            InstallCause::Disk { code } => format!("disk error (os {})", code.map_or("none".into(), |c| c.to_string())),
-            InstallCause::Stalled => "the download stalled (nothing for a minute)".into(),
-            InstallCause::Other => "an unexpected error".into(),
+            InstallCause::Digest { file, host, source, size } => format!("SHA-256 mismatch: {}: {size} bytes of other content", at(file, host, source)), // i18n: not shown (the log)
+            InstallCause::Http { file, host, source, status } => format!("HTTP {status}: {}", at(file, host, source)), // i18n: not shown (the log)
+            InstallCause::Network { file, host, source, have, expected } => format!("connection failed: {} at {have} of {expected} bytes", at(file, host, source)), // i18n: not shown (the log)
+            InstallCause::Archive => "the pinned archive did not unpack".into(), // i18n: not shown (the log)
+            InstallCause::Disk { code } => format!("disk error (os {})", code.map_or("none".into(), |c| c.to_string())), // i18n: not shown (the log)
+            InstallCause::Stalled => "the download stalled (nothing for a minute)".into(), // i18n: not shown (the log)
+            InstallCause::Other => "an unexpected error".into(), // i18n: not shown (the log)
         }
     }
 }
@@ -109,9 +109,9 @@ impl std::fmt::Display for Causes<'_> {
 impl crate::app_log::Plain for Causes<'_> {
     fn plain(&self) -> String {
         if self.0.is_empty() {
-            return "no cause given".into();
+            return "no cause given".into(); // i18n: not shown (the log)
         }
-        self.0.iter().map(crate::app_log::Plain::plain).collect::<Vec<_>>().join("; then ")
+        self.0.iter().map(crate::app_log::Plain::plain).collect::<Vec<_>>().join("; then ") // i18n: not shown (the log)
     }
 }
 

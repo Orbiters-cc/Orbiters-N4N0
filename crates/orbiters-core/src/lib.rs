@@ -79,6 +79,7 @@ pub mod video;
 pub mod video_history;
 pub mod visited;
 pub mod voice;
+pub mod voice_pins;
 pub mod vrchat_accounts;
 pub mod vrchat_api;
 pub mod vrchat_head;

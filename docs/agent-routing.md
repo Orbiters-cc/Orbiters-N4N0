@@ -1,14 +1,15 @@
 # Which model does what
 
 This table is Enzo's. Agents do not change it; when he changes the routing in a message, the orchestrator updates the
-table in the same turn. Last set 2026-12-11 ("Use opus 5.5 for implementation").
+table in the same turn. Last set 2026-12-12 (Astra 6.3 for adversarial review of backend and logic).
 
 | Work | Model |
 |---|---|
 | Orchestration, design, briefs, picture review, merge and release | Claude Fable 5.2 |
 | Implementation, verification, live tests, deep investigations | Claude Opus 5.5 |
 | Explorations and studies he asks Gemini for (performance, memory, build time) | Gemini 4 Neon, highest thinking level |
-| Reading and summarising large material (transcripts, logs) | Claude Sonnet 5.5 |
+| Adversarial thinking: attacking and challenging backend and logic before merge (never UI or UX work or judgement) | Astra 6.3 (Codex, `gpt-6.3-astra`) |
+| Reading and summarising large material (transcripts, logs), issue triage | Claude Sonnet 5.5 |
 
 Fallback when a provider is out of usage, without a message to him:
 

@@ -39,6 +39,7 @@ mod device_link_view;
 mod drag_out;
 mod drop_link;
 mod gpu;
+mod ground_helper;
 mod harness;
 mod idle_frames;
 mod idle_service;
@@ -175,6 +176,10 @@ fn main() -> anyhow::Result<()> {
         ipc::SAY_STATE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     orbiters_core::panic_log::install();
+    // The window's background painted for the menus beside VRChat, and nothing else: no log of its own, no reports.
+    if args.first().map(String::as_str) == Some(ground_helper::ARGUMENT) {
+        return ground_helper::serve();
+    }
     // Which process of the app this is, in its log (`orbiters_core::app_log`).
     let role = args.first().and_then(|a| a.strip_prefix("--")).filter(|a| *a != "hidden" && *a != "page").unwrap_or("service");
     orbiters_core::app_log::open(&orbiters_core::paths::logs_dir(), role);

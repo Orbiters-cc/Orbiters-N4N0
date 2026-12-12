@@ -1609,7 +1609,15 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
 
 /// Bytes of textures each set of fetched pictures keeps here, but for what shows: about fifty thumbnails, three sheets of them. The window keeps twice that: it shows more of them at once,
 /// and is not beside a game in a headset.
-const PICTURES_HOLD: usize = 24 << 20;
+pub(crate) const PICTURES_HOLD: usize = 24 << 20;
+
+/// A developer's switch, to measure what batch 1213 took off the overlay's memory, in the same states on the same build: with
+/// `ORBITERS_OVERLAY_RAM_BEFORE` set, the background is painted in the overlay's own process, the sheet's shaders are compiled there, and
+/// the menus beside VRChat keep the pictures' larger budget, as before. Never set by the app.
+pub(crate) fn ram_before() -> bool {
+    static BEFORE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BEFORE.get_or_init(|| std::env::var_os("ORBITERS_OVERLAY_RAM_BEFORE").is_some())
+}
 
 /// The bytes of every texture of an interface.
 fn texture_bytes(ctx: &egui::Context) -> u64 {

@@ -25,6 +25,8 @@ pub const REAL_DATA: &str = "--real-data";
 const RUNTIME: &[&str] = &[
     "--window", "--overlay", "--orbit-desktop", "--prepare-upload", "--apply-update",
     "--quit", "--show", "--hidden",
+    // The window's background painted for the menus beside VRChat (ground_helper).
+    "--paint-ground",
     // Repairs the pictures of the person's own captures (controller::picture_repair), on purpose in place.
     "--repair-capture-pictures",
 ];

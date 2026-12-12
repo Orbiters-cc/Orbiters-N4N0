@@ -85,6 +85,10 @@ pub(super) fn desktop_panels(backend: Ctl) -> Panels {
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let endpoint = Endpoint::from_args(args).context("--orbit-desktop needs --service <port> <token>")?;
     init_dpi_and_winrt();
+    // The overlay's budget for pictures, as beside SteamVR (overlay::run): the window's larger one kept up to 48 MB of worlds' pictures here (batch 1213).
+    if !crate::overlay::ram_before() {
+        crate::worlds::keep_by_default(crate::overlay::PICTURES_HOLD);
+    }
     let client = Client::connect(&endpoint, Role::Orbit)?;
     let backend: Ctl = Arc::new(crate::backend::Remote(client.clone()));
     crate::member::through(backend.clone());

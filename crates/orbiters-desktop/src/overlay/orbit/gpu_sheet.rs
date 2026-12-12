@@ -578,10 +578,15 @@ pub(crate) struct GpuSheetRenderer {
 
 impl GpuSheetRenderer {
     pub(crate) fn new(device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self, String> {
-        let egui_vs_bc = compile_hlsl(c"vs_egui", c"vs_4_0")?;
-        let egui_ps_bc = compile_hlsl(c"ps_egui", c"ps_4_0")?;
-        let post_vs_bc = compile_hlsl(c"vs_post", c"vs_4_0")?;
-        let post_ps_bc = compile_hlsl(c"ps_post", c"ps_4_0")?;
+        // Compiled ahead (gpu_sheet_dxbc, the same bytes, a test says so): d3dcompiler_47 is never loaded. Compiled here only to measure what that saves.
+        use super::gpu_sheet_dxbc::{PS_EGUI_DXBC, PS_POST_DXBC, VS_EGUI_DXBC, VS_POST_DXBC};
+        let shader = |entry: &std::ffi::CStr, target: &std::ffi::CStr, ahead: &'static [u8]| -> Result<std::borrow::Cow<'static, [u8]>, String> {
+            if crate::overlay::ram_before() { compile_hlsl(entry, target).map(std::borrow::Cow::Owned) } else { Ok(std::borrow::Cow::Borrowed(ahead)) }
+        };
+        let egui_vs_bc = shader(c"vs_egui", c"vs_4_0", VS_EGUI_DXBC)?;
+        let egui_ps_bc = shader(c"ps_egui", c"ps_4_0", PS_EGUI_DXBC)?;
+        let post_vs_bc = shader(c"vs_post", c"vs_4_0", VS_POST_DXBC)?;
+        let post_ps_bc = shader(c"ps_post", c"ps_4_0", PS_POST_DXBC)?;
 
         let mut egui_vs = None;
         let mut egui_ps = None;
@@ -1241,6 +1246,17 @@ impl GpuSheetRenderer {
 
 #[cfg(test)]
 mod tests {
+    /// The shaders compiled ahead are what the source compiles to today, byte for byte. When this fails the source changed: the bytes it prints go
+    /// into `gpu_sheet_dxbc.rs`.
+    #[test]
+    fn the_shaders_compiled_ahead_are_the_source_s() {
+        use super::super::gpu_sheet_dxbc::*;
+        for (entry, target, ahead) in [(c"vs_egui", c"vs_4_0", VS_EGUI_DXBC), (c"ps_egui", c"ps_4_0", PS_EGUI_DXBC), (c"vs_post", c"vs_4_0", VS_POST_DXBC), (c"ps_post", c"ps_4_0", PS_POST_DXBC)] {
+            let compiled = super::compile_hlsl(entry, target).expect("d3dcompiler_47 is on every Windows this runs on");
+            assert!(compiled == ahead, "{entry:?} changed; now: {compiled:#04x?}");
+        }
+    }
+
     use super::*;
 
     #[test]

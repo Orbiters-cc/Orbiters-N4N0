@@ -57,6 +57,10 @@ fn mood_of(n: u8) -> Mood {
     }
 }
 
+/// The ram study's last helper started (`--mode best-look`).
+#[cfg(feature = "ram-study")]
+pub(crate) static STUDY_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// A helper started, and the pipes to it. Ended when let go of.
 pub struct Helper {
     child: Child,
@@ -65,8 +69,19 @@ pub struct Helper {
 }
 
 impl Helper {
-    /// Starts one. Its window-less process gets the device the pictures are drawn on, at the first picture asked for.
+    /// Starts one for a still now and then, below the person's work. Its window-less process gets the device the pictures are drawn on, at the
+    /// first picture asked for.
     pub fn start() -> anyhow::Result<Self> {
+        Self::start_as(false)
+    }
+
+    /// Starts one for the openings someone watches: at the priority of the app's own work, or a game that takes every core (VRChat does) leaves it
+    /// a frame now and then and the opening stutters.
+    pub fn for_openings() -> anyhow::Result<Self> {
+        Self::start_as(true)
+    }
+
+    fn start_as(watched: bool) -> anyhow::Result<Self> {
         // A test's program is no helper: a live test names the app's (`ORBITERS_GROUND_HELPER`).
         #[cfg(test)]
         let program = std::env::var_os("ORBITERS_GROUND_HELPER").map(std::path::PathBuf::from).ok_or_else(|| anyhow::anyhow!("ORBITERS_GROUND_HELPER"))?;
@@ -77,12 +92,14 @@ impl Helper {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // No console for it, and below the person's work: it draws a picture now and then.
+            // No console for it; a still is drawn below the person's work.
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-            command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+            command.creation_flags(CREATE_NO_WINDOW | if watched { 0 } else { BELOW_NORMAL_PRIORITY_CLASS });
         }
         let mut child = command.spawn()?;
+        #[cfg(feature = "ram-study")]
+        STUDY_PID.store(child.id(), std::sync::atomic::Ordering::Relaxed);
         let input = child.stdin.take();
         let output = BufReader::with_capacity(1 << 16, child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output from the helper"))?); // i18n: not shown (a log's line)
         Ok(Helper { child, input, output })
@@ -108,9 +125,19 @@ impl Helper {
         self.send(&Request::Open(Ask { look: look.clone(), mood: mood_number(mood), px, ppp }))
     }
 
+    /// Asks for the opening's frame `t` seconds in, without waiting for it: the helper draws it while the frame before is being used ([`Helper::frame`] reads it).
+    pub fn ask(&mut self, t: f64) -> anyhow::Result<()> {
+        self.send(&Request::Next(t))
+    }
+
     /// The opening's frame `t` seconds in, and whether it is its last.
     pub fn next(&mut self, t: f64) -> anyhow::Result<(Still, bool)> {
-        self.send(&Request::Next(t))?;
+        self.ask(t)?;
+        self.frame()
+    }
+
+    /// The frame asked for first and not read yet, and whether it is the opening's last.
+    pub fn frame(&mut self) -> anyhow::Result<(Still, bool)> {
         read_picture(&mut self.output)
     }
 }

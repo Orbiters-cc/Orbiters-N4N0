@@ -67,7 +67,7 @@ struct State {
     replay: Option<Instant>,
     /// The opening being played, and the thread that plays them while it is kept.
     playing: Option<Key>,
-    player: Option<std::sync::mpsc::Sender<Key>>,
+    player: Option<std::sync::mpsc::Sender<Play>>,
     /// The first frame of the last opening, small: shown at once when the next one is asked for.
     first: Option<Arc<Made>>,
 }
@@ -239,9 +239,7 @@ fn make(key: &Key, here: bool) -> anyhow::Result<Made> {
     anyhow::ensure!(still.px == *px && still.rgba.len() == px[0] as usize * px[1] as usize * 4, "a picture of another size"); // i18n: not shown (a log's line)
     let mut image = ColorImage::from_rgba_premultiplied([px[0] as usize, px[1] as usize], &still.rgba);
     // It hides what is under it, each texel of it: a sheet's ground is never seen through, and its rows are copied.
-    for c in &mut image.pixels {
-        *c = c.to_opaque();
-    }
+    make_opaque(&mut image);
     Ok(Made { of: key.clone(), mean: mean_of(&image), frost: Arc::new(frost_of(&image)), image: Arc::new(image), brightest: still.ground, number: next_number() })
 }
 
@@ -321,8 +319,8 @@ fn wanted(px: [u32; 2]) -> Option<Arc<Made>> {
         return TEST.with(|t| t.borrow().clone());
     }
     let mut state = STATE.locked();
-    if state.replay.take().is_some() {
-        start_play(&mut state, px);
+    if let Some(asked_at) = state.replay.take() {
+        start_play(&mut state, px, asked_at);
     }
     let (stand_in, step) = asked(&mut state, px, Instant::now());
     let failed = |state: &mut State, key: Key, e: anyhow::Error| {
@@ -436,9 +434,14 @@ const FROST_SHRINK: usize = 12;
 /// The first frame of an opening is kept this many times smaller, to show at once while the next opening's device is made.
 #[cfg_attr(test, allow(dead_code))]
 const FIRST_SHRINK: usize = 4;
-/// How long the device that plays the openings is kept after one, for the next page opened: then it is let go, with its memory.
+/// How long the helper that plays the openings is kept after one, for the next page opened: then it ends, and its device's memory (some 150 MB of
+/// the driver's, release build) goes with it. Started again when the menu opens ([`warm`]).
 #[cfg_attr(test, allow(dead_code))]
-const LINGER: Duration = Duration::from_secs(20);
+const LINGER: Duration = Duration::from_secs(4);
+/// How often a frame of an opening is asked for at most: one a refresh of a 60 Hz display. The opening's time is the clock's: a frame that comes late
+/// is the one of its time, never one behind.
+#[cfg_attr(test, allow(dead_code))]
+const PLAY_FRAME: f64 = 1.0 / 60.0;
 
 /// `image` made `n` times smaller, each pixel the mean of those it covers.
 fn shrunk(image: &ColorImage, n: usize) -> ColorImage {
@@ -554,21 +557,39 @@ pub fn playing() -> bool {
     STATE.locked().playing.is_some()
 }
 
-/// Starts the opening asked for, at the size `px` a sheet asks for: on the device of the one played last if it is still kept, or on a thread of its own.
-fn start_play(state: &mut State, px: [u32; 2]) {
-    let Some((look, _)) = state.look.clone().filter(|(look, _)| pictured(look)) else { return };
-    if px[0] < LEAST || px[1] < LEAST {
+/// What the thread that plays the openings is told.
+enum Play {
+    /// The menu opened: the helper and its device made now, at the size the sheets had last, so that the opening of the page opened next starts at once.
+    Warm(Key),
+    /// An opening, at this size, on the clock from when it was asked for.
+    Open(Key, Instant),
+    /// The menu opened again while the helper is kept: kept [`LINGER`] from now.
+    Stay,
+}
+
+/// The menu opens (Best look): the helper that plays the openings is started now, if it is not there, so that the page opened next plays at once
+/// rather than once a helper process and its GPU device are made (about a second). At the size of the last picture kept; nothing before one was.
+pub fn warm() {
+    if !best() || STILL.load(Ordering::Relaxed) {
         return;
     }
-    let key = (look, px);
-    state.playing = Some(key.clone());
-    if let Some(player) = state.player.as_ref() {
-        if player.send(key.clone()).is_ok() {
-            return;
-        }
+    let mut state = STATE.locked();
+    if state.playing.is_some() {
+        return;
     }
+    if let Some(player) = state.player.as_ref() {
+        // Sent with the state held: the player cannot be letting go meanwhile ([`wait`]).
+        let _ = player.send(Play::Stay);
+        return;
+    }
+    let Some(look) = state.look.clone().map(|(look, _)| look).filter(pictured) else { return };
+    let Some(px) = state.made.iter().find(|m| m.of.0 == look).map(|m| m.of.1).filter(|px| px[0] >= LEAST && px[1] >= LEAST) else { return };
+    spawn_player(&mut state, Play::Warm((look, px)));
+}
+
+fn spawn_player(state: &mut State, first: Play) {
     let (tx, rx) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new().name("orbit opening".into()).spawn(move || play(key, rx)); // i18n: not shown (a thread's name)
+    let spawned = std::thread::Builder::new().name("orbit opening".into()).spawn(move || play(first, rx)); // i18n: not shown (a thread's name)
     if spawned.is_ok() {
         state.player = Some(tx);
     } else {
@@ -576,9 +597,28 @@ fn start_play(state: &mut State, px: [u32; 2]) {
     }
 }
 
+/// Starts the opening asked for at `asked_at`, at the size `px` a sheet asks for: on the helper of the one played last if it is still kept, or on a thread of its own.
+fn start_play(state: &mut State, px: [u32; 2], asked_at: Instant) {
+    let Some((look, _)) = state.look.clone().filter(|(look, _)| pictured(look)) else { return };
+    if px[0] < LEAST || px[1] < LEAST {
+        return;
+    }
+    let key = (look, px);
+    state.playing = Some(key.clone());
+    if let Some(player) = state.player.as_ref() {
+        if player.send(Play::Open(key.clone(), asked_at)).is_ok() {
+            return;
+        }
+    }
+    spawn_player(state, Play::Open(key, asked_at));
+}
+
 /// The thread that plays the openings: each from its first frame to rest, a picture of the whole sheet each frame (with its frosted glass), the last one left as the
-/// sheet's ground. A new opening asked for meanwhile starts over. Kept for [`LINGER`] after one, then let go with its GPU device.
-fn play(mut key: Key, rx: std::sync::mpsc::Receiver<Key>) {
+/// sheet's ground. A new opening asked for meanwhile starts over. Kept for [`LINGER`] after one, then let go with its helper.
+///
+/// The helper draws a frame while the one before is made into the sheet's pictures here (one asked ahead), and each is of the opening's time on the clock
+/// from when it was asked for: where the helper had to be started first, the opening joins at its time rather than running late.
+fn play(first: Play, rx: std::sync::mpsc::Receiver<Play>) {
     let failed = |e: anyhow::Error| {
         crate::overlay::vr_log::line(&format!("orbit ground: the background's opening could not be played, it shows still: {e:#}")); // i18n: not shown (a log's line)
         let mut state = STATE.locked();
@@ -587,25 +627,76 @@ fn play(mut key: Key, rx: std::sync::mpsc::Receiver<Key>) {
     };
     let ppp = |px: [u32; 2]| px[0] as f32 / SHEET.x;
     // Drawn in a helper process, kept while openings follow each other (ground_helper): its DX12 device goes with it.
-    let mut opening = match crate::ground_helper::Helper::start() {
+    let mut opening = match crate::ground_helper::Helper::for_openings() {
         Ok(o) => o,
         Err(e) => return failed(e),
     };
+    // A frame asked for and not read yet: read before anything else is asked.
+    let mut in_flight = false;
+    let mut next = Some(first);
     loop {
+        let (key, began) = match next.take() {
+            Some(Play::Open(key, at)) => (key, at),
+            Some(Play::Warm(key)) => {
+                // The device made now, by the first opening's start: the opening asked for next restarts it at once.
+                if let Err(e) = opening.open(&key.0, orbiters_ui::glow::Mood::Idle, key.1, ppp(key.1)) {
+                    return failed(e);
+                }
+                next = wait(&rx);
+                if next.is_none() {
+                    return;
+                }
+                continue;
+            }
+            Some(Play::Stay) => {
+                next = wait(&rx);
+                if next.is_none() {
+                    return;
+                }
+                continue;
+            }
+            None => return,
+        };
+        if in_flight {
+            if let Err(e) = opening.frame() {
+                return failed(e);
+            }
+            in_flight = false;
+        }
         if let Err(e) = opening.open(&key.0, orbiters_ui::glow::Mood::Idle, key.1, ppp(key.1)) {
             return failed(e);
         }
-        let began = Instant::now();
+        let clock = |at: Instant| at.saturating_duration_since(began).as_secs_f64();
+        if let Err(e) = opening.ask(clock(Instant::now())) {
+            return failed(e);
+        }
+        in_flight = true;
         let mut n = 0u32;
         let again = loop {
+            #[cfg(feature = "ram-study")]
+            let waited = Instant::now();
+            let (still, done) = match opening.frame() {
+                Ok(frame) => frame,
+                Err(e) => return failed(e),
+            };
+            in_flight = false;
+            #[cfg(feature = "ram-study")]
+            let worked = {
+                STUDY_WAIT_US.fetch_add(waited.elapsed().as_micros() as u64, Ordering::Relaxed);
+                Instant::now()
+            };
+            // The next one asked for now, at the time it will be shown: drawn there while this one is made into pictures here.
+            let due = Instant::now() + Duration::from_secs_f64(PLAY_FRAME);
+            if !done {
+                if let Err(e) = opening.ask(clock(due)) {
+                    return failed(e);
+                }
+                in_flight = true;
+            }
             // The last of those asked meanwhile, from its start.
             if let Some(next) = rx.try_iter().last() {
                 break Some(next);
             }
-            let (still, done) = match opening.next(began.elapsed().as_secs_f64()) {
-                Ok(frame) => frame,
-                Err(e) => return failed(e),
-            };
             let image = opaque_image(&still);
             let made = Made { of: key.clone(), mean: mean_of(&image), frost: Arc::new(frost_of(&image)), image: Arc::new(image), brightest: still.ground, number: next_number() };
             {
@@ -625,47 +716,64 @@ fn play(mut key: Key, rx: std::sync::mpsc::Receiver<Key>) {
                 // have every part painted again.
                 let brightest = state.made.iter().find(|m| m.of.0 == key.0).and_then(|m| m.brightest).or(made.brightest);
                 keep(&mut state, Made { brightest, ..made });
+                #[cfg(feature = "ram-study")]
+                STUDY_FRAMES.fetch_add(1, Ordering::Relaxed);
                 OPENING_FRAME.store(GENERATION.load(Ordering::Relaxed), Ordering::Relaxed);
                 if done {
                     state.playing = None;
                 }
             }
+            #[cfg(feature = "ram-study")]
+            STUDY_WORK_US.fetch_add(worked.elapsed().as_micros() as u64, Ordering::Relaxed);
             if done {
                 break None;
             }
             n += 1;
-            // Paced as the window's scenes are; a frame that took longer is caught up on, as the opening's time is the clock's.
-            let due = began + Duration::from_secs_f64(n as f64 * crate::appearance::OPENING_FRAME);
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
                 std::thread::sleep(wait);
             }
         };
-        key = match again {
-            Some(next) => next,
-            None => match rx.recv_timeout(LINGER) {
-                Ok(next) => next,
-                Err(_) => {
-                    // Let go, unless one was asked for as this was decided: those are sent with the state held.
-                    let mut state = STATE.locked();
-                    match rx.try_iter().last() {
-                        Some(next) => next,
-                        None => {
-                            state.player = None;
-                            return;
-                        }
-                    }
-                }
-            },
+        next = match again {
+            Some(next) => Some(next),
+            None => wait(&rx),
         };
+        if next.is_none() {
+            return;
+        }
+    }
+}
+
+/// The next thing asked of the player within [`LINGER`]; None once it is let go (told to the state, unless something was asked as this was decided:
+/// those are sent with the state held).
+fn wait(rx: &std::sync::mpsc::Receiver<Play>) -> Option<Play> {
+    match rx.recv_timeout(LINGER) {
+        Ok(next) => Some(next),
+        Err(_) => {
+            let mut state = STATE.locked();
+            let next = rx.try_iter().last();
+            if next.is_none() {
+                state.player = None;
+            }
+            next
+        }
+    }
+}
+
+/// Every texel of `image` made opaque, as [`Color32::to_opaque`] makes it. A texel already opaque is as it was (the round trip through linear
+/// colour gives it back unchanged): only the others go through it. A sheet's picture is opaque nearly everywhere, and every texel through it took
+/// some 40 ms a frame of a Best look opening (release build, 1408x891: ram-study `best-look`).
+fn make_opaque(image: &mut ColorImage) {
+    for c in &mut image.pixels {
+        if c.a() != 255 {
+            *c = c.to_opaque();
+        }
     }
 }
 
 /// A still's pixels as a picture that hides what is under it, each texel of it: a sheet's ground is never seen through, and its rows are copied.
 fn opaque_image(still: &crate::appearance::Still) -> ColorImage {
     let mut image = ColorImage::from_rgba_premultiplied([still.px[0] as usize, still.px[1] as usize], &still.rgba);
-    for c in &mut image.pixels {
-        *c = c.to_opaque();
-    }
+    make_opaque(&mut image);
     image
 }
 
@@ -737,6 +845,15 @@ pub fn paint(p: &Painter, rect: Rect, radius: egui::CornerRadius, part: Rect) ->
     true
 }
 
+/// The ram study's count of the openings' frames kept (`--mode best-look`).
+#[cfg(feature = "ram-study")]
+pub(crate) static STUDY_FRAMES: AtomicU64 = AtomicU64::new(0);
+/// The ram study's time the player waited for the helper's frames, and spent making them into pictures, in microseconds.
+#[cfg(feature = "ram-study")]
+pub(crate) static STUDY_WAIT_US: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "ram-study")]
+pub(crate) static STUDY_WORK_US: AtomicU64 = AtomicU64::new(0);
+
 #[cfg(all(windows, feature = "ram-study"))]
 pub(crate) fn ram_stats() -> (usize, usize) {
     let state = STATE.locked();
@@ -784,6 +901,20 @@ pub fn paint_around(p: &Painter, rect: Rect, radius: f32, hole: Rect, hole_radiu
 
 #[cfg(test)]
 mod tests {
+    /// An opaque texel made opaque is the same texel: the shortcut of [`super::make_opaque`] changes nothing.
+    #[test]
+    fn an_opaque_texel_is_kept_as_it_is() {
+        for v in 0..=255u8 {
+            for c in [Color32::from_rgb(v, 0, 0), Color32::from_rgb(0, v, 0), Color32::from_rgb(0, 0, v), Color32::from_rgb(v, 255 - v, v / 2), Color32::from_rgb(v, v, v)] {
+                assert_eq!(c.to_opaque(), c, "{c:?}");
+            }
+        }
+        let mut image = ColorImage::new([3, 1], vec![Color32::from_rgb(10, 20, 30), Color32::from_rgba_premultiplied(10, 20, 30, 128), Color32::TRANSPARENT]);
+        let wanted: Vec<Color32> = image.pixels.iter().map(|c| c.to_opaque()).collect();
+        super::make_opaque(&mut image);
+        assert_eq!(image.pixels, wanted);
+    }
+
     use super::*;
 
     impl PartialEq for Made {

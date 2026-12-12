@@ -436,6 +436,15 @@ struct Rested {
 /// How long a part of a menu that closed is kept. A person opens these menus every few minutes while they use them; past this, the memory goes back and the next opening
 /// makes its parts as a first one does.
 const RESTS_FOR: Duration = Duration::from_secs(600);
+
+/// [`RESTS_FOR`], or for the ram study alone (`--features ram-study`) what `ORBITERS_STUDY_RESTS_FOR_S` says, to measure other keep-times.
+fn rests_for() -> Duration {
+    #[cfg(feature = "ram-study")]
+    if let Some(s) = std::env::var("ORBITERS_STUDY_RESTS_FOR_S").ok().and_then(|v| v.parse::<f64>().ok()) {
+        return Duration::from_secs_f64(s.max(0.0));
+    }
+    RESTS_FOR
+}
 /// What an Invite me's answer said stays on its button this long after it came (A04: from the answer, not the press).
 const INVITE_SAID_FOR: Duration = Duration::from_secs(12);
 /// How much the pictures of pages lately seen may hold together, in bytes, kept for Back and for a tab pressed again to show at once: about nine pages in a headset, each one
@@ -1999,7 +2008,8 @@ impl Panels {
     /// Lets go of the parts kept for longer than [`RESTS_FOR`]. Every turn, menus up or not: with none kept it does nothing.
     pub fn let_go(&mut self, now: Instant) {
         let kept = self.rested.len();
-        self.rested.retain(|r| now.saturating_duration_since(r.since) < RESTS_FOR);
+        let keep = rests_for();
+        self.rested.retain(|r| now.saturating_duration_since(r.since) < keep);
         if std::mem::take(&mut self.some_went) || self.rested.len() < kept {
             self.parts_went();
         }
@@ -2085,6 +2095,10 @@ impl Panels {
     pub fn set_open(&mut self, around: Option<Around>, places: Vec<Placed>, snap: &Snapshot) {
         self.sync_hidden(snap);
         if around != self.open {
+            // Best look: the menu opens, the helper that plays the background's openings is started now, for the page opened next.
+            if self.open.is_none() && around.is_some() {
+                ground::warm();
+            }
             // Enzo: a view held in a hand stays, and the menu comes back where it was, to go on through the worlds or the pictures.
             if self.open.is_some() && self.view_taken {
                 if let Some(sheet) = self.facts.sheet.filter(|s| matches!(s, Sheet::Worlds | Sheet::Pictures)) {

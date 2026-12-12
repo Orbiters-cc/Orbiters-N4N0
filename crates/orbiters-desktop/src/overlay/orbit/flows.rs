@@ -5104,6 +5104,23 @@ fn best_look_at_rest_draws_nothing() {
     super::ground::set_best(false);
 }
 
+/// Batch 1213 (the overlay's memory): with its pages painted on its own loop (the desktop's way), the page worker's thread and its page-sized canvas are
+/// never made, whatever is opened; with the worker, the first page asks for them.
+#[test]
+fn pages_painted_on_the_loop_never_start_the_page_worker() {
+    for worker in [false, true] {
+        let mut person = Person::with_a_song();
+        person.panels.stage.async_pages = worker;
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        for page in [Action::All, Action::Pictures, Action::Settings, Action::All] {
+            person.press(page);
+            person.turns(6);
+        }
+        assert_eq!(person.panels.stage.painter.started(), worker, "worker {worker}");
+    }
+}
+
 fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<Action>, worker: bool) {
     const IDLE_TURNS: usize = 300;
     let mut person = Person::new();

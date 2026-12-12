@@ -210,7 +210,9 @@ fn contained<T>(what: &str, panics: &mut VecDeque<Instant>, fatal: &mut bool, jo
         }
     }
 }
-pub(super) struct Painter { shared: Arc<(Mutex<Mailbox>, Condvar)>, pub ctx: egui::Context }
+/// Its thread and its page's canvas are made at the first thing asked of it: the desktop paints its pages on its own loop and never asks (batch 1213,
+/// the overlay's memory: an idle thread and a page-sized canvas it never painted).
+pub(super) struct Painter { shared: Arc<(Mutex<Mailbox>, Condvar)>, pub ctx: egui::Context, px: [u32; 2], started: std::sync::OnceLock<()> }
 /// What a canvas's pictures go through before they are handed on, and what that gave last: only what a paint changed goes through it again.
 #[derive(Default)]
 struct Finished {
@@ -447,10 +449,21 @@ impl Painter {
     }
     pub fn new(px: [u32; 2]) -> Self { Self::with_context(px, Canvas::new(1, 1).ctx().clone()) }
     pub fn with_context(px: [u32; 2], ctx: egui::Context) -> Self {
+        let shared = Arc::new((Mutex::new(Mailbox { garbage: Vec::with_capacity(1024), ..Default::default() }), Condvar::new()));
+        Self { shared, ctx, px, started: std::sync::OnceLock::new() }
+    }
+    /// Whether its thread runs (something was asked of it).
+    #[cfg(test)]
+    pub(super) fn started(&self) -> bool { self.started.get().is_some() }
+    /// Its thread, made once, at the first thing asked of it.
+    fn start(&self) {
+        self.started.get_or_init(|| self.spawn());
+    }
+    fn spawn(&self) {
+        let (px, ctx) = (self.px, self.ctx.clone());
         let mut page = Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
         page.textures = crate::overlay::PaintTextures::of(&ctx); page.ctx = ctx.clone(); page.painter.set_parallel(true);
-        let shared = Arc::new((Mutex::new(Mailbox { garbage: Vec::with_capacity(1024), ..Default::default() }), Condvar::new()));
-        let thread = shared.clone();
+        let thread = self.shared.clone();
         let fresh_ctx = ctx.clone();
         std::thread::Builder::new().name("orbit-page-paint".into()).spawn(move || {
             let mut engine = Engine::new(page, true, Arc::downgrade(&thread));
@@ -567,9 +580,9 @@ impl Painter {
                 thread.0.locked().working = false;
             }
         }).expect("CPU page painter thread");
-        Self { shared, ctx }
     }
     pub fn submit(&self, mut request: Request) {
+        self.start();
         let retired = {
             let mut s = self.shared.0.locked();
             if s.epoch.is_none() { s.epoch = Some(request.epoch); }
@@ -580,6 +593,7 @@ impl Painter {
         self.shared.1.notify_one(); drop(retired);
     }
     pub fn submit_part(&self, request: PartRequest) {
+        self.start();
         let retired = {
             let mut s = self.shared.0.locked();
             if !s.parts.contains_key(&request.spec.zone) { s.order.push_back(request.spec.zone); }
@@ -613,6 +627,7 @@ impl Painter {
     }
     /// Outside measured turns only: replay frozen inputs with the same font and texture history.
     pub fn audit(&self, frame: Frame) -> std::sync::mpsc::Receiver<Audit> {
+        self.start();
         let (reply, rx) = std::sync::mpsc::channel();
         let retired = self.shared.0.locked().audit.replace((frame, reply));
         self.shared.1.notify_one(); drop(retired); rx

@@ -2628,6 +2628,20 @@ impl Panels {
         host.dirty = true;
     }
 
+    /// The VR sandbox's `type <words>` (batch 1213): a search on N4N0's YouTube page as its keyboard's letters then Search ask
+    /// for it, only while a page of the menu is up. Whether a search was asked.
+    pub(super) fn sandbox_search(&mut self, words: &str, snap: &Snapshot) -> bool {
+        if self.facts.sheet != Some(Sheet::Menu) {
+            return false;
+        }
+        let host = &mut self.stage.host;
+        let effects = host.menu.search_for(words);
+        let asked = !effects.is_empty();
+        host.effects(effects, snap, &self.backend);
+        host.dirty = true;
+        asked
+    }
+
     fn open_page(&mut self, target: Target, snap: &Snapshot) {
         let title = page_title(target);
         // Where the person was has a sheet of its own here, on the menu's own list and invites. Smoothing has too: its

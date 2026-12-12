@@ -2167,15 +2167,12 @@ fn camera_takeover_view(turn: &mut Turn, menu_view: &mut bool, held: bool) {
 impl OrbitVr {
     /// A press of the VR sandbox's inlet ([`SANDBOX_PRESS_PORT`]): the first shown item whose action reads `name`, at its middle.
     fn sandbox_press(&mut self, name: &str, snap: &Snapshot) -> bool {
-        // `type <words>`: N4N0's search page's keys, one action a letter as its keyboard sends them, then Search.
+        // `type <words>`: a search on N4N0's YouTube page, as its keyboard's letters then Search ask for it. (Not the panel's
+        // `Action::Page`: that opens a page by its target, so each letter left the search for All tools.)
         if let Some(words) = name.strip_prefix("type ") {
-            let mut out = super::Pressed::default();
-            for c in words.chars() {
-                self.panels.act(super::panels::Action::Page(orbiters_n4n0_core::menu::Target::Key(c)), snap, &mut out);
-            }
-            self.panels.act(super::panels::Action::Page(orbiters_n4n0_core::menu::Target::Search), snap, &mut out);
-            super::super::vr_log::line(&format!("sandbox press: typed {} letters and Search", words.chars().count())); // i18n: not shown (a log's line)
-            return true;
+            let asked = self.panels.sandbox_search(words, snap);
+            super::super::vr_log::line(&format!("sandbox press: search {words:?} {}", if asked { "asked" } else { "not asked: no page of the menu is up" })); // i18n: not shown (a log's line)
+            return asked;
         }
         // `world <target>`: a target of the Worlds in 3D sheet (`Card(0)`, `ShowSmall`, `Back`), where it is now.
         if let Some(target) = name.strip_prefix("world ") {

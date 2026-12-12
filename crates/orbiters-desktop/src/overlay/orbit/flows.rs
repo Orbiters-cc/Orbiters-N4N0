@@ -5326,6 +5326,26 @@ fn the_wheel_and_the_quick_menu_hide_each_on_their_own() {
     assert!(old.hidden && !old.hidden_wheel);
 }
 
+/// The VR sandbox's `type <words>` (its press inlet) searches on N4N0's YouTube page and leaves YouTube's results up, where Drop in world is pressed next;
+/// with no page of the menu up it asks nothing. (Pressed as panel actions, each letter opened a page and left All tools up: sandbox session 2, 2026-12-12.)
+#[test]
+fn the_sandbox_s_typed_search_shows_youtube_s_results() {
+    let (mut person, _heard) = Person::heard();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::All);
+    person.turns(2);
+    let snap = person.snap.clone();
+    assert!(!person.panels.sandbox_search("lofi", &snap), "All tools has no search");
+    person.press(Action::Page(Target::YouTube));
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Menu));
+    assert!(person.panels.sandbox_search("lofi", &snap));
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Results), "YouTube's results, not All tools");
+    assert_eq!(person.panels.stage.host.menu.results_for, "lofi");
+}
+
 /// Batch 1213 item 1 (Enzo: "I clicked the 'drop in world' button while wearing the sample n4n0 demo avatar and nothing happened"): YouTube's results' Drop in
 /// world drops in one press, with nothing copied before (N4N0's menu dropped only the row copied first: the press did nothing at all), and what comes of every
 /// Drop is said in the caption: the card out, out with VRChat sending nothing, none coming out, Orbiters' OSC off, or no N4N0 on the avatar worn.

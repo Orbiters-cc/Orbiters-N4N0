@@ -914,9 +914,24 @@ def restore_contents(j):
         try:atomic_json(copy,{k:v for k,v in j.items() if k!='token'})   # the folder says it was restored (prune_backups)
         except OSError:pass
     if j.get('app_restore_exe'):
-        for args in restart_commands(j):
-            subprocess.Popen(args,creationflags=subprocess.CREATE_NO_WINDOW)
-            time.sleep(2)   # `--show` asks the service just started
+        created=j.get('created',time.time())
+        def quitting():
+            n=0
+            for p in installed_app_processes()[1]:
+                try:n+=p.is_running() and p.create_time()<created
+                except psutil.Error:pass
+            return n
+        j['app_restart']=restart_app(j,quitting,installed_service_running,lambda args:subprocess.Popen(args,creationflags=subprocess.CREATE_NO_WINDOW))
+        atomic_json(JOURNAL, j)
+        if copy and copy.exists():
+            try:atomic_json(copy,{k:v for k,v in j.items() if k!='token'})
+            except OSError:pass
+        if not j['app_restart']['running']:
+            # Never silent: the person's Orbiters is off after a session (SBX-1's rule for files, here for the app).
+            now=time.strftime('%Y-%m-%d %H:%M:%S')
+            with ORPHAN_LOG.open('a',encoding='utf-8') as log:
+                log.write(f"{now} restore: session {j['session']} restored its files but the person's Orbiters is NOT running "
+                          f"after two starts ({json.dumps(j['app_restart'])}): start {j['app_restore_exe']} {' '.join(j.get('app_restore_args') or [])}\n")
     # Do not release somebody else's lock.
     if LOCK.exists() and json.loads(LOCK.read_text())['session'] == j['session']:
         LOCK.unlink()
@@ -930,6 +945,57 @@ def service_args(cmdlines):
         args=list(cmd[1:])
         if not any(a in args for a in ('--window','--overlay','--orbit-desktop')):return args
     return None
+
+INHERIT_APP_S = 1800   # a journal this recent that stopped the person's app, which is not back: its record is carried over
+
+def app_record(found, cmdlines, visible, install, before, now):
+    """What a session start records to restart the person's app at its end. `found`: installed processes running now.
+    None running and a journal of the last `INHERIT_APP_S` that stopped it with no proof it came back (`app_restart`):
+    that journal's record (2026-12-12: a start gave up while the app was still quitting, its restore's restart was lost
+    in the quitting instance, and each retried start, finding nothing, recorded nothing: the app stayed off 24 minutes)."""
+    if found:
+        return {'app_restore_exe':str(install),'app_was_visible':visible,'app_restore_args':service_args(cmdlines)}
+    b=before or {}
+    if b.get('app_restore_exe') and not (b.get('app_restart') or {}).get('running') and now-b.get('created',0)<INHERIT_APP_S:
+        return {'app_restore_exe':b['app_restore_exe'],'app_was_visible':b.get('app_was_visible'),
+                'app_restore_args':b.get('app_restore_args'),'app_inherited_from':b.get('session')}
+    return {'app_restore_exe':None,'app_was_visible':False,'app_restore_args':None}
+
+def restart_app(j, quitting, service_running, launch, wait_s=30, quit_wait_s=90, sleep=time.sleep, clock=time.monotonic):
+    """Starts the person's app again and PROVES it runs: {'running': bool, ...}, kept in the journal as `app_restart`.
+    - First waits up to `quit_wait_s` for the instance the session stopped to finish quitting (`quitting()` -> how many
+      are left): a start while it quits hands over to it and vanishes (single instance).
+    - Already running (somebody started it): nothing is launched.
+    - Else `restart_commands`, then up to `wait_s` for its service; one more try, then 'running': False."""
+    end=clock()+quit_wait_s
+    while quitting() and clock()<end:sleep(1)
+    left=quitting()
+    if service_running():
+        return {'running':True,'launched':0,'old_left':left}
+    for attempt in (1,2):
+        for args in restart_commands(j):
+            launch(args);sleep(2)   # `--show` asks the service just started
+        end=clock()+wait_s
+        while clock()<end:
+            if service_running():return {'running':True,'launched':attempt,'old_left':left}
+            sleep(1)
+    return {'running':False,'launched':2,'old_left':left}
+
+def installed_app_processes():
+    install=LOCAL/'Programs/Orbiters - N4N0/orbiters-desktop.exe'
+    found=[]
+    for p in psutil.process_iter(['name']):
+        try:
+            if p.info['name']==install.name and Path(p.exe()).resolve()==install.resolve():found.append(p)
+        except psutil.Error:pass
+    return install,found
+
+def installed_service_running():
+    for p in installed_app_processes()[1]:
+        try:
+            if p.is_running() and not any(a in p.cmdline() for a in ('--window','--overlay','--orbit-desktop')):return True
+        except psutil.Error:pass
+    return False
 
 def restart_commands(j):
     """What restore runs to start the person's app again: the service with its recorded arguments, then `--show` where its
@@ -1161,6 +1227,7 @@ class Session:
         previous=read_journal()   # an unreadable journal refuses here too (JournalUnreadable), before any change
         if previous and not previous.get('restored'):
             raise RuntimeError('Unrestored session exists; run restore first')
+        self.before=previous   # its app record is carried over if that app never came back (app_record)
         wants=owner_wants_vr()
         if wants:raise RuntimeError('Not starting: '+wants)
         left=sandbox_leftovers()
@@ -1227,20 +1294,16 @@ class Session:
         return proc
 
     def stop_installed_app(self):
-        install=LOCAL/'Programs/Orbiters - N4N0/orbiters-desktop.exe'
+        install,previous=installed_app_processes()
         appdir=ROAMING/'Orbiters/Desktop'
-        previous=[]
-        for p in psutil.process_iter(['name']):
-            try:
-                if p.info['name']==install.name and Path(p.exe()).resolve()==install.resolve():previous.append(p)
-            except psutil.Error:pass
         visible=any('--window' in p.cmdline() for p in previous if p.is_running())
         cmdlines=[]
         for p in previous:
             try:cmdlines.append(p.cmdline())
             except psutil.Error:pass
-        # Restarted at the end only if it was running now, with the service's own arguments (service_args).
-        self.j.update(app_restore_exe=str(install) if previous else None,app_was_visible=visible,app_restore_args=service_args(cmdlines))
+        # Restarted at the end if it was running now, with the service's own arguments (service_args), or if a recent
+        # journal stopped it and it never came back (app_record).
+        self.j.update(app_record(previous,cmdlines,visible,install,getattr(self,'before',None),time.time()))
         atomic_json(JOURNAL,self.j)
         # --quit only signals the service. Wait for its existing processes to exit before anything else, or
         # single-instance arbitration can silently discard a test program while the installed one shuts down.

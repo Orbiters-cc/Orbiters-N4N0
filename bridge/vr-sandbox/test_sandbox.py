@@ -26,6 +26,48 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(sandbox.restart_commands({'app_restore_exe':self.EXE,'app_was_visible':True}),[[self.EXE]])
         self.assertIsNone(sandbox.service_args([[self.EXE,'--window']]))
 
+class AppComesBackTests(unittest.TestCase):
+    """2026-12-12: a start gave up while the person's app was still quitting; its restart was lost and every retried start
+    recorded nothing, so the app stayed off 24 minutes."""
+    EXE='C:/P/orbiters-desktop.exe'
+    BEFORE={'session':'s1','created':1000.0,'app_restore_exe':EXE,'app_restore_args':['--page','Home'],'app_was_visible':True}
+
+    def test_a_retried_start_keeps_the_record_of_the_app_an_earlier_start_stopped(self):
+        got=sandbox.app_record([],[],False,self.EXE,dict(self.BEFORE),1300.0)
+        self.assertEqual((got['app_restore_exe'],got['app_restore_args'],got['app_was_visible'],got['app_inherited_from']),
+                         (self.EXE,['--page','Home'],True,'s1'))
+
+    def test_nothing_is_inherited_once_the_app_came_back_or_long_after(self):
+        came_back=dict(self.BEFORE,app_restart={'running':True})
+        self.assertIsNone(sandbox.app_record([],[],False,self.EXE,came_back,1300.0)['app_restore_exe'])
+        self.assertIsNone(sandbox.app_record([],[],False,self.EXE,dict(self.BEFORE),1000.0+sandbox.INHERIT_APP_S+1)['app_restore_exe'])
+        self.assertIsNone(sandbox.app_record([],[],False,self.EXE,None,1300.0)['app_restore_exe'])
+
+    def test_a_running_app_is_recorded_as_it_runs(self):
+        got=sandbox.app_record(['p'],[[self.EXE,'--hidden']],True,self.EXE,dict(self.BEFORE),1300.0)
+        self.assertEqual((got['app_restore_args'],got['app_was_visible']),(['--hidden'],True))
+        self.assertNotIn('app_inherited_from',got)
+
+    def run_restart(self,quitting_for,service_after_launches):
+        t=[0.0];launched=[]
+        def clock():return t[0]
+        def sleep(s):t[0]+=s
+        def quitting():return 1 if t[0]<quitting_for else 0
+        def running():return len(launched)>=service_after_launches>0
+        result=sandbox.restart_app({'app_restore_exe':self.EXE,'app_restore_args':[]},quitting,running,launched.append,sleep=sleep,clock=clock)
+        return result,launched,t
+
+    def test_the_restart_waits_for_the_old_instance_to_quit_then_proves_the_service_runs(self):
+        result,launched,t=self.run_restart(quitting_for=25,service_after_launches=1)
+        self.assertEqual(result,{'running':True,'launched':1,'old_left':0})
+        self.assertGreaterEqual(t[0],25)   # nothing launched while the old one quit
+        self.assertEqual(launched,[[self.EXE]])
+
+    def test_a_restart_that_never_runs_says_so(self):
+        result,launched,_=self.run_restart(quitting_for=0,service_after_launches=0)
+        self.assertEqual(result['running'],False)
+        self.assertEqual(len(launched),2)
+
 class JournalTests(unittest.TestCase):
     def test_temporary_windows_reader_does_not_abort_the_session(self):
         with tempfile.TemporaryDirectory() as folder:

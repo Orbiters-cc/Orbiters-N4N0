@@ -14,7 +14,33 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// The presses waiting for the importer, and whether it runs.
-static QUEUE: Mutex<(Vec<(String, Tool)>, bool)> = Mutex::new((Vec::new(), false));
+static QUEUE: Mutex<Queue> = Mutex::new(Queue { waiting: Vec::new(), busy: false, running: None });
+
+/// The importer's queue: the imports asked (account, tool) in order, whether its thread runs, and the one it imports now.
+struct Queue {
+    waiting: Vec<(String, Tool)>,
+    busy: bool,
+    running: Option<(String, Tool)>,
+}
+
+impl Queue {
+    /// Asks for `account`'s import of `tool`, once: never again while it waits or runs (a second look at Home while a
+    /// stopped import went on imported it twice). True when the thread is to be started.
+    fn ask(&mut self, account: &str, tool: Tool) -> bool {
+        let same = |(a, t): &(String, Tool)| a == account && *t == tool;
+        if !self.waiting.iter().any(same) && !self.running.as_ref().is_some_and(same) {
+            self.waiting.push((account.to_string(), tool));
+        }
+        !std::mem::replace(&mut self.busy, true)
+    }
+
+    /// The next import, now running (the one before finished); none: the thread ends.
+    fn next(&mut self) -> Option<(String, Tool)> {
+        self.running = (!self.waiting.is_empty()).then(|| self.waiting.remove(0));
+        self.busy = self.running.is_some();
+        self.running.clone()
+    }
+}
 /// One look for the recorders at a time.
 static LOOKING: AtomicBool = AtomicBool::new(false);
 /// A look asked while one ran: it looks again when done, for the account on show then (Astra #6).
@@ -153,10 +179,7 @@ impl Controller {
             self.show_card(&account, tool, Some(CardState::Importing { done: 0, total: 0 }));
             let start = {
                 let Ok(mut q) = QUEUE.lock() else { return };
-                if !q.0.iter().any(|(a, t)| *a == account && *t == tool) {
-                    q.0.push((account, tool));
-                }
-                !std::mem::replace(&mut q.1, true)
+                q.ask(&account, tool)
             };
             if start {
                 let ctl = self.clone();
@@ -165,12 +188,7 @@ impl Controller {
                     loop {
                         let next = {
                             let Ok(mut q) = QUEUE.lock() else { return };
-                            if q.0.is_empty() {
-                                q.1 = false;
-                                None
-                            } else {
-                                Some(q.0.remove(0))
-                            }
+                            q.next()
                         };
                         let Some((account, tool)) = next else { break };
                         ctl.import_one(&account, tool);
@@ -178,7 +196,7 @@ impl Controller {
                 });
                 if spawned.is_err() {
                     if let Ok(mut q) = QUEUE.lock() {
-                        *q = (Vec::new(), false);
+                        *q = Queue { waiting: Vec::new(), busy: false, running: None };
                     }
                     self.update(|s| set_card(&mut s.db_import, tool, None));
                     spawned.map(drop).or_log("a thread could not be started");
@@ -260,6 +278,22 @@ mod tests {
         assert_eq!(resume, vec![Tool::Vrcx]);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Live check of part B: a look at Home while a stopped import went on asked for it again, and it ran twice.
+    #[test]
+    fn an_import_asked_while_it_runs_or_waits_runs_once() {
+        let me = "usr_00000000-1214-4a00-8000-00000000000f";
+        let mut q = Queue { waiting: Vec::new(), busy: false, running: None };
+        assert!(q.ask(me, Tool::Vrcnext), "the thread starts");
+        assert!(!q.ask(me, Tool::Vrcx));
+        assert_eq!(q.next(), Some((me.to_string(), Tool::Vrcnext)));
+        assert!(!q.ask(me, Tool::Vrcnext), "running: not again");
+        assert!(!q.ask(me, Tool::Vrcx), "waiting: not twice");
+        assert_eq!(q.next(), Some((me.to_string(), Tool::Vrcx)));
+        assert_eq!(q.next(), None);
+        assert!(!q.busy);
+        assert!(q.ask(me, Tool::Vrcnext), "asked again after it ran: it runs again");
     }
 
     #[test]

@@ -180,23 +180,12 @@ fn step_in(s: &mut PhotoshootSession, verb: &str, arg: &str, first: bool, since:
                 if !ready {
                     return false;
                 }
-                let seq = s.next_seq();
-                s.capturing = true;
-                s.capture_for_vrchat = false;
                 let kind = if arg == "refsheet" { "refSheet" } else { "thumbnail" };
-                let state = s.state.clone();
-                if let Some(worker) = &s.worker {
-                    let _ = worker.send(WorkerCommand::Capture(orbiters_projects::photoshoot::CapturePayload {
-                        seq,
-                        kind: kind.into(),
-                        save_to_project: true,
-                        keep_arrangement: true,
-                        state,
-                    }));
-                }
+                let payload = orbiters_projects::photoshoot::CapturePayload { seq: 0, kind: kind.into(), save_to_project: true, keep_arrangement: true, state: s.state.clone() };
+                s.dev_capture(payload);
                 return false;
             }
-            if !s.capturing {
+            if !s.capturing() {
                 let said = s.banner.as_ref().map(|(_, m)| m.clone()).unwrap_or_default();
                 note(&format!("script: capture {arg} in {} ms; said: {said}", since.elapsed().as_millis()));
                 return true;
@@ -208,7 +197,10 @@ fn step_in(s: &mut PhotoshootSession, verb: &str, arg: &str, first: bool, since:
                 let seq = s.next_seq();
                 let state = s.state.clone();
                 if let Some(worker) = &s.worker {
-                    let _ = worker.send(WorkerCommand::KeepArrangement(KeepArrangementPayload { seq, state }));
+                    // KeepArrangement keeps all of it; its answer (StateUpdated) only carries the pivot back.
+                    if worker.send(WorkerCommand::KeepArrangement(KeepArrangementPayload { seq, state: state.clone() })) {
+                        s.saved_state = state;
+                    }
                 }
                 return false;
             }

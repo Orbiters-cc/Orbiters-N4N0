@@ -760,7 +760,7 @@ impl Service {
                     });
                 }
             }
-            ToService::VrchatPicture { scope, id, path } if role == Role::Window => ctl.vrchat_picture(scope, id, path),
+            ToService::VrchatPicture { scope, id, path, request } if role == Role::Window => ctl.vrchat_picture(scope, id, path, request),
             ToService::VrchatPicture { .. } => {}
             ToService::StopReconstruction => {
                 ctl.stop_reconstruction();

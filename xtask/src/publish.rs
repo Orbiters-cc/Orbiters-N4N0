@@ -52,6 +52,65 @@ fn newer(version: &str, channel: &str, current: Option<&Release>, same: Option<&
     Ok(())
 }
 
+/// What a release run decided to put out (review UP-04): the commit the release names and the setup's SHA-256, taken
+/// when the setup was chosen and checked again right before anything is uploaded. Another build of the same version
+/// written into `dist/<version>/` meanwhile (another worktree on the same target) is refused, never published.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expected {
+    pub commit: String,
+    pub sha256: String,
+}
+
+impl Expected {
+    /// `release` (what `dist/<version>/` holds now) is the one decided on.
+    pub fn check(&self, release: &Release) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            release.commit == self.commit && release.installer.sha256 == self.sha256,
+            "dist/{} changed since this release chose it: it now holds a setup of {} (SHA-256 {}), not the one of {} (SHA-256 {}) that was checked: nothing was uploaded",
+            release.version,
+            release.commit,
+            release.installer.sha256,
+            self.commit,
+            self.sha256
+        );
+        Ok(())
+    }
+}
+
+/// Whether a channel's head (its `<channel>.json`), which is `current` right before the rename, may become `ours`
+/// (review UP-07: two publishes overlapping, the slower one, older, landing last). Refused: an older version than the
+/// head's, and the head's own version with another setup (another build of the same number). `force` (`publish --force`)
+/// puts out an older version on purpose; it never replaces a version's setup with other bytes.
+pub(crate) fn head_may_move(current: Option<&Release>, ours: &Release, force: bool) -> anyhow::Result<()> {
+    let Some(current) = current else { return Ok(()) };
+    if current.version == ours.version {
+        anyhow::ensure!(
+            current.installer == ours.installer,
+            "the {} channel's head became another build of {} meanwhile (setup SHA-256 {}, this one {}): nothing was replaced",
+            ours.channel,
+            ours.version,
+            current.installer.sha256,
+            ours.installer.sha256
+        );
+        return Ok(());
+    }
+    anyhow::ensure!(
+        force || orbiters_update::is_newer(&ours.version, &current.version),
+        "the {} channel's head moved to {} meanwhile, after {}: the head is left on {} (nothing older is put over it)",
+        ours.channel,
+        current.version,
+        ours.version,
+        current.version
+    );
+    Ok(())
+}
+
+/// A temporary name of this run's own beside `path` (review UP-07: a fixed `.part` was shared by overlapping uploads).
+fn part_name(path: &str) -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+    format!("{path}.part-{}-{nanos}", std::process::id())
+}
+
 fn key() -> anyhow::Result<[u8; 32]> {
     orbiters_update::public_key().context("crates/orbiters-update/update-key.pub holds no key (cargo xtask keygen)")
 }
@@ -89,9 +148,14 @@ fn in_folder(folder: &Path, channel: &str) -> anyhow::Result<Option<Release>> {
 pub struct Published(Result<(), String>);
 
 impl Published {
-    fn seen(version: &str, channel: &str, seen: anyhow::Result<Release>) -> Self {
+    fn seen(ours: &Release, channel: &str, seen: anyhow::Result<Release>) -> Self {
+        let version = ours.version.as_str();
         let url = orbiters_update::offer_url(&orbiters_update::feed(), channel, orbiters_update::every_nightly());
         Self(match seen {
+            // The very build: its version and its setup (review UP-07: another build of the same number is not this one).
+            Ok(seen) if seen.version == version && seen.installer.sha256 != ours.installer.sha256 => {
+                Err(format!("{url} serves {version} on {channel}, but another build of it (setup SHA-256 {}, this one {})", seen.installer.sha256, ours.installer.sha256))
+            }
             Ok(seen) if seen.version == version => {
                 println!("\n{url} now serves {version} on {channel}.");
                 offered_now(version, channel);
@@ -178,12 +242,20 @@ fn release_files(version: &str) -> Files {
 }
 
 pub fn publish(config: &Config, version: &str, channel: &str, force: bool) -> anyhow::Result<Published> {
+    publish_expecting(config, version, channel, force, None)
+}
+
+/// [`publish`], with what a release run decided to put out (`expected`) checked again right before the first upload.
+pub fn publish_expecting(config: &Config, version: &str, channel: &str, force: bool, expected: Option<&Expected>) -> anyhow::Result<Published> {
     let dist = crate::target_dir().join("dist").join(version);
     let files = release_files(version);
     let setup = files.installer.clone();
     let release_file = dist.join(format!("{channel}.json"));
     // What the apps will check, checked first.
     let release = made(&dist, &files, version, channel)?;
+    if let Some(expected) = expected {
+        expected.check(&release)?;
+    }
     if !force {
         newer(version, channel, served(channel)?.as_ref(), Some(&release))?;
     }
@@ -193,6 +265,11 @@ pub fn publish(config: &Config, version: &str, channel: &str, force: bool) -> an
     let versioned = format!("{remote}/{version}/{}", file_name(&setup));
     println!("\n== Uploading to {host}:{remote}");
     ssh(&host, &format!("mkdir -p {}", quote(&format!("{remote}/{version}"))))?;
+    // Another build of this very version already there (an overlapping release of the same number) is never replaced.
+    let there = output(Command::new("ssh").args(["-o", "BatchMode=yes", &host, &format!("if [ -e {0} ]; then sha256sum {0}; fi", quote(&versioned))]))?;
+    if let Some(sha) = there.split_whitespace().next() {
+        anyhow::ensure!(sha == release.installer.sha256, "{versioned} is already there with other bytes (SHA-256 {sha}): another build of {version} was published; nothing was replaced");
+    }
     upload(&host, &setup, &versioned, Some(&release.installer.sha256))?;
     let mut download = versioned.clone();
     if let Some(image) = &files.download {
@@ -201,18 +278,28 @@ pub fn publish(config: &Config, version: &str, channel: &str, force: bool) -> an
     }
     if channel == orbiters_update::STABLE {
         let latest = format!("{remote}/{}", files.latest);
-        ssh(
-            &host,
-            &format!("cp -f {} {} && mv -f {} {}", quote(&download), quote(&format!("{latest}.part")), quote(&format!("{latest}.part")), quote(&latest)),
-        )?;
+        let part = part_name(&latest);
+        ssh(&host, &format!("cp -f {} {} && mv -f {} {}", quote(&download), quote(&part), quote(&part), quote(&latest)))?;
     }
     // Kept beside the version's setup too: `cargo xtask channels --back-to <version>` puts it back as the channel's release
     // (signed when it was made: nothing is signed again to go back).
     upload(&host, &release_file, &format!("{remote}/{version}/{channel}.json"), None)?;
-    upload(&host, &release_file, &format!("{remote}/{channel}.json"), None)?;
+    // The channel's head: staged under a name of this run's own, then compared with what the head is right now (another
+    // publish may have moved it since the check above), and only then renamed (review UP-07).
+    let head = format!("{remote}/{channel}.json");
+    let part = part_name(&head);
+    run(Command::new("scp").args(["-q", "-o", "BatchMode=yes"]).arg(&release_file).arg(format!("{host}:{part}")))?;
+    let now = output(Command::new("ssh").args(["-o", "BatchMode=yes", &host, &format!("if [ -e {0} ]; then cat {0}; fi", quote(&head))]));
+    let current = now.and_then(|text| if text.trim().is_empty() { Ok(None) } else { SignedRelease::open(text.as_bytes(), &key()?, channel).map(Some) });
+    if let Err(e) = current.and_then(|current| head_may_move(current.as_ref(), &release, force)) {
+        let _ = ssh(&host, &format!("rm -f {}", quote(&part)));
+        return Err(e.context(format!("{version}'s files are uploaded under {remote}/{version}/, and {head} was not changed")));
+    }
+    ssh(&host, &format!("chmod 644 {} && mv -f {} {}", quote(&part), quote(&part), quote(&head)))?;
+    println!("FEED CHANGED: {version} is {channel}'s release in {host}:{remote}");
 
     // As an app sees it.
-    Ok(Published::seen(version, channel, orbiters_update::net::fetch_release(channel, &key()?)))
+    Ok(Published::seen(&release, channel, orbiters_update::net::fetch_release(channel, &key()?)))
 }
 
 /// `cargo xtask publish --dev`: makes `target/dist/<version>/` the channel's release in the development environment,
@@ -220,6 +307,11 @@ pub fn publish(config: &Config, version: &str, channel: &str, force: bool) -> an
 /// repository's `docker-data/downloads/desktop`). The same files, in the same order, as [`publish`]; copied, not
 /// uploaded. The feed keeps the last [`KEPT`] versions; GitHub keeps them all.
 pub fn publish_dev(config: &Config, version: &str, channel: &str, force: bool) -> anyhow::Result<Published> {
+    publish_dev_expecting(config, version, channel, force, None)
+}
+
+/// [`publish_dev`], with what a release run decided to put out (`expected`) checked again right before the first copy.
+pub fn publish_dev_expecting(config: &Config, version: &str, channel: &str, force: bool, expected: Option<&Expected>) -> anyhow::Result<Published> {
     orbiters_update::set_development(true);
     let dist = crate::target_dir().join("dist").join(version);
     let files = release_files(version);
@@ -230,21 +322,38 @@ pub fn publish_dev(config: &Config, version: &str, channel: &str, force: bool) -
         return Ok(Published(Ok(())));
     };
     let release = made(&dist, &files, version, channel)?;
+    if let Some(expected) = expected {
+        expected.check(&release)?;
+    }
     if !force {
         newer(version, channel, in_folder(&dir.join(orbiters_update::PLATFORM_FOLDER), channel)?.as_ref(), Some(&release))?;
     }
     println!("\n== Copying to the development environment: {}", dir.display());
     let feed = dir.clone();
-    let dir = place_in(&dir, version, channel, &files, &release_file)?;
+    let dir = place_in(&dir, &release, &files, &release_file, force)?;
+    println!("FEED CHANGED: {version} is {channel}'s release in {}", dir.display());
     if channel == orbiters_update::channels::NIGHTLY {
         if let Some(note) = carry_old_installs(&feed, &crate::private_key(config)?)? {
             println!("{note}");
         }
     }
-    for old in prune(&dir, KEPT) {
-        println!("Took {old} out of the feed (GitHub keeps it).");
+    // The nightly installs are held on (the development server's Admin → N4N0): its setup is never taken out (review UP-05).
+    // Not known, nothing is taken out this time.
+    match held_nightly() {
+        Ok(held) => {
+            for old in prune(&dir, KEPT, &held.into_iter().collect::<Vec<_>>()) {
+                println!("Took {old} out of the feed (GitHub keeps it).");
+            }
+        }
+        Err(e) => println!("Nothing was taken out of the feed: which nightly installs are offered could not be read ({e:#})."),
     }
-    Ok(Published::seen(version, channel, orbiters_update::net::fetch_release(channel, &key()?)))
+    Ok(Published::seen(&release, channel, orbiters_update::net::fetch_release(channel, &key()?)))
+}
+
+/// The nightly the feed offers installs now ([`orbiters_update::net::fetch_offered_release`]: the held one while the
+/// website holds them on a version); `None` when the feed has no nightly.
+fn held_nightly() -> anyhow::Result<Option<String>> {
+    none_yet(orbiters_update::net::fetch_offered_release(orbiters_update::channels::NIGHTLY, &key()?)).map(|r| r.map(|r| r.version))
 }
 
 /// `cargo xtask publish --to <folder>`: the feed files of `target/dist/<version>/` written in `folder` as the server's
@@ -260,7 +369,7 @@ pub fn publish_to(folder: &Path, version: &str, channel: &str, force: bool) -> a
         newer(version, channel, in_folder(&folder.join(orbiters_update::PLATFORM_FOLDER), channel)?.as_ref(), Some(&release))?;
     }
     println!("\n== Writing the feed files in {}", folder.display());
-    let dir = place_in(folder, version, channel, &files, &release_file)?;
+    let dir = place_in(folder, &release, &files, &release_file, force)?;
     let back = in_folder(&dir, channel)?.with_context(|| format!("no {channel}.json in {} after writing it", dir.display()))?;
     anyhow::ensure!(back.version == version && back.installer == release.installer, "{} does not name {version}'s setup", dir.join(format!("{channel}.json")).display());
     let setup = dir.join(&back.installer.url);
@@ -323,19 +432,43 @@ fn carry_with(feed: &Path, platform: &str, private_key: &[u8], public: &[u8; 32]
 /// Copies a release's files into a feed folder's platform folder, in the order [`publish`] uploads them: the setup (and
 /// a Mac's disk image), the stable channel's latest name, the archived release file beside the setup, then the release
 /// file. Returns the platform folder.
-fn place_in(feed: &Path, version: &str, channel: &str, files: &Files, release_file: &Path) -> anyhow::Result<std::path::PathBuf> {
-    let place = |from: &Path, to: &Path| -> anyhow::Result<()> {
+///
+/// The head (`<channel>.json`) is compared with what it is right before its rename ([`head_may_move`]), and a version's
+/// setup already there with other bytes is never replaced (review UP-07).
+fn place_in(feed: &Path, release: &Release, files: &Files, release_file: &Path, force: bool) -> anyhow::Result<std::path::PathBuf> {
+    place_with(feed, release, files, release_file, force, &|dir, channel| in_folder(dir, channel))
+}
+
+/// [`place_in`], reading the head with `head` (the tests' own key).
+fn place_with(
+    feed: &Path,
+    release: &Release,
+    files: &Files,
+    release_file: &Path,
+    force: bool,
+    head_of: &dyn Fn(&Path, &str) -> anyhow::Result<Option<Release>>,
+) -> anyhow::Result<std::path::PathBuf> {
+    let (version, channel) = (release.version.as_str(), release.channel.as_str());
+    let staged = |from: &Path, to: &Path| -> anyhow::Result<std::path::PathBuf> {
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let part = to.with_file_name(format!("{}.part", to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        let part = std::path::PathBuf::from(part_name(&to.to_string_lossy()));
         std::fs::copy(from, &part).with_context(|| format!("{} cannot be written", part.display()))?;
+        Ok(part)
+    };
+    let place = |from: &Path, to: &Path| -> anyhow::Result<()> {
+        let part = staged(from, to)?;
         std::fs::rename(&part, to).with_context(|| format!("{} cannot be replaced", to.display()))?;
         Ok(())
     };
     let setup = &files.installer;
     let dir = feed.join(orbiters_update::PLATFORM_FOLDER);
     let versioned = dir.join(version).join(setup.file_name().expect("a file"));
+    if versioned.is_file() {
+        let there = orbiters_update::sha256_file(&versioned)?;
+        anyhow::ensure!(there == release.installer.sha256, "{} is already there with other bytes (SHA-256 {there}): another build of {version} was published; nothing was replaced", versioned.display());
+    }
     place(setup, &versioned)?;
     if let Some(image) = &files.download {
         place(image, &dir.join(version).join(image.file_name().expect("a file")))?;
@@ -344,17 +477,24 @@ fn place_in(feed: &Path, version: &str, channel: &str, files: &Files, release_fi
         place(files.download.as_ref().unwrap_or(setup), &dir.join(&files.latest))?;
     }
     place(release_file, &dir.join(version).join(format!("{channel}.json")))?;
-    place(release_file, &dir.join(format!("{channel}.json")))?;
+    let head = dir.join(format!("{channel}.json"));
+    let part = staged(release_file, &head)?;
+    if let Err(e) = head_of(&dir, channel).and_then(|current| head_may_move(current.as_ref(), release, force)) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e.context(format!("{version}'s files are in {}, and {} was not changed", dir.join(version).display(), head.display())));
+    }
+    std::fs::rename(&part, &head).with_context(|| format!("{} cannot be replaced", head.display()))?;
     Ok(dir)
 }
 
 /// How many versions the development feed keeps.
 const KEPT: usize = 8;
 
-/// Takes out of a feed's `folder` the versions before the newest `keep`, and never one a channel's release file there names:
-/// the files a release put in a version's folder, and the folder once empty. What else is there stays. Those taken out, named;
-/// one that could not be (a download of it under way) is left for the next time.
-fn prune(folder: &Path, keep: usize) -> Vec<String> {
+/// Takes out of a feed's `folder` the versions before the newest `keep`, and never one a channel's release file there names,
+/// nor one of `held` (the nightly installs are held on: review UP-05): the files a release put in a version's folder, its
+/// archived release files first (so no list ever names a version whose setup is gone), and the folder once empty. What
+/// else is there stays. Those taken out, named; one that could not be (a download of it under way) is left for the next time.
+fn prune(folder: &Path, keep: usize, held: &[String]) -> Vec<String> {
     let entries = |dir: &Path| std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // What the release files there name. One that cannot be read may name any: nothing is taken out.
@@ -373,6 +513,7 @@ fn prune(folder: &Path, keep: usize) -> Vec<String> {
             }
         }
     }
+    named.extend(held.iter().cloned());
     prune_versions(folder, keep, &named).into_iter().map(|p| name(&p)).collect()
 }
 
@@ -388,6 +529,12 @@ fn prune_versions(folder: &Path, keep: usize, named: &[String]) -> Vec<std::path
     for (version, dir) in versions.into_iter().skip(keep) {
         let version = version.to_string();
         if named.contains(&version) {
+            continue;
+        }
+        // The archived release files first: the website lists (and may hold installs on) a version by its release file, and
+        // one left without its setup was offered as a 404 (review UP-05).
+        let archived = orbiters_update::channels::CHANNELS.map(|channel| format!("{channel}.json"));
+        if archived.iter().any(|file| std::fs::remove_file(dir.join(file)).is_err() && dir.join(file).exists()) {
             continue;
         }
         for file in [format!("OrbitersSetup-{version}.exe"), orbiters_update::mac_archive_name(&version), orbiters_update::mac_disk_image_name(&version)] {
@@ -432,7 +579,15 @@ pub const GITHUB_REPO: &str = "Orbiters-cc/Orbiters-N4N0";
 
 /// The GitHub release of `version`: its tag (pushed already) with `target/dist/<version>/`'s setup attached, through
 /// GitHub's CLI (`gh`, signed in). For a version released there already, its setup is replaced.
+///
+/// Windows' "not code-signed" warning is said when the setup itself carries no Authenticode signature (review UP-14: a
+/// setup built `--unsigned` beside the tests and released without the flag lost it); `unsigned` counts on a Mac only.
 pub fn github(version: &str, notes: &str, unsigned: bool) -> anyhow::Result<()> {
+    github_expecting(version, notes, unsigned, None)
+}
+
+/// [`github`], with what a release run decided to put out (`expected`) checked again before anything is attached.
+pub fn github_expecting(version: &str, notes: &str, unsigned: bool, expected: Option<&Expected>) -> anyhow::Result<()> {
     let tag = format!("desktop-v{version}");
     let assets: Vec<std::path::PathBuf> =
         if cfg!(target_os = "macos") { crate::macos::release_assets(version) } else { vec![crate::target_dir().join("dist").join(version).join(format!("OrbitersSetup-{version}.exe"))] };
@@ -447,6 +602,13 @@ pub fn github(version: &str, notes: &str, unsigned: bool) -> anyhow::Result<()> 
         Some(release) => Some(release),
         None => in_folder(&folder, orbiters_update::STABLE)?,
     };
+    if let Some(expected) = expected {
+        let release = release.as_ref().context("no release file beside the setup, and this release checked one")?;
+        expected.check(release)?;
+        let installer = release_files(version).installer;
+        anyhow::ensure!(orbiters_update::sha256_file(&installer)? == expected.sha256, "{} is not the setup this release checked: nothing was attached", installer.display());
+    }
+    let unsigned = if cfg!(windows) { !crate::pe::signed(&std::fs::read(&setup).with_context(|| setup.display().to_string())?)? } else { unsigned };
     if let Some(release) = release {
         let tagged = output(Command::new("git").current_dir(crate::root()).args(["ls-remote", "origin", &format!("refs/tags/{tag}"), &format!("refs/tags/{tag}^{{}}")]))?;
         let tagged = tagged.lines().filter_map(|l| l.split_whitespace().next()).next_back();
@@ -485,7 +647,7 @@ pub fn github(version: &str, notes: &str, unsigned: bool) -> anyhow::Result<()> 
 
 /// Copies `local` to `remote` through `<remote>.part`, checked against `sha256` there when given, then renamed.
 pub(crate) fn upload(host: &str, local: &Path, remote: &str, sha256: Option<&str>) -> anyhow::Result<()> {
-    let part = format!("{remote}.part");
+    let part = part_name(remote);
     run(Command::new("scp").args(["-q", "-o", "BatchMode=yes"]).arg(local).arg(format!("{host}:{part}")))?;
     if let Some(expected) = sha256 {
         let line = output(Command::new("ssh").args(["-o", "BatchMode=yes", host, &format!("sha256sum {}", quote(&part))]))?;
@@ -633,9 +795,12 @@ mod tests {
         assert!(in_folder(&dir, "stable").is_err());
         let _ = std::fs::remove_dir_all(&dir);
         // What was put out and is not what is served is the command's failure.
-        assert!(Published::seen("0.3.10-dev.7", "stable", Ok(release("0.3.10-dev.7", "c"))).served().is_ok());
-        assert!(Published::seen("0.3.10-dev.7", "stable", Ok(out)).served().is_err());
-        assert!(Published::seen("0.3.10-dev.7", "stable", Err(anyhow::anyhow!("refused"))).served().is_err());
+        let ours = release("0.3.10-dev.7", "c");
+        assert!(Published::seen(&ours, "stable", Ok(release("0.3.10-dev.7", "c"))).served().is_ok());
+        assert!(Published::seen(&ours, "stable", Ok(out)).served().is_err());
+        assert!(Published::seen(&ours, "stable", Err(anyhow::anyhow!("refused"))).served().is_err());
+        // Review UP-07: the version served back is another build of it (another setup): not what was put out.
+        assert!(Published::seen(&ours, "stable", Ok(release("0.3.10-dev.7", "d"))).served().is_err());
     }
 
     /// PRJ-54: the newest eight stay, and what a release file names; an older version's own files go, anything else stays.
@@ -662,11 +827,155 @@ mod tests {
         assert!(dir.join("0.3.10-dev.2/somebody's.txt").is_file() && dir.join("OrbitersSetup.exe").is_file() && dir.join("macos/0.3.9").is_dir());
         // The channel policy is no release file: it never stops the pruning (the development feed has one from now on).
         std::fs::write(dir.join("channels.json"), b"{}").unwrap();
-        assert!(!prune(&dir, 9).is_empty(), "channels.json is not read as a release");
+        assert!(!prune(&dir, 9, &[]).is_empty(), "channels.json is not read as a release");
         // A release file that cannot be read may name any of them.
         std::fs::write(dir.join("nightly.json"), b"{}").unwrap();
-        assert!(prune(&dir, 1).is_empty());
+        assert!(prune(&dir, 1, &[]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review UP-05: installs held on .1 while .2 to .10 come out. The held version keeps its setup and its archived release
+    /// file whatever its age, and an older version goes whole: its archived release file with its setup (the website lists
+    /// a version by that file, and one without its setup was offered as a 404), the folder with them.
+    #[test]
+    fn the_held_nightly_keeps_its_setup_and_a_pruned_version_leaves_no_release_file() {
+        let dir = std::env::temp_dir().join(format!("xtask-prune-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let publish = |n: u32| {
+            let version = format!("0.3.14-nightly.{n}");
+            std::fs::create_dir_all(dir.join(&version)).unwrap();
+            std::fs::write(dir.join(&version).join(format!("OrbitersSetup-{version}.exe")), b"x").unwrap();
+            std::fs::write(dir.join(&version).join("nightly.json"), b"{}").unwrap();
+        };
+        let held = vec!["0.3.14-nightly.1".to_string()];
+        for n in 1..=10 {
+            publish(n);
+            // The newest is what the head names, as `publish --dev` leaves it.
+            prune_versions(&dir, KEPT, &[&[format!("0.3.14-nightly.{n}")][..], &held].concat());
+        }
+        let has = |n: u32, file: &str| dir.join(format!("0.3.14-nightly.{n}")).join(file).exists();
+        assert!(has(1, "OrbitersSetup-0.3.14-nightly.1.exe") && has(1, "nightly.json"), "the held version is whole");
+        assert!(!dir.join("0.3.14-nightly.2").exists(), "the oldest unheld version went whole, its release file too");
+        for n in 3..=10 {
+            assert!(has(n, &format!("OrbitersSetup-0.3.14-nightly.{n}.exe")) && has(n, "nightly.json"), "{n} is among the newest eight");
+        }
+        // Back to automatic: the held one goes at the next publish like any other.
+        publish(11);
+        prune_versions(&dir, KEPT, &["0.3.14-nightly.11".to_string()]);
+        assert!(!dir.join("0.3.14-nightly.1").exists() && !dir.join("0.3.14-nightly.3").exists());
+        // An archived release file left without its setup by an older run is taken out with what is left.
+        std::fs::create_dir_all(dir.join("0.3.13-nightly.70")).unwrap();
+        std::fs::write(dir.join("0.3.13-nightly.70").join("nightly.json"), b"{}").unwrap();
+        prune_versions(&dir, KEPT, &[]);
+        assert!(!dir.join("0.3.13-nightly.70").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn signed_release(channel: &str, version: &str, sha256: &str) -> Release {
+        Release { channel: channel.into(), commit: "d22079be6a3892a204ff4faba98fda5a58001721".into(), ..release(version, sha256) }
+    }
+
+    /// Review UP-07: the head never goes back to an older version, nor to another build of its own version, whatever the
+    /// check before the uploads said; the same build again (a cut upload) and a newer one move it; `--force` puts an older
+    /// version out on purpose and still never other bytes for a version.
+    #[test]
+    fn the_head_moves_only_forward_and_only_to_the_same_bytes() {
+        let head = signed_release("nightly", "0.3.14-nightly.65", "a");
+        let ours = |version: &str, sha: &str| signed_release("nightly", version, sha);
+        head_may_move(None, &ours("0.3.14-nightly.64", "b"), false).unwrap();
+        head_may_move(Some(&head), &ours("0.3.14-nightly.66", "b"), false).unwrap();
+        head_may_move(Some(&head), &ours("0.3.14-nightly.65", "a"), false).unwrap();
+        let older = head_may_move(Some(&head), &ours("0.3.14-nightly.64", "b"), false).expect_err("an older head");
+        assert!(format!("{older:#}").contains("moved to 0.3.14-nightly.65"), "{older:#}");
+        assert!(head_may_move(Some(&head), &ours("0.3.14-nightly.65", "b"), false).is_err(), "another build of the same version");
+        head_may_move(Some(&head), &ours("0.3.14-nightly.64", "b"), true).unwrap();
+        assert!(head_may_move(Some(&head), &ours("0.3.14-nightly.65", "b"), true).is_err(), "forced: still never other bytes");
+        // Each upload has a temporary name of its own.
+        assert_ne!(part_name("/feed/nightly.json"), part_name("/feed/nightly.json"));
+        assert!(part_name("/feed/nightly.json").starts_with("/feed/nightly.json.part-"));
+    }
+
+    /// Review UP-07 on a feed folder: .65 landed while .64 was being copied; .64's copy leaves the head on .65 and no
+    /// temporary file behind; .66 moves it; another build of a version already there is refused before anything is written;
+    /// a head that cannot be read is not replaced.
+    #[test]
+    fn a_slower_older_publish_never_takes_the_head_back() {
+        let (private, public) = orbiters_update::generate_key().unwrap();
+        let feed = std::env::temp_dir().join(format!("xtask-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&feed);
+        let dir = feed.join(orbiters_update::PLATFORM_FOLDER);
+        std::fs::create_dir_all(&dir).unwrap();
+        let built = feed.join("built");
+        std::fs::create_dir_all(&built).unwrap();
+        let candidate = |version: &str, bytes: &[u8]| {
+            let setup = built.join(format!("OrbitersSetup-{version}.exe"));
+            std::fs::write(&setup, bytes).unwrap();
+            let installer = orbiters_update::Artifact { url: format!("{version}/OrbitersSetup-{version}.exe"), sha256: orbiters_update::sha256_file(&setup).unwrap(), size: bytes.len() as u64 };
+            let release = Release { installer, ..signed_release("nightly", version, "") };
+            let file = built.join(format!("{version}.json"));
+            std::fs::write(&file, serde_json::to_vec_pretty(&SignedRelease::sign(&release, &private).unwrap()).unwrap()).unwrap();
+            (release, Files { installer: setup, download: None, latest: "OrbitersSetup.exe".into() }, file)
+        };
+        let head_of = |dir: &Path, channel: &str| -> anyhow::Result<Option<Release>> {
+            match std::fs::read(dir.join(format!("{channel}.json"))) {
+                Ok(bytes) => SignedRelease::open(&bytes, &public, channel).map(Some),
+                Err(_) => Ok(None),
+            }
+        };
+        let head = || std::fs::read(dir.join("nightly.json")).unwrap();
+        let parts = || walk(&feed).into_iter().filter(|p| p.to_string_lossy().contains(".part-")).collect::<Vec<_>>();
+        let (r65, f65, j65) = candidate("0.3.14-nightly.65", b"sixty-five");
+        place_with(&feed, &r65, &f65, &j65, false, &head_of).unwrap();
+        assert_eq!(head(), std::fs::read(&j65).unwrap());
+        // .64, slower, lands after .65.
+        let (r64, f64_, j64) = candidate("0.3.14-nightly.64", b"sixty-four");
+        let refused = place_with(&feed, &r64, &f64_, &j64, false, &head_of).expect_err("an older head");
+        assert!(format!("{refused:#}").contains("moved to 0.3.14-nightly.65"), "{refused:#}");
+        assert_eq!(head(), std::fs::read(&j65).unwrap(), "the head is still .65");
+        assert!(parts().is_empty(), "no temporary file left: {:?}", parts());
+        // The same .65 again (a cut copy) and a newer .66 move it.
+        place_with(&feed, &r65, &f65, &j65, false, &head_of).unwrap();
+        let (r66, f66, j66) = candidate("0.3.14-nightly.66", b"sixty-six");
+        place_with(&feed, &r66, &f66, &j66, false, &head_of).unwrap();
+        let head66 = std::fs::read(&j66).unwrap();
+        assert_eq!(head(), head66);
+        // Another build of .66 (other bytes): refused before anything is written, its setup left as it was.
+        let (r66b, f66b, j66b) = candidate("0.3.14-nightly.66", b"another sixty-six");
+        let refused = place_with(&feed, &r66b, &f66b, &j66b, false, &head_of).expect_err("another build of the same version");
+        assert!(format!("{refused:#}").contains("other bytes"), "{refused:#}");
+        assert_eq!(std::fs::read(dir.join("0.3.14-nightly.66").join("OrbitersSetup-0.3.14-nightly.66.exe")).unwrap(), b"sixty-six");
+        assert_eq!(head(), head66);
+        // A head that cannot be read (the repository's key does not open these) is not replaced.
+        let (r67, f67, j67) = candidate("0.3.14-nightly.67", b"sixty-seven");
+        assert!(place_in(&feed, &r67, &f67, &j67, false).is_err());
+        assert_eq!(head(), head66);
+        assert!(parts().is_empty(), "no temporary file left: {:?}", parts());
+        let _ = std::fs::remove_dir_all(&feed);
+    }
+
+    fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    /// Review UP-04: what a release decided to put out is checked again before the upload; another build written into
+    /// `dist/<version>/` meanwhile (same version, another commit or other bytes) is refused.
+    #[test]
+    fn a_dist_changed_after_the_release_chose_it_is_refused() {
+        let chosen = signed_release("nightly", "0.3.14-nightly.65", "a");
+        let expected = Expected { commit: chosen.commit.clone(), sha256: "a".into() };
+        expected.check(&chosen).unwrap();
+        let other_commit = Release { commit: "0ac5616c0e2d18103c5890a9b595ce234bfbe6be".into(), ..chosen.clone() };
+        assert!(format!("{:#}", expected.check(&other_commit).unwrap_err()).contains("nothing was uploaded"));
+        assert!(expected.check(&signed_release("nightly", "0.3.14-nightly.65", "b")).is_err(), "other bytes");
     }
 
     /// Review CH-07: `--force` skips the ordering only; a nightly never goes out on stable (an old install would take it).

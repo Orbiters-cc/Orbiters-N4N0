@@ -654,6 +654,18 @@ impl Painter {
     }
     pub fn busy(&self) -> bool { let s = self.shared.0.locked(); s.working || s.audit.is_some() || s.request.is_some() || s.frame.is_some() || !s.parts.is_empty() || !s.part_frames.is_empty() || !s.garbage.is_empty() }
 }
+#[cfg(test)]
+impl Painter {
+    /// Tests: the next page painted waits once finished, before it is handed over: `ready` is told, then it waits for `go` (None: no longer).
+    pub(super) fn gate_publish(&self, gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>) {
+        self.shared.0.lock().unwrap().publish_gate = gate;
+    }
+    /// Tests: whether the worker paints something now or has something to paint.
+    pub(super) fn painting(&self) -> bool {
+        let s = self.shared.0.lock().unwrap();
+        s.working || s.request.is_some()
+    }
+}
 impl Drop for Painter {
     fn drop(&mut self) { self.shared.0.locked().stop = true; self.shared.1.notify_one(); }
 }

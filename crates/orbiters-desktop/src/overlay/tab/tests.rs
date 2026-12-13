@@ -234,3 +234,24 @@ fn steamvr_s_keyboard_events_are_keys() {
     assert!(k.event(&vr::Event::keyboard_event(vr::event::KEYBOARD_CLOSED, ""), &mut out));
     assert_eq!(k.follow(false), None, "SteamVR closed it: nothing to ask");
 }
+
+/// Review of nightly.64, R4: the tab's background could not be made (its helper crashed, no device for a moment): it is asked for again a while later
+/// at the same look, not only once the look changes. In tests no helper can start, so every picture fails at once.
+#[test]
+fn a_background_that_could_not_be_made_is_asked_for_again_later() {
+    let snap = crate::screenshot::idle_snapshot(&Settings::default(), &[]);
+    let mut backdrop = Backdrop::default();
+    backdrop.want(&snap, Instant::now());
+    assert!(backdrop.coming.is_some(), "asked for");
+    let began = Instant::now();
+    while backdrop.coming.is_some() {
+        assert!(backdrop.take().is_none());
+        assert!(began.elapsed() < Duration::from_secs(10), "no answer");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let failed = backdrop.failed_at.expect("its failure kept");
+    backdrop.want(&snap, failed + Duration::from_secs(1));
+    assert!(backdrop.coming.is_none(), "not again at once");
+    backdrop.want(&snap, failed + RETRY);
+    assert!(backdrop.coming.is_some(), "asked for again once its time has gone by");
+}

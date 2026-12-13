@@ -929,6 +929,9 @@ struct Request {
     handoff: Option<crate::handoff::Handoff>,
     /// A `multipart/form-data` body (`/file/image`), sent with the session's cookie.
     form: Option<Form>,
+    /// When whoever asked stops waiting (the operation's deadline): the connection, the answer and its body are given up
+    /// then, never left running past it on the client's lock (Astra 1214 SOC-04).
+    deadline: Option<Instant>,
 }
 /// What lets one write out: asked once, when its request is made and about to be handed to the network, with nothing left to
 /// wait for; what it gives is held until VRChat answered (or the connection ended). `None`: it does not go (verify4 F13).
@@ -1061,14 +1064,46 @@ trait Transport: Send + Sync {
     }
 }
 struct Http(ureq::Agent);
+/// An API answer's own longest wait (the agent's), shortened to what is left of a request's deadline.
+const ANSWER_MOST: Duration = Duration::from_secs(30);
 impl Transport for Http {
     fn send(&self, r: Request) -> Result<Response> {
+        let deadline = r.deadline;
+        // No deadline: the agent's own limits, as before.
+        let budget = match deadline {
+            Some(d) => {
+                let left = d.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(Error::DeadlineExceeded);
+                }
+                Some(left.min(ANSWER_MOST))
+            }
+            None => None,
+        };
+        // Past the asker's deadline, whatever went wrong (a timeout, a body cut short) is that deadline.
+        self.send_within(r, budget).map_err(|e| if deadline.is_some_and(|d| Instant::now() >= d) && matches!(e, Error::Unavailable | Error::InvalidResponse) { Error::DeadlineExceeded } else { e })
+    }
+    fn download(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
+        self.download_to(url, to, max, progress)
+    }
+}
+impl Http {
+    /// [`Transport::send`] with at most `budget` for the connection, the answer and its body together (`None`: the agent's).
+    fn send_within(&self, r: Request, budget: Option<Duration>) -> Result<Response> {
+        let own = self.0.config().timeouts().global;
+        let within = match (budget, own) {
+            (Some(b), Some(o)) => Some(b.min(o)),
+            (b, o) => b.or(o),
+        };
         // Redirects are handled explicitly below; neither Basic auth nor cookies follow an untrusted redirect.
         if let Some(form) = r.form {
             let (boundary, body) = form.encode();
             let response = self
                 .0
                 .post(&r.url)
+                .config()
+                .timeout_global(within)
+                .build()
                 .header("Cookie", &r.cookie)
                 .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
                 .send(&body[..])
@@ -1077,7 +1112,7 @@ impl Transport for Http {
         }
         let response = match (r.method, r.upload) {
             ("GET", _) => {
-                let mut q = self.0.get(&r.url);
+                let mut q = self.0.get(&r.url).config().timeout_global(within).build();
                 if !r.cookie.is_empty() {
                     q = q.header("Cookie", &r.cookie);
                 }
@@ -1087,7 +1122,7 @@ impl Transport for Http {
                 q.call()
             }
             ("POST", _) => {
-                let mut post = self.0.post(&r.url).header("Content-Type", "application/json");
+                let mut post = self.0.post(&r.url).config().timeout_global(within).build().header("Content-Type", "application/json");
                 if !r.cookie.is_empty() {
                     post = post.header("Cookie", &r.cookie);
                 }
@@ -1108,20 +1143,15 @@ impl Transport for Http {
                 .header("Content-MD5", &u.md5)
                 .send(&u.bytes[..]),
             ("PUT", None) => match r.body {
-                Some(body) => self.0.put(&r.url).header("Cookie", &r.cookie).header("Content-Type", "application/json").send(body),
-                None => self.0.put(&r.url).header("Cookie", &r.cookie).send_empty(),
+                Some(body) => self.0.put(&r.url).config().timeout_global(within).build().header("Cookie", &r.cookie).header("Content-Type", "application/json").send(body),
+                None => self.0.put(&r.url).config().timeout_global(within).build().header("Cookie", &r.cookie).send_empty(),
             },
-            ("DELETE", _) => self.0.delete(&r.url).header("Cookie", &r.cookie).call(),
+            ("DELETE", _) => self.0.delete(&r.url).config().timeout_global(within).build().header("Cookie", &r.cookie).call(),
             _ => return Err(Error::InvalidResponse),
         }
         .map_err(|_| Error::Unavailable)?;
         Self::answer(response)
     }
-    fn download(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
-        self.download_to(url, to, max, progress)
-    }
-}
-impl Http {
     fn download_to(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
         builds::http_download(&self.0, url, to, max, progress)
     }
@@ -1681,7 +1711,7 @@ impl Client {
         self.pace("auth")?;
         let cookie = self.cookies.header();
         self.permitted()?;
-        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie, basic: None, body: None, upload: None, handoff: None, form: None })?;
+        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie, basic: None, body: None, upload: None, handoff: None, form: None, deadline: self.operation.map(|o| o.deadline) })?;
         if r.status == 429 {
             return Err(self.back_off(&r));
         }
@@ -1812,7 +1842,7 @@ impl Client {
             return Err(Error::Disabled);
         }
         let called_off = || handoff.as_ref().is_some_and(|h| h.refused());
-        let request = Request { method, url, cookie, basic, body, upload: None, handoff: handoff.clone(), form };
+        let request = Request { method, url, cookie, basic, body, upload: None, handoff: handoff.clone(), form, deadline: self.operation.map(|o| o.deadline) };
         // The last thing before it is the network's: nothing is waited for between, and what is given is held meanwhile.
         let held = match leave {
             Some(leave) => Some(leave().ok_or(Error::Disabled)?),
@@ -2079,7 +2109,7 @@ impl Client {
         // One look, apart from this client's own session (which stays as it is until the given one is taken).
         self.pace("auth")?;
         self.permitted()?;
-        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie: cookies.header(), basic: None, body: None, upload: None, handoff: None, form: None })?;
+        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie: cookies.header(), basic: None, body: None, upload: None, handoff: None, form: None, deadline: self.operation.map(|o| o.deadline) })?;
         if r.status == 429 {
             return Err(self.back_off(&r));
         }
@@ -2147,7 +2177,7 @@ impl Client {
         if cookie.is_empty() {
             return Told::Nothing;
         }
-        let asked = self.pace("auth").and_then(|()| self.transport.send(Request { method: "PUT", url: format!("{BASE}/logout"), cookie, basic: None, body: None, upload: None, handoff: None, form: None }));
+        let asked = self.pace("auth").and_then(|()| self.transport.send(Request { method: "PUT", url: format!("{BASE}/logout"), cookie, basic: None, body: None, upload: None, handoff: None, form: None, deadline: None }));
         match asked {
             Err(e) => Told::Failed(e),
             Ok(r) if r.status == 429 => Told::Failed(self.back_off(&r)),
@@ -2751,7 +2781,7 @@ fn put_part(client: &ClientLock, url: &str, part: &Part) -> Result<()> {
         (c.transport.clone(), c.allowed.clone())
     };
     let upload = Upload { mime: part.mime, md5: part.md5.clone(), bytes: part.bytes.to_vec() };
-    let r = transport.send(Request { method: "PUT", url: url.into(), cookie: String::new(), basic: None, body: None, upload: Some(upload), handoff: None, form: None })?;
+    let r = transport.send(Request { method: "PUT", url: url.into(), cookie: String::new(), basic: None, body: None, upload: Some(upload), handoff: None, form: None, deadline: None })?;
     if !gate.allowed() {
         return Err(Error::Disabled);
     }
@@ -3127,6 +3157,38 @@ pub(crate) mod tests {
         drop(held);
         assert!(source.personal_until("usr_test", || true, Instant::now() + Duration::from_secs(30), |c| c.world_instances("wrld_test")).is_ok());
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+    /// Astra 1214 SOC-04: a request already on the wire is given up at its asker's deadline (a server that takes the
+    /// connection and never answers, or stops halfway through the body), not at the agent's own 30 s, and says "deadline".
+    #[test]
+    fn a_request_on_the_wire_is_given_up_at_its_deadline() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for (i, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                // The first never answers; the second sends its head and half of its body.
+                if i == 1 {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"a\":");
+                }
+                held.push(stream);
+            }
+        });
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(Duration::from_secs(30))).build().new_agent();
+        let http = Http(agent);
+        for _ in 0..2 {
+            let started = Instant::now();
+            let r = Request { method: "GET", url: format!("http://{at}/x"), cookie: String::new(), basic: None, body: None, upload: None, handoff: None, form: None, deadline: Some(Instant::now() + Duration::from_millis(400)) };
+            assert_eq!(http.send(r).map(|_| ()), Err(Error::DeadlineExceeded));
+            assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        }
+        // Past its deadline already: nothing is opened.
+        let r = Request { method: "GET", url: format!("http://{at}/x"), cookie: String::new(), basic: None, body: None, upload: None, handoff: None, form: None, deadline: Some(Instant::now()) };
+        assert_eq!(http.send(r).map(|_| ()), Err(Error::DeadlineExceeded));
     }
 
 

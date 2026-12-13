@@ -14,16 +14,45 @@ use crate::presence_history::Interval;
 const CENSORED: i64 = 120;
 /// Recent weeks count more: a start or an hour seen this long ago counts half.
 pub const HALF_LIFE_DAYS: f64 = 45.0;
-/// Offline hours a slot needs before its own rate counts as much as the friend's overall one.
-const SLOT_PRIOR_HOURS: f64 = 4.0;
 /// The overall rate's own prior: half a start in 25 offline hours.
 const FRIEND_PRIOR: (f64, f64) = (0.5, 25.0);
 /// Slots of a week (hours).
 const SLOTS: usize = 168;
 
+/// How a habit turns what was seen into a rate. [`Params::DEFAULT`] is what the app says; [`Params::OLD`] the first model,
+/// kept to be measured against (`examples/online_soon_eval.rs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Params {
+    /// Offline hours an hour of the week needs before its own rate counts as much as its prior.
+    pub slot_prior_hours: f64,
+    /// The prior of an hour of the week: `Some(h)`, the same hour of every day of the week (a daily habit is seen seven
+    /// times a week), itself drawn toward the friend's overall rate with `h` hours; `None`, the overall rate (the first
+    /// model: a friend who starts at 19:00 every day had each weekday's 19:00 learnt alone, from ten weeks, and said 21 %
+    /// where 85 % came).
+    pub hour_prior_hours: Option<f64>,
+    /// What each neighbouring hour shares (habits drift by an hour).
+    pub neighbour: f64,
+    /// Neighbours share their rates (`true`) or their counts (the first model: the many offline hours just before a
+    /// habitual start diluted the start's hour).
+    pub smooth_rates: bool,
+}
+
+impl Params {
+    /// The first model (batch 1214 Part C before its recalibration).
+    pub const OLD: Params = Params { slot_prior_hours: 4.0, hour_prior_hours: None, neighbour: 0.2, smooth_rates: false };
+    /// Chosen on the last 60 days of three tools' real history held out from it (277 friends, 174,000 cases a horizon,
+    /// `examples/online_soon_eval.rs`): within 1 h skill +0.130 (first model +0.118), AUROC 0.902, calibration error 0.29
+    /// points (0.52), its top hundredth said 39 % where 40 % came (first model: 28 % for 39 %); within 3 h skill +0.271,
+    /// error 0.70 points (1.51), top hundredth 76 % for 78 % (60 % for 76 %). Nearly all of it is the hour-of-day prior.
+    pub const DEFAULT: Params = Params { slot_prior_hours: 4.0, hour_prior_hours: Some(4.0), neighbour: 0.1, smooth_rates: true };
+}
+
 /// What a friend's history says of when they begin playing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Habit {
+    params: Params,
+    /// The rate of each hour of the day (all days of the week together), drawn toward [`Habit::base`].
+    hour_rate: Vec<f64>,
     /// Weighted starts and weighted offline hours seen, by local hour of the week (Monday 00:00 is 0).
     starts: Vec<f64>,
     offline_hours: Vec<f64>,
@@ -54,7 +83,12 @@ fn weight(age_secs: i64) -> f64 {
 /// Learns a friend's habit from their `online` sessions and the time they were `observed` (online or seen offline), both
 /// merged and sorted, as of `now`; `offset` gives the computer's UTC offset at a time (seconds).
 pub fn learn(online: &[Interval], observed: &[Interval], now: i64, offset: &dyn Fn(i64) -> i32) -> Habit {
-    let mut h = Habit { starts: vec![0.0; SLOTS], offline_hours: vec![0.0; SLOTS], base: 0.0, starts_seen: 0, starts_90d: 0, days_seen: 0, last_end: None, online_now: false };
+    learn_with(online, observed, now, offset, Params::DEFAULT)
+}
+
+/// [`learn`] with other [`Params`].
+pub fn learn_with(online: &[Interval], observed: &[Interval], now: i64, offset: &dyn Fn(i64) -> i32, params: Params) -> Habit {
+    let mut h = Habit { params, hour_rate: Vec::new(), starts: vec![0.0; SLOTS], offline_hours: vec![0.0; SLOTS], base: 0.0, starts_seen: 0, starts_90d: 0, days_seen: 0, last_end: None, online_now: false };
     // Offline seen: observed minus online, before now, cut at local hour boundaries.
     let offline = crate::presence_history::subtract_intervals(&crate::presence_history::clip_intervals(observed, 0, now), online);
     let mut days = std::collections::HashSet::new();
@@ -94,6 +128,7 @@ pub fn learn(online: &[Interval], observed: &[Interval], now: i64, offset: &dyn 
         }
     }
     h.base = (f_start + FRIEND_PRIOR.0) / (f_off + FRIEND_PRIOR.1);
+    h.hour_rate = h.hour_rates();
     if let Some(last) = online.iter().filter(|s| s.start < now).last() {
         let known_to = observed.iter().map(|o| o.end).max().unwrap_or(last.end).min(now);
         if last.end >= known_to {
@@ -106,13 +141,43 @@ pub fn learn(online: &[Interval], observed: &[Interval], now: i64, offset: &dyn 
 }
 
 impl Habit {
-    /// The rate of starts per offline hour in local hour-of-week `s`, its neighbours sharing a fifth each, drawn toward
-    /// the friend's own rate where little was seen.
+    /// The same habit seen through other [`Params`] (what was learnt is kept: an evaluation learns once).
+    pub fn with_params(&self, params: Params) -> Habit {
+        let mut h = Habit { params, ..self.clone() };
+        h.hour_rate = h.hour_rates();
+        h
+    }
+
+    fn hour_rates(&self) -> Vec<f64> {
+        (0..24)
+            .map(|k| match self.params.hour_prior_hours {
+                Some(prior) => {
+                    let (starts, hours) = (0..7).fold((0.0, 0.0), |(s, o), d| (s + self.starts[d * 24 + k], o + self.offline_hours[d * 24 + k]));
+                    (starts + prior * self.base) / (hours + prior)
+                }
+                None => self.base,
+            })
+            .collect()
+    }
+
+    /// The rate of starts per offline hour in local hour-of-week `s` alone, drawn toward its prior where little was seen.
+    fn own_rate(&self, s: usize) -> f64 {
+        let p = self.params.slot_prior_hours;
+        (self.starts[s] + p * self.hour_rate[s % 24]) / (self.offline_hours[s] + p)
+    }
+
+    /// The rate of starts per offline hour in local hour-of-week `s`, its neighbours sharing [`Params::neighbour`] each.
     fn rate(&self, s: usize) -> f64 {
         let at = |k: isize| ((s as isize + k).rem_euclid(SLOTS as isize)) as usize;
-        let starts = 0.2 * self.starts[at(-1)] + 0.6 * self.starts[s] + 0.2 * self.starts[at(1)];
-        let hours = 0.2 * self.offline_hours[at(-1)] + 0.6 * self.offline_hours[s] + 0.2 * self.offline_hours[at(1)];
-        (starts + SLOT_PRIOR_HOURS * self.base) / (hours + SLOT_PRIOR_HOURS)
+        let n = self.params.neighbour;
+        if self.params.smooth_rates {
+            n * self.own_rate(at(-1)) + (1.0 - 2.0 * n) * self.own_rate(s) + n * self.own_rate(at(1))
+        } else {
+            let starts = n * self.starts[at(-1)] + (1.0 - 2.0 * n) * self.starts[s] + n * self.starts[at(1)];
+            let hours = n * self.offline_hours[at(-1)] + (1.0 - 2.0 * n) * self.offline_hours[s] + n * self.offline_hours[at(1)];
+            let p = self.params.slot_prior_hours;
+            (starts + p * self.hour_rate[s % 24]) / (hours + p)
+        }
     }
 
     /// The chance they begin playing within `horizon` seconds after `now`, if offline now.
@@ -186,8 +251,8 @@ mod tests {
         assert_eq!(h.starts_seen, 56, "every evening began while watched");
         let evening = h.chance(now + 19 * 3600, 2 * 3600, &UTC);
         let morning = h.chance(now + 8 * 3600, 2 * 3600, &UTC);
-        // Starts on the hour they begin: that hour has hardly any offline time, so its rate is drawn toward the friend's own
-        // ([`SLOT_PRIOR_HOURS`]); the chance stays a likelihood, measured for calibration on real history.
+        // Starts on the hour they begin: that hour has hardly any offline time, so its rate is drawn toward its prior
+        // ([`Params::slot_prior_hours`]); the chance stays a likelihood, measured for calibration on real history.
         assert!(evening > 0.5, "{evening}");
         assert!(morning < 0.1, "{morning}");
         assert_eq!(evidence(&h), "some", "56 days seen: \"much\" takes 60");
@@ -213,6 +278,28 @@ mod tests {
         let h = learn(&online, &observed, now, &UTC);
         assert!(!h.online_now);
         assert_eq!(h.last_end, Some(now - 86_400 + 23 * 3600));
+    }
+
+    /// Batch 1214 review: a friend who starts at 19:10 on six days out of seven, asked at 18:52, came online within the
+    /// hour six times out of seven; the first model said 21 % for such a friend (each weekday's 19:00 learnt alone, drawn
+    /// toward the friend's overall rate, the offline hour before the start diluting it).
+    #[test]
+    fn a_friend_who_starts_at_the_same_hour_nearly_every_day_is_said_likely_then() {
+        let start = MONDAY;
+        let weeks = 10;
+        let online: Vec<Interval> = (0..weeks * 7)
+            .filter(|d| d % 7 != 3)
+            .map(|d| iv(start + d * 86_400 + 19 * 3600 + 600, start + d * 86_400 + 21 * 3600 + 1800))
+            .collect();
+        let now = start + weeks * 7 * 86_400 + 18 * 3600 + 52 * 60;
+        let observed = [iv(start, now)];
+        let new = learn(&online, &observed, now, &UTC).chance(now, 3600, &UTC);
+        let old = learn_with(&online, &observed, now, &UTC, Params::OLD).chance(now, 3600, &UTC);
+        assert!(new >= 0.6, "said {new:.2} where 6 in 7 came");
+        assert!(old < 0.4, "the first model: {old:.2}");
+        // And not at another hour of the same days.
+        let noon = learn(&online, &observed, now, &UTC).chance(now - 7 * 3600, 3600, &UTC);
+        assert!(noon < 0.05, "{noon}");
     }
 
     #[test]

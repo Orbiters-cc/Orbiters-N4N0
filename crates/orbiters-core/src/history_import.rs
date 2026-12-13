@@ -36,11 +36,6 @@ pub const GREW_NOTABLY: f64 = 1.25;
 /// Free space kept on the history's drive beyond what an import may write (AGENTS.md: never fill a disk).
 pub const KEEP_FREE: u64 = 1 << 30;
 
-/// A recorder's bit in a row's `source_mask`.
-pub fn bit(src: Source) -> i64 {
-    1 << src as i64
-}
-
 fn mh_source(src: Source) -> mh::Source {
     match src {
         Source::Vrcx => mh::Source::Vrcx,
@@ -198,6 +193,7 @@ pub fn to_offer(conn: &Connection, src: Source, bytes: u64) -> bool {
 }
 
 /// One kind of row to write, in the order an import writes them (its count done is kept: a stopped import resumes).
+#[derive(Debug)]
 enum Row {
     Stay(mh::Stay),
     Met(mh::Met),
@@ -245,32 +241,35 @@ fn read(db: &Connection, src: Source, account: &str, now: i64) -> Read {
     Read { presence, rows }
 }
 
-fn put(tx: &rusqlite::Transaction<'_>, row: &Row, b: i64, src: Source) -> rusqlite::Result<()> {
-    // A second recorder's copy of a row sets its bit; a name a first copy lacked is filled in.
+fn put(tx: &rusqlite::Transaction<'_>, row: &Row, src: Source) -> rusqlite::Result<()> {
+    // The recorder's own row of the thing: a later read of it corrects it (a length learnt since, a name), and never
+    // touches another recorder's row. A read that knows less (no length, no name) keeps what an earlier one knew; a video's
+    // title and world are always the recorder's own (a store repaired from version 2 had them from another recorder).
+    let s = src as i64;
     match row {
-        Row::Stay(s) => tx.prepare_cached(
-            "INSERT INTO stays (world, start_at, seconds, name, source_mask) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (start_at, world, seconds) DO UPDATE SET source_mask = source_mask | excluded.source_mask, name = CASE WHEN name = '' THEN excluded.name ELSE name END", // i18n: not shown (SQL)
-        )?.execute(params![s.world_id, s.start, s.seconds.unwrap_or(-1), s.world, b]).map(drop),
+        Row::Stay(st) => tx.prepare_cached(
+            "INSERT INTO stays (start_at, world, source, seconds, name, instance) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (start_at, world, source) DO UPDATE SET seconds = CASE WHEN excluded.seconds >= 0 THEN excluded.seconds ELSE seconds END, name = CASE WHEN excluded.name = '' THEN name ELSE excluded.name END, instance = CASE WHEN excluded.instance = '' THEN instance ELSE excluded.instance END", // i18n: not shown (SQL)
+        )?.execute(params![st.start, st.world_id, s, st.seconds.unwrap_or(-1), st.world, st.instance]).map(drop),
         Row::Met(m) => {
             let user = hs::user_idx(tx, &m.user_id)?;
             tx.prepare_cached(
-                "INSERT INTO met (user_idx, start_at, seconds, name, source_mask) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (user_idx, start_at, seconds) DO UPDATE SET source_mask = source_mask | excluded.source_mask, name = CASE WHEN name = '' THEN excluded.name ELSE name END", // i18n: not shown (SQL)
-            )?.execute(params![user, m.start, m.seconds, m.name, b]).map(drop)
+                "INSERT INTO met (user_idx, start_at, source, seconds, name) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (user_idx, start_at, source) DO UPDATE SET seconds = excluded.seconds, name = CASE WHEN excluded.name = '' THEN name ELSE excluded.name END", // i18n: not shown (SQL)
+            )?.execute(params![user, m.start, s, m.seconds, m.name]).map(drop)
         }
         Row::Watched(w) => tx.prepare_cached(
-            "INSERT INTO watched (at, url, title, world, source_mask) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (at, url) DO UPDATE SET source_mask = source_mask | excluded.source_mask, title = CASE WHEN title = '' THEN excluded.title ELSE title END, world = CASE WHEN world = '' THEN excluded.world ELSE world END", // i18n: not shown (SQL)
-        )?.execute(params![w.at, w.url, w.title, w.world, b]).map(drop),
+            "INSERT INTO watched (at, url, source, title, world) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (at, url, source) DO UPDATE SET title = excluded.title, world = excluded.world", // i18n: not shown (SQL)
+        )?.execute(params![w.at, w.url, s, w.title, w.world]).map(drop),
         Row::Wore(w) => tx.prepare_cached(
-            "INSERT INTO worn (avatar, at, seconds, name, source_mask) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (avatar, at) DO UPDATE SET source_mask = source_mask | excluded.source_mask, name = CASE WHEN name = '' THEN excluded.name ELSE name END, seconds = max(seconds, excluded.seconds)", // i18n: not shown (SQL)
-        )?.execute(params![w.avatar_id, w.at, w.seconds.unwrap_or(-1), w.name, b]).map(drop),
+            "INSERT INTO worn (avatar, at, source, seconds, name) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (avatar, at, source) DO UPDATE SET seconds = CASE WHEN excluded.seconds >= 0 THEN excluded.seconds ELSE seconds END, name = CASE WHEN excluded.name = '' THEN name ELSE excluded.name END", // i18n: not shown (SQL)
+        )?.execute(params![w.avatar_id, w.at, s, w.seconds.unwrap_or(-1), w.name]).map(drop),
         Row::Favorite(f) => tx.prepare_cached(
-            "INSERT INTO favorites (world, list, name, source_mask) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (world, list) DO UPDATE SET source_mask = source_mask | excluded.source_mask, name = CASE WHEN name = '' THEN excluded.name ELSE name END", // i18n: not shown (SQL)
-        )?.execute(params![f.world_id, f.list, f.world, b]).map(drop),
+            "INSERT INTO favorites (world, list, source, name) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (world, list, source) DO UPDATE SET name = CASE WHEN excluded.name = '' THEN name ELSE excluded.name END", // i18n: not shown (SQL)
+        )?.execute(params![f.world_id, f.list, s, f.world]).map(drop),
         Row::Place(person, v) => {
             let user = hs::user_idx(tx, person)?;
             tx.prepare_cached(
-                "INSERT INTO places (user_idx, at, together, location, world_name, source_mask) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (user_idx, at, together, location) DO UPDATE SET source_mask = source_mask | excluded.source_mask", // i18n: not shown (SQL)
-            )?.execute(params![user, v.at, v.together, format!("{}:{}", v.place.world_id, v.place.instance_id), v.place.world_name, b]).map(drop)
+                "INSERT INTO places (user_idx, at, together, location, source, world_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (user_idx, at, together, location, source) DO UPDATE SET world_name = CASE WHEN excluded.world_name = '' THEN world_name ELSE excluded.world_name END", // i18n: not shown (SQL)
+            )?.execute(params![user, v.at, v.together, format!("{}:{}", v.place.world_id, v.place.instance_id), s, v.place.world_name]).map(drop)
         }
         Row::Avatar(at, a) => put_avatar(tx, src, 0, *at, a),
         Row::AvatarDetails(a) => put_avatar(tx, src, 1, 0, a),
@@ -403,27 +402,34 @@ pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, no
     if stop.load(Ordering::Relaxed) {
         return Err(Failed::Stopped);
     }
+    let mut got = got;
+    // The rows in an order that depends on their content only (some readers give theirs in a hash map's order), and a
+    // digest of that content with the presence: a stopped run goes on only over the very same rows (Astra #4), else it
+    // starts again (writing a row twice changes nothing).
+    let sig = in_order(&mut got);
     let total = got.rows.len() as u64 + 1;
-    // A run of the same database goes on from where it stopped; another starts again (writing twice changes nothing).
-    let sig = format!("{bytes}|{}", got.rows.len());
     let run_key = format!("import_run:{}", src.key());
     let mut done = hs::meta(conn, &run_key)
         .and_then(|v| v.split_once(' ').filter(|(s, _)| *s == sig).and_then(|(_, d)| d.parse::<usize>().ok()))
         .unwrap_or(0)
         .min(got.rows.len());
     if done == 0 {
-        hs::apply_external(conn, account, src, &got.presence, now).map_err(|_| Failed::Store)?;
+        // Marked as under way before anything is written: an app quit from here on goes on by itself at the next start,
+        // and the background pass leaves this recorder alone meanwhile (Astra #5).
+        hs::set_meta(conn, &run_key, &format!("{sig} 0")).map_err(|_| Failed::Store)?;
     }
+    // The presence of this read, also when going on (it writes only what differs from what the store holds).
+    hs::apply_external(conn, account, src, &got.presence, now).map_err(|_| Failed::Store)?;
     progress(done as u64 + 1, total);
-    let b = bit(src);
     while done < got.rows.len() {
         if stop.load(Ordering::Relaxed) {
             return Err(Failed::Stopped);
         }
         let end = (done + BATCH).min(got.rows.len());
-        let tx = conn.transaction().map_err(|_| Failed::Store)?;
+        // Immediate: the writer's lock is taken first, so a batch never fails half way on another writer's commit.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| Failed::Store)?;
         for row in &got.rows[done..end] {
-            put(&tx, row, b, src).map_err(|_| Failed::Store)?;
+            put(&tx, row, src).map_err(|_| Failed::Store)?;
         }
         tx.execute("INSERT INTO meta (key, val) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET val = excluded.val", params![run_key, format!("{sig} {end}")]) // i18n: not shown (SQL)
             .map_err(|_| Failed::Store)?;
@@ -442,13 +448,49 @@ pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, no
         bytes,
         millis: t0.elapsed().as_millis() as u64,
     };
-    let tx = conn.transaction().map_err(|_| Failed::Store)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| Failed::Store)?;
+    // Favourites are a list as it is now, not a history: what the recorder no longer lists goes (Astra #11).
+    let listed: std::collections::HashSet<(&str, &str)> = got.rows.iter().filter_map(|r| match r { Row::Favorite(f) => Some((f.world_id.as_str(), f.list.as_str())), _ => None }).collect();
+    let gone: Vec<(String, String)> = {
+        let mut q = tx.prepare("SELECT world, list FROM favorites WHERE source = ?1").map_err(|_| Failed::Store)?; // i18n: not shown (SQL)
+        let rows = q.query_map([src as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|_| Failed::Store)?;
+        rows.flatten().filter(|(w, l)| !listed.contains(&(w.as_str(), l.as_str()))).collect()
+    };
+    for (w, l) in gone {
+        tx.execute("DELETE FROM favorites WHERE world = ?1 AND list = ?2 AND source = ?3", params![w, l, src as i64]).map_err(|_| Failed::Store)?; // i18n: not shown (SQL)
+    }
     for (key, val) in [(format!("imported:{}", src.key()), serde_json::to_string(&imported).unwrap_or_default()), (run_key, String::new())] {
         tx.execute("INSERT INTO meta (key, val) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET val = excluded.val", params![key, val]) // i18n: not shown (SQL)
             .map_err(|_| Failed::Store)?;
     }
     tx.commit().map_err(|_| Failed::Store)?;
     Ok(imported)
+}
+
+/// Puts `got`'s rows in an order that depends only on what they are, and gives a digest of them (the presence is written
+/// again by every run: it holds stretches that end now).
+fn in_order(got: &mut Read) -> String {
+    use std::hash::{Hash, Hasher};
+    let kind = |r: &Row| match r {
+        Row::Stay(_) => 0u8,
+        Row::Met(_) => 1,
+        Row::Watched(_) => 2,
+        Row::Wore(_) => 3,
+        Row::Favorite(_) => 4,
+        Row::Place(..) => 5,
+        Row::Avatar(..) => 6,
+        Row::AvatarDetails(_) => 7,
+    };
+    let mut keyed: Vec<(u8, String, Row)> = std::mem::take(&mut got.rows).into_iter().map(|r| (kind(&r), format!("{r:?}"), r)).collect();
+    keyed.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    // A fixed-key hasher: the same rows give the same digest in every run of the same build.
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (k, text, _) in &keyed {
+        k.hash(&mut h);
+        text.hash(&mut h);
+    }
+    got.rows = keyed.into_iter().map(|(_, _, r)| r).collect();
+    format!("{:016x}-{}", h.finish(), got.rows.len())
 }
 
 fn preview_of(db: &Connection, src: Source, account: &str, bytes: u64) -> Preview {
@@ -478,31 +520,31 @@ fn preview_of(db: &Connection, src: Source, account: &str, bytes: u64) -> Previe
 
 /// What the history holds of `src` for the owner's own history ([`mh::read_local`] after an import), since `since`.
 pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
-    let b = bit(src);
+    let b = src as i64;
     let s = mh_source(src);
     let mut part = mh::Part::default();
     let text = |r: &rusqlite::Row, i: usize| r.get::<_, String>(i);
-    if let Ok(mut q) = conn.prepare("SELECT world, name, start_at, seconds FROM stays WHERE source_mask & ?1 AND start_at >= ?2") { // i18n: not shown (SQL)
-        if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Stay { world_id: text(r, 0)?, world: text(r, 1)?, start: r.get(2)?, seconds: Some(r.get::<_, i64>(3)?).filter(|v| *v >= 0), sources: vec![s] })) {
+    if let Ok(mut q) = conn.prepare("SELECT world, name, start_at, seconds, instance FROM stays WHERE source = ?1 AND start_at >= ?2") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Stay { world_id: text(r, 0)?, world: text(r, 1)?, instance: text(r, 4)?, start: r.get(2)?, seconds: Some(r.get::<_, i64>(3)?).filter(|v| *v >= 0), sources: vec![s] })) {
             part.stays.extend(rows.flatten());
         }
     }
-    if let Ok(mut q) = conn.prepare("SELECT u.vrc_id, m.name, m.start_at, m.seconds FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source_mask & ?1 AND m.start_at >= ?2") { // i18n: not shown (SQL)
+    if let Ok(mut q) = conn.prepare("SELECT u.vrc_id, m.name, m.start_at, m.seconds FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source = ?1 AND m.start_at >= ?2") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Met { user_id: text(r, 0)?, name: text(r, 1)?, start: r.get(2)?, seconds: r.get(3)?, source: s })) {
             part.met.extend(rows.flatten());
         }
     }
-    if let Ok(mut q) = conn.prepare("SELECT at, url, title, world FROM watched WHERE source_mask & ?1 AND at >= ?2") { // i18n: not shown (SQL)
+    if let Ok(mut q) = conn.prepare("SELECT at, url, title, world FROM watched WHERE source = ?1 AND at >= ?2") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Watched { at: r.get(0)?, url: text(r, 1)?, title: text(r, 2)?, world: text(r, 3)? })) {
             part.watched.extend(rows.flatten());
         }
     }
-    if let Ok(mut q) = conn.prepare("SELECT avatar, name, at, seconds FROM worn WHERE source_mask & ?1 AND at >= ?2") { // i18n: not shown (SQL)
+    if let Ok(mut q) = conn.prepare("SELECT avatar, name, at, seconds FROM worn WHERE source = ?1 AND at >= ?2") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Wore { avatar_id: text(r, 0)?, name: text(r, 1)?, at: r.get(2)?, seconds: Some(r.get::<_, i64>(3)?).filter(|v| *v >= 0), source: s })) {
             part.worn.extend(rows.flatten());
         }
     }
-    if let Ok(mut q) = conn.prepare("SELECT world, name, list FROM favorites WHERE source_mask & ?1") { // i18n: not shown (SQL)
+    if let Ok(mut q) = conn.prepare("SELECT world, name, list FROM favorites WHERE source = ?1") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b], |r| Ok(mh::Favorite { world_id: text(r, 0)?, world: text(r, 1)?, list: text(r, 2)?, source: s })) {
             part.favorites.extend(rows.flatten());
         }
@@ -516,8 +558,8 @@ pub fn places(conn: &Connection, src: Source, person: &str, most: usize) -> Vec<
     let Some(user) = hs::find_user(conn, person) else { return Vec::new() };
     let mut out = Vec::new();
     for together in [false, true] {
-        let Ok(mut q) = conn.prepare_cached("SELECT at, location, world_name FROM places WHERE user_idx = ?1 AND together = ?2 AND source_mask & ?3 ORDER BY at DESC LIMIT ?4") else { continue }; // i18n: not shown (SQL)
-        let Ok(rows) = q.query_map(params![user, together, bit(src), most as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) else { continue };
+        let Ok(mut q) = conn.prepare_cached("SELECT at, location, world_name FROM places WHERE user_idx = ?1 AND together = ?2 AND source = ?3 ORDER BY at DESC LIMIT ?4") else { continue }; // i18n: not shown (SQL)
+        let Ok(rows) = q.query_map(params![user, together, src as i64, most as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) else { continue };
         for (at, location, world) in rows.flatten() {
             if let Some(place) = crate::launcher_feed::place(&location, &world) {
                 out.push(social::Visit { at, place, together, seen: seen_of(src) });

@@ -516,7 +516,7 @@ impl Setup {
         block(ui, visit, since, 0, r, |ui| heading(ui, title, Some(&sub), if warn { theme::WARN } else { theme::fg_3() }));
 
         let locked = self.existing.is_some();
-        let dir_text = short_path(&self.dir.display().to_string(), 64);
+        let dir_full = self.dir.display().to_string();
         let mut change = false;
         let (desktop, autostart, steamvr) = (&mut self.desktop_shortcut, &mut self.start_with_windows, &mut self.start_with_steamvr);
         if let Some(answer) = self.channel_default.as_ref().map(|rx| rx.try_recv()) {
@@ -533,8 +533,11 @@ impl Setup {
         }
         let (channel, touched) = (&mut self.channel, &mut self.channel_touched);
         let card_area = Rect::from_min_max(pos2(r.left(), r.top() + 92.0), r.max);
+        let mut card_bottom = card_area.top();
         block(ui, visit, since, 1, card_area, |ui| {
             card(ui, |ui| {
+                // On one line: a folder that wrapped pushed the card into the note under it.
+                let dir_text = fit_path(ui, &dir_full, ui.available_width() - 104.0 - 24.0);
                 widgets::field(ui, tr("Install location"), Some(&dir_text), 104.0, |ui| {
                     let button = Button::new(tr("Change")).icon(icons::FOLDER).size(Size::Sm).enabled(!locked);
                     let button = if locked { button.hint(tr("An install is updated where it is: uninstall it to move it.")) } else { button };
@@ -564,6 +567,8 @@ impl Setup {
                     *touched |= widgets::segmented(ui, "update-channel", channel, &options, true);
                 });
             });
+            // Where the card ends at rest (the block slides in as it enters).
+            card_bottom = ui.min_rect().bottom() - (ui.max_rect().top() - card_area.top());
         });
         if change && self.picker.is_none() {
             self.pick_folder(ui.ctx());
@@ -571,7 +576,8 @@ impl Setup {
 
         let by_installing = tr("By installing, you accept the licence.");
         let needs = self.index.as_ref().map(|i| tr!("Needs {size} of space.", size = format::bytes(i.total() as f64))).unwrap_or_default();
-        let note_rect = Rect::from_min_max(pos2(r.left(), r.bottom() - 74.0), pos2(r.right(), r.bottom() - 52.0));
+        // Under the card, above the buttons: a note on two lines (Japanese) stays clear of both.
+        let note_rect = Rect::from_min_max(pos2(r.left(), card_bottom + 12.0), pos2(r.right(), r.bottom() - 48.0));
         block(ui, visit, since, 2, note_rect, |ui| {
             paragraph(ui, &if needs.is_empty() { by_installing.to_string() } else { format!("{needs} {by_installing}") }, 12.0, theme::fg_4());
         });
@@ -1359,6 +1365,12 @@ fn paragraph_styled(ui: &mut Ui, txt: Txt) {
 
 /// A folder short enough for two lines: its drive and first folders, an ellipsis, and its last two folders (where
 /// it is, and its own name).
+/// [`short_path`] as long as it fits on one line `width` wide in a field's description.
+fn fit_path(ui: &Ui, path: &str, width: f32) -> String {
+    let fits = |text: &str| ui.painter().layout_job(Txt::new(text, 12.0).color(theme::fg_3()).job(f32::INFINITY)).size().x <= width;
+    (16..=64).rev().map(|max| short_path(path, max)).find(|t| fits(t)).unwrap_or_else(|| short_path(path, 16))
+}
+
 fn short_path(path: &str, max: usize) -> String {
     if path.chars().count() <= max {
         return path.to_string();

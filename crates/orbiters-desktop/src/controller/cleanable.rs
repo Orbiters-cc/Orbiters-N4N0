@@ -43,13 +43,13 @@ pub trait Cleanable<C: ?Sized>: Sync {
     fn empty_reporting(&self, c: &C, freed: &mut dyn FnMut(u64)) -> (u64, u64);
 }
 
-/// A part from a measuring and an emptying function.
+/// A part from a measuring and an emptying function (`empty` tells its callback each entry's bytes as it goes).
 pub struct Fns<C: ?Sized + 'static> {
     pub id: &'static str,
     pub title: &'static str,
     pub cost: &'static str,
     pub measure: fn(&C) -> u64,
-    pub empty: fn(&C) -> (u64, u64),
+    pub empty: fn(&C, &mut dyn FnMut(u64)) -> (u64, u64),
 }
 
 impl<C: ?Sized + 'static> Cleanable<C> for Fns<C> {
@@ -66,9 +66,7 @@ impl<C: ?Sized + 'static> Cleanable<C> for Fns<C> {
         (self.measure)(c)
     }
     fn empty_reporting(&self, c: &C, freed: &mut dyn FnMut(u64)) -> (u64, u64) {
-        let out = (self.empty)(c);
-        freed(out.0);
-        out
+        (self.empty)(c, freed)
     }
 }
 
@@ -195,14 +193,42 @@ pub fn empty_dir_reporting(dir: &Path, freed_now: &mut dyn FnMut(u64)) -> (u64, 
     (freed, failed)
 }
 
-/// The files directly in `dir` last changed more than `days` before `now`, with their sizes (links left out).
+/// Whether `name` is one of the app's own logs (review C4): what its processes write in the logs folder (`n4n0.log`, `n4n0.3.log`,
+/// `notices.log`, `<process>.old.log`, `camera-events.jsonl`, `fps-test-report.txt`…). Anything else found there is not the app's to
+/// remove, however old.
+pub fn app_log_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".log") || name.ends_with(".jsonl") || name == "fps-test-report.txt"
+}
+
+/// The logs folder `dir`, held while it is read and emptied (review C4): only a plain folder of its own (no link or junction, which
+/// could lead to a shared archive), named by a full path, and not a drive's root or a folder right under one (a broad override).
+fn logs_root(dir: &Path) -> Option<super::vrchat_cache::Held> {
+    if !dir.is_absolute() || dir.parent().and_then(Path::parent).is_none() {
+        return None;
+    }
+    super::vrchat_cache::Held::open(dir).ok()
+}
+
+/// The app's logs ([`app_log_name`]) directly in the logs folder `dir` last changed more than `days` before `now`, with their sizes
+/// (links left out); none when `dir` is no plain logs folder ([`logs_root`]).
 pub fn old_files(dir: &Path, days: u64, now: std::time::SystemTime) -> Vec<(PathBuf, u64)> {
+    if logs_root(dir).is_none() {
+        return Vec::new();
+    }
+    old_files_in(dir, days, now)
+}
+
+fn old_files_in(dir: &Path, days: u64, now: std::time::SystemTime) -> Vec<(PathBuf, u64)> {
     let cut = std::time::Duration::from_secs(days * 86_400);
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
+            if !app_log_name(&e.file_name().to_string_lossy()) {
+                return None;
+            }
             let m = e.path().symlink_metadata().ok()?;
             let old = now.duration_since(m.modified().ok()?).is_ok_and(|age| age > cut);
             (m.is_file() && !is_link(&m) && old).then(|| (e.path(), m.len()))
@@ -215,24 +241,35 @@ pub fn remove_older(dir: &Path, days: u64, now: std::time::SystemTime) -> (u64, 
     remove_older_reporting(dir, days, now, &mut |_| {})
 }
 
-/// [`remove_older`], telling `freed` each removed file's bytes as it goes.
+/// [`remove_older`], telling `freed` each removed file's bytes as it goes. The folder is held from the listing to the last removal
+/// and checked to be the very one listed before each (as VRChat's caches are): on Windows it cannot be moved or replaced meanwhile.
 pub fn remove_older_reporting(dir: &Path, days: u64, now: std::time::SystemTime, freed: &mut dyn FnMut(u64)) -> (u64, u64) {
-    old_files(dir, days, now).into_iter().fold((0, 0), |(f, n), (path, bytes)| {
+    let Some(held) = logs_root(dir) else { return (0, 0) };
+    let (Ok(id), Ok(at)) = (held.id(), held.final_path()) else { return (0, 0) };
+    let same = || held.id().is_ok_and(|now| now == id) && held.final_path().is_ok_and(|p| p == at);
+    let files = old_files_in(dir, days, now);
+    let mut out = (0, 0);
+    for (path, bytes) in files {
+        if !same() || path.symlink_metadata().map_or(true, |m| !m.is_file() || is_link(&m)) {
+            out.1 += 1;
+            continue;
+        }
         if std::fs::remove_file(&path).is_ok() {
             freed(bytes);
-            (f + bytes, n)
+            out.0 += bytes;
         } else {
-            (f, n + 1)
+            out.1 += 1;
         }
-    })
+    }
+    out
 }
 
 fn avatar_search_measure(c: &Controller) -> u64 {
     c.measure_avatar_cache().bytes
 }
 
-fn avatar_search_empty(c: &Controller) -> (u64, u64) {
-    let e = c.empty_avatar_cache();
+fn avatar_search_empty(c: &Controller, freed: &mut dyn FnMut(u64)) -> (u64, u64) {
+    let e = c.empty_avatar_cache_reporting(freed);
     (e.freed, e.failed)
 }
 
@@ -359,6 +396,44 @@ mod tests {
         assert_eq!(old_files(&s.0, 14, now).iter().map(|(_, b)| *b).sum::<u64>(), 40);
         assert_eq!(remove_older(&s.0, 14, now), (40, 0));
         assert!(!s.0.join("old.log").exists() && s.0.join("new.log").is_file());
+    }
+
+    /// Review C4: only the app's own logs go, and only from a plain logs folder: a logs folder that is a junction to a shared archive
+    /// yields nothing (what it leads to stays), files of other names stay however old, and a relative or drive-root folder is refused.
+    #[test]
+    fn old_logs_never_leave_the_app_s_own_logs() {
+        let s = scratch("logs-scope");
+        let logs = s.0.join("logs");
+        let aged = |p: &Path| {
+            let f = std::fs::File::options().write(true).open(p).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86_400)).unwrap();
+        };
+        for name in ["n4n0.2.log", "notices.log", "camera-events.jsonl", "family.jpg", "project.blend", "qr-test-sender.txt"] {
+            file(&logs.join(name), 10);
+            aged(&logs.join(name));
+        }
+        let now = std::time::SystemTime::now();
+        let mut names: Vec<String> = old_files(&logs, 14, now).iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["camera-events.jsonl", "n4n0.2.log", "notices.log"]);
+        assert_eq!(remove_older(&logs, 14, now), (30, 0));
+        for kept in ["family.jpg", "project.blend", "qr-test-sender.txt"] {
+            assert!(logs.join(kept).is_file(), "{kept} stays");
+        }
+        assert!(old_files(Path::new("logs"), 14, now).is_empty(), "a relative folder");
+        assert!(old_files(&std::env::temp_dir().ancestors().last().unwrap().to_path_buf(), 14, now).is_empty(), "a drive's root");
+        #[cfg(windows)]
+        {
+            let archive = s.0.join("archive");
+            file(&archive.join("old-trip.log"), 10);
+            aged(&archive.join("old-trip.log"));
+            let link = s.0.join("linked-logs");
+            assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&archive).output().unwrap().status.success());
+            assert!(old_files(&link, 14, now).is_empty(), "a junction is never read");
+            assert_eq!(remove_older(&link, 14, now), (0, 0));
+            assert!(archive.join("old-trip.log").is_file(), "what it leads to stays");
+            std::fs::remove_dir(&link).unwrap();
+        }
     }
 
     /// Every part registered has a name, a cost line and a stable id; none is ticked before the person chooses.

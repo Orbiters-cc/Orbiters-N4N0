@@ -242,8 +242,10 @@ pub trait Backend: Send + Sync {
     fn db_import(&self, _ask: crate::parts::db_import::Ask) {}
     /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
     fn vrchat_link(&self, _ask: crate::parts::vrchat_link::Ask) {}
-    /// VRChat's pictures moved to `destination` (controller/move_pictures.rs).
-    fn move_pictures(&self, _destination: std::path::PathBuf) {}
+    /// VRChat's pictures moved to `destination` from `shown`, VRChat's folder as the surface showed it (controller/move_pictures.rs).
+    fn move_pictures(&self, _shown: Option<std::path::PathBuf>, _destination: std::path::PathBuf) {}
+    /// VRChat's picture folder looked at in the background, a surface having opened Move (controller/move_pictures.rs).
+    fn look_pictures(&self) {}
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
     fn quit_everything(&self) {}
     /// Cancels the quit under way while it still can be (the tile again, the headset's menu button).
@@ -629,8 +631,11 @@ impl Backend for Remote {
     fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
         self.0.send(&ToService::VrchatLink { ask });
     }
-    fn move_pictures(&self, destination: std::path::PathBuf) {
-        self.0.send(&ToService::MovePictures { destination });
+    fn move_pictures(&self, shown: Option<std::path::PathBuf>, destination: std::path::PathBuf) {
+        self.0.send(&ToService::MovePictures { destination, shown });
+    }
+    fn look_pictures(&self) {
+        self.0.send(&ToService::LookPictures);
     }
     fn quit_everything(&self) {
         self.0.send(&ToService::QuitEverything);
@@ -956,8 +961,11 @@ impl Backend for Local {
     fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
         self.ctl.vrchat_link(ask);
     }
-    fn move_pictures(&self, destination: std::path::PathBuf) {
-        self.ctl.move_pictures(destination);
+    fn move_pictures(&self, shown: Option<std::path::PathBuf>, destination: std::path::PathBuf) {
+        self.ctl.move_pictures(shown, destination);
+    }
+    fn look_pictures(&self) {
+        self.ctl.look_pictures();
     }
     fn quit_everything(&self) {
         self.ctl.quit_everything();

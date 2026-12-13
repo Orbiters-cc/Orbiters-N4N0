@@ -282,7 +282,8 @@ fn dark_blobs(dark: &[bool], w: usize, h: usize) -> Vec<Blob> {
     let mut seen = vec![false; w * h];
     let mut blobs = Vec::new();
     let mut stack = Vec::new();
-    let max_area = w * h / 6;
+    // A card may fill most of the picture (a screen held close): its tag is a third of its area.
+    let max_area = w * h / 3;
     for start in 0..w * h {
         if !dark[start] || seen[start] {
             continue;
@@ -779,6 +780,36 @@ mod tests {
         let mut ids: Vec<u8> = find(&pic, 4, 4).iter().map(|f| f.id).collect();
         ids.sort();
         assert_eq!(ids, vec![7, 42, 199]);
+    }
+
+    /// The avatar's own render of the card (agent A's PlayerFaceShot, broadcast 42), as is and seen small at an angle in a
+    /// busy picture: the two sides read the same contract.
+    #[test]
+    fn the_avatar_s_rendered_card_is_read() {
+        let png = image::load_from_memory(include_bytes!("fixtures/card-avatar-42.png")).expect("a picture").to_rgba8();
+        let (w, h) = (png.width() as usize, png.height() as usize);
+        let card = Luma::from_rgba(w, h, png.as_raw());
+        let found = find(&card, 4, 4);
+        assert_eq!(found.iter().map(|f| f.id).collect::<Vec<_>>(), vec![42], "as rendered");
+        assert_eq!(found[0].marks_found(), 5);
+        // Small, turned, in a world.
+        let mut pic = world(1920, 1080, 9);
+        let truth = place(1000.0, 560.0, 420.0, 25.0, 8.0);
+        let back = Homography::from_points(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|c| truth.apply(c)), &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]).unwrap();
+        for y in 0..1080 {
+            for x in 0..1920 {
+                let [u, v] = back.apply([x as f64 + 0.5, y as f64 + 0.5]);
+                if (0.0..1.0).contains(&u) && (0.0..1.0).contains(&v) {
+                    if let Some(l) = card.sample((u * (w - 1) as f64) as f32, (v * (h - 1) as f64) as f32) {
+                        pic.pixels[y * 1920 + x] = l as u8;
+                    }
+                }
+            }
+        }
+        let found = find(&pic, 4, 4);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, 42);
+        assert!(corner_error(&found[0], &truth) < 2.5, "{:.2} px", corner_error(&found[0], &truth));
     }
 
     #[test]

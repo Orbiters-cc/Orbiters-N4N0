@@ -91,7 +91,7 @@ pub fn ensure(stop: &AtomicBool) -> Result<Installed, String> {
     }
     let total = pins.yt_dlp.bytes + pins.quickjs.bytes;
     *readying_state().locked() = Readying::Downloading { read: 0, total };
-    let result = (|| {
+    let result: Result<Installed, String> = (|| {
         let agent = orbiters_core::http_agent(Some(Duration::from_secs(15)), Some(Duration::from_secs(20 * 60)));
         let have_yt = installed_folder(&root.join("yt-dlp"), &pins.yt_dlp);
         let mut done = 0u64;

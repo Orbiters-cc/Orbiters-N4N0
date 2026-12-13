@@ -220,8 +220,9 @@ pub enum ToService {
     StartCapture { origin: RecordingOrigin },
     StartVideo { from_vr: bool, from_tools: bool },
     VideoIndicator { session: u64, shown_ns: u64 },
-    StopVideo,
-    /// "Record 1st person video", or its stop while a video records (batch 1214).
+    /// Stops the video `session` (the one the pressed Stop showed); a Stop for a video that already ended does nothing.
+    StopVideo { session: u64 },
+    /// "Record 1st person video": starts one if none records; never a stop (REC-05).
     ViewVideo { from_vr: bool },
     CameraQr { active: bool },
     /// The window's offer to close to the tray (`crate::window_rest`), or none any more.
@@ -1778,9 +1779,11 @@ pub(crate) mod tests {
             window_mode: true,
             desktop_badge: true,
             switched_stream: true,
-            audio_system_fallback: true,
+            no_game_sound: true,
             first_person: true,
             with_menus: true,
+            capsule: true,
+            picture_hidden: true,
         };
         s
     }

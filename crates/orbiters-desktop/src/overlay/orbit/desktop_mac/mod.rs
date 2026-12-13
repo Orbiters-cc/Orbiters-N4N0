@@ -602,7 +602,9 @@ impl Desk {
             let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&past), unsafe { NSDefaultRunLoopMode }, true) else { break };
             if matches!(event.r#type(), NSEventType::LeftMouseDown | NSEventType::LeftMouseUp) && self.windows.badge.owns(event.windowNumber()) {
                 if event.r#type() == NSEventType::LeftMouseDown && self.windows.badge.stop_at(event.locationInWindow()) {
-                    self.backend.stop_video();
+                    if let Some(session) = self.windows.badge.session() {
+                        self.backend.stop_video(session);
+                    }
                 }
                 continue;
             }

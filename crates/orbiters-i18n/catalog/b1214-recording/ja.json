@@ -1,0 +1,8 @@
+{
+  "{error} Your note is still here: close again to discard it.": "{error} メモはまだ残っています。もう一度閉じると破棄されます。",
+  "Per-app sound isn't available on this Windows version: this video has no game sound.": "このバージョンの Windows ではアプリごとの音声を取得できません。この動画にはゲームの音が入りません。",
+  "No game sound": "ゲーム音なし",
+  "VRChat not in view": "VRChat が表示されていません",
+  "To record in the headset, turn on SteamVR dashboard tab in Settings: it shows the recording there.": "ヘッドセットで録画するには、設定で「SteamVRダッシュボードのタブ」をオンにしてください。録画中の表示はそこに出ます。",
+  "The video is saved, but jumping to some points in it may land a little off.": "動画は保存されましたが、一部の位置へのジャンプが少しずれることがあります。"
+}

@@ -111,7 +111,9 @@ impl Lazy {
 pub enum Face {
     #[default]
     Translating,
-    Recording { seconds: u64 },
+    /// `no_sound`: the video has no game sound (no per-app sound on this Windows), said beside the time (REC-04).
+    /// `hidden`: VRChat is not in view (the dashboard, another application): the video is black meanwhile (REC-03).
+    Recording { seconds: u64, no_sound: bool, hidden: bool },
 }
 
 pub struct Stop {
@@ -224,13 +226,18 @@ pub fn paint_in(p: &egui::Painter, all: Rect, pointed: bool) {
 
 /// The capsule with `face`: "Stop translating", or a recording's Stop square and its time (batch 1214).
 pub fn paint_face(p: &egui::Painter, all: Rect, pointed: bool, face: Face) {
-    let Face::Recording { seconds } = face else { return paint_translating(p, all, pointed) };
+    let Face::Recording { seconds, no_sound, hidden } = face else { return paint_translating(p, all, pointed) };
     let k = all.height() / PX[1] as f32;
     let r = all.shrink(6.0 * k);
     let fill = if pointed { theme::mix(theme::ink_950(), theme::fg(), 0.16) } else { theme::alpha(theme::ink_950(), 0.78) };
     p.rect_filled(r, r.height() / 2.0, fill);
     let ink = if pointed { theme::fg() } else { theme::fg_2() };
-    let words = orbiters_i18n::tr!("Recording · {time}", time = orbiters_ui::format::duration(seconds as f64));
+    let mut words = orbiters_i18n::tr!("Recording · {time}", time = orbiters_ui::format::duration(seconds as f64));
+    if hidden {
+        words = format!("{words} · {}", orbiters_i18n::tr("VRChat not in view"));
+    } else if no_sound {
+        words = format!("{words} · {}", orbiters_i18n::tr("No game sound"));
+    }
     let mark = r.height() * 0.3;
     let room = r.width() - r.height() * 0.5 - mark - 30.0 * k;
     let size = crate::mismatch::fitting(p, &words, &[32.0 * k, 30.0 * k, 28.0 * k, 26.0 * k, 24.0 * k, 22.0 * k], room);

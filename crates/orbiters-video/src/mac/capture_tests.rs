@@ -253,7 +253,7 @@ fn shared_memory_stall_close_reopen_resize_and_disconnect() -> Result<()> {
             config,
             control.clone(),
             |progress| {
-                assert!(!progress.audio_system_fallback);
+                assert!(!progress.no_game_sound);
                 assert!(!crate::is_finished_video(progress.path));
                 if progress.seconds >= 2 {
                     control.stop();
@@ -267,7 +267,7 @@ fn shared_memory_stall_close_reopen_resize_and_disconnect() -> Result<()> {
     assert!(sender.wait()?.success());
     assert_eq!(output.next().unwrap()?, "disconnected");
     assert_eq!(result.stopped_reason, StopReason::User);
-    assert!(result.audio_incomplete && !result.audio_system_fallback && result.audio_tracks == 0);
+    assert!(result.audio_incomplete && !result.no_game_sound && result.audio_tracks == 0);
     let data = dir.read(&result.path);
     assert!((7..=11).contains(&result.frames));
     assert_eq!(data["frames"], result.frames);
@@ -338,7 +338,7 @@ fn only_selected_windows_resize_and_close() -> Result<()> {
             config,
             control.clone(),
             |progress| {
-                assert!(!progress.audio_system_fallback);
+                assert!(!progress.no_game_sound);
                 if progress.seconds == 1 {
                     commands.write_all(b"c").unwrap();
                 }

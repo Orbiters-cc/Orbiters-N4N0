@@ -5249,6 +5249,7 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
     }
     person.turns(20);
     person.panels.drawn.take();
+    super::WAKES.with(|w| w.borrow_mut().clear());
     let mut handed: Vec<Zone> = Vec::new();
     for i in 0..IDLE_TURNS {
         let mut published = (*person.snap).clone();
@@ -5263,7 +5264,8 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
         assert_eq!(super::ground::best(), best, "{name}: Best look {best} at turn {i}");
     }
     let passes = person.panels.drawn.take();
-    assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}");
+    let wakes = super::WAKES.with(|w| w.borrow().iter().take(40).cloned().collect::<Vec<_>>().join("\n  "));
+    assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}; what woke it:\n  {wakes}");
     assert!(!person.panels.animating(), "{name}: nothing moves, so the loop is not paced as if it did");
 }
 

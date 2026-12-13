@@ -428,7 +428,7 @@ impl Floating {
         let recording = recording_shown(&cx.snap.video_rec);
         let stop_on = (recording.is_some() || stop_shown(cx.translating, cx.menu_open, cx.dashboard, !cx.menu.is_empty(), self.stopped.is_some())) && self.stop.is_some();
         if let Some(s) = self.stop.as_mut() {
-            s.set_face(recording.map_or(stop::Face::Translating, |(_, seconds)| stop::Face::Recording { seconds }));
+            s.set_face(recording_face(&cx.snap.video_rec).unwrap_or(stop::Face::Translating));
         }
         if !settings.watch && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on {
             if !self.resting {
@@ -529,7 +529,7 @@ impl Floating {
         // The recording's Stop: the video ends and is saved.
         if outcome.stop_press && recording.is_some() {
             clicked = true;
-            cx.backend.stop_video();
+            cx.backend.stop_video(cx.snap.video_rec.session);
         }
         // "Stop translating": translation off; it goes at once.
         if outcome.stop_press && recording.is_none() {
@@ -899,8 +899,13 @@ const REC_BEAT: std::time::Duration = std::time::Duration::from_millis(350);
 
 /// A first-person video recording in the headset, to say at the top of the view: its session and seconds (batch 1214).
 pub fn recording_shown(video: &crate::state::VideoRecStatus) -> Option<(u64, u64)> {
-    (video.first_person && video.from_vr && matches!(video.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording))
+    ((video.first_person || video.capsule) && video.from_vr && matches!(video.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording))
         .then_some((video.session, video.seconds))
+}
+
+/// The capsule's face while `video` records in the headset: its time, and "No game sound" when the video has none (REC-04).
+pub fn recording_face(video: &crate::state::VideoRecStatus) -> Option<stop::Face> {
+    recording_shown(video).map(|(_, seconds)| stop::Face::Recording { seconds, no_sound: video.no_game_sound, hidden: video.picture_hidden })
 }
 
 pub fn stop_shown(translating: bool, menu_open: bool, dashboard: bool, menu_shown: bool, just_pressed: bool) -> bool {
@@ -965,13 +970,24 @@ mod tests {
         assert_eq!(recording_shown(&fpv(VideoRecState::Idle)), None);
         assert_eq!(recording_shown(&VideoRecStatus { first_person: false, ..fpv(VideoRecState::Recording) }), None, "VRChat's camera's video: its tile");
         assert_eq!(recording_shown(&VideoRecStatus { from_vr: false, ..fpv(VideoRecState::Recording) }), None, "on a screen: the badge");
+        // REC-04: a video without game sound (no per-app sound on this Windows) says so in the headset, beside its time.
+        assert_eq!(recording_face(&fpv(VideoRecState::Recording)), Some(stop::Face::Recording { seconds: 4, no_sound: false, hidden: false }));
+        assert_eq!(
+            recording_face(&VideoRecStatus { no_game_sound: true, ..fpv(VideoRecState::Recording) }),
+            Some(stop::Face::Recording { seconds: 4, no_sound: true, hidden: false })
+        );
+        // REC-03: while the headset shows something else than VRChat, the video is black and the capsule says so.
+        assert_eq!(
+            recording_face(&VideoRecStatus { picture_hidden: true, ..fpv(VideoRecState::Recording) }),
+            Some(stop::Face::Recording { seconds: 4, no_sound: false, hidden: true })
+        );
         // Its face paints in every language without a panic (the words fitted to the capsule).
         for lang in orbiters_i18n::Language::ALL {
             orbiters_i18n::in_language(lang, || {
                 let ctx = egui::Context::default();
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     let p = ui.painter();
-                    stop::paint_face(p, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(440.0, 96.0)), false, stop::Face::Recording { seconds: 3725 });
+                    stop::paint_face(p, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(440.0, 96.0)), false, stop::Face::Recording { seconds: 3725, no_sound: false, hidden: false });
                 });
                 out.textures_delta.clear();
             });

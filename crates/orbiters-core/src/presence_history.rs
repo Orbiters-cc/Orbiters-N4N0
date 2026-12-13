@@ -1030,7 +1030,8 @@ pub fn read_vrcx_presence(
     // 2. Owner's own VRChat world stays from `gamelog_location`: strictly scoped by positive `owner_id`.
     if let Some(oid) = owner_row {
         if vrchat_accounts::table_has_column(db, "gamelog_location", "owner_id") {
-            let loc_sql = format!("SELECT created_at, time FROM gamelog_location WHERE owner_id = {oid}"); // i18n: not shown (SQL)
+            let in_world = if vrchat_accounts::table_has_column(db, "gamelog_location", "world_id") { " AND world_id LIKE 'wrld_%'" } else { "" }; // i18n: not shown (SQL)
+            let loc_sql = format!("SELECT created_at, time FROM gamelog_location WHERE owner_id = {oid}{in_world}"); // i18n: not shown (SQL)
             if let Ok(mut q) = db.prepare(&loc_sql) {
                 res.had_any_table = true;
                 if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, int_col(r, 1)?))) {
@@ -1302,9 +1303,12 @@ pub fn derive_vrcx_all(db: &Connection, account: Option<&str>, prefix: &str, now
         measured_all.extend(ev.measured.iter().copied());
         people.push((uid, ev));
     }
+    let mut met_only: HashMap<String, Vec<Interval>> = HashMap::new();
     if let Some(oid) = owner_row {
         if vrchat_accounts::table_has_column(db, "gamelog_location", "owner_id") {
-            let loc_sql = format!("SELECT created_at, time FROM gamelog_location WHERE owner_id = {oid}"); // i18n: not shown (SQL)
+            // Only stays in a world (not the rows of travelling or of being offline: Astra #12).
+            let in_world = if vrchat_accounts::table_has_column(db, "gamelog_location", "world_id") { " AND world_id LIKE 'wrld_%'" } else { "" }; // i18n: not shown (SQL)
+            let loc_sql = format!("SELECT created_at, time FROM gamelog_location WHERE owner_id = {oid}{in_world}"); // i18n: not shown (SQL)
             let owner_sessions = &mut res.owner_sessions;
             res.had_any_table |= each_row(db, "gamelog_location", &loc_sql, &mut incomplete, |r| Ok((text_col(r, 0)?, int_col(r, 1)?)), |(at_str, ms)| {
                 let Some(start) = recorded_at(&at_str) else { return };
@@ -1316,6 +1320,7 @@ pub fn derive_vrcx_all(db: &Connection, account: Option<&str>, prefix: &str, now
         }
         if vrchat_accounts::table_has_column(db, "gamelog_join_leave", "owner_id") {
             let index: HashMap<String, usize> = people.iter().enumerate().map(|(i, (u, _))| (u.clone(), i)).collect();
+            let met_only = &mut met_only;
             let jl_sql = format!(
                 "SELECT user_id, created_at, time FROM gamelog_join_leave WHERE type = 'OnPlayerLeft' AND time > 0 AND owner_id = {oid}" // i18n: not shown (SQL)
             );
@@ -1333,11 +1338,19 @@ pub fn derive_vrcx_all(db: &Connection, account: Option<&str>, prefix: &str, now
                     let ev = &mut people[i].1;
                     ev.measured.push(iv);
                     ev.first_seen = Some(ev.first_seen.map_or(iv.start, |f| f.min(iv.start)));
+                } else if vrchat_accounts::is_user_id(&uid) && account != Some(uid.as_str()) {
+                    // Someone with no row in the friends feed (a stranger then, maybe a friend later): the measured time
+                    // together is theirs, as the per-person reader gives it, without making them a member of the list
+                    // (Astra #12).
+                    met_only.entry(uid).or_default().push(iv);
                 }
             });
         }
     }
     res.incomplete = incomplete;
+    let mut met_only: Vec<(String, Vec<Interval>)> = met_only.into_iter().collect();
+    met_only.sort_by(|a, b| a.0.cmp(&b.0));
+    people.extend(met_only.into_iter().map(|(uid, measured)| (uid, PersonEvidence { measured, ..PersonEvidence::default() })));
     finish_all(res, rows_at, measured_all, people, now)
 }
 

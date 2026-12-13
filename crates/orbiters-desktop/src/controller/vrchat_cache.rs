@@ -88,7 +88,7 @@ static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
 static NEXT_PLAN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Whether `meta` is a link of any kind (a symbolic link, a junction, a mount point: anything Windows calls a reparse point).
-fn is_link(meta: &std::fs::Metadata) -> bool {
+pub(super) fn is_link(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -102,7 +102,7 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 
 /// An open directory, held while it is cleaned: on Windows it cannot be moved, renamed or deleted while held (no delete
 /// sharing), and its final path is asked of the handle itself.
-struct Held {
+pub(super) struct Held {
     #[cfg_attr(not(windows), allow(dead_code))]
     file: std::fs::File,
     path: PathBuf,
@@ -110,7 +110,7 @@ struct Held {
 
 impl Held {
     /// Opens `path` itself (never what a link at it points to).
-    fn open(path: &Path) -> std::io::Result<Self> {
+    pub(super) fn open(path: &Path) -> std::io::Result<Self> {
         let meta = std::fs::symlink_metadata(path)?;
         if is_link(&meta) || !meta.is_dir() {
             return Err(std::io::Error::other("not a plain directory")); // i18n: not shown (compared, never said)
@@ -133,7 +133,7 @@ impl Held {
         Ok(Self { file, path: path.to_path_buf() })
     }
 
-    fn id(&self) -> std::io::Result<FileId> {
+    pub(super) fn id(&self) -> std::io::Result<FileId> {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
@@ -155,7 +155,7 @@ impl Held {
     }
 
     /// Where the held directory is now.
-    fn final_path(&self) -> std::io::Result<PathBuf> {
+    pub(super) fn final_path(&self) -> std::io::Result<PathBuf> {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
@@ -384,8 +384,14 @@ pub(super) fn measure_every_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bo
     measure_into_plan_of(data, &EVERY_FOLDER)
 }
 
-/// What the live estimate knew of each folder directly in a cache root: when it last changed, and its size then.
-static KNOWN: Mutex<Option<std::collections::HashMap<PathBuf, (std::time::SystemTime, u64)>>> = Mutex::new(None);
+/// What the live estimate knew of each folder directly in a cache root: when it last changed, its size then, and when it was walked.
+static KNOWN: Mutex<Option<std::collections::HashMap<PathBuf, (std::time::SystemTime, u64, std::time::SystemTime)>>> = Mutex::new(None);
+
+/// A settled folder's size is walked again this long after its last walk (review C8: a file written late into a download's own
+/// folder does not change the time of the folder above it, so without this its first size counted for ever)…
+pub const RECHECK_AFTER: Duration = Duration::from_secs(600);
+/// …at most this many such folders a measure, the oldest walks first, so the cost is spread over the measures.
+pub const RECHECK_MOST: usize = 64;
 
 /// How long after its last change a folder is still measured again each time: VRChat writes a download's files into the folder it made
 /// for it, which changes that folder's own time, not the time of the folder above it.
@@ -400,6 +406,7 @@ pub fn size_known(root: &Path, now: std::time::SystemTime) -> u64 {
     let known = known.get_or_insert_with(Default::default);
     let mut total = 0;
     let mut seen = std::collections::HashSet::new();
+    let mut folders = Vec::new();
     for entry in entries.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         if is_link(&meta) {
@@ -411,13 +418,30 @@ pub fn size_known(root: &Path, now: std::time::SystemTime) -> u64 {
         }
         let path = entry.path();
         seen.insert(path.clone());
-        let changed = meta.modified().unwrap_or(now);
-        let settled = now.duration_since(changed).is_ok_and(|age| age >= SETTLED_AFTER);
-        let bytes = match known.get(&path) {
-            Some((at, bytes)) if *at == changed && settled => *bytes,
+        folders.push((path, meta.modified().unwrap_or(now)));
+    }
+    // The settled folders due a walk again, the longest unwalked first, at most RECHECK_MOST of them.
+    let mut due: Vec<(std::time::SystemTime, &PathBuf)> = folders
+        .iter()
+        .filter_map(|(path, changed)| match known.get(path) {
+            Some((at, _, walked)) if at == changed && now.duration_since(*walked).is_ok_and(|age| age >= RECHECK_AFTER) => Some((*walked, path)),
+            _ => None,
+        })
+        .collect();
+    due.sort();
+    let due: std::collections::HashSet<&PathBuf> = due.into_iter().take(RECHECK_MOST).map(|(_, p)| p).collect();
+    for (path, changed) in &folders {
+        let settled = now.duration_since(*changed).is_ok_and(|age| age >= SETTLED_AFTER);
+        let bytes = match known.get(path) {
+            Some((at, bytes, _)) if at == changed && settled && !due.contains(path) => *bytes,
             _ => {
-                let bytes = size(&path).0;
-                known.insert(path, (changed, bytes));
+                let (bytes, incomplete) = size(path);
+                // A walk that could not read everything is not kept: the next measure walks it again.
+                if incomplete {
+                    known.remove(path);
+                } else {
+                    known.insert(path.clone(), (*changed, bytes, now));
+                }
                 bytes
             }
         };
@@ -457,6 +481,11 @@ pub(super) fn remeasure_every(data: &Path) -> (Vec<(Kind, u64)>, u64) {
 fn measure_into_plan_of(data: &Path, folders: &[(&str, Kind)]) -> (Vec<(Kind, u64)>, u64, bool) {
     let (roots, moved) = roots_in(data, folders);
     let sizes = measure(&roots);
+    // A full measure walked every folder: what the live estimate knew is forgotten, so its next measure starts from what is there now
+    // and never puts back an older size (review C8).
+    if let Some(known) = KNOWN.locked().as_mut() {
+        known.retain(|path, _| !roots.iter().any(|r| path.parent() == Some(r.path.as_path())));
+    }
     let id = NEXT_PLAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     *PLAN.locked() = Some(Plan { id, roots });
     (sizes, id, moved)

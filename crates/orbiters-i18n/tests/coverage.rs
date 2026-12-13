@@ -135,6 +135,8 @@ fn what_an_area_covers_is_wrapped_and_translated() {
 }
 
 /// Every file of the app, with text a person reads, is covered by an area: a new file with text cannot slip past the rest of this.
+/// Wrapped text counts too (batch 1214 review): a file whose texts are all in `tr` but that no area lists was never checked for
+/// translations, and a translation lost from a catalog showed in English with no failure.
 #[test]
 fn every_file_with_text_is_covered() {
     let covered: BTreeSet<String> = areas().iter().flat_map(|a| lines_of(&a.join("files.txt"))).collect();
@@ -144,7 +146,7 @@ fn every_file_with_text_is_covered() {
         .iter()
         .filter_map(|path| {
             let scanned = scan_file(path);
-            let count = scanned.bare.len() + scanned.errors.len();
+            let count = scanned.bare.len() + scanned.errors.len() + scanned.keys.len();
             (count > 0 && !covered.contains(&scanned.file) && !not_shown(&scanned.file)).then(|| format!("{}: {count}", scanned.file))
         })
         .collect();

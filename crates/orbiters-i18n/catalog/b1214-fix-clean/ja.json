@@ -1,0 +1,10 @@
+{
+  "{size} freed; {count} only partly removed: a file was in use. Clean again to finish them.": "{size} を解放しました。{count} 件は一部のみ削除されました（使用中のファイルがありました）。もう一度クリーンすると完了します。",
+  "{size} freed; {count} only partly removed (a file was in use), {left} left as they were ({why}).": "{size} を解放しました。{count} 件は一部のみ削除（使用中のファイルあり）、{left} 件はそのままです（{why}）。",
+  "Quick clean is freeing its recording": "クイッククリーンが録画を削除中です",
+  "VRChat's picture folder changed since it was shown: nothing was moved. Look at it again, then move.": "表示後に VRChat の写真フォルダーが変わりました。何も移動していません。もう一度確認してから移動してください。",
+  "Move {count} picture": "{count} 枚を移動",
+  "Move {count} pictures": "{count} 枚を移動",
+  "a file of theirs was in use or protected; clean again once it is free": "ファイルが使用中か保護されていたため。解放されたらもう一度クリーンしてください",
+  "some changed since they were measured; in the others a file was in use or protected": "一部は測定後に変わり、残りは使用中か保護されたファイルがあったため"
+}

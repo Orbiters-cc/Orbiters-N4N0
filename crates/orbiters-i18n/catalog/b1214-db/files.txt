@@ -1,2 +1,3 @@
-# Batch 1214, the account's own history: Home's "Import database" cards.
+# Batch 1214, the account's own history: Home's "Import database" cards; and N4N0's own answer to "who might come online
+# soon?" (step 4, in crates/orbiters-n4n0/src/assistant.rs, covered by its own area).
 crates/orbiters-desktop/src/pages/db_import_card.rs

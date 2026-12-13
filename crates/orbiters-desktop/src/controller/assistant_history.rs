@@ -127,6 +127,8 @@ pub(super) fn answer(h: &History, read: &[Source], ask: HistoryAsk, days: u32, s
                 Found::Nobody => out["person"] = Value::Null,
             }
         }
+        // Answered from the friends' presence ([`online_soon`]), never from the owner's history.
+        HistoryAsk::OnlineSoon => {}
         HistoryAsk::TopAvatars => {
             out["avatars"] = mh::top_avatars(h, since, LISTED)
                 .iter()
@@ -134,6 +136,79 @@ pub(super) fn answer(h: &History, read: &[Source], ask: HistoryAsk, days: u32, s
                 .collect();
         }
     }
+    out
+}
+
+/// A friend for [`online_soon`]: id, name, online now.
+pub(super) struct Friend<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub online: bool,
+}
+
+/// The local hour of the week `slot` (Monday 00:00 is 0) as the assistant is told it: a weekday and an hour.
+fn weekday_hour(slot: usize) -> Value {
+    const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]; // i18n: not shown (keys for the assistant)
+    json!({ "day": DAYS[(slot / 24) % 7], "hour": format!("{:02}:00", slot % 24) })
+}
+
+/// Who of `friends` might come online soon, from each one's past presence in the account's history (`presence`: a
+/// friend's sessions and the stretches they were watched, from [`orbiters_core::history_store::Reader::raw`]). With
+/// `subject`, the friend named only. A likelihood from habits, with how much was seen: never a promise.
+pub(super) fn online_soon(
+    friends: &[Friend<'_>],
+    presence: &mut dyn FnMut(&str) -> Option<(Vec<orbiters_core::presence_history::Interval>, Vec<orbiters_core::presence_history::Interval>)>,
+    subject: Option<&str>,
+    now: i64,
+    offset: &dyn Fn(i64) -> i32,
+) -> Value {
+    use orbiters_core::online_soon as os;
+    use orbiters_n4n0_core::names::{find, Found};
+    let mut out = json!({
+        "ask": HistoryAsk::OnlineSoon.key(),
+        "note": "A likelihood from each friend's past presence kept on this computer (the hours of the week they began playing, recent weeks counting more), never a promise. Say it as a chance, with how much was seen of them (evidence: little, some, much); a friend with little evidence is a guess.", // i18n: not shown
+        "online_now": friends.iter().filter(|f| f.online).count(),
+    });
+    let chosen: Vec<&Friend<'_>> = match subject.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(said) => match find(said, friends.iter().map(|f| (f.id, f.name))) {
+            Found::One(id) => friends.iter().filter(|f| f.id == id).collect(),
+            Found::Several(ids) | Found::Close(ids) => {
+                out["did_you_mean"] = ids.iter().filter_map(|id| friends.iter().find(|f| f.id == *id)).map(|f| json!(data(f.name, NAME_CHARS))).collect();
+                return out;
+            }
+            Found::Nobody => {
+                out["friend"] = Value::Null;
+                return out;
+            }
+        },
+        None => friends.iter().filter(|f| !f.online).collect(),
+    };
+    let mut rows: Vec<(f64, Value)> = Vec::new();
+    for f in chosen {
+        if f.online {
+            rows.push((2.0, json!({ "ref": f.id, "name": data(f.name, NAME_CHARS), "online_now": true })));
+            continue;
+        }
+        let Some((online, observed)) = presence(f.id) else { continue };
+        let habit = os::learn(&online, &observed, now, offset);
+        let evidence = os::evidence(&habit);
+        let hour = habit.chance(now, 3600, offset);
+        let three = habit.chance(now, 3 * 3600, offset);
+        let mut row = json!({
+            "ref": f.id,
+            "name": data(f.name, NAME_CHARS),
+            "chance_within_1_hour_percent": (hour * 100.0).round() as i64,
+            "chance_within_3_hours_percent": (three * 100.0).round() as i64,
+            "evidence": evidence,
+        });
+        if let Some((slot, share)) = habit.usual_start().filter(|(_, share)| *share >= 0.08) {
+            row["usually_starts"] = weekday_hour(slot);
+            row["usually_starts_share_percent"] = json!((share * 100.0).round() as i64);
+        }
+        rows.push((hour, row));
+    }
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    out["friends"] = rows.into_iter().take(LISTED).map(|(_, v)| v).collect();
     out
 }
 
@@ -174,6 +249,15 @@ impl Controller {
             orbiters_core::launcher::Source::Database { account, .. } if !account.is_empty() => Some(account.clone()),
             _ => None,
         };
+        if ask == HistoryAsk::OnlineSoon {
+            use orbiters_core::launcher::Presence;
+            let friends: Vec<Friend<'_>> = s.launcher.friends.iter().map(|f| Friend { id: &f.id, name: &f.name, online: f.presence != Presence::Offline }).collect();
+            // Tests never read this computer's history.
+            let mut reader = account.as_deref().filter(|_| !cfg!(test)).and_then(|a| orbiters_core::history_store::Reader::open(&orbiters_core::history_store::file(a), a));
+            let mut presence = |id: &str| reader.as_mut().and_then(|r| r.raw(id, now).ok()).map(|raw| (raw.friend_sessions, raw.friend_observed));
+            let offset = orbiters_core::presence_history::local_offsets(now);
+            return online_soon(&friends, &mut presence, subject, now, &offset);
+        }
         // Tests never read this computer's VRCX or VRCNext.
         let local = if cfg!(test) { Vec::new() } else { mh::read_local(account.as_deref(), since) };
         let read: Vec<Source> = local.iter().map(|(s, _)| *s).collect();
@@ -205,7 +289,7 @@ mod tests {
     const NOW: i64 = 1_796_000_000;
 
     fn made_up() -> History {
-        let stay = |w: &str, name: &str, ago: i64, secs: Option<i64>| Stay { world_id: w.into(), world: name.into(), start: NOW - ago, seconds: secs, sources: vec![Source::Vrcx] };
+        let stay = |w: &str, name: &str, ago: i64, secs: Option<i64>| Stay { world_id: w.into(), world: name.into(), instance: String::new(), start: NOW - ago, seconds: secs, sources: vec![Source::Vrcx] };
         History {
             stays: vec![stay(W1, "Midnight Rooftop", 86_400 * 3, Some(7200)), stay(W1, "Midnight Rooftop", 86_400 * 10, Some(36_000)), stay(W2, "Moon Garden", 86_400, Some(1800)), stay(W2, "Moon Garden", 86_400 * 2, None), stay(W2, "Moon Garden", 86_400 * 4, None)],
             met: vec![Met { user_id: KIRA.into(), name: "Kira".into(), start: NOW - 86_400 * 3, seconds: 5400, source: Source::Vrcx }],
@@ -293,5 +377,40 @@ mod tests {
         assert!(videos.iter().any(|x| x["video"] == json!({ "site": "youtube", "id": "abcdefghijk" }) && x["title"] == "Lofi set"));
         assert!(videos.iter().any(|x| x["video"] == json!({ "site": "twitch", "id": "somechannel" })));
         assert!(videos.iter().any(|x| x["video"].is_null() && x["title"] == "Rooftop set"));
+    }
+
+    /// Batch 1214 step 4: a friend who began playing at 20:00 on each of the last 60 days is the likeliest to come online
+    /// within the hour at 19:30, with much evidence; a friend never seen begin is a low guess with little; one online now
+    /// is said so; a name finds one friend.
+    #[test]
+    fn who_might_come_online_soon_is_said_as_a_chance_with_its_evidence() {
+        use orbiters_core::presence_history::Interval;
+        let utc = |_: i64| 0;
+        let day0 = 1_796_342_400 - 61 * 86_400;
+        let now = 1_796_342_400 + 19 * 3600 + 1800;
+        let habit: Vec<Interval> = (0..61).map(|d| Interval { start: day0 + d * 86_400 + 20 * 3600, end: day0 + d * 86_400 + 23 * 3600 }).collect();
+        let watched = vec![Interval { start: day0, end: now }];
+        let friends = [
+            Friend { id: KIRA, name: "Kira", online: false },
+            Friend { id: "usr_00000000-1201-4a00-8000-00000000000b", name: "Moth", online: false },
+            Friend { id: "usr_00000000-1201-4a00-8000-00000000000c", name: "Lark", online: true },
+        ];
+        let mut presence = |id: &str| Some(if id == KIRA { (habit.clone(), watched.clone()) } else { (Vec::new(), watched.clone()) });
+        let v = online_soon(&friends, &mut presence, None, now, &utc);
+        assert_eq!(v["online_now"], 1);
+        let list = v["friends"].as_array().unwrap();
+        assert_eq!(list[0]["name"], "Kira");
+        assert_eq!(list[0]["evidence"], "much");
+        // Each hour of the week has only its own weeks to judge from (8 here), drawn toward the friend's own rate: a
+        // likelihood, its calibration measured on real history (examples/online_soon_eval.rs).
+        assert!(list[0]["chance_within_1_hour_percent"].as_i64().unwrap() >= 25, "{v}");
+        assert!(list[0]["chance_within_3_hours_percent"].as_i64().unwrap() >= 50, "{v}");
+        assert_eq!(list[0]["usually_starts"]["hour"], "20:00");
+        assert_eq!(list[1]["name"], "Moth");
+        assert_eq!(list[1]["evidence"], "little");
+        assert!(list[1]["chance_within_1_hour_percent"].as_i64().unwrap() <= 5, "{v}");
+        assert!(!list.iter().any(|f| f["name"] == "Lark"), "online now: not in the list of who might come");
+        let one = online_soon(&friends, &mut presence, Some("lark"), now, &utc);
+        assert_eq!(one["friends"][0]["online_now"], true);
     }
 }

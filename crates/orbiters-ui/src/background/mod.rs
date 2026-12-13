@@ -8,6 +8,9 @@
 
 mod made;
 mod scenes;
+mod stage;
+
+pub use stage::{system_reduces_motion, Motion, Stage, CROSSFADE, SHOWN_BY};
 
 use crate::look;
 use egui::{Color32, Id, Painter, Rect, Vec2};
@@ -93,6 +96,15 @@ impl Backdrop {
     /// `scene` in the website's own colours.
     pub fn of(scene: Scene) -> Self {
         Self { scene, colors: scene.colors(), primary: PRIMARY }
+    }
+
+    /// `scene` in colours stepped from `primary` as the website's own step (near black, a muted middle, the colour itself):
+    /// what the app draws a background in when its colours follow the accent, Orbiters - N4N0's own look among them.
+    pub fn in_accent(scene: Scene, primary: Color32) -> Self {
+        let k = look::Oklch::of(primary);
+        let of = |l: f32, most: f32| look::Oklch { l, c: k.c.min(most), h: k.h }.color();
+        let colors = if scene == Scene::WindowLight { [of(0.13, 0.02), of(0.68, 0.15), of(0.25, 0.08)] } else { [of(0.18, 0.025), of(0.58, 0.12), of(0.64, 0.2)] };
+        Self { scene, colors, primary }
     }
 
     /// The brightest it can be over the width of a word: what [`Backdrop::veil`] reckons with.

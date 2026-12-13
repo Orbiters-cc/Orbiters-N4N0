@@ -526,6 +526,14 @@ fn same_window(a: &Ask, b: &Ask) -> bool {
     (a.window, a.owner) == (b.window, b.owner)
 }
 
+fn configuration_finished(shared: &Shared, ended: &AtomicBool, failed: bool) {
+    if failed {
+        let _asked = shared.asked.locked();
+        ended.store(true, Ordering::Release);
+        shared.wake.notify_all();
+    }
+}
+
 impl Stream {
     /// Its frames at another pace or resized dimensions from now on, updated in place.
     fn follow(&mut self, ask: &Ask) {
@@ -536,7 +544,9 @@ impl Stream {
         }
         self.pace = pace;
         self.size = size;
-        let done = RcBlock::new(|_: *mut NSError| {});
+        let shared = self._output.ivars().shared.clone();
+        let ended = self.ended.clone();
+        let done = RcBlock::new(move |error: *mut NSError| configuration_finished(&shared, &ended, !error.is_null()));
         // SAFETY: ScreenCaptureKit's own classes, methods, block and argument types; a stream that ended only says so.
         unsafe {
             let () = msg_send![&self.config, setWidth: size.0 as usize];
@@ -625,18 +635,18 @@ fn run(shared: &Arc<Shared>, answers: &mpsc::Sender<Answer>) {
                 if shared.stop.load(Ordering::Acquire) {
                     break;
                 }
-                let ended = stream.as_ref().is_some_and(|(_, s)| s.ended.load(Ordering::Acquire));
-                let changed = match (&*asked, &mut stream) {
-                    (None, None) => false,
-                    (Some(a), Some((now, running))) if same_window(a, now) => {
-                        running.follow(a);
-                        *now = *a;
-                        false
+                match (*asked, &mut stream) {
+                    (None, None) => {}
+                    (Some(request), Some((now, running))) if same_window(&request, now) && !running.ended.load(Ordering::Acquire) => {
+                        if request != *now {
+                            drop(asked);
+                            running.follow(&request);
+                            *now = request;
+                            asked = shared.asked.locked();
+                            continue;
+                        }
                     }
-                    _ => true,
-                };
-                if ended || changed {
-                    break;
+                    _ => break,
                 }
                 asked = shared.wake.wait_timeout_locked(asked, Duration::from_secs(60)).0;
             }
@@ -697,6 +707,23 @@ fn pause(shared: &Shared, long: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rejected_resize_wakes_the_worker_to_replace_the_stream() {
+        let shared = Shared { asked: Mutex::new(None), wake: Condvar::new(), stop: AtomicBool::new(false), trouble: Mutex::new(None), running: AtomicBool::new(false), frames: AtomicU64::new(0) };
+        let ended = AtomicBool::new(false);
+        configuration_finished(&shared, &ended, false);
+        assert!(!ended.load(Ordering::Acquire));
+        std::thread::scope(|scope| {
+            let mut asked = shared.asked.locked();
+            scope.spawn(|| configuration_finished(&shared, &ended, true));
+            while !ended.load(Ordering::Acquire) {
+                let (guard, timeout) = shared.wake.wait_timeout_locked(asked, Duration::from_secs(2));
+                assert!(!timeout.timed_out());
+                asked = guard;
+            }
+        });
+    }
 
     #[test]
     fn only_the_newest_kept_frames_stay() {

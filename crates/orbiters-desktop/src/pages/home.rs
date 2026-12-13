@@ -1270,8 +1270,11 @@ fn result_row(ui: &mut Ui, i: usize, video: &Video, texture: Option<TextureId>, 
     let drop = drop.is_some();
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), THUMB.y + 28.0), Sense::hover());
     let thumb = Rect::from_min_size(pos2(row.left(), row.center().y - THUMB.y / 2.0), THUMB);
-    let button_w = 196.0;
-    let drop_w = if drop { 96.0 + 8.0 } else { 0.0 };
+    // One toolbar at the row's end, in order of weight (batch 1214, Enzo: not piled up): Copy link, then round, Play on hand player and
+    // Drop (once a link is copied). Its width is kept whatever it holds, so titles end at the same place on every row.
+    let button_w = 150.0;
+    let round = 32.0;
+    let drop_w = (round + 8.0) * 2.0;
     let x = thumb.right() + 16.0;
     let text_w = (row.right() - button_w - drop_w - 20.0 - x).max(80.0);
     {
@@ -1294,27 +1297,27 @@ fn result_row(ui: &mut Ui, i: usize, video: &Video, texture: Option<TextureId>, 
     let (label, glyph) = if copied { (tr("Copied"), icons::CHECK) } else { (tr("Copy link"), icons::COPY) };
     let copy = Button::new(label).icon(glyph).size(Size::Sm).width(button_w).id_salt(("orbiters-home-copy", i));
     let mut clicked = None;
-    // Copy link first (for the world's own player), Play on hand player under it.
-    if copy.show_at(ui, Rect::from_min_size(pos2(row.right() - button_w, row.center().y - 36.0), vec2(button_w, 32.0))).clicked() {
+    let top = row.center().y - 16.0;
+    if copy.show_at(ui, Rect::from_min_size(pos2(row.right() - button_w, top), vec2(button_w, 32.0))).clicked() {
         clicked = Some(Act::Press(Target::Copy(i as u8)));
     }
+    let mut x = row.right() - button_w;
+    let mut next = || {
+        x -= 8.0 + round;
+        Rect::from_min_size(pos2(x, top), vec2(round, round))
+    };
     if crate::hand_player::SUPPORTED {
-        // Greyed with a no-entry sign where the avatar is known without N4N0: its hint says why, a click shows how to add it.
-        let (label, glyph) = if playing {
-            (tr("Playing on hand player"), icons::CHECK)
-        } else if player.greyed() {
-            (tr("Play on hand player"), icons::PROHIBIT)
-        } else {
-            (tr("Play on hand player"), icons::PLAY)
-        };
-        let play = Button::new(label).icon(glyph).variant(Variant::Ghost).size(Size::Sm).width(button_w).id_salt(("orbiters-home-play", i)).hint(player.says());
-        if play.show_at(ui, Rect::from_min_size(pos2(row.right() - button_w, row.center().y + 4.0), vec2(button_w, 32.0))).clicked() && !playing {
+        // Greyed with a no-entry sign where the avatar is known without N4N0: its tooltip says why, a click shows how to add it.
+        let (glyph, says) = if playing { (icons::CHECK, tr("Playing on hand player")) } else { (icons::MONITOR_PLAY, player.says()) };
+        let at = next();
+        if crate::hand_player::view::round_action(ui, at, egui::Id::unique(("orbiters-home-play", i)), glyph, true, !player.greyed(), says).clicked() && !playing {
             clicked = Some(if player.greyed() { Act::AddN4n0 } else { Act::PlayOnHandPlayer(i) });
         }
     }
     if let Some(why) = drop_why {
-        let at = Rect::from_min_size(pos2(row.right() - button_w - 8.0 - 96.0, row.center().y - 16.0), vec2(96.0, 32.0));
-        if drop_button(why).id_salt(("orbiters-home-drop", i)).show_at(ui, at).clicked() {
+        let at = next();
+        let says = if why.greyed() || why == DropWhy::NoAvatarYet { why.says() } else { tr("Drop it in the world as a card: whoever grabs it copies the link") };
+        if crate::hand_player::view::round_action(ui, at, egui::Id::unique(("orbiters-home-drop", i)), icons::HAND_DEPOSIT, false, !why.greyed(), says).clicked() {
             clicked = Some(drop_act(why, Target::Drop(i as u8)));
         }
     }

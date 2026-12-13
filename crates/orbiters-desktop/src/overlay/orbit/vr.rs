@@ -4016,6 +4016,21 @@ fn tell_part(tell: &dyn Tell, sent: &mut Sent, zone: Zone, handle: vr::OverlayHa
     }
 }
 
+/// A picture of part `zone` was handed to SteamVR this turn, if it took it (`shown`): the usage records count what reached SteamVR, never a hand-over
+/// it refused or one with no overlay to take it (review of nightly.64, R7: all four ways counted before they knew, and the records said menus were drawn
+/// with no panel of ours to be seen).
+fn count_handed(handed: &mut HashMap<Zone, u32>, zone: Zone, shown: bool) {
+    if shown {
+        *handed.entry(zone).or_default() += 1;
+    }
+}
+
+/// Whether an overlay of ours is up: one SteamVR took the show of, and was not told to hide since. VRChat's own menu, or a part whose show it
+/// refused, is not (R7: what the records called "menu panels up" was the list of what a capture must not cover, VRChat's menu with it).
+fn ours_up(sent: &Sent) -> bool {
+    sent.0.values().any(|told| told.handle != 0 && told.shown.0 == Some(true))
+}
+
 /// Whether a part's SteamVR overlay is up: it has a picture and is to be seen. A sheet keeps the page it showed until the next page's first picture comes (I-pageflash).
 pub(super) fn part_shows(panel: &super::Panel) -> bool {
     panel.painted && panel.shown
@@ -4661,6 +4676,11 @@ impl OrbitVr {
 
     /// What was drawn since the last take, for the performance record: the egui passes of the parts and pages, and each part that handed SteamVR a
     /// new picture with how many. Both nothing while what shows is at rest.
+    /// Whether an overlay of ours is up now, as SteamVR took it ([`ours_up`]).
+    pub fn ours_up(&self) -> bool {
+        ours_up(&self.sent)
+    }
+
     pub fn take_drawn(&mut self) -> (u64, Vec<(String, u32)>) {
         let mut zones: Vec<(String, u32)> = std::mem::take(&mut self.handed).into_iter().map(|(zone, n)| (format!("{zone:?}"), n)).collect();
         zones.sort();
@@ -5934,9 +5954,10 @@ impl OrbitVr {
                         if matches!(panel.zone, Zone::SheetBack | Zone::Takeover) {
                             return;
                         }
-                        *handed.entry(panel.zone).or_default() += 1;
                         let handle = part_handle(&mut *handles, &mut *refused, overlay, key, panel.zone, &mut short);
-                        if handle == 0 || !presenter.show_part(overlay, handle, panel.pixels(), panel.px[0], panel.px[1], changed) {
+                        let shown = handle != 0 && presenter.show_part(overlay, handle, panel.pixels(), panel.px[0], panel.px[1], changed);
+                        count_handed(&mut *handed, panel.zone, shown);
+                        if !shown {
                             not_shown.push(panel.zone);
                         }
                     },
@@ -5960,7 +5981,7 @@ impl OrbitVr {
                                     gpu.compose_vr_sheet(dst, compose_top)
                                 }) == Some(true);
                             self.sheet_unshown = !shown;
-                            *self.handed.entry(Zone::SheetBack).or_default() += 1;
+                            count_handed(&mut self.handed, Zone::SheetBack, shown);
                             if shown {
                                 sheet_presented = Some(sheet_began.elapsed());
                             }
@@ -6002,9 +6023,10 @@ impl OrbitVr {
                 // A newly opened sheet gets its back on the next layout turn; wait for that
                 // rather than submitting its page as a second, overlapping overlay.
                 if panel.zone == Zone::Takeover { return; }
-                *handed.entry(panel.zone).or_default() += 1;
                 let handle = part_handle(&mut *handles, &mut *refused, overlay, key, panel.zone, &mut short);
-                if handle == 0 || !presenter.show_part(overlay, handle, panel.pixels(), panel.px[0], panel.px[1], changed) {
+                let shown = handle != 0 && presenter.show_part(overlay, handle, panel.pixels(), panel.px[0], panel.px[1], changed);
+                count_handed(&mut *handed, panel.zone, shown);
+                if !shown {
                     not_shown.push(panel.zone);
                 }
             });
@@ -6019,8 +6041,8 @@ impl OrbitVr {
             }
             if let Some(changed) = self.sheet.changed.take() {
                 let handle = part_handle(&mut self.handles, &mut self.refused, overlay, &self.key, Zone::SheetBack, &mut short);
-                *self.handed.entry(Zone::SheetBack).or_default() += 1;
                 let shown = handle != 0 && presenter.show_part(overlay, handle, self.sheet.pixels(), self.sheet.px[0], self.sheet.px[1], changed);
+                count_handed(&mut self.handed, Zone::SheetBack, shown);
                 // Not taken: what changed is kept and handed over again next turn, and until it shows the sheet takes no press (its
                 // controls are the new picture's, what shows is the old one: verify2).
                 self.sheet_unshown = sheet_unshown_after(shown, changed, &mut self.sheet.changed);
@@ -6100,6 +6122,28 @@ impl OrbitVr {
 
 #[cfg(test)]
 mod tests {
+    /// Review of nightly.64, R7: the usage records say a part of ours was drawn or is up only where SteamVR took it. A hand-over with no overlay (all
+    /// slots taken) or one SteamVR refused counts nothing; VRChat's own menu up with nothing of ours is not "our panels up"; a show SteamVR refused
+    /// is not up either.
+    #[test]
+    fn the_records_count_what_steamvr_took_alone() {
+        use super::{count_handed, ours_up, Sent, Zone};
+        let mut handed = std::collections::HashMap::new();
+        count_handed(&mut handed, Zone::SheetBack, false);
+        count_handed(&mut handed, Zone::Takeover, false);
+        assert!(handed.is_empty(), "nothing reached SteamVR: {handed:?}");
+        count_handed(&mut handed, Zone::SheetBack, true);
+        assert_eq!(handed.get(&Zone::SheetBack), Some(&1));
+        let mut sent = Sent::default();
+        assert!(!ours_up(&sent), "nothing of ours told: VRChat's menu alone");
+        sent.to(Zone::SheetBack, 7).shown.send(true, |_| Err::<(), i32>(10));
+        assert!(!ours_up(&sent), "a show SteamVR refused");
+        sent.to(Zone::SheetBack, 7).shown.send(true, |_| Ok::<(), i32>(()));
+        assert!(ours_up(&sent), "a show SteamVR took");
+        sent.to(Zone::SheetBack, 7).shown.send(false, |_| Ok::<(), i32>(()));
+        assert!(!ours_up(&sent), "hidden again");
+    }
+
     /// Review of 2b8b3f69: on the hand-mounted Quick Menu a sheet out of a tile was told to SteamVR at its full size's place, on the old spring, with a
     /// shrunk width, and its page's laser target scaled about another point than the picture holding the page's rows. Every part of the sheet is one
     /// rectangle a turn, grown about the tile pressed, and the hand's quad and the room's are made from it: the page keeps its place on its back all the way.

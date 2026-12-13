@@ -200,6 +200,14 @@ impl State {
         self.gallery_of(path)?.updates.iter().find(|u| u.carried.avatar_id == id && ids.contains(&u.carried.asset_id)).cloned()
     }
 
+    /// An Update & upload of another project than `path` is under way (being prepared, or followed in Unity): this one waits
+    /// for it, so that the other is never forgotten while Unity still works on it (ST11).
+    pub(super) fn update_elsewhere(&self, path: &std::path::Path) -> bool {
+        let preparing = self.pending_update_for.as_ref().is_some_and(|(p, _)| p.path != path);
+        let followed = self.flow.as_ref().is_some_and(|f| f.update.is_some() && f.project.path != path && f.in_flight());
+        preparing || followed
+    }
+
     /// The selected project's avatar asset updates, as last looked.
     pub(super) fn gallery_of(&self, path: &std::path::Path) -> Option<&Look> {
         self.gallery.as_ref().filter(|l| l.path == path).or_else(|| self.asset_looks.get(path))
@@ -209,11 +217,16 @@ impl State {
     pub(super) fn update_item(&mut self, ctx: &egui::Context, project: &Project, update: &Update, server: orbiters_core::account::Server, origin: Rect) {
         let c = &update.carried;
         let item = ItemUpdate { asset_id: c.asset_id, name: c.name.clone(), from: c.version.clone(), to: update.latest.clone() };
+        // One at a time (ST11): another project's update still followed is never dropped for this one.
+        if self.update_elsewhere(&project.path) {
+            return;
+        }
         self.open_modal(ctx, Modal::Setup, origin);
         self.flow = None;
         self.pending = Some((project.name.clone(), c.avatar_name.clone(), true));
         self.pending_update = Some(item.clone());
         let avatar = Avatar { id: c.avatar_id.clone(), name: c.avatar_name.clone(), scene: c.scene.clone(), ..Avatar::default() };
+        self.pending_update_for = Some((project.clone(), avatar.clone()));
         let (project, asset_id) = (project.clone(), c.asset_id);
         self.task(ctx, tr("Updating My Avatar and Toolkit…"), move || {
             // It ends in an upload of the avatar: leave for that first, from the project as it is now.
@@ -408,13 +421,15 @@ pub(super) fn card_update(state: &State, project: &Project) -> Option<CardUpdate
     if let Some(u) = state.flow.as_ref().filter(|f| f.project.path == project.path).and_then(|f| f.update.as_ref().map(|u| (f, u))).filter(|_| !before_flow) {
         let (f, item) = u;
         let said = match stage_of(Some(f), Instant::now()) {
-            Stage::Done | Stage::Reached => {
+            // Done: said, unless the gallery offers another update for this project (ST11: a done one never hides it).
+            Stage::Done | Stage::Reached if !state.gallery_of(&project.path).is_some_and(|l| l.updates.iter().any(|u| u.carried.asset_id != item.asset_id || u.carried.avatar_id != f.avatar.id)) => {
                 let version = match &f.progress {
                     Some(setup::Progress::Reached { version }) => version.clone(),
                     _ => item.to.clone(),
                 };
                 return Some(CardUpdate::Done(tr!("{asset} {version} is on your avatar in Unity", asset = item.name, version = version)));
             }
+            Stage::Done | Stage::Reached => String::new(),
             Stage::Failed | Stage::Declined => {
                 let why = f.result.as_ref().map(|r| r.message.trim().to_string()).filter(|m| !m.is_empty());
                 return Some(CardUpdate::Failed(why.unwrap_or_else(|| tr("The update did not finish").to_string())));
@@ -427,7 +442,9 @@ pub(super) fn card_update(state: &State, project: &Project) -> Option<CardUpdate
             Stage::OpenUnity => tr("Open the project to continue").to_string(),
             Stage::Installing | Stage::Installed => tr("Updating My Avatar and Toolkit").to_string(),
         };
-        return Some(CardUpdate::Working(said));
+        if !said.is_empty() {
+            return Some(CardUpdate::Working(said));
+        }
     }
     if before_flow {
         return Some(CardUpdate::Working(tr("Updating My Avatar and Toolkit").to_string()));
@@ -475,9 +492,10 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
     let at = Rect::from_min_size(pos2(body.right() - 16.0 - w, body.top() + 32.0 - 15.0), vec2(w, 30.0));
     state.anchors.insert(format!("card-update-{i}"), at);
     let busy = state.running();
+    let elsewhere = state.update_elsewhere(&project.path);
     let b = b.enabled(match status {
-        CardUpdate::Offer { can, count: 1, .. } => *can && !busy && project.registered,
-        CardUpdate::Failed(_) => !busy,
+        CardUpdate::Offer { can, count: 1, .. } => *can && !busy && !elsewhere && project.registered,
+        CardUpdate::Failed(_) => !busy && !elsewhere,
         _ => true,
     });
     let resp = b.id_salt(("card-update", &project.path)).show_at(ui, at);
@@ -492,6 +510,8 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
             );
             if !can {
                 tip = tr!("Needs My Avatar {version}, which is not out yet: until then, update it in Unity from My Avatar's window.", version = gallery_updates::MY_AVATAR_UPDATES_IN_PLACE);
+            } else if elsewhere {
+                tip = tr("Another project's update is under way. This one can start once it is done.").to_string();
             }
             resp.on_hover_text(tip)
         }
@@ -691,5 +711,87 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(!h.state.anchors.contains_key("card-update-0"), "nothing left to press");
+    }
+
+    fn look_mut<'a>(state: &'a mut State, path: &std::path::Path) -> &'a mut Look {
+        if state.gallery.as_ref().is_some_and(|l| l.path == path) {
+            return state.gallery.as_mut().unwrap();
+        }
+        state.asset_looks.get_mut(path).expect("looked")
+    }
+
+    /// ST11: while one project's Update & upload is prepared, another project's waits, greyed with why, and starting it anyway
+    /// changes nothing: the first is never forgotten while Unity may still work on it.
+    #[test]
+    fn one_projects_update_never_drops_anothers() {
+        let mut h = Harness::new("projects-card-updates");
+        let projects: Vec<Project> = h.state.scan.projects.iter().filter(|p| p.registered && !p.avatars.is_empty()).cloned().collect();
+        h.press("card-update-0");
+        assert_eq!(h.state.pending_update_for.as_ref().map(|(p, _)| p.path.clone()), Some(projects[0].path.clone()));
+        assert!(h.state.update_elsewhere(&projects[1].path), "the other project waits");
+        assert!(!h.state.update_elsewhere(&projects[0].path), "its own card is not held by itself");
+        let other = h.state.gallery_of(&projects[1].path).expect("its offers").updates[0].clone();
+        let before = h.state.pending_update.as_ref().map(|u| (u.asset_id, u.from.clone(), u.to.clone()));
+        h.state.update_item(&h.ctx, &projects[1], &other, orbiters_core::account::Server::Development, Rect::NOTHING);
+        assert_eq!(h.state.pending_update.as_ref().map(|u| (u.asset_id, u.from.clone(), u.to.clone())), before, "the first one kept");
+        assert_eq!(h.state.pending_update_for.as_ref().map(|(p, _)| p.path.clone()), Some(projects[0].path.clone()));
+
+        // Then followed in Unity, its dialog closed: still never replaced by another project's.
+        let mut h = Harness::new("projects-card-updating");
+        let following = h.state.flow.as_ref().unwrap().project.path.clone();
+        let other = projects.iter().find(|p| p.path != following && h.state.gallery_of(&p.path).is_some_and(|l| !l.updates.is_empty())).expect("another offer").clone();
+        assert!(h.state.update_elsewhere(&other.path));
+        let update = h.state.gallery_of(&other.path).unwrap().updates[0].clone();
+        h.state.update_item(&h.ctx, &other, &update, orbiters_core::account::Server::Development, Rect::NOTHING);
+        assert_eq!(h.state.flow.as_ref().map(|f| f.project.path.clone()), Some(following), "the first one is still followed");
+        assert!(h.state.pending_update.is_none());
+    }
+
+    /// ST12: an Update & upload whose preparation failed before Unity was asked ends: the card and the dialog say why, with Try
+    /// again on the same asset, instead of "Updating" forever; other projects may update again.
+    #[test]
+    fn an_update_that_failed_before_unity_says_so_and_can_be_tried_again() {
+        let mut h = Harness::new("projects-card-updates");
+        let projects: Vec<Project> = h.state.scan.projects.iter().filter(|p| p.registered && !p.avatars.is_empty()).cloned().collect();
+        h.press("card-update-0");
+        // The preparation's own task (Toolkit and My Avatar changed, request written) comes back with what stopped it.
+        h.state.action = Job::spawn(&h.ctx, || Err("Toolkit could not be updated: a file is in use".to_string()));
+        for _ in 0..200 {
+            if !h.state.action.running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.frames(3);
+        let card = |h: &Harness| card_update(&h.state, h.state.scan.projects.iter().find(|p| p.path == projects[0].path).unwrap());
+        match card(&h) {
+            Some(CardUpdate::Failed(why)) => assert!(why.contains("in use"), "{why}"),
+            other => panic!("still {other:?}"),
+        }
+        assert!(matches!(super::super::dialogs::stage_of(h.state.flow.as_ref(), Instant::now()), super::super::dialogs::Stage::Failed), "the dialog too");
+        assert!(h.state.pending_update.is_none() && h.state.pending_update_for.is_none());
+        assert!(!h.state.update_elsewhere(&projects[1].path), "nothing holds the other projects now");
+        // The dialog closed, the card's Try again.
+        let ctx = h.ctx.clone();
+        h.state.close_modal(&ctx);
+        h.frames(40);
+        h.press("card-update-0");
+        assert_eq!(h.state.pending_update.as_ref().map(|u| (u.asset_id, u.to.as_str())), Some((30, "1.0.27")), "Try again: the same asset");
+    }
+
+    /// ST11: a done update does not hide another update the gallery offers for the same project.
+    #[test]
+    fn a_done_update_never_hides_another_offer() {
+        let offered = Harness::new("projects-card-updates");
+        let mut h = Harness::new("projects-card-updated");
+        let path = h.state.flow.as_ref().unwrap().project.path.clone();
+        let mut more = offered.state.gallery_of(&path).expect("offered in the other scene").updates[0].clone();
+        let look = look_mut(&mut h.state, &path);
+        more.carried.asset_id = 77;
+        more.carried.name = "Toolkit extras".into(); // i18n: not shown (test data)
+        look.updates.push(more);
+        h.frames(2);
+        let card = card_update(&h.state, h.state.scan.projects.iter().find(|p| p.path == path).unwrap());
+        assert!(matches!(card, Some(CardUpdate::Offer { .. })), "{card:?}");
     }
 }

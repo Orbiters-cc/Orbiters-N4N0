@@ -122,6 +122,37 @@ pub fn file_fingerprint(path: &Path) -> Option<String> {
     Some(format!("{:x}", h.finalize()))
 }
 
+/// Fingerprints already read, by file (its path, size and change time): a listing of the folder reads again only the videos
+/// that changed, not three samples of every one at each new picture (Astra 1214 SOC-08).
+static FINGERPRINTS: std::sync::Mutex<Option<HashMap<String, (u64, std::time::SystemTime, Option<String>)>>> = std::sync::Mutex::new(None);
+/// Files kept in [`FINGERPRINTS`] at most (all of them forgotten past it).
+const FINGERPRINTS_MOST: usize = 20_000;
+/// Tests: the files whose fingerprint was read.
+#[cfg(test)]
+static FINGERPRINTED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// [`file_fingerprint`], read again only when the file's size or change time is not the one it was read at.
+fn known_fingerprint(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let (len, modified) = (meta.len(), meta.modified().ok()?);
+    let key = path.to_string_lossy().to_lowercase();
+    if let Some((l, m, cid)) = FINGERPRINTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|c| c.get(&key).cloned()) {
+        if l == len && m == modified {
+            return cid;
+        }
+    }
+    #[cfg(test)]
+    FINGERPRINTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_path_buf());
+    let cid = file_fingerprint(path);
+    let mut cache = FINGERPRINTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if cache.len() >= FINGERPRINTS_MOST {
+        cache.clear();
+    }
+    cache.insert(key, (len, modified, cid.clone()));
+    cid
+}
+
 fn thumb_path_in(thumbs_dir: &Path, video_path: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -661,7 +692,7 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
         if !path.is_file() || !orbiters_video::is_finished_video(&path) {
             continue;
         }
-        let cid = file_fingerprint(&path);
+        let cid = known_fingerprint(&path);
         let key = path.to_string_lossy().to_lowercase();
         if let Some(mut meta) = by_path.get(&key).cloned() {
             // Only reuse a path-matched entry when its stored content_id is absent or matches this file!
@@ -1137,6 +1168,30 @@ impl Controller {
 mod tests {
     use super::*;
     use crate::controller::{CAMERA_MODE, CAMERA_STREAMING, STREAM_OWNER_CAPTURE, STREAM_OWNER_QR};
+
+    /// Astra 1214 SOC-08: listing the videos again (a new picture elsewhere made the gallery read its list) reads no video
+    /// that did not change; one that changed is read again.
+    #[test]
+    fn a_listing_again_reads_only_the_videos_that_changed() {
+        let root = std::env::temp_dir().join(format!("orbiters-video-fp-{}", uuid::Uuid::new_v4()));
+        let (vids, thumbs) = (root.join("videos"), root.join("thumbs"));
+        std::fs::create_dir_all(&vids).unwrap();
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let index = root.join("index.json");
+        for i in 0..3 {
+            std::fs::write(vids.join(format!("clip{i}.mp4")), vec![i as u8; 300 * 1024]).unwrap();
+        }
+        let read = || FINGERPRINTED.lock().unwrap().iter().filter(|p| p.starts_with(&vids)).count();
+        assert_eq!(scan_videos_at(&index, &thumbs, &vids).len(), 3);
+        assert_eq!(read(), 3);
+        assert_eq!(scan_videos_at(&index, &thumbs, &vids).len(), 3);
+        assert_eq!(read(), 3, "nothing changed: nothing read");
+        std::fs::write(vids.join("clip1.mp4"), vec![9u8; 310 * 1024]).unwrap();
+        let listed = scan_videos_at(&index, &thumbs, &vids);
+        assert_eq!(read(), 4, "the one that changed");
+        assert!(listed.iter().all(|m| m.content_id.is_some()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
     use orbiters_core::osc::OscValue;
 
     fn recv_osc(socket: &std::net::UdpSocket, for_time: Duration) -> Vec<(String, rosc::OscType)> {

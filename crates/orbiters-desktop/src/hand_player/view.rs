@@ -27,6 +27,40 @@ pub struct View {
 /// Height of the controls under the picture.
 pub const CONTROLS_H: f32 = 70.0;
 
+/// A round action of a result's toolbar in the window (YouTube's results, History; the menus' own, drawn the same way): `glyph` in
+/// the accent with the accent's ring (`ring`: the row's second action, Play on hand player), or quiet; greyed with a no-entry sign
+/// when it `can` not. `says` is its tooltip: what it does, or why it is greyed and what a click does about it.
+pub fn round_action(ui: &mut Ui, rect: Rect, id: Id, glyph: &str, ring: bool, can: bool, says: &str) -> egui::Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = resp.hovered();
+    let down = resp.is_pointer_button_down_on();
+    let p = ui.painter();
+    let (c, radius) = (rect.center(), rect.width() / 2.0);
+    let fill = if !can {
+        theme::white(0.03)
+    } else if down {
+        theme::white(0.14)
+    } else if hovered && ring {
+        theme::alpha(theme::accent(), 0.18)
+    } else if hovered {
+        theme::white(0.09)
+    } else {
+        theme::white(0.05)
+    };
+    p.circle_filled(c, radius, fill);
+    let edge = if !can {
+        theme::white(0.06)
+    } else if ring {
+        theme::alpha(theme::accent(), if hovered { 1.0 } else { 0.65 })
+    } else {
+        theme::white(if hovered { 0.3 } else { 0.14 })
+    };
+    p.circle_stroke(c, radius - 0.5, egui::Stroke::new(if ring && can { 1.5 } else { 1.0 }, edge));
+    let ink = if !can { theme::fg_3() } else if ring { theme::accent() } else { theme::fg() };
+    widgets::icon(p, c, if can { glyph } else { icons::PROHIBIT }, 16.0, ink);
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(says)
+}
+
 /// The words for a session that cannot play.
 pub fn failure_text(failure: &Failure) -> String {
     use super::resolve::ResolveError as R;

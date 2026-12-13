@@ -138,6 +138,9 @@ pub struct PictureUpload {
     pub serial: u64,
     /// The avatar's or world's ID.
     pub id: String,
+    /// The number the page that asked for it gave it (0: none), so that page knows its own upload's outcome (ST05).
+    #[serde(default)]
+    pub request: u64,
     pub step: Option<orbiters_core::vrchat_api::Step>,
     /// Once it ended: done, or what went wrong.
     pub outcome: Option<Result<(), String>>,
@@ -2279,7 +2282,7 @@ mod tests {
         for state in [checking("someone-else"), signed("someone-else"), AccountState::SignedOut] {
             let (c, key) = first_member(vec![]);
             c.test_list(their_list());
-            c.update(|s| s.vrchat_login.upload = Some(PictureUpload { serial: 1, id: "avtr_theirs".into(), step: None, outcome: None }));
+            c.update(|s| s.vrchat_login.upload = Some(PictureUpload { serial: 1, id: "avtr_theirs".into(), step: None, outcome: None, ..Default::default() }));
             assert_eq!(c.view().launcher.friends.len(), 1, "on show");
             member(&c, Server::current(), "another-token", "2", "someone-else", state.clone());
             let view = c.view();
@@ -2480,7 +2483,7 @@ mod tests {
                             8 => drop(c.publish_launcher(&session.by, |l| l.profile = Some(orbiters_core::launcher::Profile { friend: mine.friends[0].clone(), ..Default::default() }))),
                             9 => drop(c.publish_launcher(&session.by, |l| (l.me, l.mine) = (mine.me, mine.mine))),
                             12 => drop(c.publish_joining(Some(&session.by), orbiters_core::launcher::Joining::default())),
-                            10 => drop(c.publish_login(&session.by.stamp, |st, _| st.upload = Some(PictureUpload { serial: 1, id: "avtr_theirs".into(), step: None, outcome: None }))),
+                            10 => drop(c.publish_login(&session.by.stamp, |st, _| st.upload = Some(PictureUpload { serial: 1, id: "avtr_theirs".into(), step: None, outcome: None, ..Default::default() }))),
                             _ => drop(c.publish_login(&session.by.stamp, |st, _| st.known = Some(User { id: "usr_test".into(), ..Default::default() }))),
                         }
                     }

@@ -34,16 +34,26 @@ pub struct Laser {
     pub pressed: bool,
 }
 
-/// What a laser's overlays were last told.
+/// What a laser's overlays hold: what SteamVR took of what it was told. None where it refused all it was told (it is
+/// told again at the next turn, even with nothing moved: review of nightly.64, R8, a refused pose was taken for sent, and a
+/// still hand left the dot where it was until it moved again).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Shown {
     device: u32,
-    beam: Matrix34,
+    beam: Option<Matrix34>,
     /// The dot's pose in the room (sent again only when it moved by more than a fifth of a millimetre or turned: a
     /// still hand pointing at a still panel tells SteamVR nothing).
-    dot: Matrix34,
-    aspect: f32,
+    dot: Option<Matrix34>,
+    aspect: Option<f32>,
     pressed: bool,
+}
+
+/// What an overlay holds after a turn: `wanted` if it was told and took it, what it held before otherwise.
+fn held<T: Copy>(before: Option<T>, wanted: T, told: Option<Result<(), i32>>) -> Option<T> {
+    match told {
+        Some(Ok(())) => Some(wanted),
+        _ => before,
+    }
 }
 
 pub struct Lasers {
@@ -100,14 +110,13 @@ impl Lasers {
         let aspect = beam_aspect(length);
         let was = self.shown[hand];
         // Only what moved enough goes to SteamVR (the last sent is what the next is measured against).
-        let send_beam = was.is_none_or(|w| w.device != laser.device || !space::near(&beam, &w.beam, 0.001, 0.0005));
-        if send_beam {
-            let _ = overlay.set_transform_device_relative(self.beams[hand], laser.device, &beam);
-        }
-        let send_aspect = was.is_none_or(|w| (w.aspect / aspect - 1.0).abs() > 0.01);
-        if send_aspect {
-            let _ = overlay.set_texel_aspect(self.beams[hand], aspect);
-        }
+        // The beam's pose is of its controller: of another controller, what it held is nothing.
+        let beam_was = was.filter(|w| w.device == laser.device).and_then(|w| w.beam);
+        let send_beam = beam_was.is_none_or(|w| !space::near(&beam, &w, 0.001, 0.0005));
+        let beam_told = send_beam.then(|| overlay.set_transform_device_relative(self.beams[hand], laser.device, &beam));
+        let aspect_was = was.and_then(|w| w.aspect);
+        let send_aspect = aspect_was.is_none_or(|w| (w / aspect - 1.0).abs() > 0.01);
+        let aspect_told = send_aspect.then(|| overlay.set_texel_aspect(self.beams[hand], aspect));
         if was.is_none_or(|w| w.pressed != laser.pressed) {
             let _ = overlay.set_width_in_meters(self.dots[hand], if laser.pressed { DOT_WIDTH_M * 0.75 } else { DOT_WIDTH_M });
         }
@@ -117,22 +126,14 @@ impl Lasers {
         let mut dot = laser.surface;
         let at = space::add(laser.end, space::scale(normal, 0.002 * side));
         (0..3).for_each(|i| dot.m[i][3] = at[i]);
-        let send_dot = sends_dot(was.as_ref(), &dot);
-        if send_dot {
-            let _ = overlay.set_transform_absolute(self.dots[hand], &dot);
-        }
+        let dot_told = sends_dot(was.as_ref(), &dot).then(|| overlay.set_transform_absolute(self.dots[hand], &dot));
         if was.is_none() {
             let _ = overlay.show(self.beams[hand]);
             let _ = overlay.show(self.dots[hand]);
         }
-        let (beam, aspect) = match was {
-            Some(w) => (if send_beam { beam } else { w.beam }, if send_aspect { aspect } else { w.aspect }),
-            None => (beam, aspect),
-        };
-        let dot = match was {
-            Some(w) if !send_dot => w.dot,
-            _ => dot,
-        };
+        let beam = held(beam_was, beam, beam_told);
+        let aspect = held(aspect_was, aspect, aspect_told);
+        let dot = held(was.and_then(|w| w.dot), dot, dot_told);
         self.shown[hand] = Some(Shown { device: laser.device, beam, dot, aspect, pressed: laser.pressed });
     }
 
@@ -151,7 +152,7 @@ impl Lasers {
 
 /// Whether the dot's pose `dot` goes to SteamVR, given what it was last told.
 fn sends_dot(was: Option<&Shown>, dot: &Matrix34) -> bool {
-    was.is_none_or(|w| !space::near(dot, &w.dot, 0.0002, 0.00001))
+    was.and_then(|w| w.dot).is_none_or(|held| !space::near(dot, &held, 0.0002, 0.00001))
 }
 
 /// The texel aspect that stretches the beam's picture to `length` metres at its width.
@@ -206,12 +207,34 @@ mod tests {
     fn a_still_dot_is_not_sent_again() {
         let mut dot = Matrix34 { m: [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.2], [0.0, 0.0, 1.0, -0.5]] };
         assert!(sends_dot(None, &dot), "the first pose is sent");
-        let shown = Shown { device: 1, beam: dot, dot, aspect: 1.0, pressed: false };
+        let shown = Shown { device: 1, beam: Some(dot), dot: Some(dot), aspect: Some(1.0), pressed: false };
         assert!(!sends_dot(Some(&shown), &dot), "the same pose is not sent again");
         dot.m[0][3] += 0.0001;
         assert!(!sends_dot(Some(&shown), &dot), "a tenth of a millimetre is not sent");
         dot.m[0][3] += 0.0005;
         assert!(sends_dot(Some(&shown), &dot), "a moved dot is sent");
+    }
+
+    /// Review of nightly.64, R8: SteamVR refuses the dot's new pose once, and the hand stays still: the same pose is told again at the next turn (it
+    /// was taken for sent, and nothing went until the hand moved again); once taken, it is not told again.
+    #[test]
+    fn a_refused_dot_is_told_again_with_the_hand_still() {
+        let old = Matrix34 { m: [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.2], [0.0, 0.0, 1.0, -0.5]] };
+        let mut new = old;
+        new.m[1][3] += 0.05;
+        let mut shown = Shown { device: 1, beam: Some(old), dot: Some(old), aspect: Some(1.0), pressed: false };
+        assert!(sends_dot(Some(&shown), &new));
+        shown.dot = held(shown.dot, new, Some(Err(10)));
+        assert_eq!(shown.dot, Some(old), "refused: SteamVR still holds the old pose");
+        assert!(sends_dot(Some(&shown), &new), "the same pose, told again");
+        shown.dot = held(shown.dot, new, Some(Ok(())));
+        assert!(!sends_dot(Some(&shown), &new), "taken: not told again");
+        // Refused at its first placement: nothing is held, and it is told again.
+        let first = Shown { dot: held(None, new, Some(Err(10))), ..shown };
+        assert_eq!(first.dot, None);
+        assert!(sends_dot(Some(&first), &new));
+        // Not told this turn: what was held stays.
+        assert_eq!(held(Some(old), new, None), Some(old));
     }
 
     #[test]

@@ -226,7 +226,7 @@ impl eframe::App for Page {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(orbiters_ui::theme::surface())).show_inside(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(orbiters_ui::theme::surface())).show(ui, |ui| {
             let full = ui.max_rect().shrink(24.0);
             let w = full.width().min((full.height() - super::view::CONTROLS_H) * 16.0 / 9.0);
             let rect = egui::Rect::from_center_size(full.center(), egui::vec2(w, w * 9.0 / 16.0 + super::view::CONTROLS_H));

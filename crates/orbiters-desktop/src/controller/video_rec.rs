@@ -1219,10 +1219,18 @@ mod tests {
         out
     }
 
+    /// Settings whose Videos folder is this test's own (batch 1214): a recording started with the defaults wrote into the test
+    /// process's one Videos folder, which the galleries of the tests beside it watch (an idle menu then drew again).
+    fn own_videos() -> orbiters_core::settings::Settings {
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.video.dir = orbiters_core::paths::local_data_root().join("video-rec-tests").join(uuid::Uuid::new_v4().to_string());
+        settings
+    }
+
     fn osc_controller() -> (Shared, std::net::UdpSocket) {
         let vrchat = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         vrchat.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-        let mut settings = orbiters_core::settings::Settings::default();
+        let mut settings = own_videos();
         settings.osc.vrchat_port = vrchat.local_addr().unwrap().port();
         let ctl = Controller::new(settings);
         ctl.start_osc_with(false);
@@ -1235,7 +1243,7 @@ mod tests {
 
     #[test]
     fn ipc_overlay_stop_and_shutdown_during_start_leave_no_worker_or_camera_loan() {
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let ctl = Controller::new(own_videos());
         ctl.update(|s| { s.vrchat.pid = Some(std::process::id()); s.camera_open_said = Some(true); });
         ctl.start_video_recording(true, false);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Starting);
@@ -1301,7 +1309,7 @@ mod tests {
         );
         ctl.shutdown();
 
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let ctl = Controller::new(own_videos());
         ctl.update(|s| {
             s.vrchat.pid = Some(std::process::id());
             s.camera_open_said = Some(false);
@@ -1315,7 +1323,7 @@ mod tests {
 
     #[test]
     fn desktop_without_camera_selects_window_mode_and_touches_no_camera_owner() {
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let ctl = Controller::new(own_videos());
         ctl.update(|s| {
             s.vrchat.pid = Some(std::process::id());
             s.camera_open_said = Some(false);
@@ -1367,7 +1375,7 @@ mod tests {
 
     #[test]
     fn recorder_unwind_clears_the_window_badge_and_exclusion_request() {
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let ctl = Controller::new(own_videos());
         ctl.video_rec.locked().control = Some(Arc::default());
         ctl.update(|s| {
             s.video_rec.window_mode = true;

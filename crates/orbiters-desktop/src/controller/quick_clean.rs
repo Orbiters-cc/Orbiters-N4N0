@@ -324,12 +324,27 @@ impl Controller {
             return;
         }
         let weak = std::sync::Arc::downgrade(self);
+        #[cfg(target_os = "macos")]
+        let mailbox = {
+            let m = crate::mailbox::Mailbox::watching(|s| s.launcher.desktop_game.is_some());
+            self.watch_from_now(&m);
+            m
+        };
         let spawned = std::thread::Builder::new().name("quick-clean-live".into()).spawn(move || {
             let mut wait = LIVE_EVERY_IN_GAME;
             let mut said = None::<Instant>;
             loop {
+                #[cfg(target_os = "macos")]
+                let _ = mailbox.wait(Some(wait));
+                #[cfg(not(target_os = "macos"))]
                 std::thread::sleep(wait);
                 let Some(ctl) = weak.upgrade() else { break };
+                #[cfg(target_os = "macos")]
+                if !ctl.shown() {
+                    // No window or overlay connected: skip background disk walks until a surface links.
+                    wait = LIVE_EVERY;
+                    continue;
+                }
                 #[cfg(target_os = "macos")]
                 let running = ctl.view().launcher.desktop_game.is_some();
                 #[cfg(not(target_os = "macos"))]

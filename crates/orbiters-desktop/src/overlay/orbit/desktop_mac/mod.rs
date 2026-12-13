@@ -59,6 +59,10 @@ use std::time::{Duration, Instant};
 
 /// A turn with nothing showing: the keys are asked for, with the game in front, and nothing else happens. Also one with parts that rest.
 const REST: Duration = Duration::from_millis(33);
+/// With no game in front and no panels showing: keys are not polled and workspace notifications wake `Desk::wait` immediately.
+const REST_AWAY: Duration = Duration::from_millis(500);
+/// ScreenCaptureKit look cadence when the game is obscured behind another app (`!front`).
+const OBSCURED_LOOK_EVERY: Duration = Duration::from_millis(500);
 /// With the mouse on the parts, a part moving, or a menu looked for.
 const TURN: Duration = Duration::from_millis(8);
 /// The game's window is asked of macOS this often at rest (a key pressed asks at once), and with parts up or a menu looked for: each time is a message to the window server.
@@ -123,6 +127,26 @@ static OPENED: AtomicBool = AtomicBool::new(false);
 /// Another app came in front since this was last asked.
 static FRONT_CHANGED: AtomicBool = AtomicBool::new(true);
 
+/// Posts a harmless `ApplicationDefined` event so `Desk::wait` returns immediately on an app switch or reopen.
+fn wake_app(mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: standard AppKit dummy event to interrupt `nextEventMatchingMask:untilDate:`; consumed and ignored in `Desk::heard`.
+    let event = objc2_app_kit::NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+        NSEventType::ApplicationDefined,
+        objc2_foundation::NSPoint::new(0.0, 0.0),
+        NSEventModifierFlags::empty(),
+        0.0,
+        0,
+        None,
+        0,
+        0,
+        0,
+    );
+    if let Some(event) = event {
+        app.postEvent_atStart(&event, true);
+    }
+}
+
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -133,6 +157,7 @@ define_class!(
         #[unsafe(method(frontChanged:))]
         fn front_changed(&self, _: &NSNotification) {
             FRONT_CHANGED.store(true, Ordering::Release);
+            wake_app(self.mtm());
         }
     }
 
@@ -142,6 +167,7 @@ define_class!(
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn should_handle_reopen(&self, _: &NSApplication, _: bool) -> bool {
             OPENED.store(true, Ordering::Release);
+            wake_app(self.mtm());
             false
         }
     }
@@ -229,6 +255,12 @@ impl Windows {
         }
         self.order.clear();
         self.layer = None;
+    }
+
+    /// Drops hidden `PanelWindow`s (and their `IOSurface`s) once `Panels::let_go` has expired their parts.
+    fn prune(&mut self, panels: &Panels) {
+        self.list.retain(|zone, _| panels.has_zone(*zone));
+        self.order.retain(|zone| self.list.contains_key(zone));
     }
 
     fn shown(&self) -> Vec<&PanelWindow> {
@@ -597,8 +629,8 @@ impl Desk {
                     let modifiers = u32::from(has(NSEventModifierFlags::Shift)) << 1 | u32::from(has(NSEventModifierFlags::CapsLock)) << 2 | u32::from(has(NSEventModifierFlags::Option)) << 3;
                     out.push(Heard::Key { code: event.keyCode(), down: kind == NSEventType::KeyDown, command: has(NSEventModifierFlags::Command), control: has(NSEventModifierFlags::Control), modifiers });
                 }
-                // (the other buttons do nothing here, and nothing else is told of them)
-                NSEventType::LeftMouseDragged | NSEventType::RightMouseDown | NSEventType::RightMouseUp | NSEventType::OtherMouseDown | NSEventType::OtherMouseUp => {}
+                // (the other buttons do nothing here, and nothing else is told of them; ApplicationDefined is our own wake event)
+                NSEventType::LeftMouseDragged | NSEventType::RightMouseDown | NSEventType::RightMouseUp | NSEventType::OtherMouseDown | NSEventType::OtherMouseUp | NSEventType::ApplicationDefined => {}
                 _ => app.sendEvent(&event),
             }
         }
@@ -733,6 +765,10 @@ impl Desk {
         // How the sheets are drawn (Optimized, Best look), each turn: with the game behind another window too, where nothing else follows the settings
         // and the parts of closed menus are let go of on the keep time of the look chosen now (R5).
         super::ground::follow_settings(&snap.settings);
+        // Let expired resting panels (e.g. closed sheets) and their AppKit windows / IOSurfaces go on every turn,
+        // whether the game is in front or hidden (matches desktop.rs).
+        self.panels.let_go(now);
+        self.windows.prune(&self.panels);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         self.backend.shown(self.settling.turn(snap.n4n0.account_epoch, now), orbiters_n4n0::Surface::Overlay);
         let in_front = self.front(now);
@@ -791,8 +827,6 @@ impl Desk {
             self.windows.badge.hide();
             self.panels.video_badge_visibility(&snap, false);
             self.say(now);
-            // The parts of menus that closed are kept for a while; nothing else comes by to let them go.
-            self.panels.let_go(now);
             self.looker.ask(None);
             let _ = self.looker.answers();
             self.camera.reset();
@@ -810,7 +844,8 @@ impl Desk {
             self.mouse = false;
             self.gesture_over();
             self.panels.serve_menu(&snap);
-            return self.end(now, REST);
+            let wait = if !front && self.panels.is_empty() && !holding { REST_AWAY } else { REST };
+            return self.end(now, wait);
         };
         self.drop_why = Dropped::NoMenu;
         // VRChat's camera panel: its window of another size, its panel goes with it now, not two looks later.
@@ -859,13 +894,14 @@ impl Desk {
             (None, Seen::Looking | Seen::Open(Around::Wheel)) | (_, Seen::Looking) if self.saw.key != Some(MenuKey::Esc) => Search::Around,
             _ => Search::InPlace,
         };
+        let look_every = if front { self.watcher.look_every(now) } else { self.watcher.look_every(now).max(OBSCURED_LOOK_EVERY) };
         self.looker.ask((looking || camera_frames).then(|| Ask {
             window: game.window.id,
             owner: game.window.owner,
             shot: Shot::of(&game),
             menus: looking,
             camera: camera_frames.then(|| CameraAsk { client: size, shown: self.camera.shown(), open: snap.camera_open_said == Some(true) }),
-            every: self.watcher.look_every(now),
+            every: look_every,
             search,
             look: self.saw.number,
             began: self.saw.began,
@@ -928,7 +964,8 @@ impl Desk {
             // What a 3D picture is doing, with no menu up to say it. (Its camera records its own stream, not this window.)
             let words = if front && snap.launcher.camera { self.panels.away_words(&snap) } else { None };
             self.pill.show(self.mtm, words, &game, panel::level(&game, true));
-            return self.end(now, if looking { TURN } else { REST });
+            let wait = if looking { TURN } else if !front && !camera_frames && !holding { REST_AWAY } else { REST };
+            return self.end(now, wait);
         }
         self.pill.hide();
         self.panels.follow(&snap, self.backend.library_version());

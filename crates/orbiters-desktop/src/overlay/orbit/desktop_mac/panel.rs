@@ -11,32 +11,291 @@ use super::game::Game;
 use egui::{pos2, vec2, Pos2, Rect, Vec2};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{class, define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSBackingStoreType, NSColor, NSPanel, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask};
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
 use std::cell::Cell;
 use std::ffi::c_void;
 
 type CFTypeRef = *const c_void;
+type IOSurfaceRef = *mut c_void;
+
+/// `kCFNumberSInt32Type`.
+const CF_NUMBER_SINT32: isize = 3;
+/// `kIOSurfaceLockReadOnly`.
+const IOSURFACE_LOCK_READ_ONLY: u32 = 1;
+/// `kCVPixelFormatType_32BGRA`.
+const PIXEL_FORMAT_BGRA: i32 = u32::from_be_bytes(*b"BGRA") as i32;
+
+#[repr(C)]
+struct CfCallbacks {
+    _opaque: [u8; 0],
+}
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
-    fn CFDataCreate(allocator: CFTypeRef, bytes: *const u8, length: isize) -> CFTypeRef;
+    static kCFTypeDictionaryKeyCallBacks: CfCallbacks;
+    static kCFTypeDictionaryValueCallBacks: CfCallbacks;
+    fn CFNumberCreate(allocator: CFTypeRef, the_type: isize, value_ptr: *const c_void) -> CFTypeRef;
+    fn CFDictionaryCreate(
+        allocator: CFTypeRef,
+        keys: *const CFTypeRef,
+        values: *const CFTypeRef,
+        num_values: isize,
+        key_callbacks: *const CfCallbacks,
+        value_callbacks: *const CfCallbacks,
+    ) -> CFTypeRef;
     fn CFRelease(object: CFTypeRef);
 }
 
+#[link(name = "IOSurface", kind = "framework")]
+extern "C" {
+    static kIOSurfaceWidth: CFTypeRef;
+    static kIOSurfaceHeight: CFTypeRef;
+    static kIOSurfaceBytesPerElement: CFTypeRef;
+    static kIOSurfaceBytesPerRow: CFTypeRef;
+    static kIOSurfaceAllocSize: CFTypeRef;
+    static kIOSurfacePixelFormat: CFTypeRef;
+    static kIOSurfaceColorSpace: CFTypeRef;
+    fn IOSurfaceCreate(properties: CFTypeRef) -> IOSurfaceRef;
+    fn IOSurfaceLock(buffer: IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
+    fn IOSurfaceUnlock(buffer: IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
+    fn IOSurfaceGetBaseAddress(buffer: IOSurfaceRef) -> *mut u8;
+    fn IOSurfaceGetBytesPerRow(buffer: IOSurfaceRef) -> usize;
+    fn IOSurfaceSetValue(buffer: IOSurfaceRef, key: CFTypeRef, value: CFTypeRef);
+}
+
+#[link(name = "QuartzCore", kind = "framework")]
+extern "C" {}
+
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
-    fn CGDataProviderCreateWithCFData(data: CFTypeRef) -> CFTypeRef;
-    fn CGColorSpaceCreateWithName(name: &objc2_core_foundation::CFString) -> CFTypeRef;
-    #[allow(clippy::too_many_arguments)]
-    fn CGImageCreate(width: usize, height: usize, bits: usize, pixel: usize, row: usize, space: CFTypeRef, info: u32, provider: CFTypeRef, decode: *const f64, interpolate: bool, intent: i32) -> CFTypeRef;
     fn CGCursorIsVisible() -> bool;
     fn CGWarpMouseCursorPosition(at: NSPoint) -> i32;
     fn CGAssociateMouseAndMouseCursorPosition(on: bool) -> i32;
     fn CGEventCreate(source: CFTypeRef) -> CFTypeRef;
     fn CGEventGetLocation(event: CFTypeRef) -> NSPoint;
-    static kCGColorSpaceSRGB: &'static objc2_core_foundation::CFString;
+    static kCGColorSpaceSRGB: CFTypeRef;
+}
+
+/// Creates one sRGB premultiplied-BGRA `IOSurface` of `w x h` pixels (zero-initialized by the kernel).
+fn create_surface(w: u32, h: u32) -> Option<IOSurfaceRef> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let width = i32::try_from(w).ok()?;
+    let height = i32::try_from(h).ok()?;
+    let bpe: i32 = 4;
+    // Align rows to 64 bytes for Apple Silicon's GPU/display engine; IOSurfaceGetBytesPerRow is still queried on lock.
+    let stride = (w as usize).checked_mul(4)?.checked_add(63)? & !63;
+    let bpr = i32::try_from(stride).ok()?;
+    let alloc = i32::try_from(stride.checked_mul(h as usize)?).ok()?;
+    // SAFETY: CoreFoundation dictionary and IOSurface creation; every temporary CF object is released once.
+    unsafe {
+        let vals = [width, height, bpe, bpr, alloc, PIXEL_FORMAT_BGRA];
+        let mut nums = [std::ptr::null(); 6];
+        for (slot, val) in nums.iter_mut().zip(&vals) {
+            *slot = CFNumberCreate(std::ptr::null(), CF_NUMBER_SINT32, (val as *const i32).cast());
+        }
+        let keys = [kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfaceBytesPerRow, kIOSurfaceAllocSize, kIOSurfacePixelFormat];
+        let dict = if nums.iter().all(|n| !n.is_null()) {
+            CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                nums.as_ptr(),
+                keys.len() as isize,
+                &raw const kCFTypeDictionaryKeyCallBacks,
+                &raw const kCFTypeDictionaryValueCallBacks,
+            )
+        } else {
+            std::ptr::null()
+        };
+        let surf = if dict.is_null() { std::ptr::null_mut() } else { IOSurfaceCreate(dict) };
+        if !dict.is_null() {
+            CFRelease(dict);
+        }
+        for n in nums {
+            if !n.is_null() {
+                CFRelease(n);
+            }
+        }
+        if surf.is_null() {
+            return None;
+        }
+        IOSurfaceSetValue(surf, kIOSurfaceColorSpace, kCGColorSpaceSRGB);
+        Some(surf)
+    }
+}
+
+/// Union of two pixel rectangles `[x0, y0, x1, y1]`.
+fn union_rect(a: Option<[u32; 4]>, b: [u32; 4]) -> [u32; 4] {
+    match a {
+        Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+        None => b,
+    }
+}
+
+/// Whether `outer` completely covers `inner`.
+fn contains_rect(outer: [u32; 4], inner: [u32; 4]) -> bool {
+    outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
+}
+
+/// Double-buffered BGRA `IOSurface` backing for a panel, plus a 1-bit-per-pixel alpha mask for `painted(at)`.
+/// Avoids a full CPU pixel copy, `CFDataCreate`, and `CGImageCreate` on every dirty-rect paint.
+struct SurfacePair {
+    px: [u32; 2],
+    surfaces: Option<[IOSurfaceRef; 2]>,
+    /// Index (`0` or `1`) of the surface currently shown on `CALayer.contents`.
+    front: usize,
+    /// Bounding rect written on the previous swap into `surfaces[front]`, which `surfaces[1 - front]` lacks.
+    prev_dirty: Option<[u32; 4]>,
+    /// Accumulated dirty rect written to `surfaces[1 - front]` since the last swap.
+    pending_dirty: Option<[u32; 4]>,
+    /// One bit per pixel (`alpha > 0`), for O(1) hit-testing without locking an IOSurface.
+    painted_bits: Vec<u8>,
+}
+
+impl SurfacePair {
+    fn new(px: [u32; 2]) -> Self {
+        let count = px[0] as usize * px[1] as usize;
+        let surfaces = create_surface(px[0], px[1]).and_then(|a| match create_surface(px[0], px[1]) {
+            Some(b) => Some([a, b]),
+            None => {
+                // SAFETY: `a` was created above and is not owned elsewhere.
+                unsafe { CFRelease(a.cast()) };
+                None
+            }
+        });
+        Self {
+            px,
+            surfaces,
+            front: 0,
+            prev_dirty: None,
+            pending_dirty: None,
+            painted_bits: vec![0; count.div_ceil(8)],
+        }
+    }
+
+    /// Writes `changed` from premultiplied RGBA into the back `IOSurface` (swizzling RGBA -> BGRA), also syncing
+    /// `prev_dirty` from the same full `rgba` buffer so the back surface stays identical to `rgba` everywhere.
+    fn write(&mut self, rgba: &[u8], changed: [u32; 4]) -> bool {
+        let (w, h) = (self.px[0] as usize, self.px[1] as usize);
+        if rgba.len() < w * h * 4 {
+            return false;
+        }
+        let rect = [changed[0].min(self.px[0]), changed[1].min(self.px[1]), changed[2].min(self.px[0]), changed[3].min(self.px[1])];
+        if rect[0] >= rect[2] || rect[1] >= rect[3] {
+            return false;
+        }
+        // Update 1-bit alpha mask for hit-testing (`painted`).
+        for y in rect[1] as usize..rect[3] as usize {
+            let row = y * w;
+            for x in rect[0] as usize..rect[2] as usize {
+                let idx = row + x;
+                let byte = idx >> 3;
+                let mask = 1u8 << (idx & 7);
+                if rgba[idx * 4 + 3] > 0 {
+                    self.painted_bits[byte] |= mask;
+                } else {
+                    self.painted_bits[byte] &= !mask;
+                }
+            }
+        }
+        let Some(surfaces) = self.surfaces else { return false };
+        let back = surfaces[1 - self.front];
+        let sync = self.prev_dirty.take().filter(|prev| !contains_rect(rect, *prev));
+        // SAFETY: locking `back` (not currently presented on the layer) for CPU write within its locked dimensions.
+        unsafe {
+            if IOSurfaceLock(back, 0, std::ptr::null_mut()) == 0 {
+                let base = IOSurfaceGetBaseAddress(back);
+                let dst_stride = IOSurfaceGetBytesPerRow(back);
+                if !base.is_null() && dst_stride >= w * 4 {
+                    let copy_rect = |r: [u32; 4]| {
+                        let (x0, x1) = (r[0] as usize, r[2] as usize);
+                        for y in r[1] as usize..r[3] as usize {
+                            let src = &rgba[(y * w + x0) * 4..(y * w + x1) * 4];
+                            let dst = std::slice::from_raw_parts_mut(base.add(y * dst_stride + x0 * 4), (x1 - x0) * 4);
+                            for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                                d[0] = s[2];
+                                d[1] = s[1];
+                                d[2] = s[0];
+                                d[3] = s[3];
+                            }
+                        }
+                    };
+                    if let Some(prev) = sync {
+                        copy_rect(prev);
+                    }
+                    copy_rect(rect);
+                }
+                IOSurfaceUnlock(back, 0, std::ptr::null_mut());
+            }
+        }
+        self.pending_dirty = Some(union_rect(self.pending_dirty, rect));
+        true
+    }
+
+    /// Promotes the back surface to front and returns it for `CALayer.setContents:`.
+    fn swap(&mut self) -> Option<IOSurfaceRef> {
+        let surfaces = self.surfaces?;
+        self.front = 1 - self.front;
+        self.prev_dirty = self.pending_dirty.take();
+        Some(surfaces[self.front])
+    }
+
+    fn painted(&self, at: Pos2) -> bool {
+        let (x, y) = (at.x.floor(), at.y.floor());
+        if x < 0.0 || y < 0.0 || x >= self.px[0] as f32 || y >= self.px[1] as f32 {
+            return false;
+        }
+        let idx = y as usize * self.px[0] as usize + x as usize;
+        self.painted_bits.get(idx >> 3).is_some_and(|b| (b & (1u8 << (idx & 7))) != 0)
+    }
+
+    /// Reads the newest pixels back as premultiplied RGBA (used only by the test lab screenshots and unit tests).
+    fn read_rgba(&self, stale: bool) -> Vec<u8> {
+        let (w, h) = (self.px[0] as usize, self.px[1] as usize);
+        let mut out = vec![0u8; w * h * 4];
+        let Some(surfaces) = self.surfaces else { return out };
+        let surf = surfaces[if stale { 1 - self.front } else { self.front }];
+        // SAFETY: read-only lock within the surface's dimensions, unlocked before returning.
+        unsafe {
+            if IOSurfaceLock(surf, IOSURFACE_LOCK_READ_ONLY, std::ptr::null_mut()) == 0 {
+                let base = IOSurfaceGetBaseAddress(surf);
+                let src_stride = IOSurfaceGetBytesPerRow(surf);
+                if !base.is_null() && src_stride >= w * 4 {
+                    for y in 0..h {
+                        let src = std::slice::from_raw_parts(base.add(y * src_stride), w * 4);
+                        let dst = &mut out[y * w * 4..(y + 1) * w * 4];
+                        for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                            d[0] = s[2];
+                            d[1] = s[1];
+                            d[2] = s[0];
+                            d[3] = s[3];
+                        }
+                    }
+                }
+                IOSurfaceUnlock(surf, IOSURFACE_LOCK_READ_ONLY, std::ptr::null_mut());
+            }
+        }
+        out
+    }
+
+    fn release(&mut self) {
+        if let Some([a, b]) = self.surfaces.take() {
+            // SAFETY: both surfaces were created by `create_surface` and are owned here.
+            unsafe {
+                CFRelease(a.cast());
+                CFRelease(b.cast());
+            }
+        }
+    }
+}
+
+impl Drop for SurfacePair {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 /// Above the game's own level while it is in front: any window of its level or under is under ours.
@@ -170,7 +429,7 @@ pub struct PanelWindow {
     panel: Retained<OverlayPanel>,
     view: Retained<NSView>,
     px: [u32; 2],
-    pixels: Vec<u8>,
+    surfaces: SurfacePair,
     /// New pixels are not yet on it.
     stale: bool,
     shown: bool,
@@ -188,7 +447,14 @@ impl PanelWindow {
         let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)));
         view.setWantsLayer(true);
         panel.setContentView(Some(&view));
-        Self { panel, view, px, pixels: vec![0; px[0] as usize * px[1] as usize * 4], stale: false, shown: false, at: None, frame: None, catches: false }
+        // SAFETY: standard CALayer backing scale setup on our own layer-backed content view.
+        unsafe {
+            let layer: Option<Retained<AnyObject>> = msg_send![&view, layer];
+            if let Some(layer) = layer {
+                let () = msg_send![&layer, setContentsScale: scale];
+            }
+        }
+        Self { panel, view, px, surfaces: SurfacePair::new(px), stale: false, shown: false, at: None, frame: None, catches: false }
     }
 
     pub fn px(&self) -> [u32; 2] {
@@ -206,29 +472,19 @@ impl PanelWindow {
 
     /// New pixels in the part `changed` (x0, y0, x1, y1) of premultiplied RGBA of its size.
     pub fn picture(&mut self, rgba: &[u8], changed: [u32; 4]) {
-        let (w, h) = (self.px[0] as usize, self.px[1] as usize);
-        if rgba.len() < w * h * 4 {
-            return;
+        if self.surfaces.write(rgba, changed) {
+            self.stale = true;
         }
-        for y in changed[1] as usize..(changed[3] as usize).min(h) {
-            let (a, b) = ((y * w + changed[0] as usize) * 4, (y * w + (changed[2] as usize).min(w)) * 4);
-            self.pixels[a..b].copy_from_slice(&rgba[a..b]);
-        }
-        self.stale = true;
     }
 
     /// Whether the pixel of its picture at `at` (pixels from its corner) is painted: where it is not, the mouse is the game's.
     pub fn painted(&self, at: Pos2) -> bool {
-        let (x, y) = (at.x.floor(), at.y.floor());
-        if x < 0.0 || y < 0.0 || x >= self.px[0] as f32 || y >= self.px[1] as f32 {
-            return false;
-        }
-        self.pixels[(y as usize * self.px[0] as usize + x as usize) * 4 + 3] > 0
+        self.surfaces.painted(at)
     }
 
     /// Its pixels: premultiplied RGBA rows of its width, from the top.
-    pub fn pixels(&self) -> &[u8] {
-        &self.pixels
+    pub fn pixels(&self) -> Vec<u8> {
+        self.surfaces.read_rgba(self.stale)
     }
 
     /// Its corner over the game's picture, where it was last put.
@@ -248,24 +504,21 @@ impl PanelWindow {
         self.catches
     }
 
-    /// Its pixels to the screen.
+    /// Presents the newly written back `IOSurface` directly on the layer with implicit animations disabled.
     fn upload(&mut self) {
-        let (w, h) = (self.px[0] as usize, self.px[1] as usize);
-        crate::perf::uploaded((w * h) as u64);
-        // SAFETY: Core Graphics' own calls; the data is copied, each object made here is released once, and the layer keeps the picture.
-        unsafe {
-            let data = CFDataCreate(std::ptr::null(), self.pixels.as_ptr(), self.pixels.len() as isize);
-            let provider = CGDataProviderCreateWithCFData(data);
-            let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            // Premultiplied RGBA bytes in that order: kCGImageAlphaPremultipliedLast (1), kCGBitmapByteOrder32Big (4 << 12).
-            let image = CGImageCreate(w, h, 8, 32, w * 4, space, 1 | (4 << 12), provider, std::ptr::null(), false, 0);
-            let layer: Option<Retained<AnyObject>> = msg_send![&self.view, layer];
-            if let Some(layer) = layer.filter(|_| !image.is_null()) {
-                let () = msg_send![&layer, setContents: image.cast::<AnyObject>()];
-            }
-            for object in [image, space, provider, data] {
-                if !object.is_null() {
-                    CFRelease(object);
+        let dirty = self.surfaces.pending_dirty.map_or(0u64, |r| {
+            u64::from(r[2].saturating_sub(r[0])) * u64::from(r[3].saturating_sub(r[1]))
+        });
+        crate::perf::uploaded(dirty);
+        if let Some(surface) = self.surfaces.swap() {
+            // SAFETY: CoreAnimation transaction and layer contents update on the main thread; `CALayer` retains the IOSurface.
+            unsafe {
+                let layer: Option<Retained<AnyObject>> = msg_send![&self.view, layer];
+                if let Some(layer) = layer {
+                    let () = msg_send![class!(CATransaction), begin];
+                    let () = msg_send![class!(CATransaction), setDisableActions: true];
+                    let () = msg_send![&layer, setContents: surface.cast::<AnyObject>()];
+                    let () = msg_send![class!(CATransaction), commit];
                 }
             }
         }
@@ -307,6 +560,14 @@ impl PanelWindow {
 
 impl Drop for PanelWindow {
     fn drop(&mut self) {
+        // SAFETY: clear the layer's contents reference before releasing the IOSurfaces and closing the panel.
+        unsafe {
+            let layer: Option<Retained<AnyObject>> = msg_send![&self.view, layer];
+            if let Some(layer) = layer {
+                let () = msg_send![&layer, setContents: std::ptr::null::<AnyObject>()];
+            }
+        }
+        self.surfaces.release();
         self.panel.orderOut(None);
         self.panel.close();
     }
@@ -803,5 +1064,54 @@ mod tests {
         assert!(!holds(&list(&[(23, 0), (22, 0), cover, (21, 0), game]), 7, &ours));
         assert!(holds(&list(&[cover]), 7, &ours), "the game is not listed: nothing to lie over");
         assert!(holds(&list(&[cover, game]), 7, &[]));
+    }
+
+    #[test]
+    fn double_buffered_iosurface_preserves_dirty_rects_and_alpha_mask() {
+        let (w, h) = (70u32, 42u32); // non-64-byte-aligned width exercises stride padding
+        let mut pair = SurfacePair::new([w, h]);
+        assert!(pair.surfaces.is_some(), "IOSurface pair allocated");
+        let mut frame = vec![0u8; (w * h * 4) as usize];
+        let paint = |buf: &mut [u8], r: [u32; 4], rgba: [u8; 4]| {
+            for y in r[1]..r[3] {
+                for x in r[0]..r[2] {
+                    let i = (y * w + x) as usize * 4;
+                    buf[i..i + 4].copy_from_slice(&rgba);
+                }
+            }
+        };
+        // Frame 1: paint rect A
+        paint(&mut frame, [3, 5, 22, 18], [10, 80, 200, 220]);
+        assert!(pair.write(&frame, [3, 5, 22, 18]));
+        assert!(pair.swap().is_some());
+        assert_eq!(pair.read_rgba(false), frame, "frame 1 readback matches");
+        assert!(pair.painted(pos2(10.0, 10.0)));
+        assert!(!pair.painted(pos2(0.0, 0.0)));
+
+        // Frame 2: paint disjoint rect B; previous rect A must sync to the second surface
+        paint(&mut frame, [40, 20, 69, 41], [240, 30, 50, 255]);
+        assert!(pair.write(&frame, [40, 20, 69, 41]));
+        assert!(pair.swap().is_some());
+        assert_eq!(pair.read_rgba(false), frame, "frame 2 readback preserves rect A and adds rect B");
+        assert!(pair.painted(pos2(10.0, 10.0)));
+        assert!(pair.painted(pos2(55.0, 30.0)));
+
+        // Frame 3: two dirty writes before a single swap (one clearing part of rect A)
+        paint(&mut frame, [3, 5, 12, 12], [0, 0, 0, 0]);
+        assert!(pair.write(&frame, [3, 5, 12, 12]));
+        paint(&mut frame, [25, 2, 35, 9], [1, 2, 3, 128]);
+        assert!(pair.write(&frame, [25, 2, 35, 9]));
+        assert_eq!(pair.read_rgba(true), frame, "stale readback reads back buffer");
+        assert!(pair.swap().is_some());
+        assert_eq!(pair.read_rgba(false), frame, "frame 3 readback matches after multi-write");
+        assert!(!pair.painted(pos2(5.0, 6.0)), "cleared pixel is no longer painted");
+        assert!(pair.painted(pos2(15.0, 15.0)), "remaining rect A pixel still painted");
+        assert!(pair.painted(pos2(30.0, 5.0)), "new pixel painted");
+
+        // Frame 4: small unrelated update proves buffer 1 also received both frame-3 rects
+        paint(&mut frame, [0, 0, 2, 2], [9, 8, 7, 6]);
+        assert!(pair.write(&frame, [0, 0, 2, 2]));
+        assert!(pair.swap().is_some());
+        assert_eq!(pair.read_rgba(false), frame, "frame 4 readback matches across buffer flip");
     }
 }

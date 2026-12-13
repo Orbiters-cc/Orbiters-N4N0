@@ -1072,8 +1072,28 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
     let clock = std::time::Instant::now();
     let mut current: Option<(Followed, Detector, Lines, Lines, super::picture::Tracker)> = None;
     let mut signed_in = SignedIn::default();
+    let wake = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let wake_cb = wake.clone();
+    let watched = orbiters_core::folder_watch::watch("obelisk-incidents", vec![orbiters_core::obelisk::sessions_dir(&library)], move || {
+        let (lock, cv) = &*wake_cb;
+        *lock.locked() = true;
+        cv.notify_all();
+    });
+    let mut first = true;
     loop {
-        std::thread::sleep(EVERY);
+        if !std::mem::take(&mut first) {
+            if current.is_none() && watched {
+                // No active game session: sleep until FSEvents reports a change in the sessions folder.
+                let (lock, cv) = &*wake;
+                let mut nudged = lock.locked();
+                while !*nudged {
+                    nudged = cv.wait_locked(nudged);
+                }
+                *nudged = false;
+            } else {
+                std::thread::sleep(EVERY);
+            }
+        }
         // A pointer or record that cannot be read for a moment (being rewritten) keeps what is followed: only a record that
         // says its session is over, or another session, starts afresh.
         let Some(id) = pointer(&library) else { continue };

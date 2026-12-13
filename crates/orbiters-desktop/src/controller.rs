@@ -4280,6 +4280,9 @@ fn spawn_watchers(ctl: Shared) {
             let mut osc_asked: Option<Instant> = None;
             // When VRChat was last seen running (its log's last lines come after it).
             let mut vrchat_gone: Option<Instant> = None;
+            #[cfg(target_os = "macos")]
+            let rest = ctl.rest("watchers", |s| (s.capture.state, s.launcher.desktop_game.is_some(), s.lan.link));
+            #[cfg(not(target_os = "macos"))]
             let rest = ctl.rest("watchers", |s| s.capture.state);
             let mut storage_looked: Option<Instant> = None;
             let mut step = 1;
@@ -4540,8 +4543,13 @@ fn spawn_watchers(ctl: Shared) {
                     publish_log(&line);
                 }
                 // Nobody looks, no game and no recording: what is left is whether one of them starts (the next process look).
+                // On macOS there is no process scan (Home's engine and LAN wake this loop directly), so rest in 30 s steps.
                 let resting = !looked_at && !running && !split.waits() && vrchat_gone.is_none_or(|at| at.elapsed() > SETTLED_AFTER_VRCHAT);
-                step = if resting { 3 - tick % 3 } else { 1 };
+                #[cfg(target_os = "macos")]
+                let rest_step = 30;
+                #[cfg(not(target_os = "macos"))]
+                let rest_step = 3;
+                step = if resting { rest_step - tick % rest_step } else { 1 };
                 tick += step;
                 rest.wait(Some(Duration::from_secs(step)));
             }

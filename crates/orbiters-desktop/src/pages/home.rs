@@ -189,6 +189,11 @@ impl State {
         self.groups.close();
         self.all_tools = false;
         self.avatars_open = false;
+        #[cfg(target_os = "macos")]
+        if let Some(avatars) = self.avatars.as_mut() {
+            avatars.release_pictures();
+        }
+        self.music.stop();
         if let Some(host) = self.host.as_mut() {
             self.pending.extend(go_home(host));
         }
@@ -224,6 +229,11 @@ impl State {
     pub fn left(&mut self, backend: &crate::backend::Ctl) {
         // A group's write not sent yet is over with its view (B-F).
         self.groups.end_flow();
+        #[cfg(target_os = "macos")]
+        if let Some(avatars) = self.avatars.as_mut() {
+            avatars.release_pictures();
+        }
+        self.music.stop();
         if let Some(host) = self.host.as_mut() {
             host.let_go(backend);
             self.pending.extend(host.menu.take_up());
@@ -297,13 +307,17 @@ fn wired<'h>(ctx: &egui::Context, cx: &Cx, host: &'h mut Option<MenuHost>, launc
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // A group's page (or the banner studio) takes Home's place (REQUEST22).
     if state.groups.page_open() {
+        state.music.stop();
         return super::groups::show_page(ui, cx, &mut state.groups);
     }
     // So does Public Avatars (batch 1201 E).
     if state.avatars_open {
+        state.music.stop();
         let avatars = state.avatars.get_or_insert_with(Default::default);
         if let Some(super::public_avatars::Out::Home) = super::public_avatars::show(ui, cx, avatars) {
             state.avatars_open = false;
+            #[cfg(target_os = "macos")]
+            avatars.release_pictures();
         }
         return;
     }
@@ -311,9 +325,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let snap = cx.snap;
     let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open } = state;
     let host = wired(&ctx, cx, host, launcher, *holder);
-    // The music card names what plays, and the music page shows it: read while one of them shows. The watch keeps
-    // the readings coming between frames, and asks for one when what the page shows of them changed.
-    if matches!(host.menu.page, Page::Home | Page::Music) {
+    // The music card names what plays (under All tools), and the music page shows it: read only while one of them shows.
+    // The watch keeps the readings coming between frames, and asks for one when what the page shows of them changed.
+    if (host.menu.page == Page::Home && *all_tools) || host.menu.page == Page::Music {
         host.follow_media();
         let positions = host.menu.page == Page::Music;
         music_watch.keep(&ctx, &positions, MUSIC_EVERY, || {
@@ -323,6 +337,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 music_shown(&media.reading().1, positions)
             }
         });
+    } else {
+        music_watch.stop();
     }
     let mut effects = host.poll();
     effects.append(pending);

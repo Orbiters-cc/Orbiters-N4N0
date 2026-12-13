@@ -160,6 +160,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         last_turn = turn;
         pump();
         let snap = backend.view();
+        // How the sheets are drawn (Optimized, Best look), each turn: with the game behind another window too, where nothing else follows the settings
+        // and the parts of closed menus are let go of on the keep time of the look chosen now (R5).
+        super::ground::follow_settings(&snap.settings);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         backend.shown(settling.turn(snap.n4n0.account_epoch, turn), orbiters_n4n0::Surface::Overlay);
         if client.should_close() || !super::wanted_on_desktop(&snap) {

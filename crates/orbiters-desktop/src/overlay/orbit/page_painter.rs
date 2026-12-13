@@ -1003,6 +1003,52 @@ mod review_stage_lifetime {
         go.send(()).unwrap();
         assert!(same, "a second painter can race the first through shared shell contexts");
     }
+
+    /// Review of nightly.64, R3: Best look's opening gives the sheets a new background every frame, at 60 a second. Each frame cancelled the page the
+    /// worker was painting, and a page it had finished but not handed over: with a frame between every hand-over and the next look (as when the
+    /// worker takes longer than a frame), a page opened during an opening never came. Here a frame of the opening comes between each page the
+    /// worker finishes and the turn that takes it: the page is shown all the same, during the opening.
+    #[test]
+    fn a_page_opened_while_the_background_opens_is_shown_during_the_opening() {
+        let _one = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut panels = super::super::Panels::new(Arc::new(crate::screenshot::Still), 2.0, true).with_page_worker();
+        let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
+        let shared = panels.stage.painter.shared.clone();
+        panels.set_open(Some(Around::QuickMenu), Zone::around(Around::QuickMenu).iter().map(|z| zones::in_units(*z)).collect(), &snap);
+        panels.takeover_place = Some(zones::in_units(Zone::Takeover));
+        panels.back_place = Some(zones::in_units(Zone::SheetBack));
+        panels.open_sheet(Sheet::Settings, "", &snap);
+        let idle = |what: &str| {
+            let start = Instant::now();
+            while shared.0.lock().unwrap().working || shared.0.lock().unwrap().request.is_some() {
+                assert!(start.elapsed() < Duration::from_secs(20), "the worker {what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let mut shown_at = None;
+        for turn in 0..6 {
+            let (ready, finished) = std::sync::mpsc::channel();
+            let (go, wait) = std::sync::mpsc::channel();
+            shared.0.lock().unwrap().publish_gate = Some((ready, wait));
+            panels.hover(None);
+            panels.follow(&snap, 0);
+            panels.menu_turn(&snap);
+            panels.step_springs(0.011);
+            panels.paint(&snap, |_, _| {});
+            if panels.takeover.as_ref().is_some_and(|p| p.painted) && shown_at.is_none() {
+                shown_at = Some(turn);
+            }
+            // The page asked for this turn is painted; before it is handed over, the opening's next frame.
+            if finished.recv_timeout(Duration::from_secs(5)).is_ok() {
+                panels.paint_sheets_again();
+                go.send(()).unwrap();
+            } else {
+                shared.0.lock().unwrap().publish_gate = None;
+            }
+            idle("finishes its page");
+        }
+        assert!(shown_at.is_some_and(|turn| turn <= 2), "the page came at turn {shown_at:?} of an opening's frames (none: never during the opening)");
+    }
 }
 
 #[cfg(test)]

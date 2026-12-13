@@ -5139,7 +5139,7 @@ const LEFT_AT_REST: [(&str, Option<Around>, Option<Action>); 6] = [
 fn an_idle_menu_draws_nothing_and_hands_steamvr_nothing() {
     for worker in [false, true] {
         for (name, around, page) in LEFT_AT_REST {
-            left_at_rest_draws_nothing(name, around, page, worker);
+            left_at_rest_draws_nothing(name, around, page, worker, false);
         }
     }
 }
@@ -5147,14 +5147,16 @@ fn an_idle_menu_draws_nothing_and_hands_steamvr_nothing() {
 /// Batch 1213: Best look at rest costs what Optimized does, nothing a turn. Its opening is over, its last frame is a still like any other, and the frosted glass
 /// under All tools and under a page's head is a small picture laid once: turn after turn at rest, no egui pass and nothing handed to SteamVR. (On this thread: a
 /// test's look and picture are its own thread's, so the page worker's way is the test above.)
+///
+/// Review of nightly.64, R9: Best look is the person's setting, in each case's own settings, and it is checked to be on in every turn counted. It was
+/// set once beside settings that said Optimized, and the first turn took Optimized from them: this test measured Optimized.
 #[test]
 fn best_look_at_rest_draws_nothing() {
     let (w, h) = (1408usize, 891usize);
     let picture = egui::ColorImage::new([w, h], (0..w * h).map(|i| egui::Color32::from_rgb((i % w % 251) as u8, (i / w % 241) as u8, 40)).collect());
-    super::ground::set_best(true);
     super::ground::with_picture(picture, || {
         for (name, around, page) in LEFT_AT_REST {
-            left_at_rest_draws_nothing(name, around, page, false);
+            left_at_rest_draws_nothing(name, around, page, false, true);
         }
     });
     super::ground::set_best(false);
@@ -5178,9 +5180,14 @@ fn pages_painted_on_the_loop_never_start_the_page_worker() {
     }
 }
 
-fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<Action>, worker: bool) {
+fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<Action>, worker: bool, best: bool) {
     const IDLE_TURNS: usize = 300;
     let mut person = Person::new();
+    if best {
+        let mut settings = Settings::default();
+        settings.orbit.rendering = orbiters_core::settings::MenuRendering::BestLook;
+        person.snap = Arc::new(crate::screenshot::idle_snapshot(&settings, &[]));
+    }
     person.panels.stage.async_pages = worker;
     person.around = around;
     person.turns(3);
@@ -5212,6 +5219,7 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
         person.snap = Arc::new(published);
         std::thread::sleep(Duration::from_micros(200));
         handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).into_iter().map(|(zone, _, _)| zone));
+        assert_eq!(super::ground::best(), best, "{name}: Best look {best} at turn {i}");
     }
     let passes = person.panels.drawn.take();
     assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}");

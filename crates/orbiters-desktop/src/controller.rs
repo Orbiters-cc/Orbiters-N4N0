@@ -406,6 +406,8 @@ const KIT_SETTLE: Duration = Duration::from_millis(1500);
 /// VRChat sent nothing for this long: it may not know the OSC service (`OscStatus::receiving` goes off, and VRChat is
 /// asked to find it again).
 const OSC_QUIET: Duration = Duration::from_secs(60);
+/// VRChat heard from this recently: it still sends to Orbiters (in VR its tracking comes every frame), for what claims a delivery (a Drop's card).
+pub(crate) const OSC_HEARD_LATELY: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]
 struct CameraState {
@@ -4473,13 +4475,15 @@ fn spawn_watchers(ctl: Shared) {
                     let (found, received) = ctl.osc.locked().as_ref().map_or((false, None), |o| (o.vrchat_query().is_some(), o.last_received_ns()));
                     let quiet = received.map_or(u64::MAX, |t| orbiters_core::clock::now_ns().saturating_sub(t));
                     let receiving = quiet < OSC_QUIET.as_nanos() as u64;
+                    let heard_lately = quiet < OSC_HEARD_LATELY.as_nanos() as u64;
                     let mut before = (found, receiving);
                     ctl.update_if(|s| {
                         before = (s.osc.vrchat_found, s.osc.receiving);
-                        let changed = s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving;
+                        let changed = s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving || s.osc.heard_lately != heard_lately;
                         s.osc.values = values;
                         s.osc.vrchat_found = found;
                         s.osc.receiving = receiving;
+                        s.osc.heard_lately = heard_lately;
                         changed
                     });
                     // What a member notices of OSC: VRChat found or lost, its values arriving or not while it runs.

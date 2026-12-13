@@ -121,6 +121,8 @@ struct CardOut {
     sender: screen::CardSender,
     until: Instant,
     out_sent: bool,
+    /// [`CardView::serial`].
+    serial: u32,
 }
 
 /// What a step of the screen leaves to do once the N4N0's lock is let go.
@@ -291,6 +293,8 @@ pub(crate) struct ScreenRuntime {
     pub(crate) card_capable: bool,
     /// The link card out in the world; `N4N0/Card/Out` is to go off; the card's turn on the text channel is next.
     card: Option<CardOut>,
+    /// Cards put out since N4N0 started ([`CardView::serial`]).
+    cards_put: u32,
     card_off: bool,
     card_turn: bool,
     /// again ([`FREEZE_AGAIN`]) when due.
@@ -416,6 +420,7 @@ impl Default for ScreenRuntime {
             states_seen: None,
             card_capable: false,
             card: None,
+            cards_put: 0,
             card_off: false,
             card_turn: false,
             grab: [false; 2],
@@ -496,9 +501,10 @@ impl ScreenRuntime {
 
     /// The card out in the world, for the window.
     pub(crate) fn card_view(&self) -> Option<CardView> {
-        let card = self.card.as_ref()?.menu.card.as_ref()?;
-        let left = self.card.as_ref().map_or(0, |c| c.until.saturating_duration_since(Instant::now()).as_secs() as u32);
-        Some(CardView { title: card.title.clone(), link: card.link.clone(), left })
+        let out = self.card.as_ref()?;
+        let card = out.menu.card.as_ref()?;
+        let left = out.until.saturating_duration_since(Instant::now()).as_secs() as u32;
+        Some(CardView { title: card.title.clone(), link: card.link.clone(), left, serial: out.serial, out_sent: out.out_sent })
     }
 
     /// The card goes (its time is up, the owner went to another world, another replaces it): `N4N0/Card/Out` goes off.
@@ -518,7 +524,8 @@ impl ScreenRuntime {
         menu.show_card(card);
         let bytes = self.card_bytes(&menu, picture);
         self.card_off = false;
-        self.card = Some(CardOut { menu, picture, sender: screen::CardSender::new(sync, bytes), until: now + Duration::from_secs(n4n0::card::LIFE_SECONDS as u64), out_sent: false });
+        self.cards_put = self.cards_put.wrapping_add(1).max(1);
+        self.card = Some(CardOut { menu, picture, sender: screen::CardSender::new(sync, bytes), until: now + Duration::from_secs(n4n0::card::LIFE_SECONDS as u64), out_sent: false, serial: self.cards_put });
     }
 
     /// The card's memory for `menu` (its card page) as everyone sees it.

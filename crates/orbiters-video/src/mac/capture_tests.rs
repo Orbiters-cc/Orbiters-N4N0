@@ -298,7 +298,7 @@ fn only_selected_windows_resize_and_close() -> Result<()> {
     let owner = app.id();
     let mut commands = app.stdin.take().unwrap();
     let options = RecordingOptions::default();
-    let mut window = autoreleasepool(|_| Window::open(ids[0], owner, Some(options.clone())))?;
+    let mut window = autoreleasepool(|_| Window::open(ids[0], owner, Some(options.clone()), Arc::new(RecordingControl::default())))?;
     let read = |source: &mut Window, channel: usize| -> Result<u32> {
         let start = Instant::now();
         loop {

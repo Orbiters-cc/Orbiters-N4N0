@@ -1,4 +1,4 @@
-use super::{Picture, RecordingOptions};
+use super::{Picture, RecordingControl, RecordingOptions};
 use crate::mixer::{AudioMixer, AudioPacket};
 use anyhow::{anyhow, ensure, Result};
 use objc2::rc::{autoreleasepool, Retained};
@@ -6,10 +6,12 @@ use objc2::runtime::AnyObject;
 use orbiters_core::clock::now_ns;
 use orbiters_core::mac_windows::{self, MacWindow};
 use orbiters_i18n::tr;
+use std::ffi::c_void;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 unsafe extern "C" {
-    fn orbit_capture_open(window: u32, pid: u32, width: u32, height: u32) -> *mut AnyObject;
+    fn orbit_capture_open(window: u32, pid: u32, width: u32, height: u32, batch: *const c_void, cancelled: extern "C" fn(*const c_void) -> bool) -> *mut AnyObject;
     fn orbit_resize(capture: &AnyObject, width: u32, height: u32);
     fn orbit_advance(capture: &AnyObject, age: &mut u64) -> i32;
     fn orbit_lock(capture: &AnyObject, panels: bool, width: &mut u32, height: &mut u32, stride: &mut usize) -> *const u8;
@@ -25,7 +27,7 @@ pub(super) struct GameAudio {
 
 impl GameAudio {
     pub fn open(pid: u32) -> Option<Self> {
-        let handle = autoreleasepool(|_| unsafe { Retained::from_raw(orbit_capture_open(0, pid, 2, 2)) })?;
+        let handle = autoreleasepool(|_| unsafe { Retained::from_raw(orbit_capture_open(0, pid, 2, 2, std::ptr::null(), cancelled)) })?;
         Some(Self { handle, packet: AudioPacket { at_ns: 0, samples: vec![0.0; 8192], channels: 2, frames: 0 } })
     }
 
@@ -72,6 +74,50 @@ fn dimensions(window: &MacWindow) -> Result<(u32, u32)> {
     Ok((width, height))
 }
 
+struct PanelBatch<'a> {
+    control: &'a RecordingControl,
+    until: Instant,
+}
+
+impl PanelBatch<'_> {
+    fn cancelled(&self) -> bool {
+        self.control.stopped() || Instant::now() >= self.until
+    }
+
+    fn open<T>(&self, opener: impl FnOnce() -> Result<T>) -> Option<T> {
+        if self.cancelled() { None } else { opener().ok() }
+    }
+}
+
+extern "C" fn cancelled(context: *const c_void) -> bool {
+    unsafe { &*context.cast::<PanelBatch<'_>>() }.cancelled()
+}
+
+#[test]
+fn slow_panel_openers_share_one_deadline_and_obey_stop() {
+    for stop in [false, true] {
+        let control = RecordingControl::default();
+        let started = Instant::now();
+        let batch = PanelBatch { control: &control, until: started + if stop { Duration::from_secs(2) } else { Duration::from_millis(50) } };
+        let mut attempts = 0;
+        for _ in 0..8 {
+            batch.open(|| {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(5));
+                if stop {
+                    control.stop();
+                }
+                while !cancelled(std::ptr::from_ref(&batch).cast()) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(())
+            });
+        }
+        assert_eq!(attempts, 1);
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+}
+
 struct Stream {
     handle: Retained<AnyObject>,
     window: MacWindow,
@@ -79,9 +125,10 @@ struct Stream {
 }
 
 impl Stream {
-    fn open(window: MacWindow) -> Result<Self> {
+    fn open(window: MacWindow, batch: Option<&PanelBatch<'_>>) -> Result<Self> {
         let size = dimensions(&window)?;
-        let handle = unsafe { Retained::from_raw(orbit_capture_open(window.id, window.owner, size.0, size.1)) }.ok_or_else(no_frame)?;
+        let context = batch.map_or(std::ptr::null(), |batch| std::ptr::from_ref(batch).cast());
+        let handle = unsafe { Retained::from_raw(orbit_capture_open(window.id, window.owner, size.0, size.1, context, cancelled)) }.ok_or_else(no_frame)?;
         Ok(Self { handle, window, size })
     }
 
@@ -108,6 +155,7 @@ impl Stream {
 
 pub(super) struct Window {
     game: Stream,
+    control: Arc<RecordingControl>,
     options: Option<RecordingOptions>,
     panels: Vec<Stream>,
     title: f64,
@@ -117,11 +165,11 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub fn open(id: u32, owner: u32, options: Option<RecordingOptions>) -> Result<Self> {
+    pub fn open(id: u32, owner: u32, options: Option<RecordingOptions>, control: Arc<RecordingControl>) -> Result<Self> {
         ensure!(mac_windows::screen_recording() == Some(true), "{}", tr("Allow screen recording"));
         ensure!(id != 0 && owner != 0, "{}", tr("VRChat's window was not found."));
-        let game = Stream::open(geometry(id, owner)?)?;
-        let mut source = Self { game, options, panels: Vec::new(), title: 0., checked: Instant::now(), started: false, hidden: None };
+        let game = Stream::open(geometry(id, owner)?, None)?;
+        let mut source = Self { game, control, options, panels: Vec::new(), title: 0., checked: Instant::now(), started: false, hidden: None };
         source.refresh()?;
         Ok(source)
     }
@@ -137,9 +185,13 @@ impl Window {
         let mut changed = self.game.update(window)?;
         self.title = mac_windows::title_points(&window, mac_windows::display_frame(&window));
         if let Some(options) = &self.options {
+            let batch = PanelBatch { control: &self.control, until: self.checked + Duration::from_secs(2) };
             let requested = options.panels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
             let mut previous = std::mem::take(&mut self.panels);
             for panel in requested {
+                if self.control.stopped() {
+                    break;
+                }
                 if panel.id == 0 || panel.id == window.id || panel.owner == 0 {
                     continue;
                 }
@@ -151,7 +203,7 @@ impl Window {
                     let mut stream = previous.remove(index);
                     changed |= stream.update(info)? || index != 0;
                     self.panels.push(stream);
-                } else if let Ok(stream) = Stream::open(info) {
+                } else if let Some(stream) = batch.open(|| Stream::open(info, Some(&batch))) {
                     self.panels.push(stream);
                     changed = true;
                 }

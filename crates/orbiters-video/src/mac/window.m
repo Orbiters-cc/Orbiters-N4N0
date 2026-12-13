@@ -87,7 +87,17 @@ static SCStreamConfiguration *configuration(uint32_t width, uint32_t height, boo
     return config;
 }
 
-void *orbit_capture_open(uint32_t window, uint32_t pid, uint32_t width, uint32_t height) {
+typedef bool (*Cancelled)(const void *);
+
+static bool waitForCapture(dispatch_semaphore_t signal, const void *batch, Cancelled cancelled) {
+    if (!batch) return dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0;
+    while (!cancelled(batch)) {
+        if (dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC)) == 0) return !cancelled(batch);
+    }
+    return false;
+}
+
+void *orbit_capture_open(uint32_t window, uint32_t pid, uint32_t width, uint32_t height, const void *batch, Cancelled cancelled) {
     if (@available(macOS 13.0, *)) {
         if (!pid || !CGPreflightScreenCaptureAccess()) return NULL;
         dispatch_semaphore_t loaded = dispatch_semaphore_create(0);
@@ -97,7 +107,7 @@ void *orbit_capture_open(uint32_t window, uint32_t pid, uint32_t width, uint32_t
                 content = error ? nil : result;
                 dispatch_semaphore_signal(loaded);
             }];
-        if (dispatch_semaphore_wait(loaded, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC))) return NULL;
+        if (!waitForCapture(loaded, batch, cancelled)) return NULL;
         SCContentFilter *filter = nil;
         if (window) {
             for (SCWindow *item in content.windows) {
@@ -130,7 +140,7 @@ void *orbit_capture_open(uint32_t window, uint32_t pid, uint32_t width, uint32_t
             ok = !error;
             dispatch_semaphore_signal(started);
         }];
-        if (dispatch_semaphore_wait(started, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) || !ok) return NULL;
+        if (!waitForCapture(started, batch, cancelled) || !ok) return NULL;
         return (__bridge_retained void *)capture;
     }
     return NULL;

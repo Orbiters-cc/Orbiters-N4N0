@@ -310,7 +310,7 @@ pub fn record_with_options(
             VideoTarget::DesktopWindow { hwnd } | VideoTarget::DesktopScreen { hwnd } => {
                 let id = hwnd.and_then(|value| u32::try_from(value).ok()).ok_or_else(|| anyhow!("{}", tr("VRChat's window was not found.")))?;
                 let panels = matches!(config.target, VideoTarget::DesktopScreen { .. }).then(|| options.clone());
-                Source::Window(Window::open(id, config.vrchat_pid, panels)?)
+                Source::Window(Window::open(id, config.vrchat_pid, panels, control.clone())?)
             }
             VideoTarget::HeadsetEye => return Err(StartConditionError(tr("SteamVR is not running.").into()).into()),
         })

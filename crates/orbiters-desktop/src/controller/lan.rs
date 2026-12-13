@@ -43,6 +43,7 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
+    #[cfg(target_os = "macos")]
     fn nudge(&self) {
         *self.signal.0.locked() = true;
         self.signal.1.notify_all();
@@ -59,12 +60,14 @@ impl Runtime {
     /// Looks on the network again at its next turn (Look again).
     pub(super) fn look_again(&self) {
         self.look.store(true, Ordering::Relaxed);
+        #[cfg(target_os = "macos")]
         self.nudge();
     }
 
     /// OSC's settings changed: acted on at its next turn.
     pub(super) fn settings_changed(&self) {
         self.settings.store(true, Ordering::Relaxed);
+        #[cfg(target_os = "macos")]
         self.nudge();
     }
 

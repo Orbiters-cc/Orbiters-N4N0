@@ -980,6 +980,7 @@ impl Manages for Manager {
         }
         self.act(command);
         self.tick();
+        #[cfg(target_os = "macos")]
         self.wake();
     }
 
@@ -987,6 +988,7 @@ impl Manages for Manager {
     /// once this began (`begun` looks under the same lock), and one under way ends its program itself.
     fn shutdown(&self) {
         self.over.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
         self.wake();
         self.door.keep(For::Nobody);
         let until = Instant::now() + SETTLE_WITHIN;

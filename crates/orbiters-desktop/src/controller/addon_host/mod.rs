@@ -956,10 +956,13 @@ impl Controller {
         let pacer = Pacer::for_controller(Arc::downgrade(self));
         let core = Core::new(Arc::downgrade(self), Arc::new(games::Real), Arc::new(outside::Real), Arc::new(outside::Here), pacer, Some(&orbiters_core::paths::config_dir()));
         *self.addon_host.locked() = Some(core.clone());
-        let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core: core.clone() }));
         #[cfg(target_os = "macos")]
-        let manager_weak = Arc::downgrade(&manager);
-        *self.addon.locked() = Some(manager);
+        let manager_weak = {
+            let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core: core.clone() }));
+            let weak = Arc::downgrade(&manager);
+            *self.addon.locked() = Some(manager);
+            weak
+        };
         let weak = Arc::downgrade(&core);
         #[cfg(target_os = "macos")]
         let mailbox = {
@@ -987,6 +990,11 @@ impl Controller {
                 }
             }
         });
+        #[cfg(not(target_os = "macos"))]
+        {
+            let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core }));
+            *self.addon.locked() = Some(manager);
+        }
     }
 
     /// What Settings shows of the add-on, with what is the host's to say: whether the account has it, which VRChats are its, and that

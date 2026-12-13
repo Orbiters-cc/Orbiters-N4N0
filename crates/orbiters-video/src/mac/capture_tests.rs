@@ -5,17 +5,15 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::Command;
 use std::process::Stdio;
 
-struct Temp(PathBuf);
+struct Temp(tempfile::TempDir);
 
 impl Temp {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("ov-{}-{}", std::process::id(), now_ns()));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(tempfile::tempdir().unwrap())
     }
 
     fn helper(&self, name: &str) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.path().join(name);
         let status = Command::new("xcrun")
             .args([
                 "clang",
@@ -45,12 +43,6 @@ impl Temp {
         let data = serde_json::from_slice(&output.stdout).unwrap();
         eprintln!("{data}");
         data
-    }
-}
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -94,18 +86,18 @@ fn synthetic(path: &Path, count: u64) -> Result<Recording> {
 fn hardware_crop_clock_and_no_replace() -> Result<()> {
     assert!(crate::can_record());
     let dir = Temp::new();
-    let partial = dir.0.join(".orbiters-recording-test.mp4");
+    let partial = dir.0.path().join(".orbiters-recording-test.mp4");
     let mut movie = synthetic(&partial, 90)?;
     movie.finish(3_000_000_000)?;
     let stats = movie.writer.finalize()?;
     assert!(stats.hardware_encoder && stats.fragmented);
     assert_eq!((stats.video_frames, stats.audio_samples), (90, 144000));
-    let collision = dir.0.join("movie.mp4");
+    let collision = dir.0.path().join("movie.mp4");
     std::fs::write(&collision, b"mine")?;
     assert!(synthetic(&collision, 1).is_err());
     let published = publish(&partial, "movie")?;
     assert_eq!(std::fs::read(collision)?, b"mine");
-    assert_eq!(published, dir.0.join("movie (2).mp4"));
+    assert_eq!(published, dir.0.path().join("movie (2).mp4"));
     let data = dir.read(&published);
     assert_eq!(data["h264"], true);
     assert_eq!(data["aac"], true);
@@ -124,7 +116,7 @@ fn hardware_crop_clock_and_no_replace() -> Result<()> {
 #[test]
 fn drop_flushes_rgba_after_rejected_short_input() -> Result<()> {
     let dir = Temp::new();
-    let path = dir.0.join("sub/movie.mp4");
+    let path = dir.0.path().join("sub/movie.mp4");
     let mut writer = AvEncoder::open(EncoderConfig {
         path: path.clone(),
         out_width: 321,
@@ -145,7 +137,7 @@ fn drop_flushes_rgba_after_rejected_short_input() -> Result<()> {
     assert_eq!(data["width"], 320);
     assert_eq!(data["height"], 240);
     assert!(data["first"][0].as_u64().unwrap() < 15 && data["final"][0].as_u64().unwrap() > 200);
-    assert!(crate::is_start_condition_error(&crate::check_disk_space_at(&dir.0, u64::MAX).unwrap_err()));
+    assert!(crate::is_start_condition_error(&crate::check_disk_space_at(dir.0.path(), u64::MAX).unwrap_err()));
     Ok(())
 }
 
@@ -162,7 +154,7 @@ fn measure_hardware_writer() -> Result<()> {
     let dir = Temp::new();
     for (width, height, output_width, output_height) in [(1920, 1080, 1920, 1080), (3840, 2160, 3840, 2160), (7680, 4320, 1920, 1080)] {
         let crop = CropRect { x: 0, y: 0, width, height };
-        let path = dir.0.join(format!("{width}.mp4"));
+        let path = dir.0.path().join(format!("{width}.mp4"));
         let stride = width as usize * 4;
         let mut pixels = vec![128; stride * height as usize];
         let mut writer = AvEncoder::open(EncoderConfig {
@@ -211,7 +203,7 @@ fn interrupted_writer_keeps_complete_fragments() -> Result<()> {
         std::process::exit(42);
     }
     let dir = Temp::new();
-    let path = dir.0.join("cut.mp4");
+    let path = dir.0.path().join("cut.mp4");
     let status = Command::new(std::env::current_exe()?)
         .args(["--exact", "capture::tests::interrupted_writer_keeps_complete_fragments"])
         .env(DESTINATION, &path)
@@ -243,14 +235,14 @@ fn while_visible(run: impl FnOnce(Arc<RecordingControl>) -> Result<RecordResult>
 fn shared_memory_stall_close_reopen_resize_and_disconnect() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let dir = Temp::new();
-    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700))?;
-    let mut sender = Command::new("python3").arg("src/mac/proof/sender.py").arg(&dir.0).stdout(Stdio::piped()).spawn()?;
+    std::fs::set_permissions(dir.0.path(), std::fs::Permissions::from_mode(0o700))?;
+    let mut sender = Command::new("python3").arg("src/mac/proof/sender.py").arg(dir.0.path()).stdout(Stdio::piped()).spawn()?;
     let mut output = BufReader::new(sender.stdout.take().unwrap()).lines();
     assert_eq!(output.next().unwrap()?, "ready");
-    orbiters_spout::set_session(Some(orbiters_spout::Session { shared: dir.0.clone(), guest_tmp: dir.0.clone() }));
+    orbiters_spout::set_session(Some(orbiters_spout::Session { shared: dir.0.path().to_path_buf(), guest_tmp: dir.0.path().to_path_buf() }));
     let config = RecordConfig {
         world_name: String::new(),
-        settings: VideoSettings { crop_to_guide: false, ..settings(&dir.0, VideoFps::Source) },
+        settings: VideoSettings { crop_to_guide: false, ..settings(dir.0.path(), VideoFps::Source) },
         target: VideoTarget::SpoutCamera,
         spout_sender: "VRCSender1".into(),
         vrchat_pid: 0,
@@ -335,7 +327,7 @@ fn only_selected_windows_resize_and_close() -> Result<()> {
     drop(window);
     let config = RecordConfig {
         world_name: String::new(),
-        settings: VideoSettings { crop_to_guide: false, ..settings(&dir.0, VideoFps::Fps30) },
+        settings: VideoSettings { crop_to_guide: false, ..settings(dir.0.path(), VideoFps::Fps30) },
         target: VideoTarget::DesktopScreen { hwnd: Some(ids[0] as isize) },
         spout_sender: String::new(),
         vrchat_pid: owner,

@@ -223,6 +223,8 @@ fn round(p: &Painter, rect: Rect, glyph: &str, can: bool, hovered: bool, pressed
 
 /// The controls stay this long after the laser left the screen.
 const LINGER: Duration = Duration::from_millis(1800);
+/// How long a press of the VR sandbox's inlet keeps them up.
+const SANDBOX_SHOWS: Duration = Duration::from_secs(12);
 /// They are painted again at most this often while nothing on them changes but the time.
 const PAINT_EVERY: Duration = Duration::from_millis(200);
 
@@ -251,9 +253,9 @@ impl Bar {
         self.visible = false;
     }
 
-    /// Shown now, as if a laser came on the screen (the VR sandbox's press inlet).
+    /// Shown now, as if a laser stayed on the screen for a while (the VR sandbox's press inlet: long enough for its picture).
     pub(super) fn show_now(&mut self) {
-        self.until = Some(Instant::now() + LINGER);
+        self.until = Some(Instant::now() + SANDBOX_SHOWS);
     }
 
     /// Gone until a laser comes on the screen again.

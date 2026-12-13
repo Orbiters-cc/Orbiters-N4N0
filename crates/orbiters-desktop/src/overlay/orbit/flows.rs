@@ -3834,6 +3834,46 @@ fn every_page_has_its_sheet_s_corners() {
 }
 
 
+/// Review of nightly.64, R3: Best look's opening gives the sheets a new background every frame. Each frame cancelled the page the worker was painting
+/// and the one it had finished but not handed over: with a frame between every page finished and the turn that takes it (a worker slower than a
+/// frame), a page opened during an opening never came. Here an opening's frame comes between each page the worker finishes and its hand-over: the
+/// page is shown all the same, at once.
+#[test]
+fn a_page_opened_while_the_background_opens_is_shown_during_the_opening() {
+    let mut person = Person::new();
+    person.panels.stage.async_pages = true;
+    person.around = Some(Around::QuickMenu);
+    person.turns(4);
+    person.panels.open_sheet(Sheet::Settings, "Settings", &person.snap);
+    let mut shown_at = None;
+    for turn in 0..12 {
+        let (ready, finished) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        person.panels.stage.painter.gate_publish(Some((ready, wait)));
+        person.turn();
+        if person.panels.takeover.as_ref().is_some_and(|p| p.painted) {
+            shown_at = Some(turn);
+            person.panels.stage.painter.gate_publish(None);
+            break;
+        }
+        // Whatever the worker paints this turn: a page, once painted and before it is handed over, gets the opening's next frame first.
+        let start = Instant::now();
+        loop {
+            if finished.try_recv().is_ok() {
+                person.panels.paint_sheets_again();
+                go.send(()).unwrap();
+            }
+            if !person.panels.stage.painter.painting() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "the worker never finished its page");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        person.panels.stage.painter.gate_publish(None);
+    }
+    assert!(shown_at.is_some_and(|turn| turn <= 3), "the page came at turn {shown_at:?} of an opening's frames (none: never during the opening)");
+}
+
 #[test]
 fn worker_switches_publish_matching_page_header_and_hit_geometry() {
     let mut person = Person::new();
@@ -5139,7 +5179,7 @@ const LEFT_AT_REST: [(&str, Option<Around>, Option<Action>); 6] = [
 fn an_idle_menu_draws_nothing_and_hands_steamvr_nothing() {
     for worker in [false, true] {
         for (name, around, page) in LEFT_AT_REST {
-            left_at_rest_draws_nothing(name, around, page, worker);
+            left_at_rest_draws_nothing(name, around, page, worker, false);
         }
     }
 }
@@ -5147,14 +5187,16 @@ fn an_idle_menu_draws_nothing_and_hands_steamvr_nothing() {
 /// Batch 1213: Best look at rest costs what Optimized does, nothing a turn. Its opening is over, its last frame is a still like any other, and the frosted glass
 /// under All tools and under a page's head is a small picture laid once: turn after turn at rest, no egui pass and nothing handed to SteamVR. (On this thread: a
 /// test's look and picture are its own thread's, so the page worker's way is the test above.)
+///
+/// Review of nightly.64, R9: Best look is the person's setting, in each case's own settings, and it is checked to be on in every turn counted. It was
+/// set once beside settings that said Optimized, and the first turn took Optimized from them: this test measured Optimized.
 #[test]
 fn best_look_at_rest_draws_nothing() {
     let (w, h) = (1408usize, 891usize);
     let picture = egui::ColorImage::new([w, h], (0..w * h).map(|i| egui::Color32::from_rgb((i % w % 251) as u8, (i / w % 241) as u8, 40)).collect());
-    super::ground::set_best(true);
     super::ground::with_picture(picture, || {
         for (name, around, page) in LEFT_AT_REST {
-            left_at_rest_draws_nothing(name, around, page, false);
+            left_at_rest_draws_nothing(name, around, page, false, true);
         }
     });
     super::ground::set_best(false);
@@ -5178,9 +5220,14 @@ fn pages_painted_on_the_loop_never_start_the_page_worker() {
     }
 }
 
-fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<Action>, worker: bool) {
+fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<Action>, worker: bool, best: bool) {
     const IDLE_TURNS: usize = 300;
     let mut person = Person::new();
+    if best {
+        let mut settings = Settings::default();
+        settings.orbit.rendering = orbiters_core::settings::MenuRendering::BestLook;
+        person.snap = Arc::new(crate::screenshot::idle_snapshot(&settings, &[]));
+    }
     person.panels.stage.async_pages = worker;
     person.around = around;
     person.turns(3);
@@ -5212,6 +5259,7 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
         person.snap = Arc::new(published);
         std::thread::sleep(Duration::from_micros(200));
         handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).into_iter().map(|(zone, _, _)| zone));
+        assert_eq!(super::ground::best(), best, "{name}: Best look {best} at turn {i}");
     }
     let passes = person.panels.drawn.take();
     assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}");

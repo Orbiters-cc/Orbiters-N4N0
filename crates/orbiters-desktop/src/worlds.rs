@@ -318,26 +318,33 @@ pub fn media_notices() -> Option<u64> {
 }
 static MEDIA_NOTICES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MEDIA_WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static MEDIA_FOLLOWED: Mutex<Vec<Vec<PathBuf>>> = Mutex::new(Vec::new());
+/// Each set of folders followed so far, and whether the system tells of it.
+static MEDIA_FOLLOWED: Mutex<Vec<(Vec<PathBuf>, bool)>> = Mutex::new(Vec::new());
 
 /// Has the system tell of every picture or video made, written, renamed or removed in `folders` and below them (VRChat's month folders), from now on
 /// and for as long as the process runs: what shows them learns it at once ([`media_notices`]) instead of at its next look (batch 1213: a picture taken
 /// did not show in the overlay's gallery until something else made it look again). Each set of folders is followed once.
+///
+/// What [`media_notices`] says is of the set asked for last (Astra 1214 SOC-07): another set the system gives no notice of is
+/// looked at by whoever shows it, even after an earlier set was followed.
 pub fn watch_media(folders: Vec<PathBuf>) {
     let mut followed = MEDIA_FOLLOWED.locked();
-    if folders.is_empty() || followed.contains(&folders) {
+    if folders.is_empty() {
+        MEDIA_WATCHED.store(false, std::sync::atomic::Ordering::Release);
         return;
     }
-    followed.push(folders.clone());
-    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders, || {
+    if let Some((_, told)) = followed.iter().find(|(f, _)| *f == folders) {
+        MEDIA_WATCHED.store(*told, std::sync::atomic::Ordering::Release);
+        return;
+    }
+    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), || {
         MEDIA_NOTICES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         for ctx in &*PICTURE_WAKE.locked() {
             orbiters_ui::anim::wake(ctx);
         }
     });
-    if told {
-        MEDIA_WATCHED.store(true, std::sync::atomic::Ordering::Release);
-    }
+    followed.push((folders, told));
+    MEDIA_WATCHED.store(told, std::sync::atomic::Ordering::Release);
 }
 
 /// One walk of `dirs` at a time, on a thread: a walk asked for while one runs is not started (the next one asked sees

@@ -362,6 +362,9 @@ pub enum ToService {
         scope: crate::controller::vrchat_data::Scope,
         id: String,
         path: PathBuf,
+        /// The page's number for it (0: none), found again in the snapshot's upload (ST05).
+        #[serde(default)]
+        request: u64,
     },
     /// Shares pictures of a world on the Map explorer.
     UploadPictures {

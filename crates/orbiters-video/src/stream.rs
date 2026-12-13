@@ -479,8 +479,10 @@ mod imp {
             }
 
             // A new picture.
+            let mut pictured = false;
             if error.is_none() {
                 if let Some(pts) = new_picture(engine) {
+                    pictured = true;
                     let want = fitted_size(size, (options.max_width, options.max_height));
                     if target.as_ref().is_none_or(|t| (t.width, t.height) != want) {
                         target = Some(Target::new(device, want.0, want.1)?);
@@ -503,6 +505,22 @@ mod imp {
                                 mailbox.serial.store(serial, Ordering::Release);
                                 changed = true;
                             }
+                        }
+                    }
+                }
+            }
+            // No new picture this turn (paused, the last one): the copy asked for is read now. Else the picture a seek
+            // lands on while paused (Stop's first picture, the timeline moved) never showed: it waited for the next.
+            if error.is_none() && !pictured {
+                if let Some(t) = target.as_mut() {
+                    if let Some((slot, pts_s)) = t.pending.take() {
+                        if let Some(rgba) = read_back(context, &t.staging[slot], t.width, t.height) {
+                            serial += 1;
+                            frames += 1;
+                            first_frame_ms.get_or_insert_with(|| opened.elapsed().as_millis() as u64);
+                            *mailbox.frame.lock().expect("frame lock") = Some(Arc::new(StreamFrame { serial, width: t.width, height: t.height, pts_s, rgba }));
+                            mailbox.serial.store(serial, Ordering::Release);
+                            changed = true;
                         }
                     }
                 }

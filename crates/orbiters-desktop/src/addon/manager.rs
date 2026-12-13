@@ -445,7 +445,7 @@ impl Manager {
 
     fn meet(&self, store: &Store, digest: &str, manifest: &Manifest) -> Result<Met, Why> {
         let held = store.held(digest, manifest).ok_or(Why::Files)?;
-        if !run::signed(&held.folder, manifest.mac.as_ref()) {
+        if !self.parts.starts.signed(&held.folder, manifest.mac.as_ref()) {
             return Err(Why::Files);
         }
         if self.over.load(Ordering::SeqCst) {
@@ -573,9 +573,10 @@ impl Manager {
         let staging = inner.store.staging(&pending.package_digest);
         inner.getting = Some(Getting { digest: pending.package_digest.clone(), staging: staging.clone(), version: manifest.version.clone(), of: manifest.files.iter().map(|f| f.size).sum(), got: got.clone(), cancel: cancel.clone() });
         let me = self.me.clone();
+        let starts = self.parts.starts.clone();
         let started = std::thread::Builder::new().name("addon-fetch".into()).spawn(move || {
             let Some(store) = me.upgrade().map(|me| (me.parts.store)(manifest.environment)) else { return };
-            let fetched = fetch_all(&store, &account, &staging, &manifest, &got, &cancel);
+            let fetched = fetch_all(&store, &account, &staging, &manifest, &got, &cancel, starts.as_ref());
             match me.upgrade() {
                 Some(me) => me.fetched(&pending.package_digest, &staging, fetched),
                 None => drop(store.discard(&staging)),
@@ -987,7 +988,7 @@ impl app::Hears for Hears {
 }
 
 /// Every file of the package, into its staging folder, and then all of it checked.
-fn fetch_all(store: &Store, account: &Account, staging: &Path, manifest: &Manifest, got: &AtomicU64, cancel: &AtomicBool) -> Result<(), NotFetched> {
+fn fetch_all(store: &Store, account: &Account, staging: &Path, manifest: &Manifest, got: &AtomicU64, cancel: &AtomicBool, starts: &dyn Starts) -> Result<(), NotFetched> {
     store.stage(staging).map_err(|_| NotFetched::Unwritable)?;
     for file in &manifest.files {
         let came = |n: u64| {
@@ -1005,7 +1006,7 @@ fn fetch_all(store: &Store, account: &Account, staging: &Path, manifest: &Manife
     if cancel.load(Ordering::SeqCst) {
         return Err(NotFetched::Cancelled);
     }
-    let whole = store::unpack(staging, manifest) && run::signed(staging, manifest.mac.as_ref());
+    let whole = store::unpack(staging, manifest) && starts.signed(staging, manifest.mac.as_ref());
     whole.then_some(()).ok_or(NotFetched::Failed)
 }
 

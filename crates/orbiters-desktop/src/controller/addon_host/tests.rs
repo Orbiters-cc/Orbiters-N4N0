@@ -575,7 +575,7 @@ const APART: [&str; 3] = ["world_groups", "end", "pause_pressed"];
 fn every_request_of_the_host_is_in_the_table() {
     let source = include_str!("../../../../orbiters-addon/src/host.rs");
     let start = source.find("pub trait Host").unwrap();
-    let body = &source[start..start + source[start..].find("\n}\n").unwrap_or(source[start..].find("\r\n}\r\n").unwrap())];
+    let body = &source[start..start + source[start..].find("\n}\n").or_else(|| source[start..].find("\r\n}\r\n")).unwrap()];
     let there: Vec<&str> = body.lines().filter_map(|l| l.trim().strip_prefix("fn ")).map(|l| &l[..l.find('(').unwrap()]).collect();
     assert!(there.len() > 25, "{there:?}");
     let asked: Vec<&str> = requests().iter().map(|(n, ..)| *n).chain(APART).collect();

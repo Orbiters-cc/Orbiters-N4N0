@@ -1,0 +1,20 @@
+{
+  "from {first} to {last}": "de {first} a {last}",
+  "Needs {size} free on this drive": "Precisa de {size} livres nesta unidade",
+  "Waiting for the import before it…": "Aguardando a importação anterior…",
+  "{count} friend's activity": "a atividade de {count} amigo",
+  "{count} friends' activity": "a atividade de {count} amigos",
+  "{count} visit": "{count} visita",
+  "{count} visits": "{count} visitas",
+  "Imported {what} and {visits}, {span}": "Importado: {what} e {visits}, {span}",
+  "Imported {what} and {visits}": "Importado: {what} e {visits}",
+  "Stopped: it needs {size} free on this drive": "Parado: precisa de {size} livres nesta unidade",
+  "Stopped: its database could not be read. Close it, then try again": "Parado: não foi possível ler o banco de dados. Feche o app e tente de novo",
+  "Stopped: the history could not be written. Try again": "Parado: não foi possível salvar o histórico. Tente de novo",
+  "{app} imported": "{app} importado",
+  "Import from {app}": "Importar do {app}",
+  "Import database": "Importar banco de dados",
+  "Importing… {percent}% · {done} of {total} records": "Importando… {percent}% · {done} de {total} registros",
+  "{what} and {visits}, {span}": "{what} e {visits}, {span}",
+  "{what} and {visits}": "{what} e {visits}"
+}

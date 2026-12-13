@@ -34,7 +34,12 @@ pub fn modals(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         Modal::Avatars => (
             icons::N4N0_MARK,
             tr("Add N4N0 to your avatar").into(),
-            tr("Pick the avatar you capture with: Unity asks you to confirm before anything changes").into(),
+            if state.asked_add.is_some() && state.preselected.is_none() && !state.scanning() {
+                // Asked from the camera and the avatar worn is in none of the listed projects (batch 1209).
+                tr("The avatar you wear is not in your Unity projects here: pick the one to add N4N0 to").into()
+            } else {
+                tr("Pick the avatar you capture with: Unity asks you to confirm before anything changes").into()
+            },
             720.0,
         ),
         Modal::ChooseProject(id) => {
@@ -113,6 +118,7 @@ pub fn modals(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             },
         });
     if resp.closed {
+        state.asked_add = None;
         if state.modal == Some(Modal::Conflict) {
             state.conflict = None;
         }
@@ -593,17 +599,32 @@ fn avatar_list(state: &State, worn: Option<&String>) -> Vec<(Project, Avatar, us
         }
     }
     let mut list: Vec<_> = avatars.into_values().collect();
-    list.sort_by_key(|(_, a, _)| (Some(&a.id) != worn, a.name.to_lowercase()));
+    list.sort_by_key(|(_, a, _)| (Some(&a.id) != worn, !state.is_owned(&a.id), a.name.to_lowercase()));
     list
+}
+
+/// The avatar selected for the person in the add dialog: the list's first (the avatar worn comes first), or, asked from the camera's "Add
+/// N4N0 to my avatar" (`asked`, batch 1209), the avatar worn only, and none where no listed project holds it: they choose.
+pub(super) fn preselect(list: &[(Project, Avatar, usize)], asked: Option<&Option<String>>) -> Option<String> {
+    match asked {
+        Some(worn) => worn.clone().filter(|id| list.iter().any(|(_, a, _)| &a.id == id)),
+        None => list.first().map(|(_, a, _)| a.id.clone()),
+    }
+}
+
+/// The avatar the picker marks as worn: the one the camera's "Add N4N0 to my avatar" asked with,
+/// else the one VRChat reports now.
+fn picker_worn(cx: &Cx, state: &State) -> Option<String> {
+    state.asked_add.clone().flatten().or_else(|| cx.snap.n4n0.avatar_id.clone())
 }
 
 fn avatar_picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     errors(ui, state, "avatars");
-    let worn = cx.snap.n4n0.avatar_id.clone();
+    let worn = picker_worn(cx, state);
     let list = avatar_list(state, worn.as_ref());
     if state.preselected.as_ref().is_none_or(|id| !list.iter().any(|(_, a, _)| &a.id == id)) {
-        state.preselected = list.first().map(|(_, a, _)| a.id.clone());
+        state.preselected = preselect(&list, state.asked_add.as_ref());
     }
     let w = ui.available_width();
     let (cols, tw) = layout::columns(w, 180.0, 12.0);
@@ -688,7 +709,7 @@ fn avatar_picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
 fn avatar_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
-    let worn = cx.snap.n4n0.avatar_id.clone();
+    let worn = picker_worn(cx, state);
     let list = avatar_list(state, worn.as_ref());
     if list.is_empty() {
         if widgets::activated(&Button::new(tr("Close")).variant(Variant::Ghost).id_salt("avatars-close").show(ui)) {
@@ -777,15 +798,27 @@ fn choice_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State, avatar: &str) {
 // The setup's steps.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Stage {
+pub(super) enum Stage {
     Installing,
     Installed,
     OpenUnity,
     Confirm,
+    /// Unity's question not answered after [`LOST_AFTER`]: said, with Ask again, Show Unity and Cancel (batch 1202).
+    Lost,
+    /// Answered in Unity, or My Avatar is installing it there.
+    Working,
+    /// On the avatar at the version asked, by whatever route (the person's own Update press included).
+    Reached,
+    /// Taken back, or removed with no answer.
+    Gone,
     Done,
     Declined,
     Failed,
 }
+
+/// How long Unity's question may go unanswered before the dialog says what to do (a script reload after the package change takes
+/// a minute or more on a large project: 73 s on the owner's, 2026-12-02).
+const LOST_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Update & upload of an avatar asset (batch 1201 F), when that is what the set-up dialog does.
 fn updating(state: &State) -> Option<&super::gallery_card::ItemUpdate> {
@@ -793,20 +826,30 @@ fn updating(state: &State) -> Option<&super::gallery_card::ItemUpdate> {
 }
 
 fn stage(state: &State) -> Stage {
-    match state.flow.as_ref() {
-        None => Stage::Installing,
-        Some(f) => match f.result.as_ref().map(|r| r.status.clone()) {
-            Some(setup::Status::Done) => Stage::Done,
-            Some(setup::Status::Declined) => Stage::Declined,
-            Some(setup::Status::Failed) => Stage::Failed,
-            None if f.packages_only => Stage::Installed,
-            None if f.unity_open => Stage::Confirm,
-            None => Stage::OpenUnity,
-        },
+    stage_of(state.flow.as_ref(), std::time::Instant::now())
+}
+
+/// The dialog's stage for `flow` at `now`: Unity's answer first, then what the project shows of the request.
+pub(super) fn stage_of(flow: Option<&super::state::Flow>, now: std::time::Instant) -> Stage {
+    let Some(f) = flow else { return Stage::Installing };
+    match f.result.as_ref().map(|r| r.status.clone()) {
+        Some(setup::Status::Done) => return Stage::Done,
+        Some(setup::Status::Declined) => return Stage::Declined,
+        Some(setup::Status::Failed) => return Stage::Failed,
+        None => {}
+    }
+    match f.progress {
+        Some(setup::Progress::Reached { .. }) => Stage::Reached,
+        Some(setup::Progress::Working { .. }) => Stage::Working,
+        Some(setup::Progress::Gone) => Stage::Gone,
+        _ if f.packages_only => Stage::Installed,
+        _ if f.unity_open && now.saturating_duration_since(f.since) >= LOST_AFTER => Stage::Lost,
+        _ if f.unity_open => Stage::Confirm,
+        _ => Stage::OpenUnity,
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
     Done,
     Now,
@@ -827,7 +870,50 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let nano = state.flow.as_ref().map(|f| !f.packages_only).or(state.pending.as_ref().map(|p| p.2)).unwrap_or(true);
     let result = state.flow.as_ref().and_then(|f| f.result.as_ref()).map(|r| r.message.clone()).unwrap_or_default();
     let update = updating(state).cloned();
+    // What the request is about, in words: the asset updated, or N4N0 added.
+    let what = update.as_ref().map_or_else(|| "N4N0".to_string(), |u| u.name.clone());
+    let progress = state.flow.as_ref().and_then(|f| f.progress.clone());
     let (tone, icon, headline, message) = match (s, &update) {
+        (Stage::Lost, _) => (
+            Tone::Warn,
+            Some(icons::WARNING),
+            tr("Unity's question was not answered").to_string(),
+            if update.is_some() {
+                tr!("Unity's question to update {asset} has not been answered. It may be hidden behind Unity's window, or lost when Unity reloaded its scripts. Ask again, or press Update on {asset} in My Avatar yourself: this page notices it.", asset = what)
+            } else {
+                tr("Unity's question to add N4N0 has not been answered. It may be hidden behind Unity's window, or lost when Unity reloaded its scripts. Ask again, or add N4N0 from My Avatar's gallery in Unity yourself: this page notices it.").to_string()
+            },
+        ),
+        (Stage::Working, _) => {
+            let (step, asks) = match &progress {
+                Some(setup::Progress::Working { step, asks }) => (step.clone(), asks.clone()),
+                _ => (None, None),
+            };
+            let said = match (asks, step) {
+                (Some(question), _) => tr!("My Avatar asks something in Unity: {question} Answer it on the avatar's My Avatar panel.", question = question),
+                (None, Some(step)) => tr!("{step} This page follows along.", step = step),
+                (None, None) => tr("Unity said yes: My Avatar is working on it. This page follows along.").to_string(),
+            };
+            let title = if update.is_some() { tr!("My Avatar is updating {asset} in Unity", asset = what) } else { tr("My Avatar is adding N4N0 in Unity").to_string() };
+            (Tone::Info, None, title, said)
+        }
+        (Stage::Reached, _) => {
+            let version = match &progress {
+                Some(setup::Progress::Reached { version }) => version.clone(),
+                _ => update.as_ref().map(|u| u.to.clone()).unwrap_or_default(),
+            };
+            (
+                Tone::Ok,
+                Some(icons::CHECK),
+                tr!("{asset} {version} is on your avatar in Unity", asset = what, version = version),
+                if update.is_some() {
+                    tr("Upload the avatar again from the VRChat SDK panel in Unity (VRChat SDK menu, Show Control Panel).").to_string()
+                } else {
+                    tr("Upload the avatar from the VRChat SDK panel in Unity (VRChat SDK menu, Show Control Panel), then wear it in VRChat to capture.").to_string()
+                },
+            )
+        }
+        (Stage::Gone, _) => (Tone::Warn, Some(icons::X), tr("The request was taken back").to_string(), tr("Unity will not ask it any more; nothing was changed by it.").to_string()),
         (Stage::Installing, Some(_)) => (
             Tone::Info,
             None,
@@ -854,6 +940,7 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         ),
         (s, _) => {
             let (tone, icon, headline, message) = match s {
+        Stage::Lost | Stage::Working | Stage::Reached | Stage::Gone => unreachable!("said above"),
         Stage::Installing => (
             Tone::Info,
             None,
@@ -898,7 +985,7 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let c = pos2(r.left() + 38.0, r.top() + 38.0);
     let p = ui.painter();
     let col = anim::color(&ctx, Id::unique("setup-tone"), tone.color(), Spring::SOFT);
-    if matches!(s, Stage::Confirm) {
+    if matches!(s, Stage::Confirm | Stage::Working) {
         // Waiting on Unity: a slow ring breathing around the disc.
         let t = anim::clock(&ctx, 30.0);
         let k = ((t % 2.0) / 2.0) as f32;
@@ -921,16 +1008,9 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         if s == Stage::Installing { Step::Now } else { Step::Done },
     )];
     if let Some(u) = &update {
-        let confirm = match s {
-            Stage::Installing | Stage::OpenUnity => Step::Later,
-            Stage::Confirm => Step::Waiting,
-            Stage::Declined => Step::Stopped(Tone::Warn),
-            Stage::Failed => Step::Stopped(Tone::Danger),
-            Stage::Done | Stage::Installed => Step::Done,
-        };
         steps.push((tr("Open the project in Unity").into(), if s == Stage::Installing { Step::Later } else if s == Stage::OpenUnity { Step::Now } else { Step::Done }));
-        steps.push((tr!("Confirm updating {asset} in Unity", asset = u.name), confirm));
-        steps.push((tr("Upload the avatar again from the VRChat SDK panel").into(), if s == Stage::Done { Step::Now } else { Step::Later }));
+        steps.push((tr!("Confirm updating {asset} in Unity", asset = u.name), confirm_step(s)));
+        steps.push((tr("Upload the avatar again from the VRChat SDK panel").into(), if matches!(s, Stage::Done | Stage::Reached) { Step::Now } else { Step::Later }));
     } else if nano {
         steps.push((
             tr("Open the project in Unity").into(),
@@ -940,18 +1020,8 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 _ => Step::Done,
             },
         ));
-        steps.push((
-            tr("Confirm adding N4N0 in Unity").into(),
-            match s {
-                Stage::Installing | Stage::OpenUnity => Step::Later,
-                Stage::Confirm => Step::Waiting,
-                Stage::Done => Step::Done,
-                Stage::Declined => Step::Stopped(Tone::Warn),
-                Stage::Failed => Step::Stopped(Tone::Danger),
-                Stage::Installed => Step::Done,
-            },
-        ));
-        steps.push((tr("Upload the avatar and wear it in VRChat").into(), if s == Stage::Done { Step::Now } else { Step::Later }));
+        steps.push((tr("Confirm adding N4N0 in Unity").into(), confirm_step(s)));
+        steps.push((tr("Upload the avatar and wear it in VRChat").into(), if matches!(s, Stage::Done | Stage::Reached) { Step::Now } else { Step::Later }));
     } else {
         steps.push((tr("Open the project and My Avatar's window").into(), if s == Stage::Installed { Step::Now } else { Step::Later }));
     }
@@ -1008,6 +1078,18 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     state.acknowledge_result(&ctx);
 }
 
+/// The "confirm in Unity" step at stage `s`.
+fn confirm_step(s: Stage) -> Step {
+    match s {
+        Stage::Installing | Stage::OpenUnity => Step::Later,
+        Stage::Confirm | Stage::Working => Step::Waiting,
+        Stage::Lost => Step::Stopped(Tone::Warn),
+        Stage::Done | Stage::Installed | Stage::Reached => Step::Done,
+        Stage::Declined | Stage::Gone => Step::Stopped(Tone::Warn),
+        Stage::Failed => Step::Stopped(Tone::Danger),
+    }
+}
+
 fn setup_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     let s = stage(state);
@@ -1023,19 +1105,55 @@ fn setup_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             state.open_unity(&ctx, &project, true);
             if let Some(f) = state.flow.as_mut() {
                 f.unity_open = true;
+                f.since = std::time::Instant::now();
             }
+        }
+    };
+    // Unity's window to the front (the question, or My Avatar asking), when Unity has the project open.
+    let show_unity = |state: &mut State, ui: &mut Ui| {
+        let Some(project) = state.flow.as_ref().map(|f| f.project.clone()).filter(|p| state.session(&p.path).open()) else { return false };
+        let b = Button::new(tr("Show Unity")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Secondary).id_salt("setup-show-unity");
+        if widgets::activated(&b.show(ui)) {
+            let ctx = ui.ctx().clone();
+            state.show_editor(&ctx, &project);
+        }
+        true
+    };
+    let cancel = |state: &mut State, cx: &mut Cx, ui: &mut Ui| {
+        let b = Button::new(tr("Cancel")).variant(Variant::Ghost).id_salt("setup-cancel");
+        if widgets::activated(&b.show(ui)) {
+            let ctx = ui.ctx().clone();
+            state.cancel_setup(&ctx, cx);
         }
     };
     match s {
         Stage::Installing => {
             Button::new(tr("Working…")).variant(Variant::Secondary).enabled(false).id_salt("setup-working").show(ui);
         }
-        Stage::Done => {
+        Stage::Done | Stage::Reached => {
+            show_unity(state, ui);
             if widgets::activated(&Button::new(tr("Done")).icon(icons::CHECK).variant(Variant::Primary).id_salt("setup-done").show(ui)) {
                 state.close_modal(&ctx);
             }
         }
-        Stage::Declined | Stage::Failed => {
+        Stage::Working => {
+            show_unity(state, ui);
+            // Unity goes on by itself; the dialog only stops following it.
+            if widgets::activated(&Button::new(tr("Close")).variant(Variant::Ghost).id_salt("setup-close").show(ui)) {
+                state.close_modal(&ctx);
+            }
+        }
+        Stage::Lost => {
+            cancel(state, cx, ui);
+            if !show_unity(state, ui) {
+                open_project(state, ui, false);
+            }
+            let again = Button::new(tr("Ask again")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Primary).enabled(!state.running()).id_salt("setup-ask-again");
+            if widgets::activated(&again.show(ui).on_hover_text(tr("Takes the unanswered question back and asks Unity again, in a new window"))) {
+                state.ask_setup_again();
+            }
+        }
+        Stage::Declined | Stage::Failed | Stage::Gone => {
             let again =
                 Button::new(tr("Try again")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Primary).enabled(!state.running()).id_salt("setup-again");
             if widgets::activated(&again.show(ui)) {
@@ -1056,7 +1174,10 @@ fn setup_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             }
         }
         Stage::Confirm => {
-            open_project(state, ui, false);
+            cancel(state, cx, ui);
+            if !show_unity(state, ui) {
+                open_project(state, ui, false);
+            }
             let hub = Button::new(tr("Unity Hub")).icon(icons::CUBE).variant(Variant::Ghost).id_salt("setup-hub");
             if widgets::activated(&hub.show(ui)) {
                 if let Some(project) = state.flow.as_ref().map(|f| f.project.path.clone()) {
@@ -1064,5 +1185,62 @@ fn setup_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod setup_stage_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn flow(since: Instant) -> super::super::state::Flow {
+        let project = Project { name: "N4N0 sample avatar".into(), ..Project::default() };
+        let item = super::super::gallery_card::ItemUpdate { asset_id: 30, name: "N4N0".into(), from: "1.0.25".into(), to: "1.0.26".into() };
+        super::super::state::Flow {
+            project,
+            avatar: Default::default(),
+            request: Some("3b1f83d0-478a-4421-b5fa-07cd659d29dc".into()),
+            unity_open: true,
+            result: None,
+            packages_only: false,
+            warning: None,
+            acknowledged: false,
+            update: Some(item),
+            sent: None,
+            progress: None,
+            since,
+        }
+    }
+
+    /// Batch 1202, the recorded sequence of 2026-12-02: written, never answered (Toolkit's question lost in a script reload), then
+    /// N4N0 1.0.26 put on the avatar by the person's own Update press. The dialog used to stay on "Confirm in Unity" for good; it now
+    /// says after two minutes that the question was not answered (Ask again, Show Unity, Cancel), and moves on to the upload once
+    /// the version is there, however it got there.
+    #[test]
+    fn the_dialog_never_waits_silently_for_an_answer_that_does_not_come() {
+        let t0 = Instant::now();
+        let mut f = flow(t0);
+        assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(10)), Stage::Confirm);
+        assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(119)), Stage::Confirm);
+        assert_eq!(stage_of(Some(&f), t0 + LOST_AFTER), Stage::Lost, "said, with what to do");
+        assert_eq!(confirm_step(Stage::Lost), Step::Stopped(Tone::Warn));
+        f.progress = Some(setup::Progress::Working { step: Some("Importing…".into()), asks: None });
+        assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(300)), Stage::Working, "his own Update, under way");
+        f.progress = Some(setup::Progress::Reached { version: "1.0.26".into() });
+        assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(300)), Stage::Reached, "on to the upload");
+        assert_eq!(confirm_step(Stage::Reached), Step::Done);
+        // Asked again: the wait counts from then.
+        let mut f = flow(t0 + Duration::from_secs(200));
+        assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(250)), Stage::Confirm);
+        // Unity's own answer always wins; a request removed with no answer is said as such.
+        f.result = Some(setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Declined, message: String::new(), finished_utc: String::new(), installed: vec![] });
+        assert_eq!(stage_of(Some(&f), t0), Stage::Declined);
+        let mut f = flow(t0);
+        f.progress = Some(setup::Progress::Gone);
+        assert_eq!(stage_of(Some(&f), t0), Stage::Gone);
+        // Unity not open: the person opens it first (no question to wait for yet).
+        let mut f = flow(t0);
+        f.unity_open = false;
+        assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(600)), Stage::OpenUnity);
     }
 }

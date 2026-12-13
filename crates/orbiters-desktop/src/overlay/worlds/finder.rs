@@ -348,6 +348,7 @@ pub fn merge(captures: &[Entry], first: &[&Entry], found: &[FoundWorld], found_b
                 c.thumbnail = c.thumbnail.or_else(|| f.world.thumbnail_url.clone());
                 c.occupants = c.occupants.or(f.occupants);
                 c.performance = c.performance.or_else(|| f.world.performance.clone());
+                c.vrc_search = c.vrc_search.or_else(|| f.vrc_search.clone());
                 c
             })),
             None => out.push(Entry::world(f, found_by, feedback(&f.world.world_id))),

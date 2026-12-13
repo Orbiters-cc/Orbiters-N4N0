@@ -12,7 +12,7 @@
 //! the next one and the window drew at the display's rate for as long as it was open: 22 to 30 % of a core, behind a
 //! full-screen VRChat, whose GPU shares its power and heat (docs/mac-performance.md).
 
-use crate::bridge::mac::{Frame, MacWindow};
+use orbiters_core::mac_windows::{Frame, MacWindow};
 
 /// How often a window held hidden is looked for.
 pub const LOOK: f64 = 1.0;
@@ -159,7 +159,7 @@ pub fn seen(windows: Option<&[MacWindow]>, own: u32, id: Option<u32>, display: i
     // Only an ordinary window, or a game's, covers: the system's own layers over the whole screen are clear. One known to be
     // clear covers nothing; a full-screen game's is opaque; any other may be clear in places, as far as macOS lists it.
     let over_it = || windows[..place].iter().filter(|o| over(o) && (o.layer == 0 || game(o.owner)) && o.alpha.is_none_or(|alpha| alpha >= 1.0));
-    let full_screen = |o: &MacWindow| game(o.owner) && o.alpha.is_some() && crate::bridge::mac::whole_display(o, display(&w));
+    let full_screen = |o: &MacWindow| game(o.owner) && o.alpha.is_some() && orbiters_core::mac_windows::whole_display(o, display(&w));
     let shown = if over_it().any(full_screen) { Some(false) } else { over_it().next().is_none().then_some(true) };
     Seen { shown, game: in_front }
 }
@@ -167,7 +167,7 @@ pub fn seen(windows: Option<&[MacWindow]>, own: u32, id: Option<u32>, display: i
 /// [`seen`] of the window `id`, asked of macOS now.
 #[cfg(target_os = "macos")]
 pub fn look(id: Option<u32>) -> Seen {
-    use crate::bridge::mac;
+    use orbiters_core::mac_windows as mac;
     seen(mac::on_screen().as_deref(), std::process::id(), id, mac::display_frame, is_game)
 }
 

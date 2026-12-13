@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 
 /// How often Orbiters' own listings are asked again while a project is shown.
 const OURS_EVERY: Duration = Duration::from_secs(60);
+/// How often the shown project's avatars are looked at again for N4N0 (two small local files).
+const N4N0_EVERY: Duration = Duration::from_secs(10);
 /// How often the gallery is asked again about a shown project's avatar assets.
 const GALLERY_EVERY: Duration = Duration::from_secs(10 * 60);
 
@@ -69,6 +71,33 @@ fn look(path: PathBuf, server: orbiters_core::account::Server) -> Result<Look, S
     Ok(Look { updates: gallery_updates::updates(&carried, &offers), path, in_place })
 }
 
+/// The gallery's newer releases of what each of `paths`' avatars carry (on a worker: it asks Orbiters once per asset). A project
+/// whose avatars carry nothing gets an empty look; when the gallery cannot be asked at all, nothing is returned (what was known stays).
+fn looks(paths: Vec<PathBuf>, server: orbiters_core::account::Server) -> Vec<Look> {
+    let avatars = orbiters_core::paths::avatars_dir();
+    let carried: Vec<(PathBuf, Vec<gallery_updates::Carried>)> =
+        paths.into_iter().map(|path| (gallery_updates::carried(&avatars, &path, server.n4n0_gallery_asset_id()), path)).map(|(c, p)| (p, c)).collect();
+    let ids: BTreeSet<u64> = carried.iter().flat_map(|(_, c)| c.iter().map(|c| c.asset_id)).collect();
+    let (mut offers, mut failed) = (HashMap::new(), false);
+    for id in &ids {
+        match gallery_updates::offer(server.api(), *id) {
+            Ok(Some(offer)) => _ = offers.insert(*id, offer),
+            Ok(None) => {}
+            Err(_) => failed = true,
+        }
+    }
+    if failed && offers.is_empty() && !ids.is_empty() {
+        return Vec::new();
+    }
+    carried
+        .into_iter()
+        .map(|(path, carried)| {
+            let in_place = gallery_updates::my_avatar_updates_in_place(&path);
+            Look { updates: gallery_updates::updates(&carried, &offers), path, in_place }
+        })
+        .collect()
+}
+
 impl State {
     /// Orbiters' listings asked again when their time comes or Orbiters says one changed; the gallery asked about the shown
     /// project's avatars. Called on every frame the page shows.
@@ -94,14 +123,50 @@ impl State {
         if let (Some(_), Some(checked)) = (&self.selected, self.ours_checked) {
             crate::pages::frame_in(ctx, OURS_EVERY.saturating_sub(checked.elapsed()).as_secs_f64());
         }
+        // Every listed project's avatar assets, for the cards' Update (batch 1213): read from the scan's list as it stands, on its
+        // own clock, never waiting on the scan nor making it wait (AGENTS.md: local scans stay independent of remote requests).
+        if let Some(looks) = self.asset_looks_job.take() {
+            for look in looks {
+                self.asset_looks.insert(look.path.clone(), look);
+            }
+        }
+        if !self.scanning() && !self.asset_looks_job.running() && self.asset_looks_checked.is_none_or(|t| t.elapsed() >= GALLERY_EVERY) {
+            let paths: Vec<PathBuf> = self.scan.projects.iter().filter(|p| p.registered && !p.missing && !p.avatars.is_empty()).map(|p| p.path.clone()).collect();
+            if !paths.is_empty() {
+                self.asset_looks_checked = Some(Instant::now());
+                let server = server(cx);
+                self.asset_looks_job = Job::spawn(ctx, move || looks(paths, server));
+            }
+        }
         if let Some((path, looked)) = self.gallery_job.take() {
             match looked {
-                Ok(look) => self.gallery = Some(look),
+                Ok(look) => {
+                    self.asset_looks.insert(look.path.clone(), look.clone());
+                    self.gallery = Some(look);
+                }
                 // Offline, or the gallery not answering: what was known stays, for this project only.
                 Err(_) => self.gallery = self.gallery.take().filter(|l| l.path == path),
             }
         }
         let Some(path) = self.selected.clone() else { return };
+        // Which avatars carry N4N0: local files only (My Avatar's ledger, the avatar manifests), read again often, as Unity may
+        // change them at any time.
+        if let Some((p, on)) = self.n4n0_job.take() {
+            self.n4n0_on = Some((p, on));
+        }
+        let n4n0_due = self.n4n0_checked.as_ref().is_none_or(|(p, at)| *p != path || at.elapsed() >= N4N0_EVERY);
+        if n4n0_due && !self.n4n0_job.running() {
+            if let Some(project) = self.scan.projects.iter().find(|p| p.path == path) {
+                self.n4n0_checked = Some((path.clone(), Instant::now()));
+                let avatars: Vec<(String, String)> = project.avatars.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+                let at = path.clone();
+                self.n4n0_job = Job::spawn(ctx, move || {
+                    use orbiters_core::account::Server;
+                    let ids: Vec<u64> = [Server::Development, Server::Production].into_iter().filter_map(Server::n4n0_gallery_asset_id).collect();
+                    (at.clone(), gallery_updates::n4n0_on(&orbiters_core::paths::avatars_dir(), &at, &avatars, &ids))
+                });
+            }
+        }
         let due = self.gallery_checked.as_ref().is_none_or(|(p, at)| *p != path || at.elapsed() >= GALLERY_EVERY);
         if due && !self.gallery_job.running() {
             self.gallery_checked = Some((path.clone(), Instant::now()));
@@ -115,23 +180,53 @@ impl State {
         self.repos_checked = Some(Instant::now());
         self.ours_checked = Some(Instant::now());
         self.gallery_checked = None;
+        self.asset_looks_checked = None;
         self.load_view(ctx, true);
+    }
+
+    /// Whether the avatar `id` of the project at `path` carries N4N0, as last looked (screenshot scenes: what they set, else none).
+    pub(super) fn n4n0_of(&self, path: &std::path::Path, id: &str) -> gallery_updates::N4n0On {
+        match self.n4n0_on.as_ref().filter(|(p, _)| p == path).and_then(|(_, on)| on.get(id)) {
+            Some(on) => on.clone(),
+            None if self.fixture => gallery_updates::N4n0On::No,
+            None => gallery_updates::N4n0On::Unknown,
+        }
+    }
+
+    /// The gallery's newer N4N0 for the avatar `id` of the project at `path`, when there is one.
+    pub(super) fn n4n0_update_of(&self, path: &std::path::Path, id: &str) -> Option<Update> {
+        use orbiters_core::account::Server;
+        let ids: Vec<u64> = [Server::Development, Server::Production].into_iter().filter_map(Server::n4n0_gallery_asset_id).collect();
+        self.gallery_of(path)?.updates.iter().find(|u| u.carried.avatar_id == id && ids.contains(&u.carried.asset_id)).cloned()
+    }
+
+    /// An Update & upload of another project than `path` is under way (being prepared, or followed in Unity): this one waits
+    /// for it, so that the other is never forgotten while Unity still works on it (ST11).
+    pub(super) fn update_elsewhere(&self, path: &std::path::Path) -> bool {
+        let preparing = self.pending_update_for.as_ref().is_some_and(|(p, _)| p.path != path);
+        let followed = self.flow.as_ref().is_some_and(|f| f.update.is_some() && f.project.path != path && f.in_flight());
+        preparing || followed
     }
 
     /// The selected project's avatar asset updates, as last looked.
     pub(super) fn gallery_of(&self, path: &std::path::Path) -> Option<&Look> {
-        self.gallery.as_ref().filter(|l| l.path == path)
+        self.gallery.as_ref().filter(|l| l.path == path).or_else(|| self.asset_looks.get(path))
     }
 
     /// Update & upload: My Avatar and Toolkit brought up to date, the request written for My Avatar in Unity, the project opened.
     pub(super) fn update_item(&mut self, ctx: &egui::Context, project: &Project, update: &Update, server: orbiters_core::account::Server, origin: Rect) {
         let c = &update.carried;
         let item = ItemUpdate { asset_id: c.asset_id, name: c.name.clone(), from: c.version.clone(), to: update.latest.clone() };
+        // One at a time (ST11): another project's update still followed is never dropped for this one.
+        if self.update_elsewhere(&project.path) {
+            return;
+        }
         self.open_modal(ctx, Modal::Setup, origin);
         self.flow = None;
         self.pending = Some((project.name.clone(), c.avatar_name.clone(), true));
         self.pending_update = Some(item.clone());
         let avatar = Avatar { id: c.avatar_id.clone(), name: c.avatar_name.clone(), scene: c.scene.clone(), ..Avatar::default() };
+        self.pending_update_for = Some((project.clone(), avatar.clone()));
         let (project, asset_id) = (project.clone(), c.asset_id);
         self.task(ctx, tr("Updating My Avatar and Toolkit…"), move || {
             // It ends in an upload of the avatar: leave for that first, from the project as it is now.
@@ -151,8 +246,52 @@ impl State {
             let request = setup::request_item(avatar.clone(), wanted, server.api(), env!("ORBITERS_VERSION"))?;
             setup::write(&project.path, &request, &leave)?;
             let unity_open = orbiters_projects::unity_open(&project.path);
-            Ok(Outcome::Setup(Flow { project, avatar, request: Some(request.id), unity_open, result: None, packages_only: false, acknowledged: false, warning: leave.warning, update: Some(item) }))
+            Ok(Outcome::Setup(Flow { project, avatar, request: Some(request.id.clone()), unity_open, result: None, packages_only: false, acknowledged: false, warning: leave.warning, update: Some(item), sent: Some(request), progress: None, since: Instant::now() }))
         });
+    }
+}
+
+impl State {
+    /// Cancel in the set-up dialog: the request taken back while Unity has not answered it (it is then never asked), and the
+    /// dialog closed. Answered already, Toolkit and My Avatar finish it in Unity: said, and the dialog goes on following it.
+    pub(super) fn cancel_setup(&mut self, ctx: &egui::Context, cx: &mut Cx) {
+        let Some((path, id)) = self.flow.as_ref().and_then(|f| Some((f.project.path.clone(), f.sent.as_ref()?.id.clone()))) else {
+            self.close_modal(ctx);
+            return;
+        };
+        match setup::withdraw(&path, &id) {
+            Ok(true) => {
+                cx.toasts.push(ctx, orbiters_ui::toast::Kind::Info, tr("Taken back: Unity will not ask it."));
+                self.close_modal(ctx);
+            }
+            Ok(false) => self.error = Some(tr("Unity already started it: it finishes there, and this page follows along.").into()),
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Ask again: the unanswered request taken back and written again under a new id, so that Toolkit opens a new question window
+    /// (one lost in a script reload is never shown again, 2026-12-02). Answered meanwhile, it is followed instead.
+    pub(super) fn ask_setup_again(&mut self) {
+        let Some((path, sent)) = self.flow.as_ref().and_then(|f| Some((f.project.path.clone(), f.sent.clone()?))) else { return };
+        let asked = orbiters_projects::unity6::authority::upload(&orbiters_projects::data_dir(), &path)
+            .map_err(|why| anyhow::anyhow!("{why}"))
+            .and_then(|leave| setup::ask_again(&path, &sent, &leave));
+        match asked {
+            Ok(Some(again)) => {
+                if let Some(f) = self.flow.as_mut() {
+                    f.request = Some(again.id.clone());
+                    f.sent = Some(again);
+                    f.progress = None;
+                    f.since = Instant::now();
+                }
+            }
+            Ok(None) => {
+                if let Some(f) = self.flow.as_mut() {
+                    f.progress = Some(setup::Progress::Working { step: None, asks: None });
+                }
+            }
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
     }
 }
 
@@ -261,6 +400,140 @@ pub(super) fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Projec
     }
 }
 
+/// What a project's card says of its avatars' asset updates (batch 1213, the owner: "When avatar asset updates are available, I
+/// would like you to add an 'update' button in the avatar cards").
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum CardUpdate {
+    /// Newer releases on the gallery: the first, how many, and whether My Avatar can update them from here.
+    Offer { first: Update, count: usize, can: bool },
+    /// Update & upload of this project under way: what it is at, in words.
+    Working(String),
+    /// The asset is on the avatar at its new version: said so.
+    Done(String),
+    /// It stopped: why, in plain words.
+    Failed(String),
+}
+
+/// The card's word on `project`: the Update & upload under way (or ended) for it first, else what the gallery offers.
+pub(super) fn card_update(state: &State, project: &Project) -> Option<CardUpdate> {
+    use super::dialogs::{stage_of, Stage};
+    let before_flow = state.pending_update.is_some() && state.pending.as_ref().is_some_and(|p| p.0 == project.name);
+    if let Some(u) = state.flow.as_ref().filter(|f| f.project.path == project.path).and_then(|f| f.update.as_ref().map(|u| (f, u))).filter(|_| !before_flow) {
+        let (f, item) = u;
+        let said = match stage_of(Some(f), Instant::now()) {
+            // Done: said, unless the gallery offers another update for this project (ST11: a done one never hides it).
+            Stage::Done | Stage::Reached if !state.gallery_of(&project.path).is_some_and(|l| l.updates.iter().any(|u| u.carried.asset_id != item.asset_id || u.carried.avatar_id != f.avatar.id)) => {
+                let version = match &f.progress {
+                    Some(setup::Progress::Reached { version }) => version.clone(),
+                    _ => item.to.clone(),
+                };
+                return Some(CardUpdate::Done(tr!("{asset} {version} is on your avatar in Unity", asset = item.name, version = version)));
+            }
+            Stage::Done | Stage::Reached => String::new(),
+            Stage::Failed | Stage::Declined => {
+                let why = f.result.as_ref().map(|r| r.message.trim().to_string()).filter(|m| !m.is_empty());
+                return Some(CardUpdate::Failed(why.unwrap_or_else(|| tr("The update did not finish").to_string())));
+            }
+            Stage::Gone => return Some(CardUpdate::Failed(tr("The request was taken back").to_string())),
+            Stage::Lost => tr("Unity's question was not answered").to_string(),
+            // Short enough for the card beside its Details (the dialog says who does it, and where).
+            Stage::Working => tr!("Updating {package} to {version}…", package = item.name, version = item.to),
+            Stage::Confirm => tr("Confirm in Unity").to_string(),
+            Stage::OpenUnity => tr("Open the project to continue").to_string(),
+            Stage::Installing | Stage::Installed => tr("Updating My Avatar and Toolkit").to_string(),
+        };
+        if !said.is_empty() {
+            return Some(CardUpdate::Working(said));
+        }
+    }
+    if before_flow {
+        return Some(CardUpdate::Working(tr("Updating My Avatar and Toolkit").to_string()));
+    }
+    let look = state.gallery_of(&project.path)?;
+    let first = look.updates.first()?.clone();
+    Some(CardUpdate::Offer { first, count: look.updates.len(), can: look.in_place || my_avatar_out(state) })
+}
+
+/// The width the card keeps at its right for [`card_button`], so its name and line never run under it.
+pub(super) fn card_button_width(ui: &Ui, status: &CardUpdate) -> f32 {
+    match card_button_of(status) {
+        Some((label, icon, variant)) => button(&label, icon, variant).desired_width(ui) + 10.0,
+        None => 0.0,
+    }
+}
+
+/// The card button's words, icon and look for `status` (none once the update is done).
+fn card_button_of(status: &CardUpdate) -> Option<(String, Option<&'static str>, Variant)> {
+    Some(match status {
+        CardUpdate::Offer { count: 1, .. } => (tr("Update").to_string(), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
+        CardUpdate::Offer { count, .. } => (orbiters_i18n::tr_n("{count} update", "{count} updates", *count as u64), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
+        CardUpdate::Working(_) => (tr("Details").to_string(), None, Variant::Secondary),
+        CardUpdate::Failed(_) => (tr("Try again").to_string(), Some(icons::ARROW_COUNTER_CLOCKWISE), Variant::Primary),
+        CardUpdate::Done(_) => return None,
+    })
+}
+
+fn button<'a>(label: &'a str, icon: Option<&'a str>, variant: Variant) -> Button<'a> {
+    let b = Button::new(label).variant(variant).size(Size::Sm);
+    match icon {
+        Some(icon) => b.icon(icon),
+        None => b,
+    }
+}
+
+/// The card's Update (or its progress), at the right of its name in `body` (the card's text area): Update starts the same Update &
+/// upload as the panel's Avatar asset updates card; while it runs, Details shows its dialog; stopped, Try again asks it again.
+/// Several updates open the project's panel, where each has its own.
+pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, status: &CardUpdate, body: Rect, i: usize) {
+    let Some((label, icon, variant)) = card_button_of(status) else { return };
+    let b = button(&label, icon, variant);
+    let ctx = ui.ctx().clone();
+    let w = b.desired_width(ui);
+    let at = Rect::from_min_size(pos2(body.right() - 16.0 - w, body.top() + 32.0 - 15.0), vec2(w, 30.0));
+    state.anchors.insert(format!("card-update-{i}"), at);
+    let busy = state.running();
+    let elsewhere = state.update_elsewhere(&project.path);
+    let b = b.enabled(match status {
+        CardUpdate::Offer { can, count: 1, .. } => *can && !busy && !elsewhere && project.registered,
+        CardUpdate::Failed(_) => !busy && !elsewhere,
+        _ => true,
+    });
+    let resp = b.id_salt(("card-update", &project.path)).show_at(ui, at);
+    let resp = match status {
+        CardUpdate::Offer { first, count: 1, can } => {
+            let c = &first.carried;
+            let mut tip = format!(
+                "{}\n{}\n\n{}",
+                tr!("{asset} {from} → {to}", asset = c.name, from = c.version, to = first.latest),
+                tr!("On {avatar}", avatar = c.avatar_name),
+                tr("Opens the project, updates the asset on the avatar with My Avatar, and opens the VRChat SDK's panel to upload it again")
+            );
+            if !can {
+                tip = tr!("Needs My Avatar {version}, which is not out yet: until then, update it in Unity from My Avatar's window.", version = gallery_updates::MY_AVATAR_UPDATES_IN_PLACE);
+            } else if elsewhere {
+                tip = tr("Another project's update is under way. This one can start once it is done.").to_string();
+            }
+            resp.on_hover_text(tip)
+        }
+        CardUpdate::Offer { .. } => resp.on_hover_text(tr("Opens the project's panel, where each update has its own button")),
+        _ => resp,
+    };
+    if !widgets::activated(&resp) {
+        return;
+    }
+    match status {
+        CardUpdate::Offer { first, count: 1, .. } => state.update_item(&ctx, project, first, server(cx), at),
+        CardUpdate::Offer { .. } => state.open(&ctx, project.path.clone()),
+        CardUpdate::Working(_) => state.open_modal(&ctx, Modal::Setup, at),
+        CardUpdate::Failed(_) => match retry_of(state) {
+            Some((project, update)) => state.update_item(&ctx, &project, &update, server(cx), at),
+            // The gallery no longer offers it: the dialog says where things stand.
+            None => state.open_modal(&ctx, Modal::Setup, at),
+        },
+        CardUpdate::Done(_) => {}
+    }
+}
+
 /// The Packages card's last row: how often updates are looked for, and Check now.
 pub(super) fn check_row(ui: &mut Ui, state: &mut State) {
     let ctx = ui.ctx().clone();
@@ -348,6 +621,25 @@ mod tests {
     /// 2026-12-01: an asset the avatar carries has a newer release: its card, with Update & upload, which opens the set-up dialog in
     /// its update words; with a My Avatar too old and none newer, nothing starts. The Packages card has Check now.
     #[test]
+    fn an_avatar_that_carries_n4n0_is_never_offered_add_n4n0() {
+        // Batch 1203, the owner's case: the avatar with N4N0 shows its version, not Add N4N0; one with nothing known says so; one
+        // without N4N0 keeps Add N4N0 and My Avatar only.
+        let mut h = Harness::new("projects-n4n0-on");
+        h.bring("n4n0-on-0");
+        let has = |h: &Harness, k: &str| h.state.anchors.contains_key(k);
+        assert!(!has(&h, "add-n4n0-0"), "it has N4N0 1.0.26");
+        assert!(has(&h, "add-n4n0-1") && has(&h, "n4n0-unknown-1"), "not known: said, Add left (My Avatar updates what is there)");
+        assert!(has(&h, "add-n4n0-2") && !has(&h, "n4n0-unknown-2"), "none: Add N4N0");
+        // With a newer N4N0 on the gallery, its row offers the update, which goes the way of Update & upload.
+        let mut h = Harness::new("projects-asset-update");
+        h.bring("update-n4n0-0");
+        assert!(!has(&h, "add-n4n0-0"));
+        h.press("update-n4n0-0");
+        assert!(matches!(h.state.modal, Some(Modal::Setup)));
+        assert_eq!(h.state.pending_update.as_ref().map(|u| (u.asset_id, u.to.as_str())), Some((30, "1.0.25")));
+    }
+
+    #[test]
     fn an_avatar_asset_update_is_offered_with_update_and_upload() {
         let mut h = Harness::new("projects-asset-update");
         h.bring("asset-update-0");
@@ -380,5 +672,126 @@ mod tests {
         assert_eq!((u.carried.asset_id, u.latest.as_str()), (30, "1.0.25"), "the asset of the flow, not the first of its name");
         state.flow.as_mut().unwrap().update.as_mut().unwrap().asset_id = 99;
         assert!(retry_of(&state).is_none(), "no longer offered: nothing retried");
+    }
+
+    /// Batch 1213: a project card offers its avatar's asset update itself, runs it the way Update & upload does, follows it, and
+    /// ends with the new version or what went wrong with Try again (the same asset); a card with two offers opens its panel.
+    #[test]
+    fn a_project_card_updates_its_avatar_assets() {
+        let mut h = Harness::new("projects-card-updates");
+        let paths: Vec<PathBuf> = h.state.scan.projects.iter().filter(|p| p.registered && !p.avatars.is_empty()).map(|p| p.path.clone()).collect();
+        let card = |h: &Harness, i: usize| card_update(&h.state, h.state.scan.projects.iter().find(|p| p.path == paths[i]).unwrap());
+        assert!(matches!(card(&h, 0), Some(CardUpdate::Offer { count: 1, can: true, .. })));
+        assert!(matches!(card(&h, 1), Some(CardUpdate::Offer { count: 2, .. })));
+        h.press("card-update-0");
+        assert!(matches!(h.state.modal, Some(Modal::Setup)), "the update flow's own dialog");
+        assert_eq!(h.state.pending_update.as_ref().map(|u| (u.asset_id, u.from.as_str(), u.to.as_str())), Some((30, "1.0.19", "1.0.27")));
+        assert!(matches!(card(&h, 0), Some(CardUpdate::Working(_))), "the card follows it");
+
+        let mut h = Harness::new("projects-card-updates");
+        h.press("card-update-1");
+        assert!(h.state.modal.is_none() && h.state.pending_update.is_none(), "two updates: one button each, in the panel");
+        assert_eq!(h.state.selected.as_ref(), Some(&paths[1]));
+
+        let mut h = Harness::new("projects-card-updating");
+        assert!(matches!(card(&h, 0), Some(CardUpdate::Working(_))));
+        assert!(h.state.anchors.contains_key("card-update-0"), "Details, to open its dialog again");
+
+        let mut h = Harness::new("projects-card-update-failed");
+        match card(&h, 0) {
+            Some(CardUpdate::Failed(why)) => assert!(why.contains("unsaved changes"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        h.press("card-update-0");
+        assert_eq!(h.state.pending_update.as_ref().map(|u| (u.asset_id, u.to.as_str())), Some((30, "1.0.27")), "Try again: the same asset");
+
+        let h = Harness::new("projects-card-updated");
+        match card(&h, 0) {
+            Some(CardUpdate::Done(said)) => assert!(said.contains("1.0.27"), "{said}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!h.state.anchors.contains_key("card-update-0"), "nothing left to press");
+    }
+
+    fn look_mut<'a>(state: &'a mut State, path: &std::path::Path) -> &'a mut Look {
+        if state.gallery.as_ref().is_some_and(|l| l.path == path) {
+            return state.gallery.as_mut().unwrap();
+        }
+        state.asset_looks.get_mut(path).expect("looked")
+    }
+
+    /// ST11: while one project's Update & upload is prepared, another project's waits, greyed with why, and starting it anyway
+    /// changes nothing: the first is never forgotten while Unity may still work on it.
+    #[test]
+    fn one_projects_update_never_drops_anothers() {
+        let mut h = Harness::new("projects-card-updates");
+        let projects: Vec<Project> = h.state.scan.projects.iter().filter(|p| p.registered && !p.avatars.is_empty()).cloned().collect();
+        h.press("card-update-0");
+        assert_eq!(h.state.pending_update_for.as_ref().map(|(p, _)| p.path.clone()), Some(projects[0].path.clone()));
+        assert!(h.state.update_elsewhere(&projects[1].path), "the other project waits");
+        assert!(!h.state.update_elsewhere(&projects[0].path), "its own card is not held by itself");
+        let other = h.state.gallery_of(&projects[1].path).expect("its offers").updates[0].clone();
+        let before = h.state.pending_update.as_ref().map(|u| (u.asset_id, u.from.clone(), u.to.clone()));
+        h.state.update_item(&h.ctx, &projects[1], &other, orbiters_core::account::Server::Development, Rect::NOTHING);
+        assert_eq!(h.state.pending_update.as_ref().map(|u| (u.asset_id, u.from.clone(), u.to.clone())), before, "the first one kept");
+        assert_eq!(h.state.pending_update_for.as_ref().map(|(p, _)| p.path.clone()), Some(projects[0].path.clone()));
+
+        // Then followed in Unity, its dialog closed: still never replaced by another project's.
+        let mut h = Harness::new("projects-card-updating");
+        let following = h.state.flow.as_ref().unwrap().project.path.clone();
+        let other = projects.iter().find(|p| p.path != following && h.state.gallery_of(&p.path).is_some_and(|l| !l.updates.is_empty())).expect("another offer").clone();
+        assert!(h.state.update_elsewhere(&other.path));
+        let update = h.state.gallery_of(&other.path).unwrap().updates[0].clone();
+        h.state.update_item(&h.ctx, &other, &update, orbiters_core::account::Server::Development, Rect::NOTHING);
+        assert_eq!(h.state.flow.as_ref().map(|f| f.project.path.clone()), Some(following), "the first one is still followed");
+        assert!(h.state.pending_update.is_none());
+    }
+
+    /// ST12: an Update & upload whose preparation failed before Unity was asked ends: the card and the dialog say why, with Try
+    /// again on the same asset, instead of "Updating" forever; other projects may update again.
+    #[test]
+    fn an_update_that_failed_before_unity_says_so_and_can_be_tried_again() {
+        let mut h = Harness::new("projects-card-updates");
+        let projects: Vec<Project> = h.state.scan.projects.iter().filter(|p| p.registered && !p.avatars.is_empty()).cloned().collect();
+        h.press("card-update-0");
+        // The preparation's own task (Toolkit and My Avatar changed, request written) comes back with what stopped it.
+        h.state.action = Job::spawn(&h.ctx, || Err("Toolkit could not be updated: a file is in use".to_string()));
+        for _ in 0..200 {
+            if !h.state.action.running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.frames(3);
+        let card = |h: &Harness| card_update(&h.state, h.state.scan.projects.iter().find(|p| p.path == projects[0].path).unwrap());
+        match card(&h) {
+            Some(CardUpdate::Failed(why)) => assert!(why.contains("in use"), "{why}"),
+            other => panic!("still {other:?}"),
+        }
+        assert!(matches!(super::super::dialogs::stage_of(h.state.flow.as_ref(), Instant::now()), super::super::dialogs::Stage::Failed), "the dialog too");
+        assert!(h.state.pending_update.is_none() && h.state.pending_update_for.is_none());
+        assert!(!h.state.update_elsewhere(&projects[1].path), "nothing holds the other projects now");
+        // The dialog closed, the card's Try again.
+        let ctx = h.ctx.clone();
+        h.state.close_modal(&ctx);
+        h.frames(40);
+        h.press("card-update-0");
+        assert_eq!(h.state.pending_update.as_ref().map(|u| (u.asset_id, u.to.as_str())), Some((30, "1.0.27")), "Try again: the same asset");
+    }
+
+    /// ST11: a done update does not hide another update the gallery offers for the same project.
+    #[test]
+    fn a_done_update_never_hides_another_offer() {
+        let offered = Harness::new("projects-card-updates");
+        let mut h = Harness::new("projects-card-updated");
+        let path = h.state.flow.as_ref().unwrap().project.path.clone();
+        let mut more = offered.state.gallery_of(&path).expect("offered in the other scene").updates[0].clone();
+        let look = look_mut(&mut h.state, &path);
+        more.carried.asset_id = 77;
+        more.carried.name = "Toolkit extras".into(); // i18n: not shown (test data)
+        look.updates.push(more);
+        h.frames(2);
+        let card = card_update(&h.state, h.state.scan.projects.iter().find(|p| p.path == path).unwrap());
+        assert!(matches!(card, Some(CardUpdate::Offer { .. })), "{card:?}");
     }
 }

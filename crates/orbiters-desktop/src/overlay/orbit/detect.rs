@@ -222,14 +222,14 @@ pub fn look(wheel: &Part, row: &Part, client: Vec2) -> Option<Around> {
 // --------------------------------------------------------------------------------------------- VRChat's camera panel on the desktop
 
 /// **VRChat's camera on the desktop** (L-desk-camera, 2026-11-15): its panel is drawn in the middle of the window, centred both ways, its picture in a dark rim of one
-/// thickness, and its own row of buttons hanging under it. Measured on real frames at 1280 x 720 (the bridge's reports `p1-stream-camera`, `07-after-walk`,
+/// thickness, and its own row of buttons hanging under it. Measured on real frames at 1280 x 720 (the add-on's reports `p1-stream-camera`, `07-after-walk`,
 /// `32-cam-open`, Enzo's `desktop-camera.png`) and 960 x 540 (`testdata_camera/camera-desktop-960x540.jpg`): the rim's outside is 616 x 350 at 720 tall, 8 thick,
 /// 462 x 266 and 6 thick at 540 tall: it scales with the window. It does not move while open (the camera flies, the panel stays). How it scales in windows narrower or
 /// wider than 16:9 was not measured (the game was not ours to resize), so the rim is looked for at every size that fits, from its own symmetry: two dark upright bands
 /// at the same distance either side of the middle, and two level ones at the panel's proportion above and below it.
 pub const CAMERA_PANEL: [f32; 2] = [616.0, 350.0];
 /// The rim's thickness against the panel's width.
-const CAMERA_RIM: f32 = 8.0 / 616.0;
+pub(super) const CAMERA_RIM: f32 = 8.0 / 616.0;
 /// The rows looked along, in window heights from the middle, and the columns, in heights either side of the middle (clear of the panel's icons in its top corners
 /// and of the arrow tab at its foot).
 const CAMERA_ROWS: [f32; 5] = [-0.16, -0.08, 0.0, 0.08, 0.16];
@@ -398,7 +398,7 @@ pub enum Rim {
 }
 
 /// The share of the rim's looks ([`camera_rim_at`]) that find it, at or above which it is there, and at or under which it is gone. On 90 real 1280 x 720 frames
-/// (2026-11-15, bridge reports, nofocus, the fixtures) at the panel's place: 8 to 14 of 14 with the panel, 0 to 6 without it (the Quick Menu's frames reach 6).
+/// (2026-11-15, reports, nofocus, the fixtures) at the panel's place: 8 to 14 of 14 with the panel, 0 to 6 without it (the Quick Menu's frames reach 6).
 const RIM_THERE: f32 = 0.5;
 const RIM_GONE: f32 = 0.3;
 /// Brighter than this where the rim should be, nothing of a dark glass is there (it is about 50 over the brightest sky).
@@ -511,7 +511,7 @@ pub enum CameraGone {
     RimGone,
     /// With VRChat's OSC silent: not seen there for a long time, or no frames.
     Unseen,
-    /// The game behind another window, the setting off, a bridge's VRChat.
+    /// The game behind another window, the setting off, an agent's VRChat.
     Reset,
 }
 
@@ -708,7 +708,7 @@ impl CameraWatch {
         self.shown
     }
 
-    /// VRChat behind another window, the setting off, a bridge's VRChat: nothing shows, nothing is looked for.
+    /// VRChat behind another window, the setting off, an agent's VRChat: nothing shows, nothing is looked for.
     pub fn reset(&mut self) {
         let went = self.shown.is_some().then_some(CameraGone::Reset);
         *self = Self::default();
@@ -826,6 +826,13 @@ impl Watcher {
                 self.confirm_by = None;
             }
         }
+    }
+
+    /// VRChat's window has the keyboard again (batch 1202): a look as after a key, with nothing pressed (`desk_shared::Refocus`). Coming back is no key, and
+    /// without this nothing looked: a menu let go while frames stopped stayed closed.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn refocused(&mut self, now: Instant) {
+        self.key(now);
     }
 
     /// A key was pressed with the game in front.

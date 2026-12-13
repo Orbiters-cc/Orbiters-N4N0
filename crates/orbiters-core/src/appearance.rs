@@ -4,8 +4,17 @@
 
 use serde::{Deserialize, Serialize};
 
-/// What [`AppearanceSettings::version`] says now: raised when a field changes meaning, never when one is added.
-pub const VERSION: u32 = 1;
+/// What [`AppearanceSettings::version`] says now: raised when a field changes meaning or a default changes, never when one is added.
+/// 2 (2026-12-08): Orbiters N4N0's look is Nunito over Pattern waves in the accent's green; settings of 1 still at 1's look are
+/// taken to it once (`settings::migrate_fields`), any other choice stays.
+pub const VERSION: u32 = 2;
+
+/// The font of Orbiters N4N0's own look (Enzo, 2026-12-08: "make the Nunito font, with the 'Pattern waves' background with green
+/// background colors be the default theme of orbiters N4N0"). An empty font is Orbiters' own face, a choice like any other.
+pub const DEFAULT_FONT: &str = "nunito";
+/// Its background, in the app's accent: Orbiters green unless another accent is chosen.
+pub const DEFAULT_BACKGROUND: Background = Background::PatternWaves;
+pub const DEFAULT_BACKGROUND_COLORS: BackgroundColors = BackgroundColors::Accent;
 
 /// Orbiters green.
 pub const ACCENT: [u8; 3] = [0x00, 0xda, 0x6d];
@@ -90,7 +99,8 @@ pub struct AppearanceSettings {
     pub version: u32,
     pub tint: Tint,
     pub accent: [u8; 3],
-    /// The interface's font: empty, the default; a bundled font's id; `installed:` and a family on this computer.
+    /// The interface's font: empty, Orbiters' own face; a bundled font's id ([`DEFAULT_FONT`] by default); `installed:` and a family on
+    /// this computer.
     pub font: String,
     pub size: InterfaceSize,
     pub background: Background,
@@ -116,10 +126,10 @@ impl Default for AppearanceSettings {
             version: VERSION,
             tint: Tint::Zinc,
             accent: ACCENT,
-            font: String::new(),
+            font: DEFAULT_FONT.to_string(),
             size: InterfaceSize::Default,
-            background: Background::None,
-            background_colors: BackgroundColors::Own,
+            background: DEFAULT_BACKGROUND,
+            background_colors: DEFAULT_BACKGROUND_COLORS,
             animate: true,
             animate_while_playing: false,
             picture: String::new(),
@@ -131,7 +141,7 @@ impl AppearanceSettings {
     /// Orbiters' own look, whatever the switches about motion say.
     pub fn is_orbiters(&self) -> bool {
         let d = Self::default();
-        self.tint == d.tint && self.accent == d.accent && self.font.is_empty() && self.size == d.size && self.background == d.background
+        self.tint == d.tint && self.accent == d.accent && self.font == d.font && self.size == d.size && self.background == d.background && self.background_colors == d.background_colors
     }
 
     /// Back to Orbiters' look; the switches about motion stay, and so does the picture kept (it is chosen again in one press).
@@ -186,7 +196,7 @@ mod tests {
         let mut a = AppearanceSettings { background: Background::NeonGlyphs, picture: "0123456789abcdef.jpg".into(), ..Default::default() };
         assert_eq!(a.shown_picture(), None);
         a.reset();
-        assert_eq!((a.background, a.picture.as_str()), (Background::None, "0123456789abcdef.jpg"));
+        assert_eq!((a.background, a.picture.as_str()), (DEFAULT_BACKGROUND, "0123456789abcdef.jpg"));
     }
 
     #[test]

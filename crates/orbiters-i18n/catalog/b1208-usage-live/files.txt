@@ -1,0 +1,5 @@
+# Batch 2026-12-08: the N4N0 page's Live graph (N4N0's frame time, processor and graphics card beside VRChat's, every second) and
+# the Footprint card's switches that free translation's and speech recognition's memory at once. Its other strings live in
+# pages/n4n0.rs, footprint_view.rs and pages/settings_registry.rs, covered by their areas.
+crates/orbiters-desktop/src/perf/live.rs
+crates/orbiters-desktop/src/pages/live_chart.rs

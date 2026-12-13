@@ -12,6 +12,7 @@
 
 use orbiters_core::locks::*;
 use super::zones::{self, Ring, Zone};
+use look::Tiles as _;
 use egui::epaint::{Mesh, RectShape, Vertex, WHITE_UV};
 use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, TextureId, Vec2};
 use orbiters_i18n::{mark, tr, tr_ctx, tr_latin};
@@ -24,10 +25,17 @@ use std::path::PathBuf;
 mod booster_sheet;
 pub mod share_sheet;
 pub mod share_here;
+pub mod camera_cluster;
+pub mod framing_picker;
 pub mod history_sheet;
+pub mod states_sheet;
 pub mod avatar_gun_sheet;
+pub mod footprint_sheet;
+pub mod status_sheet;
+pub mod free_space_sheet;
+pub use free_space_sheet::{FreeSpaceBtn, FreeSpaceFacts, FreeSpaceTab};
 pub mod social_sheet;
-pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialState};
+pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialList, SocialSel, SocialState};
 pub use avatar_gun_sheet::GunFacts;
 pub mod public_avatars_sheet;
 pub use history_sheet::HistoryFacts;
@@ -41,7 +49,7 @@ use mic_sheet::{draw_mics, mic_items};
 mod tracking_sheet;
 pub use tracking_sheet::{smoothing_at, Smoothed};
 mod translate_sheet;
-pub use translate_sheet::{orbiters_notice_both, small_model_advice, status_words, target_after, target_name, TranslateFacts, TranslatePick, TARGETS};
+pub use translate_sheet::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_after, target_name, watch as watch_translation, world_words, OnButton, OnTone, TranslateFacts, TranslatePick, TARGETS};
 use translate_sheet::{draw_target, draw_translate, translate_caption, translate_items};
 use tracking_sheet::{draw_smoothing_bar, draw_tracking, tracking_caption, tracking_items};
 use settings_sheet::{draw_settings, draw_stepper_name, hue_color, language_name, settings_items, settings_caption, sound_name};
@@ -52,6 +60,7 @@ use settings_sheet::hue_bar;
 /// Orbiters' colours, at a cool dark temperature that sits beside VRChat's teal without copying it.
 pub mod look {
     use egui::{Color32, CornerRadius, FontFamily, FontId};
+    use orbiters_ui::look::Oklch;
     use orbiters_ui::theme;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -93,6 +102,12 @@ pub mod look {
             c.retro.store(retro, Ordering::Relaxed);
             c.dots.store(retro && dots, Ordering::Relaxed);
         });
+    }
+
+    /// This test thread's look made retro or modern (the look is a test thread's own: [`chosen`]).
+    #[cfg(test)]
+    pub(crate) fn set_retro_for_test(retro: bool) {
+        choose([0x00, 0xda, 0x6d], retro, false);
     }
 
     /// Whether the retro look is chosen.
@@ -154,16 +169,109 @@ pub mod look {
         theme::radius(if retro() { r.min(3.0) } else { r })
     }
 
-    /// A panel's fill: Orbiters' ink, a little cool.
-    pub const PANEL: Color32 = Color32::from_rgba_premultiplied(14, 18, 21, 248);
-    pub const OPAQUE: Color32 = Color32::from_rgb(14, 18, 21);
+    /// The surfaces, in the app's own look (Settings, Appearance): its ink ramp with its tint, one step lighter per level, as the
+    /// window's pages have them (`docs/overlay-design.md`). The retro look keeps the greys it was drawn for: its one pass makes
+    /// everything of one colour afterwards.
+    mod retro_ink {
+        use egui::Color32;
+        pub const PANEL: Color32 = Color32::from_rgba_premultiplied(14, 18, 21, 248);
+        pub const OPAQUE: Color32 = Color32::from_rgb(14, 18, 21);
+        pub const HEADER: Color32 = Color32::from_rgb(20, 25, 29);
+        pub const TILE: Color32 = Color32::from_rgb(29, 35, 40);
+        pub const TILE_HOVER: Color32 = Color32::from_rgb(38, 50, 54);
+        pub const TILE_DOWN: Color32 = Color32::from_rgb(50, 66, 70);
+        pub const ACCENT_SOFT: Color32 = Color32::from_rgb(20, 66, 46);
+        pub const CELL_NEAR: Color32 = Color32::from_rgb(40, 39, 50);
+        pub const CELL_FAR: Color32 = Color32::from_rgb(29, 28, 38);
+    }
+
+    /// A floating panel's fill (a pill, the strip): nearly solid, so that a bright world does not wash its words out.
+    pub fn panel() -> Color32 {
+        if retro() { retro_ink::PANEL } else { theme::alpha(theme::ink_900(), 248.0 / 255.0) }
+    }
+    /// The ground of what covers a page's worth (a sheet, the wing's backing): the window's page.
+    pub fn opaque() -> Color32 {
+        if retro() { retro_ink::OPAQUE } else { theme::ink_950() }
+    }
     /// A band at a panel's head.
-    pub const HEADER: Color32 = Color32::from_rgb(20, 25, 29);
-    /// A tile.
-    pub const TILE: Color32 = Color32::from_rgb(29, 35, 40);
-    pub const TILE_HOVER: Color32 = Color32::from_rgb(38, 50, 54);
-    pub const TILE_DOWN: Color32 = Color32::from_rgb(50, 66, 70);
-    pub const ACCENT_SOFT: Color32 = Color32::from_rgb(20, 66, 46);
+    pub fn header() -> Color32 {
+        if retro() { retro_ink::HEADER } else { theme::ink_850() }
+    }
+    /// A tile, at rest, pointed at and held.
+    pub fn tile() -> Color32 {
+        if retro() { retro_ink::TILE } else { theme::ink_800() }
+    }
+    pub fn tile_hover() -> Color32 {
+        if retro() { retro_ink::TILE_HOVER } else { theme::ink_700() }
+    }
+    pub fn tile_down() -> Color32 {
+        if retro() { retro_ink::TILE_DOWN } else { theme::ink_600() }
+    }
+    /// How deep a surface in a tool's colour is: at rest, under the pointer, held. Nothing of it moves or changes size between them: a button held stays where the
+    /// laser found it (docs/overlay-design.md, "States").
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Tone {
+        Rest,
+        Pointed,
+        Held,
+    }
+
+    pub fn tone(hovered: bool, pressed: bool) -> Tone {
+        if pressed {
+            Tone::Held
+        } else if hovered {
+            Tone::Pointed
+        } else {
+            Tone::Rest
+        }
+    }
+
+    /// A surface in a tool's colour (a card, a tile, a quiet button): its hue, as deep as the look's tiles so that white words read on it, with as much colour as
+    /// its depth holds. Worked out by lightness and hue (OKLCH), not mixed into a grey: amber stays amber and does not turn brown. What has no colour of its own
+    /// (the brand's mark) gives the look's plain tile, a step lighter under the pointer.
+    pub fn tonal(hue: Color32, tone: Tone) -> Color32 {
+        if retro() {
+            return theme::mix(tile(), hue, match tone { Tone::Rest => 0.16, Tone::Pointed => 0.24, Tone::Held => 0.30 });
+        }
+        let (k, base) = (Oklch::of(hue), Oklch::of(theme::ink_800()));
+        let (lift, most) = match tone {
+            Tone::Rest => (0.085, 0.075),
+            Tone::Pointed => (0.14, 0.1),
+            Tone::Held => (0.185, 0.11),
+        };
+        Oklch { l: base.l + lift, c: k.c.min(most), h: k.h }.color()
+    }
+
+    /// A tool's colour itself: the fill of a button that acts, and of what is on. Lighter under the pointer, deeper held.
+    pub fn solid(hue: Color32, tone: Tone) -> Color32 {
+        match tone {
+            Tone::Rest => hue,
+            Tone::Pointed => theme::mix(hue, Color32::WHITE, 0.16),
+            Tone::Held => theme::mix(hue, Color32::BLACK, 0.2),
+        }
+    }
+
+    /// What reads on a tool's colour ([`solid`]): the look's dark ink in its hue, or white, whichever reads better.
+    pub fn on(hue: Color32) -> Color32 {
+        let k = Oklch::of(hue);
+        let dark = Oklch { l: 0.185, c: (k.c * 0.2).min(0.03), h: k.h }.color();
+        if orbiters_ui::look::contrast(dark, hue) >= orbiters_ui::look::contrast(Color32::WHITE, hue) { dark } else { Color32::WHITE }
+    }
+
+    /// A tool's colour for its icon on its own surface ([`tonal`]): lifted until it reads there, its hue kept. A grey stays the grey it is: what is greyed
+    /// out is not lit.
+    pub fn bright(hue: Color32) -> Color32 {
+        let k = Oklch::of(hue);
+        if k.c < 0.03 {
+            return hue;
+        }
+        Oklch { l: k.l.max(0.84), c: k.c.min(0.13), h: k.h }.color()
+    }
+
+    /// The accent, quiet: under something chosen.
+    pub fn accent_soft() -> Color32 {
+        if retro() { retro_ink::ACCENT_SOFT } else { theme::mix(theme::ink_850(), accent(), 0.30) }
+    }
     /// Words, as the app's look has them (Settings, Appearance). The panels keep their own ink whatever its tint: they lie on
     /// VRChat's menus, where a greyer or a lighter one would read worse.
     pub fn label() -> Color32 {
@@ -173,10 +281,14 @@ pub mod look {
     pub fn muted() -> Color32 {
         theme::fg_2()
     }
-    /// A cell of the ring, near the wheel and at its outer edge: the tiles' surface, nearly flat (a dark-to-darker fall was VRChat's own wheel's, round 14's judges).
-    // Graphite, a little violet (round 15's judges, mockup-sonnet-2): neither VRChat's slate nor its teal.
-    pub const CELL_NEAR: Color32 = Color32::from_rgb(40, 39, 50);
-    pub const CELL_FAR: Color32 = Color32::from_rgb(29, 28, 38);
+    /// A cell of the ring, near the wheel and at its outer edge: the tiles' surface, nearly flat (a dark-to-darker fall was VRChat's own wheel's, round 14's judges),
+    /// in the look's own ink.
+    pub fn cell_near() -> Color32 {
+        if retro() { retro_ink::CELL_NEAR } else { theme::ink_750() }
+    }
+    pub fn cell_far() -> Color32 {
+        if retro() { retro_ink::CELL_FAR } else { theme::ink_800() }
+    }
     /// A panel's corners, as the app's cards and tiles have them.
     pub const RADIUS: f32 = orbiters_ui::theme::CARD_RADIUS * 0.8;
 
@@ -185,6 +297,85 @@ pub mod look {
         if retro() { 3.0 } else { (RADIUS + 2.0).round() }
     }
     pub const TILE_RADIUS: f32 = orbiters_ui::theme::TILE_RADIUS * 0.8;
+    /// How much of the ground's pattern is left under a sheet's head, where the tabs' names are read.
+    pub const HEAD_PATTERN: f32 = 0.35;
+
+    /// `top` laid over `under`, as one colour (both as egui keeps them, alpha in).
+    pub fn over(under: Color32, top: Color32) -> Color32 {
+        let keep = 255 - top.a() as u32;
+        let lay = |under: u8, top: u8| (top as u32 + (under as u32 * keep + 127) / 255).min(255) as u8;
+        Color32::from_rgba_premultiplied(lay(under.r(), top.r()), lay(under.g(), top.g()), lay(under.b(), top.b()), lay(under.a(), top.a()))
+    }
+    /// A row's corners (a friend, an instance, a world in a list), and a card's (All tools' large tiles, a popup): the tile's, a little rounder as they are larger.
+    pub const ROW_RADIUS: f32 = TILE_RADIUS + 2.0;
+    pub const CARD_RADIUS: f32 = TILE_RADIUS + 4.0;
+
+    /// From this corner on, in the part's units, a surface is a tile or a card (the smallest are a picture's frame, 7); under it, it is a mark: a box to tick,
+    /// a bar, a small cover's stand-in.
+    pub const TILE_FROM: f32 = 7.0;
+
+    /// The squircle corners of a surface drawn with `corners`, as the window's cards and tiles have them (`orbiters_ui::widgets::frame`: the same outline,
+    /// [`orbiters_ui::paint::squircle_points_corners`], and the same doubling of the radius, [`theme::squircle`]), top left first and clockwise; `None` for what
+    /// keeps the corners given: the retro look's hard ones, a mark's, and a pill's (a corner of half its height, round as the window's buttons are; a corner
+    /// is kept whole numbers, so half a height may be a unit short of it).
+    fn squircle_corners(rect: egui::Rect, corners: CornerRadius) -> Option<[f32; 4]> {
+        let radii = [corners.nw, corners.ne, corners.se, corners.sw].map(f32::from);
+        let most = radii.into_iter().fold(0.0, f32::max);
+        let short = rect.width().min(rect.height());
+        (!retro() && most >= TILE_FROM && 2.0 * most < short - 1.01).then(|| radii.map(theme::squircle))
+    }
+
+    /// A picture covering a tile, or a tile's part (its top, say): the same outline as [`Tiles::tile_filled`] with the same `corners`, so that a picture and
+    /// the card it lies on keep one edge.
+    pub fn tile_texture(p: &egui::Painter, rect: egui::Rect, corners: impl Into<CornerRadius>, id: egui::TextureId, uv: egui::Rect, tint: Color32) {
+        let corners = corners.into();
+        match squircle_corners(rect, corners) {
+            Some(radii) => orbiters_ui::paint::squircle_texture(p, rect, radii, id, uv, tint),
+            None => {
+                p.add(egui::epaint::RectShape::filled(rect, corners, tint).with_texture(id, uv));
+            }
+        }
+    }
+
+    /// The overlay's surfaces: `egui`'s own two calls, with the window's corners on what is a tile ([`squircle_corners`]). Everything that follows a tile's
+    /// outline goes through these with the tile's own rectangle and corner, so that a ring, a wash over it or a shadow under it is the same curve.
+    pub trait Tiles {
+        /// [`egui::Painter::rect_filled`].
+        fn tile_filled(&self, rect: egui::Rect, corners: impl Into<CornerRadius>, fill: impl Into<Color32>);
+        /// [`egui::Painter::rect_stroke`]: a tile's line lies inside the outline `kind` gives it.
+        fn tile_stroke(&self, rect: egui::Rect, corners: impl Into<CornerRadius>, stroke: impl Into<egui::Stroke>, kind: egui::StrokeKind);
+    }
+    impl Tiles for egui::Painter {
+        fn tile_filled(&self, rect: egui::Rect, corners: impl Into<CornerRadius>, fill: impl Into<Color32>) {
+            let (corners, fill) = (corners.into(), fill.into());
+            match squircle_corners(rect, corners) {
+                Some(radii) if radii.iter().all(|r| *r == radii[0]) => orbiters_ui::paint::fill_squircle(self, rect, radii[0], fill),
+                Some(radii) => orbiters_ui::paint::fill_convex(self, &orbiters_ui::paint::squircle_points_corners(rect, radii), |_| fill),
+                None => {
+                    self.rect_filled(rect, corners, fill);
+                }
+            }
+        }
+        fn tile_stroke(&self, rect: egui::Rect, corners: impl Into<CornerRadius>, stroke: impl Into<egui::Stroke>, kind: egui::StrokeKind) {
+            let (corners, stroke) = (corners.into(), stroke.into());
+            // The outline the line follows: the tile's own, whichever way the line was said to lie on its rectangle.
+            let outline = match kind {
+                egui::StrokeKind::Inside => rect,
+                egui::StrokeKind::Middle => rect.expand(stroke.width / 2.0),
+                egui::StrokeKind::Outside => rect.expand(stroke.width),
+            };
+            match squircle_corners(outline, corners) {
+                Some(radii) if radii.iter().all(|r| *r == radii[0]) => orbiters_ui::paint::stroke_squircle(self, outline, radii[0], stroke),
+                Some(radii) => {
+                    let half = stroke.width / 2.0;
+                    self.add(egui::Shape::closed_line(orbiters_ui::paint::squircle_points_corners(outline.shrink(half), radii.map(|r| (r - half).max(0.0))), stroke));
+                }
+                None => {
+                    self.rect_stroke(rect, corners, stroke, kind);
+                }
+            }
+        }
+    }
 }
 
 /// A 3D picture's own buttons on its tile of the Pictures sheet, in a headset (batch 1201 B, Enzo: "when hovering a 3D picture
@@ -246,24 +437,45 @@ pub enum Action {
     Picture(PhotoMode),
     /// The next 3D picture's length, the next of 1, 4 and 8 s (Enzo, 2026-11-16: from the camera's tools, without the Capture page).
     PictureLength,
+    /// A 3D picture's timer, to the next of off, 3, 5 and 10 s (Enzo 2026-12-03).
+    PictureTimer,
     /// Starts a recording: only beside VRChat's camera, whose picture it records (Enzo, F14 and F15).
     Record,
     /// Stops the recording under way. Nothing that shows it ever starts one (Enzo, F13).
     StopRecording,
     /// The camera's QR code: looks for one through VRChat's camera, or stops looking.
     CameraQr,
+    /// Quick normal video recording (.mp4) from VRChat's camera (or desktop window): starts or stops.
+    CameraVideo,
+    /// Opens or closes the framing guide picker beside/above VRChat's camera.
+    CameraFraming,
+    /// Selects a framing guide overlay (or None) over VRChat's camera viewfinder.
+    FramingSet(orbiters_core::video::FramingGuide),
+    /// Toggles cropping recorded video to the active framing guide.
+    FramingCropToggle,
+    /// In a headset's camera cluster (batch 1206): a timer's chip (seconds, 0 off), a length's chip, "…" (the rest of the timer's arc:
+    /// Off and Record), and where the tools float (over the camera, or above a hand). Its round Reposition button is [`Action::CameraReposition`].
+    PictureTimerSet(u32),
+    PictureLengthSet(orbiters_core::settings::Photo3dLength),
+    CameraMore,
+    CameraToolsOn(orbiters_core::settings::CameraToolsOn),
     /// Puts on the public demo avatar, which has the capture kit.
     DemoAvatar,
     /// Lining our tools up with VRChat's camera by hand: begins it, or ends it and keeps where they are for the avatar worn (batch 1129 J).
     CameraLineUp,
     /// While lining up: back to what was measured for the avatar worn, the person's lining up forgotten (round 2).
     CameraLineUpReset,
+    /// Reposition: markers on the camera for under a second, and the tools put exactly on VRChat's camera by what the eye sees of both
+    /// (`camera_reposition`). A workaround to the drift, pressed when the tools sit off it.
+    CameraReposition,
     /// The page a code opened: to the computer's browser, away, or the pointer on it.
     WebOpen,
     WebClose,
     WebPage,
     /// The page over the camera opened again (it was slow or failed).
     WebRetry,
+    /// Toggles keeping sitting / laying locomotion state across avatar switches (synced with `n4n0.carry_pose`).
+    KeepPoseToggle,
     /// A page of N4N0's menu on the sheet.
     Page(Target),
     /// Everything, on the sheet.
@@ -272,12 +484,30 @@ pub enum Action {
     Pictures,
     /// Fast walk on or off.
     FastWalk,
-    /// All tools' corner (batch 1201 C): VRChat's servers as status.vrchat.com says (a press opens that page on the computer), and what
-    /// Orbiters - N4N0 takes of memory (said when pointed at).
+    /// All tools' corner (batch 1201 C): VRChat's servers as status.vrchat.com says, and what Orbiters - N4N0 takes of memory; a
+    /// press opens their sheet (round 5: [`status_sheet`], [`footprint_sheet`]).
     ServiceStatus,
     Footprint,
+    /// Free space shortcut in the sheet's head row (batch 1212): Quick clean and Move VRC pics.
+    FreeSpace,
+    /// "Record 1st person video" above the pages (batch 1214): starts one, or stops the video recording.
+    RecordView,
+    FreeSpaceTab(FreeSpaceTab),
+    FreeSpaceSelectAll,
+    FreeSpaceSelectNone,
+    FreeSpaceToggleRow(usize),
+    FreeSpaceToggleCaptures,
+    FreeSpaceAge(u32),
+    FreeSpaceToggleCapture(usize),
+    FreeSpaceClean,
+    FreeSpaceMovePick(usize),
+    FreeSpaceMoveGo,
+    /// The status sheet's Open on your computer, and its Retry.
+    StatusPage,
+    StatusRetry,
+    /// The footprint sheet's Turn off beside a row's reason line ([`footprint_sheet`], batch 1213).
+    FootprintOff(crate::footprint_view::TurnOff),
     /// All tools' VRChat cache tile: measured, then cleaned at the second press while VRChat is closed (controller/vrchat_cache.rs).
-    CleanCache,
     /// All tools' Quit everything: VRChat, then SteamVR, at the second press (controller/quit_all.rs).
     QuitAll,
     /// The link of what plays: to the clipboard, and into the world as a card. N4N0's menu's own, `Target::CopyPlaying` and `Target::DropPlaying`.
@@ -289,12 +519,12 @@ pub enum Action {
     /// Talks to N4N0 while held.
     Talk,
     /// The Orbiters window.
-    OpenApp,
     /// A capture's 3D on the sheet, to the whole page and back.
     FullView,
     /// The capture opened on the sheet, in Orbiters' own 3D viewer.
     SeeInApp,
-    /// No capture kit on this avatar: the Orbiters window, on Projects, where My Avatar adds it.
+    /// No capture kit on this avatar: the Orbiters window to the front on Unity projects, its dialog that adds N4N0 open on the avatar worn
+    /// when a listed project holds it, else asking which (batch 1209, [`crate::backend::add_n4n0_page`]).
     AddKit,
     /// Previous instances, an invite only the person's own VRChat account can send: the Orbiters window, at Settings,
     /// VRChat account, to connect it (REQUEST20 4).
@@ -344,8 +574,15 @@ pub enum Action {
     Invite(usize, usize),
     /// A world of the Instances sheet (its row): its page, as the 3D worlds sheet shows a world (Enzo, VR feedback F10). Never an invite.
     WorldInfo(usize),
-    /// A world of the Instances sheet's star: put in the person's VRChat favorites, or taken out (batch 1129 D).
+    /// A world of the Instances sheet's star: its list of the person's VRChat favorite lists to choose from, or the way to take it out (batch 1206; it put
+    /// the world in the first list with room before, Enzo: "I would like it to let the choice to the user").
     Favorite(usize),
+    /// On that list: the favorite list of this place in VRChat's order, chosen.
+    FavoriteList(usize),
+    /// On that list, for a world in the favorites already: take it out.
+    FavoriteRemove,
+    /// Anywhere else on the page while that list shows: it goes, nothing else is pressed.
+    FavoriteAway,
     /// The computer's volume up or down, and muted or not.
     Volume(bool),
     /// The volume's level, grabbed and dragged along as the timeline is (Enzo, 2026-11-16): where the pointer is.
@@ -366,11 +603,15 @@ pub enum Action {
     ShareConfirm(u64),
     ShareCancelConfirm,
     ShareDismiss(u64),
+    /// A share of that picture still waiting for its 3D view, called off (`true`: the public one): nothing is sent (batch 1201 B round 2).
+    ShareWaitCancel(u64, bool),
     /// "Share 3D capture" under the wing (REQUEST18 3) for the capture whose id it names, the first time's question answered
     /// yes for it, or put away.
     ShareHere(u64),
     ShareHereYes(u64),
     ShareHereNo,
+    /// Its cross: put away for that capture (batch 1201 B round 2).
+    ShareHereClose(u64),
     /// The friends' chooser: a friend (by their identity, `share_sheet::person_key`), a page on, Send for the picture, its
     /// close, its loading again.
     ChooserPerson(u64),
@@ -384,13 +625,42 @@ pub enum Action {
     Social,
     SocialOpen(SocialKey),
     SocialPick(SocialKey),
-    SocialPage(bool),
     SocialBoop,
     SocialInvite,
     SocialRequest,
     SocialWrite,
     SocialInstances(bool),
     SocialWith(bool),
+    /// The composer (batch 1202): a key of the page's keyboard, Backspace, the keys put away, Send, the microphone for the field, a
+    /// picture to join to the message and its removal.
+    SocialType(char),
+    SocialBackspace,
+    SocialKeysAway,
+    /// The search over Social's people (batch 1202 round 5): typing in it, and emptying it.
+    SocialFind,
+    SocialFindClear,
+    SocialSend,
+    SocialMic,
+    SocialAttach,
+    SocialDetach,
+    /// A message pressed (selected, or no longer), copied, reported: the report's reason, its surrounding messages, sent or not.
+    SocialSelect(SocialSel),
+    SocialDeselect,
+    SocialCopy,
+    SocialReport,
+    SocialReason(usize),
+    SocialInclude,
+    SocialReportSend,
+    SocialReportCancel,
+    /// Social presence heatmap (batch 1211): expand/collapse under a friend's head, and switch its period.
+    SocialHeatmapToggle,
+    SocialHeatmapPeriod(orbiters_core::presence_history::Period),
+    /// Social's friends list: only the friends with N4N0, or all of them (batch 1213).
+    SocialWithN4n0,
+    /// "Want to play with you" (batch 1211): activate/refresh for the open friend, stop, or silently dismiss a grid tile.
+    SocialPlayIntentSet,
+    SocialPlayIntentStop,
+    SocialPlayIntentDismiss(u64),
     /// Nothing: a place the pointer can be on.
     Idle,
 }
@@ -408,8 +678,6 @@ pub enum Sheet {
     Instances,
     /// YouTube's results, all in one list.
     Results,
-    /// Talking with N4N0: one button, and the conversation.
-    Talk,
     /// How these menus lie, move, sound and look.
     Settings,
     /// Tracking smoothing, in milliseconds.
@@ -428,6 +696,12 @@ pub enum Sheet {
     PublicAvatars,
     /// Social (batch 1201 D): the conversations, one open, their instances.
     Social,
+    /// VRChat's servers in detail, from All tools' corner pill (batch 1201 C round 5).
+    ServiceStatus,
+    /// What Orbiters takes of the computer, from All tools' memory pill (batch 1201 C round 5).
+    Footprint,
+    /// Free space (Quick clean and Move VRC pics), from the sheet's head row (batch 1212).
+    FreeSpace,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -446,6 +720,10 @@ pub enum Pick {
     Sound(bool),
     /// The next place in the language picker, or the one before.
     Language(bool),
+    /// The page's size (All tools and the other pages), a step larger or smaller, where it shows (batch 1202 round 3).
+    PageSize(bool),
+    /// How the pages are drawn: Optimized or Best look (batch 1213).
+    Rendering(orbiters_core::settings::MenuRendering),
     /// Your voice in recordings, on or off.
     VoiceOn(bool),
     /// The next microphone for that, or the one before; and for N4N0.
@@ -529,6 +807,21 @@ pub struct WorldVisit {
     pub star: VisitStar,
 }
 
+/// One of the person's VRChat world favorite lists, as a star's list shows it (batch 1206).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct FavoriteList {
+    /// The name the person gave it in VRChat.
+    pub name: String,
+    /// How many worlds it holds, of [`orbiters_core::vrchat_api::WORLD_GROUP_MOST`].
+    pub held: usize,
+}
+
+impl FavoriteList {
+    pub fn full(&self) -> bool {
+        self.held >= orbiters_core::vrchat_api::WORLD_GROUP_MOST
+    }
+}
+
 /// A world's star on the Instances sheet (batch 1129 D), as the VRChat account signed in here has it.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum VisitStar {
@@ -555,6 +848,8 @@ pub enum RecentKind {
     NoView,
     /// One of VRChat's pictures.
     Picture,
+    /// A video recorded by N4N0 (batch 1213): it plays in the Orbiters window.
+    Video,
 }
 
 /// What the gallery shows, of what is on this computer.
@@ -697,17 +992,68 @@ pub struct Corner {
     pub service: crate::controller::vrchat_service::Health,
     /// The first incident or maintenance under way, by the status page's name.
     pub incident: Option<String>,
-    /// Orbiters - N4N0's own memory (its processes' private working sets, the window's Footprint), while it is measured.
-    pub memory_mb: Option<f32>,
-    /// VRChat's caches: their size once measured, a measure or a clean under way, what the last came to.
-    pub cache_total: Option<u64>,
-    pub cache_busy: bool,
-    pub cache_said: Option<String>,
-    pub vrchat_running: bool,
+    /// Orbiters - N4N0's share of the computer's processor (percent of the whole, all its processes together), while it is
+    /// measured, and of its graphics card when Windows' counters give it (round 8, Enzo: "put the CPU and GPU % usage and no
+    /// ram or Vram"). Its memory is in the footprint sheet the pill opens.
+    pub cpu_percent: Option<f32>,
+    pub gpu_percent: Option<f32>,
     pub quit: crate::controller::quit_all::State,
     pub quit_said: Option<String>,
     /// The tile pressed once, waiting for its second press.
     pub armed: Option<Action>,
+    /// "Show record button in overlay" (batch 1214): the first-person video's button, leftmost of the floating pills, and what it
+    /// shows; `None` while the setting is off.
+    pub record: Option<RecordPill>,
+}
+
+/// The overlay's record button: at rest a round button, while a video records its time and Stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RecordPill {
+    pub recording: bool,
+    pub seconds: u64,
+}
+
+/// From tab to tab the lit pill slides along the head (docs/overlay-design.md, Motion): the two tabs' places in the head, their colours, and how far
+/// it has come, 0 to 1. Only the head is painted for it; the page changes once, when it is painted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabSlide {
+    pub from: Rect,
+    pub to: Rect,
+    pub hues: [Color32; 2],
+    pub at: f32,
+    /// Said to the paint worker with a step of it, never kept: nothing else of the sheet is to be painted with this step, so the page's picture stays as it
+    /// was painted and the head alone is painted ([`super::page_painter`]).
+    pub alone: bool,
+}
+
+impl TabSlide {
+    /// Between the tab lit before and the one lit now, where the sheet's head has them. None where either has no tab there.
+    pub fn between(facts: &Facts, sheet_width: f32, before: Action, now: Action) -> Option<TabSlide> {
+        let tabs = head(facts, sheet_width).tabs;
+        let place = |action: Action| tabs.iter().find(|tab| tab.action == action).map(|tab| tab.rect);
+        Some(TabSlide { from: place(before)?, to: place(now)?, hues: [cell_tint(before), cell_tint(now)], at: 0.0, alone: false })
+    }
+
+    /// From where `rolling`, not home yet, has the pill now, in the colour it has there: a third tab pressed within the slide's time. From the tab it was
+    /// going to, the pill jumped there first (review of 2b8b3f69).
+    pub fn from_where(self, rolling: &TabSlide) -> TabSlide {
+        let (from, hue) = rolling.now();
+        TabSlide { from, hues: [hue, self.hues[1]], ..self }
+    }
+
+    /// Where the pill is now and its colour: fast at first, slowing into its place, never past it.
+    pub fn now(&self) -> (Rect, Color32) {
+        let eased = 1.0 - (1.0 - self.at.clamp(0.0, 1.0)).powi(3);
+        (Rect::from_min_max(self.from.min.lerp(self.to.min, eased), self.from.max.lerp(self.to.max, eased)), theme::mix(self.hues[0], self.hues[1], eased))
+    }
+}
+
+/// The tab lit in the sheet's head, with a sheet up whose head has tabs: All tools' has none (its tiles lie right under it), so nothing slides from it or to it.
+pub fn lit_tab(facts: &Facts) -> Option<Action> {
+    if matches!(facts.sheet, None | Some(Sheet::All)) {
+        return None;
+    }
+    HEAD_TOOLS.iter().map(|tool| tool.0).find(|action| tab_lit(facts, *action))
 }
 
 /// What the panels show of Orbiters' state.
@@ -715,6 +1061,10 @@ pub struct Corner {
 pub struct Facts {
     /// All tools' corner and its two tiles of batch 1201 C.
     pub corner: Corner,
+    /// VRChat's status, while its sheet shows (round 5).
+    pub status: crate::parts::vrchat_service::Status,
+    /// Orbiters' footprint, while its sheet shows (round 5).
+    pub footprint: footprint_sheet::FootprintFacts,
     pub recording: bool,
     /// Seconds of the recording under way.
     pub recording_seconds: Option<u32>,
@@ -735,6 +1085,8 @@ pub struct Facts {
     /// What the gallery shows; whether it is still being read; the picture shown large, and its picture; each tile on the page's words (its number, its state, how far made) and picture.
     pub gallery_filter: GalleryFilter,
     pub gallery_reading: bool,
+    /// Choosing a picture to attach to a Social invite/request: only sendable flat photos show, and capture/filter controls hide.
+    pub social_picking: bool,
     pub opened: Option<usize>,
     /// A capture opened in 3D fills the whole sheet's page (Enzo's full-screen button), its words and arrows away.
     pub view_full: bool,
@@ -864,6 +1216,10 @@ pub struct Facts {
     pub smoothing_held: Option<(Smoothed, u16)>,
     /// The FPS booster's sheet, made only while it shows.
     pub booster: BoosterFacts,
+    /// Free space sheet (Quick clean & Move VRC pics), populated while it shows.
+    pub free_space: FreeSpaceFacts,
+    /// Total bytes Quick clean would free with the current choice (for the head button's hover caption).
+    pub free_space_bytes: u64,
     /// Live translation, for its sheet.
     pub translate: TranslateFacts,
     pub n4n0_says: Option<String>,
@@ -893,6 +1249,10 @@ pub struct Facts {
     pub language_choice: Option<orbiters_i18n::Language>,
     /// What the Instances sheet lists, and what the last invite said.
     pub worlds_visited: Vec<WorldVisit>,
+    /// The person's VRChat world favorite lists, in VRChat's order, for a star's list to choose from.
+    pub favorite_lists: Vec<FavoriteList>,
+    /// The row whose star's list is up.
+    pub favorite_choosing: Option<usize>,
     pub invite_said: Option<String>,
     /// What the caption says with nothing pointed at (a key to hold).
     pub hint: Option<(&'static str, &'static str)>,
@@ -905,6 +1265,8 @@ pub struct Facts {
     /// What the sheet shows, and the page's name.
     pub sheet: Option<Sheet>,
     pub sheet_title: String,
+    /// The lit tab's pill on its way from the tab lit before, while it is.
+    pub tab_slide: Option<TabSlide>,
     /// Calls can be made here, a state chosen, a light set.
     /// What plays has a link to copy, and it was copied where a card can be dropped.
     pub can_copy_playing: bool,
@@ -916,6 +1278,10 @@ pub struct Facts {
     /// Calls are not open to this Orbiters account (N4N0 calls): Call stays on All tools, greyed out, "Coming soon".
     pub calls_soon: bool,
     pub can_states: bool,
+    /// Locomotion system status shown in the footer of the overlay's Avatar state sheet (`(text, detected)`).
+    pub states_locomotion: Option<(String, bool)>,
+    /// Whether "Keep sitting / laying state across avatar switch" (`n4n0.carry_pose`) is on.
+    pub keep_pose: bool,
     pub can_light: bool,
     /// In VR, a close on the sheet and the wing.
     pub vr_close: bool,
@@ -942,6 +1308,30 @@ pub struct OpenedView {
     pub failed: Option<String>,
 }
 
+/// Result of the last manual Done in this camera session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineUpResult {
+    Unchanged,
+    Saved,
+    ThisOpeningOnly,
+    NotSavedOverLimit,
+    NotSavedInvalid,
+    NotSavedWriteFailed,
+}
+
+/// What a Done of a lining up says over the camera, for a few seconds (batch 1207): what became of the place, and what to do if it was not kept.
+pub fn line_up_words(result: LineUpResult) -> (String, String) {
+    let (title, body) = match result {
+        LineUpResult::Unchanged => (tr("Nothing moved"), tr("The tools are where they were. Drag them onto VRChat's picture, then press Done.")),
+        LineUpResult::Saved => (tr("Lined up"), tr("Kept for this avatar: the tools open here next time.")),
+        LineUpResult::ThisOpeningOnly => (tr("Lined up for now"), tr("VRChat did not say where its camera opened, so this stays until the camera closes.")),
+        LineUpResult::NotSavedOverLimit => (tr("Not saved: too far"), tr("That is farther than VRChat's camera ever opens, so the tools went back. Line them up again closer to its picture.")),
+        LineUpResult::NotSavedInvalid => (tr("Not saved"), tr("This place could not be read, so the tools went back. Line them up again.")),
+        LineUpResult::NotSavedWriteFailed => (tr("Not saved"), tr("Orbiters could not write it on this computer, so the tools went back. Line them up again.")),
+    };
+    (title.to_string(), body.to_string())
+}
+
 /// What the parts beside VRChat's camera show, besides its tiles.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CameraNow {
@@ -961,6 +1351,29 @@ pub struct CameraNow {
     pub share: Option<ShareView>,
     /// Lining the tools up with VRChat's camera by hand (batch 1129 J).
     pub line_up: LineUp,
+    /// How the last Done of a lining up went: said over the camera for a few seconds ([`line_up_words`]).
+    pub line_up_result: Option<LineUpResult>,
+    /// Where the tools float in a headset (batch 1206): over the camera, or above a hand.
+    pub tools_on: orbiters_core::settings::CameraToolsOn,
+    /// The timer's "…" is open: Off and Record in its arc.
+    pub more: bool,
+    /// Reposition, where it can be done (in a headset, the eye's picture readable), and what it shows.
+    pub reposition: Option<super::camera_reposition::Shown>,
+    /// Quick video recording state (.mp4) and elapsed seconds.
+    pub video_session: u64,
+    pub video_state: crate::state::VideoRecState,
+    pub video_seconds: u64,
+    pub video_mic: bool,
+    pub video_window_mode: bool,
+    pub video_switched_stream: bool,
+    pub video_audio_fallback: bool,
+    /// Active framing guide over the camera viewfinder and whether video recording crops to it.
+    pub framing: orbiters_core::video::FramingGuide,
+    pub crop_to_guide: bool,
+    /// Whether the framing guide picker is currently open.
+    pub framing_open: bool,
+    /// Camera picture's real aspect ratio (width / height); <= 0 falls back to 16:9.
+    pub aspect: f32,
 }
 
 /// Lining the camera's tools up with VRChat's camera by hand: offered in full while where they are is a guess (nothing measured it at this
@@ -1025,35 +1438,95 @@ pub enum WebState {
 
 /// Whether a part that shows only while it has something to do has it now ([`Zone::only_while_needed`]).
 pub fn needed(zone: Zone, facts: &Facts) -> bool {
+    if let Some(needed) = camera_cluster::needed(zone, facts) {
+        return needed;
+    }
     let camera = &facts.camera;
     match zone {
+        // The headset's (batch 1206); Record is the desktop's column's alone, behind the timer's "…" in a headset.
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
+        Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
+        // In a headset, on Windows (batch 1214): what Quit everything closes is SteamVR's and VRChat's there.
+        Zone::QmQuit => quit_shown(facts),
         // Where Stop is: never while a recording runs (the capture being made is not one to share yet).
         Zone::QmShare => facts.share_here.is_some() && !stop_shown(facts),
-        Zone::CameraAct => demo_shown(facts) || line_up_shown(facts),
+        Zone::CameraAct => line_up_shown(facts),
+        // Only while the avatar worn is known to have no capture kit (batch 1209); not while it is unknown.
+        Zone::CameraKitDemo | Zone::CameraKitAdd => facts.no_kit,
         Zone::CameraScan => camera.qr != CameraQr::Off,
+        // In a headset: on the desktop VRChat's whole window is read by the desktop's Translation.
+        // On the desktop too where VRChat's window can be read (batch 1206): the panel's own picture is read there.
+        Zone::CameraTranslate => !facts.desktop || orbiters_core::here::HERE.window_text,
+        // Not where the tiles are locked (no capture kit), as their length.
+        Zone::CameraTimer => !facts.no_kit,
+        // While the timer counts, and while a picture of people flies (hold still); in a headset, where no page lies over the camera's top edge.
+        Zone::CameraCount => count_shown(facts) && !facts.desktop && camera.web.is_none() && !camera.framing_open && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         Zone::CameraLineUp => camera.line_up == LineUp::On && !facts.desktop,
+        Zone::CameraPattern => camera.reposition == Some(super::camera_reposition::Shown::Measuring) && !facts.desktop && super::camera_reposition::PATTERN_UP.load(std::sync::atomic::Ordering::Relaxed),
         Zone::CameraWebBar | Zone::CameraWeb => camera.web.is_some(),
         // One of the two places, by where the camera is.
-        // Not while the demo avatar's button takes the line under VRChat's buttons (an avatar without the kit: no new
-        // picture then; the last one is still in Photos & captures).
-        Zone::CameraShare => camera.share.is_some() && !facts.desktop && !demo_shown(facts),
-        Zone::CameraShareDesk => camera.share.is_some() && facts.desktop,
+        Zone::CameraShare => camera.share.is_some() && !facts.desktop,
+        Zone::CameraShareDesk => camera.share.is_some() && facts.desktop && !camera.framing_open,
         // Never with a code's page: they take the same place.
         Zone::CameraChooser => camera.web.is_none() && camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
+        // Quick video recording: hidden where unsupported (macOS/Linux).
+        Zone::CameraVideo => orbiters_core::here::HERE.video_recording,
+        Zone::CameraFraming => camera.video_state == crate::state::VideoRecState::Idle,
+        Zone::CameraFramingPicker => camera.video_state == crate::state::VideoRecState::Idle && camera.framing_open && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
+        Zone::CameraGuide => camera.framing.is_active(),
         _ => true,
     }
 }
 
-/// The demo avatar's button takes the line under VRChat's buttons.
-fn demo_shown(facts: &Facts) -> bool {
-    facts.no_kit && matches!(facts.camera.demo, Some(DemoSwitch::Offered | DemoSwitch::Busy | DemoSwitch::Failed(_)))
+/// What the timer's chip says, pointed at: what it does now, and what a press makes it.
+fn timer_words(timer: u32) -> (String, String) {
+    let timers = orbiters_n4n0_core::menu::TIMERS;
+    let next = timers[(timers.iter().position(|t| *t == timer).unwrap_or(0) + 1) % timers.len()];
+    let now = if timer == 0 { tr("3D pictures start at once").to_string() } else { tr!("3D pictures start after {seconds} s", seconds = timer) };
+    let then = if next == 0 { tr("Press for no timer.").to_string() } else { tr!("Press for {seconds} s: time to take a pose before the camera flies.", seconds = next) };
+    (now, then)
 }
+
+/// The large count over the camera has something to say: the timer's seconds, or hold still as a picture of people is taken.
+pub fn count_shown(facts: &Facts) -> bool {
+    facts.countdown.is_some() || (facts.picture_flying && facts.picture_mode == Some(PhotoMode::People))
+}
+
+/// What the demo avatar's tile beside the locked 3D pictures does now (batch 1209): puts it on, nothing while it switches. Where it cannot
+/// be put on now (greyed), a press is refused where it is handled and pointed at it says why.
+pub fn kit_demo_action(facts: &Facts) -> Action {
+    match facts.camera.demo {
+        Some(DemoSwitch::Busy) => Action::Idle,
+        _ => Action::DemoAvatar,
+    }
+}
+
+/// The two tiles beside the locked 3D pictures (batch 1209): the public demo avatar, and N4N0 added to one's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kit {
+    Demo,
+    Add,
+}
+
+/// Their words, and what the 3D pictures say where the avatar has no kit (the same ways, named alike everywhere).
+pub const WEAR_THE_DEMO_AVATAR: &str = mark("Wear the demo avatar");
+pub const ADD_N4N0_TO_MY_AVATAR: &str = mark("Add N4N0 to my avatar");
+pub const ADD_N4N0_OPENS: &str = mark("Opens Orbiters - N4N0 on your desktop at Unity projects, ready to add N4N0 to the avatar you wear.");
+pub const KIT_NEEDED: &str = mark("Needs the capture kit: wear the demo avatar, or add N4N0 to your avatar.");
+pub const KIT_WAYS: &str = mark("3D pictures need it: wear the demo avatar, or add N4N0 to your avatar.");
+pub const DEMO_NOT_NOW: &str = mark("Not now: VRChat needs to be running, with no recording under way.");
+/// Said once Add N4N0 to my avatar was pressed: in a headset the window cannot be seen.
+pub const OPENED_ON_DESKTOP: &str = mark("Opened on your desktop");
+pub const OPENED_ON_DESKTOP_WHY: &str = mark("Orbiters - N4N0 shows your Unity projects there, with the dialog that adds N4N0 to your avatar.");
 
 /// Lining up takes that line when nothing else does: in a headset, with no share row or code's page up (under way, whatever else).
 fn line_up_shown(facts: &Facts) -> bool {
     let camera = &facts.camera;
-    !facts.desktop && !demo_shown(facts) && (camera.line_up == LineUp::On || (matches!(camera.line_up, LineUp::Offered | LineUp::Again) && camera.share.is_none() && camera.web.is_none()))
+    // Batch 1206: where Reposition can measure, the round button over the camera does it, and the line stays away (it lay on VRChat's
+    // "Behavior" button); lining up by hand is offered there when Reposition cannot measure, or missed.
+    let reposition_does_it = super::camera_reposition::MEASURES && camera.reposition.is_some_and(|s| !matches!(s, super::camera_reposition::Shown::Missed(_)));
+    !facts.desktop && (camera.line_up == LineUp::On || (matches!(camera.line_up, LineUp::Offered | LineUp::Again) && !reposition_does_it && camera.share.is_none() && camera.web.is_none()))
 }
 
 /// The line-up button in a line `w` x `h` units: as wide as its words need in any language, at the line's end nearest the camera's middle (its
@@ -1071,6 +1544,11 @@ fn line_up_at(wide: f32, from: f32, w: f32, h: f32, right: bool) -> Rect {
 /// (an icon alone: quiet, never wider than one of VRChat's own buttons), Done and Reset while lining up.
 fn line_up_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
     let right = facts.camera.on_the_right;
+    // Reposition missed (batch 1206: Reposition itself is the cluster's round button): lining up by hand, an icon alone (what it does is said
+    // when pointed at), small enough to keep off VRChat's buttons.
+    if facts.camera.reposition.is_some() && matches!(facts.camera.line_up, LineUp::Offered | LineUp::Again) {
+        return vec![Item { action: Action::CameraLineUp, rect: line_up_at(h, 0.0, w, h, right), look: Look::CameraLineUp }];
+    }
     match facts.camera.line_up {
         LineUp::Offered => vec![Item { action: Action::CameraLineUp, rect: line_up_pill(w, h, right), look: Look::CameraLineUp }],
         LineUp::Again => vec![Item { action: Action::CameraLineUp, rect: line_up_at(h, 0.0, w, h, right), look: Look::CameraLineUp }],
@@ -1103,6 +1581,10 @@ pub struct Item {
 /// What an item is drawn as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
+    /// The headset's camera cluster (batch 1206): a round button, an arc's backing with its name, a chip of an arc.
+    CameraOrb(camera_cluster::Orb),
+    CameraArc(camera_cluster::Arc),
+    CameraChip(camera_cluster::Chip),
     /// A 3D picture's button on its tile ([`TileAct`]).
     TileAct(usize, TileAct),
     /// A microphone and how much it hears.
@@ -1111,6 +1593,8 @@ pub enum Look {
     MicName(bool),
     /// Opens the page of microphones, from Settings.
     MicsOpen,
+    /// Settings' way to the FPS booster's page (batch 1202: out of All tools).
+    BoosterOpen,
     /// Copy link, in the accent, or Drop link.
     PlayingLink { copy: bool },
     /// The head's way back.
@@ -1150,13 +1634,40 @@ pub enum Look {
     /// page: its way back, a video's row, its Copy link and Drop in world ([`history_sheet`]).
     HistoryButton,
     HistoryBack,
-    /// Social ([`social_sheet`]): a row of its list, a person of the room, the list's arrows, the open one's buttons, what a
-    /// message goes with; the quick menu's row: a face, More, the field, its microphone.
+    /// Social ([`social_sheet`]): a row of its list, a person of the room, the open one's buttons, what a message goes with (an
+    /// invite: `true`), the composer's field, microphone, Send, picture and the picture joined, a key of the page's keyboard; All
+    /// tools' live tile and a face on it; the quick menu's row: a face, More, the field, its microphone.
     SocialRow(usize),
     SocialPerson(usize),
-    SocialPager(bool),
     SocialButton(SocialButton),
-    SocialWith,
+    SocialWith(bool),
+    SocialField,
+    /// The search over the people and its clear button.
+    SocialFind,
+    SocialFindClear,
+    SocialMic,
+    SocialSend,
+    SocialAttach,
+    SocialAttached,
+    SocialKeyCap(char),
+    SocialLive,
+    SocialLiveFace(usize),
+    /// A message's press area, the row of the message pressed (Copy, Report…, ×), the report's reason, its Include, its Send / Cancel.
+    SocialBubble(usize),
+    SocialAct(u8),
+    SocialReasonPill(usize),
+    SocialIncludeToggle,
+    SocialReportButton(bool),
+    SocialHeatmapStrip,
+    SocialHeatmapCollapse,
+    /// "Only friends with N4N0" under Social's search (batch 1213).
+    SocialWithN4n0,
+    SocialHeatmapPeriod(orbiters_core::presence_history::Period),
+    /// "Want to play with you" (batch 1211): button under the 5 head actions, subtle stop circle, grid avatar, hover `×`.
+    SocialPlayButton,
+    SocialPlayStop,
+    SocialPlayTile(usize),
+    SocialPlayDismiss(usize),
     WingSocialFace(usize),
     WingSocialMore,
     WingSocialField,
@@ -1165,6 +1676,10 @@ pub enum Look {
     AvatarGunTile(usize),
     AvatarGunRetry,
     AvatarGunConnect,
+    /// The status sheet's buttons ([`status_sheet`]): Open on your computer, or (true) Retry.
+    StatusButton(bool),
+    /// The footprint sheet's Turn off beside a row's reason line ([`footprint_sheet`]).
+    FootprintOff(crate::footprint_view::TurnOff),
     /// Public Avatars ([`public_avatars_sheet`]): an avatar's tile, the search field, a chip, a key, a button (its action
     /// says which).
     PublicAvatarTile(usize),
@@ -1186,30 +1701,46 @@ pub enum Look {
     /// The one button that talks to N4N0.
     TalkButton,
     /// Starting the conversation over.
-    NewTalk,
     /// Yes, or No, to what N4N0 asks (REQUEST20 6).
     AskAnswer(bool),
     RetryTurn,
     /// A card's button under an answer.
     TalkCard(usize, usize),
     /// Actions, or Conversation: what Ask N4N0's page shows.
-    TalkActions,
     /// A world the person was in: its picture, name and last time.
     Visit(usize),
     /// Takes everything away for a moment, or brings it back.
     PeekWord,
     /// The head's way to VRChat's own menus: a round button beside its close.
     HeadPeek,
+    /// Free space shortcut pill floating above the page's top-right edge beside the status chip (`Zone::SheetCorner`).
+    /// `compact` draws the broom icon alone (when nothing is freeable or the line is narrow).
+    FreeSpacePill { compact: bool },
+    /// The first-person video's button left of Free space ([`RecordPill`]).
+    RecordPill,
+    /// Controls inside [`Sheet::FreeSpace`].
+    FreeSpaceTab(FreeSpaceTab),
+    FreeSpaceButton(FreeSpaceBtn),
+    FreeSpaceRow(usize),
+    FreeSpaceCapturesToggle,
+    FreeSpaceAge(u32),
+    FreeSpaceCapture(usize),
+    FreeSpaceFolder(usize),
     /// One of the tools, in a sheet's head: from any sheet to any other, with or without the wing.
     /// One of the six tools along a sheet's head, the same on every page ([`tab_row`]): `named` with its name after its icon at `size`, else its icon alone; `on`, lit.
     HeadTab { icon: &'static str, label: &'static str, on: bool, named: bool, size: f32 },
     /// One of two ways, on the sheet of settings.
     Choice { icon: &'static str, label: &'static str, on: bool },
+    /// One of two ways of a row of the sheet of settings, in the track they share (batch 1213).
+    Segment { icon: &'static str, label: &'static str, on: bool },
     /// The sound device chosen for VR.
     SoundName,
     LanguageName,
+    PageSizeName,
     /// The language Translation writes in.
     TranslateTarget,
+    /// Translation's On, saying how starting goes on itself (batch 1203).
+    TranslateOn,
     /// A colour to choose, one of [`SWATCHES`], and the bar of all of them.
     Swatch(usize),
     HueBar,
@@ -1221,6 +1752,11 @@ pub enum Look {
     Chip { group: usize, visit: usize },
     /// A world's star on the Instances sheet.
     VisitStar(usize),
+    /// The list a star opened: its ground (the page under it dimmed), its card, its lists, the way out of the favorites ([`favorite_items`]).
+    FavoriteVeil,
+    FavoriteCard,
+    FavoriteList(usize),
+    FavoriteRemove,
     /// A tile as VRChat's: its icon over its label, edged.
     Tile { icon: &'static str, label: &'static str, badge: bool },
     /// One of the main features on All tools: large, in its colour, with what it does.
@@ -1241,14 +1777,33 @@ pub enum Look {
     CameraPicture(PhotoMode),
     /// The 3D pictures' length on a 3D tile: 1, 4 or 8 s, the next one when pressed.
     CameraLength(PhotoMode),
+    /// The timer over the camera's column.
+    CameraTimer,
+    /// The timer's seconds, large, over the camera.
+    CameraCount,
     CameraRecord,
+    /// Quick normal video recording (.mp4) tile on desktop.
+    CameraVideo,
+    /// Framing guide pill beside the timer on desktop.
+    CameraFraming,
+    /// Active framing guide overlay drawn over VRChat's camera viewfinder.
+    CameraGuide,
+    /// Framing guide picker card and controls.
+    FramingCard,
+    FramingNone,
+    FramingChoice(orbiters_core::video::FramingGuide),
+    FramingCropToggle,
     CameraQr,
-    /// The button under the camera's tiles.
-    CameraAct,
+    /// The Translate tile by VRChat's camera (batch 1130 M round 10).
+    CameraTranslate,
+    /// The two tiles beside the locked 3D pictures while the avatar has no capture kit (batch 1209).
+    CameraKit(Kit),
     /// The same place's button that lines the tools up with VRChat's camera, or ends that.
     CameraLineUp,
     /// Beside Done while lining up: Reset.
     CameraLineUpReset,
+    /// Reposition's markers, while it measures.
+    Pattern,
     /// Corners round the camera's picture while it looks for a code.
     Scan,
     /// Corners round where we have the camera's picture while they are lined up by hand: they are what is dragged.
@@ -1264,6 +1819,8 @@ pub enum Look {
     ShareHereAsk,
     ShareHereNo,
     ShareHereYes,
+    /// Its cross (batch 1201 B round 2).
+    ShareHereClose,
     ShareCancel,
     ShareYes,
     ChooserBack,
@@ -1316,6 +1873,9 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
     let cell = |action, icon, label, badge| vec![Item { action, rect: whole, look: Look::Cell { icon, label, badge } }];
     let tile = |action, icon, label, badge| vec![Item { action, rect: whole, look: Look::Tile { icon, label, badge } }];
     let transport_icon = if facts.music.as_ref().is_some_and(|m| m.1) { icons::PAUSE } else { icons::PLAY };
+    if let Some(items) = camera_cluster::items(zone, w, h, facts) {
+        return items;
+    }
     match zone {
         Zone::WheelWorlds => cell(Action::Worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), true),
         Zone::WheelYouTube => cell(Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube", false),
@@ -1323,7 +1883,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WheelAll => cell(Action::All, icons::SQUARES_FOUR, tr("All tools"), false),
         Zone::WheelInstances => cell(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false),
         // While a picture waits, this cell is what calls it off.
-        Zone::WheelPictures => cell(if facts.picture_wait.is_some() { Action::Picture(facts.picture_mode.unwrap_or(PhotoMode::World)) } else { Action::Pictures }, icons::IMAGES, tr("Pictures"), false),
+        Zone::WheelPictures => cell(if facts.picture_wait.is_some() { Action::Picture(facts.picture_mode.unwrap_or(PhotoMode::World)) } else { Action::Pictures }, icons::IMAGES, tr(MEDIA), false),
         Zone::BloomPeople => vec![Item { action: Action::Picture(PhotoMode::People), rect: whole, look: Look::Picture(PhotoMode::People) }],
         Zone::BloomWorld => vec![Item { action: Action::Picture(PhotoMode::World), rect: whole, look: Look::Picture(PhotoMode::World) }],
         Zone::BloomPrevious => vec![Item { action: Action::Previous, rect: whole, look: Look::Transport(icons::SKIP_BACK) }],
@@ -1340,18 +1900,30 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
             out
         }
         Zone::CameraRecord => vec![Item { action: camera_record_action(facts), rect: whole, look: Look::CameraRecord }],
+        Zone::CameraVideo => {
+            let action = if facts.camera.video_state == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo };
+            vec![Item { action, rect: whole, look: Look::CameraVideo }]
+        }
+        Zone::CameraFraming => vec![Item { action: Action::CameraFraming, rect: whole, look: Look::CameraFraming }],
+        Zone::CameraFramingPicker => framing_picker::picker_items(w, h, facts),
+        Zone::CameraGuide => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraGuide }],
         // It looks for a code around the camera itself, and stops: no page of its own (Enzo, F17).
         Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }],
-        Zone::CameraAct => match facts.camera.demo {
-            Some(DemoSwitch::Offered | DemoSwitch::Failed(_)) if demo_shown(facts) => vec![Item { action: Action::DemoAvatar, rect: whole, look: Look::CameraAct }],
-            Some(DemoSwitch::Busy) if demo_shown(facts) => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraAct }],
-            // One small button, not a bar.
-            _ if line_up_shown(facts) => line_up_items(w, h, facts),
-            _ => Vec::new(),
-        },
+        Zone::CameraTranslate => vec![Item { action: Action::Set(Pick::Translate(TranslatePick::Camera(!facts.translate.camera))), rect: whole, look: Look::CameraTranslate }],
+        // One small button, not a bar. (The demo avatar's button that was here is a tile beside the 3D pictures since batch 1209.)
+        Zone::CameraAct if line_up_shown(facts) => line_up_items(w, h, facts),
+        Zone::CameraAct => Vec::new(),
+        Zone::CameraKitDemo => vec![Item { action: kit_demo_action(facts), rect: whole, look: Look::CameraKit(Kit::Demo) }],
+        Zone::CameraKitAdd => vec![Item { action: Action::AddKit, rect: whole, look: Look::CameraKit(Kit::Add) }],
         Zone::CameraScan => vec![Item { action: Action::Idle, rect: whole, look: Look::Scan }],
+        Zone::CameraTimer => vec![Item { action: Action::PictureTimer, rect: whole, look: Look::CameraTimer }],
+        // A headset's alone (batch 1206, `camera_cluster::items`).
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => Vec::new(),
+        Zone::CameraCount => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraCount }],
         // All of it is what a laser drags (`vr.rs`): the press is not a button's.
         Zone::CameraLineUp => vec![Item { action: Action::Idle, rect: whole, look: Look::LineUp }],
+        // Pointed through: VRChat's own laser and buttons stay as they are under it.
+        Zone::CameraPattern => vec![Item { action: Action::Idle, rect: whole, look: Look::Pattern }],
         Zone::CameraShare | Zone::CameraShareDesk => facts.camera.share.as_ref().map_or_else(Vec::new, |s| share_sheet::share_items(w, h, s)),
         Zone::CameraChooser => facts.camera.share.as_ref().map_or_else(Vec::new, |s| share_sheet::chooser_items(w, h, s)),
         Zone::CameraWebBar => web_bar(w, h, facts),
@@ -1367,6 +1939,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         }
         Zone::WheelStop | Zone::QmStop if stop_shown(facts) => vec![Item { action: stop_action(facts), rect: whole, look: Look::Stop }],
         Zone::WheelStop | Zone::QmStop => Vec::new(),
+        Zone::QmQuit if quit_shown(facts) => vec![Item { action: Action::QuitAll, rect: whole, look: Look::QuitPill }],
+        Zone::QmQuit => Vec::new(),
         Zone::QmShare => facts.share_here.as_ref().filter(|_| !stop_shown(facts)).map_or_else(Vec::new, |t| share_here::items(w, h, t)),
         Zone::WheelVeil => vec![Item { action: Action::Idle, rect: whole, look: Look::Blank }],
         Zone::WheelHide => vec![Item { action: Action::Hide, rect: whole, look: Look::HideWord }],
@@ -1384,7 +1958,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingWorlds => tile(Action::Worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), true),
         Zone::WingYouTube => tile(Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube", false),
         Zone::WingInstances => tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false),
-        Zone::WingPictures => tile(Action::Pictures, icons::IMAGES, tr("Pictures"), false),
+        Zone::WingPictures => tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false),
         // In a headset, Fast walk (Enzo, 2026-12-01: "replace the 'Assistant' tile by a 'fast walk' tile"; Ask N4N0 stays on the head's tabs and in All tools).
         // On the desktop, where Fast walk cannot work, Ask N4N0 as before.
         Zone::WingTalk if !facts.desktop => tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false),
@@ -1403,6 +1977,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::QmStrip => strip(w, h, facts),
         Zone::SheetHint => Vec::new(),
         Zone::SheetPeek => vec![Item { action: Action::Peek, rect: whole, look: Look::PeekWord }],
+        Zone::SheetCorner => corner_float_items(facts, w, h),
         Zone::SheetBack => {
             // In a headset the head's buttons are of the size of the sheet's own (round 14's judges: tabs much smaller than the buttons under them, for a laser).
             let head = head(facts, w);
@@ -1442,8 +2017,28 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
     }
 }
 
+/// Whether Quit everything shows over the wing's caption ([`Zone::QmQuit`]): in a headset on Windows, the tiles not hidden.
+pub fn quit_shown(facts: &Facts) -> bool {
+    !facts.desktop && cfg!(windows) && !facts.hidden
+}
+
 /// All tools' corner pills, laid from the head's end leftwards: Orbiters' memory last, VRChat's servers before it.
 pub fn corner_items(facts: &Facts, head: &Head) -> Vec<Item> {
+    // In a headset the status and usage pills float over the window ([`corner_place`]): the head keeps Quit everything as its power sign alone, and its room
+    // for what is pointed at (batch 1205).
+    if corner_floats(facts) {
+        return corner_laid(facts, head, true);
+    }
+    // Round 8: VRChat's status, the usage pill and Quit everything all in the head when they fit; else Quit everything as its
+    // power sign alone first (pointing at it says what it does), so that the status pill stays.
+    let full = corner_laid(facts, head, false);
+    if full.iter().any(|i| i.look == Look::ServicePill) {
+        return full;
+    }
+    corner_laid(facts, head, true)
+}
+
+fn corner_laid(facts: &Facts, head: &Head, compact_quit: bool) -> Vec<Item> {
     let font = head_pill_font(facts);
     let (top, high) = (head.close.top(), head.close.height());
     let mut end = head.end;
@@ -1460,25 +2055,105 @@ pub fn corner_items(facts: &Facts, head: &Head) -> Vec<Item> {
         end -= wide + 6.0;
         true
     };
-    // Quit everything (batch 1201 C): in a headset, on Windows; pressed twice. Its pill as wide as its longest words; where those
-    // do not fit, its power sign alone (pointing at it says what it does).
-    if !facts.desktop && cfg!(windows) {
-        let words = [tr("Quit everything"), tr_ctx("tile", "Press again"), tr("Closing VRChat…"), tr("Closing SteamVR…")];
-        let wide = (words.iter().map(|w| measure(w, &font)).fold(0.0, f32::max) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
-        if !lay(Action::QuitAll, Look::QuitPill, wide) {
-            lay(Action::QuitAll, Look::QuitPill, high);
+    // Quit everything (batch 1201 C) left All tools' head for the wing, over its caption (batch 1214 item 22: [`Zone::QmQuit`]).
+    let _ = (compact_quit, &font, high);
+    if !corner_floats(facts) {
+        for (action, look, wide) in corner_pills(facts, (head.end - title_end).max(0.0)) {
+            lay(action, look, wide);
         }
     }
-    if let Some(mb) = facts.corner.memory_mb {
-        lay(Action::Footprint, Look::MemoryPill, (measure(&memory_words(mb), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
-    }
-    lay(Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
     out
 }
 
-/// What the memory pill says.
-pub fn memory_words(mb: f32) -> String {
-    tr!("{mb} MB", mb = format!("{mb:.0}"))
+/// What the Free space chip shows when there is something to free (same formatted bytes as the sheet's footer).
+pub fn free_space_chip_words(bytes: u64) -> Option<String> {
+    (bytes > 0).then(|| crate::controller::vrchat_cache::bytes_said(bytes))
+}
+
+/// Floating pills above the page's top-right edge, laid right-to-left: Orbiters' usage when measured, VRChat's servers status,
+/// and immediately left of status, Free space. When `max_width` is too tight for all chips with the Free space amount,
+/// Free space drops its amount first and keeps its broom icon.
+fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, f32)> {
+    let font = head_pill_font(facts);
+    let (_, h) = head_button(facts);
+    let mut out = Vec::new();
+    if facts.corner.cpu_percent.is_some() {
+        // As wide as two-digit figures, whatever they are now: the head does not move as they change.
+        let steady = usage_words(88.0, facts.corner.gpu_percent.map(|_| 88.0));
+        out.push((Action::Footprint, Look::MemoryPill, (measure(&steady, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
+    }
+    out.push((Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
+    if crate::controller::vrchat_cache::HERE {
+        let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
+        let full = free_space_chip_words(facts.free_space_bytes)
+            .map(|w| (measure(&w, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
+        let (compact, wide) = match full {
+            Some(w) if used + w <= max_width + 0.5 => (false, w),
+            _ => (true, h),
+        };
+        out.push((Action::FreeSpace, Look::FreeSpacePill { compact }, wide));
+    }
+    // Leftmost (Enzo's place for it, batch 1214 img 02): round at rest, as wide as its time while a video records.
+    if let Some(pill) = facts.corner.record {
+        let wide = if pill.recording { (measure(&clock(88 * 60 + 88), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil() } else { h };
+        let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
+        if used + wide <= max_width + 0.5 {
+            out.push((Action::RecordView, Look::RecordPill, wide));
+        }
+    }
+    out
+}
+
+/// Whether the status and usage pills float over the page's top edge ([`Zone::SheetCorner`]) rather than lie in its head: on every page, on a screen and in a
+/// headset. In a headset the head says what the laser points at, and the pills hid it (Enzo, batch 1205); then he wanted them on every page, and on the desktop
+/// too, where they were in All tools' head only (batch 1206: "it would be nice to be able to see it in all the other menus").
+pub fn corner_floats(facts: &Facts) -> bool {
+    facts.sheet.is_some()
+}
+
+
+/// How far over the window's top edge the floating pills lie, in its head's units.
+pub const CORNER_LIFT: f32 = 10.0;
+const CORNER_GAP: f32 = 6.0;
+
+/// Where the floating pills lie above a sheet's head `head_width` wide, in its units from its top left: their row ends where the head's close does,
+/// [`CORNER_LIFT`] over its top edge, as high as its buttons. None where they do not float ([`corner_floats`]).
+pub fn corner_place(facts: &Facts, head_width: f32) -> Option<Rect> {
+    if !corner_floats(facts) {
+        return None;
+    }
+    let close = head(facts, head_width).close;
+    let pills = corner_pills(facts, close.right());
+    let wide = pills.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * (pills.len().max(1) - 1) as f32;
+    Some(Rect::from_min_max(pos2(close.right() - wide, -CORNER_LIFT - close.height()), pos2(close.right(), -CORNER_LIFT)))
+}
+
+/// The floating pills on their part `w` x `h`, laid from its right end: what Orbiters uses rightmost, VRChat's servers before it, and Free space immediately left of servers.
+pub fn corner_float_items(facts: &Facts, w: f32, h: f32) -> Vec<Item> {
+    let mut end = w;
+    let mut out = Vec::new();
+    for (action, look, wide) in corner_pills(facts, w) {
+        out.push(Item { action, rect: r(end - wide, 0.0, wide, h), look });
+        end -= wide + CORNER_GAP;
+    }
+    out
+}
+
+/// Where what the head says (a status, what is pointed at) must end on All tools: before what its corner keeps in the head.
+fn said_end(facts: &Facts, head: &Head) -> f32 {
+    if facts.sheet != Some(Sheet::All) {
+        return head.end;
+    }
+    corner_items(facts, head).iter().map(|i| i.rect.left() - 10.0).fold(head.end, f32::min)
+}
+
+/// What the usage pill says: Orbiters' processor share, and its graphics card's when it is known (else the processor alone).
+pub fn usage_words(cpu: f32, gpu: Option<f32>) -> String {
+    let cpu = format!("{:.0}", cpu.max(0.0));
+    match gpu {
+        Some(gpu) => tr!("CPU {cpu} % · GPU {gpu} %", cpu = cpu, gpu = format!("{:.0}", gpu.max(0.0))),
+        None => tr!("CPU {cpu} %", cpu = cpu),
+    }
 }
 
 /// Where the wing's Now playing has the YouTube link of what plays (a round chip at its right end, a laser's size), when one is known.
@@ -1490,13 +2165,15 @@ pub fn playing_link_chip(tile: Rect, facts: &Facts) -> Option<Rect> {
     Some(Rect::from_center_size(pos2(tile.right() - 7.0 - side / 2.0, tile.center().y), Vec2::splat(side)))
 }
 
-/// All tools' accessories, and only what can work here.
+/// All tools' accessories, and only what can work here. Social is not among them: it is the live tile beside them ([`social_sheet::tile_items`]).
+/// Enzo, 2026-12-02, crossed out of the grid: Ask N4N0 (the head's Ask tab on every other page, Social's N4N0 conversation and the quick
+/// menu's row), Call (N4N0's own menu, and asking N4N0), VRChat cache (Home's card, which SteamVR's dashboard shows), FPS booster
+/// (Settings here, as in the window, and asking N4N0) and Open Orbiters (the tray; SteamVR's dashboard is Home). Enzo, 2026-12-08: Mirror
+/// ("I don't see what it does and nothing happens when you click on it. You can remove it"); N4N0's own menu on the avatar keeps its mirror page.
 fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
-    let mut small: Vec<(Action, &'static str, &'static str)> = vec![(Action::Talk, icons::MICROPHONE, tr_ctx("tile", "Ask N4N0"))];
-    // Social's window (batch 1201 D): the window's Social tab, made for a laser.
-    small.push((Action::Social, icons::CHAT_CIRCLE_TEXT, tr(social_sheet::TITLE)));
+    let mut small: Vec<(Action, &'static str, &'static str)> = Vec::new();
     if facts.can_states {
-        small.push((Action::Page(Target::States), icons::BOOKMARKS_SIMPLE, tr("Saved looks")));
+        small.push((Action::Page(Target::States), icons::BOOKMARKS_SIMPLE, tr("Avatar state")));
     }
     if facts.can_light {
         small.push((Action::Page(Target::Light), icons::LIGHTBULB, tr_ctx("lamp", "Light")));
@@ -1505,32 +2182,20 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
         small.push((Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk")));
         small.push((Action::Page(Target::Tracking), icons::VIRTUAL_REALITY, tr("Smooth tracking")));
     }
-    if facts.can_call || facts.calls_soon {
-        small.push((Action::Page(Target::Call), icons::PHONE, tr_ctx("voice call", "Call")));
-    }
     small.push((Action::Page(Target::WorldFeedback), icons::HEART, tr("World feedback")));
     // No QR code here (REQUEST15 item 2): reading one needs VRChat's camera open already, so it is a tile beside the camera, and only there.
     small.push((Action::Page(Target::Suggest), icons::CHAT_TEARDROP_TEXT, tr("Suggest")));
     // Public avatars to wear (batch 1201 E).
     small.push((Action::PublicAvatars, icons::PERSON_ARMS_SPREAD, tr(crate::public_avatars::TITLE)));
-    // VRChat's cache, cleaned without starting VRChat (batch 1201 C), where VRChat runs on this computer (a Mac's under the
-    // engine included).
-    if crate::controller::vrchat_cache::HERE {
-        small.push((Action::CleanCache, icons::BROOM, tr_ctx("tile", "VRChat cache")));
-    }
     // What the headset shows, or VRChat's window on the desktop (REQUEST15 item 2), is read on this computer.
     if orbiters_core::here::HERE.reads() {
         small.push((Action::Translate, icons::GLOBE, tr("Translation")));
-    }
-    if orbiters_core::here::HERE.steam_vr {
-        small.push((Action::Booster, icons::GAUGE, tr("FPS booster")));
     }
     // Only while the worn avatar has the gun: no page that could do nothing.
     if facts.can_avatar_gun && orbiters_core::osc::VRCHAT_RUNS_HERE {
         small.push((Action::AvatarGun, icons::CROSSHAIR, tr(avatar_gun_sheet::TITLE)));
     }
     small.push((Action::Settings, icons::GEAR_SIX, tr("Settings")));
-    small.push((Action::OpenApp, icons::N4N0_MARK, tr("Open Orbiters")));
     // Quit everything is in the head's corner (`corner_items`): the accessories keep their room.
     small
 }
@@ -1672,22 +2337,31 @@ pub struct Head {
     pub end: f32,
 }
 
-/// The way to VRChat's own menus on the head of a sheet `head_width` wide: its button there, and, while those menus are reached, a pill saying how to come back that
-/// ends where the button does, its eye where the button's was.
-pub fn peek_place(facts: &Facts, head_width: f32) -> Rect {
-    let button = head(facts, head_width).peek;
+/// Measured size of the "Show Orbiters" pill in Quick Menu units for the active language and surface.
+pub fn show_pill_size(facts: &Facts) -> Vec2 {
+    let (_, h) = head_button(facts);
     let font = head_pill_font(facts);
-    let wide = (measure(tr("Show Orbiters"), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
-    Rect::from_min_max(pos2(button.right() - wide.max(button.width()), button.top()), button.max)
+    let wide = (measure(tr("Show Orbiters"), &font) + h * 0.9 + HEAD_PILL_PAD + 2.0).ceil().max(h * 3.5);
+    vec2(wide, h)
+}
+
+/// The way to VRChat's own menus: its pill rect in Quick Menu units (above the top-right of VRChat's Quick Menu group,
+/// clear of the Quick Menu, its header, and both wings).
+pub fn peek_place(facts: &Facts, _head_width: f32) -> Rect {
+    let size = show_pill_size(facts);
+    zones::show_pill_units(size.x, size.y)
 }
 
 /// The tools named on the tabs, and which is open.
+/// The page of pictures, 3D pictures and recordings, its tile and its tab (batch 1213: was "Pictures"; the owner's "Medias").
+pub const MEDIA: &str = mark("Media");
+
 const HEAD_TOOLS: [(Action, &str, &str); 6] = [
     (Action::Worlds, icons::GLOBE_HEMISPHERE_WEST, mark("Worlds")),
     (Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube"),
     (Action::Page(Target::Instances), icons::CLOCK, mark("Instances")),
-    (Action::Pictures, icons::IMAGES, mark("Pictures")),
-    (Action::Talk, icons::MICROPHONE, mark("Ask")),
+    (Action::Pictures, icons::IMAGES, MEDIA),
+    (Action::Social, icons::USERS, mark("Socials")),
     (Action::All, icons::SQUARES_FOUR, mark("All tools")),
 ];
 
@@ -1695,7 +2369,12 @@ const HEAD_TOOLS: [(Action, &str, &str); 6] = [
 /// its tab pressed again closes.
 pub fn tool_is_open(facts: &Facts, action: Action) -> bool {
     match (facts.sheet, action) {
-        (Some(Sheet::Worlds), Action::Worlds) | (Some(Sheet::All), Action::All) | (Some(Sheet::Pictures), Action::Pictures) | (Some(Sheet::Talk), Action::Talk) => true,
+        (Some(Sheet::Worlds), Action::Worlds)
+        | (Some(Sheet::All), Action::All)
+        | (Some(Sheet::Pictures), Action::Pictures)
+        | (Some(Sheet::Social), Action::Social) => true,
+        // Ask N4N0 is N4N0's conversation in Social since batch 1202 (reached from the Quick Menu wing and inside Socials).
+        (Some(Sheet::Social), Action::Talk) => facts.social.open == SocialKey::N4n0,
         (Some(Sheet::Instances), Action::Page(Target::Instances)) | (Some(Sheet::Results | Sheet::VideoHistory), Action::Page(Target::YouTube)) => true,
         (Some(Sheet::Menu), Action::Page(Target::YouTube)) => facts.sheet_title == "YouTube",
         _ => false,
@@ -1753,9 +2432,13 @@ pub fn head_condensed(facts: &Facts) -> bool {
 }
 
 /// The tab that is lit: the open tool's, and All tools' for a page reached from it.
+/// Free space is opened from its floating chip above the page, so no head tab is lit while it is open.
 pub fn tab_lit(facts: &Facts, action: Action) -> bool {
     if tool_is_open(facts, action) {
         return true;
+    }
+    if facts.sheet == Some(Sheet::FreeSpace) {
+        return false;
     }
     let a_tools_page = facts.sheet.is_some() && !HEAD_TOOLS.iter().any(|t| tool_is_open(facts, t.0));
     a_tools_page && action == Action::All
@@ -1823,7 +2506,7 @@ fn strip(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         tile(Action::Worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), true, at(0.0)),
         tile(Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube", false, at(1.0)),
         tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false, at(2.0)),
-        tile(Action::Pictures, icons::IMAGES, tr("Pictures"), false, at(3.0)),
+        tile(Action::Pictures, icons::IMAGES, tr(MEDIA), false, at(3.0)),
         // The wing's fifth tile: Fast walk in a headset, Ask N4N0 on the desktop ([`items`], `Zone::WingTalk`).
         if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
         tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false, at(5.0)),
@@ -1878,12 +2561,12 @@ fn assistant_mark(p: &Painter, place: Rect, tile: Rect, on: bool, hovered: bool,
     };
     let radius = look::radius(pill.height() / 2.0);
     // Ringed in the tile's colour, as the badges are, so that it sits on the tile; white under a pointer.
-    p.rect_filled(pill.expand(1.5), look::radius(pill.height() / 2.0 + 1.5), if hovered || pressed { Color32::WHITE } else { look::TILE });
+    p.tile_filled(pill.expand(1.5), look::radius(pill.height() / 2.0 + 1.5), if hovered || pressed { Color32::WHITE } else { look::tile() });
     if on {
-        p.rect_filled(pill, radius, look::accent());
+        p.tile_filled(pill, radius, look::accent());
     } else {
-        p.rect_filled(pill, radius, theme::mix(look::TILE, Color32::BLACK, 0.45));
-        p.rect_stroke(pill, radius, Stroke::new(1.2, theme::fg_4()), egui::StrokeKind::Inside);
+        p.tile_filled(pill, radius, theme::mix(look::tile(), Color32::BLACK, 0.45));
+        p.tile_stroke(pill, radius, Stroke::new(1.2, theme::fg_4()), egui::StrokeKind::Inside);
     }
     widgets::icon(p, pill.center(), icons::POWER, pill.height() * 0.78, if on { look::on_accent() } else { theme::fg_4() });
 }
@@ -1916,7 +2599,11 @@ pub fn sheet_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
     let mut items = sheet_page_items(sheet, facts);
     if let Some((top, track, _)) = scroll_bar(sheet, facts) {
         // Public Avatars' list is its left part: its bar between it and the side pane.
-        let x = if sheet == Sheet::PublicAvatars { public_avatars_sheet::BAR_X } else { 1024.0 - SCROLL_BAR_GRAB };
+        let x = match sheet {
+            Sheet::PublicAvatars => public_avatars_sheet::BAR_X,
+            Sheet::Social => social_sheet::scroll_span(facts).3,
+            _ => 1024.0 - SCROLL_BAR_GRAB,
+        };
         items.push(Item { action: Action::ScrollBar, rect: r(x, top, SCROLL_BAR_GRAB, track), look: Look::ScrollBar });
     }
     items
@@ -1938,9 +2625,11 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             // One grid for both their rows: four columns on a screen, a short last row ending where its tiles do, so every edge stays on the grid (round 18's judges:
             // three tiles under four, no column lining up). None takes two columns: an accessory would then be larger than a main feature. A headset's many: two
             // even rows.
-            // More than twelve (Translation made a headset's thirteen): three rows, so each keeps the width its words need.
-            let per_row = if small.len() <= 8 { 4 } else if small.len() <= 12 { small.len().div_ceil(2) } else { small.len().div_ceil(3) };
-            let small_rows = small.len().div_ceil(per_row) as f32;
+            // Social is a live tile two columns wide down all their rows (batch 1202: its friends' faces want the room); the accessories fill
+            // the columns after it, two rows of them, three past eight (a headset's nine: each keeps the width its words need in every language).
+            let small_rows_n = if small.len() <= 8 { 2 } else { 3 };
+            let per_row = small.len().div_ceil(small_rows_n).max(1);
+            let small_rows = small_rows_n as f32;
             let small_gap = 8.0;
             let small_h = (576.0 - y0 * 2.0 - gap * 2.0 - first_h - second_h - gap - (small_rows - 1.0) * small_gap) / small_rows;
             // Worlds in 3D largest, then what people come for; what plays with all its controls, there, with no page of its own.
@@ -1958,16 +2647,20 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             let playing = r(x0, row2, first_w + gap + tube_w, second_h);
             out.push(Item { action: Action::Idle, rect: playing, look: Look::NowPlaying });
             out.extend(now_playing_controls(playing, facts));
-            out.push(hero(Action::Pictures, r(playing.right() + gap, row2, rest_w, second_h), icons::IMAGES, tr("Pictures"), tr("Your pictures and 3D captures"), false));
+            out.push(hero(Action::Pictures, r(playing.right() + gap, row2, rest_w, second_h), icons::IMAGES, tr(MEDIA), tr("Your pictures and 3D captures"), false));
             let top = row2 + second_h + gap;
-            let w = (width - small_gap * (per_row as f32 - 1.0)) / per_row as f32;
+            let columns = per_row + 2;
+            let w = (width - small_gap * (columns as f32 - 1.0)) / columns as f32;
+            let social = r(x0, top, w * 2.0 + small_gap, small_h * small_rows + small_gap * (small_rows - 1.0));
+            out.extend(social_sheet::tile_items(social, facts));
+            let x1 = social.right() + small_gap;
             for (i, row) in small.chunks(per_row).enumerate() {
                 let y = top + i as f32 * (small_h + small_gap);
                 for (c, (action, icon, label)) in row.iter().enumerate() {
-                    out.push(Item { action: *action, rect: r(x0 + c as f32 * (w + small_gap), y, w, small_h), look: Look::Small { icon, label, tint: tool_tint(*action) } });
+                    out.push(Item { action: *action, rect: r(x1 + c as f32 * (w + small_gap), y, w, small_h), look: Look::Small { icon, label, tint: tool_tint(*action) } });
                 }
             }
-            with_assistant_switch(out, facts)
+            out
         }
         Sheet::Results => {
             let (columns, width, height, top) = video_grid();
@@ -1989,42 +2682,6 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             // History before what was searched, where YouTube's search has it beside its field (REQUEST19 2).
             out.push(Item { action: Action::VideoHistory, rect: history_sheet::RESULTS_BUTTON, look: Look::HistoryButton });
             out.push(Item { action: Action::ResultsBack, rect: r(history_sheet::RESULTS_BUTTON.right() + 8.0, 8.0, 448.0, 44.0), look: Look::Back });
-            out
-        }
-        Sheet::Talk => {
-            let mut out = vec![Item { action: Action::TalkToggle, rect: r(24.0, 60.0, 320.0, 460.0), look: Look::TalkButton }];
-            if !facts.talk_lines.is_empty() {
-                out.push(Item { action: Action::NewConversation, rect: r(1024.0 - 24.0 - 170.0, 10.0, 170.0, 40.0), look: Look::NewTalk });
-            }
-            // What N4N0 did, a press away from the conversation (REQUEST20 6).
-            if !facts.talk_log.is_empty() {
-                let right = if facts.talk_lines.is_empty() { 1024.0 - 24.0 } else { 1024.0 - 24.0 - 170.0 - 10.0 };
-                out.push(Item { action: Action::TalkActions, rect: r(right - 160.0, 10.0, 160.0, 40.0), look: Look::TalkActions });
-            }
-            // Its question, answered with a press as well as by voice.
-            if facts.talk_question.is_some() && facts.talk_question_id.is_some() {
-                let card = talk_question_card(facts);
-                out.push(Item { action: Action::AskAnswer(true), rect: r(card.right() - 16.0 - 170.0, card.bottom() - 14.0 - 44.0, 170.0, 44.0), look: Look::AskAnswer(true) });
-                out.push(Item { action: Action::AskAnswer(false), rect: r(card.right() - 16.0 - 170.0 - 12.0 - 170.0, card.bottom() - 14.0 - 44.0, 170.0, 44.0), look: Look::AskAnswer(false) });
-            }
-            if let Some((_, _, can)) = talk_retry(facts) {
-                let action = if *can { Action::RetryTurn } else { Action::Idle };
-                out.push(Item { action, rect: talk_retry_rect(facts), look: Look::RetryTurn });
-            }
-            // The buttons of the cards under the answers, where they show (the conversation scrolls; the log has none).
-            if !facts.talk_actions {
-                let mut y = TALK_TOP - facts.gallery_scroll;
-                for i in 0..facts.talk_lines.len() {
-                    for (j, cited) in talk_cards(facts, i).iter().enumerate() {
-                        let card = talk_card_rect(facts, i, j, y);
-                        let button = Rect::from_center_size(pos2(card.right() - 12.0 - TALK_CARD_BUTTON.x / 2.0, card.center().y), TALK_CARD_BUTTON);
-                        if talk_card_act(cited, facts).is_some() && button.top() >= TALK_TOP && button.bottom() <= talk_bottom(facts) {
-                            out.push(Item { action: Action::TalkCard(i, j), rect: button, look: Look::TalkCard(i, j) });
-                        }
-                    }
-                    y += talk_entry_height(facts, i);
-                }
-            }
             out
         }
         Sheet::Instances => {
@@ -2063,6 +2720,10 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 if visit.star != VisitStar::None && top >= VISIT_HEAD {
                     out.push(Item { action: Action::Favorite(i), rect: r(left - 8.0 - VISIT_STAR, top + 2.0, VISIT_STAR, 46.0), look: Look::VisitStar(i) });
                 }
+            }
+            // A star's list over the rows, last: hit first.
+            if let Some(star) = facts.favorite_choosing.and_then(|i| out.iter().find(|it| it.action == Action::Favorite(i)).map(|it| it.rect)) {
+                out.extend(favorite_items(facts, star));
             }
             out
         }
@@ -2104,14 +2765,19 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 }
             }
             // The 3D picture under the laser: its own buttons, over its tile, before the person moves on (batch 1201 B). Only those
-            // whole in view, under the toolbar.
-            if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| rects.get(n).map(|r| (n, r.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll))))) {
-                let acts = tile_acts(facts, n);
-                for (act, at) in acts.iter().zip(tile_act_rects(rect, acts.len())) {
-                    if at.top() >= GALLERY_TOP && at.bottom() <= 576.0 {
-                        out.push(Item { action: Action::Tile(n, *act), rect: at, look: Look::TileAct(n, *act) });
+            // whole in view, under the toolbar. Suppressed while picking a picture to send from Social.
+            if !facts.social_picking {
+                if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| rects.get(n).map(|r| (n, r.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll))))) {
+                    let acts = tile_acts(facts, n);
+                    for (act, at) in acts.iter().zip(tile_act_rects(rect, acts.len())) {
+                        if at.top() >= GALLERY_TOP && at.bottom() <= 576.0 {
+                            out.push(Item { action: Action::Tile(n, *act), rect: at, look: Look::TileAct(n, *act) });
+                        }
                     }
                 }
+            }
+            if facts.social_picking {
+                return out;
             }
             // Without the kit, not two buttons that refuse (all four round 10 judges): one line saying where to add it, and a button there.
             // One place's captures, opened from their tile: their name and how many over them, and the way back to all of them (round 12's judges found only the band said it).
@@ -2147,6 +2813,9 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),
         Sheet::PublicAvatars => public_avatars_sheet::items(facts),
         Sheet::Social => social_sheet::items(facts),
+        Sheet::ServiceStatus => status_sheet::items(facts),
+        Sheet::FreeSpace => free_space_sheet::items(facts),
+        Sheet::Footprint => footprint_sheet::items(facts),
         Sheet::Menu | Sheet::Worlds => Vec::new(),
     }
 }
@@ -2236,6 +2905,18 @@ pub fn in_ramp(pixels: &mut [u8], width: u32, changed: [u32; 4], ramp: &[[u8; 3]
     }
 }
 
+/// Consumes the frame's preserved-colour rectangles and returns `(ramp, keep_rects)` for the GPU post-pass
+/// when Retro look is active (`None` in Modern look, still draining the thread-local lists).
+#[cfg(windows)]
+pub(super) fn take_finish_for_gpu() -> Option<(std::sync::Arc<Vec<[u8; 3]>>, Vec<Rect>)> {
+    let pictures = PICTURES.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    let colours = COLOURS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    let (ramp, keep_pics) = captured_finish_style()?;
+    let mut rects = if keep_pics { pictures } else { Vec::new() };
+    rects.extend(colours);
+    Some((ramp, rects))
+}
+
 /// What the look chosen does to what was just painted: `out` holds it from `from`. With the retro look, in its one colour, but for its pictures if they keep theirs.
 pub fn finish_picture(out: &mut [u8], from: &[u8], px: [u32; 2], zoom: f32, changed: [u32; 4]) {
     let pictures = PICTURES.with(|l| std::mem::take(&mut *l.borrow_mut()));
@@ -2296,6 +2977,7 @@ pub(crate) fn with_render_style<T>(settings: OrbitSettings, draw: impl FnOnce() 
 
 /// Takes what is chosen in Settings as how the parts look from now on.
 pub fn set_style(o: &OrbitSettings) {
+    super::ground::set_best(o.rendering == orbiters_core::settings::MenuRendering::BestLook);
     let retro = o.theme == MenuLook::Retro;
     look::choose(o.accent, retro, !o.retro_pictures);
     let finish = retro.then(|| (std::sync::Arc::new(retro_ramp(o.retro_color)), o.retro_pictures));
@@ -2366,16 +3048,19 @@ pub fn videos_shown(scroll: f32) -> std::ops::Range<usize> {
 }
 
 /// Where the conversation is on the talking sheet, and how wide.
-const TALK_LEFT: f32 = 368.0;
-const TALK_TOP: f32 = 60.0;
-const TALK_WIDTH: f32 = 1024.0 - TALK_LEFT - 24.0;
+// N4N0's conversation in Social's right pane (batch 1202), above its composer.
+const TALK_LEFT: f32 = 344.0;
+const TALK_TOP: f32 = 74.0;
+const TALK_WIDTH: f32 = 1012.0 - TALK_LEFT - 26.0;
+/// Where it ends: the composer's bar is under it.
+pub(super) const TALK_FOOT: f32 = 498.0;
 /// The "doing" line above where Ask N4N0's page ends (REQUEST20 6).
 const TALK_DOING_HEIGHT: f32 = 40.0;
 /// A row of the action log.
 const TALK_LOG_ROW: f32 = 64.0;
 
 /// The most room the words of a question have on Ask N4N0's page, its head (48) and its foot with Yes and No (72) aside.
-const TALK_QUESTION_ROOM: f32 = 576.0 - 12.0 - TALK_TOP - 48.0 - 72.0;
+const TALK_QUESTION_ROOM: f32 = TALK_FOOT - 4.0 - TALK_TOP - 48.0 - 72.0;
 /// The fonts a question is written in, and a line's height in each: the first it fits in.
 const TALK_QUESTION_FONTS: [(f32, f32); 3] = [(17.0, 23.0), (14.0, 19.0), (12.0, 16.5)];
 
@@ -2436,7 +3121,7 @@ pub fn talk_question_fits(question: &str) -> bool {
 fn talk_question_card(facts: &Facts) -> Rect {
     let words = facts.talk_question.as_deref().map_or(23.0, |q| talk_question_font(q).map_or(TALK_QUESTION_ROOM, |(_, h)| h));
     let height = 48.0 + words + 72.0;
-    Rect::from_min_size(pos2(TALK_LEFT, 576.0 - 12.0 - height), vec2(TALK_WIDTH, height))
+    Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - 4.0 - height), vec2(TALK_WIDTH, height))
 }
 
 /// Retry at the foot of Ask N4N0's page: its failure has its line above.
@@ -2449,19 +3134,79 @@ fn talk_retry(facts: &Facts) -> Option<&(u64, String, bool)> {
 }
 
 fn talk_retry_rect(_facts: &Facts) -> Rect {
-    Rect::from_min_size(pos2(TALK_LEFT, 576.0 - 8.0 - TALK_RETRY_HEIGHT), vec2(TALK_RETRY_WIDTH, TALK_RETRY_HEIGHT))
+    Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - TALK_RETRY_HEIGHT), vec2(TALK_RETRY_WIDTH, TALK_RETRY_HEIGHT))
 }
 
-/// Where the conversation (or the log) ends: above the question, or the line of what is being done.
-fn talk_bottom(facts: &Facts) -> f32 {
+/// Where the conversation (or the log) ends: above the question, or the line of what is being done, over the composer.
+pub(super) fn talk_bottom(facts: &Facts) -> f32 {
     if facts.talk_question.is_some() {
         talk_question_card(facts).top() - 8.0
     } else if facts.talk_doing.is_some() {
-        576.0 - 8.0 - TALK_DOING_HEIGHT
+        TALK_FOOT - TALK_DOING_HEIGHT - 8.0
     } else if talk_retry(facts).is_some() {
         talk_retry_rect(facts).top() - 8.0
+    } else if facts.social.selected.is_some() {
+        // The row of the line pressed (Copy, Report…) over the composer.
+        TALK_FOOT - 50.0
     } else {
-        576.0
+        TALK_FOOT
+    }
+}
+
+/// What a line's report came to (`pages::message_actions`), under it: its height there.
+fn talk_ack_height(facts: &Facts, i: usize) -> f32 {
+    if facts.social.answer_acks.get(i).is_some_and(|a| a.is_some()) { 16.0 } else { 0.0 }
+}
+
+/// What N4N0's conversation in Social lays of the old Ask page (batch 1202: Enzo, "Merge the old assistant chat page of the overlay with
+/// the new assistant chat section in the socials page"): its question's Yes and No, Retry for a failed turn, and the buttons of the cards
+/// under the answers where they show (the conversation scrolls with [`social_sheet::talk_offset`]; the log has none). Its large
+/// microphone is the composer's, New conversation and Actions are in the conversation's head ([`social_sheet`]).
+pub(super) fn talk_items(facts: &Facts) -> Vec<Item> {
+    let mut out = Vec::new();
+    // Its question, answered with a press as well as by voice.
+    if facts.talk_question.is_some() && facts.talk_question_id.is_some() {
+        let card = talk_question_card(facts);
+        out.push(Item { action: Action::AskAnswer(true), rect: r(card.right() - 16.0 - 170.0, card.bottom() - 14.0 - 44.0, 170.0, 44.0), look: Look::AskAnswer(true) });
+        out.push(Item { action: Action::AskAnswer(false), rect: r(card.right() - 16.0 - 170.0 - 12.0 - 170.0, card.bottom() - 14.0 - 44.0, 170.0, 44.0), look: Look::AskAnswer(false) });
+    }
+    if let Some((_, _, can)) = talk_retry(facts) {
+        let action = if *can { Action::RetryTurn } else { Action::Idle };
+        out.push(Item { action, rect: talk_retry_rect(facts), look: Look::RetryTurn });
+    }
+    if !facts.talk_actions {
+        let mut y = TALK_TOP - social_sheet::talk_offset(facts);
+        // A line pressed is selected (Copy, Report… for an answer): its row, under its cards' buttons.
+        let area = Rect::from_min_max(pos2(TALK_LEFT, TALK_TOP), pos2(TALK_LEFT + TALK_WIDTH, talk_bottom(facts)));
+        let mut rows_y = y;
+        for i in 0..facts.talk_lines.len() {
+            let text = facts.talk_lines.get(i).map_or("", |(_, t)| t.as_str());
+            let row = Rect::from_min_size(pos2(TALK_LEFT, rows_y), vec2(TALK_WIDTH, talk_line_height(text) - 10.0)).intersect(area);
+            if row.height() >= 24.0 {
+                out.push(Item { action: Action::SocialSelect(SocialSel::Answer(i)), rect: row, look: Look::SocialBubble(i) });
+            }
+            rows_y += talk_entry_height(facts, i);
+        }
+        for i in 0..facts.talk_lines.len() {
+            for (j, cited) in talk_cards(facts, i).iter().enumerate() {
+                let card = talk_card_rect(facts, i, j, y);
+                let button = Rect::from_center_size(pos2(card.right() - 12.0 - TALK_CARD_BUTTON.x / 2.0, card.center().y), TALK_CARD_BUTTON);
+                if talk_card_act(cited, facts).is_some() && button.top() >= TALK_TOP && button.bottom() <= talk_bottom(facts) {
+                    out.push(Item { action: Action::TalkCard(i, j), rect: button, look: Look::TalkCard(i, j) });
+                }
+            }
+            y += talk_entry_height(facts, i);
+        }
+    }
+    out
+}
+
+/// How far N4N0's conversation scrolls: the conversation with its cards and what is being heard, or the log of what it did.
+pub(super) fn n4n0_talk_max(facts: &Facts) -> f32 {
+    if facts.talk_actions {
+        (TALK_TOP + facts.talk_log.len() as f32 * (TALK_LOG_ROW + 8.0) + 8.0 - talk_bottom(facts)).max(0.0)
+    } else {
+        (TALK_TOP + (0..facts.talk_lines.len()).map(|i| talk_entry_height(facts, i)).sum::<f32>() + facts.talk_heard.as_deref().map_or(0.0, talk_line_height) + 8.0 - talk_bottom(facts)).max(0.0)
     }
 }
 
@@ -2490,13 +3235,13 @@ fn talk_cards(facts: &Facts, i: usize) -> &[orbiters_n4n0::cited::Cited] {
 
 fn talk_entry_height(facts: &Facts, i: usize) -> f32 {
     let text = facts.talk_lines.get(i).map_or("", |(_, t)| t.as_str());
-    talk_line_height(text) + talk_cards(facts, i).len() as f32 * (TALK_CARD_H + TALK_CARD_GAP)
+    talk_line_height(text) + talk_ack_height(facts, i) + talk_cards(facts, i).len() as f32 * (TALK_CARD_H + TALK_CARD_GAP)
 }
 
 /// The card `j` under line `i` that starts at `y` (its bubble's top).
 fn talk_card_rect(facts: &Facts, i: usize, j: usize, y: f32) -> Rect {
     let text = facts.talk_lines.get(i).map_or("", |(_, t)| t.as_str());
-    let top = y + talk_line_height(text) - 6.0 + j as f32 * (TALK_CARD_H + TALK_CARD_GAP);
+    let top = y + talk_line_height(text) + talk_ack_height(facts, i) - 6.0 + j as f32 * (TALK_CARD_H + TALK_CARD_GAP);
     Rect::from_min_size(pos2(TALK_LEFT, top), vec2(TALK_WIDTH * 0.86, TALK_CARD_H))
 }
 
@@ -2510,6 +3255,97 @@ fn talk_line_height(text: &str) -> f32 {
 /// The Instances sheet's rows.
 /// What stays over the rows as they scroll: one line on what they offer, and over their columns what those are.
 const VISIT_HEAD: f32 = 40.0;
+/// A star's list (batch 1206): as wide as this, a row this high for each favorite list, a gap between them, its head over them.
+const FAVORITE_W: f32 = 360.0;
+const FAVORITE_ROW: f32 = 48.0;
+const FAVORITE_GAP: f32 = 6.0;
+const FAVORITE_HEAD: f32 = 44.0;
+const FAVORITE_PAD: f32 = 12.0;
+
+/// The list a star at `star` opened (batch 1206): the page under it dimmed and pressed to close it, then its card beside the star, under it or over
+/// it where it fits, with the person's favorite lists (a full one dim, saying so) or, for a world in the favorites, the way out. Never a scroll: the rows
+/// get lower when they are many, as VRChat gives at most a few lists.
+pub fn favorite_items(facts: &Facts, star: Rect) -> Vec<Item> {
+    let Some(visit) = facts.favorite_choosing.and_then(|i| facts.worlds_visited.get(i)) else { return Vec::new() };
+    let rows = match visit.star {
+        VisitStar::On(_) => 1,
+        _ => facts.favorite_lists.len().max(1),
+    };
+    let room = 576.0 - VISIT_HEAD - 16.0 - FAVORITE_HEAD - FAVORITE_PAD * 2.0;
+    let row = ((room + FAVORITE_GAP) / rows as f32 - FAVORITE_GAP).min(FAVORITE_ROW);
+    let high = FAVORITE_HEAD + FAVORITE_PAD * 2.0 + rows as f32 * (row + FAVORITE_GAP) - FAVORITE_GAP;
+    let left = (star.right() - FAVORITE_W).clamp(24.0, 1024.0 - 24.0 - FAVORITE_W);
+    let below = star.bottom() + 8.0;
+    let top = if below + high <= 576.0 - 8.0 { below } else { (star.top() - 8.0 - high).max(VISIT_HEAD + 8.0) };
+    let card = r(left, top, FAVORITE_W, high);
+    let mut out = vec![
+        Item { action: Action::FavoriteAway, rect: r(0.0, VISIT_HEAD, 1024.0, 576.0 - VISIT_HEAD), look: Look::FavoriteVeil },
+        Item { action: Action::Idle, rect: card, look: Look::FavoriteCard },
+    ];
+    let first = top + FAVORITE_PAD + FAVORITE_HEAD;
+    let at = |n: usize| r(left + FAVORITE_PAD, first + n as f32 * (row + FAVORITE_GAP), FAVORITE_W - FAVORITE_PAD * 2.0, row);
+    match visit.star {
+        VisitStar::On(_) => out.push(Item { action: Action::FavoriteRemove, rect: at(0), look: Look::FavoriteRemove }),
+        _ => out.extend((0..facts.favorite_lists.len()).map(|n| Item { action: Action::FavoriteList(n), rect: at(n), look: Look::FavoriteList(n) })),
+    }
+    out
+}
+
+/// A star's list's parts ([`favorite_items`]).
+fn paint_favorite(p: &Painter, look: Look, rect: Rect, facts: &Facts, hovered: bool, pressed: bool) {
+    let visit = facts.favorite_choosing.and_then(|i| facts.worlds_visited.get(i));
+    match look {
+        Look::FavoriteVeil => {
+            p.rect_filled(rect, 0.0, Color32::from_black_alpha(110));
+        }
+        Look::FavoriteCard => {
+            // On the page, of the page's own ground: no frame, a shadow under it.
+            let radius = look::radius(18.0);
+            p.tile_filled(rect.translate(vec2(0.0, 6.0)).expand(2.0), radius, Color32::from_black_alpha(70));
+            p.tile_filled(rect, radius, look::opaque());
+            let font = look::font(16.5, weight::SEMIBOLD);
+            let title = match visit.map(|v| &v.star) {
+                Some(VisitStar::On(list)) => tr!("In your favorites: {list}", list = list),
+                _ => tr("Add to a favorite list").to_string(),
+            };
+            let at = pos2(rect.left() + FAVORITE_PAD + 30.0, rect.top() + FAVORITE_PAD + FAVORITE_HEAD / 2.0 - 2.0);
+            widgets::icon_fill(p, pos2(rect.left() + FAVORITE_PAD + 11.0, at.y), icons::STAR, 20.0, theme::WARN);
+            p.text(at, Align2::LEFT_CENTER, fit(p, &title, &font, rect.width() - FAVORITE_PAD * 2.0 - 30.0), font, look::label());
+            if facts.favorite_lists.is_empty() && !matches!(visit.map(|v| &v.star), Some(VisitStar::On(_))) {
+                let font = look::font(14.0, weight::MEDIUM);
+                let words = tr(crate::controller::world_favorites::NO_GROUP);
+                p.text(pos2(rect.left() + FAVORITE_PAD, rect.top() + FAVORITE_PAD + FAVORITE_HEAD + 24.0), Align2::LEFT_CENTER, fit(p, words, &font, rect.width() - FAVORITE_PAD * 2.0), font, look::muted());
+            }
+        }
+        Look::FavoriteList(n) => {
+            let Some(list) = facts.favorite_lists.get(n) else { return };
+            let full = list.full();
+            let radius = look::radius(rect.height() / 2.0);
+            let fill = if full { theme::alpha(look::tile(), 0.55) } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
+            p.tile_filled(rect, radius, fill);
+            if hovered && !full {
+                p.tile_stroke(rect, radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Inside);
+            }
+            let ink = if full { theme::alpha(look::muted(), 0.6) } else { look::label() };
+            let count = if full { tr_ctx("favorite list", "Full").to_string() } else { format!("{} / {}", list.held, orbiters_core::vrchat_api::WORLD_GROUP_MOST) };
+            let small = look::font(14.0, weight::MEDIUM);
+            let count_w = measure(&count, &small);
+            p.text(pos2(rect.right() - 18.0, rect.center().y), Align2::RIGHT_CENTER, &count, small, if full { ink } else { look::muted() });
+            let font = look::font(16.0, weight::SEMIBOLD);
+            p.text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, fit(p, &list.name, &font, rect.width() - 54.0 - count_w), font, ink);
+        }
+        Look::FavoriteRemove => {
+            let radius = look::radius(rect.height() / 2.0);
+            p.tile_filled(rect, radius, if pressed { theme::alpha(theme::DANGER, 0.45) } else if hovered { theme::alpha(theme::DANGER, 0.30) } else { look::tile() });
+            let font = look::font(16.0, weight::SEMIBOLD);
+            let list = match visit.map(|v| &v.star) { Some(VisitStar::On(list)) => list.clone(), _ => String::new() };
+            let words = tr!("Remove from {list}", list = list);
+            widgets::icon(p, pos2(rect.left() + 24.0, rect.center().y), icons::X, 18.0, look::label());
+            p.text(pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, fit(p, &words, &font, rect.width() - 60.0), font, look::label());
+        }
+        _ => {}
+    }
+}
 /// A world's star on the Instances sheet: as wide as it is tall, a laser's size.
 const VISIT_STAR: f32 = 50.0;
 /// Connect VRChat at the end of Previous instances' head.
@@ -2527,10 +3363,11 @@ pub fn visits_shown(scroll: f32) -> std::ops::Range<usize> {
 /// Where a list comes to rest near `to`, its first row whole: a row's top, or its very end.
 pub fn snap_scroll(sheet: Sheet, facts: &Facts, to: f32) -> f32 {
     let max = max_scroll(sheet, facts);
+    // (every page's list's rule, Worlds' own too: [`crate::overlay::list_scroll::rest_on`])
+    let nearest = |tops: &mut dyn Iterator<Item = f32>| crate::overlay::list_scroll::rest_on(to, max, tops);
     if to >= max - 1.0 {
         return max.max(0.0);
     }
-    let nearest = |tops: &mut dyn Iterator<Item = f32>| tops.map(|t| t.min(max)).min_by(|a, b| (a - to).abs().total_cmp(&(b - to).abs())).unwrap_or(to);
     match sheet {
         Sheet::Pictures => nearest(&mut gallery_rects(facts).0.iter().map(|r| r.top())),
         Sheet::Instances => nearest(&mut (0..facts.worlds_visited.len()).map(|i| i as f32 * (VISIT_HEIGHT + VISIT_GAP))),
@@ -2541,6 +3378,7 @@ pub fn snap_scroll(sheet: Sheet, facts: &Facts, to: f32) -> f32 {
         Sheet::VideoHistory => nearest(&mut history_sheet::row_tops(facts)),
         Sheet::AvatarGun => nearest(&mut avatar_gun_sheet::row_tops(&facts.avatar_gun).into_iter()),
         Sheet::PublicAvatars => nearest(&mut public_avatars_sheet::row_tops(&facts.public_avatars).into_iter()),
+        Sheet::FreeSpace => nearest(&mut free_space_sheet::row_tops(facts).into_iter()),
         _ => to,
     }
 }
@@ -2559,15 +3397,15 @@ pub fn max_scroll(sheet: Sheet, facts: &Facts) -> f32 {
         Sheet::VideoHistory => history_sheet::max_scroll(facts),
         Sheet::AvatarGun => avatar_gun_sheet::max_scroll(&facts.avatar_gun),
         Sheet::PublicAvatars => public_avatars_sheet::max_scroll(&facts.public_avatars),
-        Sheet::Talk if facts.talk_actions => (TALK_TOP + facts.talk_log.len() as f32 * (TALK_LOG_ROW + 8.0) + 8.0 - talk_bottom(facts)).max(0.0),
-        Sheet::Talk => (TALK_TOP + (0..facts.talk_lines.len()).map(|i| talk_entry_height(facts, i)).sum::<f32>() + facts.talk_heard.as_deref().map_or(0.0, talk_line_height) + 8.0 - talk_bottom(facts)).max(0.0),
+        Sheet::Social => social_sheet::scroll_span(facts).0,
+        Sheet::FreeSpace => free_space_sheet::max_scroll(facts),
         _ => 0.0,
     }
 }
 
 /// Whether a sheet's list scrolls by [`Facts::gallery_scroll`] (whether or not it is long enough to): what a trackpad stretches past its ends.
 pub fn scrolls(sheet: Sheet) -> bool {
-    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::Talk)
+    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::Social | Sheet::FreeSpace)
 }
 
 /// How long a sheet's list shows, in its page's units: what its give past an end is measured against (Apple's rubber band: the view's length).
@@ -2579,16 +3417,25 @@ pub fn list_length(sheet: Sheet, facts: &Facts) -> f32 {
         Sheet::VideoHistory => history_sheet::TOP,
         Sheet::AvatarGun => avatar_gun_sheet::TOP,
         Sheet::PublicAvatars => public_avatars_sheet::TOP,
-        Sheet::Talk => TALK_TOP,
+        Sheet::Social => return social_sheet::scroll_span(facts).2.max(100.0),
+        Sheet::FreeSpace => return (free_space_sheet::BODY_BOTTOM - free_space_sheet::BODY_TOP).max(100.0),
         _ => 0.0,
     };
-    let bottom = if sheet == Sheet::Talk { talk_bottom(facts) } else { 576.0 };
-    (bottom - top).max(100.0)
+    (576.0 - top).max(100.0)
 }
 
 /// The scroll bar of a sheet's list, when it has one: where its track starts, how long it is, how long its knob is.
 pub fn scroll_bar(sheet: Sheet, facts: &Facts) -> Option<(f32, f32, f32)> {
     let max = max_scroll(sheet, facts);
+    if sheet == Sheet::Social {
+        let (_, top, track, _) = social_sheet::scroll_span(facts);
+        return (max > 0.0).then(|| (top, track, (track * track / (track + max)).max(48.0)));
+    }
+    if sheet == Sheet::FreeSpace {
+        let top = free_space_sheet::BODY_TOP;
+        let track = free_space_sheet::BODY_BOTTOM - top;
+        return (max > 0.0).then(|| (top, track, (track * track / (track + max)).max(48.0)));
+    }
     (max > 0.0).then(|| {
         let top = match sheet {
             Sheet::Pictures => GALLERY_TOP,
@@ -2596,7 +3443,6 @@ pub fn scroll_bar(sheet: Sheet, facts: &Facts) -> Option<(f32, f32, f32)> {
             Sheet::VideoHistory => history_sheet::TOP,
             Sheet::AvatarGun => avatar_gun_sheet::TOP,
             Sheet::PublicAvatars => public_avatars_sheet::TOP,
-            Sheet::Talk => TALK_TOP,
             _ => 8.0,
         };
         let track = 576.0 - top - 8.0;
@@ -2611,8 +3457,19 @@ pub fn scroll_from_bar(sheet: Sheet, facts: &Facts, y: f32) -> f32 {
 
 /// Whether a press on this is the start of a drag as much as a press: what lies in a list that scrolls. It only acts if let go without moving.
 pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
-    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars)
-        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_))
+    (sheet == Sheet::Social
+        && matches!(
+            look,
+            Look::SocialRow(_)
+                | Look::SocialPerson(_)
+                | Look::SocialBubble(_)
+                | Look::SocialHeatmapCollapse
+                | Look::SocialHeatmapPeriod(_)
+                | Look::SocialPlayTile(_)
+                | Look::SocialPlayDismiss(_)
+        ))
+        || matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::FreeSpace)
+        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_) | Look::FreeSpaceRow(_) | Look::FreeSpaceCapturesToggle | Look::FreeSpaceAge(_) | Look::FreeSpaceCapture(_) | Look::FreeSpaceFolder(_))
 }
 
 /// Where what plays's timeline lies on its panel, tall enough for a laser to find.
@@ -2710,9 +3567,10 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
     let line = match action {
         Action::Talk if facts.n4n0 && facts.assistant_off => tr("Assistant off: nothing listens"),
         Action::Talk => tr("Your assistant, by voice"),
-        Action::Page(Target::States) => tr("Your avatar's looks, in one go"),
+        Action::Page(Target::States) => tr("Your avatar's state and pose"),
         Action::Page(Target::Light) => tr("N4N0 as a light that follows you"),
-        Action::FastWalk if facts.fast_walk => return None,
+        // On: lit, and it says how to turn it off (batch 1203: a friend could not tell it was on, nor how to stop it).
+        Action::FastWalk if facts.fast_walk => tr("On: press to turn it off"),
         Action::FastWalk => tr("Walk faster than VRChat lets you."),
         Action::Page(Target::Tracking) => tr("Steadier headset and trackers"),
         Action::Page(Target::Call) if facts.calls_soon => tr(orbiters_n4n0_core::menu::CALLS_SOON),
@@ -2726,8 +3584,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::Social => tr(social_sheet::TILE_LINE),
         Action::Translate => tr("Signs and chat in your language"),
         Action::Settings => tr("These menus' look and sound"),
-        Action::OpenApp => tr("The full app, on your computer."),
-        Action::CleanCache | Action::QuitAll => return corner_tile_line(action, facts),
+        Action::QuitAll => return corner_tile_line(action, facts),
         _ => return None,
     };
     Some(line.to_string())
@@ -2738,7 +3595,8 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
 pub fn corner_tile_name(action: Action, label: &str, facts: &Facts) -> String {
     let c = &facts.corner;
     match action {
-        Action::CleanCache | Action::QuitAll if c.armed == Some(action) => tr_ctx("tile", "Press again").to_string(),
+        Action::QuitAll if c.armed == Some(action) => tr_ctx("tile", "Press again").to_string(),
+        Action::QuitAll if c.quit == crate::controller::quit_all::State::Starting => tr("Quitting VR…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
         _ => label.to_string(),
@@ -2750,15 +3608,8 @@ pub fn corner_tile_line(action: Action, facts: &Facts) -> Option<String> {
     let c = &facts.corner;
     let armed = c.armed == Some(action);
     let line = match action {
-        Action::CleanCache if c.cache_busy => tr("Measuring or cleaning…").to_string(),
-        Action::CleanCache if c.vrchat_running => tr("Close VRChat first: it uses its cache").to_string(),
-        Action::CleanCache if armed => tr!("Press again to clean {size}", size = crate::controller::vrchat_cache::bytes_said(c.cache_total.unwrap_or(0))),
-        Action::CleanCache => match (&c.cache_said, c.cache_total) {
-            (Some(said), _) => said.clone(),
-            (None, Some(total)) => tr!("{size} of worlds, avatars and pictures", size = crate::controller::vrchat_cache::bytes_said(total)),
-            (None, None) => tr("Frees what VRChat downloaded").to_string(),
-        },
         Action::QuitAll => match c.quit {
+            crate::controller::quit_all::State::Starting => tr("Press to cancel").to_string(),
             crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
             crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
             _ if armed => tr("Press again: VRChat, then SteamVR, close").to_string(),
@@ -2862,7 +3713,8 @@ fn now_playing_controls(panel: Rect, facts: &Facts) -> Vec<Item> {
 /// next to each other differ.
 fn tool_tint(action: Action) -> Color32 {
     match action {
-        Action::Worlds | Action::Talk | Action::FastWalk => look::accent(),
+        // Their own green, whatever accent was chosen in Settings (batch 1213: Worlds in 3D and Fast walk turned the accent's colour, as if chosen).
+        Action::Worlds | Action::Talk | Action::FastWalk => theme::OK,
         Action::Page(Target::Instances) | Action::Page(Target::Call) | Action::Page(Target::Tracking) => theme::BLUE,
         Action::Page(Target::YouTube) | Action::Page(Target::WorldFeedback) => theme::DANGER,
         Action::Page(Target::Music) => theme::VIOLET,
@@ -2871,7 +3723,11 @@ fn tool_tint(action: Action) -> Color32 {
         Action::Page(Target::States) => theme::PURPLE,
         Action::Page(Target::Light) | Action::Page(Target::Suggest) => theme::WARN,
         Action::QuitAll => theme::DANGER,
-        Action::CleanCache => theme::BLUE,
+        Action::Social => theme::INDIGO,
+        // The accessories have colours of their own too (batch 1208: All tools' small tiles were grey beside its cards).
+        Action::PublicAvatars => theme::PURPLE,
+        Action::Translate => theme::CYAN,
+        Action::CameraVideo => theme::REC,
         _ => theme::mark(),
     }
 }
@@ -2921,7 +3777,7 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
                 job.wrap.overflow_character = Some('\u{2026}');
                 let galley = p.layout_job(job);
                 let foot = Rect::from_min_max(pos2(tile.left(), tile.bottom() - galley.size().y - 10.0), tile.max);
-                p.rect_filled(foot, egui::CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 }, theme::black(0.62));
+                p.tile_filled(foot, egui::CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 }, theme::black(0.62));
                 p.galley(pos2(foot.left() + 9.0, foot.top() + 5.0), galley, Color32::WHITE);
             }
         }
@@ -2949,7 +3805,7 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
                 match visit.picture {
                     Some(id) => squircle_picture(p, tile, [theme::squircle(7.0); 4], id, cover_uv(tile.size()), Color32::WHITE),
                     None => {
-                        p.rect_filled(tile, look::radius(7.0), look::HEADER);
+                        p.tile_filled(tile, look::radius(7.0), look::header());
                         widgets::icon(p, tile.center(), icons::GLOBE, thumb.y * 0.6, look::muted());
                     }
                 }
@@ -2974,7 +3830,9 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
         Action::Page(Target::YouTube) => {
             // What is in this world's player, as itself where its picture is known; and at its foot where this leads, as large as a button is.
             let search = search_in(body);
-            p.rect_filled(search, look::radius(search.height() / 2.0), theme::mix(look::TILE, tool_tint(action), 0.6));
+            // The card's one action: its colour itself, its words in what reads on it.
+            let on_search = if look::retro() { look::label() } else { look::on(tool_tint(action)) };
+            p.tile_filled(search, look::radius(search.height() / 2.0), if look::retro() { theme::mix(look::tile(), tool_tint(action), 0.6) } else { tool_tint(action) });
             // Its icon and its words as one group inside the pill: where the whole of "Search YouTube" does not fit (French's "Rechercher sur YouTube" ran out of both
             // ends, IMG1), "Search" alone, as the card says YouTube over it.
             let room = search.width() - 28.0 - 24.0;
@@ -2983,8 +3841,8 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
             let (words, font) = fitted(p, words, 18.0, weight::SEMIBOLD, room, 15.5);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x;
             let left = search.center().x - (wide + 28.0) / 2.0;
-            widgets::icon(p, pos2(left + 10.0, search.center().y), icons::MAGNIFYING_GLASS, 20.0, look::label());
-            p.text(pos2(left + 28.0, search.center().y), Align2::LEFT_CENTER, words, font, look::label());
+            widgets::icon(p, pos2(left + 10.0, search.center().y), icons::MAGNIFYING_GLASS, 20.0, on_search);
+            p.text(pos2(left + 28.0, search.center().y), Align2::LEFT_CENTER, words, font, on_search);
             let room = Rect::from_min_max(body.min, pos2(body.right(), search.top() - 6.0));
             // As many lines as the room above the pill holds, by what a line measures: three of 21 ran into the pill (IMG1, "ce monde").
             let line_high = p.layout_no_wrap("Ag".to_string(), look::font(18.0, weight::SEMIBOLD), look::label()).size().y; // i18n: not shown (measures a line's height)
@@ -3057,8 +3915,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         Sheet::VideoHistory => tr("Press a video to copy its link, for the world's player.").to_string(),
         Sheet::AvatarGun => tr(avatar_gun_sheet::HOW).to_string(),
         Sheet::PublicAvatars => tr(public_avatars_sheet::HOW).to_string(),
-        Sheet::Social => tr("Press someone on the left. Write opens the keyboard.").to_string(),
-        Sheet::Talk => tr("N4N0 answers aloud and here, in the conversation.").to_string(),
+        Sheet::Social => tr("Press someone on the left, then write at the foot.").to_string(),
         Sheet::All => tr("Point at a tile to read what it does.").to_string(),
         _ => return None,
     })
@@ -3075,12 +3932,14 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),
         Some(Sheet::PublicAvatars) => tr(public_avatars_sheet::OPEN_WHY),
         Some(Sheet::Social) => tr(social_sheet::OPEN_WHY),
-        Some(Sheet::Talk) => tr("Press the button, and ask N4N0 anything."),
         Some(Sheet::Settings) => tr("How these menus lie, move, sound and look."),
         Some(Sheet::Tracking) => tr("Less jitter, a little more lag, in milliseconds."),
         Some(Sheet::Mics) => tr("Speak: the one that moves is the one hearing you."),
         Some(Sheet::Booster) => tr("Spend what helps your frames. Shows what it really gains."),
         Some(Sheet::Translate) => tr("Signs and chat in your language, where they are."),
+        Some(Sheet::ServiceStatus) => tr(status_sheet::OPEN_WHY),
+        Some(Sheet::Footprint) => tr(footprint_sheet::OPEN_WHY),
+        Some(Sheet::FreeSpace) => tr(free_space_sheet::OPEN_WHY),
         Some(Sheet::All) => tr("Everything Orbiters can do from here."),
         _ => tr("Orbiters, beside VRChat's menu."),
     }
@@ -3093,7 +3952,6 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Pictures) => (icons::IMAGES, tool_tint(Action::Pictures)),
         Some(Sheet::Instances) => (icons::CLOCK, tool_tint(Action::Page(Target::Instances))),
         Some(Sheet::Results | Sheet::VideoHistory) => (icons::YOUTUBE_LOGO, tool_tint(Action::Page(Target::YouTube))),
-        Some(Sheet::Talk) => (icons::MICROPHONE, look::label()),
         Some(Sheet::Settings) => (icons::GEAR_SIX, look::label()),
         Some(Sheet::Mics) => (icons::MICROPHONE, look::label()),
         Some(Sheet::Tracking) => (icons::VIRTUAL_REALITY, tool_tint(Action::Page(Target::Tracking))),
@@ -3102,6 +3960,9 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::PublicAvatars) => (icons::PERSON_ARMS_SPREAD, look::label()),
         Some(Sheet::Social) => (icons::CHAT_CIRCLE_TEXT, look::label()),
         Some(Sheet::Translate) => (icons::GLOBE, look::label()),
+        Some(Sheet::ServiceStatus) => (icons::CHART_LINE, crate::appearance::service_tone(facts.status.health).color()),
+        Some(Sheet::Footprint) => (icons::CPU, look::label()),
+        Some(Sheet::FreeSpace) => (icons::BROOM, theme::BLUE),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
         Some(Sheet::All) => (icons::SQUARES_FOUR, theme::INDIGO),
         Some(Sheet::Menu) if facts.sheet_title == "YouTube" => (icons::YOUTUBE_LOGO, tool_tint(Action::Page(Target::YouTube))),
@@ -3116,31 +3977,33 @@ pub fn hit(items: &[Item], p: Pos2) -> Option<usize> {
 
 /// What the caption says of what is pointed at, in words for someone who has never seen any of this: a title and what it does.
 pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
-    if let Some(said) = settings_caption(action).or_else(|| tracking_caption(action)).or_else(|| booster_caption(action)).or_else(|| translate_caption(action, facts.desktop)) {
+    if let Some(said) = settings_caption(action).or_else(|| tracking_caption(action)).or_else(|| booster_caption(action)).or_else(|| translate_caption(action, facts.desktop)).or_else(|| camera_cluster::caption(action, facts)) {
         return Some(said);
     }
     let (a, b): (String, String) = match action {
         // Said above.
         Action::Settings => return None,
+        Action::PictureTimerSet(_) | Action::PictureLengthSet(_) | Action::CameraMore | Action::CameraToolsOn(_) => return None,
         Action::ShareTo(_) => (tr(share_sheet::SHARE_TO).into(), tr(share_sheet::SHARE_TO_WHY).into()),
         Action::SharePublic(_) => (tr(share_sheet::SHARE_PUBLICLY).into(), tr(share_sheet::SHARE_PUBLICLY_WHY).into()),
+        Action::ShareWaitCancel(..) => (tr(share_sheet::CANCEL).into(), tr("It waits for its 3D view: press to call it off, nothing is sent.").into()),
         // Its question says it already.
-        Action::ShareHere(_) => return share_here::caption(action, facts.share_here.as_ref()),
-        Action::ShareConfirm(_) | Action::ShareCancelConfirm | Action::ShareDismiss(_) | Action::ShareHereYes(_) | Action::ShareHereNo | Action::ChooserPerson(_) | Action::ChooserPage(_) | Action::ChooserSend(_) | Action::ChooserClose | Action::ChooserRetry => return None,
+        Action::ShareHere(_) | Action::ShareHereYes(_) | Action::ShareHereClose(_) => return share_here::caption(action, facts.share_here.as_ref()),
+        Action::ShareConfirm(_) | Action::ShareCancelConfirm | Action::ShareDismiss(_) | Action::ShareHereNo | Action::ChooserPerson(_) | Action::ChooserPage(_) | Action::ChooserSend(_) | Action::ChooserClose | Action::ChooserRetry => return None,
         Action::Peek => (tr("Hide Orbiters").into(), tr("Reach VRChat's own menus. Nothing here closes.").into()),
         Action::Worlds => (tr("Worlds in 3D").into(), tr("Search any world. See the ones captured in 3D.").into()),
         Action::Picture(mode) if facts.no_kit => (
             if mode == PhotoMode::People { tr("3D picture of people") } else { tr("3D picture of this world") }.into(),
-            tr("Needs the capture kit: add it in Orbiters, My Avatar.").into(),
+            tr(KIT_NEEDED).into(),
         ),
-        Action::AddKit => (tr("My Avatar").into(), tr("Opens Orbiters where My Avatar adds the capture kit to this avatar.").into()),
+        Action::AddKit => (tr(ADD_N4N0_TO_MY_AVATAR).into(), tr(ADD_N4N0_OPENS).into()),
         Action::ConnectVrchat => (tr("Connect VRChat").into(), tr("Opens Orbiters on the computer at Settings, VRChat account: your invites then come from your own account.").into()),
         Action::Picture(_) if facts.picture_wait.is_some() => (if facts.digits && facts.sheet.is_none() { tr("Press 6 to call it off") } else { tr("Press to call it off") }.into(), tr("Or open VRChat's camera: it then starts by itself.").into()),
         Action::Picture(mode) => {
             if let Some(s) = facts.countdown {
-                (tr!("3D picture in {seconds}", seconds = s), tr("VRChat's camera then flies around by itself.").into())
+                countdown_words(s, facts.picture_mode.or(Some(mode)))
             } else if facts.picture_flying {
-                (tr("3D picture in progress").into(), tr("The camera is flying. Stay where you are for a moment.").into())
+                flying_words(facts.picture_mode.or(Some(mode)))
             } else if mode == PhotoMode::People {
                 (tr("3D picture of people").into(), tr("Keeps those around you in 3D: look around them afterwards.").into())
             } else {
@@ -3163,11 +4026,18 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::Favorite(group) => match facts.worlds_visited.get(group).map(|v| &v.star) {
             Some(VisitStar::On(list)) => (tr!("In your favorites: {list}", list = list), tr("Press to take it out of your VRChat favorites.").into()),
-            Some(VisitStar::Off) => (tr("Add to your VRChat favorites").into(), tr("Puts this world in your first VRChat favorite list with room.").into()),
+            Some(VisitStar::Off) => (tr("Add to your VRChat favorites").into(), tr("Press to choose which of your VRChat favorite lists it goes in.").into()),
             Some(VisitStar::Unknown(Some(why))) => (tr("Favorites").into(), tr!("Your favorites could not be read: {why}", why = why)),
             Some(VisitStar::Busy) => (tr("Favorites").into(), tr("Asking VRChat…").into()),
             _ => (tr("Favorites").into(), tr("Reading your favorites…").into()),
         },
+        Action::FavoriteList(n) => match facts.favorite_lists.get(n) {
+            Some(list) if list.full() => (list.name.clone(), tr("This list is full: make room in it in VRChat first.").into()),
+            Some(list) => (list.name.clone(), tr!("Puts this world in your favorite list {list}.", list = list.name)),
+            None => (tr("Favorites").into(), String::new()),
+        },
+        Action::FavoriteRemove => (tr("Remove from favorites").into(), tr("Takes this world out of your VRChat favorites.").into()),
+        Action::FavoriteAway => (tr("Favorites").into(), tr("Press to close this list.").into()),
         Action::WorldInfo(group) => (
             facts.worlds_visited.get(group).map_or_else(|| tr("A world").to_string(), |v| v.name.clone()),
             tr("Its page: comments, labels, pictures, who made it.").into(),
@@ -3181,24 +4051,67 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::VolumeBar => (tr("Volume").into(), tr("Your computer's volume.").into()),
         Action::Volume(up) => (if up { tr("Louder") } else { tr("Quieter") }.into(), tr("Your computer's volume.").into()),
         Action::Mute => (tr("Mute").into(), tr("Your computer's sound, on or off.").into()),
-        Action::Pictures if facts.no_camera() => (tr("Pictures").into(), tr("Your pictures and 3D captures.").into()),
-        Action::Pictures => (tr("Pictures").into(), tr("Take a 3D picture, record a scene, see your captures.").into()),
+        Action::Pictures if facts.no_camera() => (tr(MEDIA).into(), tr("Your pictures and 3D captures.").into()),
+        Action::Pictures => (tr(MEDIA).into(), tr("Take a 3D picture, record a scene, see your captures.").into()),
         Action::All => (tr("All tools").into(), tr("Everything Orbiters can do from here.").into()),
+        Action::PictureTimer => timer_words(facts.timer),
         Action::PictureLength => (
             tr!("3D pictures of {seconds} s", seconds = length_seconds(facts.length)),
             tr!("Press for {seconds} s. Longer flies around more, and takes longer to make.", seconds = length_seconds(next_length(facts.length))),
         ),
-        Action::Record => (tr("Record a 3D scene").into(), tr("Walk around with VRChat's camera; Orbiters makes a 3D scene of what it saw.").into()),
+        Action::Record => (tr("Manual 3D pic").into(), tr("Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.").into()),
         Action::StopRecording => (tr("Stop recording").into(), tr("Orbiters then turns it into a 3D scene.").into()),
+        Action::CameraVideo => match facts.camera.video_state {
+            crate::state::VideoRecState::Recording if facts.camera.video_switched_stream => {
+                (tr("Stop video").into(), tr("Orbiters turned on VRChat's camera stream for this recording.").into())
+            }
+            crate::state::VideoRecState::Recording if facts.camera.video_window_mode => {
+                (tr("Stop video").into(), tr("Recording VRChat's window. Press to save.").into())
+            }
+            crate::state::VideoRecState::Recording => (tr("Stop video").into(), tr("Saves your video to your Videos folder.").into()),
+            crate::state::VideoRecState::Starting if facts.camera.video_switched_stream => {
+                (tr("Starting…").into(), tr("Turning on VRChat's camera stream for this recording.").into())
+            }
+            crate::state::VideoRecState::Starting => (tr("Starting…").into(), tr("Preparing video recording.").into()),
+            crate::state::VideoRecState::Stopping => (tr("Stopping…").into(), tr("Saving your video.").into()),
+            crate::state::VideoRecState::Idle if facts.desktop && facts.sheet.is_some() => {
+                (tr("Record video").into(), tr("Records VRChat's camera, or its window when the camera is closed.").into())
+            }
+            crate::state::VideoRecState::Idle => (tr("Record video").into(), tr("Record a quick MP4 video from VRChat's camera.").into()),
+        },
+        Action::CameraFraming => {
+            if let Some(ratio) = facts.camera.framing.ratio_label() {
+                (tr!("Framing · {ratio}", ratio = ratio), tr("Preview a social media or film crop over the camera viewfinder.").into())
+            } else {
+                (tr(framing_picker::FRAMING).into(), tr("Preview a social media or film crop over the camera viewfinder.").into())
+            }
+        }
+        Action::FramingSet(guide) => match guide.ratio_label() {
+            Some(ratio) => (tr!("Guide {ratio}", ratio = ratio), tr("Shows this crop guide over the camera viewfinder.").into()),
+            None => (tr("No guide").into(), tr("Hides the framing guide over the camera viewfinder.").into()),
+        },
+        Action::FramingCropToggle => (
+            tr(framing_picker::CROP_VIDEO).into(),
+            if facts.camera.crop_to_guide {
+                tr("On: recorded videos are cropped to the active guide.").into()
+            } else {
+                tr("Off: the guide is only a preview and videos keep the full frame.").into()
+            },
+        ),
         Action::CameraQr if facts.camera.qr != CameraQr::Off => (tr("Stop looking for a code").into(), tr("The camera goes back to being only a camera.").into()),
         // On the desktop nothing covers the camera: a code's page opens in the browser (L-desk-camera).
         Action::CameraQr if facts.desktop => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens in your browser.").into()),
         Action::CameraQr => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens right above the camera.").into()),
-        Action::DemoAvatar => (tr("Wear the demo avatar").into(), tr("A public avatar with the capture kit, to take 3D pictures now. Change back in VRChat's menu.").into()),
+        Action::DemoAvatar if facts.camera.demo.is_none() => (tr(WEAR_THE_DEMO_AVATAR).into(), tr(DEMO_NOT_NOW).into()),
+        Action::DemoAvatar => (tr(WEAR_THE_DEMO_AVATAR).into(), tr("A public avatar with the capture kit, to take 3D pictures now. Change back in VRChat's menu.").into()),
         Action::CameraLineUp if facts.camera.line_up == LineUp::On => (tr("Done").into(), tr("Orbiters keeps this place for this avatar, wherever the camera opens next.").into()),
         Action::CameraLineUp if facts.camera.line_up == LineUp::Again => (tr("Line up again").into(), tr("Move these tools onto VRChat's camera by hand. Kept for this avatar.").into()),
         Action::CameraLineUpReset => (tr("Reset").into(), tr("Forgets your lining up for this avatar: the tools go back to where Orbiters measured VRChat's camera.").into()),
+        Action::CameraLineUp if facts.camera.reposition.is_some() => (tr("Line up by hand").into(), tr("Move these tools onto VRChat's camera yourself. Kept for this avatar.").into()),
         Action::CameraLineUp => (tr("Line up with VRChat's camera").into(), tr("If these tools sit off VRChat's camera, put them on it once. Kept for this avatar.").into()),
+        Action::CameraReposition if facts.camera.reposition == Some(super::camera_reposition::Shown::NoMarks) => no_marks_words(),
+        Action::CameraReposition if !super::camera_reposition::MEASURES => (tr("Reposition").into(), tr(camera_cluster::REPOSITION_NEEDS_UPDATE).into()),
+        Action::CameraReposition => (tr("Reposition").into(), tr("Look at the camera and press: a pattern flashes on it, and these tools are put exactly on VRChat's camera.").into()),
         Action::WebOpen => (tr("Open in browser").into(), tr("This page in your computer's browser.").into()),
         Action::WebClose => (tr("Close the page").into(), tr("The camera stays as it is.").into()),
         Action::WebPage => (tr("The page").into(), tr("Press to click. Hold and slide to scroll, or use your stick.").into()),
@@ -3207,17 +4120,21 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Page(Target::History) => (tr("Your captures").into(), tr("Your 3D pictures and scenes: see them, share them.").into()),
         Action::Page(Target::YouTube) => ("YouTube".into(), tr("Find a video, and put its link in the world's video player.").into()),
         Action::Page(Target::Call) if facts.calls_soon => (tr!("{tool} · Coming soon", tool = tr_ctx("voice call", "Call")), tr(CALLS_SOON_WHY).into()),
+        // A friend's conversation, the friend not among those Orbiters can ring (greyed out there): why.
+        Action::Page(Target::Call) if facts.sheet == Some(Sheet::Social) && facts.social.call_no.is_some() => {
+            (tr_ctx("voice call", "Call").into(), facts.social.call_no.clone().unwrap_or_default())
+        }
         Action::Page(Target::Call) => (tr_ctx("voice call", "Call").into(), tr("Talk with a friend, wherever they are in VRChat.").into()),
         Action::Page(Target::Music) => (tr("Now playing").into(), tr("What your computer plays, and its volume.").into()),
         Action::Page(Target::Light) => (tr_ctx("lamp", "Light").into(), tr("N4N0 as a light that follows you.").into()),
-        Action::Page(Target::States) => (tr("Saved looks").into(), tr("Your avatar's saved looks, applied in one go.").into()),
+        Action::Page(Target::States) => (tr("Avatar state").into(), tr("Your avatar's saved states and carried pose.").into()),
         Action::Page(Target::Tracking) => (tr("Smooth tracking").into(), tr("Steadier headset, controllers and trackers.").into()),
         Action::Page(Target::WorldFeedback) => (tr("World feedback").into(), tr("Like this world, label it, comment on it.").into()),
         Action::Page(Target::Qr) => (tr("QR code").into(), tr("Open a link shown in the world, through VRChat's camera.").into()),
         Action::Page(Target::Suggest) => (tr("Suggest").into(), tr("Tell the Orbiters team what you would like.").into()),
         Action::Page(_) => return None,
         Action::Set(_) | Action::Booster | Action::Translate => return None,
-        Action::FastWalk => (tr("Fast walk").into(), if let Some(words) = facts.fast_walk_lesser.filter(|_| facts.fast_walk) { tr(words).to_string() } else if facts.fast_walk { tr("On: you walk faster. Press to turn it off.").into() } else { tr("Walk faster than VRChat lets you.").to_string() }),
+        Action::FastWalk => (tr("Fast walk").into(), if let Some(words) = facts.fast_walk_lesser.filter(|_| facts.fast_walk) { format!("{} {}", tr(words), tr("Press to turn it off.")) } else if facts.fast_walk { tr("On: you walk faster. Press to turn it off.").into() } else { tr("Walk faster than VRChat lets you.").to_string() }),
         Action::PlayPause => match &facts.music {
             Some((title, playing)) => (title.clone(), if *playing { tr("Playing on your computer. Press to pause.").into() } else { tr("Paused on your computer. Press to play.").to_string() }),
             None => (tr("Nothing playing").into(), tr("What your computer plays shows here.").into()),
@@ -3272,6 +4189,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 RecentKind::Capture => tr("Press to see it in 3D around you."),
                 RecentKind::NoView => tr("It has no 3D yet. The Orbiters window can make it."),
                 RecentKind::Picture => tr("Press to see it large."),
+                RecentKind::Video => tr("Press to watch it in the Orbiters window."),
             };
             (recent.title.clone(), says.into())
         }
@@ -3285,39 +4203,79 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::VideoDrop(_) if facts.drop_why != DropWhy::Can => (tr("Drop in world").into(), facts.drop_why.says().into()),
         Action::VideoDrop(_) => (tr("Drop in world").into(), tr("Puts a card with the link in front of you, for anyone to grab.").into()),
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
+        Action::KeepPoseToggle => (
+            tr("Keep sitting / laying state across avatar switch").into(),
+            if facts.keep_pose {
+                tr("On: keeps your sitting or laying pose when you switch avatars.").into()
+            } else {
+                tr("Off: press to keep your sitting or laying pose when you switch avatars.").into()
+            },
+        ),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
         Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
         // A key, a list's buttons: their words say it.
         Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
+        // The keys of Social's page say nothing: the field shows what they type.
+        Action::SocialType(_) | Action::SocialBackspace | Action::SocialKeysAway => return None,
+        Action::SocialDeselect | Action::SocialCopy | Action::SocialReason(_) | Action::SocialInclude | Action::SocialReportSend | Action::SocialReportCancel => return None,
+        Action::SocialSelect(_) | Action::SocialReport => return social_sheet::caption(action, facts),
         Action::Social
         | Action::SocialOpen(_)
         | Action::SocialPick(_)
-        | Action::SocialPage(_)
         | Action::SocialBoop
         | Action::SocialInvite
         | Action::SocialRequest
         | Action::SocialWrite
+        | Action::SocialFind
+        | Action::SocialFindClear
+        | Action::SocialSend
+        | Action::SocialMic
+        | Action::SocialAttach
+        | Action::SocialDetach
         | Action::SocialInstances(_)
-        | Action::SocialWith(_) => return social_sheet::caption(if let Action::SocialOpen(key) = action { Action::SocialPick(key) } else { action }, facts),
+        | Action::SocialWith(_)
+        | Action::SocialHeatmapToggle
+        | Action::SocialHeatmapPeriod(_)
+        | Action::SocialWithN4n0
+        | Action::SocialPlayIntentSet
+        | Action::SocialPlayIntentStop
+        | Action::SocialPlayIntentDismiss(_) => return social_sheet::caption(if let Action::SocialOpen(key) = action { Action::SocialPick(key) } else { action }, facts),
         Action::Talk if facts.n4n0 && facts.assistant_off => (tr("Ask N4N0").into(), tr("Its assistant is off: open it to turn it back on.").into()),
         Action::Talk if facts.n4n0 => (tr("Ask N4N0").into(), tr("Your assistant in VRChat: talk to it, and see all it said.").into()),
         Action::AssistantSwitch if !facts.assistant_off => (tr("Assistant on").into(), tr("Press to turn it off: N4N0 stops listening and answering.").into()),
         Action::AssistantSwitch => (tr("Assistant off").into(), tr("Press to turn it on: N4N0 listens and answers again.").into()),
         Action::Talk => (tr("Ask N4N0").into(), tr("Turn N4N0 on in Orbiters first.").into()),
-        Action::OpenApp => (tr("Open Orbiters").into(), tr("The full app, on your computer.").into()),
         Action::ServiceStatus => (
             tr("VRChat servers").into(),
             match &facts.corner.incident {
                 Some(incident) => format!("{} · {incident}", facts.corner.service.says()),
-                None => tr!("{state}, as status.vrchat.com says. Press to open it on your computer.", state = facts.corner.service.says()),
+                None => tr!("{state}, as status.vrchat.com says. Press for its graphs, services and incidents.", state = facts.corner.service.says()),
             },
         ),
         Action::Footprint => (
             "Orbiters - N4N0".into(),
-            tr!("Uses {mb} MB of memory, as Task Manager counts it.", mb = format!("{:.0}", facts.corner.memory_mb.unwrap_or(0.0))),
+            tr("Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.").into(),
         ),
-        Action::CleanCache => (tr("Clean VRChat's cache").into(), corner_tile_line(action, facts).unwrap_or_default()),
+        Action::StatusPage | Action::StatusRetry => return status_sheet::caption(action),
+        Action::FootprintOff(off) => (off.label().into(), off.says().into()),
+        Action::RecordView if facts.corner.record.is_some_and(|r| r.recording) => (
+            tr("Stop recording").into(),
+            tr!("Recording · {time}", time = clock(facts.corner.record.map_or(0, |r| r.seconds) as u32)),
+        ),
+        Action::RecordView if facts.desktop => (tr("Record 1st person video").into(), tr("What you see in VRChat, as a video. Press again to stop.").into()),
+        Action::RecordView => (tr("Record 1st person video").into(), tr("What you see in the headset, as a video. Press again to stop.").into()),
+        Action::FreeSpace
+        | Action::FreeSpaceTab(_)
+        | Action::FreeSpaceSelectAll
+        | Action::FreeSpaceSelectNone
+        | Action::FreeSpaceToggleRow(_)
+        | Action::FreeSpaceToggleCaptures
+        | Action::FreeSpaceAge(_)
+        | Action::FreeSpaceToggleCapture(_)
+        | Action::FreeSpaceClean
+        | Action::FreeSpaceMovePick(_)
+        | Action::FreeSpaceMoveGo => return free_space_sheet::caption(action, facts),
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
         Action::SeeInApp => (tr("See it in 3D, in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
@@ -3333,7 +4291,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::PlayingLink(_) => (tr("Copy link").into(), tr("The link of what plays, to paste anywhere.").into()),
         Action::CloseSheet => (tr("Close").into(), tr("Back to VRChat's menu.").into()),
-        Action::Hide => (tr_ctx("menu tiles", "Hide").into(), tr("Hides these until VRChat's menu opens again.").into()),
+        Action::Hide => (tr_ctx("menu tiles", "Hide").into(), tr("Hides Orbiters until you press Show Orbiters.").into()),
         Action::Idle => return None,
     };
     Some((a, b))
@@ -3341,6 +4299,76 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
 
 fn text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, w: f32, c: Color32) {
     p.text(at, align, s, look::font(size, w), c);
+}
+
+/// Draws a single-line text field's contents (or placeholder `hint`), whole-field selection highlight (Ctrl+A),
+/// and a vertically centered caret at `cursor` when `active`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_field_text(
+    p: &Painter,
+    x: f32,
+    center_y: f32,
+    room: f32,
+    text: &str,
+    hint: &str,
+    cursor: orbiters_n4n0_core::menu::FieldCursor,
+    font: FontId,
+    ink: Color32,
+    hint_ink: Color32,
+    caret_ink: Color32,
+    active: bool,
+) {
+    let half = (font.size * 0.58).max(10.0);
+    let draw_caret = |cx: f32| {
+        p.rect_filled(Rect::from_min_max(pos2(cx, center_y - half), pos2(cx + 2.0, center_y + half)), look::radius(1.0), caret_ink);
+    };
+    if text.is_empty() {
+        if !hint.is_empty() {
+            let shown = fit(p, hint, &font, room);
+            p.text(pos2(x, center_y), Align2::LEFT_CENTER, shown, font, hint_ink);
+        }
+        if active {
+            draw_caret(x - 1.0);
+        }
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let caret_idx = cursor.index(text);
+    let measure = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), ink).size().x;
+    // Choose a slice of `chars` that keeps `caret_idx` visible within `room`.
+    let (mut start, mut end) = (0usize, chars.len());
+    if measure(text) > room {
+        // Keep everything up to `caret_idx`, trimming from the left first.
+        end = caret_idx.max(1).min(chars.len());
+        while start < caret_idx {
+            let slice: String = chars[start..end].iter().collect();
+            if measure(&slice) <= room {
+                break;
+            }
+            start += 1;
+        }
+        // Extend to the right as much as fits when the caret is not at the end.
+        while end < chars.len() {
+            let slice: String = chars[start..=end].iter().collect();
+            if measure(&slice) > room {
+                break;
+            }
+            end += 1;
+        }
+    }
+    let shown: String = chars[start..end].iter().collect();
+    let shown_w = measure(&shown);
+    if active && cursor.all && shown_w > 0.0 {
+        let sel = Rect::from_min_max(pos2(x - 2.0, center_y - half - 2.0), pos2(x + shown_w + 2.0, center_y + half + 2.0));
+        p.rect_filled(sel, look::radius(4.0), theme::alpha(look::accent(), 0.30));
+    }
+    p.text(pos2(x, center_y), Align2::LEFT_CENTER, &shown, font.clone(), ink);
+    if active && !cursor.all {
+        let rel = caret_idx.saturating_sub(start).min(end - start);
+        let prefix: String = chars[start..start + rel].iter().collect();
+        let px = if prefix.is_empty() { 0.0 } else { measure(&prefix) + 1.0 };
+        draw_caret(x + px);
+    }
 }
 
 /// `s` cut with an ellipsis so that it fits `width`.
@@ -3382,7 +4410,7 @@ fn bold(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, c: Color32) {
 /// A little "3D" on an icon's corner.
 fn badge(p: &Painter, icon_at: Pos2, icon_size: f32, fill: Color32, ink: Color32) {
     let b = Rect::from_center_size(icon_at + vec2(icon_size * 0.58, -icon_size * 0.36), vec2(20.0, 13.0));
-    p.rect_filled(b, look::radius(4.0), fill);
+    p.tile_filled(b, look::radius(4.0), fill);
     text(p, b.center(), Align2::CENTER_CENTER, "3D", 9.0, weight::BOLD, ink);
 }
 
@@ -3423,7 +4451,7 @@ const WHEEL_STEPPED_BACK: u8 = 150;
 fn ring_fill(p: &Painter, ring: Ring, center: Pos2, lift: f32, tint: Color32) {
     // Lit, a gradient of its colour, deep toward the wheel and fading outward (round 15's judges: not a flat solid fill).
     // Its own colour truly, toward the wheel (round 16's judges: Pictures read brown, not amber).
-    let (near, far) = (theme::mix(look::CELL_NEAR, tint, lift * 0.62), theme::mix(look::CELL_FAR, tint, lift * 0.22));
+    let (near, far) = (theme::mix(look::cell_near(), tint, lift * 0.62), theme::mix(look::cell_far(), tint, lift * 0.22));
     ring_mesh(p, ring, center, near, far);
     // A dark gutter along its inner edge, between it and VRChat's wheel.
     if !look::retro() {
@@ -3502,7 +4530,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         let mut words: String = (' '..='~').chain("…".chars()).collect();
         for (_, _, label) in HEAD_TOOLS { words.push_str(tr_ctx("tile", label)); }
         let mut labels: Vec<&str> = HEAD_TOOLS.iter().map(|t| tr_ctx("tile", t.2)).collect();
-        labels.extend(["Settings", "Smooth tracking", "Microphones", "Boost FPS", "Saved looks", "All tools", "Instances", "Pictures", "Worlds", "Ask N4N0", "YouTube"].map(sheet_name)); // i18n: not shown (benchmark glyph corpus)
+        labels.extend(["Settings", "Smooth tracking", "Microphones", "Boost FPS", "Avatar state", "All tools", "Instances", "Media", "Worlds", "Ask N4N0", "YouTube"].map(sheet_name)); // i18n: not shown (benchmark glyph corpus)
         for (size, weight) in [(13.5, weight::MEDIUM), (13.5, weight::BOLD), (15.5, weight::SEMIBOLD), (15.5, weight::BOLD), (18.0, weight::SEMIBOLD), (14.5, weight::BOLD), (12.5, weight::MEDIUM), (12.0, weight::SEMIBOLD), (13.5, weight::SEMIBOLD)] {
             let _ = p.layout_no_wrap(words.clone(), look::font(size, weight), Color32::WHITE);
             // Glyph keys also include subpixel shaping bins: allocate each real label at
@@ -3543,7 +4571,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
             // The name on a pill of its own, with what runs when it does.
             // Its Hide is a pill of its own beside it: the name is its mark then, and each has its room.
             let hide = facts.vr_close && facts.sheet.is_none();
-            p.rect_filled(if hide { Rect::from_min_max(panel.min, pos2(size.x - HIDE_TILES - 4.0, size.y)) } else { panel }, look::radius(size.y / 2.0), look::PANEL);
+            p.tile_filled(if hide { Rect::from_min_max(panel.min, pos2(size.x - HIDE_TILES - 4.0, size.y)) } else { panel }, look::radius(size.y / 2.0), look::panel());
             widgets::icon(p, pos2(19.0, size.y / 2.0), icons::N4N0_MARK, 16.0, look::label());
             if !hide {
                 text(p, pos2(32.0, size.y / 2.0), Align2::LEFT_CENTER, "Orbiters N4N0", 13.0, weight::SEMIBOLD, look::label());
@@ -3556,7 +4584,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
             }
         }
         Zone::QmStrip => {
-            p.rect_filled(panel, look::radius(look::RADIUS), look::PANEL);
+            p.tile_filled(panel, look::radius(look::RADIUS), look::panel());
             top_light(p, panel);
             // The mark over the beta's chip, in the strip's first column.
             widgets::icon(p, pos2(24.0, size.y / 2.0 - 9.0), icons::N4N0_MARK, 18.0, look::label());
@@ -3565,7 +4593,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         }
         Zone::SheetHint => {
             // Over VRChat's tooltip for what the sheet hides, where one appears.
-            p.rect_filled(panel, look::radius(panel.height() / 2.0), look::OPAQUE);
+            p.tile_filled(panel, look::radius(panel.height() / 2.0), look::opaque());
             // What is pointed at; else how to use the sheet, which its head does not say (round 11's judges: the band said again what the head did).
             let words = match (facts.pointed.and_then(|a| caption(a, facts)), sheet_how(facts)) {
                 (Some((first, second)), _) => format!("{first}: {second}"),
@@ -3579,10 +4607,18 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
             // One silhouette for every sheet, whatever its page and its look: its head's top corners and its foot's are this one radius, and the page on it is cut to it
             // ([`page_mask`]). Enzo's IMG6: rounded here, square there.
             let radius = look::sheet_radius();
+            // Its ground is the window's background, where one is chosen: one picture across its head and its page ([`super::ground`]).
+            let part = Rect::from_min_size(Pos2::ZERO, vec2(super::ground::SHEET.x, super::ground::SHEET.x * panel.height() / panel.width().max(1.0)));
             match facts.sheet_hole {
-                Some(hole) => super::super::worlds::panel::fill_around(p, panel, radius, hole, HOLE_RADIUS, look::OPAQUE),
+                Some(hole) => {
+                    if !super::ground::paint_around(p, panel, radius, hole, HOLE_RADIUS, part) {
+                        super::super::worlds::panel::fill_around(p, panel, radius, hole, HOLE_RADIUS, look::opaque());
+                    }
+                }
                 None => {
-                    p.rect_filled(panel, theme::radius(radius), look::OPAQUE);
+                    if !super::ground::paint(p, panel, theme::radius(radius), part) {
+                        p.rect_filled(panel, theme::radius(radius), look::opaque());
+                    }
                 }
             }
             // Its head has the colour of what it is, as on All tools.
@@ -3596,11 +4632,23 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
                 // Its top corners cut as the retro look cuts the sheet's ground under it: one outline.
                 let points = super::retro::cut_corners(head_band, egui::CornerRadius { nw: 1, ne: 1, sw: 0, se: 0 }, super::retro::SHEET_CUT);
                 p.add(Shape::convex_polygon(points, head_fill, Stroke::NONE));
-            } else {
+            } else if super::ground::paint_frosted(p, head_band, egui::CornerRadius { nw: round, ne: round, sw: 0, se: 0 }, Rect::from_min_size(Pos2::ZERO, vec2(super::ground::SHEET.x, SHEET_HEAD * super::ground::SHEET.x / panel.width().max(1.0))), super::ground::FROST_DARK) {
+                // Best look (batch 1213): the head with its tabs on dark frosted glass of the background, in its tool's colour.
                 p.rect_filled(head_band, egui::CornerRadius { nw: round, ne: round, sw: 0, se: 0 }, head_fill);
+            } else {
+                // The pattern runs under the head too, and under the tabs' small names it was as strong as under the page (review of 2b8b3f69: in the
+                // default look its dots competed with "Worlds" to "Ask"). There it is taken most of the way to its own mean, in the one shape that
+                // already washes the head: still the page's ground going on, and something calm to read on. Nothing more is painted for it.
+                let calm = theme::alpha(super::ground::mean(), 1.0 - look::HEAD_PATTERN);
+                p.rect_filled(head_band, egui::CornerRadius { nw: round, ne: round, sw: 0, se: 0 }, look::over(calm, head_fill));
             }
             p.rect_filled(Rect::from_min_size(pos2(panel.left(), panel.top() + SHEET_HEAD - 2.0), vec2(panel.width(), 2.0)), 0.0, theme::alpha(band, 0.55));
             top_light(p, panel);
+            // The lit tab's pill on its way from the tab lit before: once, under every tab, each of which has the pill's ink while it lies under it.
+            if let Some(slide) = facts.tab_slide.filter(|_| !look::retro()) {
+                let (pill, hue) = slide.now();
+                p.tile_filled(pill, look::radius(pill.height() / 2.0), hue);
+            }
             // The lit tab says which page this is. All tools, which has no tabs, says its name; so does every page while its tabs are icons, when no status takes
             // that room (the same on every page: [`head_condensed`]).
             let head = head(facts, size.x);
@@ -3619,17 +4667,19 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
             }
             // Well clear of them, in a column of its own.
             let from = x + 12.0;
+            // Never under All tools' corner (batch 1205: the tile pointed at was said under its pills).
+            let end = said_end(facts, &head);
             // The head is where this sheet says what is going on: nothing lies over or under it.
             if let Some((first, second)) = status_now(facts) {
-                let room = head.end - from;
+                let room = end - from;
                 let big = look::font(14.5, weight::BOLD);
                 let small = look::font(12.5, weight::MEDIUM);
                 p.text(pos2(from, if second.is_empty() { 22.0 } else { 13.0 }), Align2::LEFT_CENTER, fit(p, &first, &big, room), big, look::accent());
                 p.text(pos2(from, 31.0), Align2::LEFT_CENTER, fit(p, &second, &small, room), small, look::label());
             // What is pointed at is said in one place: where the band under the tabs is up, there.
-            } else if let Some((first, second)) = facts.pointed.filter(|_| !facts.hint_band && head.end - from >= 80.0 && matches!(facts.sheet, Some(Sheet::All | Sheet::Pictures))).and_then(|a| caption(a, facts)) {
+            } else if let Some((first, second)) = facts.pointed.filter(|_| !facts.hint_band && end - from >= 80.0 && matches!(facts.sheet, Some(Sheet::All | Sheet::Pictures))).and_then(|a| caption(a, facts)) {
                 // What a small tile does, which it does not say itself.
-                let room = head.end - from;
+                let room = end - from;
                 let big = look::font(14.5, weight::BOLD);
                 let small = look::font(12.5, weight::MEDIUM);
                 p.text(pos2(from, 13.0), Align2::LEFT_CENTER, fit(p, &first, &big, room), big, look::label());
@@ -3655,13 +4705,43 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         if let Some(sheet) = facts.sheet.filter(|s| matches!(s, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun)) {
             if facts.gallery_scroll < max_scroll(sheet, facts) - 1.0 {
                 let foot = Rect::from_min_max(pos2(0.0, 576.0 - 56.0), pos2(1024.0 - SCROLL_BAR_GRAB, 576.0));
-                orbiters_ui::paint::fill_gradient(p, &[foot.left_top(), foot.right_top(), foot.right_bottom(), foot.left_bottom()], &orbiters_ui::paint::Gradient::vertical(foot, &[(0.0, Color32::TRANSPARENT), (1.0, look::OPAQUE)]));
+                orbiters_ui::paint::fill_gradient(p, &[foot.left_top(), foot.right_top(), foot.right_bottom(), foot.left_bottom()], &orbiters_ui::paint::Gradient::vertical(foot, &[(0.0, Color32::TRANSPARENT), (1.0, super::ground::mean())]));
             }
         }
     }
 }
 
 /// Draws a sheet's page (in N4N0's page's units): native to these menus, in VRChat's manner.
+/// A sheet's page on its part of the sheet's ground: the same picture goes on under the head, without a seam. False where the look has
+/// no background (or is the retro one): the caller fills its page.
+pub fn page_ground(p: &Painter) -> bool {
+    page_ground_shaped(p, 0.0, None)
+}
+
+/// The same with the page's corners rounded and, where a capture standing small is seen through the page, a hole left for it (and its corners' radius).
+pub fn page_ground_shaped(p: &Painter, radius: f32, hole: Option<(Rect, f32)>) -> bool {
+    let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
+    let part = Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET);
+    match hole {
+        Some((hole, hole_radius)) => super::ground::paint_around(p, page, radius, hole, hole_radius, part),
+        None => super::ground::paint(p, page, egui::CornerRadius::same(radius as u8), part),
+    }
+}
+
+/// One of N4N0's pages as a sheet shows it in Orbiters' own look: on the sheet's ground where there is one, on its card where not.
+pub fn menu_page(p: &Painter, view: &crate::overlay::menu_ui::View) {
+    menu_page_for(p, view, false, true);
+}
+
+/// [`menu_page`], hiding the on-screen keyboard on desktop (`hide_keyboard`) and showing focus/caret only while `field_focused`.
+pub fn menu_page_for(p: &Painter, view: &crate::overlay::menu_ui::View, hide_keyboard: bool, field_focused: bool) {
+    if page_ground(p) {
+        crate::overlay::menu_ui::draw_on_ground_for(p, Pos2::ZERO, view, hide_keyboard, field_focused);
+    } else {
+        crate::overlay::menu_ui::draw_for(p, Pos2::ZERO, view, hide_keyboard, field_focused);
+    }
+}
+
 pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize>, pressed: Option<usize>) {
     #[cfg(windows)]
     if let Some(corpus) = super::paint_bench::take_page_fonts(p.ctx()) {
@@ -3669,22 +4749,32 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         for date in &corpus.1 { let _ = p.layout_no_wrap(date.clone(), look::font(15.0, weight::MEDIUM), Color32::WHITE); }
     }
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
-    p.rect_filled(page, 0.0, look::OPAQUE);
-    if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() {
+    // Best look (batch 1213): All tools lies on dark frosted glass of the background.
+    let frosted = sheet == Sheet::All && super::ground::paint_frosted(p, page, egui::CornerRadius::ZERO, Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET), super::ground::FROST_PAGE_DARK);
+    if !frosted && !page_ground(p) {
+        p.rect_filled(page, 0.0, look::opaque());
+    }
+    if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() && !facts.social_picking {
         let track = filter_track();
-        p.rect_filled(track, look::radius(track.height() / 2.0), look::TILE);
+        draw_segmented_track(p, track);
         p.text(pos2(track.left() - 10.0, track.center().y), Align2::RIGHT_CENTER, tr_ctx("gallery filter", "Show"), look::font(17.5, weight::MEDIUM), look::muted());
         let line = track.left() - 62.0;
         p.line_segment([pos2(line, track.top() + 6.0), pos2(line, track.bottom() - 6.0)], Stroke::new(1.5, Color32::from_white_alpha(44)));
-    }
-    if sheet == Sheet::Talk {
-        draw_conversation(p, facts);
     }
     if sheet == Sheet::Settings {
         draw_settings(p, facts);
     }
     if sheet == Sheet::Mics {
         draw_mics(p, facts);
+    }
+    if sheet == Sheet::ServiceStatus {
+        status_sheet::draw_page(p, facts);
+    }
+    if sheet == Sheet::Footprint {
+        footprint_sheet::draw_page(p, facts);
+    }
+    if sheet == Sheet::FreeSpace {
+        free_space_sheet::draw_page(p, facts, hover, pressed);
     }
     if sheet == Sheet::Tracking {
         draw_tracking(p, facts);
@@ -3713,17 +4803,22 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         text(p, page.center() + vec2(0.0, 54.0), Align2::CENTER_CENTER, tr("The worlds you visit show here, to go back to."), 16.0, weight::MEDIUM, look::muted());
     }
     if sheet == Sheet::Pictures && facts.recent.is_empty() {
-        widgets::icon(p, pos2(512.0, 300.0), icons::CUBE, 54.0, look::muted());
-        let (first, second) = match (facts.gallery_reading, facts.gallery_filter) {
-            (true, _) => (tr("Reading your pictures"), tr("They show here in a moment.")),
-            (false, GalleryFilter::All) => (tr("Nothing here yet"), tr("VRChat's pictures and your 3D captures show here.")),
-            (false, GalleryFilter::Captures) => (tr("No captures yet"), tr("Your 3D pictures and recordings show here.")),
+        widgets::icon(p, pos2(512.0, 300.0), if facts.social_picking { icons::IMAGES } else { icons::CUBE }, 54.0, look::muted());
+        let (first, second) = match (facts.gallery_reading, facts.social_picking, facts.gallery_filter) {
+            (true, _, _) => (tr("Reading your pictures"), tr("They show here in a moment.")),
+            (false, true, _) => (tr("No pictures to send yet"), tr("Your VRChat pictures show here. A 3D picture can't go with an invite.")),
+            (false, false, GalleryFilter::All) => (tr("Nothing here yet"), tr("VRChat's pictures and your 3D captures show here.")),
+            (false, false, GalleryFilter::Captures) => (tr("No captures yet"), tr("Your 3D pictures and recordings show here.")),
         };
         text(p, pos2(512.0, 354.0), Align2::CENTER_CENTER, first, 22.0, weight::BOLD, look::label());
         text(p, pos2(512.0, 384.0), Align2::CENTER_CENTER, second, 16.0, weight::MEDIUM, look::muted());
     }
-    for (i, item) in sheet_items(sheet, facts).iter().enumerate() {
+    let items = sheet_items(sheet, facts);
+    for (i, item) in items.iter().enumerate() {
         draw(p, Zone::Takeover, item, facts, hover == Some(i), pressed == Some(i));
+    }
+    if sheet == Sheet::Social {
+        social_sheet::draw_overlay(p, facts, hover.and_then(|i| items.get(i)));
     }
 }
 
@@ -3731,8 +4826,8 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
 fn draw_talk_foot(p: &Painter, facts: &Facts) {
     if let Some(question) = &facts.talk_question {
         let card = talk_question_card(facts);
-        p.rect_filled(card, look::radius(look::TILE_RADIUS + 4.0), theme::mix(look::TILE, look::accent(), 0.10));
-        p.rect_stroke(card, look::radius(look::TILE_RADIUS + 4.0), Stroke::new(1.5, theme::alpha(look::accent(), 0.55)), egui::StrokeKind::Inside);
+        p.tile_filled(card, look::radius(look::CARD_RADIUS), theme::mix(look::tile(), look::accent(), 0.10));
+        p.tile_stroke(card, look::radius(look::CARD_RADIUS), Stroke::new(1.5, theme::alpha(look::accent(), 0.55)), egui::StrokeKind::Inside);
         widgets::icon(p, pos2(card.left() + 28.0, card.top() + 28.0), icons::CHAT_TEARDROP_TEXT, 24.0, look::accent());
         text(p, pos2(card.left() + 50.0, card.top() + 28.0), Align2::LEFT_CENTER, tr("N4N0 asks"), 18.0, weight::BOLD, look::label());
         // As large as it fits; were a glyph wider than said, smaller rather than cut.
@@ -3749,8 +4844,8 @@ fn draw_talk_foot(p: &Painter, facts: &Facts) {
         let words = if facts.talk_question_id.is_some() { tr("Or say yes or no") } else { "" };
         p.text(pos2(card.left() + 18.0, card.bottom() - 36.0), Align2::LEFT_CENTER, fit(p, words, &hint, card.width() - 36.0 - 2.0 * 170.0 - 12.0 - 12.0), hint, look::muted());
     } else if let Some(doing) = &facts.talk_doing {
-        let strip = Rect::from_min_size(pos2(TALK_LEFT, 576.0 - 8.0 - TALK_DOING_HEIGHT), vec2(TALK_WIDTH, TALK_DOING_HEIGHT));
-        p.rect_filled(strip, look::radius(strip.height() / 2.0), look::TILE);
+        let strip = Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - TALK_DOING_HEIGHT), vec2(TALK_WIDTH, TALK_DOING_HEIGHT));
+        p.tile_filled(strip, look::radius(strip.height() / 2.0), look::tile());
         p.circle_filled(pos2(strip.left() + 22.0, strip.center().y), 6.0, look::accent());
         let font = look::font(16.5, weight::SEMIBOLD);
         let words = tr!("Doing: {what}", what = doing);
@@ -3760,13 +4855,13 @@ fn draw_talk_foot(p: &Painter, facts: &Facts) {
 
 /// What N4N0 did (REQUEST20 6): a row a line of the log, newest first, each with how it went.
 fn draw_talk_log(p: &Painter, facts: &Facts) {
-    let area = Rect::from_min_max(pos2(TALK_LEFT, TALK_TOP), pos2(1024.0 - 20.0, talk_bottom(facts)));
+    let area = Rect::from_min_max(pos2(TALK_LEFT, TALK_TOP), pos2(TALK_LEFT + TALK_WIDTH + 4.0, talk_bottom(facts)));
     let clip = p.with_clip_rect(area);
-    let mut y = TALK_TOP - facts.gallery_scroll;
+    let mut y = TALK_TOP - social_sheet::talk_offset(facts);
     for row in &facts.talk_log {
         if y + TALK_LOG_ROW >= TALK_TOP && y <= area.bottom() {
             let rect = Rect::from_min_size(pos2(TALK_LEFT, y), vec2(TALK_WIDTH, TALK_LOG_ROW));
-            clip.rect_filled(rect, look::radius(look::TILE_RADIUS), look::TILE);
+            clip.tile_filled(rect, look::radius(look::TILE_RADIUS), look::tile());
             let (glyph, ink) = match row.tone {
                 TalkTone::Done => (icons::CHECK, look::accent()),
                 TalkTone::Waiting => (icons::CLOCK, theme::mix(look::label(), look::accent(), 0.35)),
@@ -3777,7 +4872,7 @@ fn draw_talk_log(p: &Painter, facts: &Facts) {
             let chip_font = look::font(14.5, weight::SEMIBOLD);
             let chip_w = clip.layout_no_wrap(row.outcome.clone(), chip_font.clone(), ink).size().x.min(170.0) + 24.0;
             let chip = Rect::from_min_size(pos2(rect.right() - 14.0 - chip_w, rect.center().y - 15.0), vec2(chip_w, 30.0));
-            clip.rect_filled(chip, look::radius(15.0), theme::alpha(ink, 0.16));
+            clip.tile_filled(chip, look::radius(15.0), theme::alpha(ink, 0.16));
             clip.text(chip.center(), Align2::CENTER_CENTER, fit(&clip, &row.outcome, &chip_font, chip_w - 16.0), chip_font, ink);
             let room = chip.left() - rect.left() - 70.0;
             let font = look::font(17.0, weight::SEMIBOLD);
@@ -3789,21 +4884,23 @@ fn draw_talk_log(p: &Painter, facts: &Facts) {
     }
 }
 
-/// The conversation with N4N0, newest at the foot, the person's lines to the right.
-fn draw_conversation(p: &Painter, facts: &Facts) {
-    text(p, pos2(TALK_LEFT + 2.0, 30.0), Align2::LEFT_CENTER, if facts.talk_actions { tr("What N4N0 did") } else { tr("Conversation") }, 20.0, weight::BOLD, look::label());
+/// The conversation with N4N0, newest at the foot, the person's lines to the right: in Social's right pane since batch 1202.
+pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
+    if facts.talk_actions {
+        text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 12.0), Align2::LEFT_CENTER, tr("What N4N0 did"), 17.0, weight::BOLD, look::muted());
+    }
     draw_talk_foot(p, facts);
     if facts.talk_actions {
         draw_talk_log(p, facts);
         return;
     }
-    let area = Rect::from_min_max(pos2(TALK_LEFT, TALK_TOP), pos2(1024.0 - 20.0, talk_bottom(facts)));
+    let area = Rect::from_min_max(pos2(TALK_LEFT, TALK_TOP), pos2(TALK_LEFT + TALK_WIDTH + 4.0, talk_bottom(facts)));
     if facts.talk_lines.is_empty() && facts.talk_heard.is_none() && facts.talk_question.is_none() {
         let (first, second) = match facts.talk {
             TalkNow::SignIn => (tr("Sign in first"), tr("N4N0 answers as your Orbiters account: sign in, then talk.")),
             TalkNow::Waiting | TalkNow::Listening(_) if facts.talk_auto => (tr("Go ahead"), tr("N4N0 hears when you start talking, and when you stop.")),
             TalkNow::Listening(_) => (tr("Go ahead"), tr("N4N0 is listening. Press the button again when you are done.")),
-            TalkNow::AssistantOff => (tr("The assistant is off"), tr("Turn it on with the button, or the switch on Ask N4N0's tile.")),
+            TalkNow::AssistantOff => (tr("The assistant is off"), tr("Turn it on with the microphone, or Assistant off at the top.")),
             _ => (tr("Nothing said yet"), tr("Press the button, and ask N4N0 anything.")),
         };
         text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 22.0), Align2::LEFT_CENTER, first, 27.0, weight::BOLD, look::label());
@@ -3813,7 +4910,7 @@ fn draw_conversation(p: &Painter, facts: &Facts) {
         text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 112.0), Align2::LEFT_CENTER, tr("You could say"), 16.5, weight::MEDIUM, look::muted());
         for (i, (glyph, said)) in [(icons::PLAY, tr_latin("\u{201c}Pause the music\u{201d}")), (icons::CAMERA, tr_latin("\u{201c}Take a picture in five seconds\u{201d}")), (icons::LIGHTBULB, tr_latin("\u{201c}Turn your light on, in blue\u{201d}")), (icons::CHAT_TEARDROP_TEXT, tr_latin("\u{201c}Tell people I'll be back soon\u{201d}"))].into_iter().enumerate() {
             let row = Rect::from_min_size(pos2(TALK_LEFT, TALK_TOP + 134.0 + i as f32 * 70.0), vec2(TALK_WIDTH, 62.0));
-            p.rect_filled(row, look::radius(look::TILE_RADIUS + 2.0), look::TILE);
+            p.tile_filled(row, look::radius(look::ROW_RADIUS), look::tile());
             widgets::icon(p, pos2(row.left() + 32.0, row.center().y), glyph, 26.0, look::muted());
             let font = look::font(20.0, weight::SEMIBOLD);
             p.text(pos2(row.left() + 60.0, row.center().y), Align2::LEFT_CENTER, fit(p, said, &font, row.width() - 72.0), font, look::label());
@@ -3821,17 +4918,25 @@ fn draw_conversation(p: &Painter, facts: &Facts) {
         return;
     }
     let clip = p.with_clip_rect(area);
-    let mut y = TALK_TOP - facts.gallery_scroll;
+    let mut y = TALK_TOP - social_sheet::talk_offset(facts);
     for (i, (person, line)) in facts.talk_lines.iter().enumerate() {
         let height = talk_entry_height(facts, i);
-        if y + height >= TALK_TOP && y <= 576.0 {
+        if y + height >= TALK_TOP && y <= area.bottom() {
             let wide = TALK_WIDTH * 0.86;
             let galley = clip.layout(line.clone(), look::font(17.0, weight::MEDIUM), look::label(), wide - 28.0);
             let size = galley.size() + vec2(28.0, 20.0);
             let x = if *person { TALK_LEFT + TALK_WIDTH - size.x } else { TALK_LEFT };
             let bubble = Rect::from_min_size(pos2(x, y), size);
-            clip.rect_filled(bubble, look::radius(14.0), if *person { theme::mix(look::TILE, look::accent(), 0.22) } else { look::TILE });
+            clip.tile_filled(bubble, look::radius(14.0), if *person { theme::mix(look::tile(), look::accent(), 0.22) } else { look::tile() });
+            if facts.social.selected == Some(SocialSel::Answer(i)) {
+                clip.tile_stroke(bubble, look::radius(14.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+            }
             clip.galley(bubble.min + vec2(14.0, 10.0), galley, look::label());
+            if let Some(Some((ack, warn))) = facts.social.answer_acks.get(i) {
+                let font = look::font(12.0, weight::MEDIUM);
+                let (at, align) = if *person { (pos2(bubble.right() - 4.0, bubble.bottom() + 12.0), Align2::RIGHT_CENTER) } else { (pos2(bubble.left() + 4.0, bubble.bottom() + 12.0), Align2::LEFT_CENTER) };
+                clip.text(at, align, fit(&clip, ack, &font, TALK_WIDTH), font, if *warn { theme::WARN } else { look::muted() });
+            }
             for (j, cited) in talk_cards(facts, i).iter().enumerate() {
                 draw_talk_card(&clip, facts, cited, talk_card_rect(facts, i, j, y));
             }
@@ -3845,7 +4950,7 @@ fn draw_conversation(p: &Painter, facts: &Facts) {
         let galley = clip.layout(line, look::font(17.0, weight::MEDIUM), look::muted(), wide - 28.0);
         let size = galley.size() + vec2(28.0, 20.0);
         let bubble = Rect::from_min_size(pos2(TALK_LEFT + TALK_WIDTH - size.x, y), size);
-        clip.rect_stroke(bubble, look::radius(14.0), Stroke::new(1.5, theme::alpha(look::accent(), 0.7)), egui::StrokeKind::Inside);
+        clip.tile_stroke(bubble, look::radius(14.0), Stroke::new(1.5, theme::alpha(look::accent(), 0.7)), egui::StrokeKind::Inside);
         clip.galley(bubble.min + vec2(14.0, 10.0), galley, look::muted());
     }
 }
@@ -3853,7 +4958,7 @@ fn draw_conversation(p: &Painter, facts: &Facts) {
 /// A card under an answer (batch 1129 I): what it is and a line of it, read only; its button is an item ([`Look::TalkCard`]).
 fn draw_talk_card(p: &Painter, facts: &Facts, cited: &orbiters_n4n0::cited::Cited, card: Rect) {
     use orbiters_n4n0::cited::Cited;
-    p.rect_filled(card, look::radius(14.0), theme::mix(look::TILE, Color32::BLACK, 0.25));
+    p.tile_filled(card, look::radius(14.0), theme::mix(look::tile(), Color32::BLACK, 0.25));
     let (glyph, kind) = match cited {
         Cited::World { .. } => (icons::GLOBE_HEMISPHERE_WEST, tr("World")),
         Cited::Instance { .. } => (icons::USERS, tr("Instance")),
@@ -3878,36 +4983,36 @@ fn draw_talk_card(p: &Painter, facts: &Facts, cited: &orbiters_n4n0::cited::Cite
 /// picture under way.
 fn tile_back(p: &Painter, rect: Rect, hovered: bool, pressed: bool, selected: bool) {
     let fill = if pressed {
-        look::TILE_DOWN
+        look::tile_down()
     } else if hovered || selected {
-        look::TILE_HOVER
+        look::tile_hover()
     } else {
-        look::TILE
+        look::tile()
     };
-    p.rect_filled(rect, look::radius(look::TILE_RADIUS), fill);
-    // A made thing, not a flat one (round 15's judges): light along its top edge, a hairline all round.
-    if !look::retro() {
-        p.line_segment([pos2(rect.left() + look::TILE_RADIUS, rect.top() + 0.75), pos2(rect.right() - look::TILE_RADIUS, rect.top() + 0.75)], Stroke::new(1.0, Color32::from_white_alpha(30)));
-        if !(hovered || selected) {
-            p.rect_stroke(rect.shrink(0.5), look::radius(look::TILE_RADIUS), Stroke::new(1.0, Color32::from_white_alpha(16)), egui::StrokeKind::Inside);
-        }
-    }
+    p.tile_filled(rect, look::radius(look::TILE_RADIUS), fill);
+    // Flat, as the window's cards are (batch 1208): its surface tells it from the ground, with no line along its top and none round it. Two shapes fewer a tile.
     if hovered || selected {
         let width = if selected { 2.0 } else { 1.5 };
-        p.rect_stroke(rect.shrink(width / 2.0), look::radius(look::TILE_RADIUS), Stroke::new(width, look::accent()), egui::StrokeKind::Middle);
+        p.tile_stroke(rect.shrink(width / 2.0), look::radius(look::TILE_RADIUS), Stroke::new(width, look::accent()), egui::StrokeKind::Middle);
     }
 }
 
 /// On a screen, this tile's part of the wing's one backing: solid, rounded at the wing's own corners only, so that the tiles side by side make one plate.
 fn wing_backing(p: &Painter, zone: Zone, panel: Rect) {
-    let round = (look::TILE_RADIUS + zones::WING_BLEED) as u8;
-    let corners = match zone {
-        Zone::WingWorlds => egui::CornerRadius { nw: round, ..Default::default() },
-        Zone::WingYouTube => egui::CornerRadius { ne: round, ..Default::default() },
-        Zone::WingPlaying => egui::CornerRadius { sw: round, se: round, ..Default::default() },
-        _ => egui::CornerRadius::ZERO,
+    // The plate's corners run beside its corner tiles': the tiles' own squircle, wider by the backing round them (as `orbiters_ui::paint::nested_radius` has it
+    // for a shape inside a frame; a tile's corner is kept in whole units), top left first and clockwise.
+    let round = theme::squircle(f32::from(theme::radius(look::TILE_RADIUS).nw)) + zones::WING_BLEED;
+    let radii = match zone {
+        Zone::WingWorlds => [round, 0.0, 0.0, 0.0],
+        Zone::WingYouTube => [0.0, round, 0.0, 0.0],
+        Zone::WingPlaying => [0.0, 0.0, round, round],
+        _ => [0.0; 4],
     };
-    p.rect_filled(panel, if look::retro() { look::radius(0.0) } else { corners }, look::OPAQUE);
+    if look::retro() || radii == [0.0; 4] {
+        p.rect_filled(panel, 0.0, look::opaque());
+    } else {
+        orbiters_ui::paint::fill_convex(p, &orbiters_ui::paint::squircle_points_corners(panel, radii), |_| look::opaque());
+    }
 }
 
 /// A surface's top edge catches the light: a hairline that makes it read as an object on any world.
@@ -3943,6 +5048,98 @@ fn arc_places(centers: &[f32], total: f32, radius: f32, middle: f32) -> Vec<(f32
             }
         })
         .collect()
+}
+
+/// What the wheel's "Show Orbiters" says, and how large, in the wheel's units: as long as the words need, never more than [`zones::WHEEL_SHOW`] (the longest of
+/// its five languages fits at the first size; a smaller one is there for anything longer, then words cut with an ellipsis rather than out of the band).
+pub(crate) fn wheel_show_text(p: &Painter) -> (String, f32, f32) {
+    let ring = zones::WHEEL_SHOW;
+    let radius = (ring.inner + ring.outer) / 2.0;
+    let most = radius * (ring.to - ring.from).to_radians() - WHEEL_SHOW_ENDS;
+    let words = tr("Show Orbiters");
+    for size in [12.0, 11.0, 10.0] {
+        let wide = p.layout_no_wrap(words.to_string(), look::font(size, weight::SEMIBOLD), Color32::WHITE).size().x;
+        if wide + size + WHEEL_SHOW_GAP <= most {
+            return (words.to_string(), size, wide + size + WHEEL_SHOW_GAP);
+        }
+    }
+    let font = look::font(10.0, weight::SEMIBOLD);
+    let cut = fit(p, words, &font, most - 10.0 - WHEEL_SHOW_GAP);
+    let wide = p.layout_no_wrap(cut.clone(), font, Color32::WHITE).size().x;
+    (cut, 10.0, wide + 10.0 + WHEEL_SHOW_GAP)
+}
+/// Between the eye and the words of the wheel's Show, and its round ends' room beyond them, in the wheel's units.
+const WHEEL_SHOW_GAP: f32 = 5.0;
+const WHEEL_SHOW_ENDS: f32 = 26.0;
+
+/// The wheel's "Show Orbiters" while its ring is hidden (batch 1213): a short band bent along the top of VRChat's wheel, just off its rim as the ring's cells
+/// are, round at both ends, with the eye and the words along it. The same ground, ink and eye as its Hide, which says "Hide" with the eye struck through.
+fn draw_wheel_show(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
+    let ring = zones::WHEEL_SHOW;
+    let bounds = ring.bounds();
+    let scale = rect.width() / bounds.width();
+    let center = rect.min + (-bounds.min.to_vec2()) * scale;
+    let (inner, outer) = (ring.inner * scale, ring.outer * scale);
+    let radius = (inner + outer) / 2.0;
+    let half_depth = (outer - inner) / 2.0;
+    let (words, size, content) = wheel_show_text(p);
+    // Its length along the band's middle, its round ends included, as an angle either side of the top.
+    let half = (((content * scale + WHEEL_SHOW_ENDS * scale) / radius).to_degrees() / 2.0).min(ring.to);
+    let cap = (half_depth / radius).to_degrees();
+    let fill = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() };
+    // The straight of it (bent), then its round ends.
+    let mut mesh = Mesh::default();
+    let steps = 24u32;
+    for i in 0..=steps {
+        let angle = -half + cap + 2.0 * (half - cap) * i as f32 / steps as f32;
+        for r in [inner, outer] {
+            mesh.vertices.push(Vertex { pos: center + zones::polar(r, angle), uv: WHITE_UV, color: fill });
+        }
+    }
+    for i in 0..steps {
+        let (a, b, c, d) = (2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3);
+        mesh.indices.extend_from_slice(&[a, b, c, b, d, c]);
+    }
+    p.add(Shape::mesh(mesh));
+    for end in [-half + cap, half - cap] {
+        p.circle_filled(center + zones::polar(radius, end), half_depth, fill);
+    }
+    // Its outline as the pills have it.
+    let steps = 32;
+    let along = |r: f32, t: f32| center + zones::polar(r, -half + cap + (2.0 * (half - cap)) * t);
+    let mut line: Vec<Pos2> = (0..=steps).map(|i| along(outer, i as f32 / steps as f32)).collect();
+    let right = center + zones::polar(radius, half - cap);
+    let out_dir = zones::polar(1.0, half - cap);
+    line.extend((1..steps / 2).map(|i| right + egui::emath::Rot2::from_angle(std::f32::consts::PI * i as f32 / (steps / 2) as f32) * out_dir * half_depth));
+    line.extend((0..=steps).rev().map(|i| along(inner, i as f32 / steps as f32)));
+    let left = center + zones::polar(radius, -half + cap);
+    let in_dir = -zones::polar(1.0, -half + cap);
+    line.extend((1..steps / 2).map(|i| left + egui::emath::Rot2::from_angle(std::f32::consts::PI * i as f32 / (steps / 2) as f32) * in_dir * half_depth));
+    p.add(Shape::closed_line(line, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 120 } else { 54 }))));
+    // The eye first, then the words, along the band's middle, upright to the wheel.
+    let font = look::font(size * scale, weight::SEMIBOLD);
+    let eye = FontId::new(size * 1.25 * scale, orbiters_ui::fonts::icons());
+    let ink = look::label();
+    let mut glyphs: Vec<(String, FontId, f32)> = vec![(icons::EYE.to_string(), eye.clone(), size * scale / 2.0)];
+    let start = size * scale + WHEEL_SHOW_GAP * scale;
+    let letters: Vec<char> = words.chars().collect();
+    let wide = |t: String| p.layout_no_wrap(t, font.clone(), Color32::WHITE).size().x;
+    let edges: Vec<f32> = (0..=letters.len()).map(|i| wide(letters[..i].iter().collect())).collect();
+    for (i, letter) in letters.iter().enumerate() {
+        glyphs.push((letter.to_string(), font.clone(), start + (edges[i] + edges[i + 1]) / 2.0));
+    }
+    let total = start + edges.last().copied().unwrap_or(0.0);
+    let centers: Vec<f32> = glyphs.iter().map(|g| g.2).collect();
+    for ((glyph, font, _), (degrees, turn)) in glyphs.into_iter().zip(arc_places(&centers, total, radius, 0.0)) {
+        if glyph.trim().is_empty() {
+            continue;
+        }
+        let galley = p.layout_no_wrap(glyph, font, ink);
+        let half = galley.size() / 2.0;
+        let (sin, cos) = turn.sin_cos();
+        let corner = center + zones::polar(radius, degrees) - vec2(half.x * cos - half.y * sin, half.x * sin + half.y * cos);
+        p.add(egui::epaint::TextShape::new(corner, galley, ink).with_angle(turn));
+    }
 }
 
 /// A line of words bent along a ring, centred on the angle `middle`, its letters' middles at `radius`.
@@ -4038,8 +5235,8 @@ fn cell_icon(ring: Ring, center: Pos2) -> (Pos2, f32) {
 /// 3D, on an icon's lower corner: the name lies the other way.
 fn corner_badge(p: &Painter, icon_at: Pos2, icon_size: f32) {
     let b = Rect::from_center_size(icon_at + vec2(icon_size * 0.46, icon_size * 0.26), vec2(23.0, 15.0));
-    p.rect_filled(b.expand(1.5), look::radius(5.5), look::CELL_FAR);
-    p.rect_filled(b, look::radius(4.5), look::accent());
+    p.tile_filled(b.expand(1.5), look::radius(5.5), look::cell_far());
+    p.tile_filled(b, look::radius(4.5), look::accent());
     text(p, b.center(), Align2::CENTER_CENTER, "3D", 10.0, weight::BOLD, look::on_accent());
 }
 
@@ -4059,7 +5256,7 @@ fn digit(p: &Painter, zone: Zone, ring: Ring, center: Pos2) {
     let Some(n) = key_of(zone) else { return };
     let at = center + zones::polar(ring.inner + 9.5, ring.middle());
     let cap = Rect::from_center_size(at, Vec2::splat(15.0));
-    p.rect_stroke(cap, look::radius(4.0), Stroke::new(1.0, Color32::from_white_alpha(70)), egui::StrokeKind::Inside);
+    p.tile_stroke(cap, look::radius(4.0), Stroke::new(1.0, Color32::from_white_alpha(70)), egui::StrokeKind::Inside);
     text(p, at, Align2::CENTER_CENTER, n, 11.0, weight::SEMIBOLD, Color32::from_white_alpha(190));
 }
 
@@ -4110,14 +5307,16 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
     let shape = shaped(zone, rect);
     match item.look {
         Look::Blank => {}
+        Look::FavoriteVeil | Look::FavoriteCard | Look::FavoriteList(_) | Look::FavoriteRemove => paint_favorite(p, item.look, rect, facts, hovered, pressed),
         // Drawn above ([`share_sheet::draw`]).
-        Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
+        Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ShareHereClose | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
         Look::Cell { icon, label, badge: has_badge } => {
             let (ring, center) = shape.ring.expect("a cell is on a ring");
             let waiting = zone == Zone::WheelPictures && facts.picture_wait.is_some();
             let tint = cell_tint(if waiting { Action::Pictures } else { item.action });
             let parent = facts.bloomed == Some(zone) && !hovered;
-            ring_fill(p, ring, center, if pressed { 1.0 } else if hovered { 0.8 } else if waiting || parent { 0.5 } else { 0.0 }, tint);
+            // In its tool's colour at rest too, quietly (batch 1208): the ring is found by its colours before its names are read.
+            ring_fill(p, ring, center, if pressed { 1.0 } else if hovered { 0.8 } else if waiting || parent { 0.5 } else if look::retro() { 0.0 } else { 0.3 }, tint);
             ring_rim(p, ring, center, hovered || waiting || parent, tint);
             let label = if waiting { tr("Waiting for the camera") } else { label };
             // Its icon upright toward the wheel, its name bent along its outer edge.
@@ -4136,12 +5335,26 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::Tile { icon, label, badge: has_badge } => {
             let selected = is_selected(item, facts);
-            tile_back(p, rect, hovered, pressed, selected);
-            let ink = part_ink(item.action);
-            // Pointed or open, lit in its tool's colour, as the ring's pointed cell and the sheet's head are (rounds 18 and 19's judges: a green outline whatever the tool).
-            if (hovered || selected) && !look::retro() {
-                p.rect_filled(rect, look::radius(look::TILE_RADIUS), theme::alpha(ink, if pressed { 0.26 } else { 0.16 }));
-                p.rect_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(2.0, ink), egui::StrokeKind::Middle);
+            let hue = tool_tint(item.action);
+            let mut ink = part_ink(item.action);
+            let mut name_ink = look::label();
+            if look::retro() {
+                tile_back(p, rect, hovered, pressed, selected);
+            } else {
+                // Each tile in its tool's colour, at rest too (batch 1208: colourful, never greyer): deeper under the pointer with its colour round it, and
+                // the colour itself, whole, when its page is the one open: which tile is on reads from across the room.
+                let (radius, tone) = (look::radius(look::TILE_RADIUS), look::tone(hovered, pressed));
+                // What has no colour of its own is lit in the accent.
+                let lit = cell_tint(item.action);
+                if selected {
+                    p.tile_filled(rect, radius, look::solid(lit, tone));
+                    (ink, name_ink) = (look::on(lit), look::on(lit));
+                } else {
+                    p.tile_filled(rect, radius, look::tonal(hue, tone));
+                }
+                if hovered {
+                    p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, if selected { theme::mix(lit, Color32::WHITE, 0.65) } else { look::bright(lit) }), egui::StrokeKind::Middle);
+                }
             }
             let size = (rect.height() * 0.42).clamp(18.0, 32.0);
             let top = rect.center().y - (size + 3.0 + 11.0) / 2.0;
@@ -4159,18 +5372,24 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 s
             };
             let words = look::font(font_size, weight::SEMIBOLD);
-            p.text(pos2(rect.center().x, top + size + 3.0 + 5.5), Align2::CENTER_CENTER, label, words, look::label());
+            p.text(pos2(rect.center().x, top + size + 3.0 + 5.5), Align2::CENTER_CENTER, label, words, name_ink);
         }
         Look::Hero { icon, label, line, badge: has_badge, tint } => {
-            let radius = look::radius(look::TILE_RADIUS + 4.0);
-            p.rect_filled(rect, radius, theme::mix(look::TILE, tint, if pressed { 0.30 } else if hovered { 0.24 } else { 0.16 }));
+            let radius = look::radius(look::CARD_RADIUS);
+            p.tile_filled(rect, radius, look::tonal(tint, look::tone(hovered, pressed)));
             if hovered {
-                p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, tint), egui::StrokeKind::Middle);
+                p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, look::bright(tint)), egui::StrokeKind::Middle);
             }
             // Its name beside its icon, and under them what it holds: real pictures and places wherever there are any.
             let chip = Rect::from_min_size(rect.min + vec2(14.0, 12.0), Vec2::splat(46.0));
-            p.rect_filled(chip, look::radius(13.0), theme::alpha(tint, 0.22));
-            widgets::icon(p, chip.center(), icon, 28.0, tint);
+            // Its mark on its colour itself, as the window's cards have their chips, only whole: the one saturated thing on the card, found before its name is read.
+            if look::retro() {
+                p.tile_filled(chip, look::radius(13.0), theme::alpha(tint, 0.22));
+                widgets::icon(p, chip.center(), icon, 28.0, tint);
+            } else {
+                p.tile_filled(chip, look::radius(13.0), tint);
+                widgets::icon(p, chip.center(), icon, 28.0, look::on(tint));
+            }
             if has_badge {
                 badge(p, chip.center(), 34.0, look::accent(), look::on_accent());
             }
@@ -4193,15 +5412,18 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let soon = item.action == Action::Page(Target::Call) && facts.calls_soon;
             let tint = if soon { theme::fg_4() } else { tint };
             let name_ink = if soon { theme::mix(look::muted(), Color32::WHITE, 0.35) } else { Color32::WHITE };
-            let on = (item.action == Action::FastWalk && facts.fast_walk) || (facts.corner.armed == Some(item.action));
+            let on = (item.action == Action::FastWalk && facts.fast_walk)
+                || (facts.corner.armed == Some(item.action));
             // Ask N4N0's: room left for the assistant's switch on its corner, and grey while the assistant is off.
             let switch_room = if item.action == Action::Talk && facts.n4n0 { assistant_switch_rect(rect).width() + 2.0 } else { 0.0 };
             let tint = if item.action == Action::Talk && facts.n4n0 && facts.assistant_off { theme::fg_4() } else { tint };
-            let radius = look::radius(look::TILE_RADIUS + 2.0);
-            p.rect_filled(rect, radius, theme::mix(look::TILE, tint, if pressed { 0.28 } else if hovered { 0.2 } else { 0.08 }));
+            let radius = look::radius(look::ROW_RADIUS);
+            p.tile_filled(rect, radius, look::tonal(tint, look::tone(hovered, pressed)));
             if hovered || on {
-                p.rect_stroke(rect.shrink(0.75), radius, Stroke::new(2.0, tint), egui::StrokeKind::Middle);
+                p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, look::bright(tint)), egui::StrokeKind::Middle);
             }
+            // On its own colour's surface its mark is that colour lifted: the same hue, readable there.
+            let tint = if look::retro() { tint } else { look::bright(tint) };
             // Three rows of them (a headset's thirteen, with Translation): too low for an icon over a name, so its icon
             // before its name, on one line.
             if rect.height() < 70.0 {
@@ -4227,7 +5449,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 return;
             }
             let chip = Rect::from_min_size(pos2(rect.left() + 12.0, rect.top() + 12.0), Vec2::splat(40.0));
-            p.rect_filled(chip, look::radius(12.0), theme::alpha(tint, 0.2));
+            p.tile_filled(chip, look::radius(12.0), theme::alpha(tint, 0.2));
             widgets::icon(p, chip.center(), icon, 25.0, tint);
             let x = chip.right() + 10.0;
             let room = rect.right() - x - 10.0 - switch_room;
@@ -4263,10 +5485,17 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::MicTile(i) => mic_sheet::draw_tile(p, rect, facts.mics.get(i), hovered, pressed),
         Look::MicName(voice) => draw_stepper_name(p, rect, icons::MICROPHONE, mic_sheet::chosen_name(facts, voice)),
         Look::MicsOpen => {
-            p.rect_filled(rect, look::radius(14.0), if hovered { look::TILE_HOVER } else { look::TILE });
+            p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::MICROPHONE, 24.0, look::label());
             let font = look::font(19.0, weight::SEMIBOLD);
-            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Your microphones"), &font, rect.width() - 100.0), font, look::label());
+            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Microphones"), &font, rect.width() - 100.0), font, look::label());
+            widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
+        }
+        Look::BoosterOpen => {
+            p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
+            widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::GAUGE, 24.0, look::label());
+            let font = look::font(19.0, weight::SEMIBOLD);
+            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("FPS booster"), &font, rect.width() - 100.0), font, look::label());
             widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
         }
         Look::PlayingLink { copy } => {
@@ -4277,7 +5506,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             // While the avatar is not known yet it is drawn as it is (batch 1129 D).
             if !copy && !facts.can_drop_playing && facts.drop_why != DropWhy::NoAvatarYet {
                 let radius = look::radius(rect.height() / 2.0);
-                p.rect_stroke(rect, radius, Stroke::new(1.5, Color32::from_white_alpha(if hovered { 60 } else { 34 })), egui::StrokeKind::Inside);
+                p.tile_stroke(rect, radius, Stroke::new(1.5, Color32::from_white_alpha(if hovered { 60 } else { 34 })), egui::StrokeKind::Inside);
                 let ink = theme::fg_3();
                 widgets::icon(p, pos2(rect.left() + 21.0, rect.center().y), icons::PROHIBIT, 17.0, theme::fg_4());
                 let (words, font) = fitted(p, tr("Drop link"), 15.0, weight::SEMIBOLD, rect.width() - 48.0, 12.5);
@@ -4286,10 +5515,10 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             }
             let drawn = if pressed { rect.shrink(1.5) } else { rect };
             let radius = look::radius(drawn.height() / 2.0);
-            let (fill, ink) = if copy { (look::accent(), look::on_accent()) } else { (if hovered { look::TILE_HOVER } else { look::TILE }, look::label()) };
-            p.rect_filled(drawn, radius, if copy && hovered { theme::mix(fill, Color32::WHITE, 0.12) } else { fill });
+            let (fill, ink) = if copy { (look::accent(), look::on_accent()) } else { (if hovered { look::tile_hover() } else { look::tile() }, look::label()) };
+            p.tile_filled(drawn, radius, if copy && hovered { theme::mix(fill, Color32::WHITE, 0.12) } else { fill });
             if !copy {
-                p.rect_stroke(drawn, radius, Stroke::new(1.5, Color32::from_white_alpha(if hovered { 140 } else { 80 })), egui::StrokeKind::Inside);
+                p.tile_stroke(drawn, radius, Stroke::new(1.5, Color32::from_white_alpha(if hovered { 140 } else { 80 })), egui::StrokeKind::Inside);
             }
             let words = match (copy, facts.playing_link_copied) {
                 (true, true) => tr_ctx("tile", "Link copied"),
@@ -4302,8 +5531,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::NowPlaying => {
             let tint = theme::VIOLET;
-            let radius = look::radius(look::TILE_RADIUS + 4.0);
-            p.rect_filled(rect, radius, theme::mix(look::TILE, tint, 0.14));
+            let radius = look::radius(look::CARD_RADIUS);
+            p.tile_filled(rect, radius, look::tonal(tint, look::Tone::Rest));
             // Its picture a square, as large as leaves its row of controls whole.
             let side = playing_words_left(rect) - rect.left() - 24.0;
             let art = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - side / 2.0), Vec2::splat(side));
@@ -4313,7 +5542,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     p.add(RectShape::filled(art, look::radius(12.0), Color32::WHITE).with_texture(id, cover_uv(art.size())));
                 }
                 _ => {
-                    p.rect_filled(art, look::radius(12.0), theme::alpha(tint, 0.22));
+                    p.tile_filled(art, look::radius(12.0), theme::alpha(tint, 0.22));
                     widgets::icon(p, art.center(), icons::MUSIC_NOTES, side * 0.4, tint);
                 }
             }
@@ -4347,9 +5576,9 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             // The level between its minus and its plus.
             if let Some((percent, muted)) = facts.volume {
                 let bar = volume_bar(rect);
-                p.rect_filled(bar, look::radius(3.5), Color32::from_white_alpha(70));
+                p.tile_filled(bar, look::radius(3.5), Color32::from_white_alpha(70));
                 let level = if muted { 0.0 } else { percent as f32 / 100.0 };
-                p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * level, 7.0)), look::radius(3.5), look::label());
+                p.tile_filled(Rect::from_min_size(bar.min, vec2(bar.width() * level, 7.0)), look::radius(3.5), look::label());
                 p.circle_filled(pos2(bar.left() + bar.width() * level, bar.center().y), 8.0, look::label());
             } else if facts.volume_unfound {
                 // In the volume's place, quiet: the app playing has no sound to set (Enzo, 2026-11-16: never the whole computer's in its place).
@@ -4377,7 +5606,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::ConnectVrchat => {
             let fill = if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() };
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
             let font = look::font(17.0, weight::BOLD);
             let words = fit(p, tr("Connect VRChat"), &font, rect.width() - 56.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), look::on_accent()).size().x;
@@ -4388,11 +5617,11 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::AddKit => {
             // A quiet line at the end of what the row does, a link at its end: nothing on it shouts, the pictures under it lead.
             if hovered || pressed {
-                p.rect_filled(rect, look::radius(rect.height() / 2.0), if pressed { look::TILE_DOWN } else { look::TILE_HOVER });
+                p.tile_filled(rect, look::radius(rect.height() / 2.0), if pressed { look::tile_down() } else { look::tile_hover() });
             }
             widgets::icon(p, pos2(rect.left() + 18.0, rect.center().y), icons::LOCK_SIMPLE, 16.0, look::muted());
             let link_font = look::font(15.5, weight::SEMIBOLD);
-            let link = format!("{} \u{203a}", tr("My Avatar"));
+            let link = format!("{} \u{203a}", tr("Add N4N0"));
             let wide = p.layout_no_wrap(link.clone(), link_font.clone(), look::label()).size().x;
             p.text(pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, link, link_font, if hovered { Color32::WHITE } else { look::label() });
             let font = look::font(17.5, weight::MEDIUM);
@@ -4405,15 +5634,15 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let can_stop = live && !facts.rec_stopping;
             let (hovered, pressed) = (hovered && can_stop, pressed && can_stop);
             let tint = theme::REC;
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if pressed { theme::mix(look::TILE, tint, 0.5) } else if hovered { theme::mix(look::TILE, tint, 0.4) } else if live { theme::mix(look::TILE, tint, 0.3) } else { theme::alpha(look::TILE, 0.7) });
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), if pressed { theme::mix(look::tile(), tint, 0.5) } else if hovered { theme::mix(look::tile(), tint, 0.4) } else if live { theme::mix(look::tile(), tint, 0.3) } else { theme::alpha(look::tile(), 0.7) });
             if hovered {
-                p.rect_stroke(rect.shrink(1.0), look::radius(rect.height() / 2.0), Stroke::new(1.5, tint), egui::StrokeKind::Middle);
+                p.tile_stroke(rect.shrink(1.0), look::radius(rect.height() / 2.0), Stroke::new(1.5, tint), egui::StrokeKind::Middle);
             }
             let at = pos2(rect.left() + 26.0, rect.center().y);
             if live {
-                p.rect_filled(Rect::from_center_size(at, Vec2::splat(15.0)), look::radius(3.0), Color32::WHITE);
+                p.tile_filled(Rect::from_center_size(at, Vec2::splat(15.0)), look::radius(3.0), Color32::WHITE);
             } else {
-                p.circle_filled(at, 8.5, theme::mix(tint, look::TILE, 0.35));
+                p.circle_filled(at, 8.5, theme::mix(tint, look::tile(), 0.35));
             }
             let room = rect.width() - 56.0;
             if live {
@@ -4426,7 +5655,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 }
             } else {
                 let (big, small) = (look::font(14.5, weight::SEMIBOLD), look::font(12.0, weight::MEDIUM));
-                p.text(pos2(rect.left() + 48.0, rect.center().y - 8.0), Align2::LEFT_CENTER, fit(p, tr("Record a 3D scene"), &big, room), big, look::label());
+                p.text(pos2(rect.left() + 48.0, rect.center().y - 8.0), Align2::LEFT_CENTER, fit(p, tr("Manual 3D pic"), &big, room), big, look::label());
                 p.text(pos2(rect.left() + 48.0, rect.center().y + 9.0), Align2::LEFT_CENTER, fit(p, tr("Beside VRChat's camera"), &small, room), small, look::muted());
             }
         }
@@ -4435,11 +5664,11 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let stopping = facts.rec_stopping;
             let (hovered, pressed) = (hovered && !stopping, pressed && !stopping);
             let tint = theme::REC;
-            let fill = if stopping { theme::mix(look::TILE, tint, 0.25) } else if pressed { theme::mix(tint, Color32::BLACK, 0.25) } else if hovered { theme::mix(tint, Color32::WHITE, 0.1) } else { theme::mix(look::TILE, tint, 0.72) };
+            let fill = if stopping { theme::mix(look::tile(), tint, 0.25) } else if pressed { theme::mix(tint, Color32::BLACK, 0.25) } else if hovered { theme::mix(tint, Color32::WHITE, 0.1) } else { theme::mix(look::tile(), tint, 0.72) };
             let round = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, round, fill);
+            p.tile_filled(rect, round, fill);
             if hovered {
-                p.rect_stroke(rect.shrink(1.0), round, Stroke::new(1.5, Color32::from_white_alpha(150)), egui::StrokeKind::Middle);
+                p.tile_stroke(rect.shrink(1.0), round, Stroke::new(1.5, Color32::from_white_alpha(150)), egui::StrokeKind::Middle);
             }
             let high = rect.height();
             let (square, small, big) = stop_parts(high);
@@ -4448,7 +5677,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             if stopping {
                 widgets::icon(p, at, icons::CIRCLE_NOTCH, square + 4.0, look::muted());
             } else {
-                p.rect_filled(Rect::from_center_size(at, Vec2::splat(square)), look::radius(2.5), Color32::WHITE);
+                p.tile_filled(Rect::from_center_size(at, Vec2::splat(square)), look::radius(2.5), Color32::WHITE);
             }
             let from = rect.left() + high * 0.5 + square / 2.0 + 8.0;
             // Narrow: as round as the close, its square alone (what a press does is said when pointed at); else the word that says it, where it fits, else the clock.
@@ -4506,8 +5735,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let tint = if mode == PhotoMode::People { theme::VIOLET } else { look::accent() };
             let chip = rect.shrink2(vec2(3.0, 5.0));
             let round = look::radius(chip.height() / 2.0);
-            p.rect_filled(chip, round, theme::mix(look::TILE, tint, if pressed { 0.5 } else if hovered { 0.38 } else { 0.22 }));
-            p.rect_stroke(chip, round, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(tint, if hovered { 0.95 } else { 0.6 })), egui::StrokeKind::Inside);
+            p.tile_filled(chip, round, theme::mix(look::tile(), tint, if pressed { 0.5 } else if hovered { 0.38 } else { 0.22 }));
+            p.tile_stroke(chip, round, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(tint, if hovered { 0.95 } else { 0.6 })), egui::StrokeKind::Inside);
             // Its seconds, and three marks for 1, 4 and 8 s with this one lit: it goes round them.
             let words = format!("{} s", length_seconds(facts.length));
             text(p, pos2(chip.center().x, chip.center().y - 3.0), Align2::CENTER_CENTER, &words, 12.0, weight::BOLD, Color32::WHITE);
@@ -4516,6 +5745,43 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 let at = pos2(chip.center().x + (k as f32 - 1.0) * 6.0, chip.bottom() - 4.5);
                 p.circle_filled(at, if k == lit { 2.0 } else { 1.4 }, if k == lit { Color32::WHITE } else { theme::alpha(Color32::WHITE, 0.35) });
             }
+        }
+        Look::CameraTimer => {
+            // A chip as the lengths' (no tile: it is the 3D tiles' setting), lit while it counts.
+            let tint = look::accent();
+            let on = facts.timer > 0;
+            let chip = rect.shrink2(vec2(3.0, 3.0));
+            let round = look::radius(chip.height() / 2.0);
+            let fill = if facts.countdown.is_some() { 0.5 } else if pressed { 0.45 } else if hovered { 0.32 } else if on { 0.2 } else { 0.0 };
+            p.tile_filled(chip, round, theme::mix(look::tile(), tint, fill));
+            p.tile_stroke(chip, round, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(if on { tint } else { Color32::WHITE }, if hovered { 0.95 } else if on { 0.6 } else { 0.25 })), egui::StrokeKind::Inside);
+            let words = if on { format!("{} s", facts.timer) } else { tr_ctx("timer", "Off").to_string() };
+            let font = look::font(12.0, weight::BOLD);
+            let wide = measure(&words, &font) + 18.0;
+            let left = chip.center().x - wide / 2.0;
+            let y = chip.center().y - 2.5;
+            widgets::icon(p, pos2(left + 7.0, y), icons::TIMER, 13.0, if on { Color32::WHITE } else { look::muted() });
+            p.text(pos2(left + 18.0, y), Align2::LEFT_CENTER, words, font, if on { Color32::WHITE } else { look::label() });
+            // Four marks for off, 3, 5 and 10 s, this one lit: it goes round them.
+            let lit = orbiters_n4n0_core::menu::TIMERS.iter().position(|t| *t == facts.timer).unwrap_or(0);
+            for k in 0..orbiters_n4n0_core::menu::TIMERS.len() {
+                let at = pos2(chip.center().x + (k as f32 - 1.5) * 6.0, chip.bottom() - 4.5);
+                p.circle_filled(at, if k == lit { 2.0 } else { 1.4 }, if k == lit { Color32::WHITE } else { theme::alpha(Color32::WHITE, 0.35) });
+            }
+        }
+        Look::CameraCount => {
+            // Floating over the camera's top edge with nothing round it: white, held off any background by a soft dark edge.
+            let (words, size) = match facts.countdown {
+                Some(seconds) => (seconds.to_string(), rect.height() * 0.78),
+                None => (tr("Hold still").to_string(), rect.height() * 0.24),
+            };
+            let font = look::font(size, weight::BOLD);
+            let fitted = fit(p, &words, &font, rect.width());
+            let at = rect.center();
+            for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (0.0, 3.0)] {
+                p.text(at + vec2(dx, dy), Align2::CENTER_CENTER, &fitted, font.clone(), theme::alpha(Color32::BLACK, 0.45));
+            }
+            p.text(at, Align2::CENTER_CENTER, fitted, font, Color32::WHITE);
         }
         Look::CameraRecord => {
             let tint = theme::REC;
@@ -4529,7 +5795,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     if facts.rec_stopping {
                         widgets::icon(p, pos2(rect.center().x, top), icons::CIRCLE_NOTCH, 20.0, look::muted());
                     } else {
-                        p.rect_filled(Rect::from_center_size(pos2(rect.center().x, top), Vec2::splat(14.0)), look::radius(2.5), Color32::WHITE);
+                        p.tile_filled(Rect::from_center_size(pos2(rect.center().x, top), Vec2::splat(14.0)), look::radius(2.5), Color32::WHITE);
                     }
                     camera_label(p, rect, if facts.rec_stopping { tr("Stopping…") } else { tr("Starting…") }, if dim { look::muted() } else { look::label() });
                 } else {
@@ -4538,7 +5804,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     let font = look::font(13.0, weight::BOLD);
                     let wide = p.layout_no_wrap(words.clone(), font.clone(), Color32::WHITE).size().x;
                     let from = rect.center().x - (wide + 18.0) / 2.0;
-                    p.rect_filled(Rect::from_center_size(pos2(from + 5.5, top), Vec2::splat(11.0)), look::radius(2.0), Color32::WHITE);
+                    p.tile_filled(Rect::from_center_size(pos2(from + 5.5, top), Vec2::splat(11.0)), look::radius(2.0), Color32::WHITE);
                     p.text(pos2(from + 18.0, top), Align2::LEFT_CENTER, words, font, Color32::WHITE);
                     camera_label(p, rect, tr_ctx("stop recording", "Stop"), look::label());
                 }
@@ -4546,9 +5812,67 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 let at = pos2(rect.center().x, rect.center().y - 9.0);
                 p.circle_stroke(at, 10.5, Stroke::new(2.0, if dim { theme::fg_4() } else { theme::alpha(tint, 0.6) }));
                 p.circle_filled(at, 6.5, if dim { theme::fg_4() } else { tint });
-                camera_label(p, rect, tr_ctx("start recording", "Record"), if dim { theme::fg_4() } else { look::label() });
+                camera_label(p, rect, tr("Manual 3D pic"), if dim { theme::fg_4() } else { look::label() });
             }
         }
+        Look::CameraVideo => {
+            use crate::state::VideoRecState;
+            let tint = theme::REC;
+            let state = facts.camera.video_state;
+            let live = state != VideoRecState::Idle;
+            let dim = state == VideoRecState::Stopping;
+            camera_tile_back(p, rect, hovered && !dim, pressed && !dim, live.then_some(tint), dim);
+            let top = rect.center().y - 9.0;
+            match state {
+                VideoRecState::Recording => {
+                    let words = clock(facts.camera.video_seconds as u32);
+                    let font = look::font(13.0, weight::BOLD);
+                    let wide = p.layout_no_wrap(words.clone(), font.clone(), Color32::WHITE).size().x;
+                    let from = rect.center().x - (wide + 18.0) / 2.0;
+                    p.tile_filled(Rect::from_center_size(pos2(from + 5.5, top), Vec2::splat(11.0)), look::radius(2.0), Color32::WHITE);
+                    p.text(pos2(from + 18.0, top), Align2::LEFT_CENTER, words, font, Color32::WHITE);
+                    camera_label(p, rect, if facts.camera.video_mic { tr("Mic on") } else { tr_ctx("stop recording", "Stop") }, look::label());
+                }
+                VideoRecState::Starting => {
+                    p.tile_filled(Rect::from_center_size(pos2(rect.center().x, top), Vec2::splat(14.0)), look::radius(2.5), Color32::WHITE);
+                    camera_label(p, rect, if facts.camera.video_mic { tr("Mic on") } else { tr("Starting…") }, look::label());
+                }
+                VideoRecState::Stopping => {
+                    widgets::icon(p, pos2(rect.center().x, top), icons::CIRCLE_NOTCH, 20.0, look::muted());
+                    camera_label(p, rect, tr("Stopping…"), look::muted());
+                }
+                VideoRecState::Idle => {
+                    widgets::icon(p, pos2(rect.center().x, top), icons::FILM_STRIP, 22.0, theme::mix(tint, Color32::WHITE, 0.2));
+                    camera_label(p, rect, tr("Video"), look::label());
+                }
+            }
+        }
+        Look::CameraFraming => {
+            let tint = look::accent();
+            let on = facts.camera.framing.is_active() || facts.camera.framing_open;
+            let chip = rect.shrink2(vec2(3.0, 3.0));
+            let round = look::radius(chip.height() / 2.0);
+            let fill = if pressed { 0.45 } else if hovered { 0.32 } else if on { 0.22 } else { 0.0 };
+            p.tile_filled(chip, round, theme::mix(look::tile(), tint, fill));
+            p.tile_stroke(chip, round, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(if on { tint } else { Color32::WHITE }, if hovered { 0.95 } else if on { 0.65 } else { 0.25 })), egui::StrokeKind::Inside);
+            let words = facts.camera.framing.ratio_label().map(str::to_string).unwrap_or_else(|| tr(framing_picker::FRAMING).to_string());
+            let font = look::font(11.5, weight::BOLD);
+            let fitted = fit(p, &words, &font, (chip.width() - 28.0).max(20.0));
+            let wide = measure(&fitted, &font) + 18.0;
+            let left = chip.center().x - wide / 2.0;
+            let y = chip.center().y;
+            widgets::icon(p, pos2(left + 7.0, y), icons::CROP, 13.0, if on { Color32::WHITE } else { look::muted() });
+            p.text(pos2(left + 18.0, y), Align2::LEFT_CENTER, fitted, font, if on { Color32::WHITE } else { look::label() });
+        }
+        Look::CameraGuide => {
+            let aspect = if facts.camera.aspect > 0.1 { facts.camera.aspect } else { 16.0 / 9.0 };
+            framing_picker::draw_guide(p, rect, facts.camera.framing, aspect);
+        }
+        Look::FramingCard => framing_picker::draw_card(p, rect),
+        Look::FramingNone => framing_picker::draw_none(p, rect, !facts.camera.framing.is_active(), hovered, pressed),
+        Look::FramingChoice(guide) => framing_picker::draw_choice(p, rect, guide, facts.camera.framing == guide, hovered, pressed),
+        Look::FramingCropToggle => framing_picker::draw_crop_toggle(p, rect, facts.camera.crop_to_guide, facts.camera.framing.is_active(), hovered, pressed),
+        Look::CameraOrb(_) | Look::CameraArc(_) | Look::CameraChip(_) => camera_cluster::draw(p, item, facts, hovered, pressed),
         Look::CameraQr => {
             let looking = facts.camera.qr != CameraQr::Off;
             let tint = if matches!(facts.camera.qr, CameraQr::NoPicture(_)) { theme::WARN } else { theme::INDIGO };
@@ -4556,25 +5880,33 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let label = if looking { tr_ctx("stop looking for a code", "Stop") } else { tr("QR code") };
             camera_tile_face(p, rect, Some(icons::QR_CODE), "", label, if looking { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
         }
-        Look::CameraAct => {
-            let busy = facts.camera.demo == Some(DemoSwitch::Busy);
-            let (hovered, pressed) = (hovered && !busy, pressed && !busy);
-            let tint = look::accent();
-            let round = look::radius(rect.height() / 2.0);
-            let fill = if busy { look::TILE } else if pressed { theme::mix(tint, Color32::BLACK, 0.2) } else if hovered { theme::mix(tint, Color32::WHITE, 0.12) } else { tint };
-            p.rect_filled(rect, round, fill);
-            let ink = if busy { look::muted() } else { look::on_accent() };
-            let words = match facts.camera.demo {
-                Some(DemoSwitch::Busy) => tr("Switching avatar…"),
-                Some(DemoSwitch::Failed(_)) => tr("Try again"),
-                _ => tr("Wear the demo avatar"),
+        Look::CameraTranslate => {
+            // The page's On button's stages on the tile (batch 1205: it said Stop while nothing was ever read); pressed, it still stops.
+            let tile = crate::translate_words::camera_tile(&facts.translate);
+            let on = facts.translate.camera;
+            let tint = if tile.tone == crate::translate_words::OnTone::Problem { theme::WARN } else { theme::INDIGO };
+            camera_tile_back(p, rect, hovered, pressed, on.then_some(tint), false);
+            let icon = match tile.tone {
+                crate::translate_words::OnTone::Busy => icons::CIRCLE_NOTCH,
+                crate::translate_words::OnTone::Problem => icons::WARNING,
+                _ => icons::TRANSLATE,
             };
-            let font = look::font(13.0, weight::BOLD);
-            let words = fit(p, words, &font, rect.width() - 40.0);
-            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x + 22.0;
-            let from = rect.center().x - wide / 2.0;
-            widgets::icon(p, pos2(from + 8.0, rect.center().y), if busy { icons::CIRCLE_NOTCH } else { icons::USER_CIRCLE }, 16.0, ink);
-            p.text(pos2(from + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+            camera_tile_face(p, rect, Some(icon), "", &tile.word, if on { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
+        }
+        Look::CameraKit(kit) => {
+            // As the other tiles of the column (icon over its name), in the accent: the ways to take 3D pictures, beside the locked ones.
+            let tint = look::accent();
+            let (icon, label, off) = match kit {
+                Kit::Demo => match &facts.camera.demo {
+                    Some(DemoSwitch::Busy) => (icons::CIRCLE_NOTCH, tr("Switching avatar…"), true),
+                    Some(DemoSwitch::Failed(_)) => (icons::ARROW_CLOCKWISE, tr("Try again"), false),
+                    Some(_) => (icons::PERSON_ARMS_SPREAD, tr(WEAR_THE_DEMO_AVATAR), false),
+                    None => (icons::PERSON_ARMS_SPREAD, tr(WEAR_THE_DEMO_AVATAR), true),
+                },
+                Kit::Add => (icons::N4N0_MARK, tr(ADD_N4N0_TO_MY_AVATAR), false),
+            };
+            camera_tile_back(p, rect, hovered && !off, pressed && !off, None, off);
+            kit_tile_face(p, rect, icon, label, if off { theme::fg_4() } else { theme::mix(tint, Color32::WHITE, 0.3) }, if off { theme::fg_4() } else { look::label() });
         }
         Look::CameraLineUp => {
             // Offered: a quiet tile's pill, as the page's own buttons are, never louder than the camera. Under way: Done, in the accent.
@@ -4585,13 +5917,13 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 (true, true, _) => theme::mix(tint, Color32::BLACK, 0.2),
                 (true, false, true) => theme::mix(tint, Color32::WHITE, 0.12),
                 (true, false, false) => tint,
-                (false, true, _) => look::TILE_DOWN,
-                (false, false, true) => look::TILE_HOVER,
-                (false, false, false) => look::TILE,
+                (false, true, _) => look::tile_down(),
+                (false, false, true) => look::tile_hover(),
+                (false, false, false) => look::tile(),
             };
-            p.rect_filled(rect, round, fill);
+            p.tile_filled(rect, round, fill);
             if hovered && !on {
-                p.rect_stroke(rect.shrink(0.75), round, Stroke::new(1.5, tint), egui::StrokeKind::Middle);
+                p.tile_stroke(rect.shrink(0.75), round, Stroke::new(1.5, tint), egui::StrokeKind::Middle);
             }
             let ink = if on { look::on_accent() } else { look::label() };
             // Known already: the icon alone, round (what it does is said in the caption when pointed at).
@@ -4610,9 +5942,9 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::CameraLineUpReset => {
             // Quiet beside Done, as a page's second button is.
             let round = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, round, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.tile_filled(rect, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             if hovered {
-                p.rect_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
+                p.tile_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
             }
             let font = look::font(13.0, weight::SEMIBOLD);
             let words = fit(p, tr("Reset"), &font, rect.width() - 40.0);
@@ -4621,6 +5953,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             widgets::icon(p, pos2(from + 8.0, rect.center().y), icons::ARROW_COUNTER_CLOCKWISE, 16.0, look::label());
             p.text(pos2(from + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
+        Look::Pattern => super::camera_reposition::paint_markers(p, rect),
         Look::LineUp => {
             // The scanning corners' shape in the accent, a round handle on each: they are what is dragged, and a corner resizes. Nothing over the
             // picture itself, which is what they are lined up with.
@@ -4650,7 +5983,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::WebTitle => {
             let Some(web) = &facts.camera.web else { return };
             let round = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, round, look::PANEL);
+            p.tile_filled(rect, round, look::panel());
             let (icon, ink) = match web.state {
                 WebState::Loading => (icons::CIRCLE_NOTCH, look::muted()),
                 // Shown while the rest of it still loads: the turning mark says so.
@@ -4665,9 +5998,9 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::WebButton { icon, label } => {
             let round = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, round, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.tile_filled(rect, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             if hovered {
-                p.rect_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
+                p.tile_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
             }
             let font = look::font(13.0, weight::SEMIBOLD);
             let words = fit(p, label, &font, rect.width() - 42.0);
@@ -4684,7 +6017,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     p.add(egui::epaint::RectShape::filled(rect, round, Color32::WHITE).with_texture(id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
                 }
                 (WebState::Slow, _) => {
-                    p.rect_filled(rect, round, look::OPAQUE);
+                    p.tile_filled(rect, round, look::opaque());
                     let c = rect.center();
                     widgets::icon(p, c - vec2(0.0, 46.0), icons::CLOCK, 40.0, look::muted());
                     text(p, c, Align2::CENTER_CENTER, &fit(p, tr("This page is slow to open"), &look::font(17.0, weight::BOLD), rect.width() - 40.0), 17.0, weight::BOLD, look::label());
@@ -4693,7 +6026,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     p.text(c + vec2(0.0, 78.0), Align2::CENTER_CENTER, fit(p, &web_host(&web.url), &small, rect.width() - 40.0), small, look::muted());
                 }
                 (WebState::Failed(_), _) => {
-                    p.rect_filled(rect, round, look::OPAQUE);
+                    p.tile_filled(rect, round, look::opaque());
                     let c = rect.center();
                     widgets::icon(p, c - vec2(0.0, 46.0), icons::WARNING_CIRCLE, 40.0, theme::WARN);
                     text(p, c, Align2::CENTER_CENTER, &fit(p, tr("This page could not open"), &look::font(17.0, weight::BOLD), rect.width() - 40.0), 17.0, weight::BOLD, look::label());
@@ -4702,7 +6035,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     wrapped_center(p, c + vec2(0.0, 70.0), tr("Open in browser shows it on your computer."), rect.width() - 60.0);
                 }
                 _ => {
-                    p.rect_filled(rect, round, look::OPAQUE);
+                    p.tile_filled(rect, round, look::opaque());
                     let c = rect.center();
                     widgets::icon(p, c - vec2(0.0, 30.0), icons::CIRCLE_NOTCH, 34.0, look::muted());
                     text(p, c + vec2(0.0, 12.0), Align2::CENTER_CENTER, tr("Opening the page…"), 16.0, weight::SEMIBOLD, look::label());
@@ -4724,13 +6057,13 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 }
             }
             if hovered {
-                clip.rect_stroke(picture.shrink(1.0), look::radius(14.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
+                clip.tile_stroke(picture.shrink(1.0), look::radius(14.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
             }
             if let Some(duration) = &video.duration {
                 let font = look::font(14.0, weight::SEMIBOLD);
                 let wide = clip.layout_no_wrap(duration.clone(), font.clone(), Color32::WHITE).size().x;
                 let chip = Rect::from_min_size(picture.right_bottom() - vec2(wide + 20.0, 32.0), vec2(wide + 12.0, 24.0));
-                clip.rect_filled(chip, look::radius(6.0), Color32::from_black_alpha(190));
+                clip.tile_filled(chip, look::radius(6.0), Color32::from_black_alpha(190));
                 clip.text(chip.center(), Align2::CENTER_CENTER, duration, font, look::label());
             }
             // Two lines: results for one search look alike, and their words are what tells them apart.
@@ -4758,14 +6091,19 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let radius = look::radius(rect.height() / 2.0);
             if copied || pressed || hovered {
                 let fill = if copied { theme::mix(look::accent(), Color32::WHITE, 0.6) } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else { look::accent() };
-                clip.rect_filled(rect, radius, fill);
+                clip.tile_filled(rect, radius, fill);
                 let (words, font) = fitted(p, if copied { tr("Copied") } else { tr("Copy link") }, 16.0, weight::BOLD, rect.width() - 24.0, 13.5);
                 clip.text(rect.center(), Align2::CENTER_CENTER, words, font, look::on_accent());
             } else {
-                clip.rect_filled(rect, radius, theme::alpha(look::accent(), 0.16));
-                clip.rect_stroke(rect.shrink(0.75), radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
+                // At rest in the accent, deep, as every row's own action is (docs/overlay-design.md, "Buttons"): one shape, no outline.
+                if look::retro() {
+                    clip.tile_filled(rect, radius, theme::alpha(look::accent(), 0.16));
+                    clip.tile_stroke(rect.shrink(0.75), radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
+                } else {
+                    clip.tile_filled(rect, radius, look::tonal(look::accent(), look::Tone::Rest));
+                }
                 let (words, font) = fitted(p, tr("Copy link"), 16.0, weight::BOLD, rect.width() - 24.0, 13.5);
-                clip.text(rect.center(), Align2::CENTER_CENTER, words, font, theme::mix(look::accent(), Color32::WHITE, 0.25));
+                clip.text(rect.center(), Align2::CENTER_CENTER, words, font, if look::retro() { theme::mix(look::accent(), Color32::WHITE, 0.25) } else { look::bright(look::accent()) });
             }
         }
         Look::Timeline => {
@@ -4774,8 +6112,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let tall = if (hovered || pressed) && facts.can_seek { 16.0 } else { 12.0 };
             let lane = timeline_bar(rect);
             let bar = Rect::from_center_size(lane.center(), vec2(lane.width(), tall));
-            p.rect_filled(bar, look::radius(tall / 2.0), Color32::from_white_alpha(36));
-            p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done, tall)), look::radius(tall / 2.0), theme::VIOLET);
+            p.tile_filled(bar, look::radius(tall / 2.0), Color32::from_white_alpha(36));
+            p.tile_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done, tall)), look::radius(tall / 2.0), theme::VIOLET);
             if facts.can_seek {
                 p.circle_filled(pos2(bar.left() + bar.width() * done, bar.center().y), if hovered || pressed { 15.0 } else { 12.0 }, look::label());
             }
@@ -4790,11 +6128,11 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let knob = (knob - past * 0.6).max(14.0);
             let y = top + (track - knob) * (facts.gallery_scroll / max).clamp(0.0, 1.0);
             let (width, alpha) = if hovered || pressed { (16.0, 200) } else { (12.0, 120) };
-            p.rect_filled(Rect::from_min_size(pos2(rect.center().x - width / 2.0, y), vec2(width, knob)), look::radius(width / 2.0), Color32::from_white_alpha(alpha));
+            p.tile_filled(Rect::from_min_size(pos2(rect.center().x - width / 2.0, y), vec2(width, knob)), look::radius(width / 2.0), Color32::from_white_alpha(alpha));
         }
         Look::SmallView => {
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if hovered { look::TILE_HOVER } else { look::TILE });
+            p.tile_filled(rect, radius, if hovered { look::tile_hover() } else { look::tile() });
             // As wide as its longer words ([`head`]); cut only should a font not be the one measured.
             let font = head_pill_font(facts);
             let words = if facts.view_small { tr("Around you") } else { tr_ctx("view", "Small") };
@@ -4802,8 +6140,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::HideView => {
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if hovered { look::ACCENT_SOFT } else { look::TILE });
-            p.rect_stroke(rect, radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Inside);
+            p.tile_filled(rect, radius, if hovered { look::accent_soft() } else { look::tile() });
+            p.tile_stroke(rect, radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Inside);
             let font = head_pill_font(facts);
             p.text(rect.center(), Align2::CENTER_CENTER, fit(p, tr("Hide 3D"), &font, rect.width() - HEAD_PILL_PAD), font, look::accent());
         }
@@ -4812,22 +6150,27 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let radius = look::radius(rect.height() / 2.0);
             // Greyed where the avatar is known not to drop a card, as History's (batch 1129 D): pointed at, the caption says why.
             let can = !facts.drop_why.greyed();
-            clip.rect_filled(rect, radius, if !can { look::TILE } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
-            clip.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if can { 46 } else { 20 })), egui::StrokeKind::Middle);
+            clip.tile_filled(rect, radius, if !can { look::tile() } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+            clip.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if can { 46 } else { 20 })), egui::StrokeKind::Middle);
             let (words, font) = fitted(p, tr("Drop in world"), 16.0, weight::SEMIBOLD, rect.width() - 24.0, 13.5);
             clip.text(rect.center(), Align2::CENTER_CENTER, words, font, if can { look::label() } else { theme::alpha(look::label(), 0.4) });
         }
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
+        Look::FootprintOff(_) => footprint_sheet::draw_item(p, item, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
-        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialPager(_) | Look::SocialButton(_) | Look::SocialWith => social_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) | Look::SocialHeatmapStrip | Look::SocialHeatmapCollapse | Look::SocialHeatmapPeriod(_) | Look::SocialWithN4n0 | Look::SocialPlayButton | Look::SocialPlayStop | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_) => {
+            social_sheet::draw_item(p, item, facts, hovered, pressed)
+        }
+        Look::SocialLive | Look::SocialLiveFace(_) => social_sheet::draw_tile(p, item, facts, hovered, pressed),
         Look::WingSocialFace(_) | Look::WingSocialMore | Look::WingSocialField | Look::WingSocialMic => social_sheet::draw_wing(p, item, facts, hovered, pressed),
         Look::HistoryBack | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) => history_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::Back => {
             // What was searched, as a field: it can be changed from here.
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if hovered { look::TILE_HOVER } else { look::TILE });
-            p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 110 } else { 44 })), egui::StrokeKind::Inside);
+            p.tile_filled(rect, radius, if hovered { look::tile_hover() } else { look::tile() });
+            p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 110 } else { 44 })), egui::StrokeKind::Inside);
             widgets::icon(p, pos2(rect.left() + 24.0, rect.center().y), icons::MAGNIFYING_GLASS, 21.0, look::label());
             let font = look::font(18.0, weight::SEMIBOLD);
             let shown = fit(p, &facts.videos_for, &font, rect.width() - 170.0);
@@ -4850,15 +6193,15 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 _ => None,
             };
             let (label, glyph, fill, ink) = match invite {
-                Some(InviteChip::Asking) => (tr("Sending…"), icons::PAPER_PLANE_TILT, theme::mix(look::OPAQUE, look::accent(), 0.3), look::label()),
+                Some(InviteChip::Asking) => (tr("Sending…"), icons::PAPER_PLANE_TILT, theme::mix(look::opaque(), look::accent(), 0.3), look::label()),
                 Some(InviteChip::Sent) => (tr("Invited"), icons::CHECK_CIRCLE, look::accent(), look::on_accent()),
-                Some(InviteChip::Failed) => (tr("Not sent"), icons::WARNING_CIRCLE, theme::mix(look::OPAQUE, theme::DANGER, 0.3), look::label()),
+                Some(InviteChip::Failed) => (tr("Not sent"), icons::WARNING_CIRCLE, theme::mix(look::opaque(), theme::DANGER, 0.3), look::label()),
                 None => {
-                    let fill = if !can { look::TILE } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { look::TILE_HOVER } else { theme::mix(look::TILE, look::accent(), 0.35) };
+                    let fill = if !can { look::tile() } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { look::tile_hover() } else { theme::mix(look::tile(), look::accent(), 0.35) };
                     (label, glyph, fill, if can { look::label() } else { look::muted() })
                 }
             };
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
             let (words, font) = fitted(p, label, 17.0, weight::SEMIBOLD, rect.width() - 56.0, 13.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
             let left = rect.center().x - (wide + 28.0) / 2.0;
@@ -4869,25 +6212,12 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             }
             p.text(pos2(left + 28.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
-        Look::NewTalk => {
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if hovered { look::TILE_HOVER } else { look::TILE });
-            let (words, font) = fitted(p, tr("New conversation"), 15.0, weight::SEMIBOLD, rect.width() - 24.0, 13.0);
-            p.text(rect.center(), Align2::CENTER_CENTER, words, font, look::label());
-        }
-        Look::TalkActions => {
-            let on = facts.talk_actions;
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if on { theme::alpha(look::accent(), 0.2) } else if hovered { look::TILE_HOVER } else { look::TILE });
-            let words = if on { tr("Conversation").to_string() } else { tr!("Actions ({count})", count = facts.talk_log.len()) };
-            widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), if on { icons::CHAT_TEARDROP_TEXT } else { icons::LIST }, 18.0, if on { look::accent() } else { look::muted() });
-            let (words, font) = fitted(p, &words, 15.0, weight::SEMIBOLD, rect.width() - 50.0, 13.0);
-            p.text(pos2(rect.left() + 38.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
-        }
         Look::RetryTurn => {
             let (label, can) = facts.talk_retry.as_ref().map(|(_, l, c)| (l.as_str(), *c)).unwrap_or(("", false));
-            let fill = if !can { look::TILE } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() };
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
+            let fill = if !can { look::tile() } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() };
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
             if can && hovered && !pressed {
-                p.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
+                p.tile_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
             }
             let ink = if can { look::on_accent() } else { look::muted() };
             let (words, font) = fitted(p, label, 17.0, weight::SEMIBOLD, rect.width() - 60.0, 13.0);
@@ -4897,10 +6227,10 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(left + 28.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
         Look::AskAnswer(yes) => {
-            let fill = if yes { if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() } } else if hovered { look::TILE_HOVER } else { look::TILE };
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
+            let fill = if yes { if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() } } else if hovered { look::tile_hover() } else { look::tile() };
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
             if yes && hovered && !pressed {
-                p.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
+                p.tile_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
             }
             let (glyph, words, ink) = if yes { (icons::CHECK, tr("Yes, do it"), look::on_accent()) } else { (icons::X, tr("No, leave it"), look::label()) };
             let (words, font) = fitted(p, words, 16.0, weight::SEMIBOLD, rect.width() - 52.0, 13.0);
@@ -4910,46 +6240,33 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(left + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
         Look::TalkButton => {
-            // Clear as day: the one thing on this page that changes with whether N4N0 hears you.
-            let center = pos2(rect.center().x, rect.top() + 170.0);
-            let radius = 118.0;
-            let rest = if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
+            // Ask N4N0's page's large microphone (batch 1202: the composer's prominent control on N4N0's conversation in Social): its
+            // state in words beside it, green while it hears you, a press or a hold as before ([`Action::TalkToggle`]).
+            let rest = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
             let (fill, ink, first, second): (Color32, Color32, &str, &str) = match facts.talk {
-                // Green is for when it hears you, and for nothing else on this page.
-                TalkNow::Ready => (rest, look::label(), tr("Press to talk"), tr("Press again when you are done")),
+                TalkNow::Ready => (theme::mix(rest, look::accent(), 0.16), look::label(), tr("Press to talk"), tr("Press again when you are done")),
                 TalkNow::Waiting => (rest, look::accent(), tr("Listening for you"), tr("Just start talking")),
                 TalkNow::Listening(_) if facts.talk_auto => (look::accent(), look::on_accent(), tr("I hear you"), tr("It stops when you do")),
                 TalkNow::Listening(_) => (look::accent(), look::on_accent(), tr("Listening"), tr("Press when you are done")),
-                TalkNow::Finalizing => (theme::mix(look::TILE, look::accent(), 0.35), look::label(), tr("Heard you"), tr("Reading what you said")),
-                TalkNow::Thinking => (look::TILE, look::label(), tr("Thinking"), tr("N4N0 answers on the right")),
-                TalkNow::Paused => (look::TILE, look::label(), tr("N4N0 is answering"), tr("Then it listens again")),
+                TalkNow::Finalizing => (theme::mix(look::tile(), look::accent(), 0.35), look::label(), tr("Heard you"), tr("Reading what you said")),
+                TalkNow::Thinking => (look::tile(), look::label(), tr("Thinking"), tr("N4N0 answers on the right")),
+                TalkNow::Paused => (look::tile(), look::label(), tr("N4N0 is answering"), tr("Then it listens again")),
                 TalkNow::SignIn => (rest, look::label(), tr("Sign in to Orbiters"), tr("N4N0 answers as your account")),
                 TalkNow::Failed => (rest, theme::WARN, tr("The microphone stopped"), tr("Press to try again")),
-                TalkNow::Off(why) => (look::TILE, theme::fg_4(), tr("Not available"), tr(why)),
-                // Switched off by the person: one press turns it on again, said plainly (never a button that does nothing).
+                TalkNow::Off(why) => (look::tile(), theme::fg_4(), tr("Not available"), tr(why)),
                 TalkNow::AssistantOff => (rest, look::muted(), tr("Assistant off"), tr("Press to turn it on")),
             };
-            // How it listens, always in sight, over the button: by itself, or by the button (F24).
-            if !matches!(facts.talk, TalkNow::SignIn | TalkNow::Off(_) | TalkNow::AssistantOff) {
-                let (glyph, words) = if facts.talk_auto { (icons::WAVEFORM, tr("Hands-free")) } else { (icons::CIRCLE, tr("By the button")) };
-                let font = look::font(16.0, weight::SEMIBOLD);
-                let wide = p.layout_no_wrap(words.to_string(), font.clone(), look::label()).size().x.min(rect.width() - 70.0);
-                let chip = Rect::from_center_size(pos2(rect.center().x, rect.top() + 18.0), vec2(wide + 52.0, 34.0));
-                p.rect_filled(chip, look::radius(17.0), if facts.talk_auto { theme::alpha(look::accent(), 0.18) } else { look::TILE });
-                widgets::icon(p, pos2(chip.left() + 20.0, chip.center().y), glyph, 18.0, if facts.talk_auto { look::accent() } else { look::muted() });
-                p.text(pos2(chip.left() + 36.0, chip.center().y), Align2::LEFT_CENTER, fit(p, words, &font, wide), font, look::label());
-            }
+            let radius = look::radius(rect.height() / 2.0);
             if let TalkNow::Listening(level) = facts.talk {
-                p.circle_filled(center, radius + 12.0 + level.clamp(0.0, 1.0) * 28.0, theme::alpha(look::accent(), 0.22));
+                p.tile_filled(rect.expand(3.0 + level.clamp(0.0, 1.0) * 6.0), look::radius(rect.height() / 2.0 + 6.0), theme::alpha(look::accent(), 0.22));
             }
-            p.circle_filled(center, radius, fill);
+            p.tile_filled(rect, radius, fill);
             match facts.talk {
                 TalkNow::Ready | TalkNow::SignIn | TalkNow::Failed | TalkNow::AssistantOff => {
-                    p.circle_stroke(center, radius, Stroke::new(3.0, Color32::from_white_alpha(if hovered { 110 } else { 54 })));
+                    p.tile_stroke(rect, radius, Stroke::new(2.0, Color32::from_white_alpha(if hovered { 110 } else { 54 })), egui::StrokeKind::Inside);
                 }
-                // Hands-free and waiting: a green ring, the microphone open.
                 TalkNow::Waiting => {
-                    p.circle_stroke(center, radius, Stroke::new(4.0, look::accent()));
+                    p.tile_stroke(rect, radius, Stroke::new(2.5, look::accent()), egui::StrokeKind::Inside);
                 }
                 _ => {}
             }
@@ -4959,30 +6276,18 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 TalkNow::Failed => icons::WARNING,
                 _ => icons::MICROPHONE,
             };
-            widgets::icon(p, center, glyph, 96.0, ink);
+            let c = pos2(rect.left() + rect.height() / 2.0 + 2.0, rect.center().y);
+            widgets::icon(p, c, glyph, rect.height() * 0.5, ink);
             if facts.talk == TalkNow::AssistantOff {
-                p.line_segment([center + vec2(-40.0, -40.0), center + vec2(40.0, 40.0)], Stroke::new(7.0, ink));
+                p.line_segment([c + vec2(-9.0, -9.0), c + vec2(9.0, 9.0)], Stroke::new(2.5, ink));
             }
-            let y = center.y + radius + 48.0;
-            let color = if matches!(facts.talk, TalkNow::Listening(_) | TalkNow::Waiting) { look::accent() } else { look::label() };
-            let big = look::font(30.0, weight::BOLD);
-            p.text(pos2(rect.center().x, y), Align2::CENTER_CENTER, fit(p, first, &big, rect.width() - 8.0), big, color);
-            let font = look::font(17.5, weight::MEDIUM);
-            p.text(pos2(rect.center().x, y + 34.0), Align2::CENTER_CENTER, fit(p, second, &font, rect.width() - 8.0), font.clone(), look::muted());
-            // What a press does here, when it is not plain: the way out of signed out, back to by the button, again after a failure.
-            let third = match facts.talk {
-                TalkNow::SignIn if facts.talk_signing_in => Some(tr("Finish in your browser, on your computer")),
-                TalkNow::SignIn => Some(tr("Press: your browser opens on your computer")),
-                TalkNow::Waiting => Some(tr("Or press to talk with the button")),
-                TalkNow::AssistantOff => Some(tr("Nothing listens, nothing is sent")),
-                _ => None,
-            };
-            if let Some(third) = third {
-                p.text(pos2(rect.center().x, y + 62.0), Align2::CENTER_CENTER, fit(p, third, &font, rect.width() - 8.0), font.clone(), if matches!(facts.talk, TalkNow::SignIn) { look::accent() } else { look::muted() });
-            } else if let Some(word) = &facts.wake_word {
-                let font = look::font(17.5, weight::MEDIUM);
-                p.text(pos2(rect.center().x, y + 62.0), Align2::CENTER_CENTER, fit(p, &tr!("You can also say \u{201c}{word}\u{201d}", word = word), &font, rect.width() - 8.0), font, look::muted());
-            }
+            let x = rect.left() + rect.height() + 6.0;
+            let room = rect.right() - x - 12.0;
+            let big = look::font(15.5, weight::BOLD);
+            p.text(pos2(x, rect.center().y - 8.0), Align2::LEFT_CENTER, fit(p, first, &big, room), big, ink);
+            let small = look::font(12.0, weight::MEDIUM);
+            let quiet = if matches!(facts.talk, TalkNow::Listening(_)) { ink } else { look::muted() };
+            p.text(pos2(x, rect.center().y + 10.0), Align2::LEFT_CENTER, fit(p, second, &small, room), small, quiet);
         }
         Look::Heading(name) => {
             text(p, pos2(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, name, 16.0, weight::BOLD, look::label());
@@ -4990,24 +6295,41 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::HeadTab { icon, label, on, named, size } => {
             // One look on every page (Enzo, 2026-11-13): lit, the tool's colour under it and round it; pointed at, the hover's; else the head's band alone.
             let radius = look::radius(rect.height() / 2.0);
-            let tint = part_ink(item.action);
-            if on {
-                p.rect_filled(rect, radius, theme::alpha(tool_tint(item.action), 0.3));
-                p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(tint, 0.8)), egui::StrokeKind::Inside);
+            let mut tint = part_ink(item.action);
+            let mut name_ink = if on { Color32::WHITE } else { look::label() };
+            if look::retro() {
+                if on {
+                    p.tile_filled(rect, radius, theme::alpha(tool_tint(item.action), 0.3));
+                    p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(tint, 0.8)), egui::StrokeKind::Inside);
+                } else if hovered || pressed {
+                    p.tile_filled(rect, radius, look::tile_hover());
+                }
+            } else if let Some((pill, hue)) = facts.tab_slide.map(|slide| slide.now()) {
+                // The pill is on its way (the head drew it): what lies under it is written on it, the others as they are.
+                if pill.contains(rect.center()) {
+                    (tint, name_ink) = (look::on(hue), look::on(hue));
+                } else if hovered || pressed {
+                    p.tile_filled(rect, radius, look::tonal(tool_tint(item.action), look::tone(hovered, pressed)));
+                }
+            } else if on {
+                // The page that is open: its tab is its colour, whole, as the tile that opened it is beside the Quick Menu.
+                let lit = cell_tint(item.action);
+                p.tile_filled(rect, radius, look::solid(lit, look::tone(hovered, pressed)));
+                (tint, name_ink) = (look::on(lit), look::on(lit));
             } else if hovered || pressed {
-                p.rect_filled(rect, radius, look::TILE_HOVER);
+                p.tile_filled(rect, radius, look::tonal(tool_tint(item.action), look::tone(hovered, pressed)));
             }
             if named {
                 widgets::icon(p, pos2(rect.left() + TAB_LEAD / 2.0 + 1.0, rect.center().y), icon, 16.0, tint);
                 let font = head_tab_font(size, on);
-                p.text(pos2(rect.left() + TAB_LEAD, rect.center().y), Align2::LEFT_CENTER, fit(p, label, &font, rect.width() - TAB_LEAD - 4.0), font, if on { Color32::WHITE } else { look::label() });
+                p.text(pos2(rect.left() + TAB_LEAD, rect.center().y), Align2::LEFT_CENTER, fit(p, label, &font, rect.width() - TAB_LEAD - 4.0), font, name_ink);
             } else {
                 widgets::icon(p, rect.center(), icon, 18.0, tint);
             }
         }
         Look::Choice { icon, label, on } => {
             let radius = look::radius(14.0);
-            p.rect_filled(rect, radius, if on { look::accent() } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.tile_filled(rect, radius, if on { look::accent() } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             let ink = if on { look::on_accent() } else { look::label() };
             let font = look::font(19.0, weight::SEMIBOLD);
             let wide = p.layout_no_wrap(label.to_string(), font.clone(), ink).size().x;
@@ -5015,11 +6337,14 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             widgets::icon(p, pos2(left + 12.0, rect.center().y), icon, 24.0, ink);
             p.text(pos2(left + 34.0, rect.center().y), Align2::LEFT_CENTER, label, font, ink);
         }
+        Look::Segment { icon, label, on } => settings_sheet::draw_segment(p, rect, icon, label, on, hovered, pressed),
         Look::SmoothingBar(which) => draw_smoothing_bar(p, rect, which, facts, hovered),
         Look::BoosterCell(level) => draw_booster_cell(p, rect, level, facts, hovered, pressed),
         Look::SoundName => draw_stepper_name(p, rect, icons::SPEAKER_HIGH, sound_name(facts)),
         Look::LanguageName => draw_stepper_name(p, rect, icons::GLOBE, &language_name(facts)),
+        Look::PageSizeName => draw_stepper_name(p, rect, icons::ARROWS_OUT, &format!("{:.0} %", facts.orbit.page_size(facts.desktop) * 100.0)), // i18n: not shown (a number)
         Look::TranslateTarget => draw_target(p, rect, facts),
+        Look::TranslateOn => translate_sheet::draw_on(p, rect, facts, hovered, pressed),
         Look::Swatch(i) => {
             COLOURS.with(|l| l.borrow_mut().push(rect));
             let [red, green, blue] = SWATCHES[i];
@@ -5054,9 +6379,9 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             // As the invites beside it: a round edge on the sheet's ground; filled amber when the world is a favorite.
             let live = matches!(visit.star, VisitStar::On(_) | VisitStar::Off);
             let radius = look::radius(rect.height() / 2.0);
-            let fill = if live && pressed { theme::mix(look::OPAQUE, look::accent(), 0.35) } else if live && hovered { look::TILE_HOVER } else { look::OPAQUE };
-            p.rect_filled(rect, radius, fill);
-            p.rect_stroke(rect, radius, Stroke::new(1.5, if live && hovered { look::accent() } else { theme::ink_600() }), egui::StrokeKind::Inside);
+            let fill = if live && pressed { theme::mix(look::opaque(), look::accent(), 0.35) } else if live && hovered { look::tile_hover() } else { look::opaque() };
+            p.tile_filled(rect, radius, fill);
+            p.tile_stroke(rect, radius, Stroke::new(1.5, if live && hovered { look::accent() } else { theme::ink_600() }), egui::StrokeKind::Inside);
             match &visit.star {
                 VisitStar::On(_) => widgets::icon_fill(p, rect.center(), icons::STAR, 24.0, theme::WARN),
                 VisitStar::Off => widgets::icon(p, rect.center(), icons::STAR, 24.0, look::label()),
@@ -5080,7 +6405,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 // A small part of its picture spread across the row: its colours, and nothing that could be read.
                 let spread = Rect::from_center_size(pos2(0.5, 0.5), vec2(0.05, 0.05));
                 squircle_picture(p, rect, [theme::squircle(look::TILE_RADIUS); 4], id, spread, Color32::from_gray(70));
-                orbiters_ui::paint::fill_gradient(p, &points, &orbiters_ui::paint::Gradient::horizontal(rect, &[(0.0, theme::alpha(look::TILE, 0.6)), (0.5, theme::alpha(look::TILE, 0.9)), (1.0, theme::alpha(look::TILE, 0.96))]));
+                orbiters_ui::paint::fill_gradient(p, &points, &orbiters_ui::paint::Gradient::horizontal(rect, &[(0.0, theme::alpha(look::tile(), 0.6)), (0.5, theme::alpha(look::tile(), 0.9)), (1.0, theme::alpha(look::tile(), 0.96))]));
             }
             let picture = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2((rect.height() - 12.0) * 16.0 / 9.0, rect.height() - 12.0));
             match visit.picture {
@@ -5089,7 +6414,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     p.add(RectShape::filled(picture, look::radius(5.0), Color32::WHITE).with_texture(id, cover_uv(picture.size())));
                 }
                 None => {
-                    p.rect_filled(picture, look::radius(5.0), look::HEADER);
+                    p.tile_filled(picture, look::radius(5.0), look::header());
                     widgets::icon(p, picture.center(), icons::GLOBE_HEMISPHERE_WEST, 30.0, look::muted());
                 }
             }
@@ -5127,17 +6452,27 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let state = facts.invite_chip.as_ref().filter(|(at, _)| Some(at.as_str()) == visit_place).map(|(_, state)| *state);
             let radius = look::radius(rect.height() / 2.0);
             let (fill, ink, edge, words): (Color32, Color32, Color32, String) = match state {
-                Some(InviteChip::Asking) => (theme::mix(look::OPAQUE, look::accent(), 0.3), look::label(), look::accent(), tr("Sending…").to_string()),
+                Some(InviteChip::Asking) => (theme::mix(look::opaque(), look::accent(), 0.3), look::label(), look::accent(), tr("Sending…").to_string()),
                 Some(InviteChip::Sent) => (look::accent(), look::on_accent(), look::accent(), tr("Invited").to_string()),
-                Some(InviteChip::Failed) => (theme::mix(look::OPAQUE, theme::DANGER, 0.3), look::label(), theme::DANGER, tr("Not sent").to_string()),
+                Some(InviteChip::Failed) => (theme::mix(look::opaque(), theme::DANGER, 0.3), look::label(), theme::DANGER, tr("Not sent").to_string()),
                 // Only the first on offer is solid: a list of them would shout. Invited, solid, then says at once what it did.
                 // Round 8's judges: a first one solid said something nobody could read. All rest alike; what is pointed at lights.
                 None if false => (if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() }, look::on_accent(), look::accent(), words),
-                None if primary => (if pressed { theme::mix(look::OPAQUE, look::accent(), 0.5) } else if hovered { theme::mix(look::OPAQUE, look::accent(), 0.3) } else { look::OPAQUE }, look::label(), look::accent(), words),
-                None => (if pressed { theme::mix(look::OPAQUE, look::accent(), 0.35) } else if hovered { look::TILE_HOVER } else { look::OPAQUE }, look::label(), if hovered { look::accent() } else { theme::ink_600() }, words),
+                None if primary && look::retro() => (if pressed { theme::mix(look::opaque(), look::accent(), 0.5) } else if hovered { theme::mix(look::opaque(), look::accent(), 0.3) } else { look::opaque() }, look::label(), look::accent(), words),
+                None if look::retro() => (if pressed { theme::mix(look::opaque(), look::accent(), 0.35) } else if hovered { look::tile_hover() } else { look::opaque() }, look::label(), if hovered { look::accent() } else { theme::ink_600() }, words),
+                // A row's own action, on every row of a list: in the accent, deep (tonal), not the accent itself, which down a whole list would shout
+                // (docs/overlay-design.md, "Buttons"). Pointed, its ring.
+                None if primary => {
+                    let fill = look::tonal(look::accent(), look::tone(hovered, pressed));
+                    (fill, look::bright(look::accent()), if hovered { look::bright(look::accent()) } else { fill }, words)
+                }
+                None => {
+                    let fill = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::header() };
+                    (fill, look::label(), if hovered { look::accent() } else { fill }, words)
+                }
             };
-            p.rect_filled(rect, radius, fill);
-            p.rect_stroke(rect, radius, Stroke::new(1.5, edge), egui::StrokeKind::Inside);
+            p.tile_filled(rect, radius, fill);
+            p.tile_stroke(rect, radius, Stroke::new(1.5, edge), egui::StrokeKind::Inside);
             // Why this one is solid: it is where the person was last.
             if primary && state.is_none() && facts.worlds_visited.iter().position(|v| !v.here) == Some(group) {
                 p.text(pos2(rect.center().x, rect.top() - 9.0), Align2::CENTER_CENTER, tr("Last visit"), look::font(17.5, weight::SEMIBOLD), theme::mix(look::muted(), Color32::WHITE, 0.35));
@@ -5158,7 +6493,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 let font = look::font(15.5, weight::SEMIBOLD);
                 let wide = p.layout_no_wrap(said.clone(), font.clone(), look::on_accent()).size().x + 22.0;
                 let tip = Rect::from_center_size(pos2(rect.center().x, rect.top() - 18.0), vec2(wide, 28.0));
-                p.rect_filled(tip, look::radius(14.0), look::accent());
+                p.tile_filled(tip, look::radius(14.0), look::accent());
                 p.text(tip.center(), Align2::CENTER_CENTER, said, font, look::on_accent());
             }
         }
@@ -5189,7 +6524,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     keep_colour(p, art);
                     p.add(RectShape::filled(art, look::radius(4.0), Color32::WHITE).with_texture(id, cover_uv(art.size())));
                 } else {
-                    p.rect_filled(art, look::radius(4.0), look::HEADER);
+                    p.tile_filled(art, look::radius(4.0), look::header());
                 }
                 // Its play or pause plain on the picture, on a disc of its own; beside it what plays, and what a press does.
                 if !none {
@@ -5224,8 +6559,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let armed = facts.corner.armed == Some(Action::QuitAll);
             let radius = look::radius(rect.height() / 2.0);
             let red = theme::DANGER;
-            p.rect_filled(rect, radius, if armed { red } else if hovered { theme::mix(look::TILE, red, 0.3) } else { theme::mix(look::TILE, red, 0.14) });
-            p.rect_stroke(rect.shrink(0.75), radius, Stroke::new(1.5, red), egui::StrokeKind::Middle);
+            p.tile_filled(rect, radius, if armed { red } else if hovered { theme::mix(look::tile(), red, 0.3) } else { theme::mix(look::tile(), red, 0.14) });
+            p.tile_stroke(rect.shrink(0.75), radius, Stroke::new(1.5, red), egui::StrokeKind::Middle);
             // A round button with its power sign alone where the head has no room for its words.
             if rect.width() <= rect.height() + 1.0 {
                 widgets::icon(p, rect.center(), icons::POWER, 17.0, if armed { Color32::WHITE } else { red });
@@ -5239,7 +6574,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::ServicePill | Look::MemoryPill => {
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if hovered { look::TILE_HOVER } else { look::TILE });
+            p.tile_filled(rect, radius, if hovered { look::tile_hover() } else { look::tile() });
             let font = head_pill_font(facts);
             let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
             let words = if matches!(item.look, Look::ServicePill) {
@@ -5248,19 +6583,62 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 facts.corner.service.says().to_string()
             } else {
                 widgets::icon(p, lead, icons::CPU, 15.0, look::muted());
-                memory_words(facts.corner.memory_mb.unwrap_or(0.0))
+                usage_words(facts.corner.cpu_percent.unwrap_or(0.0), facts.corner.gpu_percent)
             };
             p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
+        Look::RecordPill => {
+            let pill = facts.corner.record.unwrap_or_default();
+            let radius = look::radius(rect.height() / 2.0);
+            p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+            let red = theme::REC;
+            if pill.recording {
+                // Its Stop's square, then the time it has recorded.
+                let font = head_pill_font(facts);
+                let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
+                p.rect_filled(Rect::from_center_size(lead, vec2(10.0, 10.0)), 2.5, red);
+                p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, clock(pill.seconds as u32), font, look::label());
+            } else {
+                // A record button: a red dot in a ring, as a camera's.
+                p.circle_stroke(rect.center(), rect.height() * 0.27, Stroke::new(1.6, if hovered { look::label() } else { look::muted() }));
+                p.circle_filled(rect.center(), rect.height() * 0.17, red);
+            }
+        }
+        Look::FreeSpacePill { compact } => {
+            let active = facts.sheet == Some(Sheet::FreeSpace);
+            let radius = look::radius(rect.height() / 2.0);
+            let ink = if active {
+                if look::retro() {
+                    p.tile_filled(rect, radius, theme::alpha(look::accent(), 0.3));
+                    p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(look::accent(), 0.8)), egui::StrokeKind::Inside);
+                    look::label()
+                } else {
+                    p.tile_filled(rect, radius, look::solid(look::accent(), look::tone(hovered, pressed)));
+                    look::on(look::accent())
+                }
+            } else {
+                p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+                look::label()
+            };
+            let words = (!compact).then(|| free_space_chip_words(facts.free_space_bytes)).flatten();
+            if let Some(words) = words {
+                let font = head_pill_font(facts);
+                let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
+                widgets::icon(p, lead, icons::BROOM, 15.0, ink);
+                p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+            } else {
+                widgets::icon(p, rect.center(), icons::BROOM, 15.0, ink);
+            }
+        }
         Look::PlayingChip => {
             let drawn = if pressed { rect.shrink(1.5) } else { rect };
-            let fill = if facts.playing_link_copied { look::accent() } else if hovered { look::TILE_HOVER } else { theme::mix(look::TILE, Color32::BLACK, 0.25) };
+            let fill = if facts.playing_link_copied { look::accent() } else if hovered { look::tile_hover() } else { theme::mix(look::tile(), Color32::BLACK, 0.25) };
             p.circle_filled(drawn.center(), drawn.width() / 2.0, fill);
             if hovered {
                 p.circle_stroke(drawn.center(), drawn.width() / 2.0 - 0.75, Stroke::new(1.5, Color32::WHITE));
             }
-            // YouTube's mark while the link waits to be copied; a tick once it is.
-            let (glyph, ink) = if facts.playing_link_copied { (icons::CHECK, look::on_accent()) } else { (icons::YOUTUBE_LOGO, Color32::from_rgb(255, 78, 69)) };
+            // What a press does, a copy (batch 1213: YouTube's mark read as "open YouTube"); a tick once it is copied.
+            let (glyph, ink) = if facts.playing_link_copied { (icons::CHECK, look::on_accent()) } else { (PLAYING_CHIP_GLYPH, look::label()) };
             widgets::icon(p, drawn.center(), glyph, drawn.width() * 0.56, ink);
         }
         Look::Transport(glyph) => {
@@ -5271,7 +6649,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 let (at, size) = cell_icon(ring, center);
                 widgets::icon(p, at, glyph, size * 0.8, Color32::WHITE);
             } else {
-                p.circle_filled(rect.center(), rect.width() / 2.0, if hovered { look::TILE_HOVER } else { look::TILE });
+                p.circle_filled(rect.center(), rect.width() / 2.0, if hovered { look::tile_hover() } else { look::tile() });
                 widgets::icon(p, rect.center(), glyph, rect.width() * 0.5, look::label());
             }
         }
@@ -5280,11 +6658,19 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let listening = matches!(facts.talk, TalkNow::Listening(_));
             // Switched off by the person: still a tile of the row, its microphone grey and struck through, said in words.
             let off = facts.n4n0 && facts.assistant_off;
-            tile_back(p, rect, hovered, pressed, listening);
             let ink = if listening { look::accent() } else if !facts.n4n0 || off { theme::fg_4() } else { part_ink(Action::Talk) };
-            if hovered && !look::retro() {
-                p.rect_filled(rect, look::radius(look::TILE_RADIUS), theme::alpha(ink, if pressed { 0.26 } else { 0.16 }));
-                p.rect_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(2.0, ink), egui::StrokeKind::Middle);
+            // As its neighbours ([`Look::Tile`]): in its colour at rest, the colour itself while it listens, plain while the assistant is off.
+            let lit = listening && !look::retro();
+            let ink = if lit { look::on(look::accent()) } else { ink };
+            if look::retro() {
+                tile_back(p, rect, hovered, pressed, listening);
+            } else {
+                let (radius, tone) = (look::radius(look::TILE_RADIUS), look::tone(hovered, pressed));
+                let plain = !facts.n4n0 || off;
+                p.tile_filled(rect, radius, if lit { look::solid(look::accent(), tone) } else if plain { look::tonal(theme::fg_4(), tone) } else { look::tonal(look::accent(), tone) });
+                if hovered {
+                    p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, if lit { theme::mix(look::accent(), Color32::WHITE, 0.65) } else if plain { look::accent() } else { look::bright(look::accent()) }), egui::StrokeKind::Middle);
+                }
             }
             let size = (rect.height() * 0.42).clamp(18.0, 32.0);
             let top = rect.center().y - (size + 3.0 + 11.0) / 2.0;
@@ -5294,7 +6680,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 // Struck through as the icon's own strokes are drawn, with a gap of the tile's colour on each side so that it reads as one mark.
                 let arm = size * 0.34;
                 let line = [at + vec2(-arm, -arm), at + vec2(arm, arm)];
-                p.line_segment(line, Stroke::new(size * 0.16, look::TILE));
+                p.line_segment(line, Stroke::new(size * 0.16, look::tile()));
                 p.line_segment(line, Stroke::new(size * 0.075, ink));
             }
             // Its name as the neighbours' are: the same size, smaller only as far as a language needs; "Assistant off" whole wherever it fits at the least size.
@@ -5312,7 +6698,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 font_size -= 0.5;
             }
             let words = look::font(font_size, weight::SEMIBOLD);
-            let tone = if listening { look::accent() } else if off { look::muted() } else if facts.n4n0 { look::label() } else { theme::fg_4() };
+            let tone = if lit { ink } else if listening { look::accent() } else if off { look::muted() } else if facts.n4n0 { look::label() } else { theme::fg_4() };
             p.text(pos2(rect.center().x, top + size + 3.0 + 5.5), Align2::CENTER_CENTER, label, words, tone);
         }
         Look::AssistantSwitch(tile) => assistant_mark(p, rect, tile, !facts.assistant_off, hovered, pressed),
@@ -5328,7 +6714,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     p.add(RectShape::filled(art, look::radius(5.0), Color32::from_gray(140)).with_texture(id, cover_uv(art.size())));
                 }
                 None => {
-                    p.rect_filled(art, look::radius(5.0), look::HEADER);
+                    p.tile_filled(art, look::radius(5.0), look::header());
                 }
             }
             // Its play or pause as large as the strip's other icons (round 14's judges found it much smaller), on a disc that fills its picture.
@@ -5349,9 +6735,9 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::PeekWord => {
             // Where the head's button was, alone while VRChat's own menus are reached: its eye where the button's was, at its right end, what it does before it.
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::PANEL });
-            p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 120 } else { 54 })), egui::StrokeKind::Inside);
-            let (icon, words) = if facts.peek { (icons::EYE, tr("Show Orbiters")) } else { (icons::EYE_SLASH, tr("Hide Orbiters")) };
+            p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() });
+            p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 120 } else { 54 })), egui::StrokeKind::Inside);
+            let (icon, words) = if facts.peek || facts.hidden { (icons::EYE, tr("Show Orbiters")) } else { (icons::EYE_SLASH, tr("Hide Orbiters")) };
             let eye = pos2(rect.right() - rect.height() / 2.0, rect.center().y);
             widgets::icon(p, eye, icon, rect.height() * 0.5, look::label());
             let font = head_pill_font(facts);
@@ -5361,14 +6747,22 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             }
         }
         Look::HeadPeek => {
-            p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::EYE_SLASH, rect.width() * 0.5, look::label());
         }
+        Look::FreeSpaceTab(_)
+        | Look::FreeSpaceButton(_)
+        | Look::FreeSpaceRow(_)
+        | Look::FreeSpaceCapturesToggle
+        | Look::FreeSpaceAge(_)
+        | Look::FreeSpaceCapture(_)
+        | Look::FreeSpaceFolder(_) => {}
+        Look::HideWord if zone == Zone::WheelHide && facts.hidden => draw_wheel_show(p, rect, hovered, pressed),
         Look::HideWord => {
             // In a headset the wheel's Hide is the right end of its one head: the caption's ground, a line between them, round at its right.
             if zone == Zone::WheelHide && !facts.desktop && !facts.hidden {
                 let r = (rect.height() / 2.0) as u8;
-                p.rect_filled(rect, egui::CornerRadius { nw: 0, sw: 0, ne: r, se: r }, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::PANEL });
+                p.tile_filled(rect, egui::CornerRadius { nw: 0, sw: 0, ne: r, se: r }, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() });
                 p.line_segment([pos2(rect.left() + 0.5, rect.top() + 9.0), pos2(rect.left() + 0.5, rect.bottom() - 9.0)], Stroke::new(1.0, Color32::from_white_alpha(46)));
                 let font = look::font(14.0, weight::SEMIBOLD);
                 let words = tr("Hide");
@@ -5380,13 +6774,12 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             }
             // A real pill: it presses, and it says what goes, or what comes back.
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
-            p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 120 } else { 54 })), egui::StrokeKind::Inside);
+            p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+            p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 120 } else { 54 })), egui::StrokeKind::Inside);
             let words = match (zone == Zone::WheelHide, facts.hidden) {
                 (true, false) => tr("Hide ring"),
                 (false, false) => tr("Hide tiles"),
-                (true, true) => tr("Show ring"),
-                (false, true) => tr("Show tiles"),
+                (_, true) => tr("Show Orbiters"),
             };
             let font = look::font(13.0, weight::SEMIBOLD);
             let wide = p.layout_no_wrap(words.to_string(), font.clone(), look::label()).size().x;
@@ -5402,11 +6795,11 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(left + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
         Look::HeadBack => {
-            p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::ARROW_LEFT, rect.width() * 0.6, look::label());
         }
         Look::Close => {
-            p.circle_filled(rect.center(), rect.width() / 2.0, if hovered { look::TILE_HOVER } else { look::TILE });
+            p.circle_filled(rect.center(), rect.width() / 2.0, if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::X, rect.width() * 0.55, look::label());
         }
         Look::Caption => draw_caption(p, zone, rect, facts),
@@ -5415,8 +6808,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::BigPicture(n) => draw_big_picture(p, rect, n, facts),
         Look::PlayButton => {
             let playing = facts.music.as_ref().is_some_and(|m| m.1);
-            let fill = if pressed { theme::mix(theme::VIOLET, Color32::BLACK, 0.2) } else if hovered { theme::mix(theme::VIOLET, Color32::WHITE, 0.12) } else { theme::mix(look::TILE, theme::VIOLET, 0.55) };
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
+            let fill = if pressed { theme::mix(theme::VIOLET, Color32::BLACK, 0.2) } else if hovered { theme::mix(theme::VIOLET, Color32::WHITE, 0.12) } else { theme::mix(look::tile(), theme::VIOLET, 0.55) };
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
             let words = if playing { tr_ctx("media", "Pause") } else { tr_ctx("media", "Play") };
             let font = look::font(17.0, weight::BOLD);
             let wide = p.layout_no_wrap(words.to_string(), font.clone(), Color32::WHITE).size().x + 30.0;
@@ -5434,7 +6827,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::SeeInApp => {
             // The page's one accent button: where to go from here.
             let fill = if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.12) } else { look::accent() };
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
             let font = look::font(17.0, weight::BOLD);
             let words = fit(p, tr("See it in 3D, in Orbiters"), &font, rect.width() - 64.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), look::on_accent()).size().x + 30.0;
@@ -5449,13 +6842,33 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::Filter(filter) => {
             let on = facts.gallery_filter == filter;
-            // As the world lists' choice is shown.
-            let fill = if on { Color32::WHITE } else if hovered { look::TILE_HOVER } else { theme::alpha(look::TILE, 0.7) };
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
             let words = if filter == GalleryFilter::All { tr_ctx("gallery filter", "All") } else { tr("Only 3D") };
-            p.text(rect.center(), Align2::CENTER_CENTER, words, look::font(15.0, weight::SEMIBOLD), if on { theme::ink_900() } else { look::label() });
+            draw_segmented_option(p, rect, words, look::font(15.0, weight::SEMIBOLD), on, hovered);
         }
     }
+}
+
+/// The overlay's pill track behind a segmented selector (shared by Pictures' filter and Social's period selector).
+pub(super) fn draw_segmented_track(p: &Painter, track: Rect) {
+    p.tile_filled(track, look::radius(track.height() / 2.0), look::tile());
+}
+
+/// One segment inside [`draw_segmented_track`]: white pill with dark ink when selected, hover tile under the pointer,
+/// plain track otherwise.
+pub(super) fn draw_segmented_option(p: &Painter, rect: Rect, label: &str, font: FontId, on: bool, hovered: bool) {
+    if on {
+        p.tile_filled(rect, look::radius(rect.height() / 2.0), Color32::WHITE);
+    } else if hovered {
+        p.tile_filled(rect, look::radius(rect.height() / 2.0), look::tile_hover());
+    }
+    let ink = if on {
+        theme::ink_900()
+    } else if hovered {
+        look::label()
+    } else {
+        look::muted()
+    };
+    p.text(rect.center(), Align2::CENTER_CENTER, fit(p, label, &font, (rect.width() - 8.0).max(8.0)), font, ink);
 }
 
 /// A tile beside VRChat's camera: solid, as the wing's are in a headset; lit in its colour while what it started runs; greyed when it cannot work.
@@ -5463,16 +6876,16 @@ fn camera_tile_back(p: &Painter, rect: Rect, hovered: bool, pressed: bool, lit: 
     let round = look::radius(look::TILE_RADIUS);
     match lit {
         Some(tint) => {
-            p.rect_filled(rect, round, theme::mix(look::TILE, tint, if pressed { 0.62 } else if hovered { 0.55 } else { 0.42 }));
-            p.rect_stroke(rect.shrink(0.75), round, Stroke::new(2.0, tint), egui::StrokeKind::Middle);
+            p.tile_filled(rect, round, theme::mix(look::tile(), tint, if pressed { 0.62 } else if hovered { 0.55 } else { 0.42 }));
+            p.tile_stroke(rect.shrink(0.75), round, Stroke::new(2.0, tint), egui::StrokeKind::Middle);
         }
         None if off => {
-            p.rect_filled(rect, round, theme::alpha(look::TILE, 0.82));
+            p.tile_filled(rect, round, theme::alpha(look::tile(), 0.82));
         }
         None => {
             tile_back(p, rect, hovered, pressed, false);
             if hovered && !look::retro() {
-                p.rect_stroke(rect.shrink(0.75), round, Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
+                p.tile_stroke(rect.shrink(0.75), round, Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
             }
         }
     }
@@ -5496,6 +6909,29 @@ fn camera_label(p: &Painter, rect: Rect, label: &str, ink: Color32) {
     }
     let font = look::font(size, weight::SEMIBOLD);
     p.text(pos2(rect.center().x, rect.bottom() - 13.0), Align2::CENTER_CENTER, fit(p, label, &font, rect.width() - 6.0), font, ink);
+}
+
+/// A kit tile's face (batch 1209): its icon over a name of one line, or of two where one does not hold it at a readable size; the icon
+/// rises with a second line.
+fn kit_tile_face(p: &Painter, rect: Rect, icon: &str, label: &str, tint: Color32, ink: Color32) {
+    let room = rect.width() - 8.0;
+    let one = [10.5, 10.0, 9.5].into_iter().map(|size| look::font(size, weight::SEMIBOLD)).find(|font| p.layout_no_wrap(label.to_string(), font.clone(), ink).size().x <= room);
+    match one {
+        Some(font) => {
+            widgets::icon(p, pos2(rect.center().x, rect.center().y - 9.0), icon, 24.0, tint);
+            p.text(pos2(rect.center().x, rect.bottom() - 13.0), Align2::CENTER_CENTER, label, font, ink);
+        }
+        None => {
+            let font = look::font(9.5, weight::SEMIBOLD);
+            let mut job = egui::text::LayoutJob::simple(label.to_string(), font, ink, room);
+            job.halign = egui::Align::Center;
+            job.wrap.max_rows = 2;
+            let galley = p.layout_job(job);
+            let tall = galley.size().y;
+            widgets::icon(p, pos2(rect.center().x, rect.bottom() - 8.0 - tall - 14.0), icon, 22.0, tint);
+            p.galley(pos2(rect.center().x, rect.bottom() - 6.0 - tall), galley, ink);
+        }
+    }
 }
 
 /// The lengths the camera's 3D tiles go round, in order.
@@ -5551,22 +6987,51 @@ fn wrapped_center(p: &Painter, top: Pos2, words: &str, width: f32) {
 
 /// What the words under the camera's tiles say, most pressing first: what stopped a picture, what is pointed at, where the camera is, what the QR code does, the
 /// recording, the capture kit. Nothing when all is well and nothing is pointed at: the tiles say enough.
+/// What a press of Reposition came to, said under the camera for a moment (nothing while idle).
+fn reposition_words(shown: super::camera_reposition::Shown) -> Option<(String, String)> {
+    use super::camera_reposition::{Missed, Shown};
+    Some(match shown {
+        Shown::Idle | Shown::NoMarks => return None,
+        Shown::Missed(Missed::NoMarks) => no_marks_words(),
+        Shown::Missed(Missed::LocalHidden) => (
+            tr("Turn on Local User in VRChat's camera to reposition").into(),
+            tr("Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.").into(),
+        ),
+        // Measuring and done: the pill alone says it ("Repositioning…", then "Repositioned" fading after about 2 s); the distance is in the
+        // log. A line here covered VRChat's Timed and Camera Mode buttons for seconds (batch 1207).
+        Shown::Measuring | Shown::Done { .. } => return None,
+        Shown::Missed(Missed::Recording) => (
+            tr("Reposition after the 3D picture or recording").into(),
+            tr("Your avatar's marks never go into a 3D picture or a recording, so Reposition waits for its end.").into(),
+        ),
+        Shown::Missed(Missed::NotDrawn) => (
+            tr("Upload your avatar again to reposition").into(),
+            tr("Upload the avatar again from the VRChat SDK panel in Unity (VRChat SDK menu, Show Control Panel).").into(),
+        ),
+        Shown::Missed(Missed::NoMarksSeen | Missed::NotInView) => (tr("Look at the camera and press again").into(), tr("All of it, and a little around it, needs to be in view.").into()),
+        Shown::Missed(Missed::NotFound) => (tr("Look at the camera and press again").into(), tr("Orbiters could not see VRChat's camera well enough. Closer, or in better light, helps.").into()),
+        Shown::Missed(Missed::Moving) => (tr("Hold the camera still and press again").into(), tr("It moved too much while Orbiters looked at it.").into()),
+    })
+}
+
+/// An avatar without N4N0's camera marks: what Reposition needs, in one line, and how.
+fn no_marks_words() -> (String, String) {
+    (tr("Update N4N0 on your avatar to reposition").into(), tr("In Orbiters, My Avatar: update N4N0, then upload the avatar again.").into())
+}
+
 pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
     let camera = &facts.camera;
-    let no_kit_words = || {
-        let second = if matches!(camera.demo, Some(DemoSwitch::Offered | DemoSwitch::Failed(_))) {
-            tr("3D pictures need it. Wear the demo avatar to try them now.")
-        } else {
-            tr("3D pictures need it: add it in Orbiters, My Avatar.")
-        };
-        (tr("This avatar has no capture kit").to_string(), second.to_string())
-    };
+    // The two tiles beside the 3D pictures are the ways (batch 1209): the line names them.
+    let no_kit_words = || (tr("This avatar has no capture kit").to_string(), tr(KIT_WAYS).to_string());
     if let Some(said) = facts.note.clone() {
         return Some(said);
     }
     // Lining up: what to do, whatever is pointed at but its Done.
     if camera.line_up == LineUp::On && !matches!(facts.pointed, Some(Action::CameraLineUp | Action::CameraLineUpReset)) {
         return Some((tr("Line up with VRChat's camera").into(), tr("Point inside the corners, hold the trigger and drag them onto its picture. A corner makes them larger or smaller.").into()));
+    }
+    if let Some(said) = camera.reposition.and_then(reposition_words) {
+        return Some(said);
     }
     if let Some(pointed) = facts.pointed {
         if matches!(pointed, Action::Picture(_)) && facts.no_kit {
@@ -5604,11 +7069,38 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         CameraQr::NotALink => return Some((tr("This code holds no web page").into(), tr("Only codes with a web link open here. Still looking…").into())),
         CameraQr::Off => {}
     }
+    // Translating what the camera shows: what it does, in the status's words.
+    if facts.translate.camera {
+        if let Some(card) = crate::translate_words::camera_tile(&facts.translate).card {
+            return Some(card);
+        }
+    }
     if facts.rec_stopping {
         return Some((tr("Stopping…").into(), tr("Saving the recording.").into()));
     }
     if facts.recording {
         return Some((tr!("Recording · {time}", time = clock(facts.recording_seconds.unwrap_or(0))), tr("Walk around with the camera. Stop when you are done.").into()));
+    }
+    if camera.video_state != crate::state::VideoRecState::Idle {
+        match camera.video_state {
+            crate::state::VideoRecState::Stopping => return Some((tr("Stopping…").into(), tr("Saving your video.").into())),
+            crate::state::VideoRecState::Starting if camera.video_switched_stream => {
+                return Some((tr("Starting…").into(), tr("Turning on VRChat's camera stream for this recording.").into()));
+            }
+            crate::state::VideoRecState::Recording if camera.video_audio_fallback => {
+                return Some((
+                    tr!("Recording · {time}", time = clock(camera.video_seconds as u32)),
+                    tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video.").into(),
+                ));
+            }
+            crate::state::VideoRecState::Recording if camera.video_switched_stream => {
+                return Some((
+                    tr!("Recording · {time}", time = clock(camera.video_seconds as u32)),
+                    tr("Orbiters turned on VRChat's camera stream for this recording.").into(),
+                ));
+            }
+            _ => {}
+        }
     }
     match &camera.demo {
         Some(DemoSwitch::Busy) => return Some((tr("Switching to the demo avatar…").into(), tr("3D pictures work as soon as VRChat has loaded it.").into())),
@@ -5620,7 +7112,8 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
 }
 
 /// The camera's words: a pill against the tiles' side, its second line on two rows where one does not hold it; nothing over the camera.
-fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, right: bool) {
+/// `side`: against the rect's right (Some(true)) or left (Some(false)) edge, or centred in it (None).
+fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, side: Option<bool>) {
     let big = look::font(13.5, weight::BOLD);
     let room = rect.width() - 24.0;
     let first = fit(p, first, &big, room);
@@ -5630,8 +7123,13 @@ fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, right: 
     let said = p.layout_job(job);
     let width = p.layout_no_wrap(first.clone(), big.clone(), Color32::WHITE).size().x.max(if second.is_empty() { 0.0 } else { said.size().x }) + 24.0;
     let high = if second.is_empty() { 30.0 } else { 28.0 + said.size().y };
-    let pill = if right { Rect::from_min_size(pos2(rect.right() - width, rect.top()), vec2(width, high)) } else { Rect::from_min_size(rect.left_top(), vec2(width, high)) };
-    p.rect_filled(pill, look::radius(look::RADIUS + 2.0), look::PANEL);
+    let left = match side {
+        Some(true) => rect.right() - width,
+        Some(false) => rect.left(),
+        None => rect.center().x - width / 2.0,
+    };
+    let pill = Rect::from_min_size(pos2(left, rect.top()), vec2(width, high));
+    p.tile_filled(pill, look::radius(look::RADIUS + 2.0), look::panel());
     if second.is_empty() {
         p.text(pill.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, first, big, look::label());
         return;
@@ -5642,6 +7140,14 @@ fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, right: 
 
 /// A 3D picture's button: says "3D picture" on itself, a 3D badge on its icon, and what of. Under way, it is the countdown.
 #[allow(clippy::too_many_arguments)]
+/// A picture button's outline off the ring: a pill in the gallery's thin row (as its neighbours Record and the filter), a row's squircle as a tile.
+fn picture_button_radius(rect: Rect) -> egui::CornerRadius {
+    if rect.height() < 60.0 { look::radius(rect.height() / 2.0) } else { look::radius(look::ROW_RADIUS) }
+}
+
+/// The glyph of the wing's chip that copies what plays's link: a copy, never the site's mark (batch 1213).
+pub const PLAYING_CHIP_GLYPH: &str = icons::COPY;
+
 fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: PhotoMode, facts: &Facts, hovered: bool, pressed: bool) {
     let mine = facts.picture_mode == Some(mode);
     let busy = facts.countdown.is_some() || facts.picture_flying;
@@ -5667,10 +7173,10 @@ fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: Phot
             }
         }
         None => {
+            // Lit in its own outline: the thin row's pill, a tile's squircle. Unlit it draws its own surface below, in that same outline: a tile's back under it
+            // had another corner, and its accent ring showed round the pill when pointed (batch 1213, the owner's picture of the gallery's head).
             if lit {
-                p.rect_filled(rect, look::radius(look::RADIUS), look::accent());
-            } else {
-                tile_back(p, rect, hovered, pressed, false);
+                p.tile_filled(rect, picture_button_radius(rect), look::accent());
             }
         }
     }
@@ -5685,13 +7191,17 @@ fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: Phot
         // On the sheet, a coloured tile as All tools': the two kinds of picture told apart, as on the app's own 3D capture page. In the gallery's
         // thin row, its icon alone is: what is under it comes first.
         let tint = if mode == PhotoMode::People { theme::VIOLET } else { look::accent() };
-        let radius = look::radius(look::TILE_RADIUS + 2.0);
+        // One outline for its rest, its hover and its press (batch 1213: the gallery's thin row was a pill with a row's squircle ring over it when pointed).
+        let radius = picture_button_radius(rect);
         if !lit && rect.height() < 60.0 {
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { theme::alpha(look::TILE, 0.7) });
-        } else if !lit {
-            p.rect_filled(rect, radius, theme::mix(look::TILE, tint, if pressed { 0.28 } else if hovered { 0.22 } else if dim { 0.04 } else { 0.14 }));
+            p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { theme::alpha(look::tile(), 0.7) });
             if hovered {
-                p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(1.5, tint), egui::StrokeKind::Middle);
+                p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(1.5, tint), egui::StrokeKind::Middle);
+            }
+        } else if !lit {
+            p.tile_filled(rect, radius, theme::mix(look::tile(), tint, if pressed { 0.28 } else if hovered { 0.22 } else if dim { 0.04 } else { 0.14 }));
+            if hovered {
+                p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(1.5, tint), egui::StrokeKind::Middle);
             }
         }
         if rect.height() < 60.0 {
@@ -5731,11 +7241,11 @@ fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: Phot
         } else {
             of
         };
-        p.rect_filled(Rect::from_center_size(at, Vec2::splat(56.0)), look::radius(14.0), theme::alpha(tint, 0.22));
+        p.tile_filled(Rect::from_center_size(at, Vec2::splat(56.0)), look::radius(14.0), theme::alpha(tint, 0.22));
         widgets::icon(p, at, glyph, 32.0, if dim { theme::fg_4() } else { tint });
         if facts.no_kit {
             let lock = at + vec2(18.0, 16.0);
-            p.circle_filled(lock, 12.0, look::OPAQUE);
+            p.circle_filled(lock, 12.0, look::opaque());
             widgets::icon(p, lock, icons::LOCK_SIMPLE, 15.0, theme::fg_2());
         } else {
             badge(p, at, 34.0, if dim { theme::ink_600() } else { look::accent() }, look::on_accent());
@@ -5769,7 +7279,7 @@ fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: Phot
     if facts.no_kit {
         let mid = ring.middle();
         let lock = center + zones::polar(ring.inner + 30.0, mid) + zones::polar(26.0, mid + 90.0);
-        p.circle_filled(lock, 11.5, look::OPAQUE);
+        p.circle_filled(lock, 11.5, look::opaque());
         p.circle_stroke(lock, 11.5, Stroke::new(1.5, theme::fg_3()));
         widgets::icon(p, lock, icons::LOCK_SIMPLE, 15.0, theme::fg());
     }
@@ -5800,7 +7310,11 @@ fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hovered: bool,
         }
         None => {
             orbiters_ui::paint::fill_convex(&clip, &points, |_| theme::ink_750());
-            let glyph = if recent.kind == RecentKind::Picture { icons::IMAGE } else { icons::CUBE };
+            let glyph = match recent.kind {
+                RecentKind::Picture => icons::IMAGE,
+                RecentKind::Video => icons::PLAY,
+                _ => icons::CUBE,
+            };
             widgets::icon(&clip, rect.center() - vec2(0.0, 14.0), glyph, 36.0, look::muted());
         }
     }
@@ -5827,7 +7341,7 @@ fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hovered: bool,
         let words = how_many(recent.kind, recent.count);
         let wide = clip.layout_no_wrap(words.clone(), font.clone(), Color32::WHITE).size().x;
         let pill = Rect::from_min_size(pos2(rect.right() - 10.0 - wide - 40.0, rect.top() + 10.0), vec2(wide + 40.0, 32.0));
-        clip.rect_filled(pill, look::radius(16.0), theme::alpha(theme::ink_900(), 0.94));
+        clip.tile_filled(pill, look::radius(16.0), theme::alpha(theme::ink_900(), 0.94));
         widgets::icon(&clip, pill.min + vec2(19.0, 16.0), icons::STACK, 17.0, Color32::WHITE);
         clip.text(pill.min + vec2(32.0, 16.0), Align2::LEFT_CENTER, words, font, Color32::WHITE);
     }
@@ -5840,34 +7354,35 @@ fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hovered: bool,
         // A recording with no 3D made of it yet is no photo: its own word (round 10's live gallery called it Photo).
         RecentKind::NoView => (icons::FILM_STRIP, tr_ctx("a kind of picture", "Recording"), theme::fg_2()),
         RecentKind::Picture => (icons::IMAGE, tr_ctx("a kind of picture", "Photo"), theme::fg_2()),
+        RecentKind::Video => (icons::PLAY, tr_ctx("a kind of picture", "Video"), theme::fg_2()),
     };
     let font = look::font(16.0, weight::BOLD);
     let wide = clip.layout_no_wrap(word.to_string(), font.clone(), Color32::WHITE).size().x;
     let badge = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(wide + 48.0, 32.0));
-    clip.rect_filled(badge, look::radius(16.0), theme::alpha(theme::ink_900(), 0.94));
+    clip.tile_filled(badge, look::radius(16.0), theme::alpha(theme::ink_900(), 0.94));
     widgets::icon(&clip, badge.min + vec2(21.0, 16.0), glyph, 19.0, tint);
     clip.text(badge.min + vec2(36.0, 16.0), Align2::LEFT_CENTER, word, font, Color32::WHITE);
     }
     if let Some(done) = progress {
         let bar = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 6.0), vec2(room * done.clamp(0.0, 1.0), 3.0));
-        clip.rect_filled(bar, look::radius(1.5), look::accent());
+        clip.tile_filled(bar, look::radius(1.5), look::accent());
     }
     // The one the 3D view shows: plainly the one (batch 1201 B, Enzo: "make it obvious which one it is by showing it selected"), a thick
     // ring in the accent and, at its top right, what it is doing.
     if showing {
-        clip.rect_stroke(rect.shrink(2.0), look::radius(RADIUS), Stroke::new(4.0, look::accent()), egui::StrokeKind::Middle);
+        clip.tile_stroke(rect.shrink(2.0), look::radius(RADIUS), Stroke::new(4.0, look::accent()), egui::StrokeKind::Middle);
         if !acting {
             let font = look::font(15.0, weight::BOLD);
             let words = if facts.view_small { tr("Showing small") } else { tr("Showing around you") };
             let wide = clip.layout_no_wrap(words.to_string(), font.clone(), look::on_accent()).size().x.min(rect.width() - 80.0);
             let pill = Rect::from_min_size(pos2(rect.right() - 10.0 - wide - 44.0, rect.top() + 10.0), vec2(wide + 44.0, 32.0));
-            clip.rect_filled(pill, look::radius(16.0), look::accent());
+            clip.tile_filled(pill, look::radius(16.0), look::accent());
             widgets::icon(&clip, pill.min + vec2(20.0, 16.0), icons::CUBE, 17.0, look::on_accent());
             let words = fit(&clip, words, &font, wide + 1.0);
             clip.text(pill.min + vec2(34.0, 16.0), Align2::LEFT_CENTER, words, font, look::on_accent());
         }
     } else if hovered {
-        clip.rect_stroke(rect.shrink(1.0), look::radius(RADIUS), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
+        clip.tile_stroke(rect.shrink(1.0), look::radius(RADIUS), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
     }
 }
 
@@ -5954,9 +7469,9 @@ fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, facts: &Facts,
     let fill = if lit {
         if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() }
     } else if pressed {
-        theme::alpha(look::TILE_DOWN, 0.96)
+        theme::alpha(look::tile_down(), 0.96)
     } else if hovered {
-        theme::alpha(look::TILE_HOVER, 0.96)
+        theme::alpha(look::tile_hover(), 0.96)
     } else {
         theme::alpha(theme::ink_900(), 0.86)
     };
@@ -5967,9 +7482,9 @@ fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, facts: &Facts,
         TileAct::Share => icons::USERS,
         TileAct::Hide => icons::EYE_SLASH,
     };
-    clip.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
+    clip.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
     if hovered && !lit {
-        clip.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+        clip.tile_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
     }
     if rect.width() <= rect.height() + 1.0 {
         widgets::icon(&clip, rect.center(), glyph, 20.0, ink);
@@ -5996,7 +7511,7 @@ fn draw_big_picture(p: &Painter, rect: Rect, n: usize, facts: &Facts) {
         draw_turning(p, rect, n, facts, view);
         return;
     }
-    p.rect_filled(rect, look::radius(12.0), theme::alpha(theme::ink_900(), 0.92));
+    p.tile_filled(rect, look::radius(12.0), theme::alpha(theme::ink_900(), 0.92));
     let room = rect.shrink(8.0);
     let shape = recent.shape();
     let size = if room.width() / room.height() > shape { vec2(room.height() * shape, room.height()) } else { vec2(room.width(), room.width() / shape) };
@@ -6013,7 +7528,7 @@ fn draw_big_picture(p: &Painter, rect: Rect, n: usize, facts: &Facts) {
     let words = fit(p, &words, &font, 760.0);
     let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x + 28.0;
     let pill = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 30.0), vec2(wide, 34.0));
-    p.rect_filled(pill, look::radius(17.0), theme::alpha(theme::ink_900(), 0.82));
+    p.tile_filled(pill, look::radius(17.0), theme::alpha(theme::ink_900(), 0.82));
     p.text(pill.center(), Align2::CENTER_CENTER, words, font, look::label());
 }
 
@@ -6061,7 +7576,7 @@ fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, view: &OpenedV
     let full = facts.view_full;
     let rect = if full { page } else { TURNING.translate(page.min.to_vec2()) };
     let stage = rect;
-    p.rect_filled(stage, look::radius(12.0), STAGE);
+    p.tile_filled(stage, look::radius(12.0), STAGE);
     let waiting = |p: &Painter, words: &str| {
         if let Some(id) = facts.opened_picture.or_else(|| tile_picture(facts, n)) {
             squircle_picture(p, stage, [theme::squircle(12.0); 4], id, cover_uv_of(stage.size(), recent.shape()), Color32::from_gray(120));
@@ -6069,15 +7584,15 @@ fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, view: &OpenedV
         let font = look::font(17.0, weight::SEMIBOLD);
         let wide = p.layout_no_wrap(words.to_string(), font.clone(), look::label()).size().x + 34.0;
         let pill = Rect::from_center_size(stage.center(), vec2(wide, 40.0));
-        p.rect_filled(pill, look::radius(20.0), theme::alpha(theme::ink_900(), 0.9));
+        p.tile_filled(pill, look::radius(20.0), theme::alpha(theme::ink_900(), 0.9));
         p.text(pill.center(), Align2::CENTER_CENTER, words, font, look::label());
     };
     match (&view.failed, view.picture) {
         (Some(_), _) => waiting(p, tr("Its 3D cannot show here. It can in Orbiters.")),
         (None, Some(id)) => {
             // A frame that reads as one: a stage a step lighter than the sheet, with a hairline round it (round 15's pre-check saw no frame).
-            p.rect_filled(stage, look::radius(12.0), STAGE);
-            p.rect_stroke(stage, look::radius(12.0), Stroke::new(1.0, Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
+            p.tile_filled(stage, look::radius(12.0), STAGE);
+            p.tile_stroke(stage, look::radius(12.0), Stroke::new(1.0, Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
             // Seen from inside, as the Orbiters window shows it (Enzo): the picture fills its frame, cut to the frame's shape.
             keep_colour(p, rect);
             let uv = cover_uv_of(rect.size(), 16.0 / 9.0);
@@ -6091,7 +7606,7 @@ fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, view: &OpenedV
         let name = fit(p, &recent.title, &font, rect.width() - 150.0);
         let wide = p.layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x + 28.0;
         let pill = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - 36.0), vec2(wide, 36.0));
-        p.rect_filled(pill, look::radius(18.0), theme::alpha(theme::ink_900(), 0.78));
+        p.tile_filled(pill, look::radius(18.0), theme::alpha(theme::ink_900(), 0.78));
         p.text(pos2(pill.left() + 14.0, pill.center().y), Align2::LEFT_CENTER, name, font, Color32::WHITE);
         return;
     }
@@ -6129,7 +7644,7 @@ pub fn beta_chip(p: &Painter, left_center: Pos2, size: f32) -> f32 {
     let w = galley.size().x + size * 1.3;
     let h = size + 9.0;
     let chip = Rect::from_min_size(pos2(left_center.x, left_center.y - h / 2.0), vec2(w, h));
-    p.rect_filled(chip, look::radius(h / 2.0), theme::mix(look::OPAQUE, look::accent(), 0.2));
+    p.tile_filled(chip, look::radius(h / 2.0), theme::mix(look::opaque(), look::accent(), 0.2));
     p.galley(chip.center() - galley.size() / 2.0, galley, look::accent());
     w
 }
@@ -6144,7 +7659,9 @@ fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
     // Under the camera's tiles: its own words ([`camera_words`]), on the tiles' side.
     if zone == Zone::CameraCaption {
         if let Some((first, second)) = camera_words(facts) {
-            draw_camera_words(p, rect, &first, &second, facts.camera.on_the_right);
+            // In a headset the words are their own level label under the camera ([`super::vr`]): centred on it.
+            let side = if facts.desktop { Some(facts.camera.on_the_right) } else { None };
+            draw_camera_words(p, rect, &first, &second, side);
         }
         return;
     }
@@ -6194,9 +7711,9 @@ fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
 fn wait_off(facts: &Facts) -> &'static str {
     match facts.sheet {
         Some(Sheet::Pictures) => tr("Press its button again to call it off"),
-        Some(_) => tr("Pictures calls it off"),
+        Some(_) => tr("Media calls it off"),
         None if facts.digits => tr("Press 6 again to call it off"),
-        None => tr("Press Pictures again to call it off"),
+        None => tr("Press Media again to call it off"),
     }
 }
 
@@ -6205,13 +7722,25 @@ fn said_now(facts: &Facts) -> Option<(String, String)> {
     facts.note.clone().or_else(|| facts.picture_wait.map(|wait| wait_words(wait, facts.picture_mode, wait_off(facts)))).or_else(|| facts.n4n0_says.clone().map(|said| ("N4N0".to_string(), said)))
 }
 
+/// What a 3D picture's timer says while it counts: of people, the pose to take (Enzo 2026-12-03: "so the user can take a pose").
+pub fn countdown_words(seconds: u32, mode: Option<PhotoMode>) -> (String, String) {
+    let then = if mode == Some(PhotoMode::People) { tr("Take your pose and hold it until the camera stops.") } else { tr("VRChat's camera then flies around by itself.") };
+    (tr!("3D picture in {seconds}", seconds = seconds), then.into())
+}
+
+/// What a 3D picture says as the camera flies: of people, hold the pose.
+pub fn flying_words(mode: Option<PhotoMode>) -> (String, String) {
+    let then = if mode == Some(PhotoMode::People) { tr("Hold your pose: the camera is flying around you.") } else { tr("The camera is flying. Stay where you are for a moment.") };
+    (tr("3D picture in progress").into(), then.into())
+}
+
 /// What a sheet's head says of what is going on.
 fn status_now(facts: &Facts) -> Option<(String, String)> {
     if let Some(seconds) = facts.countdown {
-        return Some((tr!("3D picture in {seconds}", seconds = seconds), tr("VRChat's camera then flies around by itself.").into()));
+        return Some(countdown_words(seconds, facts.picture_mode));
     }
     if facts.picture_flying {
-        return Some((tr("3D picture in progress").into(), tr("The camera is flying. Stay where you are for a moment.").into()));
+        return Some(flying_words(facts.picture_mode));
     }
     said_now(facts)
         .or_else(|| facts.invite_said.clone().map(|said| (sheet_name(&facts.sheet_title).to_string(), said)))
@@ -6233,7 +7762,7 @@ pub fn wait_words(wait: orbiters_n4n0::status::PhotoWait, mode: Option<PhotoMode
 /// The wheel's head in a headset: all of its part, round at its left where Hide ends it at its right, its mark and then its words from the left.
 fn draw_wheel_head(p: &Painter, rect: Rect, first: &str, second: &str) {
     let r = (rect.height() / 2.0) as u8;
-    p.rect_filled(rect, egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, look::PANEL);
+    p.tile_filled(rect, egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, look::panel());
     widgets::icon(p, pos2(rect.left() + 26.0, rect.center().y), icons::N4N0_MARK, 20.0, look::label());
     // The beta's chip right after the mark: whose the ring is and what it is, whatever the head says.
     let chip = beta_chip(p, pos2(rect.left() + 44.0, rect.center().y), BETA_SIZE + 0.5);
@@ -6301,7 +7830,7 @@ fn draw_words_left(p: &Painter, rect: Rect, first: &str, second: &str, named: bo
     let (big, small, high) = words_left_layout(p, rect.width() - 20.0, rect.height(), first, second, named);
     let head = if named { WING_NAME_ROW } else { 0.0 };
     let pill = Rect::from_min_max(pos2(rect.left(), rect.bottom() - high), rect.max);
-    p.rect_filled(pill, look::radius(12.0), look::PANEL);
+    p.tile_filled(pill, look::radius(12.0), look::panel());
     if named {
         widgets::icon(p, pill.min + vec2(18.0, 16.0), icons::N4N0_MARK, 16.0, look::label());
         // "Orbiters" beside N4N0's mark, as the wheel's head has it: with the beta's chip, "Orbiters N4N0" is wider than the wing.
@@ -6321,7 +7850,7 @@ fn draw_wing_name(p: &Painter, rect: Rect) {
     let font = look::font(13.5, weight::SEMIBOLD);
     let name = p.layout_no_wrap("Orbiters".to_string(), font.clone(), look::label()).size().x;
     let pill = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 32.0), pos2((rect.left() + 32.0 + name + 8.0 + beta_chip_width(p, BETA_SIZE) + 10.0).min(rect.right()), rect.bottom()));
-    p.rect_filled(pill, look::radius(12.0), look::PANEL);
+    p.tile_filled(pill, look::radius(12.0), look::panel());
     widgets::icon(p, pos2(pill.left() + 18.0, pill.center().y), icons::N4N0_MARK, 16.0, look::label());
     let name = p.text(pos2(pill.left() + 32.0, pill.center().y), Align2::LEFT_CENTER, "Orbiters", font, look::label());
     beta_chip(p, pos2(name.right() + 8.0, pill.center().y), BETA_SIZE);
@@ -6336,7 +7865,7 @@ fn draw_words_with_art(p: &Painter, rect: Rect, first: &str, second: &str, art: 
     let width = wide(&first, &big).max(wide(&second, &small)) + 66.0;
     let left = if from_left { rect.left() } else { rect.center().x - width / 2.0 };
     let pill = Rect::from_min_size(pos2(left, rect.bottom() - 46.0), vec2(width, 46.0));
-    p.rect_filled(pill, look::radius(12.0), look::PANEL);
+    p.tile_filled(pill, look::radius(12.0), look::panel());
     let picture = Rect::from_min_size(pill.min + vec2(6.0, 6.0), Vec2::splat(34.0));
     keep_colour(p, picture);
     p.add(RectShape::filled(picture, look::radius(6.0), Color32::WHITE).with_texture(art, cover_uv(picture.size())));
@@ -6364,7 +7893,7 @@ fn draw_words_marked_to(p: &Painter, rect: Rect, first: &str, second: &str, mark
     let lead = if mark { 22.0 + chip } else { 0.0 };
     let size = vec2(width + lead, height);
     let pill = if right { Rect::from_center_size(pos2(rect.right() - size.x / 2.0, rect.center().y), size) } else { Rect::from_center_size(rect.center(), size) };
-    p.rect_filled(pill, look::radius(look::RADIUS + 2.0), look::PANEL);
+    p.tile_filled(pill, look::radius(look::RADIUS + 2.0), look::panel());
     let shift = vec2(lead / 2.0, 0.0);
     if mark {
         widgets::icon(p, pill.left_center() + vec2(16.0, 0.0), icons::N4N0_MARK, if second.is_empty() { 15.0 } else { 16.0 }, look::label());
@@ -6412,7 +7941,7 @@ pub fn cell_mask(ring: Ring, px: [u32; 2], pixels_per_unit: f32) -> Vec<u8> {
 
 /// How much of the pixel at `x`, `y` (in a page's pixels, `zoom` a unit) lies inside the sheet it is on: the sheet's back reaches a little under the page's foot, and its
 /// corners are [`look::sheet_radius`]. Only its foot's corners reach the page.
-fn on_the_sheet(x: f32, y: f32, zoom: f32) -> f32 {
+pub(super) fn on_the_sheet(x: f32, y: f32, zoom: f32) -> f32 {
     let foot = 576.0 + (Zone::SheetBack.units().max.y - Zone::Takeover.units().max.y) / PAGE_TO_SHEET;
     let (u, v) = (x / zoom, y / zoom);
     // The retro look's corners are cut straight across, as it draws the sheet's ground ([`super::retro::SHEET_CUT`]).
@@ -6469,6 +7998,24 @@ pub fn apply_mask(rgba: &mut [u8], mask: &[u8], size: [u32; 2], within: [u32; 4]
     }
 }
 
+/// Under N4N0's conversation, over its composer (batch 1202, from the old Ask page's button): how it listens, and what a press does
+/// when it is not plain, or the word that wakes it.
+pub(super) fn talk_hint(facts: &Facts) -> String {
+    let third = match facts.talk {
+        TalkNow::SignIn if facts.talk_signing_in => Some(tr("Finish in your browser, on your computer").to_string()),
+        TalkNow::SignIn => Some(tr("Press: your browser opens on your computer").to_string()),
+        TalkNow::Waiting => Some(tr("Or press to talk with the button").to_string()),
+        TalkNow::AssistantOff => Some(tr("Nothing listens, nothing is sent").to_string()),
+        _ => facts.wake_word.as_ref().map(|word| tr!("You can also say \u{201c}{word}\u{201d}", word = word)),
+    };
+    let how = if matches!(facts.talk, TalkNow::SignIn | TalkNow::Off(_) | TalkNow::AssistantOff) { None } else if facts.talk_auto { Some(tr("Hands-free")) } else { Some(tr("By the button")) };
+    match (how, third) {
+        (Some(how), Some(third)) => format!("{how} \u{b7} {third}"),
+        (Some(how), None) => how.to_string(),
+        (None, Some(third)) => third,
+        (None, None) => String::new(),
+    }
+}
 #[cfg(test)]
 mod tests {
     /// Round 17's judges: an opaque black box round the desktop wheel's rounded caption. What is painted for the caption is the rounded pill and nothing else: its
@@ -6497,6 +8044,23 @@ mod tests {
             }
             // Something is painted: the pill.
             assert!(pixels.chunks_exact(4).any(|p| p[3] > 200), "the pill shows");
+        }
+    }
+
+    /// Enzo, 2026-12-08: "There is a button 'Mirror' in the 'All tools' page. I don't see what it does and nothing happens when you click on it. You can remove
+    /// it." All tools offers no mirror, in a headset or on a screen, whatever else the avatar's N4N0 has; its accessories are what they were around it.
+    #[test]
+    fn all_tools_offers_no_mirror() {
+        for desktop in [false, true] {
+            let facts = Facts { desktop, can_states: true, can_light: true, sheet: Some(Sheet::All), ..facts() };
+            let small = accessories(&facts);
+            assert!(!small.iter().any(|(action, _, _)| matches!(action, Action::Page(Target::Mirror))), "{desktop}");
+            let pages: Vec<Action> = small.iter().map(|(a, _, _)| *a).take(2).collect();
+            assert_eq!(pages, vec![Action::Page(Target::States), Action::Page(Target::Light)], "{desktop}");
+            if !desktop {
+                assert_eq!(small[2].0, Action::FastWalk, "Fast walk follows Light, where Mirror stood");
+            }
+            assert!(!sheet_items(Sheet::All, &facts).iter().any(|i| i.action == Action::Page(Target::Mirror)), "{desktop}");
         }
     }
 
@@ -6529,10 +8093,9 @@ mod tests {
         for kept in [&(|i: &Item| matches!(i.action, Action::Set(Pick::Layout(_)))) as &dyn Fn(&Item) -> bool, &|i: &Item| matches!(i.action, Action::Set(Pick::Language(_))), &|i: &Item| matches!(i.action, Action::Set(Pick::Hue))] {
             assert!(has(&ours, kept) && has(&theirs, kept));
         }
-        let mut tops: Vec<i32> = theirs.iter().map(|i| (i.rect.center().y / 70.0) as i32).collect();
-        tops.sort_unstable();
-        tops.dedup();
-        assert_eq!(tops, (0..tops.len() as i32).collect::<Vec<_>>(), "no row is left empty between two");
+        for (n, a) in theirs.iter().enumerate() {
+            assert!(theirs[n + 1..].iter().all(|b| !a.rect.intersects(b.rect)), "{:?} lies on another", a.look);
+        }
         assert_eq!(theirs.iter().find(|i| i.action == Action::Set(Pick::Hue)).unwrap().rect.x_range(), hue_bar().x_range(), "the colour under the pointer is the bar's");
         // Around VRChat's menus: what takes pictures, and only that.
         let gone: Vec<Zone> = Zone::WHEEL.into_iter().chain(Zone::QUICK_MENU).chain(Zone::CAMERA).filter(|z| z.needs_the_camera_s_frames()).collect();
@@ -6679,24 +8242,32 @@ mod tests {
         assert!(bloom.contains(&Action::Picture(PhotoMode::People)) && bloom.contains(&Action::Picture(PhotoMode::World)) && !bloom.contains(&Action::Record), "a recording starts beside the camera alone");
     }
 
-    /// Request15 10: without N4N0 calls, Call stays on All tools (on the desktop and in a headset, linked or not), its
-    /// line and caption say it is coming soon, and its press says why (`Overlay::press`); with them, as before.
+    /// Enzo, 2026-12-02 (his picture of All tools, crossed out): Ask N4N0, Call, VRChat cache, FPS booster and Open Orbiters leave All tools,
+    /// on the desktop and in a headset, whatever can work here. Where each stays: Ask is the head's tab on every other page and N4N0's
+    /// conversation in Social; Call is in N4N0's own menu; VRChat's cache is Home's card (SteamVR's dashboard is Home); the FPS booster is in
+    /// Settings here (`settings_sheet`); Orbiters' window is the tray's. Social is a live tile there, two columns wide.
     #[test]
-    fn call_shows_as_coming_soon_on_all_tools_without_the_feature() {
+    fn all_tools_has_none_of_what_enzo_crossed_out() {
         for desktop in [true, false] {
-            let soon = Facts { desktop, calls_soon: true, sheet: Some(Sheet::All), ..facts() };
-            let call = sheet_items(Sheet::All, &soon).into_iter().find(|i| i.action == Action::Page(Target::Call));
-            // Beside it, REQUEST15 item 2 stays as merged: Translation on the desktop too, no QR code tile.
-            let names: Vec<Action> = sheet_items(Sheet::All, &soon).into_iter().map(|i| i.action).collect();
-            assert_eq!(names.contains(&Action::Translate), orbiters_core::here::HERE.reads(), "desktop {desktop}");
-            assert!(!names.contains(&Action::Page(Target::Qr)), "desktop {desktop}");
-            assert!(matches!(call.map(|i| i.look), Some(Look::Small { label: "Call", .. })), "desktop {desktop}");
-            assert_eq!(tile_line(Action::Page(Target::Call), &soon).as_deref(), Some("Coming soon"));
-            assert_eq!(caption(Action::Page(Target::Call), &soon).map(|c| c.1).as_deref(), Some(CALLS_SOON_WHY));
-            let open = Facts { can_call: true, ..soon.clone() };
-            let open = Facts { calls_soon: false, ..open };
-            assert_eq!(tile_line(Action::Page(Target::Call), &open).as_deref(), Some("Talk with a friend, anywhere"));
+            for soon in [true, false] {
+                let f = Facts { desktop, calls_soon: soon, can_call: !soon, can_states: true, can_light: true, sheet: Some(Sheet::All), ..facts() };
+                let laid = sheet_items(Sheet::All, &f);
+                let actions: Vec<Action> = laid.iter().map(|i| i.action).collect();
+                for gone in [Action::Talk, Action::Page(Target::Call), Action::Booster, Action::AssistantSwitch, Action::CameraVideo] {
+                    assert!(!actions.contains(&gone), "desktop {desktop}: {gone:?}");
+                }
+                assert!(!laid.iter().any(|i| matches!(i.look, Look::Small { label: "VRChat cache" | "Ask N4N0" | "Call" | "FPS booster" | "Open Orbiters" | "Video", .. })));
+                // Beside them, REQUEST15 item 2 stays as merged: Translation on the desktop too, no QR code tile.
+                assert_eq!(actions.contains(&Action::Translate), orbiters_core::here::HERE.reads(), "desktop {desktop}");
+                assert!(!actions.contains(&Action::Page(Target::Qr)), "desktop {desktop}");
+                let social = laid.iter().find(|i| i.look == Look::SocialLive).expect("Social's live tile");
+                let small = laid.iter().find(|i| matches!(i.look, Look::Small { .. })).expect("an accessory");
+                assert!(social.rect.width() > small.rect.width() * 1.8 && social.rect.height() > small.rect.height() * 1.8, "two columns by two rows: {:?} {:?}", social.rect, small.rect);
+            }
         }
+        // The FPS booster's page is still one press from a sheet in a headset: Settings', where SteamVR is.
+        let settings: Vec<Action> = sheet_items(Sheet::Settings, &Facts { desktop: false, sheet: Some(Sheet::Settings), ..facts() }).into_iter().map(|i| i.action).collect();
+        assert_eq!(settings.contains(&Action::Booster), orbiters_core::here::HERE.steam_vr);
     }
 
     #[test]
@@ -6715,14 +8286,14 @@ mod tests {
         let on = names(&desktop);
         // The tabs would only repeat the large tiles: Enzo, and nowhere else.
         assert!(!items(Zone::SheetBack, vec2(704.0, 445.5), &desktop).iter().any(|i| matches!(i.look, Look::HeadTab { .. })));
-        for absent in ["Call", "Saved looks", "Light", "Fast walk", "Smooth tracking"] {
+        for absent in ["Call", "Avatar state", "Light", "Fast walk", "Smooth tracking"] {
             assert!(!on.contains(&absent), "{absent} on a desktop with none of it");
         }
-        for present in ["Worlds in 3D", "YouTube", "Instances", "Now playing", "Pictures", "Open Orbiters"] {
+        for present in ["Worlds in 3D", "YouTube", "Instances", "Now playing", "Media", "Settings"] {
             assert!(on.contains(&present), "{present}");
         }
         let vr = names(&Facts { desktop: false, can_call: true, can_states: true, can_light: true, ..facts() });
-        for present in ["Call", "Saved looks", "Light", "Fast walk", "Smooth tracking"] {
+        for present in ["Avatar state", "Light", "Fast walk", "Smooth tracking"] {
             assert!(vr.contains(&present), "{present}");
         }
         // They all fit the page, without overlapping (but the assistant's switch, on Ask N4N0's corner).
@@ -6779,8 +8350,6 @@ mod tests {
         let lists = [
             ("wing", items(Zone::WingTalk, vec2(78.0, 80.0), &desk)),
             ("strip", strip(600.0, 52.0, &desk)),
-            ("all tools", sheet_items(Sheet::All, &on)),
-            ("all tools in a headset", sheet_items(Sheet::All, &Facts { desktop: false, can_call: true, can_states: true, can_light: true, ..on.clone() })),
         ];
         for (name, list) in lists {
             let tile = list.iter().find(|i| i.action == Action::Talk).unwrap_or_else(|| panic!("{name}: no Ask N4N0")).rect;
@@ -6853,8 +8422,9 @@ mod tests {
         assert!(!is_selected(tile, &vr), "off: not lit");
         assert!(is_selected(tile, &Facts { fast_walk: true, ..vr.clone() }), "on: lit");
         assert!(caption(Action::FastWalk, &vr).is_some_and(|c| c.1.contains("Walk faster")));
-        // Ask N4N0 is still on All tools in a headset.
-        assert!(sheet_items(Sheet::All, &vr).iter().any(|i| i.action == Action::Talk));
+        // The head's tabs carry Socials (B1210: Ask replaced by Socials, with N4N0 pinned at top of Socials), and the Quick Menu's Social wing keeps the Ask microphone.
+        assert!(items(Zone::SheetBack, Zone::SheetBack.units().size(), &Facts { sheet: Some(Sheet::Pictures), ..vr.clone() }).iter().any(|i| i.action == Action::Social));
+        assert!(items(Zone::WingSocial, Zone::WingSocial.units().size(), &vr).iter().any(|i| i.action == Action::Talk));
         // The desktop keeps Ask N4N0 there.
         let desk = Facts { desktop: true, ..facts() };
         assert!(items(Zone::WingTalk, vec2(78.0, 80.0), &desk).iter().any(|i| i.action == Action::Talk));
@@ -6927,9 +8497,9 @@ mod tests {
     fn one_tab_row_on_every_page() {
         use orbiters_i18n::{in_language, Language};
         let pages: Vec<(Sheet, &str)> = vec![
-            (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Pictures"),
-            (Sheet::Talk, "Ask N4N0"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
-            (Sheet::Menu, "Saved looks"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
+            (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Media"),
+            (Sheet::Social, "Socials"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
+            (Sheet::Menu, "Avatar state"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
         ];
         let size = Zone::SheetBack.units().size();
         for language in Language::ALL {
@@ -6981,11 +8551,30 @@ mod tests {
                 }
             });
         }
+        // Free space opens from the floating chip above the page: no tab in the head row is lit.
+        let free_space = Facts { sheet: Some(Sheet::FreeSpace), sheet_title: free_space_sheet::TITLE.into(), ..facts() };
+        assert!(HEAD_TOOLS.iter().all(|t| !tab_lit(&free_space, t.0)), "no tab lit while Free space is open");
         // A page reached from All tools lights All tools, and its tab there goes to All tools rather than closing the page; the tool's own tab closes its page.
         let settings = Facts { sheet: Some(Sheet::Settings), sheet_title: "Settings".into(), ..facts() };
         assert!(tab_lit(&settings, Action::All) && !tool_is_open(&settings, Action::All));
         let youtube = Facts { sheet: Some(Sheet::Menu), sheet_title: "YouTube".into(), ..facts() };
         assert!(tab_lit(&youtube, Action::Page(Target::YouTube)) && !tab_lit(&youtube, Action::All));
+        // The fifth tab is Socials (Action::Social), lit for both friends and N4N0 conversations inside Social.
+        assert_eq!(HEAD_TOOLS[4], (Action::Social, icons::USERS, "Socials"));
+        let friend = Facts {
+            sheet: Some(Sheet::Social),
+            sheet_title: social_sheet::TITLE.into(),
+            social: SocialFacts { open: SocialKey::Person(share_sheet::person_key("usr_00000000-0000-4000-8000-000000000001")), ..SocialFacts::default() },
+            ..facts()
+        };
+        assert!(tab_lit(&friend, Action::Social) && !tab_lit(&friend, Action::All));
+        let n4n0 = Facts {
+            sheet: Some(Sheet::Social),
+            sheet_title: social_sheet::TITLE.into(),
+            social: SocialFacts { open: SocialKey::N4n0, ..SocialFacts::default() },
+            ..facts()
+        };
+        assert!(tab_lit(&n4n0, Action::Social) && tool_is_open(&n4n0, Action::Talk));
     }
 
     /// Under the menu, in a headset, as on the wing: a way to put the tiles away. Not where the sheet has its own close, nor on a screen.
@@ -7055,9 +8644,9 @@ mod tests {
         };
         let facts = Facts { desktop: true, ..facts() };
         assert!(area(&facts, "Worlds in 3D") > area(&facts, "YouTube"), "the first thing of all");
-        for main in ["YouTube", "Instances", "Pictures"] {
+        for main in ["YouTube", "Instances", "Media"] {
             // No QR code among them since REQUEST15 (a tile beside VRChat's camera alone).
-            for accessory in ["Settings", "Suggest", "World feedback", "Open Orbiters", "Ask N4N0"] {
+            for accessory in ["Settings", "Suggest", "World feedback", "Translation"].into_iter().filter(|a| *a != "Translation" || orbiters_core::here::HERE.reads()) {
                 assert!(area(&facts, main) > area(&facts, accessory) * 1.1, "{main} against {accessory}");
             }
         }
@@ -7193,7 +8782,7 @@ mod tests {
             (Sheet::Pictures, vr.clone()),
             (Sheet::Instances, Facts { worlds_visited: visits, ..vr.clone() }),
             (Sheet::Results, Facts { videos, ..vr.clone() }),
-            (Sheet::Talk, vr.clone()),
+            (Sheet::Social, vr.clone()),
         ];
         for (sheet, facts) in sheets {
             let mut smallest = (f32::MAX, String::new());
@@ -7201,6 +8790,8 @@ mod tests {
                 if item.action == Action::Idle {
                     continue;
                 }
+                // At today's page size, the default (batch 1202 round 3: the page's targets scale with it, the rest do not). The person may
+                // choose smaller, down to 60 % (Enzo, batch 1205): that is checked below.
                 let side = item.rect.width().min(item.rect.height());
                 if side < smallest.0 {
                     smallest = (side, format!("{:?}", item.look));
@@ -7208,6 +8799,9 @@ mod tests {
             }
             println!("{sheet:?}: smallest target {} px = {:.1} degrees ({})", smallest.0, degrees(smallest.0), smallest.1);
             assert!(degrees(smallest.0) >= 2.0, "{sheet:?}: {} {} px", smallest.1, smallest.0);
+            // At the smallest size the person can choose (60 %), still over a degree: small, but a steady laser's.
+            let least = smallest.0 * orbiters_core::settings::OrbitSettings::PAGE_SIZES_VR[0];
+            assert!(degrees(least) >= 1.2 * 0.99, "{sheet:?} at 60 %: {} {least} px = {:.2} degrees", smallest.1, degrees(least));
         }
     }
 
@@ -7318,13 +8912,13 @@ mod tests {
             Cited::Picture { path: "C:/Pictures/VRChat_1.png".into(), world: "Rooftop Bar".into(), taken: 1 },
         ];
         let base = Facts {
-            sheet: Some(Sheet::Talk),
+            sheet: Some(Sheet::Social),
             talk_lines: vec![(true, "good map".into()), (false, "Try Sunset Chill House.".into())],
             talk_refs: vec![Vec::new(), refs],
             talk_worlds: true,
             ..facts()
         };
-        let cards = |f: &Facts| sheet_items(Sheet::Talk, f).into_iter().filter(|i| matches!(i.action, Action::TalkCard(..))).collect::<Vec<_>>();
+        let cards = |f: &Facts| sheet_items(Sheet::Social, f).into_iter().filter(|i| matches!(i.action, Action::TalkCard(..))).collect::<Vec<_>>();
         let shown = cards(&base);
         assert_eq!(shown.iter().map(|i| i.action).collect::<Vec<_>>(), [Action::TalkCard(1, 0), Action::TalkCard(1, 1), Action::TalkCard(1, 2)], "no button for the picture");
         for i in &shown {
@@ -7337,7 +8931,7 @@ mod tests {
         assert!(!card(&signed, 0) && card(&signed, 2));
         // The cards make the conversation longer: it scrolls, and what scrolled away has no button.
         let long = Facts { talk_lines: [base.talk_lines.clone(), (0..10).map(|i| (i % 2 == 0, "A sentence of a fair length said here. ".repeat(3))).collect()].concat(), ..base.clone() };
-        assert!(max_scroll(Sheet::Talk, &long) > max_scroll(Sheet::Talk, &Facts { talk_refs: Vec::new(), ..long.clone() }));
+        assert!(social_sheet::talk_max(&long) > social_sheet::talk_max(&Facts { talk_refs: Vec::new(), ..long.clone() }));
         assert!(cards(&Facts { gallery_scroll: 2000.0, ..long }).is_empty());
         // The log shows no cards.
         assert!(cards(&Facts { talk_actions: true, ..base }).is_empty());
@@ -7345,23 +8939,23 @@ mod tests {
 
     #[test]
     fn the_talking_page_has_one_button_says_where_it_stands_and_scrolls_its_conversation() {
-        let items = sheet_items(Sheet::Talk, &facts());
+        let items = sheet_items(Sheet::Social, &facts());
         assert_eq!(items.iter().filter(|i| i.action == Action::TalkToggle).count(), 1);
         assert!(!items.iter().any(|i| i.action == Action::NewConversation), "nothing to start over yet");
         let listening = Facts { talk: TalkNow::Listening(0.5), ..facts() };
         assert_eq!(caption(Action::TalkToggle, &listening).unwrap().0, "Listening");
         assert_ne!(caption(Action::TalkToggle, &facts()).unwrap().0, "Listening");
         let talked = Facts { talk_lines: (0..40).map(|i| (i % 2 == 0, "A sentence of a fair length said here. ".repeat(3))).collect(), ..facts() };
-        assert!(sheet_items(Sheet::Talk, &talked).iter().any(|i| i.action == Action::NewConversation));
-        assert!(max_scroll(Sheet::Talk, &talked) > 1000.0);
-        assert_eq!(max_scroll(Sheet::Talk, &Facts { talk_lines: vec![(true, "Hello".into())], ..facts() }), 0.0);
+        assert!(sheet_items(Sheet::Social, &talked).iter().any(|i| i.action == Action::NewConversation));
+        assert!(social_sheet::talk_max(&talked) > 1000.0);
+        assert_eq!(social_sheet::talk_max(&Facts { talk_lines: vec![(true, "Hello".into())], ..facts() }), 0.0);
     }
 
     /// Request23: Retry at the foot of the page for a failed turn, disabled while it waits, giving way to a question.
     #[test]
     fn the_ask_page_retries_a_failed_turn() {
         let failed = |can: bool| Facts { talk_retry: Some((9, if can { "Retry".into() } else { "Retry in 25 s".into() }, can)), talk_lines: vec![(true, "put me in orange".into())], ..facts() };
-        let item = |f: &Facts| sheet_items(Sheet::Talk, f).into_iter().find(|i| i.look == Look::RetryTurn);
+        let item = |f: &Facts| sheet_items(Sheet::Social, f).into_iter().find(|i| i.look == Look::RetryTurn);
         assert!(item(&facts()).is_none());
         let shown = item(&failed(true)).unwrap();
         assert_eq!(shown.action, Action::RetryTurn);
@@ -7378,7 +8972,7 @@ mod tests {
     #[test]
     fn the_ask_page_answers_and_lists_what_n4n0_did() {
         let asked = Facts { talk_question: Some("N4N0 will do this if you say yes: Boop \"Sam\". Say yes to do it.".into()), talk_question_id: Some(1), ..facts() };
-        let items = sheet_items(Sheet::Talk, &asked);
+        let items = sheet_items(Sheet::Social, &asked);
         let rect = |a: Action| items.iter().find(|i| i.action == a).map(|i| i.rect).unwrap_or_else(|| panic!("{a:?}"));
         let (yes, no) = (rect(Action::AskAnswer(true)), rect(Action::AskAnswer(false)));
         assert!(!yes.intersects(no) && no.right() < yes.left(), "No, then Yes, apart");
@@ -7387,14 +8981,14 @@ mod tests {
         assert!(talk_question_card(&asked).contains_rect(yes) && talk_question_card(&asked).contains_rect(no));
         // Verify4-r21 P6: what does not fit whole is not answered there; a bio does, in any of its letters.
         let unanswered = Facts { talk_question_id: None, ..asked.clone() };
-        assert!(!sheet_items(Sheet::Talk, &unanswered).iter().any(|i| matches!(i.action, Action::AskAnswer(_))));
+        assert!(!sheet_items(Sheet::Social, &unanswered).iter().any(|i| matches!(i.action, Action::AskAnswer(_))));
         for bio in ["word ".repeat(102), "W".repeat(512), "字".repeat(512), "é".repeat(512)] {
             assert!(talk_question_fits(&format!("N4N0 will do this if you say yes: Set your VRChat bio to \"{bio}\". Say yes to do it.")), "{bio}");
         }
         assert!(!talk_question_fits(&"many words ".repeat(400)));
         // And all of it is painted inside its card.
         for question in ["W".repeat(512), "wide WORDS and narrow ones ".repeat(22), "字".repeat(512), "a-b ".repeat(128)] {
-            let facts = Facts { sheet: Some(Sheet::Talk), talk_question: Some(question.clone()), talk_question_id: Some(1), ..facts() };
+            let facts = Facts { sheet: Some(Sheet::Social), talk_question: Some(question.clone()), talk_question_id: Some(1), ..facts() };
             let card = talk_question_card(&facts);
             let (_, height) = talk_question_font(&question).unwrap();
             assert!(card.top() >= TALK_TOP - 0.5 && height <= TALK_QUESTION_ROOM, "{question}");
@@ -7402,23 +8996,23 @@ mod tests {
         // A long question has room: its card grows, its buttons stay on the page.
         let long = Facts { talk_question: Some("N4N0 will do this if you say yes: Boop \"Sam\"; Set your VRChat status to Busy; Set your VRChat status text to \"brb, food\". Say yes to do them.".into()), ..facts() };
         assert!(talk_question_card(&long).height() > talk_question_card(&asked).height());
-        assert!(sheet_items(Sheet::Talk, &long).iter().all(|i| i.rect.top() >= 0.0 && i.rect.bottom() <= 576.0));
+        assert!(sheet_items(Sheet::Social, &long).iter().all(|i| i.rect.top() >= 0.0 && i.rect.bottom() <= 576.0));
         assert!(caption(Action::AskAnswer(true), &asked).is_some() && caption(Action::AskAnswer(false), &asked).is_some());
         // Nothing asked: no buttons; nothing done: no Actions.
-        assert!(!sheet_items(Sheet::Talk, &facts()).iter().any(|i| matches!(i.action, Action::AskAnswer(_) | Action::TalkActions)));
+        assert!(!sheet_items(Sheet::Social, &facts()).iter().any(|i| matches!(i.action, Action::AskAnswer(_) | Action::TalkActions)));
         let logged = Facts { talk_log: (0..20).map(|i| TalkLogRow { said: format!("Action {i}"), ..Default::default() }).collect(), ..facts() };
-        let chip = sheet_items(Sheet::Talk, &logged).into_iter().find(|i| i.action == Action::TalkActions).expect("Actions").rect;
+        let chip = sheet_items(Sheet::Social, &logged).into_iter().find(|i| i.action == Action::TalkActions).expect("Actions").rect;
         assert!(chip.top() >= 0.0 && chip.right() <= 1024.0);
         // With a conversation too, Actions sits beside New conversation, never over it.
         let both = Facts { talk_lines: vec![(true, "Hi".into())], ..logged.clone() };
-        let items = sheet_items(Sheet::Talk, &both);
+        let items = sheet_items(Sheet::Social, &both);
         let new = items.iter().find(|i| i.action == Action::NewConversation).unwrap().rect;
         let actions = items.iter().find(|i| i.action == Action::TalkActions).unwrap().rect;
         assert!(!new.intersects(actions));
-        assert!(max_scroll(Sheet::Talk, &Facts { talk_actions: true, ..logged.clone() }) > 500.0, "the log scrolls");
+        assert!(social_sheet::talk_max(&Facts { talk_actions: true, ..logged.clone() }) > 500.0, "the log scrolls");
         // The question leaves the conversation less room, never under it.
         let long = Facts { talk_lines: (0..40).map(|i| (i % 2 == 0, "A sentence of a fair length said here. ".repeat(3))).collect(), ..facts() };
-        assert!(max_scroll(Sheet::Talk, &Facts { talk_question: asked.talk_question.clone(), ..long.clone() }) > max_scroll(Sheet::Talk, &long));
+        assert!(social_sheet::talk_max(&Facts { talk_question: asked.talk_question.clone(), ..long.clone() }) > social_sheet::talk_max(&long));
     }
 
     /// When N4N0 speaks it shows, wherever the person is in these menus.
@@ -7429,7 +9023,8 @@ mod tests {
         let said = |f: &Facts| caption(Action::FastWalk, f).unwrap().1;
         assert!(said(&on).contains("On: you walk faster"));
         let lesser = Facts { fast_walk_lesser: Some("Restart SteamVR once for the better Fast walk."), ..on.clone() };
-        assert_eq!(said(&lesser), "Restart SteamVR once for the better Fast walk.");
+        assert_eq!(said(&lesser), "Restart SteamVR once for the better Fast walk. Press to turn it off.");
+        assert_eq!(tile_line(Action::FastWalk, &on).as_deref(), Some("On: press to turn it off"), "the tile itself says it is on and how to stop it");
         assert!(said(&Facts { fast_walk: false, ..lesser }).contains("Walk faster"), "off: nothing to do about it");
     }
 
@@ -7554,7 +9149,7 @@ mod tests {
         let idle = facts();
         let recording = Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..facts() };
         let stopping = Facts { rec_stopping: true, capture_busy: true, ..facts() };
-        let sheets = [Sheet::All, Sheet::Pictures, Sheet::Menu, Sheet::Worlds, Sheet::Instances, Sheet::Results, Sheet::Talk, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::Translate];
+        let sheets = [Sheet::All, Sheet::Pictures, Sheet::Menu, Sheet::Worlds, Sheet::Instances, Sheet::Results, Sheet::Social, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::Translate];
         let every = |facts: &Facts| -> Vec<(String, Action)> {
             let mut out = Vec::new();
             let zones = Zone::WHEEL.iter().chain(&Zone::QUICK_MENU).chain(&Zone::CAMERA).chain(&[Zone::QmStrip, Zone::WheelHide]);
@@ -7617,7 +9212,8 @@ mod tests {
         let paged = Facts { camera: CameraNow { web: Some(page), ..with(LineUp::Again, false).camera }, ..with(LineUp::Again, false) };
         assert!(!needed(Zone::CameraAct, &paged), "a code's page over the camera: the line is left alone");
         let no_kit = Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..with(LineUp::Again, false).camera }, ..with(LineUp::Again, false) };
-        assert_eq!(items(Zone::CameraAct, size, &no_kit).first().map(|i| i.action), Some(Action::DemoAvatar), "the demo avatar's button first");
+        // The demo avatar is a tile beside the 3D pictures since batch 1209: the line keeps lining up.
+        assert_eq!(items(Zone::CameraAct, size, &no_kit).first().map(|i| i.action), Some(Action::CameraLineUp), "lining up, the demo avatar being a tile");
         let desk = Facts { desktop: true, ..with(LineUp::Again, false) };
         assert!(!needed(Zone::CameraAct, &desk), "nothing of it on a screen");
         // What each says where it is pointed at, and the steps while lining up whatever else is pointed at.
@@ -7629,27 +9225,135 @@ mod tests {
         assert_eq!(camera_words(&with(LineUp::On, false)).map(|w| w.0), Some(tr("Line up with VRChat's camera").to_string()));
     }
 
-    /// Enzo (F16): the camera's two 3D pictures are greyed and say why where the avatar has no capture kit; not known yet says nothing; the demo avatar is offered
-    /// only where it can be put on, and says when it is busy.
+    /// Reposition (batch 1206): the round button over the camera (`camera_cluster`), not in the line under it, which lay on VRChat's
+    /// "Behavior" button; the line offers lining up by hand only where Reposition cannot measure or missed; its markers show only while it
+    /// measures; what a press came to is said under the camera, and on the button.
     #[test]
-    fn the_camera_says_when_the_avatar_has_no_kit_and_offers_the_demo_avatar_only_where_it_can() {
+    fn reposition_is_the_round_button_and_says_what_its_press_came_to() {
+        use super::super::camera_reposition::{Missed, Shown};
         use crate::overlay::orbit::zones::Zone;
-        let unknown = Facts { no_kit: false, camera: CameraNow { kit: None, ..Default::default() }, ..facts() };
-        assert_eq!(camera_words(&unknown), None, "unknown is not missing");
+        let size = Zone::CameraAct.units().size();
+        let with = |shown: Option<Shown>, line_up: LineUp, right: bool| Facts { camera: CameraNow { kit: Some(true), line_up, on_the_right: right, reposition: shown, ..Default::default() }, ..facts() };
+        for right in [false, true] {
+            for line_up in [LineUp::Offered, LineUp::Again] {
+                // Reposition can measure: no line under the camera at all. Until its pattern lands (`camera_reposition::MEASURES`) it cannot,
+                // and lining up by hand stays offered there.
+                for shown in [Shown::Idle, Shown::Measuring, Shown::Done { by_mm: 3, deg_tenths: 4, by: super::super::camera_reposition::Method::Marks, fade: 0 }] {
+                    assert_eq!(needed(Zone::CameraAct, &with(Some(shown), line_up, right)), !super::super::camera_reposition::MEASURES, "{shown:?}");
+                }
+                // It missed: lining up by hand, a round icon alone, nearest the camera.
+                let missed = with(Some(Shown::Missed(Missed::NotFound)), line_up, right);
+                assert!(needed(Zone::CameraAct, &missed));
+                let line = items(Zone::CameraAct, size, &missed);
+                assert_eq!(line.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp]);
+                let b = line[0].rect;
+                assert!((b.width() - b.height()).abs() < 0.01, "lining up by hand: round");
+                assert!(if right { b.right() >= size.x - 0.01 } else { b.left() <= 0.01 }, "nearest the camera ({right})");
+            }
+            // The round button over the camera presses Reposition.
+            let cluster = items(Zone::CameraReposition, Zone::CameraReposition.units().size(), &with(Some(Shown::Idle), LineUp::Again, right));
+            assert_eq!(cluster.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraReposition]);
+            assert!(needed(Zone::CameraReposition, &with(Some(Shown::Idle), LineUp::Again, right)));
+            assert!(!needed(Zone::CameraReposition, &with(None, LineUp::Again, right)), "not where it cannot measure");
+            // While lining up by hand: Done and Reset only.
+            let on = items(Zone::CameraAct, size, &with(Some(Shown::Idle), LineUp::On, right));
+            assert_eq!(on.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp, Action::CameraLineUpReset]);
+        }
+        // The pattern zone only while our markers are up (a press by the avatar's marks alone shows none of ours).
+        use super::super::camera_reposition::PATTERN_UP;
+        PATTERN_UP.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!needed(Zone::CameraPattern, &with(Some(Shown::Idle), LineUp::Again, false)));
+        assert!(needed(Zone::CameraPattern, &with(Some(Shown::Measuring), LineUp::Again, false)));
+        assert!(!needed(Zone::CameraPattern, &Facts { desktop: true, ..with(Some(Shown::Measuring), LineUp::Again, false) }), "never on a screen");
+        PATTERN_UP.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(!needed(Zone::CameraPattern, &with(Some(Shown::Measuring), LineUp::Again, false)), "no markers of ours up");
+        let said = |shown| camera_words(&with(Some(shown), LineUp::Again, false)).map(|w| w.0);
+        // Measuring and done: the pill says it, nothing under the camera (batch 1207: the line covered VRChat's buttons; no millimetres).
+        let quiet = camera_words(&with(None, LineUp::Again, false)).map(|w| w.0);
+        assert_eq!(said(Shown::Measuring), quiet);
+        assert_eq!(said(Shown::Done { by_mm: 14, deg_tenths: 21, by: super::super::camera_reposition::Method::Marks, fade: 0 }), quiet);
+        assert_eq!(said(Shown::Missed(Missed::Recording)), Some(tr("Reposition after the 3D picture or recording").to_string()));
+        assert_eq!(said(Shown::Missed(Missed::NotDrawn)), Some(tr("Upload your avatar again to reposition").to_string()));
+        assert_eq!(said(Shown::Missed(Missed::NotInView)), Some(tr("Look at the camera and press again").to_string()));
+        assert_eq!(said(Shown::Missed(Missed::NoMarksSeen)), Some(tr("Look at the camera and press again").to_string()));
+        assert_eq!(said(Shown::Missed(Missed::Moving)), Some(tr("Hold the camera still and press again").to_string()));
+        assert_eq!(reposition_words(Shown::Missed(Missed::NoMarksSeen)), reposition_words(Shown::Missed(Missed::NotInView)));
+        // An avatar without N4N0's camera marks: the button says to update it; pointed at or pressed, the line says how. Nothing else meanwhile.
+        assert_eq!(said(Shown::NoMarks), camera_words(&with(None, LineUp::Again, false)).map(|w| w.0));
+        assert_eq!(said(Shown::Missed(Missed::NoMarks)), Some(tr("Update N4N0 on your avatar to reposition").to_string()));
+        let pointed_no_marks = Facts { pointed: Some(Action::CameraReposition), ..with(Some(Shown::NoMarks), LineUp::Again, false) };
+        assert_eq!(camera_words(&pointed_no_marks).map(|w| w.0), Some(tr("Update N4N0 on your avatar to reposition").to_string()));
+        assert_eq!(said(Shown::Missed(Missed::LocalHidden)), Some(tr("Turn on Local User in VRChat's camera to reposition").to_string()));
+        assert_eq!(said(Shown::Idle), camera_words(&with(None, LineUp::Again, false)).map(|w| w.0), "idle: nothing of its own");
+        let pointed = Facts { pointed: Some(Action::CameraReposition), ..with(Some(Shown::Idle), LineUp::Again, false) };
+        assert_eq!(camera_words(&pointed).map(|w| w.0), Some(tr("Reposition").to_string()));
+        // Not offered (no picture to read): the line is lining up's, as before.
+        assert_eq!(items(Zone::CameraAct, size, &with(None, LineUp::Again, false)).iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp]);
+    }
+
+    /// Enzo (F16): the camera's two 3D pictures are greyed and say why where the avatar has no capture kit; not known yet says nothing. Batch
+    /// 1209: the two kit tiles show then alone, beside them (the demo avatar, Add N4N0 to my avatar), and the line names both ways.
+    #[test]
+    fn the_camera_says_when_the_avatar_has_no_kit_and_offers_its_two_ways() {
+        use crate::overlay::orbit::zones::Zone;
+        let tiles = [Zone::CameraKitDemo, Zone::CameraKitAdd];
+        for desktop in [false, true] {
+            let unknown = Facts { desktop, no_kit: false, camera: CameraNow { kit: None, ..Default::default() }, ..facts() };
+            assert_eq!(camera_words(&unknown), None, "unknown is not missing");
+            let kit = Facts { desktop, no_kit: false, camera: CameraNow { kit: Some(true), ..Default::default() }, ..facts() };
+            for zone in tiles {
+                assert!(!needed(zone, &unknown) && !needed(zone, &kit), "{zone:?}: not while unknown or with the kit (desktop {desktop})");
+            }
+            let missing = Facts { desktop, no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..Default::default() }, ..facts() };
+            for zone in tiles {
+                assert!(needed(zone, &missing), "{zone:?} without the kit (desktop {desktop})");
+            }
+            let (first, second) = camera_words(&missing).expect("it says the kit is missing");
+            assert_eq!(first, tr("This avatar has no capture kit"));
+            assert_eq!(second, tr(KIT_WAYS));
+            let size = Zone::CameraKitDemo.units().size();
+            assert_eq!(items(Zone::CameraKitDemo, size, &missing).first().map(|i| i.action), Some(Action::DemoAvatar));
+            assert_eq!(items(Zone::CameraKitAdd, size, &missing).first().map(|i| i.action), Some(Action::AddKit));
+            assert!(!items(Zone::CameraAct, Zone::CameraAct.units().size(), &missing).iter().any(|i| i.action == Action::DemoAvatar), "no second demo button under VRChat's");
+            let busy = Facts { camera: CameraNow { demo: Some(DemoSwitch::Busy), ..missing.camera.clone() }, ..missing.clone() };
+            assert_eq!(items(Zone::CameraKitDemo, size, &busy).first().map(|i| i.action), Some(Action::Idle), "a second press while it switches does nothing");
+            let failed = Facts { camera: CameraNow { demo: Some(DemoSwitch::Failed("VRChat said no".into())), ..missing.camera.clone() }, ..missing.clone() };
+            assert_eq!(camera_words(&failed).map(|w| w.1), Some("VRChat said no".to_string()));
+            // Pointed at, a greyed 3D tile names both ways; each kit tile says what it does.
+            let pointed = Facts { pointed: Some(Action::Picture(PhotoMode::People)), ..missing.clone() };
+            assert_eq!(camera_words(&pointed), Some((tr("This avatar has no capture kit").to_string(), tr(KIT_WAYS).to_string())));
+            let add = Facts { pointed: Some(Action::AddKit), ..missing.clone() };
+            assert_eq!(camera_words(&add).map(|w| w.0), Some(tr(ADD_N4N0_TO_MY_AVATAR).to_string()));
+        }
+    }
+
+    /// Batch 1209: the kit tiles take the slots Enzo circled, outward of the two 3D pictures on the desktop's column (left of them, level
+    /// with each), clear of every other tile; in a headset they sit outward of the 3D pictures, level with them, clear of the cluster.
+    #[test]
+    fn the_kit_tiles_take_the_empty_slots_beside_the_3d_pictures() {
+        use crate::overlay::orbit::zones::{camera_on_screen, Zone};
+        let panel = Rect::from_min_size(pos2(332.0, 185.0), vec2(616.0, 350.0));
+        let placed = camera_on_screen(panel, vec2(1280.0, 720.0));
+        let at = |zone: Zone| placed.iter().find(|p| p.zone == zone).unwrap_or_else(|| panic!("{zone:?} placed")).rect;
+        for (kit, beside) in [(Zone::CameraKitDemo, Zone::CameraPeople), (Zone::CameraKitAdd, Zone::CameraWorld)] {
+            assert!((at(kit).top() - at(beside).top()).abs() < 1.0 && (at(kit).size() - at(beside).size()).length() < 1.5, "{kit:?} level with {beside:?}, as large");
+            assert!(at(kit).right() < at(beside).left(), "{kit:?} outward of {beside:?}");
+            assert!((at(kit).left() - at(Zone::CameraTranslate).left()).abs() < 1.0, "{kit:?} in Translate's column");
+            for other in placed.iter().filter(|p| p.zone != kit && !matches!(p.zone, Zone::CameraScan | Zone::CameraCaption | Zone::CameraShareDesk | Zone::CameraAct)) {
+                assert!(!at(kit).intersects(other.rect), "{kit:?} over {:?}", other.zone);
+            }
+        }
+        let units = |zone: Zone| zone.units();
+        // In a headset: between the 3D pictures, where the length's arc is with the kit (never both), inside the cluster's width.
+        assert!(units(Zone::CameraKitDemo).left() > units(Zone::CameraWorld).right() && units(Zone::CameraKitAdd).right() < units(Zone::CameraPeople).left());
+        assert!(units(Zone::CameraKitDemo).right() < units(Zone::CameraKitAdd).left());
         let missing = Facts { no_kit: true, camera: CameraNow { kit: Some(false), ..Default::default() }, ..facts() };
-        let (first, second) = camera_words(&missing).expect("it says the kit is missing");
-        assert_eq!(first, tr("This avatar has no capture kit"));
-        assert!(!second.contains(tr("Wear the demo avatar")), "nothing offered where it cannot be done: {second}");
-        assert!(items(Zone::CameraAct, Zone::CameraAct.units().size(), &missing).is_empty());
-        let offered = Facts { camera: CameraNow { demo: Some(DemoSwitch::Offered), ..missing.camera.clone() }, ..missing.clone() };
-        assert_eq!(items(Zone::CameraAct, Zone::CameraAct.units().size(), &offered).first().map(|i| i.action), Some(Action::DemoAvatar));
-        let busy = Facts { camera: CameraNow { demo: Some(DemoSwitch::Busy), ..missing.camera.clone() }, ..missing.clone() };
-        assert_eq!(items(Zone::CameraAct, Zone::CameraAct.units().size(), &busy).first().map(|i| i.action), Some(Action::Idle), "a second press while it switches does nothing");
-        let failed = Facts { camera: CameraNow { demo: Some(DemoSwitch::Failed("VRChat said no".into())), ..missing.camera.clone() }, ..missing.clone() };
-        assert_eq!(camera_words(&failed).map(|w| w.1), Some("VRChat said no".to_string()));
-        // Pointed at, a greyed tile says the same.
-        let pointed = Facts { pointed: Some(Action::Picture(PhotoMode::People)), ..offered.clone() };
-        assert_eq!(camera_words(&pointed).map(|w| w.0), Some(tr("This avatar has no capture kit").to_string()));
+        assert!(!needed(Zone::CameraLength, &missing) && needed(Zone::CameraKitDemo, &missing), "never with the length's arc");
+        for zone in Zone::CAMERA.iter().filter(|z| z.in_camera_cluster() && !matches!(z, Zone::CameraKitDemo | Zone::CameraKitAdd | Zone::CameraLength)) {
+            for kit in [Zone::CameraKitDemo, Zone::CameraKitAdd] {
+                assert!(!units(kit).intersects(units(*zone)), "{kit:?} over {zone:?} in a headset");
+            }
+        }
     }
 
     /// Enzo (F17): the camera's QR code tile looks for a code around the camera and stops; while it looks, the words under the tiles say so, and say when VRChat's
@@ -7667,6 +9371,16 @@ mod tests {
 
     /// What a part paints with the fonts it is painted with, in the language and the look now: each text's words and where its letters lie.
     fn painted_texts(size: Vec2, draw: impl FnOnce(&Painter)) -> Vec<(String, Rect)> {
+        painted_texts_by(size, draw, false)
+    }
+
+    /// [`painted_texts`] by each text's ink, not its lines' boxes: words laid by their ink (the camera cluster's "3" over its "s") overlap
+    /// only where their letters do.
+    fn painted_inks(size: Vec2, draw: impl FnOnce(&Painter)) -> Vec<(String, Rect)> {
+        painted_texts_by(size, draw, true)
+    }
+
+    fn painted_texts_by(size: Vec2, draw: impl FnOnce(&Painter), by_ink: bool) -> Vec<(String, Rect)> {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), ..Default::default() };
@@ -7680,14 +9394,16 @@ mod tests {
             }
             super::super::retro::pass(ui.ctx(), ui.layer_id(), size);
         });
-        fn walk(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+        fn walk(shape: &Shape, out: &mut Vec<(String, Rect)>, by_ink: bool) {
             match shape {
-                Shape::Vec(list) => list.iter().for_each(|s| walk(s, out)),
+                Shape::Vec(list) => list.iter().for_each(|s| walk(s, out, by_ink)),
                 Shape::Text(t) => {
                     let text = t.galley.job.text.clone();
                     // Icons are glyphs of their own, laid by their middle.
                     if !text.trim().is_empty() && !text.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
-                        out.push((text, t.galley.rect.translate(t.pos.to_vec2())));
+                        let ink = t.galley.rows.iter().map(|r| r.visuals.mesh_bounds.translate(r.pos.to_vec2())).filter(|r| r.is_positive()).reduce(|a, b| a.union(b));
+                        let rect = if by_ink { ink.unwrap_or(t.galley.rect) } else { t.galley.rect };
+                        out.push((text, rect.translate(t.pos.to_vec2())));
                     }
                 }
                 _ => {}
@@ -7696,9 +9412,110 @@ mod tests {
         full.textures_delta.clear();
         let mut out = Vec::new();
         for clipped in &full.shapes {
-            walk(&clipped.shape, &mut out);
+            walk(&clipped.shape, &mut out, by_ink);
         }
         out
+    }
+
+    /// Enzo, batch 1205, in the headset: on All tools the tile pointed at was said in the head under "Servers working" and "CPU 0 % · GPU 0 %". There the two pills
+    /// float over the window's top edge, as wide as their words, ending where its close ends, clear of it; the head keeps Quit everything as its power sign and
+    /// gives the rest to what is pointed at, whose words lie whole before it, in every language and both looks, with a status up or not. On a screen, where that is
+    /// said in the band under the tabs, the pills stay in the head and nothing floats.
+    #[test]
+    fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_is_pointed_at() {
+        // Every sheet, with a name it opens with.
+        const EVERY_SHEET: &[(Sheet, &str)] = &[
+            (Sheet::All, "All tools"), (Sheet::Pictures, "Media"), (Sheet::Menu, "YouTube"), (Sheet::Worlds, "Worlds in 3D"), (Sheet::Instances, "Instances"),
+            (Sheet::Results, "YouTube"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Your microphones"), (Sheet::Booster, "FPS booster"),
+            (Sheet::Translate, "Translation"), (Sheet::VideoHistory, "History"), (Sheet::AvatarGun, "Avatar gun"), (Sheet::PublicAvatars, "Public Avatars"), (Sheet::Social, "Social"),
+            (Sheet::ServiceStatus, "VRChat servers"), (Sheet::Footprint, "Footprint"),
+        ];
+        use orbiters_core::settings::MenuLook;
+        use orbiters_i18n::Language;
+        let mut failures = Vec::new();
+        for look in [MenuLook::Modern, MenuLook::Retro] {
+            set_style(&OrbitSettings { theme: look, ..Default::default() });
+            for language in Language::ALL {
+                orbiters_i18n::in_language(language, || {
+                    let back = crate::overlay::orbit::vr::sheet_place(Zone::SheetBack);
+                    for (desktop, pointed, cpu) in [(false, Action::Pictures, Some(3.0)), (false, Action::Page(Target::YouTube), None), (false, Action::PublicAvatars, Some(41.0)), (true, Action::Pictures, Some(3.0)), (true, Action::Settings, None)] {
+                        let size = if desktop { vec2(704.0, 445.5) } else { back.logical() };
+                        let at = |what: &str| format!("{look:?} {} desktop {desktop} {pointed:?} {what}", language.tag());
+                        let vr = Facts { desktop, sheet: Some(Sheet::All), sheet_title: "All tools".into(), pointed: Some(pointed), corner: Corner { cpu_percent: cpu, gpu_percent: cpu.map(|c| c * 2.0), ..Default::default() }, ..facts() };
+                        let head_items = items(Zone::SheetBack, size, &vr);
+                        if head_items.iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill | Look::FreeSpacePill { .. })) {
+                            failures.push(at("a pill is still in the head"));
+                        }
+                        // Floating: over the top edge, ending at the close's right, its pills whole and apart inside it.
+                        let Some(place) = corner_place(&vr, size.x) else {
+                            failures.push(at("nothing floats"));
+                            continue;
+                        };
+                        let close = head(&vr, size.x).close;
+                        if place.bottom() > -CORNER_LIFT + 0.01 || (place.right() - close.right()).abs() > 0.01 || place.left() < 0.0 {
+                            failures.push(at(&format!("floats at {place:?}")));
+                        }
+                        let pills = corner_float_items(&vr, place.width(), place.height());
+                        let whole = Rect::from_min_size(pos2(0.0, 0.0), place.size());
+                        let expected = 1 + usize::from(cpu.is_some()) + usize::from(crate::controller::vrchat_cache::HERE);
+                        if pills.len() != expected || pills.iter().any(|p| !whole.expand(0.01).contains_rect(p.rect)) || pills.windows(2).any(|w| w[0].rect.intersects(w[1].rect)) {
+                            failures.push(at(&format!("its pills {:?} in {whole:?}", pills.iter().map(|p| p.rect).collect::<Vec<_>>())));
+                        }
+                        if crate::controller::vrchat_cache::HERE {
+                            let status = pills.iter().find(|p| p.look == Look::ServicePill);
+                            let free = pills.iter().find(|p| matches!(p.look, Look::FreeSpacePill { .. }));
+                            match (status, free) {
+                                (Some(s), Some(f)) if (s.rect.left() - f.rect.right() - CORNER_GAP).abs() <= 0.05 => {}
+                                pair => failures.push(at(&format!("Free space chip not immediately left of status chip: {pair:?}"))),
+                            }
+                        }
+                        // The pointed tile's words lie before every button left in the head (Quit everything, the way to VRChat's menus, close). On a screen
+                        // they are said in the band under the tabs.
+                        if desktop {
+                            continue;
+                        }
+                        let caption = caption(pointed, &vr).expect("a tile says what it does");
+                        let texts = painted_texts(size, |p| paint(p, Zone::SheetBack, size, &vr, None, None));
+                        let buttons: Vec<Rect> = head_items.iter().filter(|i| i.look != Look::HeadBack).map(|i| i.rect).collect();
+                        // (The retro look letters its words in capitals.)
+                        let (name, what) = (caption.0.to_lowercase(), caption.1.to_lowercase());
+                        let said: Vec<&(String, Rect)> = texts
+                            .iter()
+                            .filter(|(t, _)| {
+                                let t = t.trim_end_matches('…').to_lowercase();
+                                !t.trim().is_empty() && (name.starts_with(&t) || what.starts_with(&t))
+                            })
+                            .collect();
+                        if said.is_empty() {
+                            failures.push(at("the pointed tile is not said in the head"));
+                        }
+                        for (t, r) in said {
+                            if let Some(b) = buttons.iter().find(|b| b.intersects(*r)) {
+                                failures.push(at(&format!("{t:?} at {r:?} under a button at {b:?}")));
+                            }
+                        }
+                    }
+                    // Batch 1206 (Enzo: "it would be nice to be able to see it in all the other menus", on the desktop): every page, on a screen and in a
+                    // headset, has them over its top edge, ending at its close, and none in its head.
+                    for desktop in [false, true] {
+                        let width = if desktop { 704.0 } else { back.logical().x };
+                        for (sheet, title) in EVERY_SHEET {
+                            let other = Facts { desktop, sheet: Some(*sheet), sheet_title: (*title).into(), corner: Corner { cpu_percent: Some(12.0), gpu_percent: Some(30.0), ..Default::default() }, ..facts() };
+                            let close = head(&other, width).close;
+                            match corner_place(&other, width) {
+                                Some(place) if place.bottom() <= -CORNER_LIFT + 0.01 && (place.right() - close.right()).abs() < 0.01 && place.left() >= 0.0 => {}
+                                place => failures.push(format!("{look:?} {} desktop {desktop} {sheet:?}: floats at {place:?}", language.tag())),
+                            }
+                            if items(Zone::SheetBack, vec2(width, 445.5), &other).iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill | Look::FreeSpacePill { .. })) {
+                                failures.push(format!("{look:?} {} desktop {desktop} {sheet:?}: a pill in the head", language.tag()));
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        set_style(&OrbitSettings::default());
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// Enzo, 2026-11-11 (F2, IMG1): in French the head's title began under its Back, Hide 3D ran out of its pill into Around you, Search YouTube out of both ends of its
@@ -7735,11 +9552,11 @@ mod tests {
                         let sheets = [
                             (Sheet::All, "All tools"),
                             (Sheet::Worlds, "Worlds in 3D"),
-                            (Sheet::Pictures, "Pictures"),
+                            (Sheet::Pictures, "Media"),
                             (Sheet::Instances, "Instances"),
-                            (Sheet::Talk, "Ask N4N0"),
+                            (Sheet::Social, "Ask N4N0"),
                             (Sheet::Results, "YouTube"),
-                            (Sheet::Menu, "Saved looks"),
+                            (Sheet::Menu, "Avatar state"),
                             (Sheet::Menu, "World feedback"),
                             (Sheet::Settings, "Settings"),
                         ];
@@ -7808,7 +9625,7 @@ mod tests {
                 match home {
                     Some(item) if !item.rect.expand(SLACK).contains_rect(ink) => failures.push(format!("{scene}: {text:?} at {ink:?} out of its {:?} {:?}", item.look, item.rect)),
                     // A control's words are whole: it is as wide as they are, or they are said shorter.
-                    Some(item) if text.ends_with('\u{2026}') && matches!(item.look, Look::HeadTab { .. } | Look::HideView | Look::SmallView | Look::PeekWord | Look::PlayingLink { .. } | Look::VideoCopy(_) | Look::VideoDrop | Look::Small { .. } | Look::NewTalk | Look::Heading(_)) => {
+                    Some(item) if text.ends_with('\u{2026}') && matches!(item.look, Look::HeadTab { .. } | Look::HideView | Look::SmallView | Look::PeekWord | Look::PlayingLink { .. } | Look::VideoCopy(_) | Look::VideoDrop | Look::Small { .. } | Look::SocialButton(_) | Look::Heading(_)) => {
                         failures.push(format!("{scene}: {text:?} cut on its {:?}", item.look))
                     }
                     Some(_) => {}
@@ -7825,6 +9642,113 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Batch 1206: the camera's cluster in a headset, in every language and every state (idle, each pointed, counting, flying, no kit, the
+    /// timer's "…", recording and its start and stop, QR looking and failing, Translation's stages, above either hand): every word whole, in
+    /// its part, under its own button and on no other, and no two words on each other.
+    #[test]
+    fn the_camera_cluster_s_words_fit_in_every_language_and_state() {
+        use crate::state::{TranslateState, TranslateStatus};
+        use orbiters_core::settings::{CameraToolsOn, Photo3dLength};
+        use orbiters_i18n::Language;
+        use orbiters_n4n0_core::menu::PhotoMode;
+        let idle = Facts { desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..facts() };
+        let camera = |change: &dyn Fn(&mut CameraNow)| {
+            let mut c = idle.camera.clone();
+            change(&mut c);
+            Facts { camera: c, ..idle.clone() }
+        };
+        let translating = |state: TranslateState| {
+            let mut f = idle.clone();
+            f.translate.camera = true;
+            f.translate.status = TranslateStatus { state, ..Default::default() };
+            f
+        };
+        let mut states: Vec<(String, Facts)> = vec![
+            ("idle".into(), idle.clone()),
+            ("timer off".into(), Facts { timer: 0, ..idle.clone() }),
+            ("timer 10, 8 s".into(), Facts { timer: 10, length: Photo3dLength::Full, ..idle.clone() }),
+            ("countdown".into(), Facts { countdown: Some(10), timer: 10, picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }),
+            ("flying".into(), Facts { picture_flying: true, picture_mode: Some(PhotoMode::World), capture_busy: true, ..idle.clone() }),
+            ("no kit".into(), Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..Default::default() }, ..idle.clone() }),
+            ("more".into(), camera(&|c| c.more = true)),
+            ("recording".into(), Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..idle.clone() }),
+            ("starting".into(), Facts { rec_starting: true, capture_busy: true, ..idle.clone() }),
+            ("stopping".into(), Facts { rec_stopping: true, capture_busy: true, ..idle.clone() }),
+            ("qr looking".into(), camera(&|c| c.qr = CameraQr::Looking)),
+            ("qr unclear".into(), camera(&|c| c.qr = CameraQr::Unclear)),
+            ("left hand".into(), camera(&|c| c.tools_on = CameraToolsOn::LeftHand)),
+            ("reposition".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Idle))),
+            ("repositioning".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Measuring))),
+            ("repositioned".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Done { by_mm: 14, deg_tenths: 21, by: super::super::camera_reposition::Method::Marks, fade: 0 }))),
+            ("reposition missed".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotFound)))),
+            ("reposition no marks".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::NoMarks))),
+            ("reposition missed NotInView".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotInView)))),
+            ("reposition missed Moving".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::Moving)))),
+            ("reposition missed NoMarks".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NoMarks)))),
+            ("reposition missed LocalHidden".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::LocalHidden)))),
+            ("reposition missed Recording".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::Recording)))),
+            ("reposition missed NotDrawn".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotDrawn)))),
+            ("reposition missed NoMarksSeen".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NoMarksSeen)))),
+            ("right hand".into(), camera(&|c| c.tools_on = CameraToolsOn::RightHand)),
+        ];
+        for state in [TranslateState::Starting, TranslateState::LoadingTranslator, TranslateState::Aim { camera: true }, TranslateState::Looking, TranslateState::Translating(2)] {
+            states.push((format!("translate {state:?}"), translating(state)));
+        }
+        let mut failures = Vec::new();
+        for language in Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for (name, base) in &states {
+                    let hand = base.camera.tools_on.hand();
+                    let places: Vec<zones::Placed> = match hand {
+                        Some(h) => zones::camera_cluster_on_hand(h).into_iter().filter(|p| p.zone.in_camera_cluster()).collect(),
+                        None => Zone::CAMERA.iter().filter(|z| z.in_camera_cluster()).map(|z| zones::in_units(*z)).collect(),
+                    };
+                    for placed in places {
+                        let zone = placed.zone;
+                        if !needed(zone, base) {
+                            continue;
+                        }
+                        let size = placed.rect.size();
+                        let controls = items(zone, size, base);
+                        assert!(!controls.is_empty(), "{name}: {zone:?} needed but empty");
+                        // Each control pointed at in turn, and none.
+                        for pointed in std::iter::once(None).chain(controls.iter().map(|i| Some(i.action))) {
+                            let facts = Facts { pointed, ..base.clone() };
+                            let controls = items(zone, size, &facts);
+                            let hover = pointed.and_then(|a| controls.iter().position(|i| i.action == a));
+                            let texts = painted_inks(size, |p| paint(p, zone, size, &facts, hover, None));
+                            let at = format!("{} {name} {zone:?} pointed {pointed:?}", language.tag());
+                            let part = Rect::from_min_size(pos2(0.0, 0.0), size).expand(1.5);
+                            for (i, (text, rect)) in texts.iter().enumerate() {
+                                let ink = rect.shrink2(vec2(0.0, (rect.height() * 0.12).min(3.0)));
+                                let stage = crate::translate_words::camera_tile(&facts.translate).word;
+                                if text.ends_with('\u{2026}') && text.as_str() != tr("Stopping…") && text.as_str() != tr("Starting…") && text.as_str() != tr("Repositioning…") && *text != stage {
+                                    failures.push(format!("{at}: {text:?} is cut"));
+                                }
+                                if !part.contains_rect(ink) {
+                                    failures.push(format!("{at}: {text:?} at {ink:?} leaves the part {size:?}"));
+                                }
+                                for (other, o) in &texts[i + 1..] {
+                                    // A label's own soft edge (`camera_cluster::soft_text`): dark copies of it up to 1.6 units off on every
+                                    // side, so two of them up to 3.2 apart.
+                                    if other == text && (o.center() - rect.center()).length() < 4.0 {
+                                        continue;
+                                    }
+                                    let o = o.shrink2(vec2(0.0, (o.height() * 0.12).min(3.0)));
+                                    if ink.shrink(1.0).intersects(o.shrink(1.0)) {
+                                        failures.push(format!("{at}: {text:?} lies on {other:?}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        failures.dedup();
+        assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
     }
 }
 
@@ -7906,5 +9830,550 @@ mod review_regressions {
         let scroll = before.0.rects[0].top() + 17.25;
         let moved = anchored_scroll(&before, &after, scroll).expect("the nearest surviving neighbor anchors the view");
         assert_eq!(moved, after.0.rects[0].top() + 17.25);
+    }
+}
+
+#[cfg(test)]
+mod usage_pill_tests {
+    /// Round 8: the pill says the processor and graphics card shares, the processor alone where the graphics card's is not known.
+    #[test]
+    fn the_usage_pill_says_cpu_and_gpu_never_memory() {
+        assert_eq!(super::usage_words(3.4, Some(12.6)), "CPU 3 % · GPU 13 %");
+        assert_eq!(super::usage_words(3.4, None), "CPU 3 %");
+        assert!(!super::usage_words(3.4, Some(1.0)).contains("MB"));
+    }
+}
+
+#[cfg(test)]
+mod head_tests {
+    use super::*;
+
+    /// Review of 2b8b3f69: in the default look the background's dots ran under the tabs as strongly as under the page, and the small names on them were
+    /// harder to read than on the solid band there was before. Under a sheet's head the pattern is soft, less than half what it is under the page, and
+    /// still there: the head is the page's ground going on, not a band laid over it.
+    #[test]
+    fn the_grounds_pattern_is_soft_under_a_sheets_head() {
+        let (w, h) = (704usize, 446usize);
+        // Hard stripes eight pixels wide: no background is harder on words.
+        let stripes = egui::ColorImage::new([w, h], (0..w * h).map(|i| Color32::from_gray(if i % w / 8 % 2 == 0 { 30 } else { 190 })).collect());
+        let facts = Facts { sheet: Some(Sheet::Settings), sheet_title: "Settings".into(), ..Facts::default() };
+        let px = super::super::ground::with_picture(stripes, || {
+            let mut canvas = crate::overlay::Canvas::zoomed(w as u32, h as u32, 1.0);
+            canvas.paint(0.0, |p| paint(p, Zone::SheetBack, vec2(w as f32, h as f32), &facts, None, None)).to_vec()
+        });
+        // Between the darkest and the brightest along a row, clear of the corners: at the head's top edge above its tabs, and under the page.
+        let swing = |y: usize| {
+            let row: Vec<u8> = (120..600).map(|x| px[(y * w + x) * 4 + 1]).collect();
+            *row.iter().max().unwrap() as i32 - *row.iter().min().unwrap() as i32
+        };
+        let (head, page) = (swing(3), swing(SHEET_HEAD as usize + 80));
+        assert!(page >= 150, "the picture as it is under the page: {page}");
+        assert!(head * 5 <= page * 2, "soft under the tabs: {head} of {page}");
+        assert!(head * 8 >= page, "and still the same ground: {head} of {page}");
+        // One colour over another is what painting the one, then the other gives.
+        assert_eq!(look::over(Color32::from_rgb(100, 50, 0), Color32::from_rgba_premultiplied(20, 40, 60, 51)), Color32::from_rgb(100, 80, 60));
+        assert_eq!(look::over(Color32::from_rgb(9, 9, 9), Color32::TRANSPARENT), Color32::from_rgb(9, 9, 9));
+    }
+}
+
+#[cfg(test)]
+mod squircle_tests {
+    use super::*;
+
+    /// What `draw` paints on a part of 168 by 121 units, two pixels a unit (a side tile's picture in a headset).
+    fn painted(draw: impl Fn(&Painter)) -> Vec<u8> {
+        let mut canvas = crate::overlay::Canvas::zoomed(336, 242, 2.0);
+        canvas.paint(0.0, |p| draw(p)).to_vec()
+    }
+
+    /// A tile's corner is the window's own (Enzo, batch 1208: "use squircles on the overlay tiles, like on the desktop window"): the very outline
+    /// `orbiters_ui::widgets::frame` fills, not a second likeness of it; a ring on the tile, the wash over it and a row of another size follow the same curve; a
+    /// pill and a mark keep their round corners, as the window's buttons do; and the retro look keeps its hard ones.
+    #[test]
+    fn a_tile_has_the_windows_squircle_and_what_follows_it_does_too() {
+        let white = Color32::WHITE;
+        let tile = Rect::from_min_size(pos2(8.0, 8.0), vec2(84.0, 60.0));
+        for (rect, r) in [(tile, look::TILE_RADIUS), (tile.expand2(vec2(30.0, 10.0)), look::CARD_RADIUS), (Rect::from_min_size(pos2(8.0, 8.0), vec2(150.0, 44.0)), look::ROW_RADIUS), (Rect::from_min_size(pos2(8.0, 8.0), vec2(40.0, 40.0)), 7.0)] {
+            let ours = painted(|p| p.tile_filled(rect, look::radius(r), white));
+            // A corner is kept in whole units: the window's frame of that corner.
+            let whole = f32::from(look::radius(r).nw);
+            assert!(ours == painted(|p| widgets::frame(p, rect, whole, white)), "{r}: the window's frame, pixel for pixel");
+            assert!(ours != painted(|p| { p.rect_filled(rect, look::radius(r), white); }), "{r}: not the round corner it was");
+            // A ring, however its line was said to lie on the tile's rectangle, is the window's line inside the tile's outline.
+            let stroke = Stroke::new(2.0, white);
+            let line = painted(|p| orbiters_ui::paint::stroke_squircle(p, rect, theme::squircle(whole), stroke));
+            assert!(painted(|p| p.tile_stroke(rect.shrink(1.0), look::radius(r), stroke, egui::StrokeKind::Middle)) == line, "{r}: a ring on the middle of its line");
+            assert!(painted(|p| p.tile_stroke(rect, look::radius(r), stroke, egui::StrokeKind::Inside)) == line, "{r}: a ring inside");
+            // And it lies on the tile: nowhere is the ring lit where the tile is not.
+            for (i, (ring, fill)) in line.chunks_exact(4).zip(ours.chunks_exact(4)).enumerate() {
+                assert!(ring[3] <= fill[3].saturating_add(40), "{r}: the ring leaves the tile at pixel {i}: {} over {}", ring[3], fill[3]);
+            }
+        }
+        // A pill, whatever its height comes to in whole units, a mark and a plain rectangle are egui's own.
+        for (rect, corners) in [35.0, 34.9, 34.4, 33.0, 26.0].map(|h| (Rect::from_min_size(pos2(8.0, 8.0), vec2(120.0, h)), look::radius(h / 2.0))).into_iter().chain([(tile, look::radius(4.0)), (tile, look::radius(6.0)), (tile, look::radius(0.0))]) {
+            assert!(painted(|p| p.tile_filled(rect, corners, white)) == painted(|p| { p.rect_filled(rect, corners, white); }), "{rect:?} {corners:?}");
+            let stroke = Stroke::new(1.5, white);
+            assert!(painted(|p| p.tile_stroke(rect, corners, stroke, egui::StrokeKind::Inside)) == painted(|p| { p.rect_stroke(rect, corners, stroke, egui::StrokeKind::Inside); }), "{rect:?} {corners:?}");
+        }
+        // One corner alone (a picture's foot, the Quick Menu's back): that corner the squircle, the others square.
+        let foot = egui::CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 };
+        let ours = painted(|p| p.tile_filled(tile, foot, white));
+        assert!(ours == painted(|p| orbiters_ui::paint::fill_convex(p, &orbiters_ui::paint::squircle_points_corners(tile, [0.0, 0.0, theme::squircle(10.0), theme::squircle(10.0)]), |_| white)));
+        assert!(ours != painted(|p| { p.rect_filled(tile, foot, white); }));
+        // The retro look's corners stay hard.
+        let retro = OrbitSettings { theme: MenuLook::Retro, ..Default::default() };
+        with_render_style(retro, || {
+            assert!(painted(|p| p.tile_filled(tile, look::radius(look::TILE_RADIUS), white)) == painted(|p| { p.rect_filled(tile, look::radius(look::TILE_RADIUS), white); }));
+        });
+    }
+
+    /// A part kept from an earlier opening paints only the tiles of its picture that changed, over what it showed. A squircle is a fan of long thin
+    /// triangles from its middle, which those tiles cut anywhere: painted so, piece by piece, it is the very picture a new part paints whole. (A kept
+    /// part's picture was once 3 of 255 off a new one's under a loaded machine, in `a_kept_part_is_a_level_or_two_off_a_new_one...`: not from here.)
+    #[test]
+    fn a_squircle_painted_again_on_a_kept_part_is_a_new_parts() {
+        let stroke = Stroke::new(2.0, Color32::from_rgb(0, 220, 110));
+        let first = |p: &Painter| {
+            p.tile_filled(Rect::from_min_size(pos2(8.0, 8.0), vec2(150.0, 100.0)), look::radius(look::CARD_RADIUS), Color32::from_rgb(40, 20, 90));
+        };
+        let then = |p: &Painter| {
+            p.tile_filled(Rect::from_min_size(pos2(8.0, 8.0), vec2(150.0, 100.0)), look::radius(look::CARD_RADIUS), Color32::from_rgb(40, 20, 90));
+            let tile = Rect::from_min_size(pos2(21.3, 17.6), vec2(84.0, 60.0));
+            p.tile_filled(tile, look::radius(look::TILE_RADIUS), Color32::from_rgba_unmultiplied(0, 220, 110, 96));
+            p.tile_stroke(tile, look::radius(look::TILE_RADIUS), stroke, egui::StrokeKind::Inside);
+            p.tile_filled(Rect::from_min_size(pos2(60.0, 84.0), vec2(90.0, 20.0)), egui::CornerRadius { nw: 0, ne: 0, sw: 9, se: 9 }, Color32::from_rgba_unmultiplied(255, 255, 255, 40));
+        };
+        let new = painted(then);
+        let mut kept = crate::overlay::Canvas::zoomed(336, 242, 2.0);
+        kept.paint(0.0, |p| first(p));
+        assert!(kept.paint(0.0, |p| then(p)) == new.as_slice(), "over what it showed: a new part's picture");
+        kept.paint(0.0, |p| first(p));
+        assert!(kept.paint(0.0, |p| then(p)) == new.as_slice(), "and again, back from the other");
+    }
+
+    /// On a screen the Quick Menu's back runs beside its corner tiles: the same curve, wider by the backing round them, so no round corner shows round a tile's.
+    #[test]
+    fn the_quick_menus_back_follows_its_corner_tiles() {
+        let panel = Rect::from_min_size(Pos2::ZERO, vec2(84.0, 60.5));
+        let back = painted(|p| wing_backing(p, Zone::WingWorlds, panel));
+        let tile = panel.shrink(zones::WING_BLEED);
+        let tile_px = painted(|p| p.tile_filled(tile, look::radius(look::TILE_RADIUS), Color32::WHITE));
+        // The tile lies within its back everywhere, and along the corner's diagonal the back shows round it by about the backing's width, as on the sides.
+        for (i, (back, tile)) in back.chunks_exact(4).zip(tile_px.chunks_exact(4)).enumerate() {
+            assert!(tile[3] <= back[3].saturating_add(8), "the tile leaves its back at pixel {i}");
+        }
+        let first_lit = |px: &[u8]| (0..120).find(|d| px[(d * 336 + d) * 4 + 3] > 127).expect("lit on the diagonal") as f32 / 2.0;
+        let (of_back, of_tile) = (first_lit(&back), first_lit(&tile_px));
+        let gap = (of_tile - of_back) * std::f32::consts::SQRT_2;
+        assert!((zones::WING_BLEED - 1.0..=zones::WING_BLEED + 1.5).contains(&gap), "the back shows {gap} units round the tile's corner, {} on its sides", zones::WING_BLEED);
+        // The other corners of that part are square: the tiles side by side make one plate.
+        assert!(back[(60 * 336 + 167) * 4 + 3] == 255 && back[(120 * 336 + 1) * 4 + 3] == 255 && back[(336 + 167) * 4 + 3] == 255);
+    }
+
+    /// B1210: the quick video tile has distinct states (idle, starting, recording with elapsed seconds, stopping),
+    /// is gated by `HERE.video_recording`, and never replaces `CameraRecord` (3D scene recording).
+    #[test]
+    fn camera_video_tile_states_and_caption() {
+        use crate::state::VideoRecState;
+        for desktop in [true, false] {
+            let mut f = Facts { desktop, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Facts::default() };
+            assert_eq!(needed(Zone::CameraVideo, &f), orbiters_core::here::HERE.video_recording);
+            // Idle: pressable Action::CameraVideo.
+            let idle_items = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);
+            assert_eq!(idle_items.len(), 1);
+            assert_eq!(idle_items[0].action, Action::CameraVideo);
+            assert!(caption(Action::CameraVideo, &f).is_some());
+            // Recording: still pressable to stop, and paints cleanly.
+            f.camera.video_state = VideoRecState::Recording;
+            f.camera.video_seconds = 18;
+            let rec_items = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);
+            assert_eq!(rec_items[0].action, Action::CameraVideo);
+            let _ = painted(|p| paint(p, Zone::CameraVideo, Zone::CameraVideo.units().size(), &f, None, None));
+            // Stopping: non-pressable Action::Idle so double-clicks cannot interfere.
+            f.camera.video_state = VideoRecState::Stopping;
+            let stop_items = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);
+            assert_eq!(stop_items[0].action, Action::Idle);
+        }
+    }
+
+    /// B1210: the framing picker exposes None, all 5 Social Media presets, all 5 Broadcast & Film presets,
+    /// the Crop video to guide toggle, and CameraGuide is click-through and shown only when a guide is active.
+    #[test]
+    fn framing_picker_lists_all_ten_guides_none_and_crop_toggle() {
+        use orbiters_core::video::FramingGuide;
+        let mut f = Facts { desktop: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Facts::default() };
+        assert!(!needed(Zone::CameraGuide, &f));
+        assert!(!needed(Zone::CameraFramingPicker, &f));
+        assert!(Zone::CameraGuide.passes_clicks());
+
+        f.camera.framing = FramingGuide::Ratio9x16;
+        f.camera.framing_open = true;
+        assert!(needed(Zone::CameraGuide, &f));
+        assert!(needed(Zone::CameraFramingPicker, &f));
+
+        for size in [
+            vec2(framing_picker::DESK_PICKER_SIZE[0], framing_picker::DESK_PICKER_SIZE[1]),
+            Zone::CameraFramingPicker.units().size(),
+        ] {
+            let its = items(Zone::CameraFramingPicker, size, &f);
+            let bounds = Rect::from_min_size(Pos2::ZERO, size);
+            for item in &its {
+                assert!(bounds.expand(0.5).contains_rect(item.rect), "item {:?} overflows picker {size:?}: {:?}", item.action, item.rect);
+            }
+            for g in FramingGuide::ALL {
+                assert!(its.iter().any(|i| i.action == Action::FramingSet(g)), "missing guide {g:?} in picker {size:?}");
+            }
+            assert_eq!(
+                its.iter().any(|i| i.action == Action::FramingCropToggle),
+                orbiters_core::here::HERE.video_recording,
+                "crop toggle follows video_recording capability"
+            );
+            // Paints cleanly in both Desktop and VR picker sizes.
+            let _ = painted(|p| paint(p, Zone::CameraFramingPicker, size, &f, Some(1), None));
+        }
+        // Guide overlay paints cleanly for every guide at 16:9 and 4:3.
+        for g in FramingGuide::ALL {
+            f.camera.framing = g;
+            for aspect in [16.0 / 9.0, 4.0 / 3.0] {
+                f.camera.aspect = aspect;
+                let _ = painted(|p| paint(p, Zone::CameraGuide, vec2(320.0, 180.0), &f, None, None));
+            }
+        }
+    }
+
+    /// Batch 1214 item 17: with "Show record button in overlay" on, a record button floats above every page, leftmost of the pills,
+    /// left of Free space (Enzo's place, img 02): round at rest, its time while a video records; a press is `RecordView`. Off: none.
+    #[test]
+    fn record_button_floats_left_of_free_space_when_the_setting_is_on() {
+        if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+            return;
+        }
+        use orbiters_i18n::{in_language, Language};
+        let _alone = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        for lang in Language::ALL {
+            in_language(lang, || {
+                for desktop in [false, true] {
+                    let off = Facts {
+                        desktop,
+                        sheet: Some(Sheet::Pictures),
+                        sheet_title: "Media".into(),
+                        free_space_bytes: 2_362_232_013,
+                        corner: Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
+                        ..Facts::default()
+                    };
+                    let place = corner_place(&off, 704.0).expect("corner floats");
+                    assert!(corner_float_items(&off, place.width(), place.height()).iter().all(|i| i.action != Action::RecordView), "{lang:?}: off, no button");
+                    for recording in [false, true] {
+                        let on = Facts { corner: Corner { record: Some(RecordPill { recording, seconds: 75 }), ..off.corner.clone() }, ..off.clone() };
+                        let place = corner_place(&on, 704.0).expect("corner floats");
+                        let pills = corner_float_items(&on, place.width(), place.height());
+                        let rec = pills.iter().find(|i| i.action == Action::RecordView).expect("record button");
+                        let free = pills.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
+                        assert!(pills.iter().all(|i| i.rect.left() >= rec.rect.left()), "{lang:?} desktop={desktop}: leftmost");
+                        assert!((free.rect.left() - rec.rect.right() - CORNER_GAP).abs() < 0.1, "{lang:?} desktop={desktop}: just left of Free space");
+                        assert!(rec.rect.left() >= -0.5, "{lang:?} desktop={desktop}: inside its part");
+                        if recording {
+                            assert!(rec.rect.width() > rec.rect.height() + 4.0, "its time shows while it records");
+                            let said = caption(Action::RecordView, &on).expect("a caption");
+                            assert!(said.1.contains("1:15"), "{lang:?}: {said:?}");
+                        } else {
+                            assert!((rec.rect.width() - rec.rect.height()).abs() < 0.1, "round at rest");
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    /// Batch 1212 item 1: Free space chip sits in Zone::SheetCorner immediately left of the status chip,
+    /// shows formatted bytes when non-zero (icon-only when zero), drops its amount first on a narrow line
+    /// while keeping the icon, and paints cleanly in rest/hover/active states in both Modern and Retro looks.
+    #[test]
+    fn free_space_chip_above_page_narrow_fallback_and_active_state() {
+        if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+            return;
+        }
+        use orbiters_core::settings::MenuLook;
+        use orbiters_i18n::{in_language, Language};
+        let _alone = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        for lang in Language::ALL {
+            in_language(lang, || {
+                for desktop in [false, true] {
+                    // Normal width with freeable bytes: full pill with amount immediately left of status chip.
+                    let f = Facts {
+                        desktop,
+                        sheet: Some(Sheet::Pictures),
+                        sheet_title: "Media".into(),
+                        free_space_bytes: 2_362_232_013, // ~2.2 GB
+                        corner: Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
+                        ..Facts::default()
+                    };
+                    let place = corner_place(&f, 704.0).expect("corner floats");
+                    let pills = corner_float_items(&f, place.width(), place.height());
+                    let fs = pills.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
+                    let status = pills.iter().find(|i| i.action == Action::ServiceStatus).expect("status chip");
+                    assert_eq!(fs.look, Look::FreeSpacePill { compact: false }, "{lang:?} desktop={desktop}");
+                    assert!((status.rect.left() - fs.rect.right() - CORNER_GAP).abs() < 0.1);
+                    assert!(fs.rect.width() > fs.rect.height() + 4.0, "shows formatted amount");
+
+                    // Zero bytes: icon-only pill.
+                    let zero = Facts { free_space_bytes: 0, ..f.clone() };
+                    let place_z = corner_place(&zero, 704.0).expect("corner floats");
+                    let pills_z = corner_float_items(&zero, place_z.width(), place_z.height());
+                    let fs_z = pills_z.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
+                    assert_eq!(fs_z.look, Look::FreeSpacePill { compact: true }, "{lang:?} desktop={desktop}");
+                    assert!((fs_z.rect.width() - fs_z.rect.height()).abs() < 0.1);
+
+                    // Narrow head width (too short for status + usage + full amount, fits icon-only): drops amount first.
+                    let status_w = status.rect.width();
+                    let mem_w = pills.iter().find(|i| i.action == Action::Footprint).map_or(0.0, |p| p.rect.width() + CORNER_GAP);
+                    let h = head_button(&f).1;
+                    let narrow_head = mem_w + status_w + CORNER_GAP + h + 14.0 + head_button(&f).1;
+                    let place_n = corner_place(&f, narrow_head).expect("narrow corner floats");
+                    let pills_n = corner_float_items(&f, place_n.width(), place_n.height());
+                    let fs_n = pills_n.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip kept");
+                    assert_eq!(fs_n.look, Look::FreeSpacePill { compact: true }, "{lang:?} desktop={desktop}: drops amount when narrow");
+                    let status_n = pills_n.iter().find(|i| i.action == Action::ServiceStatus).expect("status chip kept");
+                    assert!(!fs_n.rect.intersects(status_n.rect));
+                }
+            });
+        }
+        // Paints cleanly in rest, hover, and active (Sheet::FreeSpace) states in both Modern and Retro looks.
+        for look in [MenuLook::Modern, MenuLook::Retro] {
+            set_style(&OrbitSettings { theme: look, ..Default::default() });
+            for sheet in [Sheet::Pictures, Sheet::FreeSpace] {
+                let f = Facts { desktop: true, sheet: Some(sheet), sheet_title: "Free space".into(), free_space_bytes: 2_362_232_013, ..Facts::default() };
+                let place = corner_place(&f, 704.0).unwrap();
+                let _ = painted(|p| paint(p, Zone::SheetCorner, place.size(), &f, None, None));
+                let _ = painted(|p| paint(p, Zone::SheetCorner, place.size(), &f, Some(1), None));
+            }
+        }
+        set_style(&OrbitSettings::default());
+    }
+
+    /// Batch 1213: with a purple accent chosen, Worlds in 3D and Fast walk turned purple beside the other tiles, which keep their colours. Every tile, tab and
+    /// sheet head that is a tool's keeps its own colour whatever the accent: only what is lit or chosen takes the accent.
+    #[test]
+    fn a_tools_colour_does_not_follow_the_accent() {
+        let tools = [
+            Action::Worlds, Action::Talk, Action::FastWalk, Action::Pictures, Action::Social, Action::PublicAvatars, Action::Translate, Action::CameraVideo,
+            Action::QuitAll, Action::All, Action::Page(Target::Instances), Action::Page(Target::YouTube), Action::Page(Target::Music), Action::Page(Target::Qr),
+            Action::Page(Target::States), Action::Page(Target::Tracking), Action::Page(Target::Light), Action::Page(Target::Call),
+        ];
+        let under = |accent: [u8; 3]| {
+            look::choose(accent, false, false);
+            let tints: Vec<Color32> = tools.iter().map(|&a| tool_tint(a)).collect();
+            let heads: Vec<Color32> = [Sheet::Worlds, Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::Tracking, Sheet::All]
+                .into_iter()
+                .map(|sheet| sheet_mark(&Facts { sheet: Some(sheet), ..Default::default() }).1)
+                .collect();
+            (tints, heads)
+        };
+        let green = under([0x00, 0xda, 0x6d]);
+        let purple = under([0xbd, 0x4b, 0xf0]);
+        look::choose([0x00, 0xda, 0x6d], false, false);
+        for (i, (a, b)) in green.0.iter().zip(&purple.0).enumerate() {
+            assert_eq!(a, b, "{:?} took the accent's colour", tools[i]);
+        }
+        assert_eq!(green.1, purple.1, "a sheet's head took the accent's colour");
+        assert_eq!(tool_tint(Action::Worlds), theme::OK, "Worlds in 3D is green");
+        assert_eq!(tool_tint(Action::FastWalk), theme::OK, "Fast walk is green");
+    }
+
+    /// Batch 1213 item 3 (Enzo: "a huge button with overflowing text [...] put this button [...] with smaller text and bending a bit around the top of the wheel"):
+    /// hidden, the wheel's Show is a short band along the top of VRChat's wheel, just off its rim where the ring's cells start, centred on its top; its words whole
+    /// in every language, smaller than the pill's, within the band; and what is painted stays on the band, nothing in its corners.
+    #[test]
+    fn the_wheels_show_bends_along_the_top_of_the_wheel_in_every_language() {
+        let ring = zones::WHEEL_SHOW;
+        assert_eq!(ring.inner, zones::RING_INNER, "attached to the wheel as the ring's cells are");
+        assert!(ring.from == -ring.to, "centred on the wheel's top");
+        let show = zones::wheel_show(None).expect("in a headset");
+        assert!(zones::is_wheel_show(&show));
+        assert!(show.rect.bottom() < 0.0 && show.rect.top() > -(zones::RING_OUTER), "over the wheel's top, nearer it than the ring's outer edge: {:?}", show.rect);
+        for client in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0), vec2(1000.0, 1000.0)] {
+            let placed = zones::wheel_show(Some(client)).expect("on a screen");
+            assert!(zones::is_wheel_show(&placed), "{client:?}: {:?}", placed.logical());
+        }
+        let size = show.logical();
+        let (w, h) = (size.x as u32, size.y as u32);
+        let facts = Facts { hidden: true, peek: true, ..Default::default() };
+        let center = -ring.bounds().min.to_vec2();
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let mut canvas = crate::overlay::Canvas::new(w, h);
+                let mut said = None;
+                let pixels = canvas
+                    .paint(0.0, |p| {
+                        said = Some(wheel_show_text(p));
+                        paint(p, Zone::WheelHide, size, &facts, None, None)
+                    })
+                    .to_vec();
+                let (words, font, long) = said.unwrap();
+                assert_eq!(words, tr("Show Orbiters"), "{language:?}: whole");
+                assert!(font < 13.0, "{language:?}: smaller than the pill's 13");
+                let radius = (ring.inner + ring.outer) / 2.0;
+                assert!(long + 26.0 <= radius * (ring.to - ring.from).to_radians() + 0.5, "{language:?}: within the band");
+                // Nothing painted off the band: off its radii (a pixel of soft edge allowed), or past its ends.
+                let mut stray = 0;
+                for y in 0..h {
+                    for x in 0..w {
+                        let a = pixels[((y * w + x) * 4 + 3) as usize];
+                        let r = (vec2(x as f32 + 0.5, y as f32 + 0.5) - center).length();
+                        if a > 8 && (r < ring.inner - 2.0 || r > ring.outer + 2.0) {
+                            stray += 1;
+                        }
+                    }
+                }
+                assert_eq!(stray, 0, "{language:?}: painted off the band");
+                assert!(pixels.chunks_exact(4).filter(|px| px[3] > 200).count() > 1000, "{language:?}: painted");
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod b1213_tests {
+    use super::*;
+
+    /// The alpha of what `item` paints at rest, pointed at and pressed, alone on a clear part a little larger than it, two pixels a unit.
+    fn states(zone: Zone, item: &Item, facts: &Facts) -> ([Vec<u8>; 3], usize) {
+        let pad = 6.0;
+        let moved = Item { rect: Rect::from_min_size(pos2(pad, pad), item.rect.size()), ..*item };
+        let (w, h) = (((item.rect.width() + pad * 2.0) * 2.0).ceil() as u32, ((item.rect.height() + pad * 2.0) * 2.0).ceil() as u32);
+        let mut canvas = crate::overlay::Canvas::zoomed(w, h, 2.0);
+        let mut paint = |hovered: bool, pressed: bool| -> Vec<u8> { canvas.paint(0.0, |p| draw(p, zone, &moved, facts, hovered, pressed)).chunks_exact(4).map(|px| px[3]).collect() };
+        ([paint(false, false), paint(true, false), paint(true, true)], w as usize)
+    }
+
+    /// The owner, nightly.48 ("when hovering the top buttons it looks like the hover layers squircle doesn't match the button squircle borders"): the
+    /// gallery's thin row drew a tile's back (its squircle, its accent ring when pointed) under its own pill. A page's head buttons, on every page and in the
+    /// sheet's head, light and press inside the very outline they rest in: nothing pointed or pressed shows where the button at rest is clear.
+    #[test]
+    fn a_head_button_lights_and_presses_in_its_own_outline() {
+        let base = Facts {
+            recent: (0..4).map(|i| Recent { dir: PathBuf::from(format!("s{i}")), title: format!("World {i}"), state: String::new(), progress: None, picture: None, ..Default::default() }).collect(),
+            n4n0: true,
+            ..Default::default()
+        };
+        let sheets = [
+            Sheet::All, Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::Social, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster,
+            Sheet::Translate, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::PublicAvatars, Sheet::FreeSpace, Sheet::ServiceStatus,
+        ];
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for desktop in [false, true] {
+            let mut cases: Vec<(String, Zone, Item, Facts)> = Vec::new();
+            for sheet in sheets {
+                let facts = Facts { sheet: Some(sheet), desktop, ..base.clone() };
+                for item in sheet_items(sheet, &facts).into_iter().filter(|i| i.rect.top() < GALLERY_TOP) {
+                    cases.push((format!("{sheet:?}"), Zone::Takeover, item, facts.clone()));
+                }
+                let head = Zone::SheetBack;
+                for item in items(head, head.units().size(), &facts).into_iter().filter(|i| i.action != Action::Idle) {
+                    cases.push((format!("{sheet:?}'s head"), head, item, facts.clone()));
+                }
+            }
+            // The gallery's row as it also is: without the kit, and one of its buttons lit by its countdown.
+            for facts in [Facts { no_kit: true, ..base.clone() }, Facts { countdown: Some(3), picture_mode: Some(PhotoMode::World), ..base.clone() }] {
+                let facts = Facts { sheet: Some(Sheet::Pictures), desktop, ..facts };
+                for item in sheet_items(Sheet::Pictures, &facts).into_iter().filter(|i| i.rect.top() < GALLERY_TOP) {
+                    cases.push(("Pictures, another state".into(), Zone::Takeover, item, facts.clone()));
+                }
+            }
+            for (on, zone, item, facts) in cases {
+                let ([rest, pointed, pressed], _) = states(zone, &item, &facts);
+                // A button with a surface at rest: most of its rectangle covered.
+                let covered = rest.iter().filter(|a| **a > 100).count();
+                if covered * 2 < rest.len() / 2 {
+                    continue;
+                }
+                checked += 1;
+                for (state, px) in [("pointed", &pointed), ("pressed", &pressed)] {
+                    let outside = rest.iter().zip(px.iter()).filter(|(r, s)| **r < 8 && **s > 64).count();
+                    if outside > 0 {
+                        wrong.push(format!("{on} ({}), {:?} {state}: {outside} pixels outside its outline", if desktop { "desktop" } else { "headset" }, item.look));
+                    }
+                }
+            }
+        }
+        assert!(checked >= 20, "head buttons with a surface checked: {checked}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The owner's picture of the gallery's head, nightly.48: pointed, "3D picture of this world" showed a lit pill inside an accent squircle, two outlines
+    /// at once. Every shape a head button draws over its whole rectangle, at rest, pointed and pressed, is one outline: the same kind, the same corners.
+    #[test]
+    fn a_head_button_draws_one_outline_in_every_state() {
+        fn outlines(zone: Zone, item: &Item, facts: &Facts, hovered: bool, pressed: bool) -> Vec<String> {
+            let ctx = egui::Context::default();
+            orbiters_ui::install(&ctx);
+            let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))), ..Default::default() };
+            ctx.run_ui(input(), |_| {}).textures_delta.clear();
+            orbiters_ui::follow(&ctx);
+            let mut out = ctx.run_ui(input(), |ui| draw(ui.painter(), zone, item, facts, hovered, pressed));
+            out.textures_delta.clear();
+            let whole = |r: Rect| r.width() >= item.rect.width() - 4.0 && r.height() >= item.rect.height() - 4.0 && item.rect.expand(3.0).contains_rect(r);
+            fn walk(shape: &Shape, whole: &dyn Fn(Rect) -> bool, out: &mut Vec<String>) {
+                match shape {
+                    Shape::Vec(list) => list.iter().for_each(|s| walk(s, whole, out)),
+                    Shape::Rect(r) if whole(r.rect) => out.push(format!("rounded rect, corner {}", r.corner_radius.nw)),
+                    Shape::Path(path) if path.closed && whole(path.visual_bounding_rect()) => out.push("squircle".into()),
+                    _ => {}
+                }
+            }
+            let mut found = Vec::new();
+            out.shapes.iter().for_each(|c| walk(&c.shape, &whole, &mut found));
+            found
+        }
+        let base = Facts { n4n0: true, ..Default::default() };
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for desktop in [false, true] {
+            for facts in [base.clone(), Facts { no_kit: true, ..base.clone() }, Facts { countdown: Some(3), picture_mode: Some(PhotoMode::World), ..base.clone() }] {
+                let facts = Facts { sheet: Some(Sheet::Pictures), desktop, ..facts };
+                for item in sheet_items(Sheet::Pictures, &facts).into_iter().filter(|i| i.rect.top() < GALLERY_TOP) {
+                    let mut kinds: Vec<String> = [(false, false), (true, false), (true, true)].into_iter().flat_map(|(h, p)| outlines(Zone::Takeover, &item, &facts, h, p)).collect();
+                    kinds.sort();
+                    kinds.dedup();
+                    checked += 1;
+                    if kinds.len() > 1 {
+                        wrong.push(format!("{:?} ({}): {kinds:?}", item.look, if desktop { "desktop" } else { "headset" }));
+                    }
+                }
+            }
+        }
+        assert!(checked >= 6, "head buttons checked: {checked}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The owner, nightly.48: the wing's Now playing had YouTube's mark on its Copy link chip, which read as "open YouTube". It is a copy, and a tick once copied.
+    #[test]
+    fn the_copy_link_chip_shows_a_copy() {
+        let glyphs = |facts: &Facts| -> Vec<String> {
+            let ctx = egui::Context::default();
+            orbiters_ui::install(&ctx);
+            let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(64.0, 64.0))), ..Default::default() };
+            ctx.run_ui(input(), |_| {}).textures_delta.clear();
+            orbiters_ui::follow(&ctx);
+            let item = Item { action: Action::PlayingLink(Target::CopyPlaying), rect: Rect::from_min_size(pos2(8.0, 8.0), vec2(40.0, 40.0)), look: Look::PlayingChip };
+            let mut out = ctx.run_ui(input(), |ui| draw(ui.painter(), Zone::WingPlaying, &item, facts, false, false));
+            out.textures_delta.clear();
+            fn walk(shape: &Shape, out: &mut Vec<String>) {
+                match shape {
+                    Shape::Vec(list) => list.iter().for_each(|s| walk(s, out)),
+                    Shape::Text(t) => out.push(t.galley.job.text.clone()),
+                    _ => {}
+                }
+            }
+            let mut found = Vec::new();
+            out.shapes.iter().for_each(|s| walk(&s.shape, &mut found));
+            found
+        };
+        let waiting = glyphs(&Facts::default());
+        assert!(waiting.iter().any(|t| t == icons::COPY), "{waiting:?}");
+        assert!(!waiting.iter().any(|t| t.contains(icons::YOUTUBE_LOGO)), "{waiting:?}");
+        let copied = glyphs(&Facts { playing_link_copied: true, ..Facts::default() });
+        assert!(copied.iter().any(|t| t == icons::CHECK), "{copied:?}");
     }
 }

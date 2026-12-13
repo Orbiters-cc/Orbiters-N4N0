@@ -328,6 +328,24 @@ impl super::Controller {
         Ok(())
     }
 
+    /// Calls off the share asked for capture `key` while it still waits for its 3D view (batch 1201 B round 2): nothing of it was sent.
+    /// False when there is none waiting (none asked, or its upload began).
+    pub(super) fn menu_share_cancel(self: &Shared, key: &str) -> bool {
+        let gone = {
+            let mut m = self.menu_shares.locked();
+            let name = folder_of(key);
+            let waiting = matches!(m.asked.get(&name), Some(Asked::Waiting { .. }));
+            if waiting {
+                m.asked.remove(&name);
+            }
+            waiting
+        };
+        if gone {
+            self.menu_captures_tick();
+        }
+        gone
+    }
+
     /// Where the share a menu (or the camera's buttons, [`super::explorer`]) asked for capture `key` stands: its 3D view
     /// awaited, its Photos & captures job, or why it could not go. None when nothing was asked.
     pub(super) fn menu_share_state(&self, key: &str) -> Option<AskState> {
@@ -431,6 +449,37 @@ mod tests {
             edits: None,
             uploaded_edits: None,
         }
+    }
+
+    /// Batch 1201 B round 2: a share pressed before the picture's 3D view was made waits for it, shown as such on the picture's card,
+    /// and can be called off: nothing is sent, and the card offers it again. One whose upload began cannot be (Photos & captures
+    /// stops it); a call-off for another picture does nothing.
+    #[test]
+    fn a_share_waiting_for_its_3d_view_can_be_called_off_and_one_begun_cannot() {
+        use crate::controller::explorer::{offer_id, Command, Offer, Step};
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        let dir = PathBuf::from("C:/Sessions/2026-12-02_10-00-00");
+        let key = dir.to_string_lossy().into_owned();
+        let ask = ShareAsk { key: key.clone(), public: true, ..Default::default() };
+        let waiting = Step::Busy { making: true, sent: None };
+        let offer = Offer { id: offer_id(&key), key: key.clone(), world_id: "wrld_x".into(), would_earn: None, until_ms: u64::MAX, public: waiting.clone(), people: Step::Idle, stage: Default::default(), fresh: true };
+        ctl.menu_shares.locked().asked.insert(folder(&dir), Asked::Waiting { entry: Box::new(entry(&dir, false)), ask: ask.clone(), since: Instant::now(), epoch: 0 });
+        ctl.update(|st| st.explorer.offer = Some(offer.clone()));
+        // Another picture's, or the friends' slot that waits for nothing: nothing.
+        ctl.explorer_command(Command::ShareCancel { offer: offer.id ^ 2, public: true }, 0);
+        ctl.explorer_command(Command::ShareCancel { offer: offer.id, public: false }, 0);
+        assert!(ctl.menu_shares.locked().asked.contains_key(&folder(&dir)));
+        assert_eq!(ctl.view().explorer.offer.as_ref().map(|o| o.public.clone()), Some(waiting.clone()));
+        // Called off: nothing waits, the button is back.
+        ctl.explorer_command(Command::ShareCancel { offer: offer.id, public: true }, 0);
+        assert!(!ctl.menu_shares.locked().asked.contains_key(&folder(&dir)), "nothing left to send");
+        assert_eq!(ctl.view().explorer.offer.as_ref().map(|o| o.public.clone()), Some(Step::Idle));
+        // Its upload begun: it goes on.
+        ctl.menu_shares.locked().asked.insert(folder(&dir), Asked::Job { id: "j".into(), ask, since: Instant::now() });
+        ctl.update(|st| st.explorer.offer = Some(Offer { public: Step::Busy { making: false, sent: Some(0.2) }, ..offer.clone() }));
+        ctl.explorer_command(Command::ShareCancel { offer: offer.id, public: true }, 0);
+        assert!(ctl.menu_shares.locked().asked.contains_key(&folder(&dir)));
+        assert!(!ctl.menu_share_cancel(&key));
     }
 
     /// A capture's row follows its recording, its 3D view and its share, by its folder's name whichever path names it.

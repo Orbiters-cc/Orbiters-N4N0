@@ -96,6 +96,36 @@ fn favourite_groups_keep_their_names_and_members() {
     assert_eq!(state.groups[1].members, [A, B], "Nova (in game) before aaa (offline)");
 }
 
+/// A service account (batch 1205: Orbiters' here) is in no favourite and no presence group, only in the last one, whatever
+/// VRChat says of it; it is not counted online. An admin taking it off the list makes it a friend like any other again.
+#[test]
+fn a_service_account_is_only_in_the_last_group_and_never_online() {
+    crate::service_accounts::reset();
+    let orbiters = crate::service_accounts::BUILT_IN[0].0;
+    let groups = vec![("group_0".to_string(), "best".to_string())];
+    let mut a = friend(&online_friend(), true).unwrap();
+    a.favourite_groups = vec!["group_0".into()];
+    let mut bot = friend(&json!({"id": orbiters, "displayName": "Orbiters", "location": format!("{W}:1~region(eu)"), "status": "join me"}), true).unwrap();
+    bot.favourite_groups = vec!["group_0".into()];
+    let mut state = LauncherState { friends: vec![a, bot], ..Default::default() };
+    regroup(&mut state, &groups);
+    let names: Vec<_> = state.groups.iter().map(|g| (g.id.as_str(), g.members.clone())).collect();
+    assert_eq!(names, [("group_0", vec![A.to_string()]), ("in-game", vec![A.to_string()]), ("website", vec![]), ("offline", vec![]), ("service", vec![orbiters.to_string()])]);
+    assert_eq!(state.groups.last().unwrap().kind, GroupKind::Service);
+    assert_eq!(state.online_counts(), (1, 0), "the bot in a world is not counted");
+    let sections = state.sections();
+    assert_eq!((sections.in_game.len(), sections.service.iter().map(|f| f.id.as_str()).collect::<Vec<_>>()), (1, vec![orbiters]));
+    // Not grouped yet (a list just read): still not counted.
+    let ungrouped = LauncherState { friends: state.friends.clone(), ..Default::default() };
+    assert_eq!(ungrouped.online_counts(), (1, 0));
+    // Taken off the list by an admin: a friend again, in the game.
+    crate::service_accounts::set(Default::default());
+    regroup(&mut state, &groups);
+    assert!(state.groups.iter().all(|g| g.kind != GroupKind::Service), "no empty last group");
+    assert_eq!(state.online_counts(), (2, 0));
+    crate::service_accounts::reset();
+}
+
 #[test]
 fn invites_requests_and_boops_from_notifications() {
     let v1 = json!({
@@ -117,6 +147,17 @@ fn invites_requests_and_boops_from_notifications() {
         "imageUrl": "https://api.vrchat.cloud/icon"});
     let b = boop(&v2).unwrap();
     assert_eq!((b.from_name.as_str(), b.emoji.as_deref(), b.received_at), ("Nova Sample", Some("default_heart"), seconds("2026-11-18T09:01:00Z").unwrap()));
+}
+
+#[test]
+fn a_photo_invite_keeps_its_picture_only_from_vrchats_own_servers() {
+    let with = |url: &str| json!({"id": "not_6", "type": "requestInvite", "senderUserId": A, "senderUsername": "Nova", "details": {"requestMessage": "hi", "imageUrl": url}, "created_at": "2026-11-18T09:00:00Z"});
+    let vrchat = "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-0000000000aa/1/file";
+    assert_eq!(invite(&with(vrchat)).unwrap().photo.as_deref(), Some(vrchat));
+    for elsewhere in ["https://example.com/a.png", "http://api.vrchat.cloud/api/1/file/x", "https://api.vrchat.cloud/api/1/file/../../steal", "https://api.vrchat.cloud.example.com/x", "file:///C:/x.png", ""] {
+        assert_eq!(invite(&with(elsewhere)).unwrap().photo, None, "{elsewhere}");
+    }
+    assert_eq!(invite(&json!({"id": "not_7", "type": "requestInvite", "senderUserId": A, "details": {}})).unwrap().photo, None);
 }
 
 #[test]
@@ -366,4 +407,55 @@ fn a_move_to_offline_is_not_a_private_instance() {
     // A move into a world is the game, as ever.
     apply(&mut state, &[], &message("friend-location", json!({"userId": A, "location": format!("{W}:9~region(us)"), "user": {"id": A, "displayName": "Nova", "status": "active", "tags": []}})), 101);
     assert_eq!(state.friend(A).unwrap().presence, Presence::InGame);
+}
+
+#[test]
+fn group_announcements_detect_group_photo_marker_and_extract_metadata() {
+    let g = "grp_00000000-0000-4000-8000-0000000000aa";
+    let v2 = json!({
+        "id": "not_photo_1",
+        "type": "group.announcement",
+        "title": "Rooftop Group Photo",
+        "message": "Everyone gather by the fountain! [Group photo]",
+        "senderUserId": A,
+        "senderUsername": "Nova",
+        "imageUrl": "https://api.vrchat.cloud/api/1/file/file_icon/1/file",
+        "link": format!("group:{g}"),
+        "data": {"groupName": "Orbiters Crew", "announcementTitle": "Rooftop Group Photo"},
+        "createdAt": "2026-12-09T19:00:00Z"
+    });
+    let ann = group_announcement(&v2).expect("group.announcement parses");
+    assert!(ann.group_photo);
+    assert_eq!(ann.group_id, g);
+    assert_eq!(ann.group_name, "Orbiters Crew");
+    assert_eq!(ann.author_id, A);
+    assert_eq!(ann.author_name, "Nova");
+    assert_eq!(ann.message, "Everyone gather by the fountain!");
+    assert_eq!(ann.title, "Rooftop Group Photo");
+
+    // Without marker: still parsed, group_photo == false.
+    let regular = json!({
+        "id": "not_reg_1",
+        "type": "group.announcement",
+        "title": "Orbiters Crew: Weekly update",
+        "message": "See you Saturday!",
+        "senderUserId": A,
+        "link": format!("group:{g}"),
+    });
+    let reg = group_announcement(&regular).unwrap();
+    assert!(!reg.group_photo);
+    assert_eq!(reg.group_name, "Orbiters Crew");
+    assert_eq!(reg.message, "See you Saturday!");
+
+    // Applied via notification-v2 pipeline message.
+    let mut state = LauncherState::default();
+    let msg = json!({"type": "notification-v2", "content": v2.to_string()}).to_string();
+    let applied = apply(&mut state, &[], &msg, 5000);
+    assert!(applied.arrived);
+    assert_eq!(state.group_announcements.len(), 1);
+    assert!(state.group_announcements[0].group_photo);
+
+    // instance_group_id extracts the group id from a group instance string.
+    assert_eq!(instance_group_id(&format!("12345~group({g})~groupAccessType(members)~region(eu)")), Some(g));
+    assert_eq!(instance_group_id("12345~region(us)"), None);
 }

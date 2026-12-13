@@ -10,7 +10,7 @@ use orbiters_core::launcher::*;
 
 const NOW: i64 = 1_795_000_000;
 
-pub(super) const NAMES: [&str; 35] = [
+pub(super) const NAMES: [&str; 36] = [
     "launcher-list",
     "launcher-invite",
     "launcher-hover",
@@ -47,6 +47,8 @@ pub(super) const NAMES: [&str; 35] = [
     // request), at the list's top ("launcher-boops-30-scrolled": the same list scrolled past them).
     "launcher-boops-6",
     "launcher-boops-30",
+    // Batch 1203: "Dismiss all" just pressed on four boops (two left from another moment): its Undo at the list's top.
+    "launcher-boops-2-undone",
     // REQUEST20 3: the friends in VRCNext's sections (favourites in the game by group, in game, on the website, offline):
     // some folded; one favourite group in the game (one Favourites section); a search across the sections; the same list
     // scrolled down to the website and offline ones ("launcher-sections-scrolled" below). "launcher-list" is all open.
@@ -213,15 +215,15 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         use crate::controller::vrchat_service::{Health, Status as Service};
         let sizes = vec![(Kind::WorldsAndAvatars, 31_800_000_000), (Kind::Pictures, 1_150_000_000), (Kind::Web, 4_000_000)];
         let mut closed = base.clone();
-        closed.vrchat_service = Service { health: Health::Major, incidents: vec!["Login issues".into()] };
+        closed.vrchat_service = Service { health: Health::Major, incidents: vec!["Login issues".into()], ..Default::default() };
         closed.vrchat_cache = Cache { state: State::Measured, sizes: sizes.clone(), said: None, cleaned: false, plan: 1 };
         closed.vrchat.running = false;
         let mut running = base.clone();
-        running.vrchat_service = Service { health: Health::Operational, incidents: vec![] };
+        running.vrchat_service = Service { health: Health::Operational, incidents: vec![], ..Default::default() };
         running.vrchat_cache = Cache { state: State::Measured, sizes, said: None, cleaned: false, plan: 1 };
         running.vrchat.running = true;
         let mut cleaned = closed.clone();
-        cleaned.vrchat_service = Service { health: Health::Maintenance, incidents: vec!["Database Maintenance".into()] };
+        cleaned.vrchat_service = Service { health: Health::Maintenance, incidents: vec!["Database Maintenance".into()], ..Default::default() };
         cleaned.vrchat_cache = Cache { state: State::Measured, sizes: vec![(Kind::WorldsAndAvatars, 0), (Kind::Pictures, 0), (Kind::Web, 0)], said: Some("32.9 GB freed. VRChat downloads again what it needs.".into()), cleaned: true, plan: 2 };
         for (name, snapshot, pointer, scroll) in [
             ("launcher-b1201c-service", closed.clone(), None, 0.0),
@@ -237,6 +239,58 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         ] {
             scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
         }
+        // Round 4: the status unfolded (made-up services, an incident, a maintenance, the day's graphs); Home's Free space tile, its
+        // Quick clean dialog (made-up captures, one kept) and its Move dialog.
+        let mut unfolded = closed.clone();
+        unfolded.settings.status_details_open = true;
+        unfolded.vrchat_service = status_details();
+        let mut quick = closed.clone();
+        quick.quick_clean = quick_clean_sample();
+        quick.settings.picture_folders = vec!["D:/Pictures/VRChat archive".into(), "E:/Backups/VRChat".into()];
+        let mut chosen = quick.clone();
+        chosen.settings.quick_clean_choice = Some(orbiters_core::settings::QuickCleanChoice { ticked: vec!["vrchat-downloads".into(), "recordings".into(), "avatar-search".into(), "old-logs".into()], age_days: 30 });
+        let after = quick_clean_after(&quick);
+        for (name, snapshot, pointer, scroll) in [
+            ("launcher-b1201c4-status-folded", closed.clone(), None, 0.0),
+            ("launcher-b1201c4-status-unfolded", unfolded, None, 0.0),
+            ("launcher-b1201c4-home", quick.clone(), Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c4-clean-dialog", quick.clone(), Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c4-move-dialog", quick.clone(), Some(pos2(560.0, 520.0)), 3000.0),
+            // Round 6: the checklist as it opens (the defaults), with the captures shown and a choice made, and after a clean.
+            ("launcher-b1201c6-clean", quick.clone(), Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c6-clean-open", chosen, Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c6-clean-after", after, Some(pos2(560.0, 520.0)), 3000.0),
+        ] {
+            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
+        }
+        // Round 5: the graphs as they come (two read, one being read, one that could not be, its Retry), and nothing read yet.
+        let mut coming = closed.clone();
+        coming.settings.status_details_open = true;
+        coming.vrchat_service = status_details();
+        {
+            let metrics = &mut coming.vrchat_service.details.metrics;
+            metrics[2] = crate::parts::vrchat_service::Metric { kind: metrics[2].kind, loading: true, ..Default::default() };
+            metrics[3] = crate::parts::vrchat_service::Metric { kind: metrics[3].kind, failed: true, ..Default::default() };
+        }
+        let mut first = closed.clone();
+        first.settings.status_details_open = true;
+        first.vrchat_service.details.loading = true;
+        first.vrchat_service.details.metrics = crate::parts::vrchat_service::MetricKind::ALL.iter().map(|k| crate::parts::vrchat_service::Metric { kind: *k, loading: true, ..Default::default() }).collect();
+        // Round 5's glitches: status.vrchat.com's own answers recorded on 2026-12-02 (tests/fixtures/vrchat-status), as they draw.
+        let mut live = closed.clone();
+        live.settings.status_details_open = true;
+        live.vrchat_service = status_live();
+        for (name, snapshot) in [("launcher-b1201c5-status-coming", coming), ("launcher-b1201c5-status-first", first), ("launcher-b1201c5-status-live", live)] {
+            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        }
+    }
+    // Batch 1205: Orbiters' and Furality's VRChat accounts (the built-in service accounts) among the made-up friends, one of
+    // them in a world ([`data`]): listed last, under Offline, in "Service accounts", not counted online; then a friend row's
+    // menu with Copy link, Copy name and Copy ID (`-right-click`).
+    for (name, pointer, scroll) in [("launcher-b1205-service", Some(pos2(1100.0, 520.0)), 3000.0), ("launcher-b1205-copy-right-click", Some(pos2(1100.0, 436.0)), 0.0)] {
+        let mut snapshot = base.clone();
+        *snapshot.launcher = data(name);
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
     }
     // Batch 1201 C round 3: three friend alerts on made-up friends (one with a state, one on status words, one with both, switched
     // off): their rows' bells and the header's count, the Notifications list, the "Notify when…" editor; on Home and on Social.
@@ -290,6 +344,18 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             home: None,
             library: None,
         });
+    }
+    // b1203: Home's "Your VRChat profile" card without a VRChat session, by state: not signed in to Orbiters (the Orbiters
+    // sign-in, said as such), its sign-in waiting in the browser, Orbiters said no, and signed in (Sign in to VRChat).
+    for (name, account, refused) in [
+        ("launcher-vrchat-sign-in-orbiters", crate::state::AccountState::SignedOut, false),
+        ("launcher-vrchat-sign-in-finish", crate::state::AccountState::SigningIn, false),
+        ("launcher-vrchat-sign-in-not-open", base.account.state.clone(), true),
+        ("launcher-vrchat-sign-in", base.account.state.clone(), false),
+    ] {
+        let mut snapshot = super::with_account(&base, account, None);
+        (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
     // REQUEST20 2: Where, above Home's Play buttons (made-up places only). Run with --width 1040 --height 700 and
     // --width 900 too, and --language fr / ja. REQUEST21 6 and 7: All tools, Where's previous instances.
@@ -375,6 +441,47 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             home: None,
             library: None,
         });
+    }
+    // Batch 1211: friend presence heatmap + common presence inside the desktop user modal (full, scrolled, short history, empty).
+    for (name, pointer, scroll) in [
+        ("launcher-modal-heatmap", None, 0.0),
+        ("launcher-modal-heatmap-scrolled", Some(pos2(765.0, 625.0)), 340.0),
+        ("launcher-modal-heatmap-short", None, 0.0),
+        ("launcher-modal-heatmap-empty", None, 0.0),
+    ] {
+        scenarios.push(Scenario {
+            name,
+            page: Page::Home,
+            snapshot: base.clone(),
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer,
+            scroll,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+}
+
+/// The heatmap the heatmap scenes show: the made-up sample, or a view the live read wrote
+/// (`examples/presence_live.rs --dump`, from copies of a real VRCX history) when `ORBITERS_SHOT_HEATMAP` names its file.
+/// Such pictures show real people's habits: they stay on the computer that made them.
+pub(super) fn shown_heatmap(
+    person: &str,
+    sample: impl FnOnce() -> orbiters_core::presence_history::PresenceHeatmap,
+) -> orbiters_core::presence_history::PresenceHeatmap {
+    let read = std::env::var_os("ORBITERS_SHOT_HEATMAP")
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<orbiters_core::presence_history::PresenceHeatmap>(&bytes).ok());
+    match read {
+        Some(mut hm) => {
+            hm.person = person.to_string();
+            hm
+        }
+        None => sample(),
     }
 }
 
@@ -678,6 +785,93 @@ fn more_people(state: &mut LauncherState) {
 }
 
 /// The page's data for a scenario.
+/// VRChat's status as the page could say it (made up): services in two groups, an incident with its update, a maintenance, graphs.
+fn status_details() -> crate::controller::vrchat_service::Status {
+    use crate::controller::vrchat_service::*;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let service = |group: &str, name: &str, state| Service { group: group.into(), name: name.into(), state };
+    Status {
+        health: Health::Minor,
+        incidents: vec!["Friends list slow".into()],
+        details: Details {
+            services: vec![
+                service("API / Website", "Authentication / Login", ServiceState::Operational),
+                service("API / Website", "Social / Friends List", ServiceState::Degraded),
+                service("API / Website", "SDK Asset Uploads", ServiceState::Operational),
+                service("API / Website", "Realtime Player State Changes", ServiceState::Operational),
+                service("Realtime Networking", "USA, West (San José)", ServiceState::Operational),
+                service("Realtime Networking", "USA, East (Washington D.C.)", ServiceState::Operational),
+                service("Realtime Networking", "Europe (Amsterdam)", ServiceState::Operational),
+                service("Realtime Networking", "Japan (Tokyo)", ServiceState::Operational),
+            ],
+            events: vec![
+                Event { name: "Friends list slow".into(), maintenance: false, status: "identified".into(), update: "We found the cause and are rolling out a fix. Friends lists may load slowly meanwhile.".into(), at: now - 1200, from: None, until: None },
+                Event { name: "Database Maintenance".into(), maintenance: true, status: "scheduled".into(), update: "Logins may fail for a few minutes during this window.".into(), at: now - 86_400, from: Some(now + 20 * 3600), until: Some(now + 23 * 3600) },
+            ],
+            metrics: status_live().details.metrics,
+            read_at: now - 60,
+            ..Default::default()
+        },
+    }
+}
+
+/// VRChat's status as status.vrchat.com answered on 2026-12-02 (the recorded summary and the day's four graphs, its last minute the read time).
+pub(super) fn status_live() -> crate::controller::vrchat_service::Status {
+    use crate::controller::vrchat_service::*;
+    let end = 1_796_251_260;
+    let mut s = Status::default();
+    apply(&mut s, Piece::Summary(parse(include_str!("../../tests/fixtures/vrchat-status/summary.json"))), end);
+    for (kind, json) in [
+        (MetricKind::OnlineUsers, include_str!("../../tests/fixtures/vrchat-status/visits.json")),
+        (MetricKind::ApiLatency, include_str!("../../tests/fixtures/vrchat-status/apilatency.json")),
+        (MetricKind::ApiRequests, include_str!("../../tests/fixtures/vrchat-status/apirequests.json")),
+        (MetricKind::ApiErrors, include_str!("../../tests/fixtures/vrchat-status/apierrors.json")),
+    ] {
+        apply(&mut s, Piece::Graph(kind, series(json, end, STEPS)), end);
+    }
+    s
+}
+
+/// Quick clean measured (made up): VRChat's three parts, three reconstructed captures (one kept) of different ages, Orbiters'
+/// own caches.
+fn quick_clean_sample() -> crate::parts::quick_clean::Status {
+    use crate::controller::quick_clean::rows_of;
+    use crate::controller::vrchat_cache::Kind;
+    use crate::parts::quick_clean::{Capture, State, Status};
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let c = |title: &str, gb: f64, kept, days: i64| Capture { dir: format!("C:/Orbiters/Sessions/{title}").into(), title: title.into(), bytes: (gb * 1e9) as u64, kept, made_at: now - days * 86_400 };
+    let captures = vec![c("Sunset Cove", 1.8, false, 41), c("Midnight Rooftop", 2.4, false, 9), c("Quiet Café", 0.9, true, 2)];
+    let sizes = [212_000_000u64, 380_000_000, 96_000_000, 1_400_000_000, 31_000_000];
+    let parts: Vec<(&str, &str, &str, u64)> = crate::controller::cleanable::PARTS.iter().zip(sizes).map(|(p, b)| (p.id(), p.title(), p.cost(), b)).collect();
+    let rows = rows_of(Some(&[(Kind::WorldsAndAvatars, 27_100_000_000), (Kind::Pictures, 640_000_000), (Kind::Web, 120_000_000)]), &captures, &parts);
+    Status { state: State::Measured, cache_plan: 1, rows, captures, vrchat_running: false, said: None, cleaned: false, ..Default::default() }
+}
+
+/// The same after a clean while VRChat ran: its rows left and saying why, the recordings and a cache freed.
+fn quick_clean_after(base: &crate::state::Snapshot) -> crate::state::Snapshot {
+    use crate::parts::quick_clean::Outcome;
+    let mut s = base.clone();
+    let q = &mut s.quick_clean;
+    q.vrchat_running = true;
+    let said = |id: &str, freed: u64, said: &str, whole: bool| (id.to_string(), Outcome { freed, said: said.into(), whole });
+    let outcomes = [
+        said("vrchat-downloads", 0, orbiters_i18n::tr(crate::controller::quick_clean::RUNNING), false),
+        said("recordings", 4_200_000_000, "3.9 GB freed.", true),
+        said("old-logs", 31_000_000, "30 MB freed.", true),
+    ];
+    for row in &mut q.rows {
+        row.outcome = outcomes.iter().find(|(id, _)| *id == row.id).map(|(_, o)| o.clone());
+        if row.id == "recordings" || row.id == "old-logs" {
+            row.bytes = 0;
+        }
+    }
+    q.said = Some("3.9 GB freed in all; some rows left things as they were.".into());
+    // The freed captures' recordings are gone: only the kept one is left to choose.
+    q.captures.retain(|c| c.kept);
+    s.settings.quick_clean_choice = Some(orbiters_core::settings::QuickCleanChoice { ticked: vec!["vrchat-downloads".into(), "recordings".into(), "old-logs".into()], age_days: 0 });
+    s
+}
+
 /// The list of `name`, signed in, with three alerts on its first friends (batch 1201 C round 3).
 fn with_alerts(base: &crate::state::Snapshot, name: &str) -> crate::state::Snapshot {
     use orbiters_n4n0_core::watches::{Watch, When};
@@ -724,6 +918,26 @@ pub(super) fn data(name: &str) -> LauncherState {
         if n < 10 {
             s.invites.retain(|i| i.kind != InviteKind::Request);
         }
+    }
+    // Batch 1205: the two built-in service accounts are friends too, one in a world (made-up looks, no picture).
+    if name.starts_with("launcher-b1205") {
+        for (n, (id, label)) in orbiters_core::service_accounts::BUILT_IN.iter().enumerate() {
+            let mut bot = s.friends[n].clone();
+            bot.id = id.to_string();
+            bot.name = label.to_string();
+            bot.status_text = String::new();
+            bot.favourite_groups.clear();
+            s.friends.push(bot);
+        }
+        let favourites: Vec<(String, String)> = s.groups.iter().filter(|g| g.kind == GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
+        orbiters_core::launcher_feed::regroup(&mut s, &favourites);
+    }
+    // b1203: nobody signed in to VRChat here, Play alone (Home's "Your VRChat profile" card asks for a sign-in).
+    if name.starts_with("launcher-vrchat-sign-in") {
+        s.source = Source::Nothing;
+        s.possible = Possible { play: true, ..Default::default() };
+        s.invites.clear();
+        s.boops.clear();
     }
     if name == "launcher-starting" {
         // A Mac has the desktop game alone (its one button says that Obelisk is open).
@@ -874,7 +1088,7 @@ pub(super) fn data(name: &str) -> LauncherState {
             match g.kind {
                 GroupKind::Offline => g.members = all.clone(),
                 GroupKind::InGame | GroupKind::Website => g.members.clear(),
-                GroupKind::Favourite => {}
+                GroupKind::Favourite | GroupKind::Service => {}
             }
         }
     }
@@ -1030,6 +1244,19 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
     if name == "launcher-all-tools" && f == 0 {
         app.home_mut().open_all_tools();
     }
+    // Round 4: Home's Free space dialogs.
+    if f == 85 && name.starts_with("launcher-b1201c6-clean") {
+        crate::pages::vrchat_cache_card::open(ctx, false);
+        if name == "launcher-b1201c6-clean-open" {
+            crate::pages::vrchat_cache_card::show_captures(ctx);
+        }
+    }
+    if f == 85 && name == "launcher-b1201c4-clean-dialog" {
+        crate::pages::vrchat_cache_card::open(ctx, false);
+    }
+    if f == 85 && name == "launcher-b1201c4-move-dialog" {
+        crate::pages::vrchat_cache_card::open(ctx, true);
+    }
     // Batch 1201 C round 3: the Notifications list under the header's bell, the editor at a row's right press.
     if f == 3 && name.ends_with("-list") && name.starts_with("launcher-b1201c3") {
         crate::pages::friend_alerts::open_list(ctx, Rect::from_center_size(pos2(1197.0, 88.0), egui::vec2(32.0, 32.0)));
@@ -1095,6 +1322,9 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
                 state.stand_in_dismiss(&id);
             }
         }
+        if name.ends_with("-undone") {
+            state.stand_in_undone(4);
+        }
     }
     let nova = "usr_00000000-0000-4000-8000-000000000001";
     match name {
@@ -1133,6 +1363,37 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         }
         "launcher-modal" | "launcher-small-modal" | "launcher-vrcx-modal" if f == 30 => {
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_heatmap(orbiters_core::presence_history::sample_heatmap(nova, orbiters_core::presence_history::Period::Days90, NOW));
+        }
+        "launcher-modal-heatmap" | "launcher-modal-heatmap-scrolled" if f == 30 => {
+            state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_heatmap(shown_heatmap(nova, || {
+                orbiters_core::presence_history::sample_heatmap(nova, orbiters_core::presence_history::Period::Days90, NOW)
+            }));
+        }
+        "launcher-modal-heatmap-short" if f == 30 => {
+            state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_heatmap(orbiters_core::presence_history::sample_short_heatmap(
+                nova,
+                orbiters_core::presence_history::Period::Days90,
+                NOW,
+            ));
+        }
+        "launcher-modal-heatmap-empty" if f == 30 => {
+            state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            let raw = orbiters_core::presence_history::PersonPresenceRaw {
+                friend_observed: vec![orbiters_core::presence_history::Interval::new(NOW - 2 * 86_400, NOW)],
+                earliest_known: Some(NOW - 2 * 86_400),
+                sources: orbiters_core::presence_history::Sources { n4n0: true, ..Default::default() },
+                ..Default::default()
+            };
+            state.stand_in_heatmap(orbiters_core::presence_history::aggregate_with_tz(
+                nova,
+                &raw,
+                orbiters_core::presence_history::Period::Days90,
+                NOW,
+                &|_| 0,
+            ));
         }
         "launcher-small-drawer" if f == 30 => state.open_drawer(ctx),
         "launcher-options" | "launcher-options-changed" if f == 30 => state.stand_in_options(None),

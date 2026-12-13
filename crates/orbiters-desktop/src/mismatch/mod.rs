@@ -182,7 +182,7 @@ pub fn now_ms() -> u64 {
 /// The switches as a process that draws menus reads them: the settings; in the VR sandbox (a debug build it started), also on while its logs folder
 /// holds `mismatch-on.txt`, so that a test turn does not change the settings other turns read.
 pub fn switches(settings: &orbiters_core::settings::Settings) -> orbiters_core::settings::MismatchSettings {
-    if cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some() {
+    if crate::steamvr_start::sandbox_test_app() {
         static LOOKED: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
         let mut looked = LOOKED.locked();
         if looked.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(1)) {

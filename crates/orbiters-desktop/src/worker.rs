@@ -22,8 +22,8 @@ pub fn sibling_exe(name: &str) -> PathBuf {
 /// the service's job: Windows ends it with the service, even when the service is killed or crashes. The reconstruction
 /// would otherwise keep the GPU for minutes and race the one a restarted service starts on the same session; the
 /// others leave once their link closes, unless they hang. What such a process starts in turn (a browser) is not in the
-/// job.
-pub fn keep_with_service(child: &Child) {
+/// job. Whether it is in it (always, elsewhere than on Windows, where nothing is done).
+pub fn keep_with_service(child: &Child) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
@@ -44,14 +44,18 @@ pub fn keep_with_service(child: &Child) {
             SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const info).cast(), size).ok()?;
             Some(job.0 as usize)
         });
-        if let Some(job) = *job {
-            if let Err(e) = unsafe { AssignProcessToJobObject(HANDLE(job as *mut _), HANDLE(child.as_raw_handle())) } {
-                log_warn!("process {} is not in the service's job: {e}", child.id(), e = e);
-            }
+        let Some(job) = *job else { return false };
+        if let Err(e) = unsafe { AssignProcessToJobObject(HANDLE(job as *mut _), HANDLE(child.as_raw_handle())) } {
+            log_warn!("process {} is not in the service's job: {e}", child.id(), e = e);
+            return false;
         }
+        true
     }
     #[cfg(not(windows))]
-    let _ = child;
+    {
+        let _ = child;
+        true
+    }
 }
 
 /// A child's pipe, line by line until it closes, each line without its `\r\n`: the one reader of every process started
@@ -98,6 +102,16 @@ impl<R: Read> Iterator for Lines<R> {
     }
 }
 
+/// The error of a worker program that is not next to the app's: the person reads where it was looked for, the log the
+/// [`Fault`](orbiters_core::app_log::Fault) "capture worker missing" (never the path).
+pub(crate) fn missing(path: &std::path::Path) -> anyhow::Error {
+    orbiters_core::app_log::fault(
+        "capture worker missing", // i18n: not shown (the log)
+        None,
+        orbiters_i18n::tr!("capture worker not found at {path}", path = path.display()),
+    )
+}
+
 impl WorkerHandle {
     /// Starts the worker. `on_event` runs on a reader thread for every event; `on_exit` once when it ends.
     pub fn spawn(
@@ -106,7 +120,10 @@ impl WorkerHandle {
         on_exit: impl FnOnce() + Send + 'static,
     ) -> anyhow::Result<Self> {
         let path = sibling_exe("orbiters-capture");
-        anyhow::ensure!(path.is_file(), "{}", orbiters_i18n::tr!("capture worker not found at {path}", path = path.display()));
+        if !path.is_file() {
+            // Its own cause in the log (batch 1214: 138 production reports said "an error of words alone").
+            return Err(missing(&path));
+        }
         let mut cmd = Command::new(&path);
         cmd.arg("worker").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
@@ -212,8 +229,6 @@ mod tests {
         // Readers of what no process of ours pipes: (file, why).
         const OTHERS: &[(&str, &str)] = &[
             ("ipc.rs", "the link's own socket: what is not UTF-8 there is no message of ours, and the link ends"),
-            ("bridge/guard.rs", "its own standard input, a line the service writes"),
-            ("bridge/lab.rs", "a developer's command, its own standard input"),
         ];
         let mut found = Vec::new();
         for (name, text) in orbiters_core::source::named(&src) {

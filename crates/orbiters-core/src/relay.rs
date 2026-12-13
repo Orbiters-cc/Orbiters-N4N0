@@ -12,6 +12,8 @@ pub struct Asked {
     pub path: String,
     pub content_type: Option<String>,
     pub accept: Option<String>,
+    /// The language the answer's words are asked in (`Accept-Language`): the app's, so a refusal reads in it.
+    pub language: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -72,6 +74,7 @@ fn relaying(root: String, relay: Arc<dyn Relay>) -> impl ureq::middleware::Middl
         let Some(path) = url.strip_prefix(root.as_str()) else { return next.handle(request) };
         let header = |name: ureq::http::HeaderName| request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         let (content_type, accept) = (header(ureq::http::header::CONTENT_TYPE), header(ureq::http::header::ACCEPT));
+        let language = header(ureq::http::header::ACCEPT_LANGUAGE).filter(|l| language_tag(l));
         let (method, path) = (request.method().to_string(), path.to_string());
         let mut body = Vec::new();
         {
@@ -81,7 +84,7 @@ fn relaying(root: String, relay: Arc<dyn Relay>) -> impl ureq::middleware::Middl
         if body.len() as u64 > BODY_MOST {
             return Err(ureq::Error::BodyExceedsLimit(BODY_MOST));
         }
-        let answered = relay.send(Asked { method, path, content_type, accept, body }).map_err(|e| ureq::Error::Other(Box::new(NotSent(e))))?;
+        let answered = relay.send(Asked { method, path, content_type, accept, language, body }).map_err(|e| ureq::Error::Other(Box::new(NotSent(e))))?;
         let mut response = ureq::http::Response::builder().status(answered.status);
         if let Some(t) = &answered.content_type {
             response = response.header(ureq::http::header::CONTENT_TYPE, t);
@@ -100,6 +103,11 @@ fn relaying(root: String, relay: Arc<dyn Relay>) -> impl ureq::middleware::Middl
         };
         response.body(body).map_err(ureq::Error::Http)
     }
+}
+
+/// A language tag as the app writes one (`fr`, `pt-BR`): nothing else is relayed as `Accept-Language`.
+pub fn language_tag(tag: &str) -> bool {
+    (2..=16).contains(&tag.len()) && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !tag.starts_with('-')
 }
 
 impl Api {
@@ -153,6 +161,22 @@ mod tests {
         assert_eq!((asked[1].method.as_str(), asked[1].path.as_str()), ("POST", "a/b?c=d"));
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&asked[1].body).unwrap()["x"], 1);
         assert!(!format!("{asked:?}").contains("secret") && !format!("{asked:?}").contains("whatever"));
+    }
+
+    /// Batch 1214 (Astra #10): the language a request names reaches the relay (the service sends it on), so the server
+    /// says its refusals in the app's language; a header that is not a language tag is not relayed.
+    #[test]
+    fn the_language_asked_in_is_relayed() {
+        let kept = Arc::new(Kept(Mutex::default(), Ok(Answered { status: 200, content_type: Some("application/json".into()), body: br#"{"items":[]}"#.to_vec(), ..Default::default() })));
+        let api = Api::relayed("https://api.invalid/v1", kept.clone());
+        orbiters_i18n::in_language(orbiters_i18n::Language::Fr, || api.event_communities("t").unwrap());
+        orbiters_i18n::in_language(orbiters_i18n::Language::PtBr, || api.publish_event("t", "11111111-1111-4111-8111-111111111111", 2).ok());
+        let _ = api.agent().get(&api.url("a")).header("Accept-Language", "fr,en;q=0.5").call();
+        let asked = kept.0.lock().unwrap().clone();
+        assert_eq!(asked[0].language.as_deref(), Some("fr"));
+        assert_eq!(asked[1].language.as_deref(), Some("pt-BR"));
+        assert_eq!(asked[2].language, None);
+        assert!(language_tag("ja") && !language_tag("fr,en;q=0.5") && !language_tag(""));
     }
 
     /// Verify5-r21 m5: a large answer comes in a file, read as any answer is, and gone once it was; a body too large for the link

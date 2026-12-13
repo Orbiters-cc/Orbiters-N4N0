@@ -1,14 +1,18 @@
 //! Orbiters - N4N0's setup: one program that installs it for the person (in `%LOCALAPPDATA%\Programs`, no
 //! administrator rights), updates it, and uninstalls it, in the Orbiters look.
 //!
-//! - `OrbitersSetup-<version>.exe`: the programs inside ([`payload`]); installs them, or updates an install.
+//! - `OrbitersSetup-<version>.exe`: this program with the programs appended after it ([`payload`], [`overlay`]); installs
+//!   them, or updates an install.
 //! - `--update [--dir <folder>] [--relaunch] [--hidden]`: what the app runs to update itself, once it has quit: a
 //!   small window while the files are replaced, then the app again (in the tray with `--hidden`).
 //! - `--uninstall [--dir <folder>]`: what Windows' installed apps run (`orbiters-setup.exe`, the setup without
 //!   programs inside, kept in the install folder). It copies itself out of the folder first, to be able to remove it.
 //! - `--recover [--dir <folder>]`: what Windows runs at the next sign-in when an update was cut ([`swap`]): the version
 //!   that was there is put back, without a window.
-//! - `--silent`: no window (default choices; a running app is closed); `--dir` picks the folder of an install.
+//! - `--silent` (or `/quiet`, `/S`): no window (default choices; a running app is closed); `--dir` picks the folder of an
+//!   install. An uninstall without a window keeps the person's settings, sign-ins and captures (`uninstall::Choices::SAFE`).
+//!   Its exit code: 0 done, 1 failed or not installed, 2 cancelled, 3 done with something left (`uninstall::exit_code`).
+//! - `--from-app`: the uninstall was started from the app's Settings, which offered the sign-outs already.
 //! - `--screenshots <folder> [--language <tag>]`: every page rendered offscreen, in a language.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -17,12 +21,15 @@
 mod companions;
 #[cfg(windows)]
 mod install;
+mod overlay;
 #[cfg(windows)]
 mod swap;
 #[cfg(windows)]
 mod system;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod uninstall;
 
 #[cfg(windows)]
 use orbiters_i18n::{tr, Language};
@@ -51,23 +58,29 @@ pub struct Args {
     pub retry: bool,
     /// Only puts back what an update that was cut left.
     pub recover: bool,
+    /// The uninstall was started from the app's Settings (which offered to sign out first).
+    pub from_app: bool,
+    /// `--channel nightly|stable`: the update channel, chosen (a silent install's; the window has its own choice).
+    pub channel: Option<String>,
 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Self {
-        let mut parsed = Args { mode: Mode::Install, silent: false, dir: None, relaunch: false, hidden: false, relocated: false, retry: false, recover: false };
+        let mut parsed = Args { mode: Mode::Install, silent: false, dir: None, relaunch: false, hidden: false, relocated: false, retry: false, recover: false, from_app: false, channel: None };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--update" => parsed.mode = Mode::Update,
                 "--uninstall" => parsed.mode = Mode::Uninstall,
-                "--silent" | "/S" => parsed.silent = true,
+                "--silent" | "/S" | "/quiet" | "--quiet" | "/q" => parsed.silent = true,
+                "--from-app" => parsed.from_app = true,
                 "--relaunch" => parsed.relaunch = true,
                 "--hidden" => parsed.hidden = true,
                 "--relocated" => parsed.relocated = true,
                 "--retry" => parsed.retry = true,
                 "--recover" => parsed.recover = true,
                 "--dir" => parsed.dir = args.next().map(PathBuf::from),
+                "--channel" => parsed.channel = args.next().filter(|c| orbiters_update::channels::is_channel(c)),
                 _ => {}
             }
         }
@@ -75,16 +88,20 @@ impl Args {
     }
 }
 
-/// The programs inside this setup (`cargo xtask dist`); none in the uninstaller kept in the install folder.
+/// The programs this setup installs, appended after it by `cargo xtask dist` ([`overlay`]), read once; none in the
+/// uninstaller kept in the install folder (the same program, with nothing appended).
 pub fn payload() -> Option<&'static [u8]> {
-    #[cfg(payload)]
-    {
-        Some(include_bytes!(env!("ORBITERS_SETUP_PAYLOAD_FILE")))
-    }
-    #[cfg(not(payload))]
-    {
-        None
-    }
+    static PAYLOAD: std::sync::OnceLock<Option<&'static [u8]>> = std::sync::OnceLock::new();
+    *PAYLOAD.get_or_init(|| {
+        use std::io::{Read as _, Seek as _};
+        let mut file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+        let (start, len) = overlay::locate(&mut file).ok()??;
+        let mut bytes = vec![0u8; usize::try_from(len).ok()?];
+        file.seek(std::io::SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut bytes).ok()?;
+        // Kept for the life of the process, as the bytes compiled into it were.
+        Some(&*Box::leak(bytes.into_boxed_slice()))
+    })
 }
 
 /// The language the setup speaks, for its window and its message boxes: the one the app saved when it is installed here (what the account gave or the
@@ -133,6 +150,11 @@ fn test_load(running: Option<PathBuf>) {
 #[cfg(windows)]
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // A test's sandbox (`ORBITERS_SETUP_SANDBOX`): its private registry before anything reads one.
+    if let Err(e) = system::enter_sandbox() {
+        eprintln!("the setup sandbox could not open: {e:#}"); // i18n: not shown (a test's log line)
+        std::process::exit(1);
+    }
     // What an uninstall left to do at the next sign-in, from a copy of this program: no window, and nothing else.
     if raw.first().map(String::as_str) == Some(orbiters_booster::system::RESTORE_ARGUMENT) {
         let copy = orbiters_booster::system::restorer_copy_path();
@@ -232,18 +254,21 @@ pub fn target_dir(args: &Args) -> PathBuf {
 /// it) can be removed; the copy removes itself once done.
 #[cfg(windows)]
 fn relocate(args: &Args) -> i32 {
-    let Some(dir) = install_dir(args) else {
-        if !args.silent {
-            system::message(tr("Orbiters - N4N0 is not installed for this Windows account."), false, false);
-        }
-        return 1;
-    };
+    // No install left: the copy still runs, for what an earlier run that was cut or an old install left elsewhere (it says
+    // when there is nothing at all).
+    let dir = install_dir(args);
     let copy = std::env::temp_dir().join(format!("orbiters-uninstall-{}.exe", std::process::id()));
     let started = std::env::current_exe().and_then(|me| std::fs::copy(me, &copy)).and_then(|_| {
-        let dir = dir.display().to_string();
-        let mut list = vec!["--uninstall", "--relocated", "--dir", dir.as_str()];
+        let dir = dir.as_ref().map(|d| d.display().to_string());
+        let mut list = vec!["--uninstall", "--relocated"];
+        if let Some(dir) = dir.as_deref() {
+            list.extend(["--dir", dir]);
+        }
         if args.silent {
             list.push("--silent");
+        }
+        if args.from_app {
+            list.push("--from-app");
         }
         system::launch(&copy, &list)
     });
@@ -303,8 +328,16 @@ fn silent(args: &Args, payload: Option<&'static [u8]>) -> i32 {
             return 0;
         }
     }
+    if args.mode == Mode::Uninstall {
+        let result = uninstall::uninstall(install_dir(args).as_deref(), uninstall::Choices::SAFE, &install::Progress::default(), true);
+        done_relocated(args);
+        if let Err(e) = &result {
+            eprintln!("{e:#}");
+        }
+        return uninstall::exit_code(&result);
+    }
     let progress = install::Progress::default();
-    let result = run_task(args, payload, &progress, true, false);
+    let result = run_task(args, payload, &progress, true);
     after_update(args, &result);
     if let Err(e) = &result {
         eprintln!("{e:#}");
@@ -356,18 +389,20 @@ fn retry_command(setup: &std::path::Path, dir: &std::path::Path, args: &Args) ->
 
 /// The task of `args` as `--silent` and the message boxes run it.
 #[cfg(windows)]
-fn run_task(args: &Args, payload: Option<&'static [u8]>, progress: &install::Progress, silent: bool, remove_data: bool) -> anyhow::Result<()> {
+fn run_task(args: &Args, payload: Option<&'static [u8]>, progress: &install::Progress, silent: bool) -> anyhow::Result<()> {
     use anyhow::Context as _;
     let result = match args.mode {
         Mode::Install => {
             let bytes = payload.with_context(|| tr("This setup holds no programs to install."))?;
-            let options = install::Options {
-                dir: target_dir(args),
-                desktop_shortcut: true,
-                start_with_windows: false,
-                start_with_steamvr: false,
-                channel: orbiters_update::STABLE.into(),
+            let dir = target_dir(args);
+            // `--channel` is a choice; without it, an install there keeps its channel, and a new one follows the default.
+            let existing = orbiters_update::InstallRecord::read(&dir);
+            let (channel, channel_chosen) = match (&args.channel, &existing) {
+                (Some(channel), _) => (channel.clone(), true),
+                (None, Some(record)) => (record.channel.clone(), record.channel_chosen),
+                (None, None) => (orbiters_update::channels::DEFAULT_CHANNEL.into(), false),
             };
+            let options = install::Options { dir, desktop_shortcut: true, start_with_windows: false, start_with_steamvr: false, channel, channel_chosen };
             let fresh = orbiters_update::InstallRecord::load(&options.dir)
                 .map_err(|e| swap::unreadable(&options.dir.join(orbiters_update::RECORD_FILE), e))?
                 .is_none();
@@ -379,8 +414,7 @@ fn run_task(args: &Args, payload: Option<&'static [u8]>, progress: &install::Pro
             install::update(bytes, &dir, progress, silent).map(|_| dir)
         }
         Mode::Uninstall => {
-            let dir = install_dir(args).with_context(|| tr("Orbiters - N4N0 is not installed for this Windows account."))?;
-            let r = install::uninstall(&dir, remove_data, progress, silent).map(|_| dir);
+            let r = uninstall::uninstall(install_dir(args).as_deref(), uninstall::Choices::SAFE, progress, silent);
             done_relocated(args);
             return r.map(drop);
         }
@@ -407,6 +441,11 @@ pub fn relaunch(dir: &std::path::Path, hidden: bool) {
 /// [`relaunch`], with what starts a program (`launch`: Windows', or a test's that starts nothing).
 #[cfg(windows)]
 pub(crate) fn relaunch_with(dir: &std::path::Path, hidden: bool, launch: impl FnOnce(&std::path::Path, &[&str]) -> std::io::Result<()>) {
+    // The setup sandbox starts no app: one started from there would be the person's (`--sandbox` is the app's own).
+    if orbiters_update::setup_sandbox().is_some() {
+        eprintln!("setup sandbox: the app is not started again"); // i18n: not shown (a test's log line)
+        return;
+    }
     if !swap::whole(dir) {
         eprintln!("Orbiters - N4N0 is not started again: {} holds no whole version", dir.display()); // i18n: not shown (a log line)
         return;
@@ -433,7 +472,7 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
     let version = payload.and_then(|p| orbiters_update::payload::read_index(p).ok()).map(|i| i.version).unwrap_or_default();
     let ask = match args.mode {
         Mode::Install => Some(orbiters_i18n::tr!("Install Orbiters - N4N0 {version} in {folder}?\n\nIf it is running, it closes first.", version = version, folder = target_dir(args).display())),
-        Mode::Uninstall => Some(tr("Uninstall Orbiters - N4N0?\n\nYour sessions and settings are kept.").to_string()),
+        Mode::Uninstall => Some(tr("Uninstall Orbiters - N4N0?\n\nYour captures, settings and sign-ins are kept.").to_string()),
         Mode::Update => None,
     };
     if let Some(question) = ask {
@@ -443,7 +482,7 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
         }
     }
     let progress = install::Progress::default();
-    let result = run_task(args, payload, &progress, true, false);
+    let result = run_task(args, payload, &progress, true);
     // The same retry rule as the silent update (verifier round 2: the message boxes skipped it).
     after_update(args, &result);
     match result {
@@ -477,6 +516,27 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
 mod tests {
     use super::*;
 
+    /// The real archive, through the real reader: what the setup installs is what was appended.
+    #[cfg(windows)]
+    #[test]
+    fn the_appended_archive_reads_as_the_payload() {
+        let bytes = crate::install::tests::one_program("9.8.7", "a program");
+        let mut program = vec![0u8; 0x600];
+        program[..2].copy_from_slice(b"MZ");
+        program[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        program[0x80..0x84].copy_from_slice(b"PE\0\0");
+        program[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        program[0x94..0x96].copy_from_slice(&240u16.to_le_bytes());
+        program[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
+        let table = 0x98 + 240;
+        program[table + 16..table + 20].copy_from_slice(&0x200u32.to_le_bytes());
+        program[table + 20..table + 24].copy_from_slice(&0x400u32.to_le_bytes());
+        let file = overlay::appended(&program, &bytes);
+        let (start, len) = overlay::locate(&mut std::io::Cursor::new(&file)).unwrap().unwrap();
+        let index = orbiters_update::payload::read_index(&file[start as usize..(start + len) as usize]).unwrap();
+        assert_eq!(index.version, "9.8.7");
+    }
+
     /// The retry a waiting automatic update schedules is the same update, silent, with what it was asked for.
     #[cfg(windows)]
     #[test]
@@ -496,6 +556,25 @@ mod tests {
         assert!(!retry_is_due(Some("0.3.6-dev.24"), Some("0.3.6-dev.30")));
         assert!(!retry_is_due(Some("0.3.6-dev.26"), None), "nothing installed: no retry");
         assert!(!retry_is_due(None, Some("0.3.6")));
+    }
+
+    /// The update channel (CHANNELS.md): `--channel` is a choice; the window preselects the install's choice, else the
+    /// default (nightly, for now), and an install that never chose stays unchosen.
+    #[test]
+    fn the_channel_is_chosen_or_follows_the_default() {
+        assert_eq!(Args::parse(["--silent", "--channel", "stable"].map(String::from)).channel.as_deref(), Some("stable"));
+        assert_eq!(Args::parse(["--silent", "--channel", "nightly"].map(String::from)).channel.as_deref(), Some("nightly"));
+        assert_eq!(Args::parse(["--silent", "--channel", "beta"].map(String::from)).channel, None, "no such channel: the default");
+        assert_eq!(Args::parse(["--silent"].map(String::from)).channel, None);
+        let record = |channel: &str, chosen: bool| orbiters_update::InstallRecord { channel: channel.into(), channel_chosen: chosen, ..crate::install::tests::record(&[]) };
+        assert_eq!(ui::initial_channel(None), orbiters_update::channels::DEFAULT_CHANNEL);
+        assert_eq!(ui::initial_channel(Some(&record("stable", false))), orbiters_update::channels::DEFAULT_CHANNEL, "an install from before the channels");
+        assert_eq!(ui::initial_channel(Some(&record("stable", true))), "stable");
+        assert_eq!(ui::initial_channel(Some(&record("nightly", true))), "nightly");
+        // The feed policy's default replaces the preselection only while nothing was chosen, here or before.
+        assert!(ui::follows_default(false, None) && ui::follows_default(false, Some(&record("stable", false))));
+        assert!(!ui::follows_default(true, None), "picked on the welcome page");
+        assert!(!ui::follows_default(false, Some(&record("stable", true))), "chosen by the install there");
     }
 
     #[test]

@@ -308,7 +308,7 @@ mod tests {
         let here = volume_of(temp.path()).unwrap();
         assert!(here.free > 0);
         assert!(!here.device.is_empty() && !here.kind.is_empty());
-        let home = volume_of(&dirs::home_dir().unwrap()).unwrap();
+        let home = volume_of(&orbiters_home::home_dir().unwrap()).unwrap();
         assert_eq!(home.mount, PathBuf::from("/"), "the home folder is on the startup disk's data volume, which is not how anyone names it");
         assert!(volume_of(&temp.path().join("not here")).is_none());
         assert_eq!(fixed_disks().first().map(PathBuf::as_path), Some(Path::new("/")));

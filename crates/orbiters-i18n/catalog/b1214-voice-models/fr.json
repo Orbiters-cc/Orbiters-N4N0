@@ -1,0 +1,10 @@
+{
+  "the models could not be written to the disk ({error}). Check that there is space free and try again.": "les modèles n'ont pas pu être écrits sur le disque ({error}). Vérifiez qu'il reste de la place et réessayez.",
+  "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows ({actual} bytes instead of {expected}), so nothing was installed. Update Orbiters - N4N0, or try again later.": "les modèles vocaux des serveurs de téléchargement ne sont pas ceux que connaît cette version d'Orbiters - N4N0 ({actual} octets au lieu de {expected}) : rien n'a été installé. Mettez Orbiters - N4N0 à jour ou réessayez plus tard.",
+  "the speech models on the download servers are larger than the {expected} bytes this version of Orbiters - N4N0 knows, so nothing was installed. Update Orbiters - N4N0, or try again later.": "les modèles vocaux des serveurs de téléchargement dépassent les {expected} octets que connaît cette version d'Orbiters - N4N0 : rien n'a été installé. Mettez Orbiters - N4N0 à jour ou réessayez plus tard.",
+  "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows (their content differs), so nothing was installed. Update Orbiters - N4N0, or try again later.": "les modèles vocaux des serveurs de téléchargement ne sont pas ceux que connaît cette version d'Orbiters - N4N0 (leur contenu diffère) : rien n'a été installé. Mettez Orbiters - N4N0 à jour ou réessayez plus tard.",
+  "the download servers did not send the speech models (HTTP {status}). Try again later.": "les serveurs de téléchargement n'ont pas envoyé les modèles vocaux (HTTP {status}). Réessayez plus tard.",
+  "the download stopped at {have} of {expected} bytes. Try again: it goes on from there.": "le téléchargement s'est arrêté à {have} octets sur {expected}. Réessayez : il reprendra de là.",
+  "the download failed. Try again later.": "le téléchargement a échoué. Réessayez plus tard.",
+  "the download servers could not be reached. Check the internet connection and try again.": "les serveurs de téléchargement sont injoignables. Vérifiez la connexion internet et réessayez."
+}

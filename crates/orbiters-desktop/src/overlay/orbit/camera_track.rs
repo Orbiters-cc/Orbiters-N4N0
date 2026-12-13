@@ -631,7 +631,7 @@ fn outline_search(light: &Light, f: &Found, general:bool,gradient:bool) -> Optio
 }
 
 /// The panel in a picture of 4-byte pixels, whichever way round its colours are, or `None`.
-fn project(h: [[f32; 3]; 3], p: [f32; 2]) -> [f32; 2] {
+pub(super) fn project(h: [[f32; 3]; 3], p: [f32; 2]) -> [f32; 2] {
     let q = h.map(|r| r[0] * p[0] + r[1] * p[1] + r[2]);
     [q[0] / q[2], q[1] / q[2]]
 }
@@ -790,19 +790,8 @@ fn gate_px(size: [f32; 2], mirror: &Mirror, h: [[f32; 3]; 3]) -> f32 {
     if diagonal.is_finite() { sharp.max(0.008 * diagonal) } else { sharp }
 }
 
-/// Perspective pose using the actual eye projection, with rigid-plane consistency rejection.
-pub fn perspective_pose(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix34, width: f32) -> Option<(Matrix34,f32)> {
-    perspective_fit(found,size,mirror,eye,width).ok()
-}
-
-/// [`perspective_pose`], saying why a sighting gives no pose: `camera_turn` logs it, so one read of `vr-test.log` explains silence.
-pub fn perspective_fit(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix34, width: f32) -> Result<(Matrix34,f32),&'static str> {
-    let h = found.perspective.ok_or("no perspective fit (glyphs only)")?; // i18n: not shown (diagnostics: why a camera look places no tools)
-    let h0=h;
-    let points: Vec<_> = [[-205.,-110.],[205.,-110.],[205.,110.],[-205.,110.],[0.,0.]].into_iter().map(|p| {
-        let q=project(h,p); let t=mirror.tangent(q[0]/size[0],q[1]/size[1]); (p,t)
-    }).collect();
-    let h=fit(&points).ok_or("tangent homography is singular")?; // i18n: not shown (diagnostics: why a camera look places no tools)
+/// A metric plane in eye coordinates from its panel-units to eye-tangents homography.
+pub(super) fn rigid_plane(h: [[f32; 3]; 3], width: f32) -> Result<(Matrix34, f32), &'static str> {
     let col = |k:usize| [h[0][k],-h[1][k],-h[2][k]];
     let norm = |v:[f32;3]| v.iter().map(|x|x*x).sum::<f32>().sqrt();
     let (a,b,t)=(col(0),col(1),col(2));
@@ -820,6 +809,23 @@ pub fn perspective_fit(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matr
     let position=t.map(|x|x*scale);
     if !(0.15..=4.).contains(&-position[2]) { return Err("depth outside 0.15 to 4 m"); } // i18n: not shown (diagnostics: why a camera look places no tools)
     let local=Matrix34 {m:std::array::from_fn(|i|[right[i],up[i],z[i],position[i]])};
+    Ok((local, unit))
+}
+
+/// Perspective pose using the actual eye projection, with rigid-plane consistency rejection.
+pub fn perspective_pose(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix34, width: f32) -> Option<(Matrix34,f32)> {
+    perspective_fit(found,size,mirror,eye,width).ok()
+}
+
+/// [`perspective_pose`], saying why a sighting gives no pose: `camera_turn` logs it, so one read of `vr-test.log` explains silence.
+pub fn perspective_fit(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix34, width: f32) -> Result<(Matrix34,f32),&'static str> {
+    let h = found.perspective.ok_or("no perspective fit (glyphs only)")?; // i18n: not shown (diagnostics: why a camera look places no tools)
+    let h0=h;
+    let points: Vec<_> = [[-205.,-110.],[205.,-110.],[205.,110.],[-205.,110.],[0.,0.]].into_iter().map(|p| {
+        let q=project(h,p); let t=mirror.tangent(q[0]/size[0],q[1]/size[1]); (p,t)
+    }).collect();
+    let h=fit(&points).ok_or("tangent homography is singular")?; // i18n: not shown (diagnostics: why a camera look places no tools)
+    let (local,unit)=rigid_plane(h,width)?;
     let identity=Matrix34 {m:[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]]};
     let (local,_)=refine_plane(local,unit,&observations(found,size,*mirror,&identity),false).ok_or("rigid refinement left the eye's view")?; // i18n: not shown (diagnostics: why a camera look places no tools)
     let right=local.m.map(|r|r[0]);let up=local.m.map(|r|r[1]);let z=local.m.map(|r|r[2]);let position=local.m.map(|r|r[3]);
@@ -1091,6 +1097,9 @@ pub fn side_projects(found: &Found, side: Side) -> bool {
     [side.sign()*215., side.sign()*330.].into_iter().all(|x| [-135.,135.].into_iter().all(|y| h[2][0]*x+h[2][1]*y+h[2][2] > 0.05))
 }
 
+/// How tall the band at the cluster's foot checked against the observed panel is, in panel units (batch 1206).
+const CLUSTER_FOOT_BAND: f32 = 40.0;
+
 /// A low landmark RMS alone does not bound extrapolation at an oblique panel edge.
 /// Check the recovered column against the observed edge before it can replace the detached fallback.
 pub fn column_clear(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix34, frame: &Matrix34, unit: f32, side: Side, clearance: f32) -> bool {
@@ -1100,10 +1109,17 @@ pub fn column_clear(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix3
     let inverse = undone(eye);
     // The opaque parts beside and under the camera: not the scanning corners (round the picture by design, transparent but for their strokes off it) nor the page,
     // which stands on the top edge in a plane of its own.
-    let opaque = [super::zones::Zone::CameraPeople, super::zones::Zone::CameraWorld, super::zones::Zone::CameraRecord, super::zones::Zone::CameraQr, super::zones::Zone::CameraCaption, super::zones::Zone::CameraAct];
-    let mut places: Vec<_> = opaque.into_iter().map(super::zones::in_units).collect();
-    if side == Side::Right { for placed in &mut places { *placed=placed.mirrored(); } }
-    super::vr::camera_column_out(&mut places,clearance,side==Side::Right);
+    // Batch 1206: the words and the act under VRChat's row; and the round buttons over the camera's top edge, in its plane, as the band at their
+    // foot as wide as they are: it is what would come onto the panel first. What stands higher lies further beyond the same edge (and on a
+    // panel tilted close to the eyes can be behind them, which says nothing of the fit).
+    use super::zones::Zone;
+    let laid = super::vr::camera_places(side==Side::Right, orbiters_core::settings::CameraToolsOn::Camera);
+    let mut places: Vec<_> = laid.iter().filter(|p| matches!(p.zone, Zone::CameraCaption | Zone::CameraAct)).copied().collect();
+    if let Some(cluster) = laid.iter().filter(|p| p.zone.in_camera_cluster()).map(|p| p.rect).reduce(|a, b| a.union(b)) {
+        let band = egui::Rect::from_min_max(egui::pos2(cluster.min.x, cluster.max.y - CLUSTER_FOOT_BAND), cluster.max);
+        places.push(super::zones::Placed { rect: band, ..super::zones::in_units(Zone::CameraCount) });
+    }
+    super::vr::camera_column_out(&mut places,clearance,side==Side::Right,false);
     places.iter().all(|placed| {
         let quad=super::vr::Plane {frame:*frame,unit}.camera_quad(placed);
         let local=then(&inverse,&quad.transform);
@@ -1520,7 +1536,7 @@ impl Follow {
         // Native age minus overlay age is the remaining error in THAT
         // submission, not in the newer value current when recognition finishes.
         let delay=(applied_delay+native_age-overlay_age).clamp(0.,0.2);
-        if cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some() {
+        if crate::steamvr_start::sandbox_test_app() {
             super::super::vr_log::line(&format!("camera relative clock fit: native_age={native_age}, overlay_age={overlay_age}, applied_delay={applied_delay}, target_delay={delay}, residual_px={error}, submission_residual_px={submission_error}")); // i18n: not shown (sandbox diagnostics)
         }
         self.scene_ages[self.scene_age_next]=delay;
@@ -2185,7 +2201,8 @@ mod tests {
         assert!(!binocular_clear(&observations[..1],&pose,unit,Side::Left,0.));
         assert!(binocular_clear(&observations,&pose,unit,Side::Left,0.));
         let mut wrong=observations.clone();
-        wrong[1].0.perspective.as_mut().unwrap()[0][2]-=80.;
+        // The other eye sees the panel 80 px higher than the fit (batch 1206: the buttons stand over its top edge).
+        wrong[1].0.perspective.as_mut().unwrap()[1][2]-=80.;
         assert!(!binocular_clear(&wrong,&pose,unit,Side::Left,0.));
     }
 
@@ -2238,23 +2255,22 @@ mod tests {
                                 let wanted=STILL.m[i][3]-if i==2 {distance} else {0.};
                                 assert!((pose.m[i][3]-wanted).abs()<0.002, "recovered position differs from ground truth");
                             }
+                            // Batch 1206: the round buttons over the top edge stay beyond it in the eye, every corner in front of the eyes.
+                            for zone in super::super::zones::Zone::CAMERA.into_iter().filter(|z| z.in_camera_cluster()) {
+                                let quad=super::super::vr::Plane {frame:pose,unit:got_unit}.camera_quad(&super::super::zones::in_units(zone));
+                                let edge0=tangent([-205.,-110.]);
+                                let edge1=tangent([205.,-110.]);
+                                let centre=tangent([0.,0.]);
+                                let cross=|p:[f32;2]| (edge1[0]-edge0[0])*(p[1]-edge0[1])-(edge1[1]-edge0[1])*(p[0]-edge0[0]);
+                                for sx in [-1.,1.] { for sy in [-1.,1.] {
+                                    let v: [f32;3]=std::array::from_fn(|i| quad.transform.m[i][3]+quad.transform.m[i][0]*sx*quad.width/2.+quad.transform.m[i][1]*sy*quad.height/2.-STILL.m[i][3]);
+                                    if v[2] >= -0.0001 { continue; }
+                                    assert!(cross([v[0]/-v[2],-v[1]/-v[2]])*cross(centre)<0., "submitted camera quad crosses the panel's top edge: {pitch} {yaw} {roll} {distance} {width} {zone:?} ({sx},{sy})");
+                                } }
+                            }
                             for side in [-1.,1.] {
                                 let which = if side < 0. { Side::Left } else { Side::Right };
                                 if !side_projects(&found,which) { continue; }
-                                for zone in [super::super::zones::Zone::CameraPeople,super::super::zones::Zone::CameraWorld,super::super::zones::Zone::CameraQr] {
-                                    let placed=super::super::zones::in_units(zone);
-                                    let placed=if side>0. {placed.mirrored()} else {placed};
-                                    let quad=super::super::vr::Plane {frame:pose,unit:got_unit}.camera_quad(&placed);
-                                    let edge0=tangent([side*205.,-110.]);
-                                    let edge1=tangent([side*205.,110.]);
-                                    let centre=tangent([0.,0.]);
-                                    let cross=|p:[f32;2]| (edge1[0]-edge0[0])*(p[1]-edge0[1])-(edge1[1]-edge0[1])*(p[0]-edge0[0]);
-                                    for sx in [-1.,1.] { for sy in [-1.,1.] {
-                                        let v: [f32;3]=std::array::from_fn(|i| quad.transform.m[i][3]+quad.transform.m[i][0]*sx*quad.width/2.+quad.transform.m[i][1]*sy*quad.height/2.-STILL.m[i][3]);
-                                        assert!(v[2]<0.);
-                                        assert!(cross([v[0]/-v[2],-v[1]/-v[2]])*cross(centre)<0., "submitted camera quad crosses the panel edge: {pitch} {yaw} {roll} {distance} {width} {side} {zone:?} ({sx},{sy})");
-                                    } }
-                                }
                                 // Tile hull and panel hull have a separating line at their common plane's edge,
                                 // preserved by perspective for positive depth, including both horizontal sides.
                                 for y in [-110.,0.,110.] {
@@ -2291,11 +2307,17 @@ mod tests {
         let (pose,unit)=perspective_pose(&found,size,&mirror,&STILL,PANEL_M).unwrap();
         assert!(column_clear(&found,size,&mirror,&STILL,&pose,unit,Side::Left,0.));
         assert!(column_clear(&found,size,&mirror,&STILL,&pose,unit,Side::Right,0.));
+        // Batch 1206: the buttons stand over the top edge and the words under VRChat's row; a fit 3 cm too low puts the buttons on the
+        // panel, one high enough the words (20 units onto the picture: about 6 cm when they stood at 166, more since they stand clear of
+        // the row's labels, `zones::VRCHAT_CAMERA_ROW`).
         let mut bad=pose;
-        bad.m[0][3]-=0.03;
+        bad.m[1][3]-=0.03;
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Right,0.));
-        bad.m[0][3]+=0.06;
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Left,0.));
+        let words_top=super::super::zones::in_units(super::super::zones::Zone::CameraCaption).rect.top();
+        bad.m[1][3]+=0.03+(words_top-110.+20.)*unit;
+        assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Left,0.));
+        assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Right,0.));
     }
 
     #[test]

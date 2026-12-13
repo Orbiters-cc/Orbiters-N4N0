@@ -66,7 +66,7 @@ impl OwnGame {
         }
         if self.query.is_none() {
             let Some(log) = log else { return };
-            self.query = head_of(log).and_then(|head| crate::bridge::sessions::query_port(&head)).map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+            self.query = head_of(log).and_then(|head| orbiters_core::vrchat_head::query_port(&head)).map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
         }
         let Some(query) = self.query else { return };
         if orbiters_core::osc::answers_as_vrchat(query) {

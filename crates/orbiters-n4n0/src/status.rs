@@ -105,6 +105,9 @@ pub struct VoiceStatus {
     pub running: bool,
     /// The models are downloading: the fraction done.
     pub downloading: Option<f32>,
+    /// The listening worker holds the speech recogniser (about 700 MB), as it said ([`orbiters_core::voice::VoiceEvent::Recognizer`]).
+    #[serde(default)]
+    pub recognizer_loaded: bool,
     /// The microphone's level while N4N0 listens (0 to 1).
     pub level: f32,
     pub error: Option<String>,
@@ -158,7 +161,7 @@ pub enum VoiceReadiness {
 }
 
 /// A process's share of this computer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProcessUsage {
     pub name: String,
     /// Percent of one core.
@@ -168,6 +171,19 @@ pub struct ProcessUsage {
     /// One process of the row above's program (Orbiters' window, its service, its SteamVR overlay…), drawn under it.
     #[serde(default)]
     pub part: bool,
+    /// What it is, as the app starts it ("window", "voice worker"…; empty: the service; "helpers"): what a row adds to its
+    /// name (the voice worker's speech models).
+    #[serde(default)]
+    pub role: String,
+    /// The graphics card: its busiest engine's share (percent) and the dedicated memory it holds (MB), only while a footprint
+    /// panel shows and Windows' counters answer (Task Manager's GPU columns).
+    #[serde(default)]
+    pub gpu_percent: Option<f32>,
+    #[serde(default)]
+    pub gpu_mb: Option<f32>,
+    /// Shared GPU memory (the computer's memory the graphics card uses for it), MB, measured as the above.
+    #[serde(default)]
+    pub gpu_shared_mb: Option<f32>,
 }
 
 /// N4N0, the companion on the avatar.
@@ -227,6 +243,10 @@ pub struct N4n0Status {
     /// An older screen hides with the bot, and the menu goes to the overlay meanwhile.
     #[serde(default)]
     pub bot_keeps_menu: bool,
+    /// The synced parameter bits the worn avatar's N4N0 takes of its 256, and what it would take once updated (only when
+    /// fewer: an N4N0 before screen version 18). `None` until its screen version is known.
+    #[serde(default)]
+    pub synced_bits: Option<(u16, Option<u16>)>,
     /// Testing: the avatar's screen shows the full pictures' diagnostics.
     #[serde(default)]
     pub test_pictures: bool,
@@ -344,7 +364,7 @@ pub enum SignedAs {
 orbiters_core::parts!(N4n0Status {
     plain: [
         avatar_id, prop_sync, manifest, avatar_read, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
-        bot, bot_keeps_menu, test_pictures, screen, screen_open, desktop_mode, menu_request, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
+        bot, bot_keeps_menu, synced_bits, test_pictures, screen, screen_open, desktop_mode, menu_request, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
         can_drop, card, tracking, tracking_note, suggestion, versions, keys, world_video, photo_note, invite, qr, feedback, input_params, mirror,
         account_epoch, signed_as, conversation,
     ],
@@ -361,6 +381,20 @@ pub struct TrackingView {
     pub ms: [u16; 3],
     /// What the driver does now.
     pub note: String,
+}
+
+/// Supported locomotion system detected on the worn avatar.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocomotionView {
+    pub system_id: String,
+    pub system_name: String,
+    #[serde(default)]
+    pub unwritable: Vec<String>,
+    #[serde(default)]
+    pub has_float: bool,
+    /// Additional locomotion system names detected on the same avatar (dual-system avatars).
+    #[serde(default)]
+    pub secondary_systems: Vec<String>,
 }
 
 /// The saved states of the avatar worn, as the window and the menus show them.
@@ -380,6 +414,9 @@ pub struct StatesView {
     /// last.
     #[serde(default)]
     pub avatars: Vec<AvatarView>,
+    /// Supported locomotion system found on the avatar worn, if any.
+    #[serde(default)]
+    pub locomotion: Option<LocomotionView>,
 }
 
 /// An avatar's saved states, as the window's States page shows it: a card per avatar, opening its states.
@@ -478,6 +515,10 @@ pub struct CallsStatus {
     pub link: CallLink,
     /// Friends who can be called now.
     pub contacts: Vec<CallContact>,
+    /// Orbiters said who can be called (its contacts were read for this account and link): `contacts` is then a real
+    /// answer, an empty one included. False before the first answer, after a sign-out or another account.
+    #[serde(default)]
+    pub contacts_known: bool,
     pub call: Option<CallView>,
     /// N4N0's panel lists the contacts, and which one is chosen.
     pub menu_open: bool,
@@ -561,6 +602,19 @@ impl CallsStatus {
         }
     }
 
+    /// Whether the VRChat friend shown as `name` can get an N4N0 call now (Enzo, 2026-12-04: Call greyed out for a friend
+    /// who does not run Orbiters - N4N0 signed in to Orbiters): `Some` only once Orbiters answered who can be called for
+    /// this linked account ([`Self::contacts_known`]), `None` while that is not known (calls not linked here, not asked
+    /// yet, a server that cannot tell), where Call stays as it was. Contacts carry no VRChat id, only the display name of
+    /// their verified link: compared as VRChat shows names, ignoring case and outer spaces.
+    pub fn callable(&self, name: &str) -> Option<bool> {
+        if !matches!(self.link, CallLink::Linked { .. }) || !self.contacts_known {
+            return None;
+        }
+        let name = name.trim().to_lowercase();
+        Some(!name.is_empty() && self.contacts.iter().any(|c| c.name.trim().to_lowercase() == name))
+    }
+
     /// The friends who can be called, as N4N0's menu lists them.
     pub fn menu_contacts(&self) -> Vec<orbiters_n4n0_core::menu::Contact> {
         self.contacts.iter().map(|c| orbiters_n4n0_core::menu::Contact { id: c.id.clone(), name: c.name.clone() }).collect()
@@ -576,5 +630,32 @@ impl CallsStatus {
                 Call::Connected { name: c.name.clone(), seconds: c.connected_at_ms.map_or(0, |at| now_ms.saturating_sub(at) / 1000), muted: c.muted }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn linked(known: bool, names: &[&str]) -> CallsStatus {
+        let contacts = names.iter().enumerate().map(|(i, n)| CallContact { id: format!("c_{i}"), name: n.to_string() }).collect();
+        CallsStatus { link: CallLink::Linked { account: "usr_1".into() }, contacts, contacts_known: known, ..Default::default() }
+    }
+
+    /// Enzo, 2026-12-04: Call is greyed out only on Orbiters' real "no" for that friend; while calls cannot tell (not linked
+    /// here, not asked yet), nothing is said and Call stays as it was.
+    #[test]
+    fn a_friend_is_callable_only_by_orbiters_answer_and_unknown_until_it_comes() {
+        assert_eq!(CallsStatus::default().callable("Nova Sample"), None, "calls not open here");
+        let signed_out = CallsStatus { link: CallLink::SignedOut, contacts_known: true, ..Default::default() };
+        assert_eq!(signed_out.callable("Nova Sample"), None);
+        assert_eq!(linked(false, &[]).callable("Nova Sample"), None, "not asked yet");
+        assert_eq!(linked(true, &["Pixel Fox", " nova sample "]).callable("Nova Sample"), Some(true), "as VRChat shows names");
+        assert_eq!(linked(true, &["Pixel Fox"]).callable("Nova Sample"), Some(false));
+        assert_eq!(linked(true, &[]).callable("Nova Sample"), Some(false), "nobody can be called: a real answer");
+        assert_eq!(linked(true, &[""]).callable(""), Some(false), "a friend without a name is never matched");
+        // An older service's status (no such field) reads as not known.
+        let old: CallsStatus = serde_json::from_value(serde_json::json!({ "link": { "state": "linked", "account": "usr_1" }, "contacts": [], "call": null, "menu_open": false, "picked": 0 })).unwrap();
+        assert_eq!(old.callable("Nova Sample"), None);
     }
 }

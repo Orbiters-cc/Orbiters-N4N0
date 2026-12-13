@@ -517,6 +517,23 @@ pub fn link(world: &str, instance: &str) -> String {
     format!("vrchat://launch?ref=orbiters.cc&id={world}:{instance}")
 }
 
+/// Whether `name` is an instance's short name as VRChat gives it (`shortName`, else `secureName`: `02u7yz8j`, `7eavhhng`):
+/// letters and digits only, so that nothing of it can become another part of a link or a command line.
+pub fn is_short_name(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// [`link`] with the instance's short name (`&shortName=`), as VRChat's website and VRCX write the link of an instance that is
+/// not public (2026-12-02: a running VRChat handed a bare link to a new Friends+ instance made through the API asked VRChat to
+/// create it again, got another one back, logged "Attempted to change instance ID for an existing instance … Bad response data"
+/// and only opened the world's page). A short name outside VRChat's own shape is left out.
+pub fn link_with(world: &str, instance: &str, short: Option<&str>) -> String {
+    match short.filter(|s| is_short_name(s)) {
+        Some(short) => format!("{}&shortName={short}", link(world, instance)),
+        None => link(world, instance),
+    }
+}
+
 /// What follows `steam.exe -applaunch 438100`: the mode, the options, then the destination's link when there is one.
 /// Desktop mode is `--no-vr`; VR mode names nothing (VRChat starts in VR with SteamVR).
 pub fn arguments(mode: LaunchMode, settings: &LaunchSettings, destination: Option<(&str, &str)>) -> Vec<String> {
@@ -559,8 +576,8 @@ pub fn arguments_on(mode: LaunchMode, settings: &LaunchSettings, window: Vec<Str
     out
 }
 
-/// The highest profile VRChat's main start is made on, whoever makes it: Home's choice, its arguments and the bridge's main
-/// session (a person keeps a few accounts). The bridge's side sessions have a range of their own (to 99: their OSC ports).
+/// The highest profile VRChat's main start is made on, whoever makes it: Home's choice, its arguments and the add-on's main
+/// session (a person keeps a few accounts). Its side sessions have a range of their own (to 99: their OSC ports).
 pub const PROFILE_MAX: u32 = 15;
 
 /// `profile` as one the main start is made on: none other is turned into another one, whose account it is not.
@@ -590,7 +607,10 @@ pub fn is_public_instance(instance: &str) -> bool {
 
 /// The instance the link in `args` goes to, as [`link`] writes it: its world and its instance.
 pub fn destination_of(args: &[String]) -> Option<(&str, &str)> {
-    args.iter().rev().find_map(|arg| arg.strip_prefix("vrchat://launch?ref=orbiters.cc&id=")?.split_once(':'))
+    args.iter().rev().find_map(|arg| {
+        let (world, rest) = arg.strip_prefix("vrchat://launch?ref=orbiters.cc&id=")?.split_once(':')?;
+        Some((world, rest.split('&').next().unwrap_or(rest)))
+    })
 }
 
 /// Where a destination would go, for [`way`].
@@ -626,7 +646,9 @@ pub fn way(private: bool, owner: Option<&str>, to: To) -> Way {
     let owner = owner.filter(|id| !id.is_empty());
     match (private, to) {
         (false, _) | (true, To::Start { several: false } | To::Running { several: false, .. }) => Way::Direct,
-        (true, To::Start { several: true }) => if owner.is_some() { Way::AfterProof } else { Way::NoOwner },
+        // Owner's rule 1 (2026-12-03): the game starts IN the place, never at home first. A place of the account `owner` goes with
+        // the start of any profile; a profile known to be another account's is said before the start (the launcher's check).
+        (true, To::Start { several: true }) => if owner.is_some() { Way::Direct } else { Way::NoOwner },
         (true, To::Running { several: true, proven }) => match (owner, proven.filter(|id| !id.is_empty())) {
             (None, _) => Way::NoOwner,
             (Some(_), None) => Way::UnknownAccount,
@@ -821,6 +843,21 @@ mod tests {
         assert_eq!(desktop_window(Some(tiny), Some(maximised)), ["-screen-width", "2560", "-screen-height", "1369", "-screen-fullscreen", "0"], "a window, not full screen");
     }
 
+    /// Batch 1202: the link into a running VRChat carries a non-public instance's short name, as VRChat's website and VRCX write
+    /// it; a short name of any other shape is left out; the destination read back from a command line is the instance alone.
+    #[test]
+    fn a_link_carries_the_short_name_when_there_is_one() {
+        let w = "wrld_00000000-0000-4000-8000-0000000000aa";
+        let i = "52503~hidden(usr_00000000-0000-4000-8000-000000000001)~region(eu)";
+        assert_eq!(link_with(w, i, Some("02u7yz8j")), format!("vrchat://launch?ref=orbiters.cc&id={w}:{i}&shortName=02u7yz8j"));
+        assert_eq!(link_with(w, i, None), link(w, i));
+        for bad in ["", "a b", "x&id=wrld_y", "x\"", "x%20", &*"a".repeat(65)] {
+            assert_eq!(link_with(w, i, Some(bad)), link(w, i), "{bad:?}");
+        }
+        let args = vec!["--no-vr".to_string(), link_with(w, i, Some("02u7yz8j"))];
+        assert_eq!(destination_of(&args), Some((w, i)));
+    }
+
     #[test]
     fn only_vrchats_own_instance_ids_pass() {
         for good in ["1", "77505~region(eu)", "12345~private(usr_00000000-0000-4000-8000-000000000001)~canRequestInvite~region(use)~nonce(0a1b2c3d-0000-4000-8000-000000000000)", "8~group(grp_00000000-0000-4000-8000-000000000001)~groupAccessType(plus)~region(jp)", "MyRoom~hidden(usr_x)"] {
@@ -878,8 +915,8 @@ mod tests {
         assert_eq!(profile_of(&args(&["VRChat.exe"])), 0);
     }
 
-    /// A private destination never goes with a start where VRChat has several profiles, and to no game that runs but its
-    /// account's own, known by its id; where it has one, it goes with the start as it always did; a public one goes anywhere.
+    /// A private destination goes with every start (owner's rule 1, 2026-12-03), and to no game that runs but its account's own,
+    /// known by its id, where VRChat has several profiles; a public one goes anywhere.
     #[test]
     fn a_private_destination_waits_for_its_account_where_there_are_several_profiles() {
         let (a, b) = (Some("usr_a"), Some("usr_b"));
@@ -889,7 +926,8 @@ mod tests {
                 assert_eq!(way(false, owner, To::Start { several }), Way::Direct);
             }
             assert_eq!(way(true, owner, To::Start { several: false }), Way::Direct, "one profile: as before there were several");
-            assert_eq!(way(true, owner, To::Start { several: true }), if owned { Way::AfterProof } else { Way::NoOwner }, "{owner:?}");
+            // Owner's rule 1 (2026-12-03): a start carries its place on any number of profiles.
+            assert_eq!(way(true, owner, To::Start { several: true }), if owned { Way::Direct } else { Way::NoOwner }, "{owner:?}");
             for proven in [None, Some(""), a, b] {
                 assert_eq!(way(false, owner, To::Running { several: true, proven }), Way::Direct);
                 assert_eq!(way(true, owner, To::Running { several: false, proven }), Way::Direct, "one profile: whatever its log says, or does not");

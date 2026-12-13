@@ -113,6 +113,14 @@ pub fn access(instance: &str) -> (InstanceAccess, String) {
     (kind, region)
 }
 
+/// The group id of a group instance (`~group(grp_…)`), if it is one.
+pub fn instance_group_id(instance: &str) -> Option<&str> {
+    instance
+        .split('~')
+        .find_map(|t| t.strip_prefix("group(").and_then(|t| t.strip_suffix(')')))
+        .filter(|g| crate::groups::is_group_id(g))
+}
+
 /// Whether VRChat's own link to `instance` takes the account `me` in without anyone being asked (REQUEST23; one rule for
 /// Where, Select, Join and the assistant, the service's and the window's): public, a group's public one, Friends+, a
 /// Friends-only one of `me` or of a friend (`friend_of`), `me`'s own invite one. Not: another's invite / invite+ (an invite
@@ -291,12 +299,15 @@ pub fn favourites(list: &Value) -> BTreeMap<String, Vec<String>> {
 }
 
 /// Rebuilds [`LauncherState::groups`] from the friends: the favourite groups (kept in their order, with their names),
-/// then in game, website, offline. Sorted as VRCNext sorts its friends list (REQUEST20 3): in the game and on the
+/// then in game, website, offline, and last the service accounts ([`crate::service_accounts`]), who are in no other. Sorted as VRCNext sorts its friends list (REQUEST20 3): in the game and on the
 /// website by status (join me, active, ask me, busy), then by name; offline by name. In a favourite group, those in
 /// game come first, then those on the website, then the others (by status and name each).
 pub fn regroup(state: &mut LauncherState, favourite_groups: &[(String, String)]) {
     let mut by_name: Vec<&Friend> = state.friends.iter().collect();
     by_name.sort_by_key(|f| f.name.to_lowercase());
+    // The service accounts (batch 1205) are in their own group only, last, by name.
+    let service: Vec<String> = by_name.iter().filter(|f| crate::service_accounts::is_service(&f.id)).map(|f| f.id.clone()).collect();
+    by_name.retain(|f| !service.contains(&f.id));
     let mut groups: Vec<FriendGroup> = favourite_groups
         .iter()
         .map(|(id, name)| FriendGroup {
@@ -321,6 +332,10 @@ pub fn regroup(state: &mut LauncherState, favourite_groups: &[(String, String)])
             members.sort_by_key(|f| status_rank(f.status));
         }
         groups.push(FriendGroup { id: id.into(), name: String::new(), kind, members: members.into_iter().map(|f| f.id.clone()).collect() });
+    }
+    // Only when one is a friend: no empty last header.
+    if !service.is_empty() {
+        groups.push(FriendGroup { id: "service".into(), name: String::new(), kind: GroupKind::Service, members: service });
     }
     state.groups = groups;
 }
@@ -366,7 +381,17 @@ pub fn invite(v: &Value) -> Option<Invite> {
         place,
         message,
         received_at: seconds(&text(v, "created_at")).unwrap_or_default(),
+        photo: vrchat_picture(&text(&details, "imageUrl")),
     })
+}
+
+/// `url` when it is a picture on VRChat's own servers (`https://api.vrchat.cloud/api/1/file/…`, `https://files.vrchat.cloud/…`,
+/// `https://assets.vrchat.com/…`): what someone else's invite carries is only ever read from there, with no other address
+/// followed.
+pub fn vrchat_picture(url: &str) -> Option<String> {
+    const HOSTS: [&str; 3] = ["https://api.vrchat.cloud/api/1/file/", "https://files.vrchat.cloud/", "https://assets.vrchat.com/"];
+    let ok = url.len() <= 512 && HOSTS.iter().any(|h| url.starts_with(h)) && !url.contains("..") && url.bytes().all(|b| b.is_ascii_graphic());
+    ok.then(|| url.to_string())
 }
 
 /// A boop from a `NotificationV2` (type `boop`), or from a v1 `Notification` of type `boop`.
@@ -385,6 +410,85 @@ pub fn boop(v: &Value) -> Option<Boop> {
     let from_name = Some(text(&data, "boopingUserDisplayName")).filter(|n| !n.is_empty()).unwrap_or_else(|| text(v, "senderUsername"));
     let at = Some(text(v, "createdAt")).filter(|s| !s.is_empty()).unwrap_or_else(|| text(v, "created_at"));
     Some(Boop { id, from_id, from_name, from_icon: picture(v, "imageUrl"), emoji, received_at: seconds(&at).unwrap_or_default() })
+}
+
+/// A group announcement from a `NotificationV2` (type `group.announcement`), or a v1 fallback.
+pub fn group_announcement(v: &Value) -> Option<GroupAnnouncement> {
+    let kind = text(v, "type");
+    if kind != "group.announcement" && kind != "groupAnnouncement" {
+        return None;
+    }
+    let id = text(v, "id");
+    if id.is_empty() || id.len() > 128 {
+        return None;
+    }
+    let data = decoded(v.get("data"));
+    let details = decoded(v.get("details"));
+    let link = text(v, "link");
+    let link_group = link.strip_prefix("group:").filter(|g| crate::groups::is_group_id(g)).map(str::to_string);
+    let sender = text(v, "senderUserId");
+    let group_id = [
+        text(&data, "groupId"),
+        text(&details, "groupId"),
+        link_group.unwrap_or_default(),
+        if crate::groups::is_group_id(&sender) { sender.clone() } else { String::new() },
+    ]
+    .into_iter()
+    .find(|g| crate::groups::is_group_id(g))
+    .unwrap_or_default();
+    let author_id = [
+        text(&data, "authorId"),
+        text(&details, "authorId"),
+        if crate::vrchat_accounts::is_user_id(&sender) { sender } else { String::new() },
+    ]
+    .into_iter()
+    .find(|u| crate::vrchat_accounts::is_user_id(u))
+    .unwrap_or_default();
+    let author_name = [text(&data, "authorName"), text(&data, "senderUsername"), text(&details, "authorName"), text(v, "senderUsername")]
+        .into_iter()
+        .find(|n| !n.is_empty())
+        .unwrap_or_default();
+    let raw_title = text(v, "title");
+    let ann_title = [text(&data, "announcementTitle"), text(&details, "announcementTitle"), raw_title.clone()]
+        .into_iter()
+        .find(|t| !t.is_empty())
+        .unwrap_or_default();
+    let group_name = [text(&data, "groupName"), text(&details, "groupName")]
+        .into_iter()
+        .find(|n| !n.is_empty())
+        .unwrap_or_else(|| {
+            // Some VRChat notification titles come as "Group Name: Announcement Title" or just the group name.
+            if let Some((left, _)) = raw_title.split_once(": ") {
+                left.trim().to_string()
+            } else {
+                raw_title.clone()
+            }
+        });
+    let group_icon = [picture(v, "imageUrl"), picture(&data, "groupIconUrl"), picture(&details, "imageUrl")]
+        .into_iter()
+        .find(|u| !u.is_empty())
+        .unwrap_or_default();
+    let raw_message = [text(v, "message"), text(&data, "text"), text(&details, "message")]
+        .into_iter()
+        .find(|m| !m.is_empty())
+        .unwrap_or_default();
+    let (group_photo, message) = match crate::groups::parse_group_photo_marker(&raw_message) {
+        Some(clean) => (true, clean),
+        None => (false, raw_message),
+    };
+    let at = Some(text(v, "createdAt")).filter(|s| !s.is_empty()).unwrap_or_else(|| text(v, "created_at"));
+    Some(GroupAnnouncement {
+        id,
+        group_id,
+        group_name,
+        group_icon,
+        title: ann_title,
+        message,
+        author_id,
+        author_name,
+        received_at: seconds(&at).unwrap_or_default(),
+        group_photo,
+    })
 }
 
 /// The boop emojis offered: a few of VRChat's default emoji ids (`DefaultEmojiID` in the spec) with a Unicode stand-in.
@@ -624,12 +728,27 @@ pub fn apply(state: &mut LauncherState, favourite_groups: &[(String, String)], m
                     state.boops.insert(0, boop);
                     out.arrived = true;
                 }
+            } else if let Some(mut ann) = group_announcement(&content) {
+                if !state.group_announcements.iter().any(|a| a.id == ann.id) {
+                    if ann.author_name.is_empty() {
+                        if let Some(f) = state.friend(&ann.author_id) {
+                            ann.author_name = f.name.clone();
+                        }
+                    }
+                    if ann.received_at == 0 {
+                        ann.received_at = now;
+                    }
+                    state.group_announcements.insert(0, ann);
+                    state.group_announcements.truncate(32);
+                    out.arrived = true;
+                }
             }
         }
         "notification-v2-delete" => {
             let ids: Vec<String> = content.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
             state.invites.retain(|i| !ids.contains(&i.id));
             state.boops.retain(|b| !ids.contains(&b.id));
+            state.group_announcements.retain(|a| !ids.contains(&a.id));
         }
         "hide-notification" | "clear-notification" => {
             // `hide-notification`'s content is the bare id; `clear-notification` clears all.
@@ -639,6 +758,7 @@ pub fn apply(state: &mut LauncherState, favourite_groups: &[(String, String)], m
             } else {
                 state.invites.retain(|i| i.id != id);
                 state.boops.retain(|b| b.id != id);
+                state.group_announcements.retain(|a| a.id != id);
             }
         }
         "user-update" | "user-location" => {

@@ -10,7 +10,7 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
-    D3D11_CREATE_DEVICE_FLAG, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
@@ -78,21 +78,18 @@ fn make_device(adapter: Option<u32>) -> Result<(ID3D11Device, ID3D11DeviceContex
     let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
     let (mut device, mut context) = (None, None);
     let driver = if chosen.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
-    // SAFETY: out parameters are valid; the adapter (if any) lives through the call.
-    unsafe {
-        D3D11CreateDevice(
-            chosen.as_ref(),
-            driver,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_FLAG(0),
-            Some(&levels),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )
+    // With video support where the driver has it: a first-person video encodes the eye's picture on this same device
+    // (`orbiters-video`'s headset target), its GPU colour conversion needing it. Without, as before.
+    let video = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    let mut made = Err(windows::core::Error::empty());
+    for flags in [video, D3D11_CREATE_DEVICE_FLAG(0)] {
+        // SAFETY: out parameters are valid; the adapter (if any) lives through the call.
+        made = unsafe { D3D11CreateDevice(chosen.as_ref(), driver, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)) };
+        if made.is_ok() {
+            break;
+        }
     }
-    .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
+    made.map_err(|e| format!("D3D11CreateDevice: {e}"))?;
     Ok((device.ok_or("no device")?, context.ok_or("no context")?)) // i18n: not shown (a graphics call named in an error detail)
 }
 
@@ -136,16 +133,38 @@ impl EyeReader {
     /// again, so a reader looking several times a second at a whole eye (live translation: 44 MB an eye on a Quest Pro)
     /// allocates nothing after its first look.
     pub fn read_pair_into(&self,source:MirrorSource,areas:[Option<[u32;4]>;2],out:&mut [EyePicture;2]) -> Result<Option<u32>,String> {
-        let before=source.frame_index();
-        let left=self.mirror(source,Eye::Left)?;
-        let right=self.mirror(source,Eye::Right)?;
-        let staged=self.stage_kept(&left,areas[0],0).and_then(|left|self.stage_kept(&right,areas[1],1).map(|right|[left,right]));
-        let after=source.frame_index();
-        let [left,right]=staged?;
-        let [a,b]=out;
-        self.finish_into(left,a)?;
-        self.finish_into(right,b)?;
-        Ok(before.filter(|_|before==after))
+        self.copy_pair_into(source, areas, out, None)
+    }
+
+    /// Also bracket completion on the GPU. A peek needs the frame that supplied both copies.
+    pub fn read_peek_into(&self, source: MirrorSource, areas: [Option<[u32; 4]>; 2], out: &mut [EyePicture; 2], copied: &mut dyn FnMut(u32) -> bool) -> Result<Option<u32>, String> {
+        self.copy_pair_into(source, areas, out, Some(copied))
+    }
+
+    fn copy_pair_into(&self, source: MirrorSource, areas: [Option<[u32; 4]>; 2], out: &mut [EyePicture; 2], copied: Option<&mut dyn FnMut(u32) -> bool>) -> Result<Option<u32>, String> {
+        let before = source.frame_index();
+        let left = self.stage_kept(&self.mirror(source, Eye::Left)?, areas[0], 0)?;
+        let right = self.stage_kept(&self.mirror(source, Eye::Right)?, areas[1], 1)?;
+        if copied.is_some() {
+            // Both copies are on one immediate context. Mapping the second waits for both,
+            // without counting the later CPU row copies against the frame interval.
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            // SAFETY: this is our readable staging texture; a successful Map is paired with Unmap.
+            unsafe { self.context.Map(&right.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.map_err(|e| format!("Map: {e}"))?; // i18n: not shown (graphics error)
+            unsafe { self.context.Unmap(&right.staging, 0) };
+        }
+        let frame = before.filter(|id| Some(*id) == source.frame_index());
+        if let Some(accept) = copied {
+            // The caller can restore its overlay as soon as the GPU copy is sealed. CPU row
+            // conversion and inspection must not extend the dip on a slower machine.
+            if !frame.is_some_and(accept) {
+                return Ok(None);
+            }
+        }
+        let [a, b] = out;
+        self.finish_into(left, a)?;
+        self.finish_into(right, b)?;
+        Ok(frame)
     }
 
     fn stage_kept(&self, raw: &*mut c_void, area: Option<[u32; 4]>, slot: usize) -> Result<QueuedEye, String> {
@@ -212,6 +231,22 @@ impl EyeReader {
         unsafe { self.context.Unmap(&staging, 0) };
         (out.width, out.height, out.from, out.whole) = (part_w, part_h, [x0, y0], whole);
         Ok(())
+    }
+
+    /// The reader's device and context: what a texture of [`EyeReader::eye_texture`] is copied and encoded with.
+    pub fn device(&self) -> (&ID3D11Device, &ID3D11DeviceContext) {
+        (&self.device, &self.context)
+    }
+
+    /// `eye`'s mirror texture itself, on the GPU, for a reader that copies it there (a first-person video): SteamVR keeps
+    /// drawing into it, so it is copied before it is used, and not kept past the reader.
+    pub fn eye_texture(&self, source: MirrorSource, eye: Eye) -> Result<ID3D11Texture2D, String> {
+        let raw = self.mirror(source, eye)?;
+        // SAFETY: SteamVR's view, kept alive by this reader's mirror streams; borrowed, never released by us.
+        let view = unsafe { ID3D11ShaderResourceView::from_raw_borrowed(&raw) }.ok_or("no mirror view")?; // i18n: not shown (a graphics call named in an error detail)
+        // SAFETY: a valid view.
+        let resource: ID3D11Resource = unsafe { view.GetResource() }.map_err(|e| format!("mirror texture: {e}"))?; // i18n: not shown (a graphics call named in an error detail)
+        resource.cast().map_err(|e| format!("mirror texture: {e}")) // i18n: not shown (a graphics call named in an error detail)
     }
 
     /// Lets go of SteamVR's mirror streams of the eyes; the device stays, and the next read asks for them again.

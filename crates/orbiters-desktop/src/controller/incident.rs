@@ -1,6 +1,6 @@
-//! VRChat on a Mac, when it hangs or will not quit (docs/vrchat-bridge.md, "Incidents"): the engine's faults that nobody can
+//! VRChat on a Mac, when it hangs or will not quit: the engine's faults that nobody can
 //! cause on demand are kept as they happen. While N4N0 runs it follows whatever VRChat session the engine runs (Home's,
-//! the bridge's, one started from a terminal): its record's frames, the engine's log and VRChat's own log. When all three
+//! the add-on's, one started from a terminal): its record's frames, the engine's log and VRChat's own log. When all three
 //! stop together while the session lives (a stall), when VRChat said it quits and the session is still there long after
 //! (a quit that does not finish), or when the engine's log says the game's graphics went, it captures once per incident,
 //! without touching the game: the session, copies of both logs before the next start replaces them, the engine's process
@@ -803,7 +803,10 @@ pub(crate) fn capture(logs: &Path, kind: Kind, followed: &Followed, look: &Look,
 /// This computer's processes, each read whole as one occupant of its number (a Mac only).
 fn processes() -> Vec<Proc> {
     #[cfg(target_os = "macos")]
-    return super::bridge_mac::processes();
+    return orbiters_core::mac_process::processes()
+        .into_iter()
+        .map(|p| Proc { pid: p.pid, ppid: p.ppid, birth: p.birth, cpu: p.cpu, rss_kb: p.rss_kb, state: p.state, exe: p.exe })
+        .collect();
     #[cfg(not(target_os = "macos"))]
     Vec::new()
 }
@@ -815,7 +818,7 @@ fn named(all: &[Proc]) -> Vec<Named> {
         .filter(helper)
         .filter_map(|p| {
             #[cfg(target_os = "macos")]
-            let started = super::bridge_mac::started_with(p.pid, p.birth);
+            let started = orbiters_core::mac_process::started_with(p.pid, p.birth);
             #[cfg(not(target_os = "macos"))]
             let started: Option<(Vec<String>, Vec<String>)> = None;
             let (args, env) = started?;
@@ -827,7 +830,7 @@ fn named(all: &[Proc]) -> Vec<Named> {
 /// When process `pid` began (a pid used again by another process is another birth); `None` when it is gone.
 fn birth_of(pid: u32) -> Option<(u64, u32)> {
     #[cfg(target_os = "macos")]
-    return super::bridge_mac::born(pid);
+    return orbiters_core::mac_process::born(pid);
     #[cfg(not(target_os = "macos"))]
     {
         let _ = pid;
@@ -838,7 +841,7 @@ fn birth_of(pid: u32) -> Option<(u64, u32)> {
 /// The executable of process `pid` now; `None` when it is gone.
 fn exe_of(pid: u32) -> Option<String> {
     #[cfg(target_os = "macos")]
-    return super::bridge_mac::executable(pid);
+    return orbiters_core::mac_process::executable(pid);
     #[cfg(not(target_os = "macos"))]
     {
         let _ = pid;
@@ -1083,7 +1086,7 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
         };
         // Which process it is, is its number and its birth together: a record that does not say both names none.
         let (Some(launcher), Some(birth)) = (record.game, record.game_birth) else { continue };
-        let alive = super::bridge_mac::born(launcher) == Some(birth);
+        let alive = orbiters_core::mac_process::born(launcher) == Some(birth);
         if current.as_ref().is_none_or(|(f, ..)| f.session != record.id || f.launcher != launcher || f.birth != birth) {
             let engine_log = orbiters_core::obelisk::engine_log(&home);
             let followed = Followed { session: record.id.clone(), launcher, birth, engine_log, arguments: None, engine: None, vrchat: None, ring: None };
@@ -1093,10 +1096,10 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
         let Some((followed, detector, engine_lines, vrchat_lines, picture)) = current.as_mut() else { continue };
         // What it starts the game with, once the helper has become the launcher.
         if followed.arguments.is_none() && followed.vrchat.is_none() {
-            followed.arguments = super::bridge_mac::started_with(launcher, birth).and_then(|(command, _)| game_arguments(&command));
+            followed.arguments = orbiters_core::mac_process::started_with(launcher, birth).and_then(|(command, _)| game_arguments(&command));
         }
         // Held once found to be this launch's (the engine's log is a new file each start; VRChat's begins a while after).
-        followed.associate(&orbiters_core::obelisk::vrchat_log_dir(&library), &|| super::bridge_mac::born(launcher) == Some(birth) && pointer(&library).as_deref() == Some(&*id));
+        followed.associate(&orbiters_core::obelisk::vrchat_log_dir(&library), &|| orbiters_core::mac_process::born(launcher) == Some(birth) && pointer(&library).as_deref() == Some(&*id));
         // Held past its game's end, for how it ended (a quit or a crash: `obelisk_cli::early_end`).
         hold_for_its_end(followed);
         // Who plays, from this launch's own log only: an account is never read from a log that is not proven to be its own.
@@ -1129,7 +1132,7 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
         // Once VRChat said it quits, it stays quitting.
         look.quitting |= detector.quit_at.is_some();
         // A log its supervisor does not write (it is gone, or could not set it up) says nothing of frames, read or not.
-        let written = !record.log_failed && record.supervisor.is_none_or(|(pid, birth)| super::bridge_mac::born(pid) == Some(birth));
+        let written = !record.log_failed && record.supervisor.is_none_or(|(pid, birth)| orbiters_core::mac_process::born(pid) == Some(birth));
         let graphics = graphics.filter(|_| written);
         // Its picture: one decision, for Home (the restart it offers), the bridge and this capture (R1: only a confirmed loss
         // of this very session is ever acted on).
@@ -1433,7 +1436,7 @@ mod tests {
         let followed = Followed {
             session: "f16d947e-7d8f-4331-8731-bede005d29fe".into(),
             launcher: launcher.id(),
-            birth: super::super::bridge_mac::born(launcher.id()).unwrap(),
+            birth: orbiters_core::mac_process::born(launcher.id()).unwrap(),
             engine: Some(std::fs::File::open(&engine_log).unwrap()),
             engine_log: engine_log.clone(),
             arguments: None,

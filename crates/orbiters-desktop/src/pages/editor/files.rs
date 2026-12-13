@@ -475,6 +475,37 @@ pub fn save_view(session: &Path, img: &Rgba8) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// Saves a still frame from a recorded video into VRChat's pictures folder (the month folder of when the video was
+/// taken), carrying the video's world and timestamp XMP so Photos & captures lists it beside the video.
+pub fn save_video_frame(world_id: &str, world_name: &str, taken_unix: u64, img: &Rgba8) -> anyhow::Result<PathBuf> {
+    let now = time::OffsetDateTime::now_utc();
+    let taken = time::OffsetDateTime::from_unix_timestamp(taken_unix as i64)
+        .ok()
+        .filter(|_| taken_unix > 0)
+        .unwrap_or(now);
+    let local = time::UtcOffset::current_local_offset().map(|o| now.to_offset(o)).unwrap_or(now);
+    let dir = pictures_folder().join(format!("{:04}-{:02}", taken.year(), taken.month() as u8));
+    std::fs::create_dir_all(&dir)?;
+    let stamp = format!(
+        "{:04}-{:02}-{:02} {:02}-{:02}-{:02}",
+        local.year(),
+        local.month() as u8,
+        local.day(),
+        local.hour(),
+        local.minute(),
+        local.second()
+    );
+    let path = (1..)
+        .map(|n| dir.join(if n == 1 { format!("Orbiters video frame {stamp}.png") } else { format!("Orbiters video frame {stamp} {n}.png") }))
+        .find(|p| !p.exists())
+        .expect("a free name");
+    let wid = Some(world_id).filter(|id| id.starts_with("wrld_"));
+    let wname = Some(world_name).filter(|n| !n.trim().is_empty());
+    let xmp = xmp_for(wid, wname, taken);
+    write_png(&path, img, Some(&xmp))?;
+    Ok(path)
+}
+
 /// Saves the edit of the copy `png` beside it.
 pub fn write_sidecar(png: &Path, saved: &Saved) -> anyhow::Result<()> {
     orbiters_core::write_atomic(&sidecar(png), &serde_json::to_vec_pretty(saved)?)?;

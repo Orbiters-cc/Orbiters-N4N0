@@ -35,7 +35,7 @@ const RELOWER_EVERY: Duration = Duration::from_secs(5);
 /// What the service keeps of the booster.
 #[derive(Default)]
 pub(crate) struct Hub {
-    /// 3D pictures wait for VRChat: held beside `bridge_holds_reconstructions`, never written to a setting, so nothing is left
+    /// 3D pictures wait for VRChat: held beside `reconstructions_held_until`, never written to a setting, so nothing is left
     /// to restore.
     holds_reconstructions: AtomicBool,
     /// Preparing shares waits while VRChat has the scene.

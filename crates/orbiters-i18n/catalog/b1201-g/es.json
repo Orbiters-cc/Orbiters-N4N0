@@ -1,0 +1,13 @@
+{
+  "Take your pose and hold it until the camera stops.": "Ponte en pose y mantenla hasta que la cámara se detenga.",
+  "Hold your pose: the camera is flying around you.": "Mantén la pose: la cámara vuela a tu alrededor.",
+  "3D picture saved, but you moved {cm} cm": "Foto 3D guardada, pero te moviste {cm} cm",
+  "3D picture saved, but you moved": "Foto 3D guardada, pero te moviste",
+  "You may look blurred in it. To take it again, press 3D of people again.": "Puede que salgas borroso. Para repetirla, vuelve a pulsar Personas en 3D.",
+  "timer\u0004Off": "Ninguno",
+  "Hold still": "No te muevas",
+  "3D pictures start at once": "Las fotos 3D empiezan al instante",
+  "3D pictures start after {seconds} s": "Las fotos 3D empiezan tras {seconds} s",
+  "Press for no timer.": "Pulsa para quitar el temporizador.",
+  "Press for {seconds} s: time to take a pose before the camera flies.": "Pulsa para {seconds} s: tiempo para ponerte en pose antes de que la cámara vuele."
+}

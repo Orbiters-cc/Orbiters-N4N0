@@ -123,6 +123,52 @@ fn discovery_lists_every_qualifying_group_and_tells_failure_from_zero() {
     assert_eq!(ask(&c, Request::Discover), Reply::Failed(Failure::Api(GroupFailure::Unavailable)), "a failure, not zero");
 }
 
+/// Batch 1214 groups-load: Home's list said "Sign in to VRChat first" after a minute while signed in. A list read that waits
+/// past [`LIST_WAIT`] for the VRChat client (busy with another read) gives "no answer in time", soon, and sends nothing; once
+/// the client is free it is read.
+#[test]
+fn a_busy_client_is_no_answer_in_time_never_signed_out() {
+    let (c, sent) = ctl(vec![ok(json!({})), ok(json!([]))]);
+    let (api, token) = c.vrchat_identity().expect("signed in to Orbiters");
+    let client = c.vrchat_client_for(&api, &token).expect("the session's client");
+    let (busy, free) = (Arc::new(std::sync::Barrier::new(2)), Arc::new(std::sync::Barrier::new(2)));
+    let holder = {
+        let (client, busy, free) = (client.clone(), busy.clone(), free.clone());
+        std::thread::spawn(move || {
+            let held = client.locked();
+            busy.wait();
+            free.wait();
+            drop(held);
+        })
+    };
+    busy.wait();
+    let started = std::time::Instant::now();
+    assert_eq!(ask(&c, Request::Discover), Reply::Failed(Failure::TimedOut), "not \"signed out\"");
+    assert!(started.elapsed() < LIST_WAIT * 4, "given up at the list's wait, not a minute");
+    assert!(sent.lock().unwrap().is_empty(), "nothing went while it waited");
+    free.wait();
+    holder.join().unwrap();
+    assert_eq!(ask(&c, Request::Discover), Reply::Discovered(vec![]), "read once the client is free");
+}
+
+/// Batch 1214 groups-load: each way a read can fail is named for what it is; only a session not there is "signed out".
+#[test]
+fn a_read_s_failure_is_named_for_its_cause() {
+    use orbiters_core::vrchat_api::Error;
+    assert_eq!(read_failure(None, None, true), None);
+    assert_eq!(read_failure(Some(&Error::DeadlineExceeded), None, true), Some(Failure::TimedOut));
+    assert_eq!(read_failure(Some(&Error::Unauthorized), None, true), Some(Failure::SignedOut));
+    assert_eq!(read_failure(Some(&Error::Disabled), None, false), Some(Failure::AccountChanged));
+    assert_eq!(read_failure(Some(&Error::Disabled), None, true), Some(Failure::TimedOut), "the account is the same: its time ran out");
+    assert_eq!(read_failure(Some(&Error::RateLimited(Duration::from_secs(7))), None, true), Some(Failure::Api(GroupFailure::RateLimited(7))));
+    assert_eq!(read_failure(Some(&Error::Unavailable), None, true), Some(Failure::Api(GroupFailure::Unavailable)));
+    assert_eq!(read_failure(Some(&Error::InvalidResponse), None, true), Some(Failure::Api(GroupFailure::BadAnswer)));
+    assert_eq!(read_failure(None, Some(GroupFailure::Disabled), true), Some(Failure::TimedOut));
+    assert_eq!(read_failure(None, Some(GroupFailure::Disabled), false), Some(Failure::Api(GroupFailure::Disabled)));
+    assert_eq!(read_failure(None, Some(GroupFailure::SignedOut), true), Some(Failure::Api(GroupFailure::SignedOut)));
+    assert_eq!(read_failure(None, Some(GroupFailure::Forbidden), true), Some(Failure::Api(GroupFailure::Forbidden)));
+}
+
 /// B3 and r21: a cached account while connecting grants nothing, and nothing is asked.
 #[test]
 fn connecting_grants_nothing() {

@@ -12,7 +12,8 @@ use crate::controller::vrchat_data::Scope;
 use crate::controller::vrchat_login::Presence;
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
 use orbiters_core::community::Card;
-use orbiters_core::event_sources::{self as es, Kind, Listed, SiteError, VrcSearch};
+use orbiters_core::event_sources::{self as es, Kind, Listed};
+use orbiters_core::vrc_search::Why;
 use orbiters_core::group_events::{CalendarEvent, Feed, Month};
 use orbiters_core::locks::Locked as _;
 use orbiters_i18n::{mark, tr, tr_n};
@@ -56,7 +57,7 @@ pub struct Sources {
     /// Whom, which lists and when (egui's clock) VRChat was last asked for.
     vrchat_for: Option<(Scope, Vec<Feed>, f64)>,
     vrchat_events: Vec<(Feed, Vec<CalendarEvent>)>,
-    site: Job<Result<Vec<Listed>, SiteError>>,
+    site: Job<Result<Vec<Listed>, Why>>,
     site_at: Option<f64>,
     site_events: Vec<Listed>,
     said: HashMap<Kind, Said>,
@@ -121,10 +122,15 @@ impl Sources {
         // VRC Search.
         if !off.contains(&Kind::VrcSearch) && !self.site.running() && (force || self.site_at.is_none_or(|at| now - at > SITE_AGAIN)) {
             self.site_at = Some(now);
-            let tz = offset_text(super::offset());
-            self.site = Job::spawn(ctx, move || {
-                let mut s = VrcSearch::shared().locked();
-                s.read(&tz, std::time::Instant::now())
+            // Through Orbiters, which reads VRC Search once for every app (its limit is the whole app's), as the member signed in.
+            let server = if cx.snap.settings.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
+            let member = crate::member::reading(server);
+            self.site = Job::spawn(ctx, move || match member {
+                Some(m) => {
+                    let (api, token) = m.api();
+                    api.vrc_search_events(&token).map_err(|e| Why::of(&e))
+                }
+                None => Err(Why::SignIn),
             });
         }
     }
@@ -158,11 +164,16 @@ impl Sources {
                     self.site_events = items;
                     self.said.insert(Kind::VrcSearch, Said::Ready);
                 }
-                Err(SiteError::TermsChanged(date)) => {
-                    self.site_events.clear();
-                    self.said.insert(Kind::VrcSearch, Said::Paused(tr!("VRC Search changed its terms on {date}: paused until Orbiters has read them", date = date)));
+                Err(why) => {
+                    if why == Why::Paused || why == Why::Off || why == Why::SignIn {
+                        self.site_events.clear();
+                    }
+                    if let Why::Busy(secs) = why {
+                        // Asked again once VRC Search has room (what was read stays meanwhile).
+                        self.site_at = self.site_at.map(|at| at - SITE_AGAIN + secs as f64);
+                    }
+                    self.said.insert(Kind::VrcSearch, why_said(&why));
                 }
-                Err(e) => drop(self.said.insert(Kind::VrcSearch, Said::Failed(site_error_text(&e)))),
             }
         }
         changed
@@ -272,19 +283,14 @@ fn read_vrchat(ask: &dyn Fn(Request) -> Reply, feeds: &[Feed], now: i64) -> Vrch
         .collect()
 }
 
-/// This computer's offset as VRC Search takes it (`+01:00`).
-fn offset_text(o: time::UtcOffset) -> String {
-    let (h, m, _) = o.as_hms();
-    format!("{}{:02}:{:02}", if o.is_negative() { '-' } else { '+' }, h.unsigned_abs(), m.unsigned_abs())
-}
-
-fn site_error_text(e: &SiteError) -> String {
-    match e {
-        SiteError::Unreachable(why) => tr!("could not be reached: {why}", why = why),
-        SiteError::Refused(status) => tr!("refused the request ({status})", status = status),
-        SiteError::RateLimited => tr("asked us to wait: it will be asked again later").into(),
-        SiteError::TermsChanged(date) => tr!("changed its terms on {date}", date = date),
-        SiteError::BadAnswer => tr("gave an answer that could not be read").into(),
+/// What the filter row says of VRC Search when Orbiters could not give its events.
+fn why_said(why: &Why) -> Said {
+    match why {
+        Why::Off => Said::Paused(tr("Orbiters' server doesn't offer VRC Search yet.").into()),
+        Why::SignIn => Said::Failed(tr("Sign in to Orbiters to see VRC Search's events.").into()),
+        Why::Busy(_) => Said::Failed(tr("VRC Search is busy for everyone right now: asked again in a minute.").into()),
+        Why::Paused => Said::Paused(tr("VRC Search changed its terms: paused until Orbiters has read them.").into()),
+        Why::Unreachable(w) => Said::Failed(tr!("could not be reached: {why}", why = w)),
     }
 }
 
@@ -558,9 +564,9 @@ mod tests {
     }
 
     #[test]
-    fn offsets_and_badges_read_as_people_say_them() {
-        assert_eq!(offset_text(time::UtcOffset::from_hms(1, 0, 0).unwrap()), "+01:00");
-        assert_eq!(offset_text(time::UtcOffset::from_hms(-9, -30, 0).unwrap()), "-09:30");
+    fn reasons_and_badges_read_as_people_say_them() {
+        assert_eq!(why_said(&Why::Off), Said::Paused(tr("Orbiters' server doesn't offer VRC Search yet.").into()));
+        assert!(matches!(why_said(&Why::Busy(60)), Said::Failed(_)) && matches!(why_said(&Why::Paused), Said::Paused(_)));
         let mut l = Listed::default();
         l.sources = vec![es::Source { kind: Kind::Orbiters, ..Default::default() }, es::Source { kind: Kind::MyGroups, ..Default::default() }, es::Source { kind: Kind::Featured, ..Default::default() }, es::Source { kind: Kind::VrcSearch, ..Default::default() }];
         assert_eq!(badge(&l), "Orbiters · VRChat · VRC Search");

@@ -139,7 +139,7 @@ pub fn frame_interval(mtm: MainThreadMarker, game: &Game) -> std::time::Duration
 }
 
 fn to_appkit(x: f64, y: f64, w: f64, h: f64) -> NSRect {
-    let high = crate::bridge::mac::main_display_height();
+    let high = orbiters_core::mac_windows::main_display_height();
     NSRect::new(NSPoint::new(x, high - y - h), NSSize::new(w, h))
 }
 
@@ -451,13 +451,14 @@ pub struct Arrow {
     look: Option<([u8; 3], u32)>,
 }
 
-/// Its picture's side, in points.
-const ARROW: f64 = 24.0;
+/// Its picture's side, in points (matching VRChat's on-screen cursor size).
+const ARROW: f64 = 32.0;
 
 impl Arrow {
     pub fn show(&mut self, mtm: MainThreadMarker, game: &Game, at: Pos2, level: isize) {
         let accent = super::super::panels::look::accent();
         let px = (ARROW * game.scale).round() as u32;
+        let scale = px as f32 / super::super::desk_shared::arrow::BOX;
         let look = Some(([accent.r(), accent.g(), accent.b()], px));
         if self.look != look {
             self.look = look;
@@ -465,10 +466,10 @@ impl Arrow {
         }
         let window = self.window.get_or_insert_with(|| {
             let mut w = PanelWindow::new(mtm, [px, px], game.scale);
-            w.picture(&super::super::desk_shared::arrow::picture(px, px as f32 / ARROW as f32, accent), [0, 0, px, px]);
+            w.picture(&super::super::desk_shared::arrow::picture(px, scale, accent), [0, 0, px, px]);
             w
         });
-        let tip = super::super::desk_shared::arrow::TIP.to_vec2() * (px as f32 / ARROW as f32);
+        let tip = super::super::desk_shared::arrow::TIP.to_vec2() * scale;
         let spot = at - tip;
         if window.place(game, [spot.x.round() as i32, spot.y.round() as i32], 255, false) {
             // Above every part's level, and not moved in the order while it shows.
@@ -672,7 +673,7 @@ mod tests {
 
     #[test]
     fn ours_are_one_above_the_game_in_front_and_with_it_behind_another_app() {
-        let window = |layer| crate::bridge::mac::MacWindow { id: 1, owner: 2, x: 0.0, y: 0.0, width: 1470.0, height: 956.0, layer, on_screen: true, alpha: None };
+        let window = |layer| orbiters_core::mac_windows::MacWindow { id: 1, owner: 2, x: 0.0, y: 0.0, width: 1470.0, height: 956.0, layer, on_screen: true, alpha: None };
         let game = |layer| Game::of(window(layer), 2.0, Some((0.0, 0.0, 1470.0, 956.0)));
         assert_eq!(level(&game(25), true), 26, "full screen, over the menu bar's level");
         assert_eq!(level(&game(0), true), 1, "in a window");

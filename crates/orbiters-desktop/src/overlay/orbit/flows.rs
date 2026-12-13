@@ -19,7 +19,14 @@ struct Person {
     /// under a modern one's press, which then missed its tile (two of these failed so beside the hole's retro runs). In tests the look is now each thread's
     /// (`panels::look::chosen`), which also keeps it from the tests that never took this lock (VR1115 flaky); the lock stays for what else these share.
     _alone: std::sync::MutexGuard<'static, ()>,
+    /// The time of this person's turns when they keep their own ([`Person::on_a_clock`]).
+    at: Option<Instant>,
+    /// The size of the sheet's page and head, as Settings' "Size of All tools" makes it in a headset ([`sized`]): 1, as they are.
+    sheet_size: f32,
 }
+
+/// A turn on a person's own clock: a frame of a Mac's display (120 a second), as its loop has them while a list moves.
+const CLOCKED_TURN: Duration = Duration::from_millis(8);
 
 /// Turns of 11 ms the springs get to rest once everything they show is in: 22 s of their time, many times what any part takes.
 const AT_REST_TURNS: usize = 2000;
@@ -251,12 +258,105 @@ fn two_let_goes_before_a_turn_are_two_actions() {
     assert_eq!(runs, 2, "{:?}", heard.said());
 }
 
+/// Enzo, batch 1205: Public Avatars' pictures showed at once in the window and slowly, or never, in the headset's menu. Pictures the window
+/// already keeps on this computer (its avatars' picture folder) are on the overlay's page within a few turns of its opening, the list's and
+/// the picked avatar's alike, whether the page is painted on the overlay's own thread (the desktop's) or by its page worker (the headset's),
+/// and it is measured: how many turns and how long until every tile in view has its picture.
+#[test]
+fn public_avatars_kept_pictures_show_in_the_headset_as_in_the_window() {
+    for worker in [true, false] {
+        let (turns, took) = public_avatars_pictures_shown(worker);
+        println!("public avatars, {}: every kept picture shown after {turns} turns, {took:?}", if worker { "page worker (headset)" } else { "on the overlay's thread (desktop)" });
+        assert!(turns <= 30, "{turns} turns of the overlay's loop for pictures kept on this computer (page worker {worker})");
+    }
+}
+
+/// Turns, and the time, until every Public Avatars tile in view and the picked avatar have their kept pictures on the painted page.
+fn public_avatars_pictures_shown(worker: bool) -> (usize, Duration) {
+    use crate::public_avatars::{Kind, Load, Section, Staged};
+    use crate::worlds::{Look as Slot, Picture};
+    let mut person = Person::new();
+    person.panels.stage.async_pages = worker;
+    let png = {
+        let img = image::RgbaImage::from_fn(256, 192, |x, y| image::Rgba([(x % 200) as u8, (y % 180) as u8, 90, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let mut avatars = crate::public_avatars::sample(&["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"], 500);
+    for a in &mut avatars {
+        a.thumbnail = format!("https://api.vrchat.cloud/api/1/image/file_{}/1/256", &a.id[5..]);
+        let file = crate::worlds::avatar_file_for_test(&a.id, &a.thumbnail);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, &png).unwrap();
+    }
+    let first = avatars[0].id.clone();
+    let featured = Section { kind: Kind::Featured, avatars, load: Load::Ready { more: false }, note: None };
+    person.panels.avatars.stand_in(Staged { featured: Some(featured), selected: Some((first, crate::public_avatars::Checked::Unknown)), ..Staged::default() });
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::All);
+    person.turns(2);
+    let began = Instant::now();
+    person.press(Action::PublicAvatars);
+    let mut turns = 0usize;
+    // The tiles in view and the picked one: whether the page was painted with their pictures (the worker's last page), or, painted on the
+    // overlay's thread, whether their pictures are textures the page drew.
+    let state = |p: &Person| -> (usize, usize, bool, String) {
+        let facts = super::panels::public_avatars_sheet::facts(&p.panels.avatars, &p.snap, false, p.panels.stage.host.menu.layout);
+        let shown = super::panels::public_avatars_sheet::shown(&facts, p.panels.facts.gallery_scroll);
+        let scope = facts.scope.clone().expect("a scope");
+        let slot = |id: &str, url: &str| p.panels.avatar_pictures.as_ref().map_or(Slot::NotAsked, |s| s.look(&Picture::Avatar { scope: scope.clone(), avatar_id: id.into(), url: url.into() }));
+        let ready = |id: &str, url: &str| matches!(slot(id, url), Slot::Ready(_));
+        let painted = p.panels.stage.cache.iter().rev().find(|f| f.sheet == Sheet::PublicAvatars).map(|f| f.facts.public_avatars.clone());
+        let (with, picked) = match (&painted, worker) {
+            (Some(f), true) => (shown.iter().filter(|i| f.tiles.get(**i).is_some_and(|t| t.picture.is_some())).count(), f.selected.as_ref().is_some_and(|s| s.2.is_some())),
+            (None, true) => (0, false),
+            (_, false) => (
+                shown.iter().filter(|i| facts.tiles.get(**i).is_some_and(|t| ready(&t.avatar.id, &t.avatar.thumbnail))).count(),
+                facts.selected.as_ref().is_some_and(|(a, _, _)| ready(&a.id, &a.thumbnail)),
+            ),
+        };
+        let slots: Vec<String> = shown.iter().filter_map(|i| facts.tiles.get(*i)).map(|t| match slot(&t.avatar.id, &t.avatar.thumbnail) { Slot::NotAsked => "-", Slot::Loading => "L", Slot::Ready(_) => "R", Slot::Missing => "M" }.to_string()).collect();
+        (shown.len(), with, picked, format!("slots {}, painted pages {:?}", slots.join(""), p.panels.stage.cache.iter().map(|f| f.sheet).collect::<Vec<_>>()))
+    };
+    loop {
+        let (shown, with, picked, how) = state(&person);
+        if shown > 0 && with == shown && picked {
+            break;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "page worker {worker}: after {turns} turns ({:?}): {with} of {shown} tiles with their pictures, the picked one's {picked}; open {:?}; {how}",
+            began.elapsed(),
+            person.panels.facts.sheet,
+        );
+        std::thread::sleep(Duration::from_millis(11));
+        person.turn();
+        turns += 1;
+    }
+    (turns, began.elapsed())
+}
+
 impl Person {
     fn new() -> Self {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let panels = Panels::new(Arc::new(crate::screenshot::Still), 2.0, true);
         let snap = Arc::new(crate::screenshot::idle_snapshot(&Settings::default(), &[]));
-        Self { panels, snap, around: None, library: 0, _alone: alone }
+        Self { panels, snap, around: None, library: 0, _alone: alone, at: None, sheet_size: 1.0 }
+    }
+
+    /// From now on this person's turns keep a time of their own, each [`CLOCKED_TURN`] after the last, its springs moved as far, and what waits on time in a
+    /// turn (a gesture whose end never came, a list's spring home, the speed a list is thrown at) is judged on it, the same whatever else the machine is doing:
+    /// on wall time, a stretch test's turns slowed past its second under the release gate's load, even run alone, and failed it four times in two days.
+    fn on_a_clock(&mut self) {
+        self.at = Some(Instant::now());
+        self.panels.turn_at = self.at;
+    }
+
+    /// Now: on this person's own clock when they keep one.
+    fn now(&self) -> Instant {
+        self.at.unwrap_or_else(Instant::now)
     }
 
     /// A person whose presses reach a backend that keeps what it was asked: N4N0's commands and sign-ins.
@@ -267,9 +367,19 @@ impl Person {
         (person, heard)
     }
 
-    /// One turn of the overlay's loop, as `vr.rs` takes it.
+    /// One turn of the overlay's loop, as `vr.rs` takes it; on this person's own clock, a [`CLOCKED_TURN`] after the last, when they keep one.
     fn turn(&mut self) {
-        turn_of(&mut self.panels, &self.snap, self.around, self.library);
+        let Some(at) = self.at.as_mut() else {
+            turn_sized(&mut self.panels, &self.snap, self.around, self.library, 0.011, self.sheet_size);
+            return;
+        };
+        *at += CLOCKED_TURN;
+        let at = *at;
+        self.panels.turn_at = Some(at);
+        if let Some(worlds) = self.panels.stage.worlds.as_mut() {
+            worlds.clock_for_test(at);
+        }
+        turn_sized(&mut self.panels, &self.snap, self.around, self.library, CLOCKED_TURN.as_secs_f32(), self.sheet_size);
     }
 
     /// A person whose computer plays the menus' sample song, with its picture, whatever this computer plays: for what compares pictures.
@@ -361,8 +471,11 @@ impl Person {
             self.turn();
             return out;
         }
+        // Out of All tools with Ask N4N0's tile (Enzo, 2026-12-02): the switch is on N4N0's conversation in Social, which All tools' live tile opens.
         if action == Action::AssistantSwitch && self.find(action).is_none() && self.find(Action::All).is_some() {
             self.press(Action::All);
+            self.turns(2);
+            self.press(Action::Social);
             self.turns(2);
         }
         if self.panels.stage.async_pages { self.turns_until("the displayed control", |p| p.find(action).is_some()); }
@@ -406,6 +519,7 @@ fn saved_looks_with_real_looks_answers() {
             note: None,
             saving: false,
             avatars: vec![],
+            locomotion: None,
         };
         person.snap = Arc::new(snap);
         person.around = Some(Around::QuickMenu);
@@ -485,17 +599,37 @@ fn saved_looks_with_real_looks_answers() {
 
 /// One turn of the overlay's loop on `panels`, as `vr.rs` takes it. Gives what was handed to the platform: each part and how much of its picture.
 fn turn_of(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library: u64) -> Vec<(Zone, [u32; 2], [u32; 4])> {
+    turn_by(panels, snap, around, library, 0.011)
+}
+
+/// [`turn_of`], its springs moved `dt` seconds on.
+fn turn_by(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library: u64, dt: f32) -> Vec<(Zone, [u32; 2], [u32; 4])> {
+    turn_sized(panels, snap, around, library, dt, 1.0)
+}
+
+/// A sheet's page or head (`Zone::Takeover`, `Zone::SheetBack`) at `size` times its size, about the page's foot's middle as `vr::sheet_place_at` makes them.
+fn sized(zone: Zone, size: f32) -> Placed {
+    let mut placed = zones::in_units(zone);
+    if size != 1.0 {
+        let anchor = zones::in_units(Zone::Takeover).rect.center_bottom();
+        placed.rect = egui::Rect::from_min_max(anchor + (placed.rect.min - anchor) * size, anchor + (placed.rect.max - anchor) * size);
+    }
+    placed
+}
+
+/// [`turn_by`] with the sheet at `size` times its size ([`sized`]).
+fn turn_sized(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library: u64, dt: f32, size: f32) -> Vec<(Zone, [u32; 2], [u32; 4])> {
     let mut places: Vec<Placed> = around.map_or_else(Vec::new, |m| Zone::around(m).iter().map(|z| zones::in_units(*z)).collect());
     panels.way_back(around, &mut places);
-    panels.takeover_place = Some(zones::in_units(Zone::Takeover));
-    panels.back_place = Some(zones::in_units(Zone::SheetBack));
+    panels.takeover_place = Some(sized(Zone::Takeover, size));
+    panels.back_place = Some(sized(Zone::SheetBack, size));
     panels.set_open(around, places, snap);
     panels.serve_menu(snap);
     panels.follow(snap, library);
     panels.serve_assistant(snap);
     panels.serve_avatar_gun(snap);
     panels.menu_turn(snap);
-    panels.step_springs(0.011);
+    panels.step_springs(dt);
     let mut handed = Vec::new();
     panels.paint(snap, |panel, changed| handed.push((panel.zone, panel.px, changed)));
     handed
@@ -705,18 +839,29 @@ fn a_kept_part_is_a_level_or_two_off_a_new_one_at_most_and_not_at_all_with_its_i
         }
         assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
         let (mut off, mut most, mut pixels) = (0usize, 0u8, 0usize);
+        // Which parts are off, and where on them: what a failure is found by.
+        let mut parts_off = Vec::new();
         for (kept, new) in person.panels.all().zip(fresh.all()) {
             assert_eq!((kept.zone, kept.px, kept.painted, kept.shown), (new.zone, new.px, new.painted, new.shown));
-            for (a, b) in kept.pixels().iter().zip(new.pixels()) {
+            let (mut here, mut within) = (0usize, [u32::MAX, u32::MAX, 0, 0]);
+            for (i, (a, b)) in kept.pixels().iter().zip(new.pixels()).enumerate() {
                 let apart = a.abs_diff(*b);
                 off += (apart > 0) as usize;
                 most = most.max(apart);
+                if apart > 0 {
+                    let (x, y) = ((i / 4) as u32 % kept.px[0], (i / 4) as u32 / kept.px[0]);
+                    here += 1;
+                    within = [within[0].min(x), within[1].min(y), within[2].max(x), within[3].max(y)];
+                }
+            }
+            if here > 0 {
+                parts_off.push(format!("{:?} ({} x {}): {here} bytes within {within:?}", kept.zone, kept.px[0], kept.px[1]));
             }
             pixels += kept.pixels().len();
         }
-        println!("interface anew {anew}: {off} of {pixels} bytes of the pictures differ, by {most} of 255 at most");
+        println!("interface anew {anew}: {off} of {pixels} bytes of the pictures differ, by {most} of 255 at most: {parts_off:?}");
         if anew {
-            assert_eq!((off, most), (0, 0), "made anew, every pixel is a new part's");
+            assert_eq!((off, most), (0, 0), "made anew, every pixel is a new part's: {parts_off:?}");
         } else {
             assert!(most <= 3, "kept, a letter's edge is {most} of 255 off a new part's");
             assert!(off * 500 <= pixels, "and {off} of {pixels} bytes are off at all");
@@ -833,7 +978,7 @@ fn the_song_s_picture_arriving_paints_all_tools_again() {
 }
 
 /// The parts kept are bounded: one for a zone, those in use not among them, a part of another size made anew in its zone's place, all of them let go after
-/// [`super::RESTS_FOR`], and the ones kept longest first when they hold too much.
+/// [`super::RESTS_FOR`] ([`super::RESTS_FOR_BEST`] with Best look), and the ones kept longest first when they hold too much.
 #[test]
 fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     let mut person = Person::with_a_song();
@@ -843,8 +988,8 @@ fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     assert_eq!(person.panels.resting().0, 0, "nothing closed yet");
     person.around = None;
     person.turns(2);
-    // Its Stop is there only while a recording runs.
-    let quick_menu = Zone::around(Around::QuickMenu).iter().filter(|z| !z.only_while_needed()).count();
+    // Its Stop is there only while a recording runs; Quit everything always in a headset (batch 1214), never on a screen.
+    let quick_menu = Zone::around(Around::QuickMenu).iter().filter(|z| !z.only_while_needed() || person.panels.needed(**z)).count();
     assert_eq!(person.panels.resting().0, quick_menu);
     // Opened and closed again: the same ones, not more.
     person.around = Some(Around::QuickMenu);
@@ -859,7 +1004,7 @@ fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     person.turns(3);
     person.around = None;
     person.turns(2);
-    let both = quick_menu + Zone::around(Around::Wheel).iter().filter(|z| !z.only_while_needed()).count();
+    let both = quick_menu + Zone::around(Around::Wheel).iter().filter(|z| !z.only_while_needed() || person.panels.needed(**z)).count();
     assert_eq!(person.panels.resting().0, both);
     // A part asked for at another size (the game's window resized on a desktop) is made anew, and the one kept for its zone goes.
     let mut larger = zones::in_units(Zone::WingWorlds);
@@ -881,8 +1026,13 @@ fn the_parts_kept_are_one_a_zone_and_are_let_go() {
     assert!(kept < both && held <= bytes / 2, "{kept} parts, {held} of {bytes} bytes");
     assert_eq!(person.panels.rested.last().map(|r| r.panel.zone), newest, "the newest stays");
     // And after a while with no opening, all of them.
-    person.panels.let_go(now + super::RESTS_FOR - Duration::from_secs(60));
+    person.panels.let_go(now + super::RESTS_FOR / 2);
     assert_eq!(person.panels.resting().0, kept, "not yet");
+    // Best look keeps them longer (it spends memory on looks).
+    super::ground::set_best(true);
+    person.panels.let_go(Instant::now() + super::RESTS_FOR + Duration::from_secs(1));
+    assert_eq!(person.panels.resting().0, kept, "kept longer with Best look");
+    super::ground::set_best(false);
     person.panels.let_go(Instant::now() + super::RESTS_FOR + Duration::from_secs(1));
     assert_eq!(person.panels.resting(), (0, 0));
     assert_eq!(person.panels.held_bytes().iter().filter(|h| h.0 != "page textures").map(|h| h.1).sum::<u64>(), 0, "nothing else of the menus either");
@@ -908,6 +1058,7 @@ fn two_of(world: &str) -> Vec<super::LoadedRecent> {
                 has_view: false,
                 session: false,
                 picture: false,
+                video: None,
                 taken: 1_700_000_000,
                 modified: 1_700_000_000,
                 aspect: 16.0 / 9.0,
@@ -982,10 +1133,10 @@ fn a_screen_is_as_it_was_left() {
     let snap = person.snap.clone();
     person.panels.open_sheet(Sheet::All, "All tools", &snap);
     assert_eq!(person.panels.facts.gallery_scroll, 0.0, "a screen of its own");
-    person.panels.open_sheet(Sheet::Pictures, "Pictures", &snap);
+    person.panels.open_sheet(Sheet::Pictures, "Media", &snap);
     assert_eq!(person.panels.gallery_to, 60.0, "and that one where it was");
     person.panels.stage.host.menu.states_ready = true;
-    person.panels.open_sheet(Sheet::Pictures, "Pictures", &snap);
+    person.panels.open_sheet(Sheet::Pictures, "Media", &snap);
     person.turns(2);
     // N4N0's page, on an inner page of it.
     person.press(Action::All);
@@ -1225,7 +1376,7 @@ fn a_trackpad_s_list_stretches_and_bounces_as_apple_s_does() {
     assert!(PAST_SPEED / (RETURN * std::f32::consts::E) < 0.2 * length, "however fast, never far past");
 
     // Every list that scrolls gives past its ends and comes back, a short one too.
-    for sheet in [Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Talk] {
+    for sheet in [Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Social] {
         assert!(super::panels::scrolls(sheet));
         person.panels.open_sheet(sheet, "", &person.snap);
         if sheet == Sheet::Results {
@@ -1288,11 +1439,14 @@ fn point_at_page(person: &mut Person, x: f32, y: f32) {
 fn a_held_drag_throws_whatever_fingers_rest_on_the_trackpad() {
     use super::Scrolled::{Fingers, Lifted};
     let mut person = instances_page();
+    // (the speed it is thrown at is the pointer's on the turns' own clock, whatever the machine's load)
+    person.on_a_clock();
     let at = |p: &Person| p.panels.facts.gallery_scroll;
     (person.panels.facts.gallery_scroll, person.panels.gallery_to) = (300.0, 300.0);
     person.turns(2);
     // A thumb laid on the trackpad, and the button pressed on the list.
-    person.panels.scroll_precise(egui::Vec2::ZERO, Fingers, Instant::now());
+    let now = person.now();
+    person.panels.scroll_precise(egui::Vec2::ZERO, Fingers, now);
     point_at_page(&mut person, 512.0, 420.0);
     person.turns(1);
     let snap = person.snap.clone();
@@ -1301,9 +1455,8 @@ fn a_held_drag_throws_whatever_fingers_rest_on_the_trackpad() {
     // (the loop's next turn: where the pointer is when pressed)
     point_at_page(&mut person, 512.0, 420.0);
     person.turns(1);
-    // Up the page, 20 units every 8 ms: down the list, one to one.
+    // Up the page, 20 units a turn (8 ms): down the list, one to one.
     for i in 1..=12 {
-        std::thread::sleep(Duration::from_millis(8));
         point_at_page(&mut person, 512.0, 420.0 - 20.0 * i as f32);
         person.turns(1);
     }
@@ -1314,7 +1467,8 @@ fn a_held_drag_throws_whatever_fingers_rest_on_the_trackpad() {
     let thrown = at(&person);
     assert!(thrown > let_go + 60.0, "let go moving, it is thrown on at once, whatever rests on the trackpad: {let_go} then {thrown}");
     // The thumb lifts (macOS's Cancelled): nothing of it.
-    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, Instant::now());
+    let now = person.now();
+    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, now);
     person.turns(1);
     assert!(at(&person) >= thrown, "the fingers lifting do not take the list back to where it was before the drag: {thrown} then {}", at(&person));
 }
@@ -1359,6 +1513,7 @@ fn a_trackpad_and_a_held_drag_move_a_list_alike() {
 #[test]
 fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
     let mut person = instances_page();
+    person.on_a_clock();
     let at = |p: &Person| p.panels.facts.gallery_scroll;
     let (max, length) = (super::panels::max_scroll(Sheet::Instances, &person.panels.facts), super::panels::list_length(Sheet::Instances, &person.panels.facts));
     assert_eq!(at(&person), 0.0);
@@ -1369,9 +1524,8 @@ fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
     assert!(person.panels.drag.is_some());
     point_at_page(&mut person, 512.0, 480.0);
     person.turns(1);
-    // Down the page 400 units, off its foot after a hundred.
+    // Down the page 400 units, 25 a turn, off its foot after a hundred.
     for i in 1..=16 {
-        std::thread::sleep(Duration::from_millis(8));
         point_at_page(&mut person, 512.0, 480.0 + 25.0 * i as f32);
         person.turns(1);
         let want = crate::overlay::elastic::band(-25.0 * i as f32, max, length);
@@ -1379,7 +1533,11 @@ fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
     }
     person.panels.release();
     point_at_page(&mut person, 512.0, 900.0);
-    person.turns(60);
+    // (home within the 0.66 s of its spring's time that 60 turns of 11 ms gave it before its turns kept their own clock)
+    let let_go = person.now();
+    while person.now().duration_since(let_go) < Duration::from_millis(660) {
+        person.turn();
+    }
     assert_eq!(at(&person), 0.0, "let go off the page, it springs home");
     assert!(!person.panels.gliding());
 }
@@ -1391,27 +1549,29 @@ fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
 fn a_stretch_whose_end_is_never_heard_springs_home_soon() {
     use super::Scrolled::Fingers;
     let mut person = instances_page();
+    // (its time is the turns' own, a Mac display's frame each: on wall time, under the release gate's load, its turns slowed past the second it allows)
+    person.on_a_clock();
     let at = |p: &Person| p.panels.facts.gallery_scroll;
     for _ in 0..10 {
-        person.panels.scroll_precise(egui::vec2(0.0, 30.0), Fingers, Instant::now());
+        let now = person.now();
+        person.panels.scroll_precise(egui::vec2(0.0, 30.0), Fingers, now);
         person.turns(1);
-        std::thread::sleep(Duration::from_millis(8));
     }
     let stretched = at(&person);
     assert!(stretched < -40.0, "{stretched}");
     // The fingers held still a moment: it stays.
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_millis(250) {
+    let began = person.now();
+    let since = |p: &Person| p.now().duration_since(began);
+    while since(&person) < Duration::from_millis(250) {
         person.turns(1);
-        std::thread::sleep(Duration::from_millis(8));
     }
     assert_eq!(at(&person), stretched, "held still, it stays where the fingers have it");
     // Their end never heard: home within a second of the last event.
     while at(&person) != 0.0 {
         person.turns(1);
-        std::thread::sleep(Duration::from_millis(8));
-        assert!(began.elapsed() < Duration::from_millis(1100), "stretched {} s after the last event: {}", began.elapsed().as_secs_f32(), at(&person));
+        assert!(since(&person) < Duration::from_millis(1100), "stretched {} s after the last event: {}", since(&person).as_secs_f32(), at(&person));
     }
+    println!("home {:.2} s after the last event", since(&person).as_secs_f32());
     assert!(!person.panels.gliding());
 }
 
@@ -1454,12 +1614,14 @@ fn a_trackpad_s_real_order_of_events_leaves_no_list_stretched() {
 }
 
 /// Every list a trackpad scrolls on a Mac's overlay, each as its tile opens it: the sheets' lists, and Worlds' own (the first tile of the wing, and the one Enzo opens most).
-const SCROLLED_BY_A_TRACKPAD: [Sheet; 7] = [Sheet::Worlds, Sheet::Instances, Sheet::Pictures, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Talk];
+const SCROLLED_BY_A_TRACKPAD: [Sheet; 7] = [Sheet::Worlds, Sheet::Instances, Sheet::Pictures, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Social];
 
 /// `sheet` up beside VRChat's Quick Menu, its list long where it can be, at rest at its start, and nothing of its opening still moving (a page that fades in is drawn at each
 /// frame meanwhile, which once hid a list that nothing else drew).
 fn scrolled_page(sheet: Sheet) -> Person {
     let mut person = instances_page();
+    // (what a hand does to a list is timed on the turns' own clock: [`turns_for`])
+    person.on_a_clock();
     match sheet {
         Sheet::Instances => {}
         Sheet::Worlds => {
@@ -1477,10 +1639,9 @@ fn scrolled_page(sheet: Sheet) -> Person {
             }
         }
     }
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_millis(700) {
+    let began = person.now();
+    while person.now().duration_since(began) < Duration::from_millis(700) {
         person.turn();
-        std::thread::sleep(Duration::from_millis(8));
     }
     assert_eq!(person.panels.facts.sheet, Some(sheet));
     assert_eq!(list_of(&person), 0.0, "{sheet:?}");
@@ -1500,13 +1661,14 @@ thread_local! {
     static SEEN: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The loop's turns, one every 8 ms as a Mac's display has them while a list moves, for `ms`.
+/// The loop's turns, one every 8 ms on the person's own clock as a Mac's display has them while a list moves, for `ms` of it: the same turns whatever the
+/// machine's load (on wall time, a loaded machine took fewer and longer ones, and a list's spring, which moves by its turns' time, went home in fewer frames).
 fn turns_for(person: &mut Person, ms: u64) {
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_millis(ms) {
+    assert!(person.at.is_some(), "a hand's turns are timed on the person's own clock (Person::on_a_clock)");
+    let began = person.now();
+    while person.now().duration_since(began) < Duration::from_millis(ms) {
         person.turn();
         SEEN.with(|s| s.borrow_mut().push(list_of(person)));
-        std::thread::sleep(Duration::from_millis(8));
     }
 }
 
@@ -1517,7 +1679,8 @@ fn seen_since() -> Vec<f32> {
 
 /// A trackpad's event as macOS orders and times them (120 a second), and a turn of the loop after it.
 fn pad(person: &mut Person, dy: f32, how: super::Scrolled) {
-    person.panels.scroll_precise(egui::vec2(0.0, dy), how, Instant::now());
+    let now = person.now();
+    person.panels.scroll_precise(egui::vec2(0.0, dy), how, now);
     turns_for(person, 1);
 }
 
@@ -1608,7 +1771,8 @@ fn every_list_a_trackpad_scrolls_comes_home_whatever_the_hands_do() {
                 pad(p, 10.0, Fingers);
             }
             turns_for(p, 60);
-            p.panels.scroll_ended_away(Lifted, Instant::now());
+            let now = p.now();
+            p.panels.scroll_ended_away(Lifted, now);
         }),
     ];
     let mut failed = Vec::new();
@@ -1640,7 +1804,8 @@ fn a_list_stretched_with_nothing_on_it_goes_home_whatever_its_state_says() {
     for sheet in SCROLLED_BY_A_TRACKPAD {
         let mut person = scrolled_page(sheet);
         seen_since();
-        person.panels.held_stretched_for_test(80.0, Instant::now());
+        let now = person.now();
+        person.panels.held_stretched_for_test(80.0, now);
         let held = list_of(&person);
         turns_for(&mut person, 1300);
         let seen = seen_since();
@@ -1948,6 +2113,11 @@ fn a_recording_starts_beside_the_camera_alone_and_stops_from_anywhere() {
     person.turns(2);
     person.around = Some(Around::Camera);
     person.turns(3);
+    // In a headset (batch 1206) Record is behind the timer's "…", as Enzo's drawing has none.
+    if !person.panels.facts.desktop && person.find(Action::Record).is_none() {
+        assert!(person.press(Action::CameraMore).clicked);
+        person.turns(2);
+    }
     assert!(person.find(Action::Record).is_some(), "no Record beside the camera");
 
     let mut snap = (*person.snap).clone();
@@ -2120,52 +2290,53 @@ fn a_code_found_beside_the_camera_opens_its_page_over_it_once() {
     assert!(person.panels.facts.camera.web.is_none(), "the page outlived the camera");
 }
 
-/// Enzo (F16): the demo avatar is offered beside the camera only to someone signed in to VRChat through Orbiters as the one playing, with an avatar to put on and
-/// no kit on theirs; while it switches it says so and takes no second press.
+/// Enzo (batch 1209): beside the camera's locked 3D pictures, only while the avatar worn is known to have no capture kit, two tiles: the
+/// demo avatar (signed in to VRChat here or not: the API or OSC, as the world notice's switch) and "Add N4N0 to my avatar", which opens
+/// Orbiters' window on Unity projects with the avatar worn and says so here. Unknown or with the kit: neither, the grid as it was.
 #[test]
-fn the_demo_avatar_is_offered_only_where_it_can_be_put_on() {
+fn the_camera_offers_the_demo_avatar_and_add_n4n0_only_without_the_kit() {
     use crate::controller::camera_tools::Demo;
-    use super::panels::DemoSwitch;
-    let mut person = Person::new();
+    use super::panels::{camera_words, DemoSwitch};
+    let (mut person, heard) = Person::heard();
     person.around = Some(Around::Camera);
-    let mut snap = (*person.snap).clone();
-    snap.worn_kit = Some(false);
-    snap.vrchat.running = true;
-    snap.camera_tools.demo_avatar = Some("avtr_demo".into());
-    person.snap = Arc::new(snap);
-    person.turns(3);
-    assert_eq!(person.panels.facts.camera.demo, None, "offered while signed out");
-    assert!(person.find(Action::DemoAvatar).is_none());
-    let mut snap = (*person.snap).clone();
-    snap.vrchat_login.allowed = true;
-    snap.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_me".into(), display_name: "Me".into(), ..Default::default() });
-    snap.vrchat.world.local_player = Some("Me".into());
-    snap.vrchat.world.players.insert("usr_me".into(), "Me".into());
-    person.snap = Arc::new(snap);
-    person.turns(3);
+    for (kit, shown) in [(None, false), (Some(true), false), (Some(false), true)] {
+        let mut snap = (*person.snap).clone();
+        snap.worn_kit = kit;
+        snap.vrchat.running = true;
+        snap.n4n0.avatar_id = Some("avtr_worn".into());
+        person.snap = Arc::new(snap);
+        person.turns(3);
+        assert_eq!(person.find(Action::DemoAvatar).is_some(), shown, "the demo avatar's tile, kit {kit:?}");
+        assert_eq!(person.find(Action::AddKit).is_some(), shown, "Add N4N0 to my avatar, kit {kit:?}");
+    }
+    // Signed out of VRChat here: still offered (OSC puts it on).
+    assert!(person.snap.vrchat_login.user.is_none());
     assert_eq!(person.panels.facts.camera.demo, Some(DemoSwitch::Offered));
-    assert!(person.find(Action::DemoAvatar).is_some(), "no button where it can be done");
-    // Another account than the one playing: not offered.
-    let mut other = (*person.snap).clone();
-    other.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_other".into(), ..Default::default() });
-    let mine = std::mem::replace(&mut person.snap, Arc::new(other));
-    person.turns(3);
-    assert_eq!(person.panels.facts.camera.demo, None, "offered to another account than the one playing");
-    person.snap = mine;
-    person.turns(3);
+    person.press(Action::DemoAvatar);
+    assert_eq!(heard.demo.load(std::sync::atomic::Ordering::Relaxed), 1, "the demo avatar asked of VRChat");
+    // While it switches: its tile says so, and a second press does nothing.
     let mut snap = (*person.snap).clone();
     snap.camera_tools.demo = Demo::Busy;
     person.snap = Arc::new(snap);
     person.turns(3);
     assert_eq!(person.panels.facts.camera.demo, Some(DemoSwitch::Busy));
     assert!(person.find(Action::DemoAvatar).is_none(), "a second press while it switches");
-    // No avatar to put on (none configured): nothing offered, whatever else.
+    // While a recording runs it cannot be put on: the tile stays, greyed, and a press asks nothing.
     let mut snap = (*person.snap).clone();
     snap.camera_tools.demo = Demo::Idle;
-    snap.camera_tools.demo_avatar = None;
+    snap.capture.state = crate::state::CaptureState::Recording;
     person.snap = Arc::new(snap);
     person.turns(3);
     assert_eq!(person.panels.facts.camera.demo, None);
+    person.press(Action::DemoAvatar);
+    assert_eq!(heard.demo.load(std::sync::atomic::Ordering::Relaxed), 1, "nothing asked while recording");
+    let pointed = super::panels::caption(Action::DemoAvatar, &person.panels.facts).expect("pointed, it says why not");
+    assert_eq!(pointed.1, orbiters_i18n::tr(super::panels::DEMO_NOT_NOW));
+    // Add N4N0 to my avatar: the window's page with the avatar worn, and said here (the window is not in a headset's sight).
+    let pages = heard.pages.lock().unwrap().len();
+    person.press(Action::AddKit);
+    assert_eq!(heard.pages.lock().unwrap()[pages..].to_vec(), vec![crate::backend::add_n4n0_page(Some("avtr_worn"))]);
+    assert_eq!(camera_words(&person.panels.facts).map(|w| w.0), Some(orbiters_i18n::tr(super::panels::OPENED_ON_DESKTOP).to_string()));
 }
 
 /// Enzo (VR feedback F6): "Clicking Write a comment does nothing". A capture's page on the sheet in VR, small in its frame as he had it, its comments opened and
@@ -2333,9 +2504,11 @@ fn drop_link_without_the_avatar_s_card_says_why_and_does_nothing() {
     }
 }
 
-/// Batch 1129 D: the Instances sheet's worlds have a star with a VRChat account here (none without): opening the sheet reads the account's favorites,
-/// a world not in them is put in (the first list with room: no list to choose from in VR), one in them taken out; pointed at, each says which; what a
-/// press did is said in the sheet's head.
+/// Batch 1129 D: the Instances sheet's worlds have a star with a VRChat account here (none without): opening the sheet reads the account's favorites;
+/// pointed at, each says which. Batch 1206 (Enzo: "Clicking on the favorite button here puts it in a random favourite list. I would like it to let the
+/// choice to the user"): a star pressed changes nothing by itself: it shows the account's lists, with how full each is, a full one doing nothing; the one
+/// chosen gets the world. A filled star shows its list and the way out. Back, or the page around, puts the list away. What a press did is said in the
+/// sheet's head.
 #[test]
 fn a_previous_instance_s_world_is_put_in_the_favorites_and_taken_out() {
     use crate::controller::world_favorites::{Said, Status};
@@ -2348,8 +2521,10 @@ fn a_previous_instance_s_world_is_put_in_the_favorites_and_taken_out() {
         snap.vrchat_login.user = signed_in.then(|| orbiters_core::vrchat_api::User { id: "usr_me".into(), ..Default::default() });
         snap.world_favorites = Status {
             user: Some("usr_me".into()),
-            groups: vec![("worlds1".into(), "Cozy".into())],
-            worlds: vec![WorldFavorite { id: "fvrt_1".into(), world: B.into(), group: "worlds1".into() }],
+            groups: vec![("worlds1".into(), "Cozy".into()), ("worlds2".into(), "Packed".into()), ("worlds3".into(), "Games".into())],
+            worlds: std::iter::once(WorldFavorite { id: "fvrt_1".into(), world: B.into(), group: "worlds1".into() })
+                .chain((0..orbiters_core::vrchat_api::WORLD_GROUP_MOST).map(|n| WorldFavorite { id: format!("fvrt_p{n}"), world: format!("wrld_00000000-0000-4000-8000-{n:012}"), group: "worlds2".into() }))
+                .collect(),
             read: true,
             ..Default::default()
         };
@@ -2378,9 +2553,56 @@ fn a_previous_instance_s_world_is_put_in_the_favorites_and_taken_out() {
         let b = person.panels.facts.worlds_visited.iter().position(|v| v.world_id == B).unwrap();
         let (title, _) = super::panels::caption(Action::Favorite(b), &person.panels.facts).unwrap();
         assert!(title.contains("Cozy"), "{title}");
+        let asked = |heard: &Heard| heard.favorites.lock().unwrap().iter().filter(|f| *f != "read").cloned().collect::<Vec<_>>();
         person.press(Action::Favorite(a));
+        assert!(asked(&heard).is_empty(), "the star alone puts it nowhere");
+        assert_eq!(person.panels.facts.favorite_choosing, Some(a));
+        let lists: Vec<(String, usize, bool)> = person.panels.facts.favorite_lists.iter().map(|l| (l.name.clone(), l.held, l.full())).collect();
+        assert_eq!(lists, [("Cozy".to_string(), 1, false), ("Packed".to_string(), orbiters_core::vrchat_api::WORLD_GROUP_MOST, true), ("Games".to_string(), 0, false)]);
+        for n in 0..3 {
+            assert!(person.find(Action::FavoriteList(n)).is_some(), "list {n} is on the page");
+        }
+        assert!(person.find(Action::FavoriteRemove).is_none(), "nothing to take it out of");
+        // Laid on the page, whole, beside its star, every list apart.
+        let laid = super::panels::sheet_items(Sheet::Instances, &person.panels.facts);
+        let card = laid.iter().find(|i| i.look == super::panels::Look::FavoriteCard).expect("its card").rect;
+        assert!(egui::Rect::from_min_size(egui::pos2(0.0, 40.0), egui::vec2(1024.0, 536.0)).contains_rect(card), "{card:?} inside the page under its head");
+        let rows: Vec<egui::Rect> = laid.iter().filter(|i| matches!(i.action, Action::FavoriteList(_))).map(|i| i.rect).collect();
+        assert!(rows.iter().all(|r| card.contains_rect(*r)) && rows.windows(2).all(|w| w[0].bottom() < w[1].top()), "{rows:?} in {card:?}");
+        let (title, says) = super::panels::caption(Action::FavoriteList(1), &person.panels.facts).unwrap();
+        assert!(title == "Packed" && says.contains("full"), "{title}: {says}");
+        // A full one does nothing, and the list stays.
+        person.press(Action::FavoriteList(1));
+        assert!(asked(&heard).is_empty(), "a full list takes nothing");
+        assert_eq!(person.panels.facts.favorite_choosing, Some(a));
+        // Back puts it away, and the page stays.
+        person.press(Action::Back);
+        assert_eq!((person.panels.facts.sheet, person.panels.facts.favorite_choosing), (Some(Sheet::Instances), None), "Back puts the list away first");
+        person.press(Action::Favorite(a));
+        person.press(Action::FavoriteList(2));
+        assert_eq!(asked(&heard), [format!("add {A} Some(\"worlds3\")")], "in the list chosen");
+        assert_eq!(person.panels.facts.favorite_choosing, None, "and the list goes");
+        // A favorite's star: which list it is in, and the way out.
         person.press(Action::Favorite(b));
-        assert_eq!(heard.favorites.lock().unwrap().iter().filter(|f| *f != "read").cloned().collect::<Vec<_>>(), [format!("add {A} None"), format!("remove {B} None")]);
+        assert!(person.find(Action::FavoriteList(0)).is_none() && person.find(Action::FavoriteRemove).is_some());
+        let (title, _) = super::panels::caption(Action::FavoriteRemove, &person.panels.facts).unwrap();
+        assert!(!title.is_empty());
+        person.press(Action::FavoriteRemove);
+        assert_eq!(asked(&heard), [format!("add {A} Some(\"worlds3\")"), format!("remove {B} None")]);
+        // The page around it puts it away and presses nothing under it.
+        person.press(Action::Favorite(a));
+        let page = person.panels.all().count() - 1;
+        person.panels.hover(Some((page, egui::pos2(40.0, 560.0))));
+        person.turn();
+        person.panels.press(&person.snap.clone());
+        person.turn();
+        person.panels.release();
+        person.turn();
+        person.panels.hover(None);
+        person.turns(2);
+        assert_eq!(person.panels.facts.favorite_choosing, None, "pressed beside it, the list goes");
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::Instances), "and nothing under it is pressed");
+        assert_eq!(asked(&heard).len(), 2);
         // What the press did comes back from the service: said on the sheet.
         Arc::make_mut(&mut person.snap).world_favorites.said = Some(Said { id: 7, world: A.into(), words: "Added to Cozy".into(), failed: false });
         person.turns(3);
@@ -2440,7 +2662,7 @@ fn ask_streamed_snapshot_marks_the_page_for_repaint() {
     let mut person = Person::new();
     person.around = Some(Around::QuickMenu);
     person.turns(40);
-    person.panels.facts.sheet = Some(Sheet::Talk);
+    person.panels.facts.sheet = Some(Sheet::Social);
     for words in ["It is", "It is sunny", "It is sunny and warm."] {
         let snap = Arc::make_mut(&mut person.snap);
         snap.n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true, refs: Vec::new() }].into();
@@ -2519,6 +2741,8 @@ struct Heard {
     /// The window's pages asked for, and the world favorites' reads and presses (batch 1129 D), in order.
     pages: std::sync::Mutex<Vec<String>>,
     favorites: std::sync::Mutex<Vec<String>>,
+    /// The demo avatar asked of VRChat (batch 1209).
+    demo: std::sync::atomic::AtomicUsize,
 }
 
 impl Heard {
@@ -2549,6 +2773,9 @@ impl crate::backend::Backend for Heard {
     }
     fn show_page(&self, page: &str) {
         self.pages.lock().unwrap().push(page.into());
+    }
+    fn switch_demo_avatar(&self) {
+        self.demo.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     fn world_favorites_read(&self) {
         self.favorites.lock().unwrap().push("read".into());
@@ -2628,7 +2855,7 @@ fn ask_listens_by_itself_says_what_it_hears_and_asks_for_a_sign_in_first() {
     person.turns(3);
     person.press(Action::Talk);
     person.turns(2);
-    assert_eq!(person.panels.facts.sheet, Some(Sheet::Talk));
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
     assert!(heard.said().iter().any(|c| c.contains("AskPage") && c.contains("true")), "entering asks for the page's listening: {:?}", heard.said());
     // Signed out: said before a word, and the press is the way to sign in.
     assert_eq!(person.panels.facts.talk, TalkNow::SignIn);
@@ -2807,7 +3034,10 @@ fn the_booster_s_test_stops_from_its_page() {
     person.snap = Arc::new(snap);
     person.around = Some(Around::QuickMenu);
     person.turns(3);
+    // Out of All tools since 2026-12-02 (Enzo): Settings has its way in, where SteamVR is.
     person.press(Action::All);
+    person.turns(2);
+    person.press(Action::Settings);
     person.turns(2);
     person.press(Action::Booster);
     person.turns(2);
@@ -2869,6 +3099,303 @@ fn review_slider_releases_round_trip_through_service_with_delayed_state() {
     assert_eq!(client.snapshot().settings.tracking.ms, before);
 }
 
+/// A sheet a press opens comes out of what was pressed (docs/overlay-design.md, Motion): its page, its back and the pills over it on one spring, from the
+/// middle of the tile towards the sheet's own; the side tiles are no part of it; it is at rest within the budget; from tab to tab nothing moves; and with
+/// Reduce motion it is a cut.
+#[test]
+fn a_sheet_comes_out_of_the_tile_pressed_as_one_thing() {
+    let opened = |reduce_motion: bool| {
+        let mut person = Person::new();
+        Arc::make_mut(&mut person.snap).settings.reduce_motion = reduce_motion;
+        person.around = Some(Around::QuickMenu);
+        // The side tiles at rest first (their own opening is other springs', one after the other).
+        person.turns(3);
+        for _ in 0..400 {
+            if person.panels.all().all(|p| p.appear.settled()) {
+                break;
+            }
+            person.turn();
+        }
+        assert!(person.panels.all().any(|p| Zone::WING.contains(&p.zone)) && person.panels.all().all(|p| p.appear.settled()), "the Quick Menu's parts came to rest");
+        let tile = person.panels.all().filter(|p| Zone::WING.contains(&p.zone)).find_map(|p| p.items.iter().find(|it| it.action == Action::Worlds).map(|it| p.placed.rect.min + it.rect.center().to_vec2() * p.placed.unit));
+        let tile = tile.expect("Worlds on the wing");
+        person.press(Action::Worlds);
+        (person, tile)
+    };
+    let (mut person, tile) = opened(false);
+    let page = person.panels.takeover.as_ref().expect("its page").appear;
+    let (morph, size) = page.morph().expect("on its way out of the tile");
+    assert_eq!(morph.from, tile, "from the middle of the tile pressed");
+    assert_eq!(Some(morph.to), person.panels.back_place.map(|back| back.rect.center()), "towards the sheet's middle");
+    assert!((super::MORPH_FROM..1.0).contains(&size), "smaller than itself on its way: {size}");
+    let own: Vec<_> = person.panels.all().filter(|p| matches!(p.zone, Zone::SheetBack | Zone::SheetCorner | Zone::SheetHint | Zone::SheetPeek)).map(|p| (p.zone, p.appear)).collect();
+    assert!(own.iter().any(|(zone, _)| *zone == Zone::SheetBack), "its back is there: {own:?}");
+    for (zone, appear) in &own {
+        assert_eq!(*appear, page, "{zone:?} comes on the page's spring: the sheet is one thing");
+    }
+    // The side tiles are no part of it: they stay where they are, as they were.
+    assert!(person.panels.all().filter(|p| Zone::WING.contains(&p.zone)).all(|p| p.appear.morph().is_none() && p.appear.settled()));
+    // Home within the budget (22 frames at 72 Hz), every part of it, and then nothing moves.
+    let turns = (22.0 / 72.0 / 0.011f32).ceil() as usize;
+    person.turns(turns);
+    assert!(person.panels.all().filter(|p| p.shown).all(|p| p.appear.settled() && p.appear.morph().is_none()), "at rest within the budget");
+    // Another page from there is the same sheet: nothing comes out of anything.
+    person.press(Action::Pictures);
+    assert!(person.panels.all().all(|p| p.appear.morph().is_none() && p.appear.settled()), "tab to tab the sheet stays where it is");
+    // With Reduce motion it is there at once. (One person at a time: the first goes before the next comes.)
+    drop(person);
+    let (person, _) = opened(true);
+    assert!(person.panels.sheet_open());
+    assert!(person.panels.all().all(|p| p.appear.morph().is_none() && p.appear.settled() && p.appear.alpha() == 1.0), "a cut");
+}
+
+/// Review of 2b8b3f69, on a desktop: while a sheet slides in from the tile pressed its window is up to 26 units from where it rests, and the pointer was
+/// read as if it were there already, so a press beside a control's edge went to its neighbour. A part on its way is pressed where it is seen: the point of
+/// the screen that shows a place of the page is that place, and the window's own corner is the page's corner.
+#[test]
+fn a_part_on_its_way_in_is_pressed_where_it_is_seen() {
+    use super::desk_shared::{hit, off_its_place, spot};
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    for _ in 0..400 {
+        if person.panels.all().all(|p| p.appear.settled()) {
+            break;
+        }
+        person.turn();
+    }
+    person.press(Action::Worlds);
+    let page = person.panels.takeover.as_ref().expect("its page");
+    let off = off_its_place(page);
+    assert!(off.length() > 1.0, "still on its way, off its place by {off:?}");
+    let index = person.panels.all().count() - 1;
+    let rect = page.placed.rect;
+    let origin = egui::pos2(300.0, 200.0);
+    let (_, corner, _) = spot(page, origin);
+    for uv in [[0.5f32, 0.5], [0.02, 0.03], [0.97, 0.9]] {
+        // Where that place of the page shows on the screen now, from the window's own corner.
+        let seen = egui::pos2(corner[0] as f32, corner[1] as f32) + egui::vec2(uv[0], uv[1]) * rect.size() - origin.to_vec2();
+        let (on, at) = hit(&person.panels, seen).expect("on the page");
+        let wanted = page.to_logical(uv);
+        // The window lies on whole pixels: half a pixel of it at most.
+        assert!(on == index && (at - wanted).length() <= 0.75 * page.logical.x / rect.width(), "{uv:?}: read as {at:?} on part {on}, it shows {wanted:?} of part {index}");
+    }
+    // Inside where the page will rest, on the strip its window has not reached yet: not the page.
+    let along = |off: f32, from: f32, to: f32| if off > 0.01 { from + off * 0.5 } else if off < -0.01 { to + off * 0.5 } else { (from + to) * 0.5 };
+    let ahead = egui::pos2(along(off.x, rect.left(), rect.right()), along(off.y, rect.top(), rect.bottom()));
+    assert!(rect.contains(ahead) && hit(&person.panels, ahead).is_none_or(|(on, _)| on != index), "where the page is not yet, it is not pressed");
+    // At rest it is pressed where it rests.
+    person.turns(40);
+    let page = person.panels.takeover.as_ref().expect("its page");
+    assert_eq!(off_its_place(page), egui::Vec2::ZERO);
+    let (on, at) = hit(&person.panels, rect.center()).expect("on the page");
+    assert!(on == index && (at - page.to_logical([0.5, 0.5])).length() < 1e-2, "at rest: {at:?} on part {on}");
+}
+
+/// Review of 2b8b3f69: a third tab pressed while the pill is still on its way (within its 180 ms) had it jump to the tab it was going to, and slide from
+/// there. It turns from where it is, in the colour it has there.
+#[test]
+fn a_tab_pressed_while_the_pill_is_on_its_way_turns_it_from_where_it_is() {
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Worlds);
+    person.turns(40);
+    let width = person.panels.back_place.expect("the sheet's back").logical().x;
+    let place = |person: &Person, action: Action| super::panels::head(&person.panels.facts, width).tabs.iter().find(|tab| tab.action == action).map(|tab| tab.rect).expect("its tab");
+    person.press(Action::Pictures);
+    person.turns(3);
+    let rolling = person.panels.facts.tab_slide.expect("the pill on its way");
+    assert!(rolling.at > 0.1 && rolling.at < 0.8, "well on its way, not home: {rolling:?}");
+    // The next tab, by its own press, taken in the very next turn: the pill has moved one turn further by then.
+    let snap = person.snap.clone();
+    let mut out = super::Pressed::default();
+    person.panels.act(Action::Page(Target::Instances), &snap, &mut out);
+    person.turn();
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Instances));
+    let turned = person.panels.facts.tab_slide.expect("on its way to the third tab");
+    let then = super::panels::TabSlide { at: rolling.at + 0.011 / super::TAB_SLIDE, ..rolling };
+    let (was_at, was_hue) = then.now();
+    assert!(turned.from.min.distance(was_at.min) < 0.01 && turned.from.max.distance(was_at.max) < 0.01, "from where it was: {:?}, it was at {was_at:?}", turned.from);
+    assert_eq!(turned.hues[0], was_hue, "in the colour it had there");
+    assert_eq!(turned.to, place(&person, Action::Page(Target::Instances)), "to the tab pressed");
+    assert!(turned.from.center().distance(place(&person, Action::Pictures).center()) > 4.0, "not from the tab it was going to: {:?}", turned.from);
+    // And it gets there, within the slide's time.
+    let mut steps = 0;
+    while person.panels.facts.tab_slide.is_some() && steps < 100 {
+        person.turn();
+        steps += 1;
+    }
+    assert!(steps as f32 * 0.011 <= super::TAB_SLIDE + 0.03, "home in {steps} turns");
+}
+
+/// From Instances to Pictures, turn by turn at the pace of a headset's frames until all is shown: the strips of the head handed to the back (with its
+/// size), how often the back was handed beyond its head, how often the page, how often the page with a strip, and whether the pill ever slid.
+fn a_tab_switchs_hand_overs(in_windows: bool) -> (Vec<([u32; 2], [u32; 4])>, usize, usize, usize, bool) {
+    let mut person = Person::new();
+    person.panels.tab_cut = in_windows;
+    person.panels.stage.async_pages = true;
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::Instances));
+    person.turns_until_at_rest("the Instances sheet");
+    person.press(Action::Pictures);
+    let mut slid = person.panels.facts.tab_slide.is_some();
+    // The head's rows of the back's picture, to the end of the painter's last tile over them (what changed is told in whole tiles of 32 pixels).
+    let back_tall = person.panels.back_place.expect("the back").logical().y;
+    let head_rows = |px: [u32; 2]| (super::panels::SHEET_HEAD / back_tall * px[1] as f32).ceil() as u32 + 32;
+    // Each turn, at the pace of a headset's frames, until the pill is home and the worker's last picture is shown: what is handed over of the sheet's
+    // two parts.
+    let (mut strips, mut beyond, mut pages, mut page_with_a_strip) = (Vec::new(), 0usize, 0usize, 0usize);
+    let began = Instant::now();
+    let mut quiet = 0;
+    while quiet < 12 {
+        assert!(began.elapsed() < Duration::from_secs(20), "the pill never came home");
+        std::thread::sleep(Duration::from_millis(if person.panels.facts.tab_slide.is_some() { 11 } else { 2 }));
+        // Inspect what each simulated frame hands over. Under a parallel test run the worker can still be
+        // drawing the last frame when the next tick is due, and legitimately coalesce intermediate steps.
+        while person.panels.stage.painter.paint_pending() {
+            assert!(began.elapsed() < Duration::from_secs(20), "the painter did not finish the tab frame");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let handed = turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, person.sheet_size);
+        slid |= person.panels.facts.tab_slide.is_some();
+        quiet = if handed.is_empty() && person.panels.facts.tab_slide.is_none() && !person.panels.stage.painter.busy() { quiet + 1 } else { 0 };
+        let page = handed.iter().any(|(zone, ..)| *zone == Zone::Takeover);
+        pages += page as usize;
+        for (zone, px, area) in handed {
+            match zone {
+                Zone::SheetBack if area[3] > head_rows(px) => beyond += 1,
+                Zone::SheetBack => {
+                    strips.push((px, area));
+                    page_with_a_strip += page as usize;
+                }
+                _ => {}
+            }
+        }
+    }
+    (strips, beyond, pages, page_with_a_strip, slid)
+}
+
+/// Review of 2b8b3f69: for each step of the pill the sheet was handed whole, its head and its page (15 megapixels a tab switch instead of 1.4 where the
+/// parts are windows). A step of the pill hands over a strip of the head and nothing of the page: what a headset's parts are handed.
+#[test]
+fn a_step_of_the_tabs_pill_hands_over_a_strip_of_the_head() {
+    let (strips, beyond, pages, page_with_a_strip, slid) = a_tab_switchs_hand_overs(false);
+    assert!(slid, "the pill on its way");
+    // The page is handed over for its own changes (Instances to Pictures, its list and its pictures coming in), and the back beyond its head with them.
+    // A step of the pill alone is a strip of the head, and nothing of the page goes with it.
+    let said = format!("{} strips, the back beyond its head {beyond} times, the page {pages} times", strips.len());
+    assert!(strips.len() >= 2, "steps of the pill were handed over: {said}");
+    assert_eq!(page_with_a_strip, 0, "the page went with a strip of the head: {said}");
+    for (px, area) in &strips {
+        assert!((area[2] - area[0]) as u64 * (area[3] - area[1]) as u64 * 4 <= px[0] as u64 * px[1] as u64, "a quarter of the sheet at most: {area:?} of {px:?}");
+    }
+}
+
+/// Review of 9fd6c694: a screen's window is given to it whole for any strip that changed (Windows' layered window, a Mac's panel), so the pill's 13 steps
+/// were 13 whole windows a tab switch. Where the parts are windows the pill does not slide: the head is painted once for the switch, with its page, and no
+/// strip of it follows.
+#[test]
+fn in_windows_a_tab_switch_is_a_cut() {
+    let (strips, beyond, pages, _, slid) = a_tab_switchs_hand_overs(true);
+    assert!(!slid, "no slide where the parts are windows");
+    assert!(beyond >= 1 && pages >= 1, "the switch itself is shown: the back {beyond} times, the page {pages} times");
+    assert_eq!(strips, Vec::new(), "the head was painted again after the switch");
+}
+
+/// Review of 9fd6c694: the pill's last step is painted, and before it is read a picture of the page alone takes its place. The worker carries what the
+/// unread one changed (`Change::after_untaken`), but the newest head says it is as it was, and the back was handed nothing: the pill stayed where the step
+/// before last had left it until something else painted the head. What is carried is handed over whatever the newest head says, to a window and to a
+/// headset's texture; and a picture of the page alone, its head as shown, still hands the back nothing.
+#[test]
+fn what_an_unread_picture_changed_of_the_head_is_handed_over_with_the_next() {
+    use super::page_painter::{either, Change, CompleteSheet, PixelBuffer};
+    let mut person = Person::new();
+    person.panels.stage.async_pages = true;
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::Instances));
+    person.turns_until_at_rest("the Instances sheet");
+    let shown = person.panels.stage.cache.last().expect("the page shown").clone();
+    let sheet = shown.composed.clone().expect("the sheet's one picture");
+    let (wide, top) = (sheet.px[0], sheet.top);
+    assert!(top >= 48 && wide >= 200 && sheet.px[1] >= top + 160, "{:?} with its page {top} rows down", sheet.px);
+    // A headset's texture holds the picture shown.
+    let mut texture = super::vr::SheetPicture::default();
+    texture.adopt(sheet.clone());
+    texture.changed = None;
+    let other = |pixels: &mut [u8], area: [u32; 4]| for y in area[1]..area[3] { for x in area[0]..area[2] { pixels[((y * wide + x) * 4) as usize] ^= 0xff; } };
+    let next = |from: &CompleteSheet, pixels: Vec<u8>, area: Option<[u32; 4]>| {
+        let mut frame = shown.clone();
+        frame.header.as_mut().expect("its head").changed = false;
+        frame.composed = Some(CompleteSheet { pixels: PixelBuffer::of(pixels), change: Change { number: from.change.number + 1_000_000, since: from.change.number, area }, ..from.clone() });
+        frame
+    };
+    // The pill's last step (never read) made some of the head another, and the picture made in its place changed the page: it carries both.
+    let (pill, body) = ([64, 8, 160, 40], [32, top + 64, 96, top + 128]);
+    let mut pixels = sheet.pixels.as_slice().to_vec();
+    other(&mut pixels, pill);
+    other(&mut pixels, body);
+    let carried = next(&sheet, pixels.clone(), either(Some(pill), Some(body)));
+    let mut handed = Vec::new();
+    assert!(person.panels.publish_page(&carried, &mut |panel: &super::Panel, area: [u32; 4]| handed.push((panel.zone, area))));
+    let holds = |area: [u32; 4], of: [u32; 4]| area[0] <= of[0] && area[1] <= of[1] && area[2] >= of[2] && area[3] >= of[3];
+    let back = handed.iter().find(|(zone, _)| *zone == Zone::SheetBack).unwrap_or_else(|| panic!("the back is handed nothing of its head: {handed:?}"));
+    assert!(holds(back.1, pill), "the back's part {:?} holds the pill's {pill:?}", back.1);
+    assert!(handed.iter().any(|(zone, _)| *zone == Zone::Takeover), "and the page its own: {handed:?}");
+    texture.adopt(person.panels.take_sheet_picture().expect("the picture published"));
+    let part = texture.changed.take().expect("a headset's texture is handed a part");
+    assert!(holds(part, pill) && holds(part, body), "a headset's part {part:?} holds the pill's {pill:?} and the page's {body:?}");
+    // Then the page alone, in whole tiles of the painter that reach up into the head, which is as shown: nothing for the back.
+    let published = carried.composed.as_ref().unwrap();
+    let body = [32, top, 96, top + 64];
+    other(&mut pixels, body);
+    let page_alone = next(published, pixels, Some([0, top - top % 32 - 32, 128, top + 64]));
+    let mut handed = Vec::new();
+    assert!(person.panels.publish_page(&page_alone, &mut |panel: &super::Panel, area: [u32; 4]| handed.push((panel.zone, area))));
+    assert_eq!(handed.iter().map(|(zone, _)| *zone).collect::<Vec<_>>(), [Zone::Takeover], "the page alone: {handed:?}");
+}
+
+/// From tab to tab the lit pill slides along the head: it starts at the old tab's place in the old tab's colour, only the head is painted for it (the page
+/// once, for its own change), it is home within the budget and then nothing is painted; with Reduce motion it is a cut.
+#[test]
+fn the_lit_tab_slides_along_the_head_and_only_the_head_is_painted_for_it() {
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Worlds);
+    person.turns(40);
+    assert_eq!(person.panels.facts.tab_slide, None, "a sheet opening: its tab is lit where it is");
+    let width = person.panels.back_place.expect("the sheet's back").logical().x;
+    let place = |person: &Person, action: Action| super::panels::head(&person.panels.facts, width).tabs.iter().find(|tab| tab.action == action).map(|tab| tab.rect).expect("its tab");
+    let (from, to) = (place(&person, Action::Worlds), place(&person, Action::Pictures));
+    person.press(Action::Pictures);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
+    let slide = person.panels.facts.tab_slide.expect("the pill on its way");
+    assert_eq!((slide.from, slide.to), (from, to), "from the old tab's place to the new one's");
+    assert!(slide.at < 0.2 && slide.now().0.center().distance(from.center()) < from.center().distance(to.center()) * 0.5, "still near where it left: {slide:?}");
+    // Each turn of it paints the head; the page is not asked again for the pill.
+    let mut pages = 0;
+    let mut steps = 0;
+    while person.panels.facts.tab_slide.is_some() && steps < 100 {
+        let page_dirty = person.panels.takeover.as_ref().is_some_and(|p| p.dirty);
+        person.turn();
+        pages += page_dirty as usize;
+        steps += 1;
+    }
+    assert!(steps as f32 * 0.011 <= super::TAB_SLIDE + 0.03, "home in {steps} turns");
+    assert!(pages <= 2, "the page is painted for its own change, not for the pill: {pages} times in {steps} turns");
+    person.turns(3);
+    assert!(person.panels.all().filter(|p| p.shown).all(|p| !p.dirty), "and then nothing is painted");
+    // With Reduce motion: a cut.
+    Arc::make_mut(&mut person.snap).settings.reduce_motion = true;
+    person.turns(2);
+    person.press(Action::Worlds);
+    person.turn();
+    assert_eq!((person.panels.facts.sheet, person.panels.facts.tab_slide), (Some(Sheet::Worlds), None));
+}
+
 /// OWNER DECISION (Enzo, repeatedly; latest 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay even when a page is open"): a page opened
 /// from the Quick Menu leaves its side tiles where they are, every one, to see and to point at, whichever page, and pressing one goes on from there. 2026-11-11's F8
 /// had them go; that is overruled. Do not remove this test or weaken it: see AGENTS.md, "Owner decisions".
@@ -2917,7 +3444,7 @@ fn the_side_tiles_stay_while_a_page_is_up() {
     person.turns(2);
     person.press(Action::Talk);
     person.turns(2);
-    assert_eq!(person.panels.facts.sheet, Some(Sheet::Talk));
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
     assert_eq!(wing(&person), at_first, "Ask N4N0: the wing beside it");
 }
 
@@ -2949,7 +3476,7 @@ fn the_side_tiles_stay_in_every_headset_layout() {
         let tiles = |panels: &Panels| panels.all().filter(|p| Zone::WING.contains(&p.zone) || matches!(p.zone, Zone::QmStrip | Zone::QmCaption)).map(|p| p.zone).collect::<Vec<_>>();
         let before = tiles(&person.panels);
         assert!(!before.is_empty(), "{layout}");
-        person.panels.open_sheet(Sheet::Pictures, "Pictures", &snap);
+        person.panels.open_sheet(Sheet::Pictures, "Media", &snap);
         for _ in 0..3 { turn(&mut person.panels); }
         assert!(person.panels.sheet_open(), "{layout}");
         assert_eq!(tiles(&person.panels), before, "{layout}: the side tiles stay with a page up");
@@ -3022,8 +3549,9 @@ fn the_open_tool_pressed_again_closes_its_page() {
     assert_eq!(person.panels.facts.sheet, None);
 }
 
-/// The way to VRChat's own menus has one place: a button on the sheet's head, beside its close, inside the frame (IMG1 had its words float off the frame's right). Pressed,
-/// everything goes but a pill in the same place, its eye where the button was, which brings it all back.
+/// Batch 1212 items 2 & 3: the Hide button hides Orbiters into persistent hidden mode, leaving ONLY the "Show Orbiters" pill
+/// positioned above the top-right of VRChat's Quick Menu group (clear of the Quick Menu, its header, and both wings).
+/// Pressing "Show Orbiters" brings the menus back.
 #[test]
 fn the_way_to_vrchat_s_menus_keeps_its_place_on_the_head() {
     let mut person = Person::new();
@@ -3031,22 +3559,228 @@ fn the_way_to_vrchat_s_menus_keeps_its_place_on_the_head() {
     person.turns(3);
     person.press(Action::Pictures);
     person.turns(2);
-    let back = person.panels.all().find(|p| p.zone == Zone::SheetBack).map(|p| p.placed).expect("the back");
     let button = person.panels.all().find(|p| p.zone == Zone::SheetBack).and_then(|p| p.items.iter().find(|i| i.action == Action::Peek)).map(|i| i.rect).expect("on the head");
     assert!(button.top() >= 0.0 && button.bottom() <= super::panels::SHEET_HEAD, "in the head: {button:?}");
     let pill = person.panels.all().find(|p| p.zone == Zone::SheetPeek).map(|p| (p.placed, p.shown)).expect("the pill");
-    assert!(!pill.1, "the pill shows only while VRChat's menus are reached");
-    assert!(back.rect.contains_rect(pill.0.rect), "inside the frame: {:?} in {:?}", pill.0.rect, back.rect);
-    let button_right = back.rect.left() + button.right() * back.unit;
-    assert!((pill.0.rect.right() - button_right).abs() < 0.01, "it ends where the button does");
+    assert!(!pill.1, "the pill shows only while hidden");
+    for vrc in [zones::VRCHAT_QM_MAIN, zones::VRCHAT_QM_HEADER, zones::VRCHAT_QM_LEFT_WING, zones::VRCHAT_QM_RIGHT_WING, zones::VRCHAT_QM_BOTTOM] {
+        assert!(!pill.0.rect.intersects(vrc), "pill {:?} must not overlap VRChat {vrc:?}", pill.0.rect);
+    }
     person.press(Action::Peek);
     person.turns(2);
     let shown: Vec<Zone> = person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
-    assert_eq!(shown, vec![Zone::SheetPeek], "only the way back");
+    assert_eq!(shown, vec![Zone::SheetPeek], "only the Show Orbiters pill");
     person.press(Action::Peek);
     person.turns(2);
     assert!(person.panels.all().all(|p| p.shown != (p.zone == Zone::SheetPeek)), "all back, the pill away");
     assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
+}
+
+/// Batch 1212 item 2: Hide persists across VRChat Quick Menu close/reopen and across app/settings reload
+/// (drawing only the "Show Orbiters" pill), until "Show Orbiters" is pressed; an explicit request to open
+/// an Orbiters page unhides and counts as Show.
+#[test]
+fn hide_persists_across_menu_openings_and_reloads_and_explicit_page_shows() {
+    {
+        let mut person = Person::new();
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Pictures);
+        person.turns(2);
+        // Click Hide ("Hide Orbiters" eye button in the head).
+        person.press(Action::Peek);
+        person.turns(2);
+        assert!(person.panels.hidden(), "hidden after pressing Hide");
+        let shown: Vec<Zone> = person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
+        assert_eq!(shown, vec![Zone::SheetPeek], "only Show Orbiters pill while hidden");
+        // Close VRChat's Quick Menu, then reopen it: stays hidden, drawing only the Show Orbiters pill.
+        person.around = None;
+        person.turns(2);
+        person.around = Some(Around::QuickMenu);
+        person.turns(2);
+        assert!(person.panels.hidden(), "hidden survives Quick Menu close and reopen");
+        let shown: Vec<Zone> = person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
+        assert_eq!(shown, vec![Zone::SheetPeek], "still only Show Orbiters pill on next opening");
+        // Pressing Show Orbiters from hidden state unhides and restores the Quick Menu tiles.
+        person.press(Action::Peek);
+        person.turns(2);
+        assert!(!person.panels.hidden(), "Show Orbiters clears hidden");
+        assert!(person.panels.all().any(|p| p.zone == Zone::WingWorlds && p.shown), "side tiles return");
+    }
+    // Simulate app restart / settings reload with `orbit.hidden = true` saved on disk.
+    let saved = serde_json::to_string(&orbiters_core::settings::OrbitSettings { hidden: true, ..Default::default() }).unwrap();
+    let loaded: orbiters_core::settings::OrbitSettings = serde_json::from_str(&saved).unwrap();
+    assert!(loaded.hidden, "OrbitSettings round-trips hidden=true");
+    let mut restarted = Person::new();
+    let mut snap = (*restarted.snap).clone();
+    snap.settings.orbit = loaded;
+    restarted.snap = Arc::new(snap);
+    restarted.around = Some(Around::QuickMenu);
+    restarted.turns(3);
+    assert!(restarted.panels.hidden(), "restarted overlay honors persisted hidden=true");
+    let shown: Vec<Zone> = restarted.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
+    assert_eq!(shown, vec![Zone::SheetPeek], "only Show Orbiters pill after restart");
+    // Explicit request to open an Orbiters page unhides and counts as Show.
+    restarted.panels.open_all_tools(&restarted.snap.clone());
+    restarted.turns(2);
+    assert!(!restarted.panels.hidden(), "explicit page request counts as Show");
+    assert_eq!(restarted.panels.facts.sheet, Some(Sheet::All));
+    assert!(restarted.panels.all().any(|p| p.zone == Zone::Takeover && p.shown), "requested sheet is visible");
+}
+
+/// Batch 1212 item 1: Free space chip floats above every page in Zone::SheetCorner (both VR laser and desktop mouse),
+/// opens Sheet::FreeSpace with no head tab lit, hides in hidden mode, and never repaints on idle turns.
+#[test]
+fn free_space_chip_opens_sheet_in_vr_and_desktop_without_idle_repaints() {
+    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+        return;
+    }
+    use crate::parts::quick_clean::{Row, State as CleanState, Status as CleanStatus};
+    for desktop in [false, true] {
+        let mut person = Person::new();
+        let mut snap = (*person.snap).clone();
+        snap.steamvr.running = !desktop;
+        snap.n4n0.desktop_mode = desktop;
+        snap.quick_clean = CleanStatus {
+            state: CleanState::Measured,
+            cache_plan: 1,
+            rows: vec![Row { id: "cache".into(), title: "Worlds & avatars".into(), cost: "".into(), bytes: 2_362_232_013, default_on: true, vrchat: false, outcome: None }],
+            captures: Vec::new(),
+            vrchat_running: false,
+            said: None,
+            cleaned: false,
+            ..Default::default()
+        };
+        person.snap = Arc::new(snap);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+
+        // Open a tabbed page (Pictures) — works in both VR and desktop in every language.
+        person.press(Action::Pictures);
+        person.turns(3);
+        // Head row has NO Free space button (it lives in Zone::SheetCorner above the page).
+        let head = person.panels.all().find(|p| p.zone == Zone::SheetBack).expect("head");
+        assert!(!head.items.iter().any(|i| i.action == Action::FreeSpace), "desktop={desktop}: Free space is not in head row");
+
+        // Zone::SheetCorner has the Free space chip immediately left of the status chip, with the cached amount.
+        let (corner_idx, fs_center) = person
+            .panels
+            .all()
+            .enumerate()
+            .find_map(|(i, p)| {
+                (p.zone == Zone::SheetCorner)
+                    .then(|| p.items.iter().find(|it| it.action == Action::FreeSpace).map(|it| (i, it.rect.center())))
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("desktop={desktop}: Free space chip missing in Zone::SheetCorner"));
+        assert_eq!(person.panels.facts.free_space_bytes, 2_362_232_013);
+
+        // Laser/mouse hover hits the chip cleanly.
+        person.panels.hover(Some((corner_idx, fs_center)));
+        person.turn();
+        let corner_panel = person.panels.all().nth(corner_idx).expect("corner");
+        assert_eq!(
+            corner_panel.hover.and_then(|h| corner_panel.items.get(h)).map(|it| it.action),
+            Some(Action::FreeSpace),
+            "desktop={desktop}: hover hits Free space chip"
+        );
+
+        // Click opens Sheet::FreeSpace, lights NO tab in the head row.
+        person.panels.press(&person.snap.clone());
+        person.turn();
+        person.panels.release();
+        person.panels.hover(None);
+        person.turns(2);
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::FreeSpace), "desktop={desktop}: opens Free space sheet");
+        let head_items = person.panels.all().find(|p| p.zone == Zone::SheetBack).unwrap().items.clone();
+        assert!(
+            head_items.iter().all(|it| !matches!(it.look, super::panels::Look::HeadTab { on: true, .. })),
+            "desktop={desktop}: no head tab lit while Free space sheet is open"
+        );
+
+        // Idle turns do NOT repaint Zone::SheetCorner while nothing on it changes.
+        let mut corner_paints = 0usize;
+        for _ in 0..10 {
+            person.panels.follow(&person.snap, 0);
+            person.panels.step_springs(0.05);
+            person.panels.paint(&person.snap, |panel, _| {
+                if panel.zone == Zone::SheetCorner {
+                    corner_paints += 1;
+                }
+            });
+        }
+        assert_eq!(corner_paints, 0, "desktop={desktop}: Zone::SheetCorner never repaints at rest");
+
+        // After a clean finishes, the chip refreshes its amount and repaints once.
+        let mut cleaned_snap = (*person.snap).clone();
+        cleaned_snap.quick_clean.rows[0].bytes = 0;
+        cleaned_snap.quick_clean.cleaned = true;
+        person.snap = Arc::new(cleaned_snap);
+        person.turn();
+        assert_eq!(person.panels.facts.free_space_bytes, 0, "desktop={desktop}: amount refreshed after clean");
+
+        // Hidden mode hides Zone::SheetCorner (only Show Orbiters pill stays).
+        person.press(Action::Peek);
+        person.turns(2);
+        let shown: Vec<Zone> = person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
+        assert_eq!(shown, vec![Zone::SheetPeek], "desktop={desktop}: hidden mode hides Free space chip");
+
+        // Unhide and Back returns to Pictures.
+        person.press(Action::Peek);
+        person.turns(2);
+        person.press(Action::Back);
+        person.turns(2);
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures), "desktop={desktop}: Back returns to Pictures");
+    }
+}
+
+/// Batch 1214 item 20 (the owner, img 05: "0 KB" in a world while VRChat downloaded avatars): the overlay's Free space amount follows
+/// the live re-measure, which changes the rows' sizes alone (no new state, clean or plan), and counts VRChat's downloads while VRChat
+/// runs (a press frees them once it is closed). Before, the amount was counted again only when a measure or a clean ended, and left
+/// VRChat's rows out while it ran: in a world it could only say what Orbiters' own caches held.
+#[test]
+fn the_overlay_s_free_space_amount_follows_what_vrchat_downloads() {
+    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+        return;
+    }
+    use crate::parts::quick_clean::{Row, State as CleanState, Status as CleanStatus};
+    for desktop in [false, true] {
+        let mut person = Person::new();
+        let mut snap = (*person.snap).clone();
+        snap.steamvr.running = !desktop;
+        snap.n4n0.desktop_mode = desktop;
+        snap.quick_clean = CleanStatus {
+            state: CleanState::Measured,
+            cache_plan: 7,
+            rows: vec![
+                Row { id: "vrchat-downloads".into(), title: "Worlds & avatars".into(), cost: "".into(), bytes: 0, default_on: true, vrchat: true, outcome: None },
+                Row { id: "recordings".into(), title: "Recordings".into(), cost: "".into(), bytes: 0, default_on: true, vrchat: false, outcome: None },
+            ],
+            vrchat_running: true,
+            ..Default::default()
+        };
+        person.snap = Arc::new(snap);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Pictures);
+        person.turns(3);
+        assert_eq!(person.panels.facts.free_space_bytes, 0, "desktop={desktop}: right after a clean");
+        // People arrive: the live re-measure finds VRChat's downloads grown, nothing else changes.
+        for grown in [180_000_000u64, 420_000_000] {
+            let mut later = (*person.snap).clone();
+            later.quick_clean.rows[0].bytes = grown;
+            person.snap = Arc::new(later);
+            person.turn();
+            assert_eq!(person.panels.facts.free_space_bytes, grown, "desktop={desktop}: the amount follows the downloads while VRChat runs");
+        }
+        // The sheet itself shows the size on VRChat's row, and says it waits for VRChat to close.
+        person.press(Action::FreeSpace);
+        person.turns(2);
+        let fs = &person.panels.facts.free_space;
+        assert_eq!(fs.status.row("vrchat-downloads").map(|r| r.bytes), Some(420_000_000), "desktop={desktop}");
+        assert_eq!(fs.status.estimate(&fs.choice, fs.now_day_secs), 420_000_000);
+        assert_eq!(fs.status.total(&fs.choice, fs.now_day_secs), 0, "a press now leaves VRChat's rows");
+    }
 }
 
 /// Enzo's IMG6 (F25): one silhouette whatever the page, in either look. The page as submitted lies inside its sheet's shape: nothing of it outside the back's corners,
@@ -3099,6 +3833,46 @@ fn every_page_has_its_sheet_s_corners() {
     }
 }
 
+
+/// Review of nightly.64, R3: Best look's opening gives the sheets a new background every frame. Each frame cancelled the page the worker was painting
+/// and the one it had finished but not handed over: with a frame between every page finished and the turn that takes it (a worker slower than a
+/// frame), a page opened during an opening never came. Here an opening's frame comes between each page the worker finishes and its hand-over: the
+/// page is shown all the same, at once.
+#[test]
+fn a_page_opened_while_the_background_opens_is_shown_during_the_opening() {
+    let mut person = Person::new();
+    person.panels.stage.async_pages = true;
+    person.around = Some(Around::QuickMenu);
+    person.turns(4);
+    person.panels.open_sheet(Sheet::Settings, "Settings", &person.snap);
+    let mut shown_at = None;
+    for turn in 0..12 {
+        let (ready, finished) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        person.panels.stage.painter.gate_publish(Some((ready, wait)));
+        person.turn();
+        if person.panels.takeover.as_ref().is_some_and(|p| p.painted) {
+            shown_at = Some(turn);
+            person.panels.stage.painter.gate_publish(None);
+            break;
+        }
+        // Whatever the worker paints this turn: a page, once painted and before it is handed over, gets the opening's next frame first.
+        let start = Instant::now();
+        loop {
+            if finished.try_recv().is_ok() {
+                person.panels.paint_sheets_again();
+                go.send(()).unwrap();
+            }
+            if !person.panels.stage.painter.painting() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "the worker never finished its page");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        person.panels.stage.painter.gate_publish(None);
+    }
+    assert!(shown_at.is_some_and(|turn| turn <= 3), "the page came at turn {shown_at:?} of an opening's frames (none: never during the opening)");
+}
 
 #[test]
 fn worker_switches_publish_matching_page_header_and_hit_geometry() {
@@ -3272,7 +4046,7 @@ fn review_shell_pictures_are_rendered_off_the_overlay_thread() {
 fn review_streamed_ask_words_and_answers_reach_the_published_picture() {
     use orbiters_n4n0::status::{N4n0Line, N4n0Who, ProvisionalSpeech, VoiceReadiness};
     let mut person = Person::new(); person.panels.stage.async_pages = true; person.around = Some(Around::QuickMenu); person.turns(4);
-    person.panels.open_sheet(Sheet::Talk, "Ask", &person.snap);
+    person.panels.open_sheet(Sheet::Social, super::panels::social_sheet::TITLE, &person.snap);
     for words in ["what", "what is", "what is new"] {
         let s = Arc::make_mut(&mut person.snap); s.settings.n4n0.enabled = true; s.n4n0.voice.readiness = VoiceReadiness::Ready; s.n4n0.voice.speech = true; s.n4n0.voice.automatic = true; s.n4n0.voice.provisional = Some(ProvisionalSpeech { listen: 3, text: words.into() });
         person.turn();
@@ -3482,7 +4256,7 @@ fn pages_lately_seen_are_kept_within_their_bytes() {
     person.panels.stage.async_pages = true;
     person.around = Some(Around::QuickMenu);
     person.turns(3);
-    for (n, sheet) in [Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::All, Sheet::Talk, Sheet::Translate, Sheet::Pictures, Sheet::Results, Sheet::Instances, Sheet::Settings, Sheet::Tracking].into_iter().enumerate() {
+    for (n, sheet) in [Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::All, Sheet::Social, Sheet::Translate, Sheet::Pictures, Sheet::Results, Sheet::Instances, Sheet::Settings, Sheet::Tracking].into_iter().enumerate() {
         person.panels.open_sheet(sheet, "", &person.snap);
         person.turns_until(&format!("{sheet:?}'s picture"), |p| p.panels.takeover.as_ref().is_some_and(|p| p.painted && !p.dirty) && !p.panels.stage.painter.busy());
         let held: usize = person.panels.stage.cache.iter().map(|f| f.bytes()).sum();
@@ -3609,6 +4383,96 @@ fn switching_pages_never_shows_no_page() {
     }
 }
 
+/// Batch 1202 round 4. Enzo, in the headset: "I tried to change the scale of the UI in the settings and it made the page crash for a bit where all the pages had no
+/// UI except some pictures in the 'All tools' one. Yeah every time I change the scale, it makes the UI half crash." The page painter made its page's canvas anew at
+/// the new size for the same interface, which had sent its fonts' atlas (and in it the texel every filled shape is drawn from) whole once and only what changed
+/// since: the new canvas never had it, and drew no letter and no shape. Changed again and again with a page open, every picture of the sheet shown is the sheet as
+/// one opened at that size shows it, and every control on its page is painted.
+#[test]
+fn a_size_change_paints_every_control_of_the_page() {
+    const SIZES: [f32; 3] = [1.0, 1.15, 1.3];
+    const CHANGES: [f32; 6] = [1.15, 1.3, 1.0, 1.3, 1.15, 1.0];
+    fn person_at(size: f32) -> Person {
+        // The same song at the same place in every picture, whatever this computer plays: All tools' timeline is one of the controls compared.
+        let mut person = Person::with_a_song();
+        person.panels.stage.async_pages = true;
+        person.around = Some(Around::QuickMenu);
+        person.sheet_size = size;
+        person.turns(3);
+        person
+    }
+    /// The sheet's one picture (its head with its page) as it shows, its size, and where its page's controls lie on it.
+    fn shown(p: &Person) -> Option<([u32; 2], Vec<u8>, Vec<(Action, [u32; 4])>)> {
+        let back = p.panels.list.iter().find(|x| x.zone == Zone::SheetBack).filter(|x| super::vr::part_shows(x) && !x.pixels().is_empty())?;
+        let page = p.panels.takeover.as_ref()?;
+        let top = super::vr::page_row(back, page)?;
+        let scale = page.px[0] as f32 / page.logical.x;
+        let at = |v: f32, most: u32| ((v * scale).round().max(0.0) as u32).min(most);
+        let controls = page.items.iter().map(|item| (item.action, [at(item.rect.min.x, page.px[0]), top + at(item.rect.min.y, page.px[1]), at(item.rect.max.x, page.px[0]), top + at(item.rect.max.y, page.px[1])])).collect();
+        Some((back.px, back.pixels().to_vec(), controls))
+    }
+    fn settled(p: &Person) -> bool {
+        shown(p).is_some() && p.panels.takeover.as_ref().is_some_and(|t| t.painted && !t.dirty) && !p.panels.stage.painter.busy()
+            && p.panels.stage.presented.as_ref().is_some_and(|(_, f, _)| f.sheet == p.panels.facts.sheet)
+    }
+    /// How many pixels of `area` are unlike in `a` and `b` (more than a few levels apart: where a letter lies in the atlas moves its edges a level or two), of how many.
+    fn unlike(a: &[u8], b: &[u8], width: u32, area: [u32; 4]) -> (usize, usize) {
+        let (mut n, mut all) = (0, 0);
+        for y in area[1]..area[3] {
+            for x in area[0]..area[2] {
+                let i = ((y * width + x) * 4) as usize;
+                all += 1;
+                n += usize::from((0..4).any(|c| a[i + c].abs_diff(b[i + c]) > 40));
+            }
+        }
+        (n, all)
+    }
+    for sheet in [Sheet::Settings, Sheet::All] {
+        // What a sheet opened at each size shows.
+        let expected: Vec<([u32; 2], Vec<u8>)> = SIZES.iter().map(|size| {
+            let mut person = person_at(*size);
+            person.panels.open_sheet(sheet, "", &person.snap.clone());
+            person.turns_until("the sheet opened at its size", settled);
+            person.turns_until_at_rest("the sheet opened at its size");
+            let (px, pixels, _) = shown(&person).unwrap();
+            assert!(pixels.chunks_exact(4).filter(|p| p[3] != 0).count() > pixels.len() / 8, "{sheet:?} at {size}: the sheet opened shows");
+            (px, pixels)
+        }).collect();
+        let mut person = person_at(1.0);
+        person.panels.open_sheet(sheet, "", &person.snap.clone());
+        person.turns_until("the sheet opened", settled);
+        person.turns_until_at_rest("the sheet opened");
+        for size in CHANGES {
+            person.sheet_size = size;
+            let want = expected[SIZES.iter().position(|s| *s == size).unwrap()].0;
+            let began = Instant::now();
+            loop {
+                person.turn();
+                // Whatever shows meanwhile is a whole sheet of a size there is: the one before, or the new one.
+                if let Some((px, pixels, _)) = shown(&person) {
+                    let (_, like) = expected.iter().find(|(p, _)| *p == px).unwrap_or_else(|| panic!("{sheet:?} to {size}: a sheet of {px:?} shown"));
+                    let (n, all) = unlike(&pixels, like, px[0], [0, 0, px[0], px[1]]);
+                    assert!(n * 500 < all, "{sheet:?} to {size}: a sheet of {px:?} shown with {n} of its {all} pixels unlike the sheet opened at that size");
+                }
+                if settled(&person) && shown(&person).is_some_and(|(px, _, _)| px == want) {
+                    break;
+                }
+                assert!(began.elapsed() < Duration::from_secs(20), "{sheet:?} to {size}: the sheet at its new size never showed");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            person.turns_until_at_rest("the sheet at its new size");
+            let (px, pixels, controls) = shown(&person).unwrap();
+            let (_, like) = expected.iter().find(|(p, _)| *p == px).unwrap();
+            assert!(!controls.is_empty(), "{sheet:?} at {size}: its page has controls");
+            assert!(sheet != Sheet::All || controls.iter().any(|(a, _)| *a == Action::Timeline), "All at {size}: what plays has its timeline");
+            for (action, area) in controls {
+                let (n, all) = unlike(&pixels, like, px[0], area);
+                assert!(n * 33 < all.max(1), "{sheet:?} at {size}: {action:?} is not painted as on the sheet opened at that size ({n} of its {all} pixels unlike)");
+            }
+        }
+    }
+}
+
 /// The beta's usage statistics follow the person through the menus: which menu, sheet and N4N0 page they are on, and what they press there, by names that
 /// are the same in every language and hold nothing typed.
 #[test]
@@ -3725,10 +4589,16 @@ fn the_camera_s_3d_tiles_show_and_change_the_pictures_length() {
         }
         let length_said = |heard: &Heard| heard.patches.lock().unwrap().iter().rev().find_map(|p| p.get("photo_3d").cloned());
         assert_eq!(person.panels.facts.length, Photo3dLength::Standard, "the setting's default, 4 s");
-        let tiles: Vec<Zone> = person.panels.all().filter(|p| p.items.iter().any(|i| i.action == Action::PictureLength)).map(|p| p.zone).collect();
-        assert_eq!(tiles, [Zone::CameraPeople, Zone::CameraWorld], "desktop {desktop}: the length is on both 3D tiles, and nowhere else");
+        let lengths = |person: &Person| -> Vec<Zone> { person.panels.all().filter(|p| p.items.iter().any(|i| matches!(i.action, Action::PictureLength | Action::PictureLengthSet(_)))).map(|p| p.zone).collect() };
+        // In a headset (batch 1206, Enzo's drawing) the length has its own arc, a chip for each.
+        let length_action = |want: Photo3dLength| if desktop { Action::PictureLength } else { Action::PictureLengthSet(want) };
+        if desktop {
+            assert_eq!(lengths(&person), [Zone::CameraPeople, Zone::CameraWorld], "desktop: the length is on both 3D tiles, and nowhere else");
+        } else {
+            assert_eq!(lengths(&person), [Zone::CameraLength], "headset: the length is on its own arc, and nowhere else");
+        }
         for want in [Photo3dLength::Full, Photo3dLength::Quick, Photo3dLength::Standard] {
-            assert!(person.press(Action::PictureLength).clicked);
+            assert!(person.press(length_action(want)).clicked);
             assert_eq!(person.panels.facts.length, want, "desktop {desktop}");
             assert_eq!(length_said(&heard), Some(serde_json::to_value(want).unwrap()), "desktop {desktop}: saved as the Capture page's setting");
             // The service says it back.
@@ -3739,7 +4609,7 @@ fn the_camera_s_3d_tiles_show_and_change_the_pictures_length() {
             assert_eq!(person.panels.facts.length, want);
         }
         // 8 s chosen, and the settings have not said it back yet: the picture pressed at once still takes 8 s.
-        assert!(person.press(Action::PictureLength).clicked);
+        assert!(person.press(length_action(Photo3dLength::Full)).clicked);
         assert_eq!(person.panels.facts.length, Photo3dLength::Full);
         heard.patches.lock().unwrap().clear();
         assert!(person.press(Action::Picture(PhotoMode::World)).clicked);
@@ -3749,8 +4619,30 @@ fn the_camera_s_3d_tiles_show_and_change_the_pictures_length() {
         snap.worn_kit = Some(false);
         person.snap = Arc::new(snap);
         person.turns(3);
-        assert!(person.find(Action::PictureLength).is_none());
+        assert!(lengths(&person).is_empty());
     }
+}
+
+/// A Done of lining up says what became of the place under the camera's tools: kept, or not saved and why, with what to do (batch 1207).
+#[test]
+fn a_done_of_lining_up_says_whether_the_place_was_kept() {
+    use super::panels::{camera_words, LineUpResult};
+    use orbiters_i18n::tr;
+    let (mut person, _) = at_the_desktop_camera();
+    person.panels.hover(None);
+    person.panels.line_up_said(LineUpResult::NotSavedOverLimit);
+    person.turns(3);
+    let said = camera_words(&person.panels.facts).expect("words under the tools");
+    assert_eq!(said.0, tr("Not saved: too far"));
+    assert_eq!(said, super::panels::line_up_words(LineUpResult::NotSavedOverLimit), "what happened and what to do");
+    assert_eq!(person.panels.line_up_result, Some(LineUpResult::NotSavedOverLimit));
+    assert!(person.panels.all().any(|p| p.zone == Zone::CameraCaption && p.shown), "said in the caption, no frame of its own");
+    person.panels.line_up_said(LineUpResult::Saved);
+    person.turns(3);
+    assert_eq!(camera_words(&person.panels.facts).map(|w| w.0), Some(tr("Lined up").to_string()));
+    let all = [LineUpResult::Unchanged, LineUpResult::Saved, LineUpResult::ThisOpeningOnly, LineUpResult::NotSavedOverLimit, LineUpResult::NotSavedInvalid, LineUpResult::NotSavedWriteFailed];
+    let words: std::collections::HashSet<_> = all.iter().map(|r| super::panels::line_up_words(*r)).collect();
+    assert_eq!(words.len(), all.len(), "each outcome says its own thing");
 }
 
 /// Waiting for VRChat to say where its camera is, the desktop's column says so under the tiles, and how to call it off; the countdown is on the tile pressed.
@@ -3862,15 +4754,17 @@ fn ask_n4n0_s_switch_turns_the_assistant_off_and_its_page_on_again() {
     person.press(Action::AssistantSwitch);
     assert!(heard.said().iter().any(|c| c.contains("Assistant") && c.contains("false")), "asked of N4N0: {:?}", heard.said());
     assert!(person.panels.facts.assistant_off, "off at once, before the settings say it");
-    // (In a headset the switch is All tools' since batch 1201 C: what is open stays, Ask N4N0's page does not open.)
-    assert_ne!(person.panels.facts.sheet, Some(Sheet::Talk), "the switch opens nothing");
+    // (In a headset the switch is on N4N0's conversation in Social since batch 1202: what is open stays, Ask N4N0's page does not open.)
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social), "the switch opens nothing else: N4N0's conversation stays");
     // N4N0 saved it: still off, and it stays so.
     set(&mut person, false);
     assert!(person.panels.facts.assistant_off);
-    // The tile itself: Ask N4N0, which says the assistant is off and how to have it back.
-    person.press(Action::Talk);
+    // Ask N4N0 is that very conversation (batch 1202; its lit tab pressed again would close it, as every tab does): it says the
+    // assistant is off and how to have it back.
     person.turns(2);
-    assert_eq!(person.panels.facts.sheet, Some(Sheet::Talk));
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
+    assert!(super::panels::tool_is_open(&person.panels.facts, Action::Social), "the Socials tab is lit on it");
+    assert!(super::panels::tool_is_open(&person.panels.facts, Action::Talk), "N4N0's assistant conversation is open");
     assert_eq!(person.panels.facts.talk, TalkNow::AssistantOff);
     let before = heard.said().len();
     person.press(Action::TalkToggle);
@@ -3916,4 +4810,808 @@ fn the_ask_page_s_cards_open_a_profile_and_wear_an_avatar_for_the_account_on_sho
     assert_eq!(heard.pages.lock().unwrap().as_slice(), ["page:Home".to_string()]);
     person.press(Action::TalkCard(1, 1));
     assert_eq!(heard.worn.lock().unwrap().as_slice(), [(me.to_string(), "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".to_string())]);
+}
+
+/// Batch 1203 ("the fast walk button got stuck on"): one press of Fast walk's tile is one change, however many times it was counted
+/// (a press counted twice turned it back at once); the tile shows what its press flips; a later press is a press again.
+#[test]
+fn fast_walk_s_tile_changes_once_per_press_and_shows_what_it_flips() {
+    let (mut person, heard) = Person::heard();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    let walk_patches = |heard: &Heard| heard.patches.lock().unwrap().iter().filter_map(|p| p.pointer("/walk_boost/enabled").and_then(serde_json::Value::as_bool)).collect::<Vec<_>>();
+    heard.patches.lock().unwrap().clear();
+    let snap = person.snap.clone();
+    assert!(!snap.settings.walk_boost.enabled, "off on a fresh install");
+    person.panels.act(Action::FastWalk, &snap, &mut super::Pressed::default());
+    person.panels.act(Action::FastWalk, &snap, &mut super::Pressed::default());
+    assert_eq!(walk_patches(&heard), [true], "counted twice: on once, not on and back off");
+    let facts = person.panels.facts_of(&snap);
+    assert!(facts.fast_walk, "the tile shows what was pressed, before the setting comes back");
+    // The setting comes back on; a deliberate press later turns it off.
+    let mut on = (*snap).clone();
+    on.settings.walk_boost.enabled = true;
+    let on = Arc::new(on);
+    person.panels.fast_walk_pressed = person.panels.fast_walk_pressed.and_then(|t| t.checked_sub(super::FAST_WALK_AGAIN));
+    person.panels.act(Action::FastWalk, &on, &mut super::Pressed::default());
+    assert_eq!(walk_patches(&heard), [true, false]);
+}
+
+/// Batch 1206, Enzo on the desktop: "when clicking on the back button, a lot of time it just closes the page and doesn't go back to the previous one.
+/// Example: All tools -> resources -> back -> [menu disappears]. And it does that with a bunch of other paths." Every screen of the sheet, reached
+/// from every other by whatever opens it (a tab, a side tile, a card or chip on a page, a link), on the desktop and in a headset: Back shows the screen it
+/// came from, at the scroll it was left at; Back again the one before; and only with none before does the page close. The way back used to count only a
+/// list of openers: the Resources and Servers chips, the FPS booster and Translation left nothing to come back to.
+#[test]
+fn back_returns_to_the_screen_each_route_came_from() {
+    // (name, what opens it, its sheet, whether its scroll is the sheet's own)
+    let screens: &[(&str, Action, Sheet, bool)] = &[
+        ("All tools", Action::All, Sheet::All, false),
+        ("Media", Action::Pictures, Sheet::Pictures, false),
+        ("Instances", Action::Page(Target::Instances), Sheet::Instances, false),
+        ("YouTube", Action::Page(Target::YouTube), Sheet::Menu, false),
+        ("Avatar state", Action::Page(Target::States), Sheet::Menu, false),
+        ("Smooth tracking", Action::Page(Target::Tracking), Sheet::Tracking, false),
+        ("Settings", Action::Settings, Sheet::Settings, true),
+        ("FPS booster", Action::Booster, Sheet::Booster, false),
+        ("Translation", Action::Translate, Sheet::Translate, false),
+        ("YouTube's history", Action::VideoHistory, Sheet::VideoHistory, false),
+        ("Avatar gun", Action::AvatarGun, Sheet::AvatarGun, false),
+        ("Public Avatars", Action::PublicAvatars, Sheet::PublicAvatars, false),
+        ("Social", Action::Social, Sheet::Social, false),
+        ("VRChat servers (chip)", Action::ServiceStatus, Sheet::ServiceStatus, false),
+        ("Resources (chip)", Action::Footprint, Sheet::Footprint, false),
+        ("Worlds in 3D", Action::Worlds, Sheet::Worlds, false),
+    ];
+    let go = |person: &mut Person, action: Action| {
+        let snap = person.snap.clone();
+        person.panels.act(action, &snap, &mut super::Pressed::default());
+        person.turn();
+    };
+    let shown = |person: &Person| (person.panels.facts.sheet, person.panels.facts.sheet_title.clone());
+    let mut broken = Vec::new();
+    for desktop in [true, false] {
+        let mut person = Person::new();
+        {
+            let snap = Arc::make_mut(&mut person.snap);
+            snap.n4n0.desktop_mode = desktop;
+            snap.steamvr.running = !desktop;
+        }
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        for (from_name, from, from_sheet, scrolls) in screens {
+            for (to_name, to, to_sheet, _) in screens.iter().filter(|s| s.0 != *from_name) {
+                go(&mut person, *from);
+                assert_eq!(person.panels.facts.sheet, Some(*from_sheet), "{from_name} opens");
+                let left = shown(&person);
+                if *scrolls {
+                    (person.panels.facts.gallery_scroll, person.panels.gallery_to) = (37.0, 37.0);
+                }
+                go(&mut person, *to);
+                assert_eq!(person.panels.facts.sheet, Some(*to_sheet), "{from_name} -> {to_name} opens it");
+                // Its scroll read before a turn: the bench's short page would bring it back within what it allows (as in a_screen_is_as_it_was_left).
+                let snap = person.snap.clone();
+                person.panels.act(Action::Back, &snap, &mut super::Pressed::default());
+                let scroll = person.panels.gallery_to;
+                person.turn();
+                let back = shown(&person);
+                let route = format!("{} {from_name} -> {to_name} -> Back", if desktop { "desktop" } else { "headset" });
+                if back != left {
+                    broken.push(format!("{route}: {:?} \"{}\", not {:?} \"{}\"", back.0, back.1, left.0, left.1));
+                } else if *scrolls && scroll != 37.0 {
+                    broken.push(format!("{route}: at {scroll} rather than where it was left"));
+                }
+                go(&mut person, Action::Back);
+                if person.panels.facts.sheet.is_some() {
+                    broken.push(format!("{route} -> Back: {:?} still up, with nothing before {from_name}", shown(&person)));
+                    go(&mut person, Action::CloseSheet);
+                }
+            }
+        }
+        // Three deep, and back out one by one, through a chip, a card and a link on the page.
+        let chain = [Action::All, Action::Footprint, Action::Settings, Action::Booster, Action::Page(Target::Instances), Action::ServiceStatus];
+        let mut seen = Vec::new();
+        for step in chain {
+            go(&mut person, step);
+            seen.push(shown(&person));
+        }
+        for expected in seen.iter().rev().skip(1) {
+            go(&mut person, Action::Back);
+            assert_eq!(&shown(&person), expected, "desktop {desktop}: back along {chain:?}");
+        }
+        go(&mut person, Action::Back);
+        assert_eq!(person.panels.facts.sheet, None, "desktop {desktop}: the first screen's Back closes the page");
+    }
+    assert!(broken.is_empty(), "{} routes do not come back:\n{}", broken.len(), broken.join("\n"));
+}
+
+/// Batch 1206: a picture chosen for Social's message, or Back from choosing one, is Social again as it was, and the Pictures tab then is the gallery
+/// (choosing had stayed on: a picture pressed there went on the message).
+#[test]
+fn choosing_a_picture_for_social_is_no_step_of_the_way_back() {
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    let go = |person: &mut Person, action: Action| {
+        let snap = person.snap.clone();
+        person.panels.act(action, &snap, &mut super::Pressed::default());
+        person.turn();
+    };
+    go(&mut person, Action::All);
+    go(&mut person, Action::Social);
+    person.panels.social_picking = true;
+    let snap = person.snap.clone();
+    person.panels.open_sheet(Sheet::Pictures, orbiters_i18n::mark("Choose a picture to send"), &snap);
+    person.panels.trail.push(Action::SocialOpen(person.panels.social.open));
+    go(&mut person, Action::Back);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
+    assert!(!person.panels.social_picking, "choosing ends with the picker");
+    go(&mut person, Action::Back);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::All), "and Social's Back is All tools");
+}
+
+/// Batch 1206 (Enzo, on the desktop: "it would be nice to be able to see it in all the other menus"): the status and usage pills float over every page's
+/// top right, in a headset at every page size from 60 to 130 % beside either hand's side tiles or the strip, and around VRChat's window at every size it
+/// offers in windows from 720p to 4K: above the page's head (never on its tab row), inside its width, on no side tile, caption or strip, and inside VRChat's
+/// window on a screen.
+#[test]
+fn the_status_pills_float_over_every_page_clear_of_the_tabs_and_side_tiles() {
+    use orbiters_core::settings::OrbitSettings;
+    use super::panels::{Corner, Facts};
+    let mut failures = Vec::new();
+    let sheets = [Sheet::All, Sheet::Pictures, Sheet::Instances, Sheet::Settings, Sheet::Social, Sheet::Footprint, Sheet::Worlds, Sheet::Menu];
+    let beside = |z: Zone| Zone::WING.contains(&z) || matches!(z, Zone::QmCaption | Zone::QmStrip | Zone::QmStop | Zone::QmShare | Zone::WingName);
+    let check = |failures: &mut Vec<String>, what: String, corner: egui::Rect, back: egui::Rect, parts: &[Placed]| {
+        if corner.bottom() > back.top() + 0.01 || corner.left() < back.left() - 0.01 || corner.right() > back.right() + 0.01 {
+            failures.push(format!("{what}: {corner:?} not over the head {back:?}"));
+        }
+        for part in parts.iter().filter(|p| beside(p.zone)) {
+            if part.rect.intersects(corner) {
+                failures.push(format!("{what}: on {:?} at {:?}", part.zone, part.rect));
+            }
+        }
+    };
+    for sheet in sheets {
+        for cpu in [None, Some(7.0)] {
+            // In a headset.
+            let facts = Facts { desktop: false, sheet: Some(sheet), sheet_title: "Media".into(), corner: Corner { cpu_percent: cpu, gpu_percent: cpu, ..Default::default() }, ..Facts::default() };
+            for size in OrbitSettings::PAGE_SIZES_VR {
+                let back = super::vr::sheet_place_at(Zone::SheetBack, size);
+                let corner = super::corner_placed(&facts, back).expect("floats on every page");
+                let (back, corner) = (super::vr::clear_of_sheet_at(back, true, size), super::vr::clear_of_sheet_at(corner, true, size));
+                for (layout, places) in [("right hand", super::vr::quick_menu_places(0)), ("left hand", super::vr::quick_menu_places(1)), ("strip", super::vr::strip_places())] {
+                    let laid: Vec<Placed> = places.into_iter().map(|p| super::vr::clear_of_sheet_at(p, true, size)).collect();
+                    check(&mut failures, format!("headset {sheet:?} {size} {layout} usage {cpu:?}"), corner.rect, back.rect, &laid);
+                }
+            }
+            // Around VRChat's window.
+            let facts = Facts { desktop: true, ..facts };
+            for client in [egui::vec2(1280.0, 720.0), egui::vec2(1920.0, 1080.0), egui::vec2(2560.0, 1440.0), egui::vec2(3840.0, 2160.0)] {
+                for size in OrbitSettings::PAGE_SIZES_DESKTOP {
+                    let (_, Some(back)) = zones::sheet_places(client, size) else { failures.push(format!("desktop {client:?} {size}: no page")); continue };
+                    let corner = super::corner_placed(&facts, back).expect("floats on every page");
+                    if !egui::Rect::from_min_size(egui::pos2(0.0, 0.0), client).contains_rect(corner.rect) {
+                        failures.push(format!("desktop {sheet:?} {client:?} {size}: {:?} out of VRChat's window", corner.rect));
+                    }
+                    for strip in [false, true] {
+                        let laid = zones::layout_as(Around::QuickMenu, client, strip);
+                        check(&mut failures, format!("desktop {sheet:?} {client:?} {size} strip {strip} usage {cpu:?}"), corner.rect, back.rect, &laid);
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} misplaced:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Batch 1206: a test's menus read no music of this computer and none another test stands in. On the process's watcher, All tools' timeline showed what
+/// the machine played, its place moving between two pictures of one test (a_size_change_paints_every_control_of_the_page failed in every full run, and
+/// alone whenever something played).
+#[test]
+fn a_test_s_menus_hear_nothing_of_this_computer() {
+    let person = Person::new();
+    assert!(!Arc::ptr_eq(&person.panels.media, crate::media::watcher()), "a watcher of its own");
+    let other = Panels::new(Arc::new(crate::screenshot::Still), 2.0, false);
+    assert!(!Arc::ptr_eq(&person.panels.media, &other.media), "and one no other test stands in on");
+    assert!(person.panels.media.reading().1.media.is_none(), "nothing plays");
+}
+
+/// Verification of b1208, W2, on a sheet's list (Instances' here; YouTube's results and every sheet's have the same code, `overlay/list_scroll.rs`): one event of
+/// many notches from rows away takes it all the way to its end, gliding, and only there a little past it and back; down too. A throw given at once stopped short.
+#[test]
+fn many_notches_at_once_take_a_sheets_list_to_its_end() {
+    use orbiters_n4n0_core::menu::InstanceRow;
+    let world = |i: usize| format!("wrld_00000000-0000-4000-8000-{i:012}");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let mut person = Person::new();
+    person.on_a_clock();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::Instances));
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Instances));
+    let rows: Vec<InstanceRow> = (0..60).map(|i| InstanceRow { location: format!("{}:1234{i}~region(eu)", world(i)), world: format!("World {i}"), at: now - i as u64 * 3600 }).collect();
+    person.panels.stage.host.menu.set_instances(rows, true, "");
+    person.turns(2);
+    let max = super::panels::max_scroll(Sheet::Instances, &person.panels.facts);
+    assert!(max > 1500.0, "{max}");
+    // Some rows down, at rest.
+    person.panels.wheel(-6.0);
+    person.turns(240);
+    let from = person.panels.facts.gallery_scroll;
+    assert!(from > 500.0 && from < max - 500.0 && person.panels.throw == 0.0, "{from} of {max}");
+    for (notches, end) in [(40.0, 0.0), (-80.0, max)] {
+        person.panels.wheel(notches);
+        let (mut past, mut there) = (0.0f32, None);
+        for n in 0..300 {
+            person.turn();
+            let x = person.panels.facts.gallery_scroll;
+            past = past.max(-x).max(x - max);
+            if there.is_none() && (x - end).abs() < 0.5 {
+                there = Some(n);
+                assert_eq!(past, 0.0, "{notches} notches: past its end before it got there");
+            }
+        }
+        assert!(there.is_some_and(|n| n < 125), "{notches} notches: at {end} within a second ({there:?}, at {})", person.panels.facts.gallery_scroll);
+        assert!(past > 3.0 && past < 40.0, "{notches} notches: a little past ({past})");
+        assert_eq!((person.panels.facts.gallery_scroll, person.panels.throw), (end, 0.0), "{notches} notches: back, at rest");
+    }
+    // A wheel during a throw, against it, either way: the throw gives way (it went on and took the wheel's place as its own).
+    for (throw, notches, end) in [(2500.0, 40.0, 0.0), (-2500.0, -80.0, max)] {
+        let mid = (max / 2.0).round();
+        (person.panels.facts.gallery_scroll, person.panels.gallery_to, person.panels.throw) = (mid, mid, throw);
+        person.turn();
+        assert!((person.panels.facts.gallery_scroll - mid).abs() > 5.0 && person.panels.throw != 0.0, "thrown");
+        person.panels.wheel(notches);
+        for _ in 0..300 {
+            person.turn();
+        }
+        assert_eq!((person.panels.facts.gallery_scroll, person.panels.throw), (end, 0.0), "thrown at {throw}, {notches} notches against it");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_video_lease_requires_this_sessions_painted_recording_indicator() {
+    use crate::state::VideoRecState;
+    let mut person = Person::new();
+    person.around = Some(Around::Camera);
+    person.turns(3);
+    let status = &mut Arc::make_mut(&mut person.snap).video_rec;
+    status.session = 778;
+    status.state = VideoRecState::Starting;
+    status.mic = true;
+    person.panels.video_visibility(&person.snap, false, true);
+    assert!(person.panels.video_last_shown.is_none(), "the tile still shows Idle");
+    person.turns(3);
+    person.panels.video_visibility(&person.snap, false, true);
+    assert_eq!(person.panels.video_last_shown.map(|b| b.0), Some(778));
+    Arc::make_mut(&mut person.snap).video_rec.session = 779;
+    person.panels.video_visibility(&person.snap, false, true);
+    assert!(person.panels.video_last_shown.is_none(), "a previous session's Stop tile cannot start this one");
+}
+
+#[test]
+fn the_avatar_state_sheet_empty_save_and_keep_pose_switch_stay_in_sync() {
+    use orbiters_n4n0::status::{LocomotionView, StatesView};
+    let (mut person, heard) = Person::heard();
+    {
+        let snap = Arc::make_mut(&mut person.snap);
+        snap.settings.n4n0.set_keep_pose(false);
+        snap.n4n0.states = StatesView {
+            avatar_id: Some("avtr_x".into()),
+            avatar_name: Some("FoxGirl".into()),
+            states: vec![],
+            note: None,
+            saving: false,
+            avatars: vec![],
+            locomotion: Some(LocomotionView {
+                system_id: "gogoloco_1_8_6".into(),
+                system_name: "GoGo Loco 1.8.6".into(),
+                unwritable: vec![],
+                has_float: true,
+                secondary_systems: vec![],
+            }),
+        };
+    }
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::All);
+    person.turns(3);
+    person.press(Action::Page(Target::States));
+    person.turns(3);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Menu));
+    assert_eq!(person.panels.stage.host.menu.page, orbiters_n4n0_core::menu::Page::States);
+    assert!(!person.panels.facts.keep_pose);
+    assert_eq!(person.panels.facts.states_locomotion, Some(("This avatar can keep its pose (GoGo Loco)".into(), true)));
+
+    let part = person.panels.list.len();
+    let keep_pose_at = (part, super::panels::states_sheet::FOOTER_RECT.center());
+    person.panels.hover(Some(keep_pose_at));
+    person.turn();
+    assert_eq!(person.panels.facts.pointed, Some(Action::KeepPoseToggle));
+    heard.patches.lock().unwrap().clear();
+    assert!(person.panels.press(&person.snap).clicked);
+    person.panels.release();
+    person.turns(2);
+    assert!(person.panels.facts.keep_pose, "toggle updates immediately");
+    let patches = heard.patches.lock().unwrap().clone();
+    assert!(
+        patches.iter().any(|p| p.pointer("/n4n0/carry_pose") == Some(&serde_json::Value::Bool(true))),
+        "toggle patches n4n0.carry_pose: {patches:?}"
+    );
+
+    // Syncing back from Settings (another surface turning the setting off) reflects on the overlay sheet.
+    Arc::make_mut(&mut person.snap).settings.n4n0.set_keep_pose(true);
+    person.turns(2);
+    Arc::make_mut(&mut person.snap).settings.n4n0.set_keep_pose(false);
+    person.turns(2);
+    assert!(!person.panels.facts.keep_pose, "external setting change syncs to the overlay");
+
+    // Empty-state Save current state button right inside the card opens Page::NewState.
+    let save_at = (part, egui::pos2(512.0, 386.0));
+    person.panels.hover(Some(save_at));
+    person.turn();
+    assert!(person.panels.press(&person.snap).clicked);
+    person.panels.release();
+    person.turns(2);
+    assert_eq!(person.panels.stage.host.menu.page, orbiters_n4n0_core::menu::Page::NewState);
+}
+
+
+/// The states a person leaves the menus in without touching them (batch 1212): nothing up, VRChat's Quick Menu with our side tiles, the wheel, and a page open
+/// beside the side tiles (All tools, Photos & captures, N4N0's YouTube page).
+const LEFT_AT_REST: [(&str, Option<Around>, Option<Action>); 6] = [
+    ("nothing up", None, None),
+    ("the Quick Menu's side tiles", Some(Around::QuickMenu), None),
+    ("the wheel", Some(Around::Wheel), None),
+    ("All tools beside the side tiles", Some(Around::QuickMenu), Some(Action::All)),
+    ("Photos & captures beside the side tiles", Some(Around::QuickMenu), Some(Action::Pictures)),
+    ("YouTube beside the side tiles", Some(Around::QuickMenu), Some(Action::Page(Target::YouTube))),
+];
+
+/// Batch 1212 (an idle panel costs the headset nothing): with every part up at rest, turn after turn of the overlay's loop (the panels' own turn, as `vr.rs`
+/// takes it, the page worker's way and the processor's) runs no egui pass and hands SteamVR no picture, while the service publishes its state anew each turn
+/// (a fresh snapshot whose menus' facts did not change, as VRChat's wrists and OSC move it many times a second). Each picture handed over is
+/// `SetOverlayTexture` for the compositor and a copy and a flush on our device: at the headset's rate, for nothing seen to change, that is what must never
+/// come back.
+#[test]
+fn an_idle_menu_draws_nothing_and_hands_steamvr_nothing() {
+    for worker in [false, true] {
+        for (name, around, page) in LEFT_AT_REST {
+            left_at_rest_draws_nothing(name, around, page, worker, false);
+        }
+    }
+}
+
+/// Batch 1213: Best look at rest costs what Optimized does, nothing a turn. Its opening is over, its last frame is a still like any other, and the frosted glass
+/// under All tools and under a page's head is a small picture laid once: turn after turn at rest, no egui pass and nothing handed to SteamVR. (On this thread: a
+/// test's look and picture are its own thread's, so the page worker's way is the test above.)
+///
+/// Review of nightly.64, R9: Best look is the person's setting, in each case's own settings, and it is checked to be on in every turn counted. It was
+/// set once beside settings that said Optimized, and the first turn took Optimized from them: this test measured Optimized.
+#[test]
+fn best_look_at_rest_draws_nothing() {
+    let (w, h) = (1408usize, 891usize);
+    let picture = egui::ColorImage::new([w, h], (0..w * h).map(|i| egui::Color32::from_rgb((i % w % 251) as u8, (i / w % 241) as u8, 40)).collect());
+    super::ground::with_picture(picture, || {
+        for (name, around, page) in LEFT_AT_REST {
+            left_at_rest_draws_nothing(name, around, page, false, true);
+        }
+    });
+    super::ground::set_best(false);
+}
+
+/// Batch 1213 (the overlay's memory): with its pages painted on its own loop (the desktop's way), the page worker's thread and its page-sized canvas are
+/// never made, whatever is opened; with the worker, the first page asks for them.
+#[test]
+fn pages_painted_on_the_loop_never_start_the_page_worker() {
+    for worker in [false, true] {
+        let mut person = Person::with_a_song();
+        person.panels.stage.async_pages = worker;
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        // Settings is a tile of All tools.
+        for page in [Action::All, Action::Pictures, Action::All, Action::Settings] {
+            person.press(page);
+            person.turns(6);
+        }
+        assert_eq!(person.panels.stage.painter.started(), worker, "worker {worker}");
+    }
+}
+
+fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<Action>, worker: bool, best: bool) {
+    const IDLE_TURNS: usize = 300;
+    let mut person = Person::new();
+    if best {
+        let mut settings = Settings::default();
+        settings.orbit.rendering = orbiters_core::settings::MenuRendering::BestLook;
+        person.snap = Arc::new(crate::screenshot::idle_snapshot(&settings, &[]));
+    }
+    person.panels.stage.async_pages = worker;
+    person.around = around;
+    person.turns(3);
+    if let Some(page) = page {
+        person.press(page);
+    }
+    // A first reading of what Orbiters uses (the pill over a sheet comes with it), in before counting starts.
+    let mut published = (*person.snap).clone();
+    published.n4n0.resources = usage(0);
+    person.snap = Arc::new(published);
+    person.turns_until_at_rest(name);
+    // What arrives late (the gallery's pictures, a worker's last part) is in before counting starts.
+    let began = Instant::now();
+    while person.panels.stage.painter.busy() {
+        assert!(began.elapsed() < AT_REST_HANG, "{name}: the page worker never went idle");
+        std::thread::sleep(Duration::from_millis(2));
+        person.turn();
+    }
+    person.turns(20);
+    person.panels.drawn.take();
+    let mut handed: Vec<Zone> = Vec::new();
+    for i in 0..IDLE_TURNS {
+        let mut published = (*person.snap).clone();
+        published.vrchat_wrists_ns = [i as u64 + 1; 2];
+        published.vrchat_world_moved_ns = i as u64 + 1;
+        // What Orbiters uses, read about every second and never quite the same, though the pill over a sheet says the
+        // same whole percents (b1212: with the side tiles up, every reading painted every part again, to the same pixels).
+        published.n4n0.resources = usage(i);
+        person.snap = Arc::new(published);
+        std::thread::sleep(Duration::from_micros(200));
+        handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).into_iter().map(|(zone, _, _)| zone));
+        assert_eq!(super::ground::best(), best, "{name}: Best look {best} at turn {i}");
+    }
+    let passes = person.panels.drawn.take();
+    assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}");
+    assert!(!person.panels.animating(), "{name}: nothing moves, so the loop is not paced as if it did");
+}
+
+/// What Orbiters uses, at reading `i`: never quite the same, though the usage pill over a sheet says the same whole percents.
+fn usage(i: usize) -> orbiters_core::slice::Slice<Vec<orbiters_n4n0::status::ProcessUsage>> {
+    orbiters_core::slice::Slice::new(vec![orbiters_n4n0::status::ProcessUsage {
+        name: "Orbiters - N4N0".into(),
+        cpu_percent: (3.0 + (i % 7) as f32 * 0.05) * crate::perf::cores(),
+        memory_mb: 180.0 + i as f32,
+        gpu_percent: Some(0.6 + (i % 5) as f32 * 0.05),
+        ..Default::default()
+    }])
+}
+
+/// Batch 1212, the other half: what a person sees change reaches the headset at once. A laser coming onto a side tile lights it in the next turn's picture
+/// (processor's way), or in the turn the page worker hands its picture back, with no turn between (worker's way); each part it changed drawn, and those parts alone.
+#[test]
+fn a_visible_change_reaches_steamvr_on_the_next_turn() {
+    for worker in [false, true] {
+        let mut person = Person::new();
+        person.panels.stage.async_pages = worker;
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.turns_until_at_rest("the side tiles");
+        let began = Instant::now();
+        while person.panels.stage.painter.busy() {
+            assert!(began.elapsed() < AT_REST_HANG, "the page worker never went idle");
+            std::thread::sleep(Duration::from_millis(2));
+            person.turn();
+        }
+        person.turns(5);
+        person.panels.drawn.take();
+        let (part, at) = person.find(Action::Pictures).expect("the side tiles' Photos & captures");
+        let zone = person.panels.all().nth(part).map(|p| p.zone).unwrap();
+        person.panels.hover(Some((part, at)));
+        let mut turns = 0;
+        let mut handed = Vec::new();
+        let handed = loop {
+            handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0));
+            turns += 1;
+            if handed.iter().any(|(z, _, _)| *z == zone) {
+                break handed;
+            }
+            assert!(worker, "the processor's way: in the very next turn");
+            // The worker's way: only while the worker paints it, never a turn after it is done.
+            let began = Instant::now();
+            while person.panels.stage.painter.paint_pending() && began.elapsed() < AT_REST_HANG {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            assert!(turns <= 2, "the worker had its picture and the next turn did not hand it over ({turns} turns)");
+        };
+        // The lit tile, and the caption that names what is pointed at: what changed on screen, nothing else.
+        let zones: Vec<_> = handed.iter().map(|(z, _, _)| *z).collect();
+        assert!(zones.contains(&zone), "page worker {worker}: the lit tile is handed over: {zones:?}");
+        assert!(zones.iter().all(|z| *z == zone || *z == Zone::QmCaption), "page worker {worker}: only what changed: {zones:?}");
+        for (z, _, changed) in &handed {
+            assert!(changed[2] > changed[0] && changed[3] > changed[1], "a part of {z:?} changed: {changed:?}");
+        }
+        let passes = person.panels.drawn.take();
+        assert!(passes >= zones.len() as u64, "page worker {worker}: each handed part was drawn ({passes} passes)");
+        // And once lit, nothing more: no pass, no picture.
+        let after: usize = (0..50).map(|_| turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).len()).sum();
+        assert_eq!((after, person.panels.drawn.take()), (0, 0), "page worker {worker}: lit, then at rest");
+    }
+}
+
+/// Batch 1213 (Enzo: "when having a world selected with 3D capture shown in 'small here' mode and going back to the list of world or elsewhere, the 3D capture
+/// appears behind the menu instead of just turning off"): a capture lying small in its world's page goes when that page does, back to the list, to another
+/// sheet or with the menu closed; it does not come back by itself. One taken in a hand, or shown around the person, stays; the world's own pages keep it.
+#[test]
+fn a_small_capture_in_its_world_s_page_goes_with_the_page() {
+    use crate::overlay::worlds::{panel::{Action as ViewAction, Status}, Relayed};
+    let hides = |asked: &[Relayed]| asked.iter().filter(|a| matches!(a, Relayed::View(ViewAction::Hide))).count();
+    let found = orbiters_core::maps::FoundWorld { world: orbiters_core::maps::World { world_id: "wrld_small_here".into(), name: "Small here".into(), ..Default::default() }, ..Default::default() };
+    let entry = crate::overlay::worlds::catalog::Entry::world(&found, None, Default::default());
+    let id = entry.id;
+    let docked = Status { headset: true, small: true, small_docked: true, shown: true, current: Some(id), ..Default::default() };
+    // On its page, small in its hole: shown, then left in each way.
+    let on_its_page = || {
+        let mut person = Person::new();
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Worlds);
+        person.turns(2);
+        person.panels.stage.worlds.as_mut().unwrap().pick_for_test(entry.clone());
+        person.turn();
+        for _ in 0..3 {
+            assert_eq!(hides(&person.panels.world_relay(docked.clone())), 0, "small in its world's page, it stays");
+            person.turn();
+        }
+        person
+    };
+    // Back to the list.
+    let mut person = on_its_page();
+    assert!(person.panels.stage.worlds.as_mut().unwrap().back_within(), "back to the list of worlds");
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(docked.clone())), 1, "back to the list: it goes");
+    let gone = Status { small: true, current: None, ..docked.clone() };
+    for _ in 0..3 {
+        assert_eq!(hides(&person.panels.world_relay(gone.clone())), 0, "asked once");
+        person.turn();
+    }
+    // That world opened again: nothing comes back by itself.
+    person.panels.stage.worlds.as_mut().unwrap().pick_for_test(entry.clone());
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(gone.clone())), 0);
+    // Another sheet.
+    drop(person);
+    let mut person = on_its_page();
+    person.press(Action::Page(Target::Instances));
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(docked.clone())), 1, "another page: it goes");
+    // The menu closed.
+    drop(person);
+    let mut person = on_its_page();
+    person.around = None;
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(docked.clone())), 1, "the menu closed: it goes");
+    // Its world's own page (its comments): still its world.
+    drop(person);
+    let mut person = on_its_page();
+    person.panels.stage.worlds.as_mut().unwrap().panel.page = crate::overlay::worlds::panel::Page::Comments;
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(docked.clone())), 0, "its world's comments: it stays");
+    // Taken in a hand, then the page left: it is the person's, it stays.
+    drop(person);
+    let mut person = on_its_page();
+    let taken = Status { small_taken: true, ..docked.clone() };
+    let _ = person.panels.world_relay(taken.clone());
+    person.around = None;
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(taken)), 0, "in a hand it stays");
+    // Shown around the person from its page: it stays as they look around.
+    drop(person);
+    let mut person = on_its_page();
+    let around = Status { small: false, small_docked: false, ..docked.clone() };
+    let _ = person.panels.world_relay(around.clone());
+    person.around = None;
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(around)), 0, "around the person it stays");
+}
+
+/// Batch 1213 item 2 (Enzo: "Make the 'Hide tiles' of the radial wheel separated to the 'Hide tiles' of the quick menu"): the wheel's ring and the Quick Menu's
+/// tiles are hidden each on its own, each saved on its own (`orbit.hidden_wheel`, `orbit.hidden`), across openings and a restart. Hidden, the wheel shows only its
+/// Show, bent along the top of VRChat's wheel.
+#[test]
+fn the_wheel_and_the_quick_menu_hide_each_on_their_own() {
+    let hide = |person: &mut Person| {
+        let snap = person.snap.clone();
+        person.panels.act(Action::Hide, &snap, &mut super::Pressed::default());
+        person.turns(2);
+    };
+    let shown = |person: &Person| person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect::<Vec<Zone>>();
+    let (mut person, heard) = Person::heard();
+    // Hidden around the wheel.
+    person.around = Some(Around::Wheel);
+    person.turns(3);
+    assert!(shown(&person).contains(&Zone::WheelWorlds), "the ring shows");
+    hide(&mut person);
+    assert!(person.panels.hidden(), "the wheel's ring hidden");
+    assert_eq!(shown(&person), vec![Zone::WheelHide], "only the wheel's Show");
+    let show = person.panels.all().find(|p| p.zone == Zone::WheelHide).unwrap();
+    assert!(zones::is_wheel_show(&show.placed), "bent along the top of the wheel, not the head's pill: {:?}", show.placed.rect);
+    assert_eq!(heard.patches.lock().unwrap().last(), Some(&serde_json::json!({ "orbit": { "hidden_wheel": true } })), "saved as the wheel's");
+    // The Quick Menu's tiles are not.
+    person.around = None;
+    person.turns(2);
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    assert!(!person.panels.hidden(), "the Quick Menu's tiles are not hidden by the wheel's Hide");
+    assert!(shown(&person).contains(&Zone::WingWorlds), "its tiles show");
+    // Hidden around the Quick Menu: the wheel's state is its own.
+    hide(&mut person);
+    assert!(person.panels.hidden());
+    assert_eq!(heard.patches.lock().unwrap().last(), Some(&serde_json::json!({ "orbit": { "hidden": true } })), "saved as the Quick Menu's");
+    // Shown again around the wheel: the Quick Menu stays hidden.
+    person.around = Some(Around::Wheel);
+    person.turns(3);
+    assert!(person.panels.hidden(), "still hidden around the wheel");
+    hide(&mut person);
+    assert!(!person.panels.hidden() && shown(&person).contains(&Zone::WheelWorlds), "the ring back");
+    assert_eq!(heard.patches.lock().unwrap().last(), Some(&serde_json::json!({ "orbit": { "hidden_wheel": false } })));
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    assert!(person.panels.hidden(), "the Quick Menu's tiles stay hidden");
+    assert_eq!(shown(&person), vec![Zone::SheetPeek], "only its own Show pill, where it was");
+    // A restart with only the wheel's saved hidden (one person at a time).
+    drop(person);
+    let mut restarted = Person::new();
+    let mut snap = (*restarted.snap).clone();
+    snap.settings.orbit = serde_json::from_str(&serde_json::to_string(&orbiters_core::settings::OrbitSettings { hidden_wheel: true, ..Default::default() }).unwrap()).unwrap();
+    restarted.snap = Arc::new(snap);
+    restarted.around = Some(Around::QuickMenu);
+    restarted.turns(3);
+    assert!(!restarted.panels.hidden() && shown(&restarted).contains(&Zone::WingWorlds), "the Quick Menu's tiles show after a restart");
+    restarted.around = Some(Around::Wheel);
+    restarted.turns(3);
+    assert!(restarted.panels.hidden(), "the wheel's ring stays hidden after a restart");
+    assert_eq!(shown(&restarted), vec![Zone::WheelHide]);
+    // Settings saved before the split read as they did for the Quick Menu.
+    let old: orbiters_core::settings::OrbitSettings = serde_json::from_str(r#"{"hidden":true}"#).unwrap();
+    assert!(old.hidden && !old.hidden_wheel);
+}
+
+/// The VR sandbox's `type <words>` (its press inlet) searches on N4N0's YouTube page and leaves YouTube's results up, where Drop in world is pressed next;
+/// with no page of the menu up it asks nothing. (Pressed as panel actions, each letter opened a page and left All tools up: sandbox session 2, 2026-12-12.)
+#[test]
+fn the_sandbox_s_typed_search_shows_youtube_s_results() {
+    let (mut person, _heard) = Person::heard();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::All);
+    person.turns(2);
+    let snap = person.snap.clone();
+    assert!(!person.panels.sandbox_search("lofi", &snap), "All tools has no search");
+    person.press(Action::Page(Target::YouTube));
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Menu));
+    assert!(person.panels.sandbox_search("lofi", &snap));
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Results), "YouTube's results, not All tools");
+    assert_eq!(person.panels.stage.host.menu.results_for, "lofi");
+}
+
+/// Batch 1213 item 1 (Enzo: "I clicked the 'drop in world' button while wearing the sample n4n0 demo avatar and nothing happened"): YouTube's results' Drop in
+/// world drops in one press, with nothing copied before (N4N0's menu dropped only the row copied first: the press did nothing at all), and what comes of every
+/// Drop is said in the caption: the card out, out with VRChat sending nothing, none coming out, Orbiters' OSC off, or no N4N0 on the avatar worn.
+#[test]
+fn drop_in_world_drops_at_once_and_never_says_nothing() {
+    use crate::ipc::N4n0Command;
+    use orbiters_i18n::tr;
+    use orbiters_n4n0_core::menu::Page;
+    let on_results = |can_drop: bool, osc: bool| {
+        let (mut person, heard) = Person::heard();
+        let mut snap = (*person.snap).clone();
+        snap.n4n0.can_drop = can_drop;
+        snap.n4n0.avatar_id = Some("avtr_demo".into());
+        snap.n4n0.avatar_read = true;
+        snap.n4n0.prop_sync = can_drop.then_some(1);
+        snap.osc = crate::state::OscStatus { enabled: osc, receiving: true, ..Default::default() }.into();
+        person.snap = Arc::new(snap);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Page(Target::YouTube));
+        person.turns(2);
+        person.panels.stage.host.menu.results = crate::overlay::menu_pages::sample_videos();
+        person.panels.stage.host.menu.page = Page::Results;
+        person.turns(2);
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::Results));
+        assert_eq!(person.panels.stage.host.menu.copied, None, "nothing copied before");
+        (person, heard)
+    };
+    let drops = |heard: &Heard| heard.n4n0.lock().unwrap().iter().filter(|c| matches!(c, N4n0Command::Drop { .. })).count();
+    let note = |person: &Person| person.panels.facts.note.clone().map(|(title, _)| title);
+    // The avatar's N4N0 can drop: one press, a card asked for; out, said.
+    let (mut person, heard) = on_results(true, true);
+    person.press(Action::VideoDrop(0));
+    assert_eq!(drops(&heard), 1, "dropped at the first press: {:?}", heard.said());
+    let link = person.panels.drop_sent.as_ref().map(|(link, _)| link.clone()).expect("its outcome is followed");
+    let mut snap = (*person.snap).clone();
+    snap.n4n0.card = Some(orbiters_n4n0::status::CardView { title: "t".into(), link: link.clone(), left: 30 });
+    person.snap = Arc::new(snap);
+    person.turns(2);
+    assert_eq!(note(&person).as_deref(), Some(tr("Dropped in the world")));
+    // Out, but VRChat sends nothing (its OSC off): said, with how to turn it on.
+    drop(person);
+    let (mut person, _heard) = on_results(true, true);
+    person.press(Action::VideoDrop(1));
+    let link = person.panels.drop_sent.as_ref().map(|(link, _)| link.clone()).unwrap();
+    let mut snap = (*person.snap).clone();
+    snap.n4n0.card = Some(orbiters_n4n0::status::CardView { title: "t".into(), link, left: 30 });
+    snap.osc = crate::state::OscStatus { enabled: true, receiving: false, ..Default::default() }.into();
+    person.snap = Arc::new(snap);
+    person.turns(2);
+    assert_eq!(note(&person).as_deref(), Some(tr("The card is out, but VRChat sends nothing")));
+    // None comes out in time: said.
+    drop(person);
+    let (mut person, _heard) = on_results(true, true);
+    person.press(Action::VideoDrop(0));
+    if let Some((_, at)) = person.panels.drop_sent.as_mut() {
+        *at -= super::DROP_WAIT + Duration::from_millis(100);
+    }
+    person.turns(2);
+    assert_eq!(note(&person).as_deref(), Some(tr("No card came out")));
+    assert!(person.panels.drop_sent.is_none());
+    // Orbiters' OSC off: nothing asked, said why.
+    drop(person);
+    let (mut person, heard) = on_results(true, false);
+    person.press(Action::VideoDrop(0));
+    assert_eq!(drops(&heard), 0);
+    assert_eq!(note(&person).as_deref(), Some(tr("OSC is off in Orbiters")));
+    // No N4N0 on the avatar worn: nothing asked, said why (and the way to add it opens on the computer).
+    drop(person);
+    let (mut person, heard) = on_results(false, true);
+    person.press(Action::VideoDrop(0));
+    assert_eq!(drops(&heard), 0);
+    assert_eq!(person.panels.facts.note.clone().map(|(_, line)| line).as_deref(), Some(tr(crate::drop_link::NEEDS_N4N0)));
+}
+
+/// The owner, nightly.48: "In the overlay, in the friend presence graph, when changing history range, it scrolls all the way down." A friend's activity opened
+/// in Social stays where it is read when another period is chosen: while the new one is read (its loading placeholder, then the activity) and once it is.
+#[test]
+fn a_friend_s_activity_stays_where_it_is_read_when_its_period_changes() {
+    use orbiters_core::launcher::{Friend, LauncherState, Presence, Source, Whereabouts};
+    use orbiters_core::presence_history::{sample_heatmap, Period, PresenceHeatmap};
+    use super::panels::social_sheet::{talk_max, SocialKey};
+    let id = "usr_00000000-0000-4000-8000-000000000001".to_string();
+    let now = 1_795_000_000;
+    let publish = |person: &mut Person, hm: PresenceHeatmap| {
+        let snap = Arc::make_mut(&mut person.snap);
+        let mut social = (*snap.social).clone();
+        social.heatmap_overlay = Some(hm);
+        snap.social.set(social);
+        person.turns(4);
+    };
+    let act = |person: &mut Person, action: Action| {
+        let snap = person.snap.clone();
+        person.panels.act(action, &snap, &mut super::Pressed::default());
+        person.turns(3);
+    };
+    for at in [0.0, 30.0] {
+        let mut person = Person::new();
+        person.around = Some(Around::QuickMenu);
+        {
+            let snap = Arc::make_mut(&mut person.snap);
+            let mut l = LauncherState { source: Source::SignedIn { user_id: "usr_00000000-0000-4000-8000-0000000000ff".into(), name: "Me".into() }, ..Default::default() };
+            l.friends.push(Friend { id: id.clone(), name: "Friend".into(), presence: Presence::InGame, whereabouts: Whereabouts::Private, ..Default::default() });
+            orbiters_core::launcher_feed::regroup(&mut l, &[]);
+            snap.launcher.set(l);
+        }
+        publish(&mut person, sample_heatmap(&id, Period::Days90, now));
+        let snap = person.snap.clone();
+        person.panels.open_sheet(Sheet::Social, super::panels::social_sheet::TITLE, &snap);
+        person.panels.social.open = SocialKey::Person(super::panels::share_sheet::person_key(&id));
+        person.turns(3);
+        act(&mut person, Action::SocialHeatmapToggle);
+        assert!(person.panels.facts.social.heatmap_expanded, "the activity opened");
+        let max = talk_max(&person.panels.facts);
+        assert!(max > at + 40.0, "the activity is longer than the pane: {max}");
+        // Read from its top, or a little way down with its periods still in view.
+        (person.panels.facts.gallery_scroll, person.panels.gallery_to) = (at, at);
+        person.turns(3);
+        act(&mut person, Action::SocialHeatmapPeriod(Period::Days30));
+        let scroll = |person: &Person| person.panels.facts.gallery_scroll;
+        assert!((scroll(&person) - at).abs() < 0.5, "{at}: as it was pressed, {}", scroll(&person));
+        publish(&mut person, PresenceHeatmap { person: id.clone(), period: Period::Days30, loading: true, ..Default::default() });
+        assert!((scroll(&person) - at).abs() < 0.5, "{at}: while it is read, {}", scroll(&person));
+        publish(&mut person, sample_heatmap(&id, Period::Days30, now));
+        assert!((scroll(&person) - at).abs() < 0.5, "{at}: once read, {} of {}", scroll(&person), talk_max(&person.panels.facts));
+        assert_eq!(person.panels.facts.social.heatmap.as_ref().map(|h| (h.period, h.loading)), Some((Period::Days30, false)));
+    }
 }

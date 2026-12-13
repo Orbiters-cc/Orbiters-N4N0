@@ -10,10 +10,10 @@ const PORTABLE: &str = "VCCUserDataPortable"; // i18n: not shown (a name of a fo
 /// The folders that are theirs on this computer, as far as their installers and they themselves say.
 pub fn folders() -> Vec<PathBuf> {
     let mut all = Vec::new();
-    if let Some(local) = dirs::data_local_dir() {
+    if let Some(local) = orbiters_home::data_local_dir() {
         all.push(local.join("VRChatCreatorCompanion")); // i18n: not shown (a name of a folder's, a program's or the registry's)
     }
-    let settings = [dirs::data_local_dir(), dirs::config_dir(), dirs::data_dir()];
+    let settings = [orbiters_home::data_local_dir(), orbiters_home::config_dir(), orbiters_home::data_dir()];
     all.extend(settings.into_iter().flatten().map(|d| d.join("com.anatawa12.vrc-get-gui")));
     all.extend(installed().into_iter().filter(|dir| !persons(dir)));
     all
@@ -48,17 +48,17 @@ fn installed() -> Vec<PathBuf> {
 fn persons(dir: &Path) -> bool {
     let Ok(real) = dir.canonicalize() else { return false };
     let usual = [
-        dirs::home_dir(),
-        dirs::desktop_dir(),
-        dirs::document_dir(),
-        dirs::download_dir(),
-        dirs::data_local_dir(),
-        dirs::data_dir(),
-        dirs::public_dir(),
+        orbiters_home::home_dir(),
+        orbiters_home::desktop_dir(),
+        orbiters_home::document_dir(),
+        orbiters_home::download_dir(),
+        orbiters_home::data_local_dir(),
+        orbiters_home::data_dir(),
+        orbiters_home::public_dir(),
         Some(std::env::temp_dir()),
         std::env::var_os("ProgramFiles").map(PathBuf::from),
         std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
-        dirs::data_local_dir().map(|d| d.join("Programs")),
+        orbiters_home::data_local_dir().map(|d| d.join("Programs")),
     ];
     real.parent().is_none() || usual.into_iter().flatten().any(|u| u.canonicalize().is_ok_and(|u| u == real))
 }

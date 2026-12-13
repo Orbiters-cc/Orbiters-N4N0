@@ -9,7 +9,7 @@ use super::{Controller, Shared};
 use crate::state::AccountState;
 use orbiters_core::account::{Api, Server};
 use orbiters_core::features::Grant;
-use orbiters_core::vrchat_api::{Client, Error, Gate, Login, Removed, Secret, Told, TwoFactor, User};
+use orbiters_core::vrchat_api::{next_device_poll_interval, Client, DeviceStatus, Error, Gate, Login, Removed, Secret, Told, TwoFactor, User};
 use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -38,6 +38,10 @@ pub struct Status {
     /// shows as signed out meanwhile (r20).
     #[serde(default)]
     pub waiting: bool,
+    /// Orbiters' last answer for this Orbiters account was an explicit no (b1203): the surfaces say so in words, never
+    /// lead elsewhere. False while it is not known yet (that is not a no).
+    #[serde(default)]
+    pub refused: bool,
     /// The VRChat account of the session while it is not usable: the one waiting, or the one VRChat ended (then `error`
     /// says so and the card offers to sign in again).
     #[serde(default)]
@@ -57,6 +61,44 @@ pub struct Status {
     /// Sync 1130 S (round 3): the session's version as shown: a sign-out button carries it, and does nothing when it changed.
     #[serde(default)]
     pub session: u64,
+    /// Active QR code (device authorization) sign-in flow, if any.
+    #[serde(default)]
+    pub qr: Option<QrLogin>,
+}
+
+/// Active QR code sign-in state shown in Settings -> VRChat account.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct QrLogin {
+    pub state: QrState,
+    /// Unix timestamp (seconds) when the current QR code expires, while waiting.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+impl std::fmt::Debug for QrLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QrLogin").field("state", &self.state).field("expires_at", &self.expires_at).finish() // i18n: not shown (Debug)
+    }
+}
+
+/// Step of the QR code sign-in flow. The verification URL is never printed in Debug output.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub enum QrState {
+    Starting,
+    Waiting { url: String },
+    Expired,
+    Denied,
+    Failed(String),
+}
+impl std::fmt::Debug for QrState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Starting => f.write_str("Starting"), // i18n: not shown (Debug)
+            Self::Waiting { .. } => f.write_str("Waiting { url: (hidden) }"), // i18n: not shown (Debug)
+            Self::Expired => f.write_str("Expired"), // i18n: not shown (Debug)
+            Self::Denied => f.write_str("Denied"), // i18n: not shown (Debug)
+            Self::Failed(_) => f.write_str("Failed(..)"), // i18n: not shown (Debug)
+        }
+    }
 }
 
 /// What every view shows of the VRChat sign-in (r21): only `SignedOut` offers "Sign in to VRChat".
@@ -96,6 +138,9 @@ pub struct PictureUpload {
     pub serial: u64,
     /// The avatar's or world's ID.
     pub id: String,
+    /// The number the page that asked for it gave it (0: none), so that page knows its own upload's outcome (ST05).
+    #[serde(default)]
+    pub request: u64,
     pub step: Option<orbiters_core::vrchat_api::Step>,
     /// Once it ended: done, or what went wrong.
     pub outcome: Option<Result<(), String>>,
@@ -153,6 +198,8 @@ fn picture(bytes: Vec<u8>) -> Option<Picture> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Command {
     SignIn { username: String, password: Secret },
+    /// Start (or restart) VRChat's QR code (device authorization) sign-in flow.
+    StartQr,
     Verify { method: TwoFactor, code: Secret },
     SignOut,
     Cancel,
@@ -178,8 +225,19 @@ fn vrcx_session() -> Option<orbiters_core::vrchat_api::Borrowed> {
     if cfg!(test) { None } else { orbiters_core::vrchat_accounts::vrcx_session() }
 }
 /// How often Orbiters is asked again whether this Orbiters account may use its VRChat sign-in (r20: was three hours, with
-/// the session dropped and read again each time).
-const ASK_EVERY: Duration = Duration::from_secs(30 * 60);
+/// the session dropped and read again each time; b1203: 30 minutes, now 5, so a rule changed in Admin › Features reaches
+/// a running app within minutes either way; a no is asked again every 30 seconds, `Grant::RETRY`).
+const ASK_EVERY: Duration = Duration::from_secs(5 * 60);
+/// What Orbiters' last answer was, for the log: yes, no, or not answered (unreachable, or not asked yet).
+fn feature_said(grant: &Grant, now: Instant) -> &'static str {
+    if grant.allowed(now) {
+        "yes" // i18n: not shown (the log)
+    } else if grant.refused() {
+        "no" // i18n: not shown (the log)
+    } else {
+        "nothing yet" // i18n: not shown (the log)
+    }
+}
 /// How long Orbiters' last yes holds while Orbiters cannot be reached (its server down, no network, a restart of it): a
 /// no ends it at once, and nothing survives the process.
 const PROOF_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
@@ -211,6 +269,13 @@ pub(super) struct Runtime {
     grants: HashMap<(String, String), Grant>,
     generation: u64,
     busy: bool,
+    /// Whether a QR code sign-in polling loop is currently active (does not block Cancel or StartQr).
+    qr_active: bool,
+    /// Wakes the QR polling thread immediately on Cancel, restart, account switch, or quit.
+    pub(super) qr_bell: Arc<Bell>,
+    /// Tests cap the poll wait to milliseconds so state-machine tests run fast without changing production timing.
+    #[cfg(test)]
+    qr_poll_cap: Option<Duration>,
     /// The saved session was read once in this process; from then on it lives in memory, handed from grant to grant.
     restored: bool,
     /// Whether a session is saved on this computer, looked for once (the file is not read for it).
@@ -303,7 +368,7 @@ impl Default for Runtime {
         let ask: Asker = Arc::new(|_: &Api, _: &str| Err(anyhow::anyhow!("tests never reach Orbiters")));
         #[cfg(not(test))]
         let ask: Asker = Arc::new(|api: &Api, token: &str| api.vrchat_login_feature(token));
-        Self { client: Arc::new(ClientLock::new(client)), gate, identity: None, grants: HashMap::new(), generation: 0, busy: false, restored: false, saved: None, ask, restore_again: None, restoring_now: false, status_for: None, list_for: None, joining_for: None, untold: None, at_launch: None, cache_path: account_cache_path(), cache_generation: 0, owner: None, #[cfg(test)] presences: Vec::new(), #[cfg(test)] pairs: Vec::new(), #[cfg(test)] between: None }
+        Self { client: Arc::new(ClientLock::new(client)), gate, identity: None, grants: HashMap::new(), generation: 0, busy: false, qr_active: false, qr_bell: Arc::new(Bell::default()), #[cfg(test)] qr_poll_cap: None, restored: false, saved: None, ask, restore_again: None, restoring_now: false, status_for: None, list_for: None, joining_for: None, untold: None, at_launch: None, cache_path: account_cache_path(), cache_generation: 0, owner: None, #[cfg(test)] presences: Vec::new(), #[cfg(test)] pairs: Vec::new(), #[cfg(test)] between: None }
     }
 }
 impl Runtime {
@@ -331,6 +396,8 @@ impl Runtime {
         self.identity = None;
         self.generation += 1;
         self.busy = false;
+        self.qr_active = false;
+        self.qr_bell.ring();
     }
     /// After a panic with it (`locks::StartsOver`): nobody's grant, and the saved session is read back at the next look.
     pub(super) fn start_over(&mut self) {
@@ -488,6 +555,8 @@ impl Controller {
                 rt.generation += 1;
                 rt.cache_generation += 1;
                 rt.busy = false;
+                rt.qr_active = false;
+                rt.qr_bell.ring();
             }
             match &identity {
                 Some(id) => {
@@ -513,7 +582,14 @@ impl Controller {
                 if rt.identity.as_ref() == Some(&id) {
                     let now = Instant::now();
                     let grant = rt.grants.entry(id.clone()).or_insert_with(new_grant);
+                    let before = feature_said(grant, now);
                     grant.answered(&answer, now);
+                    // Each change of Orbiters' answer in the log (b1203: a member without the sign-in could not be told
+                    // apart from one whose app never asked). The answer's kind only: never a credential.
+                    let said = feature_said(grant, now);
+                    if said != before {
+                        orbiters_core::log_info!("VRChat sign-in: Orbiters says {said} for this account", said = said); // i18n: not shown (the log)
+                    }
                     let (allowed, remaining) = (grant.allowed(now), grant.remaining(now));
                     if allowed {
                         self.vrchat_keep_grant(&mut rt, remaining);
@@ -521,6 +597,8 @@ impl Controller {
                         rt.gate.revoke();
                         rt.generation += 1;
                         rt.busy = false;
+                        rt.qr_active = false;
+                        rt.qr_bell.ring();
                     }
                 }
             }
@@ -529,7 +607,7 @@ impl Controller {
         let restore = identity.as_ref().and_then(|id| {
             let mut rt = self.vrchat_login.locked();
             let later = rt.restore_again.is_some_and(|t| Instant::now() < t);
-            if rt.restored || rt.busy || later || !rt.allowed_for(id) {
+            if rt.restored || rt.busy || rt.qr_active || later || !rt.allowed_for(id) {
                 return None;
             }
             // A session handed over signed in needs nothing; cookies without an account yet are asked who they are.
@@ -658,7 +736,7 @@ impl Controller {
     /// Never touches what a command under way will say.
     fn settle_vrchat_status(self: &Shared, orbiters_gone: bool) {
         let account = self.vrchat_ready();
-        let (granted, waiting, busy, pending, generation, client) = {
+        let (granted, waiting, refused, busy, pending, generation, client) = {
             let mut rt = self.vrchat_login.locked();
             // The grant of the very account `account` names, or none.
             let granted = account.as_ref().is_some_and(|(api, token, _)| rt.allowed_for(&(api.url(""), token.clone())));
@@ -669,7 +747,7 @@ impl Controller {
             let waiting = !granted && !orbiters_gone && !refused && saved;
             // The saved session is still to be read, is being read, or got no answer yet (r21).
             let pending = saved && (!rt.restored || rt.restoring_now || rt.restore_again.is_some());
-            (granted, waiting, rt.busy, pending, rt.generation, rt.client.clone())
+            (granted, waiting, refused, rt.busy, pending, rt.generation, rt.client.clone())
         };
         let Some(c) = client.try_locked() else { return };
         let user = c.signed_in_user();
@@ -699,6 +777,7 @@ impl Controller {
                             st.user = Some(u);
                             st.known = None;
                             st.restoring = false;
+                            st.qr = None;
                         }
                         None => {
                             // Whose session VRChat ended is said to the member who had it on show, and to no other.
@@ -725,7 +804,7 @@ impl Controller {
                     *st = if waiting {
                         Status { revision: st.revision, waiting: true, restoring: true, known, picture: st.picture.take(), upload: st.upload.take(), verified_for: st.verified_for.take(), ..Status::default() }
                     } else {
-                        Status { revision: st.revision, known, upload: st.upload.take(), verified_for: st.verified_for.take(), error: st.error.take().filter(|_| st.recovery == Recovery::RemoveSavedSession), recovery: if st.recovery == Recovery::RemoveSavedSession { Recovery::RemoveSavedSession } else { Recovery::None }, ..Status::default() }
+                        Status { revision: st.revision, refused: refused && !orbiters_gone, known, upload: st.upload.take(), verified_for: st.verified_for.take(), error: st.error.take().filter(|_| st.recovery == Recovery::RemoveSavedSession), recovery: if st.recovery == Recovery::RemoveSavedSession { Recovery::RemoveSavedSession } else { Recovery::None }, ..Status::default() }
                     };
                 };
                 match stamp {
@@ -747,6 +826,9 @@ impl Controller {
         self.vrchat_start(Command::FromDevice { session, user, version, scope })
     }
     fn vrchat_start(self: &Shared, command: Command) -> bool {
+        if matches!(command, Command::StartQr) {
+            return self.vrchat_start_qr();
+        }
         let Some((api, token, stamp)) = self.vrchat_ready() else { return false };
         let identity = (api.url(""), token);
         // Sync 1130 S: whose devices' preference a sign-out or sign-in here changes is read now, under the Orbiters identity
@@ -798,6 +880,8 @@ impl Controller {
             rt.gate.cancel_operations();
             rt.generation += 1;
             rt.busy = true;
+            rt.qr_active = false;
+            rt.qr_bell.ring();
             // The person's own sign-in or "Try again": the saved session is theirs to read now.
             rt.restored = true;
             // A sign-out (or another sign-in) makes any cache write begun before it moot.
@@ -842,7 +926,7 @@ impl Controller {
             }
         }
         self.publish_login(&stamp, |st, _| {
-            if replacing_session { st.user = None; st.picture = None; st.methods.clear(); }
+            if replacing_session { st.user = None; st.picture = None; st.methods.clear(); st.qr = None; }
             st.revision = st.revision.wrapping_add(1);
             st.busy = true;
             st.error = None;
@@ -862,6 +946,7 @@ impl Controller {
             let plain_of_shared = matches!(command, Command::SignOut) && c.shared() && !c.borrowed();
             let stale = matches!(&command, Command::SignOutHere { version } | Command::SignOutEverywhere { version } if *version != c.session_version());
             let mut result = match command {
+                Command::StartQr => unreachable!(),
                 Command::SignOut if plain_of_shared => Err(Error::Disabled),
                 Command::SignIn { username, password } => c.sign_in(username.trim(), &password.0).map(Some),
                 Command::Verify { method, code } => c.verify(method, code.0.trim()).map(Some),
@@ -992,6 +1077,255 @@ impl Controller {
         });
         true
     }
+    /// Starts VRChat's QR code sign-in flow: requests a device code, publishes the QR link, polls on VRChat's interval
+    /// without holding the client lock while waiting, and finishes through the exact same session-save & 2FA path as password sign-in.
+    fn vrchat_start_qr(self: &Shared) -> bool {
+        let Some((api, token, stamp)) = self.vrchat_ready() else { return false };
+        let identity = (api.url(""), token);
+        let scope = self.vrchat_scope_at_press().ok().flatten();
+        let (client, generation, cache_generation, bell) = {
+            let mut rt = self.vrchat_login.locked();
+            if !rt.allowed_for(&identity) || rt.busy {
+                return false;
+            }
+            rt.gate.cancel_operations();
+            rt.generation += 1;
+            rt.cache_generation += 1;
+            rt.restored = true;
+            rt.qr_active = true;
+            rt.qr_bell.ring();
+            (rt.client.clone(), rt.generation, rt.cache_generation, rt.qr_bell.clone())
+        };
+        let owner = stamp.owner.member.clone();
+        self.publish_login(&stamp, |st, _| {
+            st.user = None;
+            st.picture = None;
+            st.methods.clear();
+            st.error = None;
+            st.recovery = Recovery::None;
+            st.qr = Some(QrLogin { state: QrState::Starting, expires_at: None });
+            st.revision = st.revision.wrapping_add(1);
+        });
+        let ctl = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("vrchat-qr-login".into()) // i18n: not shown (thread name)
+            .spawn(move || {
+                ctl.vrchat_run_qr(client, generation, cache_generation, identity, stamp, owner, scope, bell);
+            })
+            .or_log("a thread could not be started");
+        true
+    }
+    fn vrchat_qr_still_current(&self, generation: u64, identity: &(String, String)) -> bool {
+        if self.quitting.load(std::sync::atomic::Ordering::Relaxed) || !self.same_vrchat_identity(identity) {
+            return false;
+        }
+        let rt = self.vrchat_login.locked();
+        rt.generation == generation && rt.qr_active && rt.identity.as_ref() == Some(identity) && rt.gate.allowed()
+    }
+    fn vrchat_qr_finish_state(&self, generation: u64, identity: &(String, String), stamp: &Stamp, state: QrState) {
+        if !self.same_vrchat_identity(identity) {
+            return;
+        }
+        self.publish_login(stamp, |st, rt| {
+            if rt.generation != generation || rt.identity.as_ref() != Some(identity) || !rt.gate.allowed() {
+                return;
+            }
+            rt.qr_active = false;
+            st.qr = Some(QrLogin { state, expires_at: None });
+            st.revision = st.revision.wrapping_add(1);
+        });
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn vrchat_run_qr(
+        self: &Shared,
+        client: Arc<ClientLock>,
+        generation: u64,
+        cache_generation: u64,
+        identity: (String, String),
+        stamp: Stamp,
+        owner: String,
+        scope: Option<super::vrchat_devices::Scope>,
+        bell: Arc<Bell>,
+    ) {
+        let auth = {
+            let mut c = client.locked();
+            c.start_device_login()
+        };
+        let auth = match auth {
+            Ok(auth) => auth,
+            Err(Error::Disabled) => {
+                let mut rt = self.vrchat_login.locked();
+                if rt.generation == generation {
+                    rt.qr_active = false;
+                }
+                return;
+            }
+            Err(e) => {
+                orbiters_core::log_warn!("VRChat QR sign-in start failed ({class})", class = e.class()); // i18n: not shown (the log)
+                self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Failed(e.to_string()));
+                return;
+            }
+        };
+        if !self.vrchat_qr_still_current(generation, &identity) {
+            drop(auth);
+            return;
+        }
+        let deadline = Instant::now() + auth.expires_in();
+        let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let expires_at = now_unix.saturating_add(auth.expires_in().as_secs() as i64);
+        let mut poll_interval = auth.interval();
+        self.publish_login(&stamp, |st, rt| {
+            if rt.generation != generation || !rt.qr_active || rt.identity.as_ref() != Some(&identity) || !rt.gate.allowed() {
+                return;
+            }
+            st.qr = Some(QrLogin { state: QrState::Waiting { url: auth.verification_url().to_string() }, expires_at: Some(expires_at) });
+            st.revision = st.revision.wrapping_add(1);
+        });
+
+        let mut seen_ring = bell.rung();
+        let mut extra_wait = Duration::ZERO;
+        loop {
+            if !self.vrchat_qr_still_current(generation, &identity) {
+                drop(auth);
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                drop(auth);
+                self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Expired);
+                return;
+            }
+            let mut sleep_for = poll_interval.max(extra_wait).min(remaining);
+            extra_wait = Duration::ZERO;
+            #[cfg(test)]
+            if let Some(cap) = self.vrchat_login.locked().qr_poll_cap {
+                sleep_for = sleep_for.min(cap);
+            }
+            seen_ring = bell.wait(seen_ring, sleep_for);
+            if !self.vrchat_qr_still_current(generation, &identity) {
+                drop(auth);
+                return;
+            }
+            if Instant::now() >= deadline {
+                drop(auth);
+                self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Expired);
+                return;
+            }
+            let poll = {
+                let mut c = client.locked();
+                c.poll_device_login(auth.code())
+            };
+            if !self.vrchat_qr_still_current(generation, &identity) {
+                drop(auth);
+                return;
+            }
+            match poll {
+                Ok(DeviceStatus::Pending) => {}
+                Ok(DeviceStatus::SlowDown) => {
+                    poll_interval = next_device_poll_interval(poll_interval);
+                }
+                Err(Error::RateLimited(wait)) => {
+                    poll_interval = next_device_poll_interval(poll_interval);
+                    extra_wait = wait;
+                }
+                Ok(DeviceStatus::Expired) => {
+                    drop(auth);
+                    self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Expired);
+                    return;
+                }
+                Ok(DeviceStatus::Denied) => {
+                    drop(auth);
+                    self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Denied);
+                    return;
+                }
+                Ok(DeviceStatus::Failed(msg)) => {
+                    drop(auth);
+                    self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Failed(msg));
+                    return;
+                }
+                Err(Error::Disabled) => {
+                    drop(auth);
+                    return;
+                }
+                Err(Error::Unavailable | Error::InvalidResponse | Error::DeadlineExceeded) => {
+                    orbiters_core::log_warn!("VRChat QR sign-in poll: transient error"); // i18n: not shown (the log)
+                }
+                Err(e) => {
+                    orbiters_core::log_warn!("VRChat QR sign-in poll failed ({class})", class = e.class()); // i18n: not shown (the log)
+                    drop(auth);
+                    self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Failed(e.to_string()));
+                    return;
+                }
+                Ok(DeviceStatus::Approved) => {
+                    // Wipe the device code and verification URL immediately on approval.
+                    drop(auth);
+                    let claimed = {
+                        let mut rt = self.vrchat_login.locked();
+                        if rt.generation != generation || !rt.qr_active || rt.identity.as_ref() != Some(&identity) || !rt.gate.allowed() {
+                            false
+                        } else {
+                            rt.qr_active = false;
+                            rt.busy = true;
+                            true
+                        }
+                    };
+                    if !claimed {
+                        return;
+                    }
+                    self.publish_login(&stamp, |st, rt| {
+                        if rt.generation != generation {
+                            return;
+                        }
+                        st.qr = None;
+                        st.busy = true;
+                        st.revision = st.revision.wrapping_add(1);
+                    });
+                    let mut c = client.locked();
+                    let mut result = c.finish_device_login().map(Some);
+                    let portrait = if let Ok(Some(Login::SignedIn(u))) = &result {
+                        if !u.picture().is_empty() {
+                            c.image(u.picture()).ok().and_then(picture)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if matches!(result, Ok(Some(Login::SignedIn(_)))) && !c.signed_in() {
+                        result = Err(Error::Unauthorized);
+                    }
+                    let ended = c.ended_user().cloned();
+                    drop(c);
+                    {
+                        let mut rt = self.vrchat_login.locked();
+                        if let Ok(Some(Login::SignedIn(u))) = &result {
+                            rt.saved = Some(true);
+                            rt.untold = None;
+                            if rt.cache_generation == cache_generation {
+                                if let Some(path) = rt.cache_path.clone() {
+                                    write_account_cache(&path, u, portrait.as_ref(), &owner);
+                                }
+                            }
+                        }
+                    }
+                    if matches!(result, Ok(Some(Login::SignedIn(_)))) {
+                        self.vrchat_allow_asks(scope.as_ref());
+                    }
+                    let recovery = match &result {
+                        Err(Error::Unavailable | Error::RateLimited(_) | Error::Storage) => Recovery::Resume,
+                        _ => Recovery::None,
+                    };
+                    let clear_session = matches!(result, Err(Error::Unauthorized));
+                    let text_result = match result {
+                        Err(Error::Unauthorized) => Err(ended_text(ended.as_ref())),
+                        other => other.map_err(|e| e.to_string()),
+                    };
+                    self.finish_vrchat_text(generation, &identity, &stamp, text_result, portrait, clear_session, false, recovery);
+                    return;
+                }
+            }
+        }
+    }
     fn finish_vrchat(self: &Shared, generation: u64, identity: &(String, String), stamp: &Stamp, result: orbiters_core::vrchat_api::Result<Option<Login>>, picture: Option<Picture>) {
         let recovery = match &result {
             Err(Error::Unavailable | Error::RateLimited(_) | Error::Storage) => Recovery::Resume,
@@ -1042,6 +1376,7 @@ impl Controller {
                     status.shared = rt.gate.shared();
                     status.known = None;
                     status.methods.clear();
+                    status.qr = None;
                     status.error = None;
                     status.picture = picture;
                 }
@@ -1049,6 +1384,7 @@ impl Controller {
                     status.methods = m;
                     status.user = None;
                     status.picture = None;
+                    status.qr = None;
                     status.error = None;
                 }
                 Ok(None) => {
@@ -1057,6 +1393,7 @@ impl Controller {
                     status.known = None;
                     status.picture = None;
                     status.methods.clear();
+                    status.qr = None;
                     status.error = None;
                 }
                 // Nothing to say (a hand-over that did not take): the status stays as it was.
@@ -1106,8 +1443,13 @@ impl Controller {
     /// The signed-in session's client while the feature is allowed for this Orbiters account (the launcher's calls).
     pub(super) fn vrchat_signed_client(&self) -> Option<Arc<ClientLock>> {
         let (api, token) = self.vrchat_identity()?;
+        self.vrchat_client_for(&api, &token)
+    }
+    /// The session's client only while it belongs to this very Orbiters credential (`api`, `token`), the one a caller
+    /// already holds: what it sends is bound to whoever that credential is, never to whoever is signed in by then.
+    pub(super) fn vrchat_client_for(&self, api: &Api, token: &str) -> Option<Arc<ClientLock>> {
         let rt = self.vrchat_login.locked();
-        rt.allowed_for(&(api.url(""), token)).then(|| rt.client.clone())
+        rt.allowed_for(&(api.url(""), token.to_string())).then(|| rt.client.clone())
     }
     /// Call `avatar`, `friends`, `user`, `instance_alive` or `image` on a background thread.
     pub fn vrchat_source(&self) -> orbiters_core::vrchat_source::Source {
@@ -1173,7 +1515,7 @@ pub(super) fn follow_orbiters_and_record(s: &mut crate::state::Snapshot, rt: &mu
         rt.pairs.push(Pair {
             member: now.map(|n| n.owner.member.clone()),
             epoch: now.map_or(0, |n| n.epoch),
-            status: login.user.is_some() || login.known.is_some() || login.picture.is_some() || login.upload.is_some(),
+            status: login.user.is_some() || login.known.is_some() || login.picture.is_some() || login.upload.is_some() || login.qr.is_some(),
             list: signed || list.joining.is_some() || (list.me.is_some() || list.profile.is_some() || list.mine.is_some()) && !matches!(list.source, orbiters_core::launcher::Source::Database { .. }),
             foreign: [&login.verified_for, &list.verified_for]
                 .into_iter()
@@ -1257,6 +1599,29 @@ mod picture_wire_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// b1203: how a rule changed in Admin › Features reaches a running app. A no is asked again within 30 seconds (a grant
+    /// made now shows by then), a yes within five minutes (a switch-off reaches it), and nothing of either survives the
+    /// process: a restart asks at once, whatever the last run was told. Nothing is kept on disk.
+    #[test]
+    fn a_change_in_admin_reaches_a_running_app_within_minutes_and_a_restart_asks_at_once() {
+        let start = Instant::now();
+        let mut grant = new_grant();
+        assert!(grant.due(start), "a new run asks at once");
+        assert_eq!(feature_said(&grant, start), "nothing yet");
+        grant.answered(&Ok(false), start);
+        assert_eq!(feature_said(&grant, start), "no");
+        assert!(!grant.due(start + Duration::from_secs(29)) && grant.due(start + Duration::from_secs(30)), "a no is asked again after 30 s");
+        let granted = start + Duration::from_secs(30);
+        grant.answered(&Ok(true), granted);
+        assert_eq!(feature_said(&grant, granted), "yes");
+        assert!(grant.allowed(granted) && !grant.due(granted + Duration::from_secs(299)) && grant.due(granted + Duration::from_secs(300)), "a yes is asked again after 5 min");
+        grant.answered(&Ok(false), granted + Duration::from_secs(300));
+        assert!(!grant.allowed(granted + Duration::from_secs(300)), "a switch-off ends it at that answer");
+        // A restart: a new runtime holds no grant (nothing is read back from anywhere).
+        assert!(Runtime::default().grants.is_empty());
+        assert!(new_grant().due(Instant::now()));
+    }
 
     #[test]
     fn unrelated_snapshot_changes_share_the_profile_pixels() {
@@ -1917,7 +2282,7 @@ mod tests {
         for state in [checking("someone-else"), signed("someone-else"), AccountState::SignedOut] {
             let (c, key) = first_member(vec![]);
             c.test_list(their_list());
-            c.update(|s| s.vrchat_login.upload = Some(PictureUpload { serial: 1, id: "avtr_theirs".into(), step: None, outcome: None }));
+            c.update(|s| s.vrchat_login.upload = Some(PictureUpload { serial: 1, id: "avtr_theirs".into(), step: None, outcome: None, ..Default::default() }));
             assert_eq!(c.view().launcher.friends.len(), 1, "on show");
             member(&c, Server::current(), "another-token", "2", "someone-else", state.clone());
             let view = c.view();
@@ -2118,7 +2483,7 @@ mod tests {
                             8 => drop(c.publish_launcher(&session.by, |l| l.profile = Some(orbiters_core::launcher::Profile { friend: mine.friends[0].clone(), ..Default::default() }))),
                             9 => drop(c.publish_launcher(&session.by, |l| (l.me, l.mine) = (mine.me, mine.mine))),
                             12 => drop(c.publish_joining(Some(&session.by), orbiters_core::launcher::Joining::default())),
-                            10 => drop(c.publish_login(&session.by.stamp, |st, _| st.upload = Some(PictureUpload { serial: 1, id: "avtr_theirs".into(), step: None, outcome: None }))),
+                            10 => drop(c.publish_login(&session.by.stamp, |st, _| st.upload = Some(PictureUpload { serial: 1, id: "avtr_theirs".into(), step: None, outcome: None, ..Default::default() }))),
                             _ => drop(c.publish_login(&session.by.stamp, |st, _| st.known = Some(User { id: "usr_test".into(), ..Default::default() }))),
                         }
                     }
@@ -2440,12 +2805,24 @@ impl Controller {
         let generation = self.vrchat_login.lock().unwrap().generation;
         self.finish_vrchat(generation, &(api.url(""), token), &stamp, result, None);
     }
-    pub(super) fn test_vrchat(&self, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
+    /// Another VRChat account is the one signed in, as far as what is shown goes.
+    pub(super) fn test_vrchat_user(&self, id: &str) {
+        self.update(|s| s.vrchat_login.user = Some(User { id: id.into(), ..Default::default() }));
+    }
+    pub(crate) fn test_vrchat(&self, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
         self.test_vrchat_as("usr_test", replies)
     }
     /// [`Self::test_vrchat`] signed in as `user`.
     pub(super) fn test_vrchat_as(&self, user: &str, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
         self.test_account();
+        self.test_vrchat_here_as(user, replies)
+    }
+    /// [`Self::test_vrchat`], as whoever is signed in on Orbiters already.
+    pub(super) fn test_vrchat_here(&self, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
+        self.test_vrchat_here_as("usr_test", replies)
+    }
+    /// [`Self::test_vrchat_here`] signed in as `user`.
+    pub(super) fn test_vrchat_here_as(&self, user: &str, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
         let identity = self.vrchat_identity().unwrap();
         let mut rt = self.vrchat_login.lock().unwrap();
         assert!(rt.grant(Duration::from_secs(3600)));
@@ -2461,5 +2838,178 @@ impl Controller {
         self.vrchat_login.lock().unwrap().status_for = now;
         self.update(|s| { s.vrchat_login.allowed = true; s.vrchat_login.user = Some(User { id: user.into(), ..Default::default() }); });
         (client, calls)
+    }
+}
+
+#[cfg(test)]
+mod qr_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn read_http_request(stream: &mut std::net::TcpStream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&raw[..pos]);
+                            for line in head.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn spawn_fake_vrchat(replies: Vec<(&'static str, &'static str, Vec<&'static str>)>) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            for (status, body, headers) in replies {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                read_http_request(&mut stream);
+                let extra: String = headers.iter().map(|h| format!("{h}\r\n")).collect();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+        });
+        (base, handle)
+    }
+
+    fn setup_qr_controller(base: String) -> Shared {
+        let c = Controller::new(orbiters_core::settings::Settings::default());
+        c.test_account();
+        let identity = c.vrchat_identity().unwrap();
+        let id = (identity.0.url(""), identity.1);
+        let now = c.vrchat_now();
+        {
+            let mut rt = c.vrchat_login.lock().unwrap();
+            assert!(rt.grant(Duration::from_secs(3600)));
+            rt.identity = Some(id.clone());
+            rt.grants.entry(id).or_insert_with(new_grant).answered(&Ok(true), Instant::now());
+            rt.restored = true;
+            rt.qr_poll_cap = Some(Duration::from_millis(15));
+            rt.status_for = now;
+            let client = orbiters_core::vrchat_api::loopback_client(rt.gate.clone(), base);
+            rt.client = Arc::new(ClientLock::new(client));
+        }
+        c.update(|s| {
+            s.vrchat_login.allowed = true;
+            s.vrchat_login.user = None;
+        });
+        c
+    }
+
+    fn wait_until(c: &Controller, pred: impl Fn(&Status) -> bool) -> Status {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let st = c.view().vrchat_login.clone();
+            if pred(&st) {
+                return st;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for status: {st:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn qr_state_debug_redacts_verification_url() {
+        let st = QrLogin { state: QrState::Waiting { url: "https://vrchat.com/home/device?code=SECRET-999".into() }, expires_at: Some(1234) };
+        let dbg = format!("{st:?}");
+        assert!(!dbg.contains("SECRET-999") && !dbg.contains("vrchat.com"), "{dbg}");
+    }
+
+    #[test]
+    fn qr_login_happy_path_signs_in_via_local_server() {
+        let (base, server) = spawn_fake_vrchat(vec![
+            ("200 OK", r#"{"deviceCode":"dev_a","verificationUrlComplete":"https://vrchat.com/home/device?userCode=TEST-1111","interval":5,"expiresIn":120}"#, vec![]),
+            ("400 Bad Request", r#"{"error":{"message":"authorization_pending","status_code":400}}"#, vec![]),
+            ("400 Bad Request", r#"{"error":{"message":"slow_down","status_code":400}}"#, vec![]),
+            ("200 OK", r#"{"user":{"id":"usr_qr_ok","displayName":"QrHero"}}"#, vec!["Set-Cookie: auth=qr_cookie_ok; Path=/; HttpOnly"]),
+            ("200 OK", r#"{"id":"usr_qr_ok","displayName":"QrHero"}"#, vec![]),
+        ]);
+        let c = setup_qr_controller(base);
+        c.vrchat_command(Command::StartQr);
+        let done = wait_until(&c, |s| s.user.is_some());
+        assert_eq!(done.user.as_ref().map(|u| u.id.as_str()), Some("usr_qr_ok"));
+        assert!(done.qr.is_none());
+        assert!(done.error.is_none());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn qr_login_handles_two_factor_expired_denied_and_cancel() {
+        // 1. Two-factor follow-up after QR approval.
+        let (base, server) = spawn_fake_vrchat(vec![
+            ("200 OK", r#"{"deviceCode":"dev_2fa","verificationUrlComplete":"https://vrchat.com/home/device?userCode=2FA-1","interval":5,"expiresIn":120}"#, vec![]),
+            ("200 OK", r#"{"user":{"id":"usr_2fa"}}"#, vec!["Set-Cookie: auth=qr_2fa; Path=/; HttpOnly"]),
+            ("200 OK", r#"{"requiresTwoFactorAuth":["totp","emailOtp"]}"#, vec![]),
+        ]);
+        let c = setup_qr_controller(base);
+        c.vrchat_command(Command::StartQr);
+        let st = wait_until(&c, |s| !s.methods.is_empty());
+        assert_eq!(st.methods, vec![TwoFactor::Totp, TwoFactor::Email]);
+        assert!(st.qr.is_none());
+        server.join().unwrap();
+
+        // 2. Expired token -> QrState::Expired.
+        let (base, server) = spawn_fake_vrchat(vec![
+            ("200 OK", r#"{"deviceCode":"dev_exp","verificationUrlComplete":"https://vrchat.com/home/device?userCode=EXP-1","interval":5,"expiresIn":120}"#, vec![]),
+            ("400 Bad Request", r#"{"error":{"message":"expired_token","status_code":400}}"#, vec![]),
+        ]);
+        let c = setup_qr_controller(base);
+        c.vrchat_command(Command::StartQr);
+        let st = wait_until(&c, |s| matches!(s.qr.as_ref().map(|q| &q.state), Some(QrState::Expired)));
+        assert!(st.user.is_none());
+        server.join().unwrap();
+
+        // 3. Access denied -> QrState::Denied.
+        let (base, server) = spawn_fake_vrchat(vec![
+            ("200 OK", r#"{"deviceCode":"dev_den","verificationUrlComplete":"https://vrchat.com/home/device?userCode=DEN-1","interval":5,"expiresIn":120}"#, vec![]),
+            ("400 Bad Request", r#"{"error":{"message":"access_denied","status_code":400}}"#, vec![]),
+        ]);
+        let c = setup_qr_controller(base);
+        c.vrchat_command(Command::StartQr);
+        let st = wait_until(&c, |s| matches!(s.qr.as_ref().map(|q| &q.state), Some(QrState::Denied)));
+        assert!(st.user.is_none());
+        server.join().unwrap();
+
+        // 4. Cancel while waiting wakes immediately and clears QR state.
+        let (base, _server) = spawn_fake_vrchat(vec![
+            ("200 OK", r#"{"deviceCode":"dev_can","verificationUrlComplete":"https://vrchat.com/home/device?userCode=CAN-1","interval":60,"expiresIn":300}"#, vec![]),
+        ]);
+        let c = setup_qr_controller(base);
+        c.vrchat_login.lock().unwrap().qr_poll_cap = None; // Real 60s wait: Cancel must wake immediately!
+        c.vrchat_command(Command::StartQr);
+        let _ = wait_until(&c, |s| matches!(s.qr.as_ref().map(|q| &q.state), Some(QrState::Waiting { .. })));
+        let t0 = Instant::now();
+        c.vrchat_command(Command::Cancel);
+        let st = wait_until(&c, |s| s.qr.is_none() && !s.busy);
+        assert!(st.qr.is_none());
+        assert!(t0.elapsed() < Duration::from_secs(2), "Cancel must not wait for the 60s poll interval");
     }
 }

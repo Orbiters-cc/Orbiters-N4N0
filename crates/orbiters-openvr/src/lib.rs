@@ -13,6 +13,7 @@ compile_error!("orbiters-openvr supports 64-bit Windows (x86_64) only: it loads 
 
 use orbiters_contracts::performance::tracking::{self, Device, Sample};
 pub mod applications;
+pub mod calls;
 pub mod chaperone;
 pub mod compositor;
 #[cfg(windows)]
@@ -577,8 +578,30 @@ impl SettingsHandle {
     }
 }
 
+/// Polls only device zero. Client teardown waits for an in-flight call and closes the handle.
+pub struct HeadPoseSource {
+    system: *const usize,
+    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+}
+
+// SAFETY: the OpenVR system table may be called on any thread; connected fences Cleanup.
+unsafe impl Send for HeadPoseSource {}
+
+impl HeadPoseSource {
+    pub fn current(&self) -> Option<Matrix34> {
+        let connected = self.connected.lock().ok()?;
+        if !*connected || self.system.is_null() { return None; }
+        type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
+        let mut head = Pose::default();
+        // SAFETY: IVRSystem_026 entry 12, device zero is the HMD. The guard keeps the table alive.
+        unsafe { entry::<F>(self.system, 12)(Universe::Standing as i32, 0.0, &mut head, 1) };
+        head.pose_is_valid.then_some(head.device_to_absolute)
+    }
+}
+
 /// A connection to SteamVR. Dropping it disconnects (`IVRClientCore::Cleanup`) and unloads the client.
 pub struct Client {
+    connected: std::sync::Arc<std::sync::Mutex<bool>>,
     core: *mut c_void,
     system: *const usize,
     overlay: Option<*const usize>,
@@ -642,6 +665,7 @@ impl Client {
         }
         let mut client = Client {
             core,
+            connected: std::sync::Arc::new(std::sync::Mutex::new(true)),
             system: std::ptr::null(),
             overlay: None,
             input_table: OnceCell::new(),
@@ -775,13 +799,19 @@ impl Client {
 
     /// Poses of all devices now (no prediction), in `universe`.
     pub fn poses(&self, universe: Universe, out: &mut [Pose; MAX_DEVICES]) {
+        calls::count(calls::Call::Poses);
         type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
         // SAFETY: IVRSystem_026 entry 12 is GetDeviceToAbsoluteTrackingPose.
         unsafe { entry::<F>(self.system, 12)(universe as i32, 0.0, out.as_mut_ptr(), MAX_DEVICES as u32) }
     }
 
+    pub fn head_pose_source(&self) -> HeadPoseSource {
+        HeadPoseSource { system: self.system, connected: self.connected.clone() }
+    }
+
     /// Poses of all devices as SteamVR predicts them `seconds` from now (when a picture made now lights the displays).
     pub fn predicted_poses(&self, universe: Universe, seconds: f32, out: &mut [Pose; MAX_DEVICES]) {
+        calls::count(calls::Call::Poses);
         type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
         // SAFETY: IVRSystem_026 entry 12 is GetDeviceToAbsoluteTrackingPose.
         unsafe { entry::<F>(self.system, 12)(universe as i32, seconds, out.as_mut_ptr(), MAX_DEVICES as u32) }
@@ -965,6 +995,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
+        *self.connected.lock().unwrap_or_else(|e| e.into_inner()) = false;
         // SAFETY: live core; nothing uses the interfaces afterwards.
         unsafe { (Self::vtbl(self.core).cleanup)(self.core) }
     }
@@ -1047,6 +1078,7 @@ impl Overlay<'_> {
     }
 
     pub fn set_width_in_meters(&self, handle: OverlayHandle, width: f32) -> Result<(), i32> {
+        calls::count(calls::Call::Placement);
         type F = unsafe extern "system" fn(u64, f32) -> i32;
         // SAFETY: entry 22 is SetOverlayWidthInMeters.
         overlay_result(unsafe { entry::<F>(self.table, 22)(handle, width) })
@@ -1069,18 +1101,21 @@ impl Overlay<'_> {
 
     /// Places the overlay relative to a device (`0` is the headset).
     pub fn set_transform_device_relative(&self, handle: OverlayHandle, device: u32, transform: &Matrix34) -> Result<(), i32> {
+        calls::count(calls::Call::Placement);
         type F = unsafe extern "system" fn(u64, u32, *const Matrix34) -> i32;
         // SAFETY: entry 35 is SetOverlayTransformTrackedDeviceRelative.
         overlay_result(unsafe { entry::<F>(self.table, 35)(handle, device, transform) })
     }
 
     pub fn show(&self, handle: OverlayHandle) -> Result<(), i32> {
+        calls::count(calls::Call::Visibility);
         type F = unsafe extern "system" fn(u64) -> i32;
         // SAFETY: entry 43 is ShowOverlay.
         overlay_result(unsafe { entry::<F>(self.table, 43)(handle) })
     }
 
     pub fn hide(&self, handle: OverlayHandle) -> Result<(), i32> {
+        calls::count(calls::Call::Visibility);
         type F = unsafe extern "system" fn(u64) -> i32;
         // SAFETY: entry 44 is HideOverlay.
         overlay_result(unsafe { entry::<F>(self.table, 44)(handle) })
@@ -1095,6 +1130,7 @@ impl Overlay<'_> {
     /// Waits until the compositor starts its next frame, `timeout_ms` at most (a frame's length is the advice: a
     /// signal can be missed while the scene application is slow). A loop that waits here runs once per frame shown.
     pub fn wait_frame_sync(&self, timeout_ms: u32) -> Result<(), i32> {
+        calls::count(calls::Call::FrameWait);
         type F = unsafe extern "system" fn(u32) -> i32;
         // SAFETY: entry 47 is WaitFrameSync.
         overlay_result(unsafe { entry::<F>(self.table, 47)(timeout_ms) })
@@ -1136,6 +1172,7 @@ impl Overlay<'_> {
 
     /// Shows a D3D11 texture (`ID3D11Texture2D*`, gamma-encoded) on the overlay. Keep it alive while it is shown.
     pub fn set_texture_d3d11(&self, handle: OverlayHandle, texture: *mut c_void) -> Result<(), i32> {
+        calls::count(calls::Call::Texture);
         #[repr(C)]
         struct Texture {
             handle: *mut c_void,
@@ -1151,6 +1188,7 @@ impl Overlay<'_> {
 
     /// The part of the texture the overlay shows, u and v from its top left: a minimum above its maximum flips it.
     pub fn set_texture_bounds(&self, handle: OverlayHandle, u_min: f32, v_min: f32, u_max: f32, v_max: f32) -> Result<(), i32> {
+        calls::count(calls::Call::Placement);
         type F = unsafe extern "system" fn(u64, *const [f32; 4]) -> i32;
         // SAFETY: entry 30 is SetOverlayTextureBounds (VRTextureBounds_t: uMin, vMin, uMax, vMax).
         overlay_result(unsafe { entry::<F>(self.table, 30)(handle, &[u_min, v_min, u_max, v_max]) })
@@ -1158,12 +1196,14 @@ impl Overlay<'_> {
 
     /// Places the overlay in the standing play space (the overlay's +Z faces the viewer).
     pub fn set_transform_absolute(&self, handle: OverlayHandle, transform: &Matrix34) -> Result<(), i32> {
+        calls::count(calls::Call::Placement);
         type F = unsafe extern "system" fn(u64, i32, *const Matrix34) -> i32;
         // SAFETY: entry 33 is SetOverlayTransformAbsolute; TrackingUniverseStanding = 1.
         overlay_result(unsafe { entry::<F>(self.table, 33)(handle, 1, transform) })
     }
 
     pub fn set_alpha(&self, handle: OverlayHandle, alpha: f32) -> Result<(), i32> {
+        calls::count(calls::Call::Placement);
         type F = unsafe extern "system" fn(u64, f32) -> i32;
         // SAFETY: entry 16 is SetOverlayAlpha.
         overlay_result(unsafe { entry::<F>(self.table, 16)(handle, alpha) })
@@ -1172,6 +1212,7 @@ impl Overlay<'_> {
     /// How wide a texel is against its height (1: square). The overlay's height is its width × the texture's height
     /// over its width, divided by this: a picture of a fixed size stretched to any length (a laser's beam).
     pub fn set_texel_aspect(&self, handle: OverlayHandle, aspect: f32) -> Result<(), i32> {
+        calls::count(calls::Call::Placement);
         type F = unsafe extern "system" fn(u64, f32) -> i32;
         // SAFETY: entry 18 is SetOverlayTexelAspect (openvr_capi.h: after SetOverlayAlpha 16, GetOverlayAlpha 17).
         overlay_result(unsafe { entry::<F>(self.table, 18)(handle, aspect) })
@@ -1179,6 +1220,7 @@ impl Overlay<'_> {
 
     /// Uploads RGBA pixels (top row first). SteamVR copies them; it flickers when called every frame.
     pub fn set_raw(&self, handle: OverlayHandle, rgba: &[u8], width: u32, height: u32) -> Result<(), i32> {
+        calls::count(calls::Call::Texture);
         type F = unsafe extern "system" fn(u64, *mut c_void, u32, u32, u32) -> i32;
         assert_eq!(rgba.len(), (width * height * 4) as usize);
         // SAFETY: entry 62 is SetOverlayRaw; the runtime only reads the buffer.
@@ -1319,6 +1361,7 @@ mod tests {
             assert_eq!(unsafe { init(core, kind as i32, c"".as_ptr()) }, 0);
             Ok(Client {
                 core,
+                connected: std::sync::Arc::new(std::sync::Mutex::new(true)),
                 system: std::ptr::null(),
                 overlay: None,
                 input_table: OnceCell::new(),

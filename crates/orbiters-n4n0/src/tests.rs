@@ -2598,10 +2598,36 @@ fn a_3d_picture_can_wait_for_vrchat_s_camera_and_be_called_off() {
     assert!(until(|| t.view().photo_wait == Some(PhotoWait::Camera)));
     *t.camera.lock().unwrap() = Some(true);
     assert!(until(|| t.view().photo_countdown.is_some() && t.view().photo_wait.is_none()));
-    // During a countdown a press changes nothing.
+    // During a countdown, asked again (N4N0's assistant too) changes nothing.
     n.command(Command::Photo3DWhenCamera { seconds: 5 });
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert!(t.view().photo_wait.is_none() && t.view().photo_countdown.is_some());
+    // Its button pressed again calls it off (`Effect::PhotoCancel`, Enzo 2026-12-03).
+    n.command(Command::Photo3DCancel);
+    assert!(until(|| t.view().photo_countdown.is_none()));
+}
+
+/// The timer counts to zero and the picture starts then, not before; called off, none starts at all.
+#[test]
+fn a_3d_picture_s_timer_starts_it_at_zero_or_is_called_off() {
+    let (t, n) = n4n0(Settings::default());
+    // N4N0's own steps count it down (the plain fixture does not run them).
+    n.start();
+    *t.camera.lock().unwrap() = Some(true);
+    // Timed from before the ask: the count's own start is after it, so the picture is a second or more later.
+    let asked = std::time::Instant::now();
+    n.command(Command::Photo3DIn { seconds: 1 });
+    assert!(until(|| t.view().photo_countdown == Some(1)));
+    assert!(until(|| t.photos.load(Ordering::Relaxed) == 1), "taken at zero");
+    assert!(asked.elapsed() >= std::time::Duration::from_millis(990), "not before zero: {:?}", asked.elapsed());
+    assert!(t.view().photo_countdown.is_none(), "no count left at zero");
+    // Called off a moment in: nothing at zero, nor after.
+    n.command(Command::Photo3DIn { seconds: 1 });
+    assert!(until(|| t.view().photo_countdown.is_some()));
+    n.command(Command::Photo3DCancel);
+    assert!(until(|| t.view().photo_countdown.is_none()));
+    std::thread::sleep(std::time::Duration::from_millis(1300));
+    assert_eq!(t.photos.load(Ordering::Relaxed), 1, "none after the timer was called off");
 }
 
 /// The Action Menu's two pictures (`N4N0/Photo3DPeople`, `N4N0/Photo3DWorld`): a press takes that picture, whatever was last
@@ -2981,6 +3007,39 @@ fn the_ears_start_with_vrchat_listen_and_stop_and_a_crash_is_told() {
     let view = t.view();
     assert!(view.voice.installed && view.voice.downloading.is_none());
     assert!(t.notices().iter().any(|(k, m)| *k == NoticeKind::Success && m == "N4N0 can hear now."));
+    n.shutdown();
+}
+
+#[test]
+fn models_that_do_not_load_twice_show_install_again_and_a_cancelled_repair_keeps_it() {
+    let media = Arc::new(Watcher::new(|| Box::new(NoMedia)));
+    let (t, n, device) = n4n0_on(Settings::default(), media);
+    *device.ears.allowed.lock().unwrap() = true;
+    n.n4n0.lock().unwrap().voice.installed = true;
+    t.sign_in("http://127.0.0.1:1/".into(), "test");
+    t.scene(|s| s.vrchat = true);
+    n.voice_follow();
+    let worker = device.ears.workers.lock().unwrap()[0].clone();
+    // The recogniser does not load, twice, the worker still running (batch 1214, Astra #3): like two crashes while loading.
+    worker.say(VoiceEvent::Error { message: "did not load".into(), causes: Vec::new(), load: true });
+    assert!(t.view().voice.installed && !t.view().voice.repair, "once is not yet damaged");
+    worker.say(VoiceEvent::Error { message: "did not load".into(), causes: Vec::new(), load: true });
+    let view = t.view();
+    assert!(!view.voice.installed && view.voice.repair);
+    t.scene(|s| s.vrchat = false);
+    n.voice_stop();
+    // The repair starts, and is cancelled: still to be repaired, and the next install repairs.
+    n.command(Command::InstallVoice);
+    assert!(soon(|| t.view().voice.downloading == Some(0.0)));
+    let installer = device.ears.workers.lock().unwrap().last().unwrap().clone();
+    assert!(matches!(&installer.commands()[..], [VoiceCommand::Install { repair: true, .. }]));
+    n.voice_cancel_install();
+    installer.crash(0, "cancelled");
+    assert!(soon(|| t.view().voice.downloading.is_none()));
+    let view = t.view();
+    assert!(!view.voice.installed && view.voice.repair);
+    n.command(Command::InstallVoice);
+    assert!(soon(|| device.ears.workers.lock().unwrap().last().unwrap().commands().iter().any(|c| matches!(c, VoiceCommand::Install { repair: true, .. }))));
     n.shutdown();
 }
 
@@ -3918,4 +3977,197 @@ fn invite_me_takes_the_connected_vrchat_account_else_orbiters_and_then_says_to_c
     *host.server.lock().unwrap() = None;
     assert!(matches!(crate::screen::invite_route(&host, crate::FIRST_EPOCH, host.invite_account().as_deref(), location), InviteAnswer::NeedsVrchat { message } if message.contains("Sign in to Orbiters")));
     assert!(host.invited_self.lock().unwrap().is_empty());
+}
+
+fn nirvash_tree(id: &str) -> serde_json::Value {
+    let mut target = avatar_tree(id);
+    for (name, kind, value) in [("SittingAnim", "i", json!(0)), ("PlaySpace", "f", json!(0.0)),
+        ("PoseSpace", "F", json!(false)), ("Locomotion", "F", json!(false)), ("ResetPose", "F", json!(false))] { // i18n: not shown
+        put_node(&mut target, &parameter(name), kind, value, 3);
+    }
+    target
+}
+
+#[test]
+fn switching_between_different_locomotion_systems_carries_closest_pose_and_reports_detected_system() {
+    let mut gogo_tree = avatar_tree("avtr_gogo");
+    let params = &mut gogo_tree["CONTENTS"]["parameters"]["CONTENTS"];
+    let mut put = |name: &str, kind: &str, value: serde_json::Value| {
+        params[name.replace('/', "_")] = json!({ "FULL_PATH": format!("{PARAMETERS_PREFIX}{name}"), "TYPE": kind, "VALUE": [value], "ACCESS": 3 });
+    };
+    put("VRCEmote", "i", json!(0));
+    put("Go/Float", "f", json!(0.45));
+    put("Go/Stationary", "T", json!(true));
+    put("Go/Locomotion", "F", json!(false));
+    put("Go/StandType", "i", json!(0));
+    put("Go/StandIdle", "i", json!(0));
+    put("Go/CrouchIdle", "i", json!(0));
+    put("Go/ProneIdle", "i", json!(2));
+    put("Go/StandIdleMirror", "F", json!(false));
+
+    let (t, n, vrchat) = n4n0_on_avatar(gogo_tree);
+    assert!(soon(|| t.view().states.locomotion.as_ref().is_some_and(|l| l.system_name == "GoGo Loco 1.8.6")));
+
+    // User sits crossed legs (VRCEmote = 246 -> 0) and floats up (Go/Float = 0.45) on GoGo Loco.
+    n.on_parameter("VRCEmote", &OscValue::Int(246));
+    n.on_parameter("VRCEmote", &OscValue::Int(0));
+    n.on_parameter("Go/Float", &OscValue::Float(0.45));
+    n.on_parameter("Go/Stationary", &OscValue::Bool(true));
+
+    // The change notification can precede the target's live tree.
+    n.on_avatar("avtr_nirvash".into());
+    n.refresh_avatar(Some("avtr_nirvash".into()), HashMap::new(), crate::runtime::TREE_RETRIES);
+    assert!(t.view().states.locomotion.is_none());
+    assert!(!received(&vrchat, Duration::from_millis(100)).iter().any(|(a, _)| a.ends_with("VRCEmote") || a.contains("Go/")));
+
+    let target = nirvash_tree("avtr_nirvash");
+    let (_, query) = self::vrchat(target);
+    t.set_vrchat_query(query);
+    n.refresh_avatar(Some("avtr_nirvash".into()), HashMap::new(), 0);
+    // Nirvash waits init_settle_ms (300ms), then Step 1 sends SittingAnim=52 + PlaySpace (height in metres).
+    let writes1 = received(&vrchat, Duration::from_millis(650));
+    assert!(writes1.contains(&(parameter("SittingAnim"), OscType::Int(52))), "step 1 writes: {writes1:?}");
+    assert!(
+        writes1.iter().any(|(a, v)| a.ends_with("PlaySpace") && matches!(v, OscType::Float(f) if *f > 0.1)),
+        "GoGo height now converts in metres to Nirvash PlaySpace: {writes1:?}"
+    );
+    // Echo SittingAnim=52 back from VRChat so Step 2 sends Locomotion=false after the 220ms entry settle.
+    n.on_parameter("SittingAnim", &OscValue::Int(52));
+    let writes2 = received(&vrchat, Duration::from_millis(500));
+    assert!(writes2.contains(&(parameter("Locomotion"), OscType::Bool(false))), "step 2 writes: {writes2:?}");
+    assert_eq!(t.view().states.locomotion.as_ref().map(|l| l.system_name.as_str()), Some("Nirvash Lay/Sitting v10"));
+    t.shutdown(&n);
+}
+
+#[test]
+fn kit_free_pose_carry_works_with_n4n0_disabled_and_go_vrcemote_alias() {
+    // Avatar A: GoGo Loco 1.8.6 Beyond with VRCFury Go/VRCEmote (NO VRCEmote, NO N4N0/* params).
+    let mut tree_a = avatar_tree("avtr_beyond_go");
+    for (name, kind, val) in [
+        ("Go/VRCEmote", "i", json!(0)),
+        ("Go/Float", "f", json!(0.25)),
+        ("Go/Stationary", "F", json!(false)),
+        ("Go/StandType", "i", json!(0)),
+        ("Go/StandIdle", "i", json!(0)),
+        ("Go/CrouchIdle", "i", json!(0)),
+        ("Go/ProneIdle", "i", json!(2)),
+        ("Go/StandIdleMirror", "F", json!(false)),
+        ("Go/Station/Chair", "F", json!(false)),
+        ("Go/Dash", "F", json!(false)),
+    ] {
+        put_node(&mut tree_a, &parameter(name), kind, val, 3);
+    }
+    let (t, n, vrchat) = n4n0_on_avatar(tree_a);
+    // Disable the N4N0 companion prop feature completely: pose carry MUST still work!
+    t.settings.lock().unwrap().n4n0.enabled = false;
+    t.settings.lock().unwrap().n4n0.set_keep_pose(true);
+    assert!(soon(|| t.view().states.locomotion.as_ref().is_some_and(|l| l.system_id == "gogoloco_1_8_6_beyond")));
+
+    // User triggers GoGo pose 246 + floats to 0.55 on Avatar A via Go/VRCEmote.
+    n.on_parameter("Go/VRCEmote", &OscValue::Int(246));
+    n.on_parameter("Go/VRCEmote", &OscValue::Int(0));
+    n.on_parameter("Go/Float", &OscValue::Float(0.55));
+    n.on_parameter("Go/Stationary", &OscValue::Bool(true));
+
+    // Switch to Avatar B: GoGo Loco 1.8.3 with stock VRCEmote (NO Go/VRCEmote, NO N4N0/*).
+    n.on_avatar("avtr_gogo_183".into());
+    let mut tree_b = avatar_tree("avtr_gogo_183");
+    for (name, kind, val) in [
+        ("VRCEmote", "i", json!(0)),
+        ("Go/Float", "f", json!(0.25)),
+        ("Go/Stationary", "F", json!(false)),
+        ("Go/StandIdle", "i", json!(0)),
+        ("Go/CrouchIdle", "i", json!(0)),
+        ("Go/ProneIdle", "i", json!(2)),
+        ("Go/ScaleFloat", "f", json!(0.0)),
+    ] {
+        put_node(&mut tree_b, &parameter(name), kind, val, 3);
+    }
+    let (_, query) = self::vrchat(tree_b);
+    t.set_vrchat_query(query);
+    n.refresh_avatar(Some("avtr_gogo_183".into()), HashMap::new(), 0);
+
+    // Collect writes while echoing VRChat parameters back so the sequenced driver completes all steps.
+    let mut all_writes = Vec::new();
+    for _ in 0..8 {
+        let batch = received(&vrchat, Duration::from_millis(250));
+        for (addr, arg) in &batch {
+            if let Some(pname) = addr.strip_prefix(PARAMETERS_PREFIX) {
+                let val = match arg {
+                    OscType::Int(i) => OscValue::Int(*i),
+                    OscType::Float(f) => OscValue::Float(*f),
+                    OscType::Bool(b) => OscValue::Bool(*b),
+                    _ => continue,
+                };
+                n.on_parameter(pname, &val);
+            }
+        }
+        all_writes.extend(batch);
+    }
+    assert!(all_writes.contains(&(parameter("VRCEmote"), OscType::Int(246))), "pose 246 sent on VRCEmote: {all_writes:?}");
+    assert!(all_writes.contains(&(parameter("VRCEmote"), OscType::Int(0))), "button released to 0: {all_writes:?}");
+    assert!(all_writes.contains(&(parameter("VRCEmote"), OscType::Int(125))), "float gate 125 pulsed: {all_writes:?}");
+    assert!(
+        all_writes.iter().any(|(a, v)| a.ends_with("Go/Float") && matches!(v, OscType::Float(f) if (*f - 0.55).abs() < 0.03)),
+        "exact height carried: {all_writes:?}"
+    );
+    assert!(all_writes.contains(&(parameter("Go/Stationary"), OscType::Bool(true))), "stationary carried: {all_writes:?}");
+    t.shutdown(&n);
+}
+
+#[test]
+fn a_failed_pose_carry_says_so_once_and_never_stands_the_player_up() {
+    let (t, n, vrchat) = n4n0_on_avatar(nirvash_tree("avtr_src"));
+    n.on_parameter("SittingAnim", &OscValue::Int(52));
+    n.on_avatar("avtr_dst".into());
+    let (_, query) = self::vrchat(nirvash_tree("avtr_dst"));
+    t.set_vrchat_query(query);
+    n.refresh_avatar(Some("avtr_dst".into()), HashMap::new(), 0);
+    // Intentionally never echo SittingAnim=52 back -> driver retries, fails, emits 1 warning and undoes nothing.
+    let mut all_writes = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        all_writes.extend(received(&vrchat, Duration::from_millis(120)));
+        if t.notices().iter().any(|(k, m)| *k == NoticeKind::Warning && m.contains("Could not fully restore your pose")) {
+            break;
+        }
+    }
+    assert!(
+        t.notices().iter().any(|(k, m)| *k == NoticeKind::Warning && m.contains("Could not fully restore your pose")),
+        "expected one warning notice on rollback; notices={:?}, writes={all_writes:?}",
+        t.notices()
+    );
+    assert_eq!(
+        t.notices().iter().filter(|(k, m)| *k == NoticeKind::Warning && m.contains("Could not fully restore your pose")).count(),
+        1,
+        "must report failure once"
+    );
+    all_writes.extend(received(&vrchat, Duration::from_millis(200)));
+    assert!(
+        !all_writes.contains(&(parameter("SittingAnim"), OscType::Int(0))),
+        "a failed carry must not stand the player up: {all_writes:?}"
+    );
+    t.shutdown(&n);
+}
+
+#[test]
+fn pending_carry_rechecks_the_switch_and_the_targets_access() {
+    for disable in [true, false] {
+        let (t, n, socket) = n4n0_on_avatar(nirvash_tree("source"));
+        n.on_parameter("SittingAnim", &OscValue::Int(52));
+        n.on_avatar("target".into());
+        let mut target = nirvash_tree("target");
+        if disable {
+            t.settings.lock().unwrap().n4n0.set_keep_pose(false);
+        } else {
+            // Same five names, but the selector is output-only.
+            put_node(&mut target, &parameter("SittingAnim"), "i", json!(0), 1);
+        }
+        let (_, query) = vrchat(target);
+        t.set_vrchat_query(query);
+        n.refresh_avatar(Some("target".into()), HashMap::new(), crate::runtime::TREE_RETRIES);
+        let sent = avatar_writes(&received(&socket, Duration::from_millis(400)));
+        assert!(sent.is_empty(), "disabled={disable}: {sent:?}");
+        t.shutdown(&n);
+    }
 }

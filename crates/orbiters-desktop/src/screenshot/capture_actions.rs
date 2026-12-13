@@ -101,7 +101,7 @@ fn select_walk(run: &mut Run<'_>, out: &Path, name: &str) -> anyhow::Result<()> 
     audit(run, &format!("{name}: open, nothing selected"))?;
     anyhow::ensure!(widgets::control(&run.ctx, "Hide").is_none(), "Hide waits for a selection");
     shoot_settled(run, out, &format!("{name}-open"))?;
-    let middle = Rect::from_min_max(pos2(0.0, crate::app::TITLE_H), run.size.to_pos2()).center();
+    let middle = Rect::from_min_max(pos2(0.0, crate::pages::TITLE_H), run.size.to_pos2()).center();
     click_at(run, middle)?;
     // The ring leaving the click, on the frames right after it.
     run.shoot(out, &format!("{name}-pick-ring"))?;

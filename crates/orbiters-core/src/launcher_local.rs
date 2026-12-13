@@ -161,7 +161,7 @@ pub fn from_vrcnext(friends: &Value, favourites: &Value, read_at: i64) -> Launch
     state
 }
 
-/// The state from VRCX's database at `db` for the account it last signed in with.
+/// The state from VRCX's or VRCX-0's database at `db` for the account it last signed in with.
 pub fn vrcx(db: &Path) -> Option<LauncherState> {
     vrcx_now(db).ok().flatten()
 }
@@ -169,37 +169,68 @@ pub fn vrcx(db: &Path) -> Option<LauncherState> {
 /// [`vrcx`], telling "no database" (`Ok(None)`) from "a database, busy or failing now" (`Err(Busy)`): a query that fails
 /// (SQLITE_BUSY while VRCX writes) no longer drops the notes, pictures or last seen of that round.
 pub fn vrcx_now(db: &Path) -> Result<Option<LauncherState>, Busy> {
+    let variant = if db.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("VRCX-0.sqlite3")) {
+        crate::vrchat_accounts::VrcxVariant::Vrcx0
+    } else {
+        crate::vrchat_accounts::VrcxVariant::Vrcx
+    };
+    vrcx_now_for(db, variant)
+}
+
+/// [`vrcx_now`] for an explicit VRCX family variant (`Vrcx` or `Vrcx0`).
+pub fn vrcx_now_for(db: &Path, variant: crate::vrchat_accounts::VrcxVariant) -> Result<Option<LauncherState>, Busy> {
     if !db.is_file() {
         return Ok(None);
     }
     let connection = crate::vrchat_accounts::open(db).ok_or(Busy)?;
-    let _ = connection.busy_timeout(std::time::Duration::from_millis(500));
     let Some(account) = crate::vrchat_accounts::vrcx_account(&connection) else { return Ok(None) };
     let prefix = crate::vrchat_accounts::vrcx_table_prefix(&account);
-    let rows = |sql: String| -> Result<Vec<Vec<String>>, Busy> {
-        let mut q = connection.prepare(&sql).map_err(|_| Busy)?;
+    // Missing table/column (unknown schema version) degrades to empty rather than Busy.
+    let rows_or_missing = |sql: String| -> Result<Option<Vec<Vec<String>>>, Busy> {
+        let mut q = match connection.prepare(&sql) {
+            Ok(q) => q,
+            Err(e) if e.to_string().contains("no such") => return Ok(None),
+            Err(_) => return Err(Busy),
+        };
         let n = q.column_count();
         let rows = q.query_map([], |r| (0..n).map(|i| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default)).collect::<Result<Vec<_>, _>>()).map_err(|_| Busy)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|_| Busy)
+        rows.collect::<Result<Vec<_>, _>>().map(Some).map_err(|_| Busy)
     };
-    let friends = rows(format!("SELECT user_id, display_name, trust_level FROM \"{prefix}_friend_log_current\""))?; // i18n: not shown (SQL)
-    let notes = rows(format!("SELECT user_id, note FROM \"{prefix}_notes\"")).unwrap_or_default(); // i18n: not shown (SQL)
+    let Some(friends) = rows_or_missing(format!("SELECT user_id, display_name, trust_level FROM \"{prefix}_friend_log_current\""))? else { // i18n: not shown (SQL)
+        return Ok(None);
+    };
+    let mut notes = rows_or_missing(format!("SELECT user_id, note FROM \"{prefix}_notes\"")).ok().flatten().unwrap_or_default(); // i18n: not shown (SQL)
+    // Fall back to global local memos table (both VRCX and VRCX-0) for friends without a VRChat note.
+    if let Ok(Some(memos)) = rows_or_missing("SELECT user_id, memo FROM memos".into()) { // i18n: not shown (SQL)
+        notes.extend(memos.into_iter().filter(|r| r.get(1).is_some_and(|m| !m.trim().is_empty())));
+    }
     let pictures = crate::vrchat_accounts::vrcx_last_pictures_now(db, &connection, &account).ok_or(Busy)?;
-    let seen = rows(format!("SELECT user_id, MAX(created_at) FROM \"{prefix}_feed_online_offline\" GROUP BY user_id"))?; // i18n: not shown (SQL)
-    let favourites = rows("SELECT user_id, group_name FROM favorite_friend".into()).unwrap_or_default(); // i18n: not shown (SQL)
+    let seen = rows_or_missing(format!("SELECT user_id, MAX(created_at) FROM \"{prefix}_feed_online_offline\" GROUP BY user_id"))?.unwrap_or_default(); // i18n: not shown (SQL)
+    let mut favourites = rows_or_missing("SELECT user_id, group_name FROM favorite_friend".into()).ok().flatten().unwrap_or_default(); // i18n: not shown (SQL)
+    // VRCX-0 stores local favourites in normalized `vrcx0_favorite_group` + `vrcx0_favorite_item` scoped by `owners`.
+    let owner_row = crate::vrchat_accounts::vrcx_owner_row_id(&connection, &account).unwrap_or(0);
+    if let Ok(Some(vrcx0_favs)) = rows_or_missing(format!(
+        "SELECT i.entity_id, g.name FROM vrcx0_favorite_item i JOIN vrcx0_favorite_group g ON g.id = i.group_id WHERE g.kind = 'friend' AND g.owner_id IN (0, {owner_row}) ORDER BY g.sort_order, g.id" // i18n: not shown (SQL)
+    )) {
+        for pair in vrcx0_favs {
+            if !favourites.contains(&pair) {
+                favourites.push(pair);
+            }
+        }
+    }
     let as_of = crate::launcher_seen::db_written(db);
     let mut state = from_vrcx(&friends, &notes, &pictures, &seen, &favourites, as_of);
     let now = crate::launcher_seen::now();
-    let following = crate::launcher_seen::following(crate::launcher_seen::app_runs("VRCX.exe"), as_of, now);
+    let following = crate::launcher_seen::following(crate::launcher_seen::app_runs(variant.exe_name()), as_of, now);
     // Its feed (who came online, went where, with which status): a failing read is that round's, as for the rest.
     let log = crate::launcher_seen::vrcx_rows(&connection, &prefix).ok_or(Busy)?;
     crate::launcher_seen::apply(&mut state, &crate::launcher_seen::fold(log), as_of, following, now);
-    // Round 2: the invites, requests and boops VRChat still listed for VRCX, and its worlds' names and pictures.
+    // Round 2: the invites, requests and boops VRChat still listed for VRCX / VRCX-0, and its worlds' names and pictures.
     let notes = crate::launcher_seen::vrcx_notes(&connection, &prefix, now).ok_or(Busy)?;
     crate::launcher_seen::apply_notes(&mut state, &notes, as_of, following, now);
     let worlds = crate::launcher_seen::worlds_in(&connection, false, &crate::launcher_seen::named_worlds(&state));
     crate::launcher_seen::fill_places(&mut state, &worlds);
-    state.source = Source::Database { app: DatabaseApp::Vrcx, read_at: as_of, following, account: account.clone() };
+    state.source = Source::Database { app: variant.database_app(), read_at: as_of, following, account: account.clone() };
     Ok((!state.friends.is_empty()).then_some(state))
 }
 
@@ -277,12 +308,17 @@ pub fn nothing() -> LauncherState {
     LauncherState { possible: Possible { play: true, ..Possible::default() }, ..LauncherState::default() }
 }
 
-/// [`read`], or `Err(Busy)` when the copy to show could not be read now: VRCNext's copy that is there but unreadable
-/// does not fall to VRCX's (another list, other groups).
+/// [`read`], or `Err(Busy)` when the copy to show could not be read now: a copy that is there but unreadable
+/// does not fall to another app's older list unless that other app follows VRChat now.
 pub fn read_now() -> Result<LauncherState, Busy> {
-    let mut state = choose(crate::vrchat_accounts::vrcnext_dir().map_or(Ok(None), |d| vrcnext_now(&d)), || crate::vrchat_accounts::vrcx_db().map_or(Ok(None), |d| vrcx_now(&d)))?;
-    // VRCX's copy takes the worlds VRCNext knows too (VRCX keeps few: its `cache_world` is often empty).
-    if matches!(state.source, Source::Database { app: DatabaseApp::Vrcx, .. }) {
+    let mut candidates: Vec<Result<Option<LauncherState>, Busy>> = Vec::new();
+    candidates.push(crate::vrchat_accounts::vrcnext_dir().map_or(Ok(None), |d| vrcnext_now(&d)));
+    for (variant, db) in crate::vrchat_accounts::vrcx_dbs() {
+        candidates.push(vrcx_now_for(&db, variant));
+    }
+    let mut state = choose_many(candidates)?;
+    // VRCX / VRCX-0 copies take the worlds VRCNext knows too (their `cache_world` is often empty).
+    if matches!(state.source, Source::Database { app: DatabaseApp::Vrcx | DatabaseApp::Vrcx0, .. }) {
         if let Some(db) = crate::vrchat_accounts::vrcnext_dir().and_then(|d| crate::vrchat_accounts::open(&d.join("VRCNData.db"))) {
             let worlds = crate::launcher_seen::worlds_in(&db, true, &crate::launcher_seen::named_worlds(&state));
             crate::launcher_seen::fill_places(&mut state, &worlds);
@@ -291,14 +327,18 @@ pub fn read_now() -> Result<LauncherState, Busy> {
     Ok(state)
 }
 
-/// A friend's profile as `app` keeps it (stream V round 2): bio, its links, pronouns. VRCX: `<account>_user_profile`;
+/// A friend's profile as `app` keeps it (stream V round 2): bio, its links, pronouns. VRCX / VRCX-0: `<account>_user_profile`;
 /// VRCNext: `user_tracking`. Read when the profile opens on a copy, one row.
 pub fn profile_of(app: DatabaseApp, account: &str, id: &str) -> Option<(String, Vec<String>, String)> {
     let links = |text: String| serde_json::from_str::<Vec<String>>(&text).unwrap_or_default().into_iter().filter(|l| l.starts_with("https://")).take(8).collect::<Vec<_>>();
     let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
     match app {
-        DatabaseApp::Vrcx => {
-            let db = crate::vrchat_accounts::open(&crate::vrchat_accounts::vrcx_db()?)?;
+        DatabaseApp::Vrcx | DatabaseApp::Vrcx0 => {
+            let db_path = match app {
+                DatabaseApp::Vrcx0 => crate::vrchat_accounts::vrcx0_db()?,
+                _ => crate::vrchat_accounts::vrcx_db()?,
+            };
+            let db = crate::vrchat_accounts::open(&db_path)?;
             let prefix = crate::vrchat_accounts::vrcx_table_prefix(account);
             let sql = format!("SELECT bio, bio_links FROM \"{prefix}_user_profile\" WHERE user_id = ?1"); // i18n: not shown (SQL)
             let (bio, l) = db.query_row(&sql, [id], |r| Ok((text(r, 0)?, text(r, 1)?))).ok()?;
@@ -313,13 +353,13 @@ pub fn profile_of(app: DatabaseApp, account: &str, id: &str) -> Option<(String, 
     }
 }
 
-/// What VRCX and VRCNext last wrote, as one number (their files' lengths and times, nothing opened): a change says a
-/// read would find something new. Watching by this look on the list's own clock, no thread or handle on their folders.
+/// What VRCX, VRCX-0 and VRCNext last wrote, as one number (their files' lengths and times, nothing opened): a change
+/// says a read would find something new. Watching by this look on the list's own clock, no thread or handle on their folders.
 pub fn stamp() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut files = Vec::new();
-    if let Some(db) = crate::vrchat_accounts::vrcx_db() {
+    for (_, db) in crate::vrchat_accounts::vrcx_dbs() {
         let mut wal = db.as_os_str().to_owned();
         wal.push("-wal");
         files.push(std::path::PathBuf::from(wal));
@@ -336,26 +376,40 @@ pub fn stamp() -> u64 {
     h.finish()
 }
 
-/// Of the two copies, the one that follows VRChat now (its app runs and writes), else the newer; VRCNext on a tie (it
-/// keeps more of each friend). A copy caught busy is not swapped for the other app's list (another list, other groups)
-/// unless that one follows VRChat now: the list on show stays and is read again soon.
-pub fn choose(vrcnext: Result<Option<LauncherState>, Busy>, vrcx: impl FnOnce() -> Result<Option<LauncherState>, Busy>) -> Result<LauncherState, Busy> {
+/// Picks the best copy among all candidates (VRCNext, VRCX-0, VRCX): the one that follows VRChat now (its app runs and
+/// writes), else the newer; earlier candidate wins on a tie (VRCNext > VRCX-0 > VRCX). A copy caught busy is not
+/// swapped for a non-following list unless another copy is following VRChat now.
+pub fn choose_many(candidates: impl IntoIterator<Item = Result<Option<LauncherState>, Busy>>) -> Result<LauncherState, Busy> {
     fn rank(s: &LauncherState) -> (bool, i64) {
         match s.source {
             Source::Database { read_at, following, .. } => (following, read_at),
             _ => (false, i64::MIN),
         }
     }
-    let following = |s: &Option<LauncherState>| s.as_ref().is_some_and(|s| rank(s).0);
-    match (vrcnext, vrcx()) {
-        (Ok(a), Ok(b)) => Ok(match (a, b) {
-            (Some(a), Some(b)) => if rank(&b) > rank(&a) { b } else { a },
-            (a, b) => a.or(b).unwrap_or_else(nothing),
-        }),
-        (Err(Busy), Ok(b)) if following(&b) => Ok(b.unwrap_or_else(nothing)),
-        (Ok(a), Err(Busy)) if following(&a) => Ok(a.unwrap_or_else(nothing)),
-        _ => Err(Busy),
+    let mut best: Option<LauncherState> = None;
+    let mut any_busy = false;
+    for candidate in candidates {
+        match candidate {
+            Ok(Some(state)) => {
+                if best.as_ref().is_none_or(|b| rank(&state) > rank(b)) {
+                    best = Some(state);
+                }
+            }
+            Ok(None) => {}
+            Err(Busy) => any_busy = true,
+        }
     }
+    if any_busy && !best.as_ref().is_some_and(|s| rank(s).0) {
+        return Err(Busy);
+    }
+    Ok(best.unwrap_or_else(nothing))
+}
+
+/// Of the two copies, the one that follows VRChat now (its app runs and writes), else the newer; VRCNext on a tie (it
+/// keeps more of each friend). A copy caught busy is not swapped for the other app's list (another list, other groups)
+/// unless that one follows VRChat now: the list on show stays and is read again soon.
+pub fn choose(vrcnext: Result<Option<LauncherState>, Busy>, vrcx: impl FnOnce() -> Result<Option<LauncherState>, Busy>) -> Result<LauncherState, Busy> {
+    choose_many([vrcnext, vrcx()])
 }
 
 #[cfg(test)]
@@ -434,6 +488,59 @@ mod tests {
         assert!(matches!(choose(Ok(Some(empty)), live).unwrap().source, Source::Database { app: DatabaseApp::Vrcx, .. }));
         assert!(matches!(choose(Err(Busy), live).unwrap().source, Source::Database { app: DatabaseApp::Vrcx, .. }));
         assert_eq!(vrcx_now(&dir.join("none.sqlite3")), Ok(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vrcx0_schema_reads_friends_normalized_favorites_memos_and_missing_tables_degrade() {
+        let dir = std::env::temp_dir().join(format!("n4n0-vrcx0-local-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("VRCX-0.sqlite3");
+        let me = "usr_00000000-0000-4000-8000-000000000099";
+        let p = crate::vrchat_accounts::vrcx_table_prefix(me);
+        let w = "wrld_00000000-0000-4000-8000-0000000000aa";
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE configs (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO configs VALUES ('config:vrcx_lastuserloggedin', '{me}');
+             CREATE TABLE owners (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL UNIQUE);
+             INSERT INTO owners (id, user_id) VALUES (1, '{me}'), (2, 'usr_00000000-0000-4000-8000-000000000088');
+             CREATE TABLE \"{p}_friend_log_current\" (user_id TEXT PRIMARY KEY, display_name TEXT, trust_level TEXT, friend_number INTEGER DEFAULT 0);
+             INSERT INTO \"{p}_friend_log_current\" VALUES ('{A}', 'Nova', 'Trusted User', 1), ('{B}', 'Kite', 'User', 2);
+             CREATE TABLE memos (user_id TEXT PRIMARY KEY, edited_at TEXT, memo TEXT);
+             INSERT INTO memos VALUES ('{A}', '2026-12-01T00:00:00Z', 'local memo from vrcx-0');
+             CREATE TABLE vrcx0_favorite_group (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, owner_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, sort_order INTEGER NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE vrcx0_favorite_item (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, entity_id TEXT NOT NULL, sort_order INTEGER, created_at TEXT NOT NULL);
+             INSERT INTO vrcx0_favorite_group (id, kind, owner_id, name, sort_order, created_at) VALUES (1, 'friend', 1, 'Squad', 0, '2026-12-01T00:00:00Z'), (2, 'friend', 2, 'OtherAcct', 0, '2026-12-01T00:00:00Z');
+             INSERT INTO vrcx0_favorite_item (group_id, entity_id, created_at) VALUES (1, '{A}', '2026-12-01T00:00:00Z'), (2, '{B}', '2026-12-01T00:00:00Z');
+             CREATE TABLE \"{p}_notifications\" (id TEXT PRIMARY KEY, created_at TEXT, type TEXT, sender_user_id TEXT, sender_username TEXT, receiver_user_id TEXT, message TEXT, world_id TEXT, world_name TEXT, image_url TEXT, invite_message TEXT, request_message TEXT, response_message TEXT, expired INTEGER, seen INTEGER NOT NULL DEFAULT 0, location TEXT);
+             INSERT INTO \"{p}_notifications\" (id, created_at, type, sender_user_id, sender_username, world_id, world_name, invite_message, expired, location) VALUES ('not_v0', '2099-01-01T00:00:00Z', 'invite', '{A}', 'Nova', '', 'Sky', 'join!', 0, '{w}:5~region(eu)');"
+        ))
+        .unwrap();
+        drop(db);
+        // Missing feed_avatar, feed_online_offline, feed_gps, feed_status, notes, favorite_friend tables must degrade cleanly!
+        let state = vrcx_now(&path).expect("not busy").expect("friends");
+        assert!(matches!(state.source, Source::Database { app: DatabaseApp::Vrcx0, .. }), "{:?}", state.source);
+        let a = state.friend(A).unwrap();
+        assert_eq!(a.note, "local memo from vrcx-0");
+        assert_eq!(a.favourite_groups, ["Squad"]);
+        let b = state.friend(B).unwrap();
+        assert!(b.favourite_groups.is_empty(), "another owner's favorite group is excluded");
+        assert_eq!(state.invites.len(), 1, "VRCX-0 location column in notifications is read");
+        assert_eq!(state.invites[0].id, "not_v0");
+
+        // Unknown/empty schema degrades to Ok(None), never Busy
+        let empty_path = dir.join("VRCX-0-empty.sqlite3");
+        let empty = rusqlite::Connection::open(&empty_path).unwrap();
+        empty.execute_batch(&format!("CREATE TABLE configs (key TEXT, value TEXT); INSERT INTO configs VALUES ('config:vrcx_lastuserloggedin', '{me}');")).unwrap();
+        drop(empty);
+        assert_eq!(vrcx_now_for(&empty_path, crate::vrchat_accounts::VrcxVariant::Vrcx0), Ok(None));
+
+        // choose_many prefers VRCX-0 over older VRCX
+        let vrcx_old = Ok(Some(LauncherState { source: Source::Database { app: DatabaseApp::Vrcx, read_at: 10, following: false, account: me.into() }, ..LauncherState::default() }));
+        let vrcx0_new = Ok(Some(LauncherState { source: Source::Database { app: DatabaseApp::Vrcx0, read_at: 20, following: false, account: me.into() }, ..LauncherState::default() }));
+        assert!(matches!(choose_many([Ok(None), vrcx0_new, vrcx_old]).unwrap().source, Source::Database { app: DatabaseApp::Vrcx0, .. }));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -110,16 +110,16 @@ pub fn wide(name: &str) -> Vec<u16> {
     name.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Microseconds on the clock every process on this computer shares (wrapping every 71 minutes): what Fast walk times its
+/// Microseconds on the clock every process on this computer shares: what Fast walk times its
 /// writes and the poses it moves with.
-pub fn micros() -> u32 {
+pub fn micros() -> u64 {
     let (mut counter, mut frequency) = (0i64, 0i64);
     // SAFETY: two writable 64-bit integers. They succeed on every Windows since XP.
     unsafe {
         QueryPerformanceCounter(&mut counter);
         QueryPerformanceFrequency(&mut frequency);
     }
-    ((counter as i128 * 1_000_000 / frequency.max(1) as i128) & 0xFFFF_FFFF) as u32
+    (counter as i128 * 1_000_000 / frequency.max(1) as i128) as u64
 }
 
 /// Milliseconds since Windows started, the same clock in every process.

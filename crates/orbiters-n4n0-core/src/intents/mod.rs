@@ -559,6 +559,42 @@ impl About {
     }
 }
 
+/// What is asked of the owner's history ([`Intent::MyHistory`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryAsk {
+    /// The worlds by time spent (then visits), with VRChat's and the local favourites: "my favourite world".
+    TopWorlds,
+    /// When the owner was last in the world named.
+    LastVisit,
+    /// Who the owner spends the most time with.
+    TopPeople,
+    /// How long the owner played.
+    PlayTime,
+    /// What played in the worlds while the person named was there.
+    WatchedWith,
+    /// The avatars worn most.
+    TopAvatars,
+    /// The favourites lists alone.
+    Favorites,
+}
+
+impl HistoryAsk {
+    pub const ALL: [HistoryAsk; 7] =
+        [HistoryAsk::TopWorlds, HistoryAsk::LastVisit, HistoryAsk::TopPeople, HistoryAsk::PlayTime, HistoryAsk::WatchedWith, HistoryAsk::TopAvatars, HistoryAsk::Favorites];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            HistoryAsk::TopWorlds => "top_worlds",
+            HistoryAsk::LastVisit => "last_visit",
+            HistoryAsk::TopPeople => "top_people",
+            HistoryAsk::PlayTime => "play_time",
+            HistoryAsk::WatchedWith => "watched_with",
+            HistoryAsk::TopAvatars => "top_avatars",
+            HistoryAsk::Favorites => "favorites",
+        }
+    }
+}
+
 /// One thing the assistant asks Orbiters - N4N0 to do or tell. Indexes (`index`) count from 1 in the last list of
 /// their kind a tool answered with (the model reads them there: "the second one" is 2).
 #[derive(Clone, Debug, PartialEq)]
@@ -588,6 +624,9 @@ pub enum Intent {
     // Worlds.
     WhereAmI,
     WorldSearch { query: String },
+    /// Worlds like the `index`-th of the last search, or (`None`) the world the person is in, leaning toward `themes`
+    /// ("cozy, rain"); themes alone without a world (VRC Search's VibeDive through Orbiters, batch 1202 round 2). Read only.
+    WorldsLike { index: Option<usize>, themes: String },
     /// A world's page: the `index`-th of the last search, or (`None`) the world the person is in.
     WorldPage { index: Option<usize> },
     WorldLike { on: bool },
@@ -612,6 +651,9 @@ pub enum Intent {
     /// The latest VRChat run, start to close (the one under way while VRChat runs): its instances in order (batch 1130 K:
     /// "in which world was I this session?", asked with VRChat closed).
     LastSession,
+    /// The owner's own VRChat history on this computer (batch 1201 A3): this app's records, VRCX's and VRCNext's logs, VRChat's
+    /// favourites. `days`: the period (none: the tool's own); `subject`: a world or a person, as said.
+    MyHistory { ask: HistoryAsk, days: Option<u32>, subject: Option<String> },
     // Friends.
     FriendsOnline,
     /// One friend by name among all of them, online or not (batch 1130 K: a friend who was online "isn't on your list").
@@ -708,6 +750,7 @@ pub const CATALOGUE: &[Spec] = &[
     // With VRChat closed it says the last session (batch 1130 K): nothing it needs is missing then.
     spec("where_am_i", G::Worlds, R::Act, &[], true, false),
     spec("world_search", G::Worlds, R::Act, &[N::Computer], true, false),
+    spec("worlds_like", G::Worlds, R::Act, &[N::SignedIn], true, false),
     spec("world_page", G::Worlds, R::Act, &[N::Computer], false, false),
     spec("world_like", G::Worlds, R::Confirm, &[N::Computer, N::SignedIn, N::Vrchat], false, true),
     spec("world_comment", G::Worlds, R::Confirm, &[N::Computer, N::SignedIn, N::Vrchat], false, true),
@@ -721,6 +764,7 @@ pub const CATALOGUE: &[Spec] = &[
     spec("places", G::Instances, R::Act, &[N::Computer], true, false),
     spec("play", G::Instances, R::Confirm, &[N::Computer], false, true),
     spec("last_session", G::Instances, R::Act, &[N::Computer], true, false),
+    spec("my_history", G::Instances, R::Act, &[N::Computer], true, false),
     spec("friends_online", G::Friends, R::Act, &[N::Computer], true, false),
     spec("find_friend", G::Friends, R::Act, &[N::Computer], true, false),
     spec("watch_friend", G::Friends, R::Act, &[N::Computer, N::VrchatAccount], false, true),
@@ -795,6 +839,7 @@ impl Intent {
             Intent::TakeBackCard => "take_back_card",
             Intent::WhereAmI => "where_am_i",
             Intent::WorldSearch { .. } => "world_search",
+            Intent::WorldsLike { .. } => "worlds_like",
             Intent::WorldPage { .. } => "world_page",
             Intent::WorldLike { .. } => "world_like",
             Intent::WorldComment { .. } => "world_comment",
@@ -805,6 +850,7 @@ impl Intent {
             Intent::Places => "places",
             Intent::Play { .. } => "play",
             Intent::LastSession => "last_session",
+            Intent::MyHistory { .. } => "my_history",
             Intent::Instances => "instances",
             Intent::InviteMe { .. } => "invite_me",
             Intent::GoToInstance { .. } => "go_to_instance",
@@ -886,6 +932,7 @@ impl Intent {
                 | Intent::WhereAmI
                 | Intent::Places
                 | Intent::LastSession
+                | Intent::MyHistory { .. }
                 | Intent::Instances
                 | Intent::InviteMe { .. }
                 | Intent::GoToInstance { .. }
@@ -957,6 +1004,9 @@ impl Intent {
             Intent::TakeBackCard => tr("Take the link card back").into(),
             Intent::WhereAmI => tr("Say where you are").into(),
             Intent::WorldSearch { query } => tr!("Search worlds for {query}", query = q(query)),
+            Intent::WorldsLike { index: Some(i), .. } => tr!("Find worlds like world {n}", n = n(i)),
+            Intent::WorldsLike { index: None, themes } if !themes.trim().is_empty() => tr!("Find worlds of {themes}", themes = q(themes)),
+            Intent::WorldsLike { index: None, .. } => tr("Find worlds like this one").into(),
             Intent::WorldPage { index: Some(i) } => tr!("Open the page of world {n}", n = n(i)),
             Intent::WorldPage { index: None } => tr("Open this world's page").into(),
             Intent::WorldLike { on: true } => tr("Like this world").into(),
@@ -975,6 +1025,7 @@ impl Intent {
             Intent::Play { vr: false, index: Some(i) } => tr!("Start VRChat in desktop mode at place {n}", n = n(i)),
             Intent::Instances => tr("Read your previous instances").into(),
             Intent::LastSession => tr("Read your last VRChat session").into(),
+            Intent::MyHistory { .. } => tr("Read your VRChat history").into(),
             Intent::InviteMe { index } => tr!("Invite you to previous instance {n}", n = n(index)),
             Intent::GoToInstance { index } => tr!("Go to previous instance {n}", n = n(index)),
             Intent::FriendsOnline => tr("Read who is online").into(),
@@ -1193,6 +1244,10 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
         "take_back_card" => Intent::TakeBackCard,
         "where_am_i" => Intent::WhereAmI,
         "world_search" => Intent::WorldSearch { query: said(input, "query", 100)? },
+        "worlds_like" => Intent::WorldsLike {
+            index: if input.get("index").is_some() { Some(index(input, "index")?) } else { None },
+            themes: crate::context::exact(&text(input, "themes").unwrap_or_default(), 100),
+        },
         "world_page" => Intent::WorldPage { index: if input.get("index").is_some() { Some(index(input, "index")?) } else { None } },
         "world_like" => Intent::WorldLike { on: on(Some(true))? },
         "world_comment" => Intent::WorldComment { text: said(input, "text", 500)? },
@@ -1211,6 +1266,14 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
         },
         "instances" => Intent::Instances,
         "last_session" => Intent::LastSession,
+        "my_history" => Intent::MyHistory {
+            ask: match text(input, "ask").as_deref().and_then(|a| HistoryAsk::ALL.into_iter().find(|h| h.key() == a)) {
+                Some(ask) => ask,
+                None => return Err("my_history needs \"ask\": top_worlds, last_visit, top_people, play_time, watched_with, top_avatars or favorites.".into()), // i18n: not shown
+            },
+            days: input.get("days").and_then(Value::as_u64).map(|d| d.clamp(1, 3650) as u32),
+            subject: text(input, "subject").map(|t| crate::context::exact(&t, 100)).filter(|t| !t.is_empty()),
+        },
         "invite_me" => Intent::InviteMe { index: index(input, "index")? },
         "go_to_instance" => Intent::GoToInstance { index: index(input, "index")? },
         "friends_online" => Intent::FriendsOnline,

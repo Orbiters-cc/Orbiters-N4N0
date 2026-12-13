@@ -10,7 +10,7 @@ use super::{section, Cx};
 use crate::ipc::N4n0Command;
 use crate::state::CallLink;
 use egui::{vec2, Id, Ui};
-use orbiters_core::settings::{Settings, GOGOLOCO_PARAMETERS};
+use orbiters_core::settings::Settings;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
@@ -23,7 +23,7 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
     let mut apply = false;
     let sub = super::n4n0::heading_line(snap);
     section(ui, cx, index, icons::N4N0, "N4N0", Some(&sub), |ui| {
-        widgets::field(ui, "N4N0", Some(tr("The panel, the AFK message, carried and held parameters, saved videos.")), 48.0, |ui| {
+        widgets::field(ui, "N4N0", Some(tr("The panel, the AFK message, held parameters, saved videos.")), 48.0, |ui| {
             apply |= widgets::toggle(ui, "n4n0-enabled", &mut draft.n4n0.enabled);
         });
         widgets::separator(ui);
@@ -41,6 +41,19 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
                 }
             });
         });
+        // What N4N0 takes of the avatar's 256 synced bits, and what an update would free (screen version 18).
+        if let Some((bits, updated)) = n4n0.synced_bits {
+            widgets::separator(ui);
+            let line = match updated {
+                None => orbiters_i18n::tr!("N4N0 uses {bits} of this avatar's 256 synced parameter bits.", bits = bits),
+                Some(after) => orbiters_i18n::tr!(
+                    "N4N0 uses {bits} of this avatar's 256 synced parameter bits. Update N4N0 in My Avatar and upload the avatar again: it then uses {after}, leaving more room for the avatar's own toggles.",
+                    bits = bits,
+                    after = after
+                ),
+            };
+            widgets::field(ui, tr("Synced parameters"), Some(&line), 0.0, |_| {});
+        }
         widgets::separator(ui);
         let mut step = draft.n4n0.text_step_ms as f32;
         widgets::field(ui, tr("Panel speed"), Some(tr("Time between two blocks of text. Faster than 250 ms, people around you miss blocks.")), 284.0, |ui| {
@@ -63,14 +76,6 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
                 }
             });
         }
-        widgets::separator(ui);
-        let mut carry = !draft.n4n0.carry_parameters.is_empty();
-        widgets::field(ui, tr("Keep my pose"), Some(tr("GoGoLoco's pose, height and float carry over to the next avatar you wear.")), 48.0, |ui| {
-            if widgets::toggle(ui, "n4n0-carry", &mut carry) {
-                draft.n4n0.carry_parameters = if carry { GOGOLOCO_PARAMETERS.iter().map(|s| s.to_string()).collect() } else { Vec::new() };
-                apply = true;
-            }
-        });
         widgets::separator(ui);
         let input = super::n4n0::input_line(n4n0);
         widgets::field(ui, tr("Controller input"), Some(&input), 48.0, |ui| {
@@ -116,6 +121,29 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
 
 /// Under Held parameters while none is.
 const HELD_NONE: &str = mark("None yet: ask N4N0 to hold a parameter, and it stays at its value here until you let it go.");
+
+/// Locomotion pose carry across avatar switches (works over VRChat OSC with no N4N0 prop required).
+pub fn pose_carry_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
+    let states = &cx.snap.n4n0.states;
+    let (sub, _) = crate::states_view::locomotion_line(states.locomotion.as_ref(), states.avatar_id.is_some());
+    let mut apply = false;
+    section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), Some(&sub), |ui| {
+        let mut carry = draft.n4n0.keep_pose();
+        widgets::field(
+            ui,
+            tr("Keep sitting / laying state across avatar switch"),
+            Some(tr("Carries your pose and height over VRChat OSC when you switch avatars, without needing N4N0 on the avatar. Exact on the same locomotion system, and matched to the closest pose and height across GoGo Loco, WetCat and Nirvash.")),
+            48.0,
+            |ui| {
+                if widgets::toggle(ui, "n4n0-carry", &mut carry) {
+                    draft.n4n0.set_keep_pose(carry);
+                    apply = true;
+                }
+            },
+        );
+    });
+    apply
+}
 
 /// N4N0's menu: where it opens, how it is opened, its keyboard, look and size.
 pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
@@ -228,7 +256,7 @@ pub fn calls_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> b
         widgets::field(
             ui,
             tr("Calls"),
-            Some(tr("Your presence and your VRChat friends (as hashes, from VRCX and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address.")),
+            Some(tr("Your presence and your VRChat friends (as hashes, from VRCX, VRCX-0 and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address.")),
             48.0,
             |ui| {
                 // Greyed out while calls are not open to this account: the setting keeps what it was.

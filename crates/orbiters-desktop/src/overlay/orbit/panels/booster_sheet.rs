@@ -226,7 +226,7 @@ pub(super) fn draw_booster_cell(p: &Painter, rect: Rect, level: Level, facts: &F
     let i = Level::ALL.iter().position(|l| *l == level).unwrap_or(0);
     let y = rect.top() + 34.0;
     let look = orbiters_ui::steps::Look {
-        track: look::TILE,
+        track: look::tile(),
         fill: look::accent(),
         thumb: Color32::WHITE,
         accent: look::accent(),
@@ -276,7 +276,7 @@ pub(super) fn draw_booster(p: &Painter, facts: &Facts) {
     match b.testing {
         Some((kind, left, with, manual)) => {
             let strip = Rect::from_min_size(pos2(X, STRIP_Y), vec2(WIDE - 240.0, 50.0));
-            p.rect_filled(strip, look::radius(14.0), theme::alpha(look::accent(), 0.16));
+            p.tile_filled(strip, look::radius(14.0), theme::alpha(look::accent(), 0.16));
             widgets::icon(p, pos2(strip.left() + 26.0, strip.center().y), icons::GAUGE, 24.0, look::accent());
             let what = orbiters_i18n::tr!("Testing: {what}", what = booster::kind_name(kind));
             let font = look::font(19.0, weight::BOLD);
@@ -293,7 +293,7 @@ pub(super) fn draw_booster(p: &Painter, facts: &Facts) {
     }
     if b.asking {
         let panel = Rect::from_min_max(pos2(X, PANEL_Y), pos2(X + WIDE, BOTTOM - 8.0));
-        p.rect_filled(panel, look::radius(14.0), look::TILE);
+        p.tile_filled(panel, look::radius(14.0), look::tile());
         lines(p, pos2(panel.left() + 18.0, panel.top() + 14.0), booster::avatars_question(), 22.0, weight::SEMIBOLD, look::label(), panel.width() - 36.0, 4);
         return;
     }
@@ -301,7 +301,7 @@ pub(super) fn draw_booster(p: &Painter, facts: &Facts) {
     let left = Rect::from_min_size(pos2(X, PANEL_Y), vec2(half, BOTTOM - 8.0 - PANEL_Y));
     let right = Rect::from_min_size(pos2(X + half + 12.0, PANEL_Y), left.size());
     for card in [left, right] {
-        p.rect_filled(card, look::radius(14.0), look::TILE);
+        p.tile_filled(card, look::radius(14.0), look::tile());
     }
     draw_measured(p, left, b);
     if b.level == Level::Avatars {
@@ -529,14 +529,14 @@ mod tests {
         }
     }
 
-    /// All Tools: the booster has its own tile before Settings, and the accessories all keep theirs.
+    /// Out of All tools since 2026-12-02 (Enzo crossed its tile out): its way in is Settings', where SteamVR is; the accessories all keep
+    /// real room.
     #[test]
-    fn it_has_a_tile_in_all_tools_before_settings() {
+    fn its_way_in_is_in_settings_and_the_accessories_keep_their_room() {
         let tiles = accessories(&Facts::default());
-        let at = |action: Action| tiles.iter().position(|t| t.0 == action);
-        if orbiters_core::here::HERE.steam_vr {
-            assert_eq!(at(Action::Booster).unwrap() + 1, at(Action::Settings).unwrap());
-        }
+        assert!(!tiles.iter().any(|t| t.0 == Action::Booster));
+        let settings = sheet_items(Sheet::Settings, &Facts { sheet: Some(Sheet::Settings), ..Facts::default() });
+        assert_eq!(settings.iter().any(|i| i.action == Action::Booster), orbiters_core::here::HERE.steam_vr);
         let items = sheet_items(Sheet::All, &Facts { sheet: Some(Sheet::All), ..Facts::default() });
         for tile in items.iter().filter(|i| matches!(i.look, Look::Small { .. })) {
             assert!(tile.rect.width() > 100.0 && tile.rect.height() > 40.0, "accessories keep real room: {:?}", tile.rect);

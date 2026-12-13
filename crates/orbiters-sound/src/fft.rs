@@ -77,6 +77,34 @@ pub fn convolve_pair(signal: &[f64], kernels: [&[f64]; 2]) -> [Vec<f64>; 2] {
     [xr, xi]
 }
 
+/// Two channels convolved with two kernels independently (`signals[0] * kernels[0]`, `signals[1] * kernels[1]`),
+/// each result cut to its signal's length. Used when layers are panned before the stereo reverb.
+pub fn convolve_stereo(signals: [&[f64]; 2], kernels: [&[f64]; 2]) -> [Vec<f64>; 2] {
+    let len = signals[0].len().max(signals[1].len());
+    let n = (len + kernels[0].len().max(kernels[1].len())).next_power_of_two().max(2);
+    let table = twiddles(n);
+    std::array::from_fn(|ch| {
+        let sig = signals[ch];
+        let ker = kernels[ch];
+        let (mut xr, mut xi) = (vec![0f64; n], vec![0f64; n]);
+        xr[..sig.len()].copy_from_slice(sig);
+        fft(&mut xr, &mut xi, &table, false);
+        let (mut hr, mut hi) = (vec![0f64; n], vec![0f64; n]);
+        hr[..ker.len()].copy_from_slice(ker);
+        fft(&mut hr, &mut hi, &table, false);
+        for k in 0..n {
+            let (a, b, c, d) = (xr[k], xi[k], hr[k], hi[k]);
+            xr[k] = a * c - b * d;
+            xi[k] = a * d + b * c;
+        }
+        fft(&mut xr, &mut xi, &table, true);
+        let scale = 1.0 / n as f64;
+        xr.truncate(sig.len());
+        xr.iter_mut().for_each(|v| *v *= scale);
+        xr
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

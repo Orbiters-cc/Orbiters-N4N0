@@ -14,6 +14,14 @@
 //! Its sounds on every device count (a headset's, the speakers', whichever is the default): reading gives the loudest
 //! of those playing (of all, when none plays) and muted when all are; setting sets them all. Nothing else is touched:
 //! not the device's own volume, not another app's sound (VRChat's above all).
+//!
+//! A sound is also the app's when Windows' own name for the session (its identifier, which carries the program's path)
+//! names the app's program, whatever process holds it now. When the app pauses, a browser closes its audio stream: its
+//! session is left *expired* (and Chrome may even end its audio process). An expired session of the app still counts
+//! while it has no live one (batch 1201 E round 5: a paused YouTube video in Chrome said "App's sound not found"), and
+//! with none at all the last level read stays shown; a change made meanwhile is set as soon as the app's sound is back.
+//!
+//! Browsers name a profile's window `Chrome.<hash>`, `MSEdge.<hash>`, `Brave.<hash>`…: the first part names the program.
 
 use orbiters_n4n0_core::menu::{AppSound, Volume};
 use std::collections::{HashMap, HashSet};
@@ -33,7 +41,7 @@ pub struct Process {
 }
 
 /// One sound of the mixer: an app's audio session on one output device.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sound {
     /// Which output device it plays on.
     pub device: String,
@@ -44,6 +52,20 @@ pub struct Sound {
     pub muted: bool,
     /// It plays now (not only open).
     pub playing: bool,
+    /// Its streams are all closed (the app paused or stopped): Windows keeps it, and its volume, for the app.
+    pub expired: bool,
+    /// The program Windows' identifier of the session names (`chrome` from `…\chrome.exe%b{…}`), as [`program_of`]
+    /// writes it; none when it names none.
+    pub program: Option<String>,
+}
+
+/// The program a session identifier names (`{0.0.0.00000000}.{…}|\Device\HarddiskVolume3\…\chrome.exe%b{…}`), as
+/// [`program_of`] writes it.
+pub fn program_in_identifier(identifier: &str) -> Option<String> {
+    let path = identifier.split('|').nth(1)?;
+    let path = path.split("%b").next().unwrap_or(path);
+    let last = path.rsplit(['\\', '/']).next()?.trim();
+    last.to_ascii_lowercase().ends_with(".exe").then(|| stem(last)).filter(|s| !s.is_empty())
 }
 
 /// The system's mixer: what [`AppVolume`] reads and sets (Windows' audio sessions; a stand-in in tests).
@@ -66,6 +88,12 @@ pub fn program_of(id: &str) -> Option<String> {
         return None;
     }
     let id = id.split_once("._crx_").map_or(id, |(browser, _)| browser);
+    // A browser's profile (`Chrome.WRVF…`, `MSEdge.ABC…`): the browser's program.
+    if !id.contains(['\\', '/']) {
+        if let Some(program) = browser(id.split('.').next().unwrap_or(id)) {
+            return Some(program.to_string());
+        }
+    }
     let last = id.rsplit(['\\', '/']).next().unwrap_or(id).to_ascii_lowercase();
     let stem = last.strip_suffix(".exe").unwrap_or(&last);
     Some(
@@ -76,6 +104,18 @@ pub fn program_of(id: &str) -> Option<String> {
         }
         .to_string(),
     )
+}
+
+/// The program of a browser's app id (its first dotted part): Chromium's family and their channels.
+fn browser(first: &str) -> Option<&'static str> {
+    Some(match first.to_ascii_lowercase().as_str() {
+        "chrome" | "chromebeta" | "chromedev" | "chromecanary" | "chromium" => "chrome",
+        "msedge" | "msedgebeta" | "msedgedev" | "msedgecanary" => "msedge",
+        "brave" | "bravebeta" | "bravedev" | "bravenightly" => "brave",
+        "vivaldi" | "vivaldisnapshot" => "vivaldi",
+        "opera" | "operagx" | "operabeta" | "operadeveloper" => "opera",
+        _ => return None,
+    })
 }
 
 /// A program's file name as [`program_of`] gives it.
@@ -152,31 +192,66 @@ pub fn level_of<'a>(sounds: impl IntoIterator<Item = &'a Sound>) -> Option<Volum
 /// Reads and sets the playing app's own volume through a [`Mixer`].
 pub struct AppVolume<M> {
     pub mixer: M,
+    /// Each app's level as last read (by app id): shown while the app has no sound (paused, its audio process ended).
+    remembered: HashMap<String, Volume>,
+    /// A change asked while the app had no sound: set when its sound is back.
+    pending: HashMap<String, (Option<f32>, Option<bool>)>,
 }
 
 impl<M: Mixer> AppVolume<M> {
     pub fn new(mixer: M) -> Self {
-        Self { mixer }
+        Self { mixer, remembered: HashMap::new(), pending: HashMap::new() }
     }
 
-    /// The sounds of app `id` now, with their places in the mixer's list.
+    /// The sounds of app `id` now, with their places in the mixer's list: those of its processes, and those whose
+    /// identifier names its program; its live ones, else its expired ones (paused, the session is kept).
     fn sounds_of(&mut self, id: &str) -> Vec<(usize, Sound)> {
         let sounds = self.mixer.sounds();
-        if sounds.iter().all(|s| s.pid == 0) {
+        if sounds.iter().all(|s| s.pid == 0 && s.program.is_none()) {
             return Vec::new();
         }
         let processes = self.mixer.processes();
         let mixer = &mut self.mixer;
         let pids = app_pids(id, &processes, || mixer.windows_of(id));
-        sounds.into_iter().enumerate().filter(|(_, s)| s.pid != 0 && pids.contains(&s.pid)).collect()
+        // The app's programs: its id's, and those of the processes found to be its (a window's app, a package's).
+        let mut programs: HashSet<String> = processes.iter().filter(|p| pids.contains(&p.pid)).map(|p| stem(&p.exe)).collect();
+        programs.extend(program_of(id));
+        let mine = |s: &Sound| match (&s.program, s.expired) {
+            // An expired session's process may be long gone and its number another's: its program decides when named.
+            (Some(program), true) => programs.contains(program),
+            (Some(program), false) => (s.pid != 0 && pids.contains(&s.pid)) || programs.contains(program),
+            (None, _) => s.pid != 0 && pids.contains(&s.pid),
+        };
+        let found: Vec<(usize, Sound)> = sounds.into_iter().enumerate().filter(|(_, s)| mine(s)).collect();
+        if found.iter().any(|(_, s)| !s.expired) {
+            found.into_iter().filter(|(_, s)| !s.expired).collect()
+        } else {
+            found
+        }
     }
 
     /// App `id`'s volume as the mixer has it now: changes made elsewhere (the system's mixer, the app itself) show at
-    /// the next reading.
+    /// the next reading. With no sound of it now, its last level read (a paused app); never seen: not found.
     pub fn read(&mut self, id: &str) -> AppSound {
+        if let Some((level, muted)) = self.pending.get(id).copied() {
+            if !self.sounds_of(id).is_empty() && self.set_now(id, level, muted).is_ok() {
+                self.pending.remove(id);
+            }
+        }
         match level_of(self.sounds_of(id).iter().map(|(_, s)| s)) {
-            Some(volume) => AppSound::Level(volume),
-            None => AppSound::NotFound,
+            Some(volume) => {
+                if !id.trim().is_empty() {
+                    if self.remembered.len() > 64 {
+                        self.remembered.clear();
+                    }
+                    self.remembered.insert(id.to_string(), volume);
+                }
+                AppSound::Level(volume)
+            }
+            None => match self.remembered.get(id) {
+                Some(v) => AppSound::Level(*v),
+                None => AppSound::NotFound,
+            },
         }
     }
 
@@ -192,6 +267,29 @@ impl<M: Mixer> AppVolume<M> {
     }
 
     fn set(&mut self, id: &str, level: Option<f32>, muted: Option<bool>) -> Result<(), String> {
+        if !self.sounds_of(id).is_empty() {
+            self.pending.remove(id);
+            let done = self.set_now(id, level, muted);
+            // What is remembered follows what was set.
+            let _ = self.read(id);
+            return done;
+        }
+        // No sound now, but one seen before (paused): kept, shown at once, set when the sound is back.
+        let Some(shown) = self.remembered.get_mut(id) else {
+            return Err(format!("no sound of {id} in the mixer")); // i18n: not shown (logged by the media thread)
+        };
+        if let Some(level) = level {
+            shown.percent = (level * 100.0).round().clamp(0.0, 100.0) as u8;
+        }
+        if let Some(muted) = muted {
+            shown.muted = muted;
+        }
+        let was = self.pending.get(id).copied().unwrap_or((None, None));
+        self.pending.insert(id.to_string(), (level.or(was.0), muted.or(was.1)));
+        Ok(())
+    }
+
+    fn set_now(&mut self, id: &str, level: Option<f32>, muted: Option<bool>) -> Result<(), String> {
         let sounds = self.sounds_of(id);
         if sounds.is_empty() {
             return Err(format!("no sound of {id} in the mixer")); // i18n: not shown (logged by the media thread)
@@ -255,7 +353,7 @@ pub(crate) fn process(pid: u32, parent: u32, exe: &str, started: u64) -> Process
 
 #[cfg(test)]
 pub(crate) fn sound(device: &str, pid: u32, level: f32, playing: bool) -> Sound {
-    Sound { device: device.into(), pid, level, muted: false, playing }
+    Sound { device: device.into(), pid, level, playing, ..Sound::default() }
 }
 
 #[cfg(test)]
@@ -399,11 +497,92 @@ mod tests {
         assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 15, muted: false }));
         apps.mixer.sounds[1].muted = true;
         assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 15, muted: true }));
-        // Its sound ends (a paused tab lets it go), then comes back.
+        // Its sound ends (a paused tab lets it go): its last level stays shown; then it comes back.
         let kept = apps.mixer.sounds.remove(1);
-        assert_eq!(apps.read("Chrome"), AppSound::NotFound);
+        assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 15, muted: true }));
         apps.mixer.sounds.insert(1, kept);
         assert!(matches!(apps.read("Chrome"), AppSound::Level(_)));
+    }
+
+    /// What this computer showed on 2026-12-02 (read only): Windows' media session `Chrome`, its sound an active session
+    /// of Chrome's audio-service utility process, a child of the browser process; Firefox playing from its main process;
+    /// Discord's renderer holding an inactive one. Each found, nothing of the others.
+    #[test]
+    fn the_recorded_shapes_of_each_browser_are_found() {
+        let id = |exe: &str| format!("{{0.0.0.00000000}}.{{5445c8e7-6e11-493f-8104-b1d9a94b9cf4}}|\\Device\\HarddiskVolume3\\Program Files\\X\\{exe}%b{{00000000-0000-0000-0000-000000000000}}");
+        let named = |pid: u32, exe: &str, playing: bool| Sound { device: "5".into(), pid, level: 1.0, playing, program: program_in_identifier(&id(exe)), ..Sound::default() };
+        let mut processes = vec![process(12944, 1, "explorer.exe", 1), process(55652, 12944, "chrome.exe", 10), process(32996, 55652, "chrome.exe", 20), process(28312, 12944, "firefox.exe", 11), process(63808, 12944, "DiscordCanary.exe", 12), process(64452, 63808, "DiscordCanary.exe", 13)];
+        processes.push(process(4572, 1, "svchost.exe", 2));
+        let mixer = StandIn {
+            processes,
+            sounds: vec![named(4572, "svchost.exe", true), named(28312, "firefox.exe", true), named(64452, "DiscordCanary.exe", false), named(32996, "chrome.exe", true), Sound { device: "5".into(), level: 0.87, ..Sound::default() }],
+            ..Default::default()
+        };
+        let mut apps = AppVolume::new(mixer);
+        for app in ["Chrome", "Chrome.WRVFHBZA3K7NHSEOOHDFAHVWLU", "308046B0AF4A39CB", "com.squirrel.DiscordCanary.DiscordCanary"] {
+            assert!(matches!(apps.read(app), AppSound::Level(_)), "{app}");
+        }
+        assert_eq!(apps.sounds_of("Chrome").iter().map(|(_, s)| s.pid).collect::<Vec<_>>(), [32996]);
+        assert_eq!(apps.sounds_of("308046B0AF4A39CB").iter().map(|(_, s)| s.pid).collect::<Vec<_>>(), [28312]);
+        assert_eq!(program_in_identifier(&id("chrome.exe")).as_deref(), Some("chrome"));
+        assert_eq!(program_in_identifier("{0.0.0.00000000}.{guid}|#%b{guid}"), None, "the system's sounds name no program");
+    }
+
+    /// Each browser's ids, a profile's included, name its program.
+    #[test]
+    fn browsers_and_their_profiles_name_their_programs() {
+        for (id, program) in [("Chrome", "chrome"), ("Chrome.WRVFHBZA3K7NHSEOOHDFAHVWLU", "chrome"), ("ChromeCanary", "chrome"), ("MSEdge", "msedge"), ("MSEdge.ABCDEF", "msedge"), ("Brave", "brave"), ("Brave.XYZ", "brave"), ("Vivaldi.123", "vivaldi"), ("Opera", "opera"), ("OperaGX.1", "opera"), ("Chromium", "chrome"), ("308046B0AF4A39CB", "firefox"), ("com.squirrel.Discord.Discord", "com.squirrel.discord.discord")] {
+            assert_eq!(program_of(id).as_deref(), Some(program), "{id}");
+        }
+    }
+
+    /// The nominal case of round 5: YouTube paused in Chrome. Chrome closes its stream (its session expired) and may end
+    /// its audio process (no session at all): the volume still shows its last level, a change is kept and set once the
+    /// video plays again, and nothing else moves meanwhile.
+    #[test]
+    fn a_paused_browser_keeps_its_volume() {
+        let mut apps = AppVolume::new(computer());
+        assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 60, muted: false }));
+        // Paused: the session expired, still listed.
+        apps.mixer.sounds[1].expired = true;
+        apps.mixer.sounds[1].playing = false;
+        apps.mixer.sounds[1].program = Some("chrome".into());
+        assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 60, muted: false }), "an expired session of the app still counts");
+        apps.set_level("Chrome", 40).unwrap();
+        assert_eq!(apps.mixer.sounds[1].level, 0.4, "its kept volume is set");
+        // The audio process ended: no session at all; the level stays shown, a change waits.
+        let expired = apps.mixer.sounds.remove(1);
+        apps.mixer.processes.retain(|p| p.pid != 210);
+        assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 40, muted: false }));
+        let others = apps.mixer.sounds.clone();
+        apps.set_level("Chrome", 20).unwrap();
+        apps.set_muted("Chrome", true).unwrap();
+        assert_eq!(apps.mixer.sounds, others, "nothing else is set in its place");
+        assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 20, muted: true }), "shown at once");
+        // Playing again, from a new audio process: the change waiting is set on it.
+        apps.mixer.processes.push(process(230, 200, "chrome.exe", 90));
+        apps.mixer.sounds.push(Sound { device: "Speakers".into(), pid: 230, level: 1.0, playing: true, program: Some("chrome".into()), ..Sound::default() });
+        assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 20, muted: true }));
+        let back = apps.mixer.sounds.last().unwrap();
+        assert!((back.level - 0.2).abs() < 0.001 && back.muted);
+        let _ = expired;
+        // An expired session whose process number is now another app's is not Chrome's.
+        apps.mixer.sounds.push(Sound { device: "Speakers".into(), pid: 300, level: 0.5, expired: true, program: Some("chrome".into()), ..Sound::default() });
+        apps.mixer.sounds.push(Sound { device: "Speakers".into(), pid: 210, level: 0.5, expired: true, program: Some("vrchat".into()), ..Sound::default() });
+        assert!(apps.sounds_of("Chrome").iter().all(|(_, s)| !s.expired), "a live one wins over the expired ones");
+    }
+
+    /// A store app's sound named by its package, and Windows' Media Player: found by package; never seen, still not found.
+    #[test]
+    fn packaged_players_are_found_and_unknown_ones_are_not() {
+        let mut computer = computer();
+        computer.processes.push(Process { pid: 800, parent: 100, exe: "Spotify.exe".into(), started: Some(90), package: Some("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into()) });
+        computer.processes.push(Process { pid: 810, parent: 800, exe: "Spotify.exe".into(), started: Some(91), package: Some("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into()) });
+        computer.sounds.push(Sound { device: "Speakers".into(), pid: 810, level: 0.5, playing: true, program: Some("spotify".into()), ..Sound::default() });
+        let mut apps = AppVolume::new(computer);
+        assert_eq!(apps.read("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), AppSound::Level(Volume { percent: 50, muted: false }));
+        assert_eq!(apps.read("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), AppSound::NotFound, "Media Player not running: not found, nothing remembered");
+        assert!(apps.set_level("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", 10).is_err());
     }
 
     /// An app id no program has: the processes whose windows carry it, asked only then.

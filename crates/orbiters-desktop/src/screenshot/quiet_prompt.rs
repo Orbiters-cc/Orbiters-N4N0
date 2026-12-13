@@ -226,3 +226,99 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Batch 1203 (`--only notice-desk`): the corner cards over desktop VRChat with a menu open. Stand-ins for VRChat's menus (grey) and for our
+/// parts around them (green outlines, where `zones` lays them, the wing's "Share 3D capture" row included); the cards are the real ones,
+/// placed by `desk_notice::place` as the desktop places them. Before: with the Quick Menu open the card was put away (nothing). After:
+/// the card where nothing is, its keys' caps while Left Alt is held.
+#[cfg(windows)]
+pub(super) fn notice_desk_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::desk_notice;
+    use crate::overlay::orbit::zones::{self, Around, Zone};
+    std::fs::create_dir_all(out)?;
+    let lang = orbiters_i18n::language().tag();
+    let notice = crate::controller::explorer::WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 1, switch: None };
+    let offer = crate::overlay::offer_card::OfferCard {
+        offer: crate::controller::explorer::Offer {
+            id: 2,
+            key: "Sample world 2026-12-04 10-00-00".into(),
+            world_id: "wrld_sample".into(),
+            would_earn: Some(1.0),
+            until_ms: u64::MAX,
+            public: Default::default(),
+            people: Default::default(),
+            stage: crate::controller::explorer::OfferStage::Saved,
+            fresh: true,
+        },
+        asks_first: false,
+        confirming: false,
+    };
+    // (name, window, menu, the card, Left Alt held)
+    let cases: [(&str, [u32; 2], Option<(Around, bool)>, bool, bool); 9] = [
+        ("qm-before", [1920, 1080], Some((Around::QuickMenu, false)), false, false),
+        ("qm-after", [1920, 1080], Some((Around::QuickMenu, false)), false, false),
+        ("qm-alt", [1920, 1080], Some((Around::QuickMenu, false)), false, true),
+        ("qm-before", [2560, 1369], Some((Around::QuickMenu, false)), false, false),
+        ("qm-after", [2560, 1369], Some((Around::QuickMenu, false)), false, false),
+        ("strip-after", [1024, 768], Some((Around::QuickMenu, true)), false, false),
+        ("wheel-after", [1920, 1080], Some((Around::Wheel, false)), false, false),
+        ("no-menu-alt", [1920, 1080], None, false, true),
+        ("share-qm-alt", [1920, 1080], Some((Around::QuickMenu, false)), true, true),
+    ];
+    for (name, [w, h], menu, share, alt) in cases {
+        let client = vec2(w as f32, h as f32);
+        let mut parts: Vec<Rect> = Vec::new();
+        let mut desk = ground(Ground::Dark, w, h);
+        let mut canvas = Canvas::new(w, h);
+        let ours: Vec<Rect> = match menu {
+            Some((Around::QuickMenu, strip)) => zones::layout_as(Around::QuickMenu, client, strip).into_iter().filter(|p| strip || p.zone != Zone::QmStop).map(|p| p.rect).collect(),
+            Some((around, _)) => zones::layout(around, client).into_iter().filter(|p| !matches!(p.zone, Zone::WheelVeil | Zone::WheelStop)).map(|p| p.rect).collect(),
+            None => Vec::new(),
+        };
+        let vrchat = match menu {
+            Some((Around::QuickMenu, _)) => Some(desk_notice::quick_menu_rect(client)),
+            Some((Around::Wheel, _)) => Some(desk_notice::wheel_rect(client)),
+            _ => None,
+        };
+        parts.extend(ours.iter().copied().chain(vrchat));
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| {
+                if let Some(r) = vrchat {
+                    p.rect_filled(r.shrink(6.0), 18.0, Color32::from_rgba_unmultiplied(70, 74, 86, 235));
+                    p.text(r.center(), egui::Align2::CENTER_CENTER, "VRChat's menu (stand-in)", egui::FontId::proportional(22.0), Color32::from_white_alpha(160)); // i18n: not shown (a screenshot's stand-in)
+                }
+                for r in &ours {
+                    p.rect_stroke(*r, 10.0, egui::Stroke::new(2.0, Color32::from_rgb(0, 218, 109)), egui::StrokeKind::Inside);
+                    p.rect_filled(r.shrink(2.0), 10.0, Color32::from_rgba_unmultiplied(0, 60, 30, 120));
+                }
+            });
+        }
+        lay(&mut desk, w, canvas.pixels(), [w, h], [0, 0], 1.0);
+        if !name.ends_with("before") {
+            let size = if share { crate::overlay::offer_card::CARD } else { crate::world_notice::CARD };
+            let (rect, zoom) = desk_notice::place(client, size, &parts).expect("room for the card");
+            let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
+            let mut card = Canvas::new(px[0], px[1]);
+            let keyed: Vec<Rect> = if !alt {
+                Vec::new()
+            } else if share {
+                crate::overlay::offer_card::parts(&offer).into_iter().map(|(_, r)| r).collect()
+            } else {
+                crate::world_notice::keyed(None).into_iter().map(|(_, r)| r).collect()
+            };
+            for _ in 0..2 {
+                card.paint(0.0, |p| {
+                    if share {
+                        crate::overlay::offer_card::paint(p, egui::Pos2::ZERO, zoom, crate::world_notice::GROUND, &offer, None);
+                    } else {
+                        crate::world_notice::paint_card(p, egui::Pos2::ZERO, zoom, crate::world_notice::GROUND, true, None);
+                    }
+                    desk_notice::paint_caps(p, zoom, &keyed);
+                });
+            }
+            lay(&mut desk, w, card.pixels(), px, [rect.min.x.round() as i32, rect.min.y.round() as i32], 1.0);
+        }
+        save(out, &format!("notice-desk-{name}-{w}x{h}-{lang}"), &desk, [w, h])?;
+    }
+    Ok(())
+}

@@ -52,6 +52,8 @@ pub struct Targets {
     pub strip: Option<(usize, Quad)>,
     /// "Talk with N4N0?" before the eyes (either hand presses it).
     pub prompt: Option<Quad>,
+    /// "Stop translating" at the top of the view (either hand presses it, [`super::stop`]).
+    pub stop: Option<Quad>,
 }
 
 impl Targets {
@@ -69,6 +71,7 @@ pub enum Target {
     Watch,
     Strip,
     Prompt,
+    Stop,
 }
 
 /// A hand this near the handle takes it with its grip, as N4N0's screen's handle is taken.
@@ -145,6 +148,9 @@ pub struct Outcome {
     /// act on the release; one let go off the band, or held while the band went, does nothing).
     pub prompt_at: Option<[f32; 2]>,
     pub prompt_release: Option<[f32; 2]>,
+    /// A laser on "Stop translating", and a trigger pulled there.
+    pub stop_hover: bool,
+    pub stop_press: bool,
     /// Where the held panel or menu is now; it was let go this turn (where it last was is to keep).
     pub moved: [Option<Matrix34>; CARRIED],
     pub released: [bool; CARRIED],
@@ -217,6 +223,7 @@ impl Interaction {
             }
             consider(Target::Bar, targets.bar.and_then(|q| q.hit(o, d, 0.0)));
             consider(Target::Prompt, targets.prompt.and_then(|q| q.hit(o, d, 0.0)));
+            consider(Target::Stop, targets.stop.and_then(|q| q.hit(o, d, 0.0)));
             if let Some((_, watch)) = targets.watch.filter(|(on, _)| *on != i) {
                 let (at, gap) = watch.nearest(o);
                 if gap < WATCH_TOUCH_M {
@@ -271,6 +278,7 @@ impl Interaction {
                     self.prompt_down = Some(i);
                 }
                 Some((Target::Strip, hit)) => out.strip_press = Some(hit.uv),
+                Some((Target::Stop, _)) => out.stop_press = true,
                 Some((Target::Bar, hit)) => match (targets.handle, targets.carried(PANEL)) {
                     (Some((r, _)), Some(panel)) if (r[0]..=r[2]).contains(&hit.uv[0]) && (r[1]..=r[3]).contains(&hit.uv[1]) => {
                         let at = out.moved[PANEL].unwrap_or(panel.transform);
@@ -325,6 +333,7 @@ impl Interaction {
         out.strip_hover = hover(Target::Strip);
         out.prompt_at = hover(Target::Prompt);
         out.prompt_hover = out.prompt_at.is_some();
+        out.stop_hover = hover(Target::Stop).is_some();
         // The band's release: on it still, the trigger let go; gone under the held trigger (or the hand lost), nothing.
         if let Some(h) = self.prompt_down {
             if targets.prompt.is_none() || hands[h].is_none() {
@@ -381,6 +390,7 @@ mod tests {
             watch: None,
             strip: None,
             prompt: None,
+            stop: None,
         }
     }
 
@@ -611,6 +621,43 @@ mod tests {
         let away = |trigger| hand([0.2, 1.2, -0.2], [3.0, 1.2, 0.0], trigger, false);
         i.step(&head(), [None, Some(away(false))], &t);
         assert!(!i.step(&head(), [None, Some(away(true))], &t).prompt_press);
+    }
+
+    /// Batch 1213: "Stop translating" at the top of the view, pressed by either hand's laser and a pull of its trigger, once; a
+    /// laser beside it or N4N0's menu nearer before it does not press it.
+    #[test]
+    fn either_hand_s_laser_presses_stop_translating() {
+        use super::super::stop;
+        let head = head();
+        let at = stop::Lazy::default().step(&head, 0.011, true);
+        let chip = Quad { transform: at, width: stop::WIDTH_M, height: stop::height_m() };
+        let t = Targets { stop: Some(chip), ..Default::default() };
+        let centre = position(&at);
+        for left in [true, false] {
+            let mut i = Interaction::default();
+            let laser = |trigger| hand([if left { -0.2 } else { 0.2 }, 1.2, -0.2], centre, trigger, false);
+            let hands = |trigger| if left { [Some(laser(trigger)), None] } else { [None, Some(laser(trigger))] };
+            let out = i.step(&head, hands(false), &t);
+            assert!(out.stop_hover && !out.stop_press && matches!(out.lasers[usize::from(!left)], Some((Target::Stop, _))));
+            assert!(i.step(&head, hands(true), &t).stop_press);
+            assert!(!i.step(&head, hands(true), &t).stop_press, "held: once");
+            assert!(!i.step(&head, hands(false), &t).stop_press);
+            assert!(i.step(&head, hands(true), &t).stop_press, "pulled again: again");
+        }
+        // Just past its end (2 cm): missed.
+        let beside = space::apply(&at, [stop::WIDTH_M / 2.0 + 0.02, 0.0, 0.0]);
+        let mut i = Interaction::default();
+        i.step(&head, [None, Some(hand([0.2, 1.2, -0.2], beside, false, false))], &t);
+        let out = i.step(&head, [None, Some(hand([0.2, 1.2, -0.2], beside, true, false))], &t);
+        assert!(!out.stop_hover && !out.stop_press);
+        // N4N0's menu between the hand and it: the menu takes the laser.
+        let menu = facing(space::add(space::scale(space::add(centre, [0.2, 1.2, -0.2]), 0.5), [0.0, 0.0, 0.0]), position(&head), [0.0, 1.0, 0.0]).unwrap();
+        let mut t = t;
+        t.surfaces[MENU] = Some(Surface { quad: Quad { transform: menu, width: 0.6, height: 0.4 }, carries: MENU });
+        let mut i = Interaction::default();
+        i.step(&head, [None, Some(hand([0.2, 1.2, -0.2], centre, false, false))], &t);
+        let out = i.step(&head, [None, Some(hand([0.2, 1.2, -0.2], centre, true, false))], &t);
+        assert!(!out.stop_press && matches!(out.lasers[1], Some((Target::Surface(MENU), _))));
     }
 
     /// The shared view's faces act on the trigger's release, still on the band, where it is let go; let go off the

@@ -1,0 +1,2 @@
+# Batch 2026-12-06: camera Reposition and its keeping by the worn avatar's N4N0 camera marks (its lines live in overlay/orbit/panels.rs,
+# covered by the orbit area).

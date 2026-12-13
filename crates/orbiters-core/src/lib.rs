@@ -9,6 +9,7 @@ pub mod avatar_search;
 pub mod bundle;
 pub mod call;
 pub mod cleanup;
+pub mod child;
 pub mod clock;
 pub mod community;
 pub mod diagnostics;
@@ -20,7 +21,9 @@ pub mod folder_watch;
 pub mod picture;
 pub mod features;
 pub mod gallery_talk;
+pub mod event_form;
 pub mod event_sources;
+pub mod vrc_search;
 pub mod group_events;
 pub mod groups;
 pub mod here;
@@ -29,11 +32,18 @@ pub mod keystore;
 pub mod lan;
 pub mod launcher;
 pub mod launcher_feed;
+pub mod service_accounts;
 pub mod launcher_local;
+pub mod handoff;
 pub mod launcher_seen;
 #[cfg(test)]
 mod launcher_live;
 pub mod locks;
+#[cfg(target_os = "macos")]
+pub mod mac_process;
+pub mod mac_sight;
+pub mod mac_windows;
+
 pub mod maps;
 pub mod measured;
 pub mod notice_log;
@@ -57,18 +67,28 @@ pub mod settings;
 pub mod shared_view;
 pub mod shares;
 pub mod slice;
+pub mod my_history;
+pub mod history_import;
+pub mod history_store;
+pub mod presence_history;
 pub mod social;
 /// The app's own sources, for the tests that read them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod source;
+pub mod video;
 pub mod video_history;
 pub mod visited;
 pub mod voice;
+pub mod voice_pins;
 pub mod vrchat_accounts;
 pub mod vrchat_api;
+pub mod vrchat_head;
 pub mod vrchat_launch;
+pub mod vrchat_links;
 pub mod vrchat_log;
+pub mod vrchat_pipe;
 pub mod vrchat_source;
+pub mod vrchat_start;
 pub mod vrchat_store;
 pub mod world_feedback;
 
@@ -148,6 +168,33 @@ pub fn now_local_for_names() -> String {
 /// Writes a file through a temporary one beside it, flushed to the disk, then renamed over it: a reader, a crash or
 /// a power cut finds the old content or the new one, never part of it (nor the zeros NTFS can leave in a renamed file
 /// whose data never reached the disk). Each write has a temporary file of its own, so two writers of one file at once
+/// `dir`'s files down to `files` and `bytes`, the oldest written first out (a folder of pictures that would otherwise
+/// only grow). Returns how many went.
+pub fn trim_folder(dir: &std::path::Path, files: usize, bytes: u64) -> usize {
+    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
+    let mut all: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = read
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file().then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    let mut total: u64 = all.iter().map(|f| f.1).sum();
+    let (mut count, mut gone) = (all.len(), 0);
+    for (_, len, path) in all {
+        if count <= files && total <= bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            gone += 1;
+        }
+        count -= 1;
+        total = total.saturating_sub(len);
+    }
+    gone
+}
+
 /// never mix their bytes: the last rename wins whole.
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomic_as(path, bytes, false)

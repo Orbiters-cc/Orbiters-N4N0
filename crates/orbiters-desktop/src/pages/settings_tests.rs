@@ -18,9 +18,17 @@ struct Recorder {
     n4n0: Mutex<Vec<N4n0Command>>,
     /// The worker's log as the service keeps it.
     worker: Mutex<Option<Vec<String>>>,
+    bridge: Mutex<Vec<crate::addon::shown::Command>>,
+    /// Orbiters sign-ins asked for (each opens the browser in the app).
+    sign_ins: Mutex<u32>,
+    /// What the linked accounts' card asked (b1203).
+    links: Mutex<Vec<crate::parts::vrchat_link::Ask>>,
 }
 
 impl Backend for Recorder {
+    fn bridge_command(&self, command: crate::addon::shown::Command) {
+        self.bridge.lock().unwrap().push(command);
+    }
     fn n4n0(&self, command: N4n0Command) {
         self.n4n0.lock().unwrap().push(command);
     }
@@ -48,7 +56,12 @@ impl Backend for Recorder {
     fn stop_reconstruction(&self) {}
     fn unqueue_reconstruction(&self, _dir: PathBuf) {}
     fn send_to_mixer(&self, _dir: PathBuf, _title: String) {}
-    fn sign_in(&self) {}
+    fn sign_in(&self) {
+        *self.sign_ins.lock().unwrap() += 1;
+    }
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.links.lock().unwrap().push(ask);
+    }
     fn reopen_sign_in(&self) {}
     fn cancel_sign_in(&self) {}
     fn sign_out(&self) {}
@@ -111,9 +124,10 @@ impl Harness {
         snap.account.state = AccountState::SignedIn { username: "TestMember".into() };
         snap.vrchat_login.allowed = true;
         snap.bridge.allowed = true;
+        snap.bridge.part = installed();
         // Calls open to this account (they start as "coming soon", their switch greyed).
         snap.n4n0.calls.link = crate::state::CallLink::Off;
-        // The bridge listening: its address, token, controls and recent actions show.
+        // The add-on listening: its address, token, controls and recent actions show.
         snap.bridge.listening = true;
         Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None }
     }
@@ -167,7 +181,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { bridge: true, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true };
+const HERE: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -698,12 +712,17 @@ fn every_worker_log_line_is_reachable() {
     assert!(presses >= 4, "{presses} presses");
 }
 
-/// Minor 2: every action the bridge keeps can be reached the same way.
+/// The add-on, installed and running.
+fn installed() -> crate::addon::shown::Part {
+    crate::addon::shown::Part::Installed { version: "1.2.3".into(), run: crate::addon::shown::Run::Running, update: None }
+}
+
+/// Minor 2: every action the add-on keeps can be reached the same way.
 #[test]
 fn every_bridge_action_is_reachable() {
     let mut h = Harness::new();
     h.size = vec2(1280.0, 8000.0);
-    h.snap.bridge.log = (1..=80).map(|i| crate::bridge::LogLine { at: 1_795_000_000 + i, text: format!("made-up action {i}"), ok: true }).collect();
+    h.snap.bridge.log = (1..=80).map(|i| crate::addon::shown::LogLine { at: 1_795_000_000 + i, text: format!("made-up action {i}"), ok: true }).collect();
     let texts = super::super::rest::texts(&h.open("vrchat.bridge"));
     assert!(texts.contains("made-up action 80"), "the last action: {texts}");
     assert!(!texts.contains("made-up action 1\n"), "the last actions only");
@@ -714,6 +733,91 @@ fn every_bridge_action_is_reachable() {
     }
     let texts = super::super::rest::texts(&h.settle());
     assert!(texts.contains("made-up action 1\n"), "the oldest action is reachable");
+}
+
+/// What agents may do is the person's to say: off until switched on, each press is the app's to hear, and what waits for their
+/// answer is first.
+#[test]
+fn what_agents_may_do_is_switched_and_answered_in_the_card() {
+    use crate::addon::shown::{Class, Command, Consent, Outcome, Request, Status, Use};
+    let mut h = Harness::new();
+    h.size = vec2(1280.0, 8000.0);
+    h.snap.bridge = Status { part: installed(), allowed: true, listening: true, ..Default::default() };
+    h.snap.settings.experimental.vrchat_bridge = true;
+    h.snap.addon_consent = Consent {
+        allowed: vec![Class::Labels],
+        requests: vec![Request { id: 7, class: Class::Publish, about: "made-up picture".into(), items: (0..9).map(|i| crate::addon::shown::Item { name: format!("made-up {i}.png"), folder: format!("C:/made-up {i}"), bytes: 1_500_000, at: 0 }).collect(), at: 1_795_000_000 }],
+        uses: vec![Use { at: 1_795_000_000, class: Class::Labels, about: "made-up label".into(), outcome: Outcome::Stopped, id: 1 }],
+        held: false,
+    };
+    let texts = super::super::rest::texts(&h.open("vrchat.bridge"));
+    // verify3-r24 B5: every file it is about, each told from another.
+    for i in 0..9 {
+        assert!(texts.contains(&format!("made-up {i}.png
+C:/made-up {i}  ·  1.5 MB")), "{i}: {texts}");
+    }
+    for said in ["An agent asks you: made-up picture", "What agents may do", "Make private instances", "Label worlds", "Publish to Orbiters", "Delete its own pictures' files", "Switch Orbiters' environment", "Share your VRChat pictures", "made-up label (called off)"] {
+        assert!(texts.contains(said), "{said}: {texts}");
+    }
+    assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    // verify2-r24 M4: Stop comes before what is asked, whatever the bridge says of itself.
+    h.snap.bridge.listening = false;
+    let off = super::super::rest::texts(&h.open("vrchat.bridge"));
+    let at = |text: &str| off.find(text).unwrap_or_else(|| panic!("{text}: {off}"));
+    assert!(at("Stop: take back control") < at("An agent asks you: made-up picture"));
+    h.snap.bridge.listening = true;
+    assert!(press_control(&mut h, "Refuse"));
+    assert!(press_control(&mut h, "Allow once"));
+    let asked = h.recorder.bridge.lock().unwrap().clone();
+    assert_eq!(asked.iter().filter(|c| matches!(c, Command::Answer { .. })).collect::<Vec<_>>(), [&Command::Answer { request: 7, allow: false }, &Command::Answer { request: 7, allow: true }]);
+}
+
+/// A build without the add-on: its card says so, to those who have it, and offers only what is left of it here. Every row
+/// and control of it is a setting's or an action's, as everywhere; a search finds that card and nothing of the other one.
+#[test]
+fn without_the_bridge_its_card_says_so_and_offers_only_what_is_left_of_it() {
+    use crate::addon::front_door::clients::{Client, ClientStatus, Old, Registration};
+    use crate::addon::shown::{Part, Status};
+    let absent = Status { part: Part::None, allowed: true, ..Default::default() };
+    let mut h = Harness::new();
+    h.size = vec2(1280.0, 8000.0);
+    h.snap.bridge = absent.clone();
+    let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
+    assert!(texts.contains("No VRChat bridge is available for this Orbiters - N4N0 today."), "{texts}");
+    for promise in ["Lets an agent", "Token", "Address", "Taking over", "Recent actions", "Turn off", "Remove", "Add to", "Terms of Service forbid"] {
+        assert!(!texts.contains(promise), "{promise}: {texts}");
+    }
+    assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    let open = super::open_of(&h.snap, None);
+    let found = |q: &str| registry::search(q, &open).iter().map(|r| r.entry.id).collect::<Vec<_>>();
+    assert!(found("bridge").contains(&"vrchat.bridge-absent") && !found("bridge").contains(&"vrchat.bridge"), "{:?}", found("bridge"));
+    assert!(!found("token").iter().any(|id| id.starts_with("vrchat.bridge")), "{:?}", found("token"));
+    // Something of it left on this computer, whoever is signed in: turned off, taken away.
+    let client = |client, registration| ClientStatus { client, registration, busy: false, note: None, failed: false };
+    h.snap.bridge = Status {
+        allowed: false,
+        listening: true,
+        clients: vec![client(Client::ClaudeCode, Registration::Added), client(Client::Codex, Registration::Outdated(Old::Address))],
+        ..absent.clone()
+    };
+    let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
+    assert!(texts.contains("Turn off") && texts.matches("Remove").count() == 2 && !texts.contains("Update"), "{texts}");
+    assert!(texts.contains("is told that it is not installed") && !texts.contains("Token"), "{texts}");
+    assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    h.snap.bridge = Status { keys_unreadable: true, problem: Some("made-up".into()), ..absent };
+    let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
+    assert!(texts.contains("Reset the token") && texts.contains("Turn off") && !texts.contains("is told that it is not installed"), "closed, nobody is told: {texts}");
+    assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    // Off, and not listening: an entry left is taken away here, and nothing says more than is true.
+    h.snap.bridge = Status { part: Part::None, saved: true, clients: vec![client(Client::ClaudeCode, Registration::Added)], ..Default::default() };
+    let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
+    assert!(texts.contains("Remove") && texts.contains("does not answer") && !texts.contains("told that it is not installed") && !texts.contains("Turn off"), "{texts}");
+    assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    // Nothing of it, and an account without it: no trace.
+    h.snap.bridge = Status { part: Part::None, ..Default::default() };
+    let open = super::open_of(&h.snap, None);
+    assert!(!open.bridge && !open.bridge_absent);
+    assert!(!super::super::rest::texts(&h.open("vrchat")).contains("VRChat bridge"));
 }
 
 /// At the smallest window (1040 wide, the sidebar's 232 points off: 808 for the page), in English and French, every
@@ -758,14 +862,17 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 21] = [
+const DEPENDENT: [&str; 25] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
     "account.explorer-points",
     "n4n0.afk-message",
     "n4n0.direct-calls",
+    "vr.wheel-left",
+    "vr.wheel-right",
     "vr.camera-find",
+    "vr.camera-grab-reposition",
     "vr.camera-line-up",
     "vr.watch-hand",
     "vr.walk-strength",
@@ -780,6 +887,7 @@ const DEPENDENT: [&str; 21] = [
     "translate.server",
     "translate.model",
     "translate.orbiters-agreement",
+    "app.every_nightly",
 ];
 
 #[test]
@@ -835,6 +943,9 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 ("not open to the account, Calls off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = false; }, Some("Coming soon: calls aren't open for your account yet")),
             ],
         ),
+        ("vr.wheel-left", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
+        ("vr.wheel-right", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
+        ("vr.camera-grab-reposition", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-find", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-line-up", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| h.snap.settings.floating.watch = false, Some("Shown when Orbiters watch is on"))]),
@@ -880,7 +991,25 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 ("this computer", |h| { h.snap.settings.translate.provider = P::ThisComputer; agreed(h, false); }, Some("Shown when Translator is “Orbiters”")),
             ],
         ),
+        (
+            "app.every_nightly",
+            vec![
+                ("nightly, off", |h| updates(h, true, orbiters_update::channels::NIGHTLY, false), None),
+                ("nightly, on", |h| updates(h, true, orbiters_update::channels::NIGHTLY, true), None),
+                // Still there after a move to Stable while on, so it can be turned off.
+                ("stable, on", |h| updates(h, true, orbiters_update::STABLE, true), None),
+                ("stable, off", |h| updates(h, true, orbiters_update::STABLE, false), Some("Shown on the Nightly update channel")),
+                ("a build that does not update itself", |h| updates(h, false, orbiters_update::channels::NIGHTLY, false), Some("Shown in installed builds that update themselves")),
+            ],
+        ),
     ]
+}
+
+fn updates(h: &mut Harness, enabled: bool, channel: &str, every_nightly: bool) {
+    h.snap.update.enabled = enabled;
+    h.snap.update.channel = channel.to_string();
+    h.snap.settings.update_channel = Some(channel.to_string());
+    h.snap.settings.every_nightly = every_nightly;
 }
 
 fn models(h: &mut Harness, some: bool) {
@@ -969,6 +1098,28 @@ fn controls_that_keep_a_choice_are_settings() {
     assert!(registry::search("agree orbiters", &HERE).iter().any(|f| f.entry.id == "translate.orbiters-agreement"));
 }
 
+/// Batch 1208: the Footprint card's switches are Settings' own, not a second state: pressed there, they save the very values
+/// Translation in VR's switch and the AI assistant's do (what the overlay and N4N0's ears follow to let their memory go).
+#[test]
+fn the_footprint_s_switches_save_settings_own_values() {
+    let mut h = Harness::new();
+    h.size = vec2(1280.0, 4000.0);
+    let defaults = Settings::default();
+    let mut rows = vec![("AI assistant", "/n4n0/assistant", defaults.n4n0.assistant)];
+    if orbiters_core::here::HERE.reads() {
+        rows.push(("Translation", "/translate/enabled", defaults.translate.enabled));
+    }
+    for (label, path, was) in rows {
+        h.open("n4n0");
+        h.recorder.patches.lock().unwrap().clear();
+        let row = h.row(label);
+        assert!(h.state.seen.iter().any(|(card, l, _)| *card == "Footprint" && l == label), "{label} is the Footprint card's");
+        h.press(pos2(row.right() - 22.0, row.center().y));
+        let value = h.patches().iter().find_map(|p| p.pointer(path).cloned());
+        assert_eq!(value, Some(serde_json::Value::Bool(!was)), "{label}: {:?}", h.patches());
+    }
+}
+
 /// Any control put inside a registered row needs its own entry: beside the row's own switch, in a row with only a button,
 /// in a status row, a button that is no known action, or the row's own key a second time.
 #[test]
@@ -1007,9 +1158,13 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("n4n0.rs"),
         include_str!("avatar_gun.rs"),
         include_str!("settings_devices.rs"),
+        include_str!("vrchat_link_card.rs"),
+        // The words of the Orbiters sign-in, the VRChat sign-in and linking (b1203).
+        include_str!("sign_in_words.rs"),
         include_str!("vr_audio.rs"),
         include_str!("mic.rs"),
         include_str!("mic_grid.rs"),
+        include_str!("settings_sounds.rs"),
         include_str!("form.rs"),
         include_str!("booster_card.rs"),
         include_str!("launch_card.rs"),
@@ -1017,9 +1172,12 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("language_card.rs"),
         include_str!("beta_feedback.rs"),
         include_str!("experimental.rs"),
+        include_str!("experimental/integrated.rs"),
         include_str!("network.rs"),
         include_str!("perf_card.rs"),
         include_str!("appearance.rs"),
+        // About's Uninstall row (batch 1203 A).
+        include_str!("uninstall_offer.rs"),
     ]
     .concat();
     let named = ENTRIES.iter().flat_map(|e| e.controls.iter().copied()).chain(registry::ACTIONS.iter().map(|(_, k)| *k));
@@ -1079,10 +1237,11 @@ fn appearance_is_chosen_in_one_press_and_put_back_in_one() {
     applied(&mut h);
     assert!(!crate::appearance::ACCENTS.contains(&h.snap.settings.appearance.accent));
     // A font, a background, then its colors and its motion.
-    let at = tile(&h, "appearance-font", 3);
+    // (Nunito, the fourth, is Orbiters' own look since 2026-12-08: Montserrat, the fifth, is a change.)
+    let at = tile(&h, "appearance-font", 4);
     h.press(at.center());
     applied(&mut h);
-    assert_eq!(h.snap.settings.appearance.font, "nunito");
+    assert_eq!(h.snap.settings.appearance.font, "montserrat");
     let at = tile(&h, "appearance-background", 1);
     h.press(at.center());
     applied(&mut h);
@@ -1204,3 +1363,80 @@ fn the_camera_s_line_up_and_reset_work_from_settings() {
     assert_ne!(Fits::load().for_avatar(Some(id)).map(|(_, from)| from), Some(FitFrom::Person));
     assert!(!orbiters_ui::widgets::control(&h.ctx, "Reset lining up").unwrap().1, "nothing left to reset: greyed");
 }
+
+/// b1203 (Enzo's friend: "Sign in to VRChat" led here, and the only button then opened the website): Settings › VRChat
+/// account always shows, and says what stands in the way. Not signed in to Orbiters: the Orbiters sign-in, said as such
+/// (pressed: the Orbiters sign-in, which opens the browser); Orbiters said no: said; not answered yet: asked; yes: the
+/// VRChat form itself.
+#[test]
+fn the_vrchat_account_card_says_what_stands_in_the_way_and_never_hides() {
+    use super::super::sign_in_words as words;
+    orbiters_ui::widgets::watch_controls();
+    let case = |account: AccountState, allowed: bool, refused: bool| {
+        let mut h = Harness::new();
+        h.snap.account.state = account;
+        h.snap.vrchat_login.allowed = allowed;
+        h.snap.vrchat_login.refused = refused;
+        let texts = super::super::rest::texts(&h.open("account.vrchat"));
+        (h, texts)
+    };
+    // The form's own control (its fields are not noted as controls).
+    let form = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, "Show the password").is_some();
+
+    let (mut h, texts) = case(AccountState::SignedOut, false, false);
+    assert!(texts.contains(orbiters_i18n::tr(words::ORBITERS_FIRST)), "{texts}");
+    assert!(!form(&h), "no VRChat form without an Orbiters account");
+    assert!(!texts.contains("Sign in to VRChat"), "nothing under VRChat's name leads to the browser");
+    let (r, on) = orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr(words::SIGN_IN_ORBITERS)).expect("the Orbiters sign-in, by its name");
+    assert!(on);
+    h.press(r.center());
+    assert_eq!(*h.recorder.sign_ins.lock().unwrap(), 1, "that press is the Orbiters sign-in, as it says");
+
+    let (h, texts) = case(AccountState::SigningIn, false, false);
+    assert!(texts.contains(orbiters_i18n::tr(words::FINISH_IN_BROWSER)), "{texts}");
+    assert!(!form(&h));
+
+    let (h, texts) = case(AccountState::SignedIn { username: "TestMember".into() }, false, true);
+    assert!(texts.contains(orbiters_i18n::tr(words::NOT_OPEN_WHY)), "{texts}");
+    assert!(!form(&h) && *h.recorder.sign_ins.lock().unwrap() == 0);
+
+    let (h, texts) = case(AccountState::SignedIn { username: "TestMember".into() }, false, false);
+    assert!(texts.contains(orbiters_i18n::tr(words::CHECKING)), "not answered yet: asked, never a no: {texts}");
+    assert!(!form(&h));
+
+    let (h, _) = case(AccountState::SignedIn { username: "TestMember".into() }, true, false);
+    assert!(form(&h), "allowed: the VRChat form, in this app");
+}
+
+/// b1203: the linked accounts' card never stays on "Reading your linked accounts…" once a read failed: each outcome has
+/// its own line, and Try again where pressing can help (not reached, refused).
+#[test]
+fn the_linked_accounts_card_says_why_it_has_no_list() {
+    use crate::pages::vrchat_link_card as card;
+    use crate::parts::vrchat_link::Unread;
+    orbiters_ui::widgets::watch_controls();
+    let case = |unread: Option<Unread>| {
+        let mut h = Harness::new();
+        h.snap.vrchat_link = crate::parts::vrchat_link::Status { read: false, unread, ..Default::default() };
+        let texts = super::super::rest::texts(&h.open("account.vrchat-links"));
+        (h, texts)
+    };
+    let try_again = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr(card::TRY_AGAIN));
+    let (h, texts) = case(None);
+    assert!(texts.contains(orbiters_i18n::tr(card::LOADING)) && try_again(&h).is_none(), "the first read under way: {texts}");
+    for (unread, retry) in [
+        (Unread::NotOffered, false),
+        (Unread::Refused { message: "Made-up refusal".into() }, true),
+        (Unread::Unreachable, true),
+    ] {
+        let (mut h, texts) = case(Some(unread.clone()));
+        assert!(texts.contains(&card::unread_line(&unread)), "{unread:?}: {texts}");
+        assert!(!texts.contains(orbiters_i18n::tr(card::LOADING)), "{unread:?}: no Reading… left");
+        assert_eq!(try_again(&h).is_some(), retry, "{unread:?}");
+        if let Some((r, _)) = try_again(&h) {
+            h.press(r.center());
+            assert_eq!(h.recorder.links.lock().unwrap().last(), Some(&crate::parts::vrchat_link::Ask::Refresh));
+        }
+    }
+}
+

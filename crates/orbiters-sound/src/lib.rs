@@ -8,5 +8,5 @@ mod fft;
 pub mod sounds;
 pub mod synth;
 
-pub use device::{Duplex, MicMonitor, Output, RATE};
+pub use device::{Duplex, MicMonitor, Output, PcmStream, RATE};
 pub use synth::{render, Sound};

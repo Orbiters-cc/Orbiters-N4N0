@@ -10,6 +10,15 @@
 //!   the service masks and queues them ([`super::send`]).
 //!
 //! Turned off, the queue, the crash records and what was sent (`reports-sent.json`) are deleted.
+//!
+//! **Off is immediate and survives a kill** (Astra 1214, second look A, B): a turn off is first a mark in this process's
+//! memory ([`revoke`]: cannot fail) and a small file of its own beside the state, written at once and flushed ([`veto`],
+//! `reports-off`): every process reads both with the state ([`state`]), so nothing waits for the queue's lock or the settings'
+//! saver. Only the person's explicit turn on lifts them, once the new consent is written ([`lift`]).
+//!
+//! **A consent is a random 128-bit id** ([`State::generation`], never a counter), made at every turn on and whenever the state
+//! is missing or unreadable; then everything of before (queue, crash records, the run's mark and record) is deleted under the
+//! lock (second look F).
 
 use super::{Severity, Waiting};
 use serde::{Deserialize, Serialize};
@@ -27,8 +36,8 @@ const CRASH: &str = "crash-";
 /// The person's choice as the service last applied it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
-    /// Changes at every turn off or on.
-    pub generation: u64,
+    /// The consent's id: random, new at every turn off or on and at every start without a readable state (0: none).
+    pub generation: u128,
     pub on: bool,
     /// The notice was answered (or the switch moved): reports may go.
     pub told: bool,
@@ -36,11 +45,52 @@ pub struct State {
     pub since_ms: u64,
 }
 
-impl State {
-    /// Whether what is collected now may be kept: on, and from this generation's start.
-    pub fn keeps(&self, at_ms: u64) -> bool {
-        self.on && at_ms >= self.since_ms
+/// Where the turn off is kept on disk ([`veto`]).
+const VETO: &str = "reports-off";
+/// What else of a run is a diagnostic's, deleted with the queue when a consent ends or a state is lost: the run's mark and its
+/// crash record ([`super::ended`]), with what their writes leave beside them.
+pub(crate) const RUN_FILES: &[&str] = &["service-running.json", "service-running.json.tmp", "service-running.json.alive", "service-crash.bin", "service-crash.txt"];
+
+/// The folders turned off in this process ([`revoke`]).
+static REVOKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn revoked(dir: &Path) -> bool {
+    REVOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|d| d == dir)
+}
+
+/// Off in this process at once, whatever the disk does.
+pub fn revoke(dir: &Path) {
+    let mut all = REVOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !all.iter().any(|d| d == dir) {
+        all.push(dir.to_path_buf());
     }
+}
+
+/// The turn off, on disk at once (written and flushed, no lock): every process reads it with the state, and a start finds
+/// it whatever the settings file says.
+pub fn veto(dir: &Path) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)?;
+    let mut file = std::fs::File::create(dir.join(VETO))?;
+    file.write_all(b"off\n")?;
+    file.sync_all()
+}
+
+/// Whether a turn off is kept on disk.
+pub fn vetoed(dir: &Path) -> bool {
+    dir.join(VETO).exists()
+}
+
+/// The person turned it on again and the new consent is written: the turn off goes, on disk and in this process.
+pub(crate) fn lift(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(VETO));
+    REVOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|d| d != dir);
+}
+
+/// The process forgets its turn off (tests: a process that was killed).
+#[cfg(test)]
+pub(crate) fn forget_revocation(dir: &Path) {
+    REVOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|d| d != dir);
 }
 
 /// The queue's lock, within `wait` (`None` when another process holds it longer, or it cannot be made).
@@ -57,36 +107,57 @@ pub fn hold(dir: &Path, wait: Duration) -> Option<File> {
     }
 }
 
-/// The consent now. None written yet (no service applied it): off.
-pub fn state(dir: &Path) -> State {
-    std::fs::read(dir.join(STATE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// The state as written, if it reads and holds a consent.
+fn written(dir: &Path) -> Option<State> {
+    std::fs::read(dir.join(STATE)).ok().and_then(|b| serde_json::from_slice::<State>(&b).ok()).filter(|s| s.generation != 0)
 }
 
-/// The service applies the setting: written at once, the generation changed when `on` changed; turned off, everything waiting
-/// and what was sent is deleted.
+/// The consent now: off when none is written or it does not read, when this process was turned off ([`revoke`]) or a turn off
+/// is kept on disk ([`veto`]).
+pub fn state(dir: &Path) -> State {
+    let state = written(dir).unwrap_or_default();
+    if state.on && (revoked(dir) || vetoed(dir)) {
+        return State { on: false, ..state };
+    }
+    state
+}
+
+/// A new consent's id: random, never 0.
+fn new_id() -> u128 {
+    uuid::Uuid::new_v4().as_u128().max(1)
+}
+
+/// The service applies the setting: written at once. A turn on or off, or a state that was missing or did not read, makes a new
+/// consent (a new random id) and deletes everything of before: what waits, what was sent, the crash records, the run's mark and
+/// record. A turn off kept on disk or in this process reads as off here: only [`lift`] after this ends it.
 pub fn apply(dir: &Path, on: bool, told: bool, now_ms: u64) -> std::io::Result<State> {
     let _held = hold(dir, Duration::from_secs(2)).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WouldBlock))?;
+    let read = written(dir);
     let before = state(dir);
-    let exists = dir.join(STATE).exists();
     let mut next = State { told, ..before };
-    if before.on != on || !exists {
-        next = State { generation: before.generation + 1, on, told, since_ms: now_ms };
+    if read.is_none() || before.on != on {
+        next = State { generation: new_id(), on, told, since_ms: now_ms };
+        forget(dir);
     }
     if !on {
         forget(dir);
     }
-    if next != before || !exists {
+    if Some(next) != read {
         crate::write_atomic(&dir.join(STATE), &serde_json::to_vec(&next)?)?;
     }
     Ok(next)
 }
 
-/// Everything waiting, every crash record and what was sent: gone (under [`hold`]).
+/// Everything waiting, every crash record, what was sent and what a run left: gone (under [`hold`]). The record of a run that is
+/// still mapped stays until it lets it go ([`super::ended::disarm`]).
 fn forget(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(FILE));
     let _ = std::fs::remove_file(dir.join(SENT));
     for path in crash_records(dir) {
         let _ = std::fs::remove_file(path);
+    }
+    for name in RUN_FILES {
+        let _ = std::fs::remove_file(dir.join(name));
     }
 }
 
@@ -142,6 +213,17 @@ pub fn crash_records(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default();
     found.sort();
     found
+}
+
+/// Writes a crash record collected under consent `generation`, only while that consent holds: under the queue's lock if it is
+/// free at once (a turn off holding it is never waited for: the record is dropped), never read or rewriting the queue.
+pub fn write_crash_under(dir: &Path, generation: u128, bytes: &[u8]) -> std::io::Result<bool> {
+    let Some(_held) = hold(dir, Duration::ZERO) else { return Ok(false) };
+    let now = state(dir);
+    if !now.on || now.generation != generation {
+        return Ok(false);
+    }
+    write_crash(dir, bytes).map(|()| true)
 }
 
 /// Writes a crash record of its own, without the lock or the queue (a panicking thread).

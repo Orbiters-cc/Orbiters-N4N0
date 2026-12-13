@@ -14,8 +14,50 @@ use std::time::Duration;
 pub enum AudioSource {
     /// A capture endpoint by id; `None` is the system's default microphone.
     Mic(Option<String>),
-    /// What a process and its children play.
+    /// What a process and its children play, through the Windows process-loopback virtual device.
     Process(u32),
+    /// Loopback of Windows' default audio output device (fallback when per-process loopback is unavailable on this OS).
+    SystemLoopback,
+}
+
+/// Marker error attached when Windows reports that per-process WASAPI loopback is unsupported on this OS version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessLoopbackUnsupported {
+    build: u32,
+}
+
+impl std::fmt::Display for ProcessLoopbackUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "process audio loopback unavailable on Windows build {}", self.build) // i18n: not shown (internal error marker)
+    }
+}
+
+impl std::error::Error for ProcessLoopbackUnsupported {}
+
+/// Whether an error from capturing [`AudioSource::Process`] means this Windows version does not support
+/// per-process WASAPI loopback (as opposed to a transient or device error).
+pub fn is_process_loopback_unsupported(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| cause.is::<ProcessLoopbackUnsupported>())
+}
+
+/// OBS supports process loopback from Windows 10 version 2004 (19041), including
+/// client builds earlier than Microsoft's documented minimum of 20348. Try the virtual
+/// device first. An ambiguous argument or interface error on a supported build does
+/// not authorize recording the other processes on the default output.
+#[cfg(any(windows, test))]
+fn unsupported_activation(build: Option<u32>, hr: u32) -> Option<ProcessLoopbackUnsupported> {
+    let build = build?;
+    const E_NOTIMPL: u32 = 0x80004001;
+    const ERROR_NOT_SUPPORTED: u32 = 0x80070032;
+    const E_INVALIDARG: u32 = 0x80070057;
+    const E_NOINTERFACE: u32 = 0x80004002;
+    const ERROR_FILE_NOT_FOUND: u32 = 0x80070002;
+    let unsupported = match hr {
+        E_NOTIMPL | ERROR_NOT_SUPPORTED => build < 20348,
+        E_INVALIDARG | E_NOINTERFACE | ERROR_FILE_NOT_FOUND => build < 19041,
+        _ => false,
+    };
+    unsupported.then_some(ProcessLoopbackUnsupported { build })
 }
 
 /// A capture device, for the settings.
@@ -189,6 +231,13 @@ mod imp {
     }
 
     unsafe fn process_loopback(pid: u32) -> anyhow::Result<IAudioClient> {
+        let activation_error = |error: windows::core::Error| -> anyhow::Error {
+            let build = orbiters_core::diagnostics::send::windows_version().map(|(_, _, build)| build);
+            match super::unsupported_activation(build, error.code().0 as u32) {
+                Some(unsupported) => unsupported.into(),
+                None => error.into(),
+            }
+        };
         unsafe {
             let params = AUDIOCLIENT_ACTIVATION_PARAMS {
                 ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
@@ -208,12 +257,12 @@ mod imp {
             }
             let (tx, rx) = mpsc::sync_channel(1);
             let handler: IActivateAudioInterfaceCompletionHandler = Activated(tx).into();
-            let operation = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*variant), &handler)?;
+            let operation = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*variant), &handler).map_err(activation_error)?;
             rx.recv_timeout(Duration::from_secs(5)).map_err(|_| anyhow::anyhow!("{}", orbiters_i18n::tr("process loopback did not activate")))?;
             let mut result = HRESULT(0);
             let mut unknown = None;
             operation.GetActivateResult(&mut result, &mut unknown)?;
-            result.ok()?;
+            result.ok().map_err(activation_error)?;
             Ok(unknown.ok_or_else(|| anyhow::anyhow!("{}", orbiters_i18n::tr("no audio client")))?.cast()?)
         }
     }
@@ -251,7 +300,12 @@ mod imp {
         mut packet: impl FnMut(&Packet<'_>) -> anyhow::Result<()>,
     ) -> anyhow::Result<(String, Ended)> {
         unsafe {
+            struct Apartment;
+            impl Drop for Apartment {
+                fn drop(&mut self) { unsafe { windows::Win32::System::Com::CoUninitialize() } }
+            }
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            let _apartment = Apartment;
             // The default microphone, followed: its enumerator and the id it had when opened.
             let mut follow: Option<(IMMDeviceEnumerator, Option<String>)> = None;
             let (client, name, rate, channels, loopback) = match source {
@@ -273,6 +327,13 @@ mod imp {
                     (client, name, options.rate.unwrap_or(own), 1u16, false)
                 }
                 AudioSource::Process(pid) => (process_loopback(*pid)?, orbiters_i18n::tr!("VRChat (process {pid})", pid = pid), options.rate.unwrap_or(48_000), 2u16, true),
+                AudioSource::SystemLoopback => {
+                    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                    let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                    let name = friendly_name(&device).unwrap_or_else(|| orbiters_i18n::tr("System audio").into());
+                    let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+                    (client, name, options.rate.unwrap_or(48_000), 2u16, true)
+                }
             };
             let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
                 | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
@@ -581,6 +642,21 @@ mod tests {
     fn the_default_options_are_what_capture_always_did() {
         let o = Options::default();
         assert_eq!((o.rate, o.buffer, o.pro_audio, o.follow_default), (None, Duration::from_millis(100), false, false));
+    }
+
+    #[test]
+    fn process_loopback_unsupported_detection_distinguishes_os_errors() {
+        let old = anyhow::Error::new(unsupported_activation(Some(18363), 0x80070057).unwrap());
+        assert!(is_process_loopback_unsupported(&old.context("activate")));
+        assert!(unsupported_activation(Some(19041), 0x80004001).is_some());
+        for build in [Some(19041), Some(19045), Some(20348), Some(26100), None] {
+            assert!(unsupported_activation(build, 0x80070057).is_none());
+        }
+        for build in [Some(18363), Some(19045), Some(26100), None] {
+            assert!(unsupported_activation(build, 0x88890004).is_none()); // device invalidated
+            assert!(unsupported_activation(build, 0x80070005).is_none()); // access denied
+        }
+        assert!(!is_process_loopback_unsupported(&anyhow::anyhow!("device unplugged")));
     }
 
     #[cfg(windows)]

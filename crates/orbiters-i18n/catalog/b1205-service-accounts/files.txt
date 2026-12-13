@@ -1,0 +1,5 @@
+# VRChat service accounts (batch 1205): Orbiters' and Furality's accounts listed last, under Offline, and the copy menu
+# (link, name, ID) of users, worlds and instances.
+crates/orbiters-core/src/service_accounts.rs
+crates/orbiters-desktop/src/controller/service_accounts.rs
+crates/orbiters-desktop/src/pages/copy_menu.rs

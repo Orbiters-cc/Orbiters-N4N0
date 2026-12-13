@@ -288,7 +288,7 @@ impl Windows {
             Layer::With(id) if self.looked.is_none_or(|t| now.duration_since(t) >= ORDER_EVERY) => {
                 self.looked = Some(now);
                 let ours: Vec<u32> = self.shown().iter().filter_map(|w| u32::try_from(w.number()).ok()).collect();
-                crate::bridge::mac::on_screen().is_some_and(|list| !panel::holds(&list.iter().map(|w| (w.id, w.layer)).collect::<Vec<_>>(), id, &ours))
+                orbiters_core::mac_windows::on_screen().is_some_and(|list| !panel::holds(&list.iter().map(|w| (w.id, w.layer)).collect::<Vec<_>>(), id, &ours))
             }
             _ => false,
         };
@@ -703,12 +703,15 @@ impl Desk {
         // (scroll events this turn that nothing takes: no game window of VRChat's, until one is found)
         self.drop_why = Dropped::NoGame;
         let snap = self.backend.view();
+        // How the sheets are drawn (Optimized, Best look), each turn: with the game behind another window too, where nothing else follows the settings
+        // and the parts of closed menus are let go of on the keep time of the look chosen now (R5).
+        super::ground::follow_settings(&snap.settings);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         self.backend.shown(self.settling.turn(snap.n4n0.account_epoch, now), orbiters_n4n0::Surface::Overlay);
         let in_front = self.front(now);
         let front = self.finder.server().is_some_and(|s| in_front == Some(s));
         let holding = self.hold.held();
-        let keys = if front {
+        let keys = if front && !self.panels.typing() {
             self.keys.turn(&*self.source, now)
         } else {
             self.keys.away(&*self.source);
@@ -739,7 +742,7 @@ impl Desk {
         let allowed_every = if keys.menu.is_some() { ALLOWED_AT_A_KEY } else { ALLOWED_EVERY };
         if front && self.allowed.1.is_none_or(|t| now.duration_since(t) >= allowed_every) {
             let was = self.allowed.0;
-            self.allowed = (!self.refused && crate::bridge::mac::screen_recording() != Some(false), Some(now));
+            self.allowed = (!self.refused && orbiters_core::mac_windows::screen_recording() != Some(false), Some(now));
             if was != self.allowed.0 {
                 super::super::vr_log::line(&format!("desk: Screen Recording allowed {}", self.allowed.0)); // i18n: not shown (a log's line)
             }
@@ -874,9 +877,10 @@ impl Desk {
             places.retain(|p| snap.launcher.camera || !p.zone.needs_the_camera_s_frames());
             places
         });
-        self.panels.takeover_place = zones::place(Zone::Takeover, size);
-        self.panels.back_place = zones::place(Zone::SheetBack, size);
+        // The page at its size chosen in Settings (batch 1202 round 3).
+        (self.panels.takeover_place, self.panels.back_place) = zones::sheet_places(size, snap.settings.orbit.page_size(true));
         self.panels.hint_place = zones::place(Zone::SheetHint, size);
+        self.panels.set_peek_client(Some(size));
         self.panels.set_open(open, places, &snap);
         self.panels.serve_menu(&snap);
         self.panels.serve_assistant(&snap);
@@ -949,7 +953,7 @@ impl Desk {
                 Heard::Key { code, down, command, control, modifiers } => self.key(code, down, command, control, modifiers),
             }
         }
-        if let Some(cell) = self.keys.digit(&*self.source, front && open == Some(Around::Wheel) && !self.panels.sheet_open()) {
+        if let Some(cell) = self.keys.digit(&*self.source, front && open == Some(Around::Wheel) && !self.panels.sheet_open() && !self.panels.typing()) {
             if self.panels.press_cell(cell, &snap).clicked {
                 self.clicks.play();
             }
@@ -1170,6 +1174,11 @@ impl Desk {
         self.meter.turn(began.elapsed());
         if let Some(turns) = self.meter.take(Instant::now()) {
             self.backend.perf_turns(turns);
+        }
+        // The N4N0 page's Live view: this loop's last second, only while it shows.
+        let backend = &self.backend;
+        if let Some(live) = self.meter.take_live(Instant::now(), || backend.view().footprint.live) {
+            self.backend.perf_live(live);
         }
         Next::Wait(wait.saturating_sub(began.elapsed()))
     }

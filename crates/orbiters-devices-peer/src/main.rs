@@ -250,7 +250,11 @@ impl Transport for Http {
 }
 
 fn http(server: &str, token: &str) -> Http {
+    // The token file is the one given for this server (`--server`): that is the credential's origin, and the client
+    // refuses to send it anywhere else, as every client of the app does (`orbiters_core::origin`).
+    orbiters_core::origin::issued(token, server);
     let config = ureq::Agent::config_builder()
+        .middleware(orbiters_core::origin::guard)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(20)))
         .user_agent(format!("orbiters-devices-peer/{} (test device)", orbiters_version::get()))

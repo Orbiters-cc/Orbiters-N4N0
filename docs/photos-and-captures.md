@@ -509,3 +509,31 @@ rendered and inspected at widths 1280 and 900 after `cargo build -p orbiters-des
 also passes with an extra archive folder.
 Native-picker interaction and physical drive reconnection remain unverified. These changes are local; the lead owns
 commits, release builds and publication.
+
+## Sharing a 3D picture right after it is taken (batch 2026-12-01 B, round 2)
+
+Enzo: "When taking a world 3D picture, it would be nice if there was a button appearing right after the picture is taken to share it
+publicly or with friends." The service offers each 3D picture for sharing once it is saved (`controller/explorer.rs`, `Offer`), for
+three minutes, longer while it is pointed at or a share runs. With VRChat's camera open (and its tools on), the camera's share row has
+it, as before. Otherwise the card of `overlay/offer_card.rs` does, where the world notice shows: the band before the eyes in a headset,
+the bottom right corner of VRChat's window in desktop mode, never over a menu. It says where the picture stands (saved, its 3D view
+being made and how far, ready), **Share with friends…** (N4N0's menu on its friends in a headset, the window's share dialog on a
+screen) and **Share publicly** (the same job and first time's question as beside the camera; the line under it says what it means),
+and its cross. A share pressed before the 3D view is made waits for it, says "Shares when ready", and its button calls it off
+(`Command::ShareCancel`: only while it waits; an upload begun goes on). VRChat's camera closing no longer takes the offer away.
+
+"Share 3D capture" under the Quick Menu's tiles is one compact row since then (42 units tall, it was 102): its thumbnail, its words
+(the press), its cross (`Command::ShareHereDismiss`: not offered again for that capture in this run); the first time's question is
+Cancel and Yes in the same row, its meaning in the wing's caption.
+
+## Said on arrival, never during a load (batch 2026-12-01 B, round 3)
+
+Enzo: "I got a 'No 3D picture yet' popup before the world even finished to load. Wait for the user to arrive in the world to show
+that." "No 3D picture of this world yet" counted 25 s from VRChat's `Joining wrld_…` line, which a long load outlasts. It now follows
+the join through the launcher's reader of that VRChat's own log (`vrchat_log::Travels`, batch 1202: `Finished entering world.` /
+the local `PlayerAPI`), `explorer::join_now` and `explorer::arrival`: the world is asked about at the join (by its id, nothing shown),
+and the notice may come only `SETTLE` = **2 s after the arrival**, and its 12 s start when it is made. A new join (another world,
+another instance, the same one rejoined) cancels what was pending and takes a shown notice away; leaving the room for a load takes the
+arrival back. Where that log is not read, VRChat's main log's arrival counts, else **45 s** after the join (`UNREAD_ARRIVAL`), never at
+once. A world told once is not told again (as before, kept per account). "Share 3D capture" under the Quick Menu and the card of a
+3D picture just taken follow the same rule: nothing world-triggered shows while VRChat loads (`explorer::loading`).

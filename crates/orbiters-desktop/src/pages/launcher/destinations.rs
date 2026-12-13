@@ -224,6 +224,11 @@ impl HistoryView {
     fn keep(&self, file: &std::path::Path) {
         if let Ok(bytes) = serde_json::to_vec(self) {
             if std::fs::read(file).ok().as_deref() != Some(&bytes) {
+                // On a first start the cache folder may not be there yet (production, 2026-12-02: "a file could not be
+                // written: NotFound (os 3)" a minute after an install).
+                if let Some(folder) = file.parent() {
+                    std::fs::create_dir_all(folder).or_log("a folder could not be made");
+                }
                 orbiters_core::write_atomic(file, &bytes).or_log("a file could not be written");
             }
         }
@@ -1221,6 +1226,31 @@ fn kind_of(state: &State, card: &Suggestion, can_create: bool) -> CreateAccess {
     kind_for(state, &card.world_id, can_create)
 }
 
+/// What the main button says while VRChat already runs on the chosen profile, for a place chosen in Where (owner's decision,
+/// 2026-12-03: Where is useful in game). A public place: its link into the game ("Join there"); any other: made if new, then the
+/// account's invite to itself ("Invite me there"). Nothing for VRChat's own home, or with Where not shown.
+pub fn in_game_label(state: &State) -> Option<&'static str> {
+    use orbiters_core::vrchat_launch::is_public_instance;
+    if !state.places.showing {
+        return None;
+    }
+    let public = match state.places.desk.selection().destination() {
+        Destination::Home => return None,
+        Destination::Card { key, .. } => {
+            let card = state.places.cards.iter().find(|c| c.key == *key)?;
+            match &card.go {
+                Go::Instance(place) | Go::Held(place) => is_public_instance(&place.instance_id),
+                Go::New => kind_for(state, &card.world_id, true) == CreateAccess::Public,
+                Go::Invite { .. } => false,
+                Go::Home | Go::EventWaiting => return None,
+            }
+        }
+        Destination::Instance { visit, .. } => is_public_instance(&visit.instance),
+        Destination::NewOf { visit, .. } => kind_for(state, &visit.world_id, true) == CreateAccess::Public,
+    };
+    Some(if public { tr("Join there") } else { tr("Invite me there") })
+}
+
 /// [`kind_of`] for a world (the previous instances' rows choose it too, for the same card).
 pub(super) fn kind_for(state: &State, world: &str, can_create: bool) -> CreateAccess {
     if !can_create {
@@ -1352,9 +1382,11 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
     } else if hover > 0.01 {
         paint::stroke_squircle(&p, rect, theme::squircle(RADIUS), egui::Stroke::new(1.0, theme::white(0.08 * hover)));
     }
-    if widgets::pressed_fresh(&resp) {
+    if widgets::pressed_fresh(&resp) && !popup::any_open(&ctx) {
         choose(state, cx, card);
     }
+    // A right press copies the instance's invite link (the world's, for a new one), its name or its ID (batch 1205).
+    crate::pages::copy_menu::context(ui, &resp, ("where-card", card.key.as_str()), &copy_target(card));
     let tip = match &card.reason {
         Reason::Invite { message, from } if !message.trim().is_empty() => format!("{from}: “{}”", message.trim()),
         Reason::Frequent { visits } => orbiters_i18n::tr_n("Visited once in the last 60 days", "Visited {count} times in the last 60 days", *visits as u64),
@@ -1363,6 +1395,15 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
         _ => card.name.clone(),
     };
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+}
+
+/// What a card's menu copies: the instance it goes to, else its world (nothing for Home).
+fn copy_target(card: &Suggestion) -> crate::pages::copy_menu::Target {
+    use crate::pages::copy_menu::Target;
+    match &card.go {
+        Go::Instance(place) | Go::Held(place) | Go::Invite { place, .. } if !place.instance_id.is_empty() => Target::instance(&place.world_id, &place.instance_id, &card.name),
+        _ => Target::world(&card.world_id, &card.name),
+    }
 }
 
 /// The kind of a new instance on its card's picture: a pill whose list chooses among VRChat's kinds. Where VRChat cannot
@@ -1734,10 +1775,17 @@ fn make(ctl: &dyn crate::backend::Backend, scope: Scope, world: &str, name: &str
 }
 
 fn world_error(e: &WorldError) -> String {
+    use orbiters_core::vrchat_api::Error;
     match e {
         WorldError::AccountChanged => tr("Your VRChat account changed: try again.").into(),
-        WorldError::SignInRequired => tr("Sign in to VRChat in Orbiters to go there.").into(),
+        WorldError::SignInRequired => tr("Sign in to VRChat in Settings to make this instance, or choose a Public one.").into(),
         WorldError::InvalidWorld => tr("VRChat does not know this world.").into(),
+        // What VRChat answers a creation it refuses (batch 1202): a world it does not show, or not on this platform; a kind of
+        // instance the account may not make (a group's without the permission); the rest in its own words.
+        WorldError::Api(Error::NotFound | Error::Refused(404, _)) => tr("VRChat does not show this world to your account, or it is not available on your platform.").into(),
+        WorldError::Api(Error::Refused(403, said)) if said.is_empty() => tr("VRChat does not let your account make this kind of instance here.").into(),
+        WorldError::Api(Error::Refused(403, said)) => orbiters_i18n::tr!("VRChat does not let your account make this kind of instance here ({reason}).", reason = said),
+        WorldError::Api(Error::Unauthorized) => tr("Your VRChat session ended: sign in to VRChat again in Settings, or choose a Public one.").into(),
         WorldError::Api(e) => e.to_string(),
         _ => tr("VRChat answered something unexpected.").into(),
     }
@@ -1750,6 +1798,18 @@ mod tests {
 
     const NOW: i64 = 1_795_000_000;
     const ME: &str = "usr_00000000-0000-4000-8000-0000000000ff";
+
+    /// Production, 2026-12-02: on a first start Where's last view was written before the cache folder existed, and failed.
+    #[test]
+    fn the_view_is_kept_where_no_folder_was_yet() {
+        let root = std::env::temp_dir().join(format!("orbiters-where-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("cache").join("where.json");
+        let view = HistoryView { frequent: Vec::new(), last: None };
+        view.keep(&file);
+        assert_eq!(HistoryView::before(&file), Some(view));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn world(n: u32) -> String {
         format!("wrld_00000000-0000-4000-8000-{n:012}")
@@ -1765,6 +1825,7 @@ mod tests {
             place: orbiters_core::launcher_feed::place(&format!("{}:777~friends(usr_00000000-0000-4000-8000-000000000001)~region(jp)", world(n)), "Chill House"),
             message: String::new(),
             received_at,
+            photo: None,
         }
     }
 

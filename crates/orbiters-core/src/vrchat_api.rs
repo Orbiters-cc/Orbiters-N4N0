@@ -13,11 +13,13 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 mod avatars;
+mod builds;
 mod favorites;
 mod groups;
 mod social;
+pub use builds::{windows_build, BuildDownload, OwnBuild, BUILD_MAX};
 pub use favorites::{WorldFavorite, WORLD_GROUP_MOST};
-pub use groups::{art_body, EVENTS_PAGE as GROUP_EVENTS_PAGE, file_md5 as group_file_md5, post_create_body, role_create_body, role_update_body, Failure as GroupFailure, Refusal as GroupRefusal, FileDetail as GroupFile, Inventory as GroupInventory, Members, Posts, PAGE as GROUP_PAGE, UPLOAD_MAX as GROUP_UPLOAD_MAX};
+pub use groups::{art_body, EVENTS_PAGE as GROUP_EVENTS_PAGE, file_md5 as group_file_md5, post_create_body, role_create_body, role_update_body, Failure as GroupFailure, Refusal as GroupRefusal, FileDetail as GroupFile, GroupInstance, Inventory as GroupInventory, Members, Posts, PAGE as GROUP_PAGE, UPLOAD_MAX as GROUP_UPLOAD_MAX};
 pub use social::{boop_body, choose_slot, invite_body, own_profile_body, own_status_body, MessageKind, SavedMessage, Slot, SLOTS as MESSAGE_SLOTS};
 
 const BASE: &str = "https://api.vrchat.cloud/api/1";
@@ -348,7 +350,7 @@ const ROUTE_WORDS: &[&str] = &[
     "message", "messages", "worlds", "world", "avatars", "avatar", "select", "instances", "instance", "favorites", "favorite", "groups",
     "group", "members", "member", "posts", "roles", "events", "calendar", "file", "files", "image", "images", "inventory", "prints",
     "twofactorauth", "totp", "otp", "emailotp", "verify", "logout", "boop", "feedback", "playermoderations", "short", "online", "recent",
-    "active", "search", "config", "health", "visits", "token", "feature", "permissions", "props", "items",
+    "active", "search", "config", "health", "visits", "token", "feature", "permissions", "props", "items", "device", "code",
 ];
 
 /// A device whose VRChat account's events another of the member's devices holds asks that one for a turn before each call of
@@ -677,6 +679,12 @@ fn instance_details(v: &serde_json::Value, world: &str, id: Option<&str>) -> Res
         occupants, capacity, friends, full, closed, can_join: !full && !closed && access != InstanceAccess::Unknown })
 }
 
+/// An instance's short name in VRChat's answer: `shortName`, else `secureName`, letters and digits only.
+fn short_name_of(v: &serde_json::Value) -> Option<String> {
+    let valid = |key: &str| v[key].as_str().filter(|s| crate::vrchat_launch::is_short_name(s)).map(str::to_owned);
+    valid("shortName").or_else(|| valid("secureName"))
+}
+
 fn instance_body(world: &str, owner: &str, access: CreateAccess, region: InstanceRegion) -> serde_json::Value {
     let kind = match access { CreateAccess::Public => "public", CreateAccess::FriendsPlus => "hidden", CreateAccess::Friends => "friends", _ => "private" };
     let mut body = serde_json::json!({"worldId": world, "type": kind, "region": region, "canRequestInvite": access == CreateAccess::InvitePlus});
@@ -890,7 +898,7 @@ fn parse_world_list(body: &[u8]) -> Result<(Vec<crate::maps::FoundWorld>, bool)>
                 performance: None,
                 world_id: id,
             };
-            Some(crate::maps::FoundWorld { world, occupants: whole(v, "occupants").map(|n| n.min(u32::MAX as u64) as u32), pictures: 0, preview: false })
+            Some(crate::maps::FoundWorld { world, occupants: whole(v, "occupants").map(|n| n.min(u32::MAX as u64) as u32), pictures: 0, preview: false, vrc_search: None })
         })
         .take(crate::maps::FOUND_PAGE)
         .collect();
@@ -917,8 +925,13 @@ struct Request {
     body: Option<String>,
     /// Bytes for a storage address VRChat handed out: sent alone, with their type and MD5 and no cookie.
     upload: Option<Upload>,
+    /// Asked as it is handed to the network, when it changes something.
+    handoff: Option<crate::handoff::Handoff>,
     /// A `multipart/form-data` body (`/file/image`), sent with the session's cookie.
     form: Option<Form>,
+    /// When whoever asked stops waiting (the operation's deadline): the connection, the answer and its body are given up
+    /// then, never left running past it on the client's lock (Astra 1214 SOC-04).
+    deadline: Option<Instant>,
 }
 /// What lets one write out: asked once, when its request is made and about to be handed to the network, with nothing left to
 /// wait for; what it gives is held until VRChat answered (or the connection ended). `None`: it does not go (verify4 F13).
@@ -930,6 +943,8 @@ impl<T> Held for T {}
 /// A form of text fields and one file, as `POST /file/image` takes it.
 struct Form {
     fields: Vec<(&'static str, String)>,
+    /// The file's field: `file` for `/file/image`, `image` for a photo invite.
+    file_field: &'static str,
     file_name: &'static str,
     mime: &'static str,
     bytes: Vec<u8>,
@@ -949,7 +964,7 @@ impl Form {
         for (name, value) in &self.fields {
             body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
         }
-        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n", self.file_name, self.mime).as_bytes());
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n", self.file_field, self.file_name, self.mime).as_bytes());
         body.extend_from_slice(&self.bytes);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
         (boundary, body)
@@ -1043,16 +1058,52 @@ const PAGE: usize = 100;
 
 trait Transport: Send + Sync {
     fn send(&self, request: Request) -> Result<Response>;
+    /// A large file at `url` written into `to` as it comes, with no cookie and no redirect (an own avatar's build).
+    fn download(&self, _url: &str, _to: &mut dyn std::io::Write, _max: u64, _progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
+        Err(Error::Unavailable)
+    }
 }
 struct Http(ureq::Agent);
+/// An API answer's own longest wait (the agent's), shortened to what is left of a request's deadline.
+const ANSWER_MOST: Duration = Duration::from_secs(30);
 impl Transport for Http {
     fn send(&self, r: Request) -> Result<Response> {
+        let deadline = r.deadline;
+        // No deadline: the agent's own limits, as before.
+        let budget = match deadline {
+            Some(d) => {
+                let left = d.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(Error::DeadlineExceeded);
+                }
+                Some(left.min(ANSWER_MOST))
+            }
+            None => None,
+        };
+        // Past the asker's deadline, whatever went wrong (a timeout, a body cut short) is that deadline.
+        self.send_within(r, budget).map_err(|e| if deadline.is_some_and(|d| Instant::now() >= d) && matches!(e, Error::Unavailable | Error::InvalidResponse) { Error::DeadlineExceeded } else { e })
+    }
+    fn download(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
+        self.download_to(url, to, max, progress)
+    }
+}
+impl Http {
+    /// [`Transport::send`] with at most `budget` for the connection, the answer and its body together (`None`: the agent's).
+    fn send_within(&self, r: Request, budget: Option<Duration>) -> Result<Response> {
+        let own = self.0.config().timeouts().global;
+        let within = match (budget, own) {
+            (Some(b), Some(o)) => Some(b.min(o)),
+            (b, o) => b.or(o),
+        };
         // Redirects are handled explicitly below; neither Basic auth nor cookies follow an untrusted redirect.
         if let Some(form) = r.form {
             let (boundary, body) = form.encode();
             let response = self
                 .0
                 .post(&r.url)
+                .config()
+                .timeout_global(within)
+                .build()
                 .header("Cookie", &r.cookie)
                 .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
                 .send(&body[..])
@@ -1061,7 +1112,7 @@ impl Transport for Http {
         }
         let response = match (r.method, r.upload) {
             ("GET", _) => {
-                let mut q = self.0.get(&r.url);
+                let mut q = self.0.get(&r.url).config().timeout_global(within).build();
                 if !r.cookie.is_empty() {
                     q = q.header("Cookie", &r.cookie);
                 }
@@ -1070,7 +1121,17 @@ impl Transport for Http {
                 }
                 q.call()
             }
-            ("POST", _) => self.0.post(&r.url).header("Cookie", &r.cookie).header("Content-Type", "application/json").send(r.body.unwrap_or_default()),
+            ("POST", _) => {
+                let mut post = self.0.post(&r.url).config().timeout_global(within).build().header("Content-Type", "application/json");
+                if !r.cookie.is_empty() {
+                    post = post.header("Cookie", &r.cookie);
+                }
+                let body = r.body.unwrap_or_default().into_bytes();
+                match r.handoff {
+                    Some(handoff) => post.header("Content-Length", &body.len().to_string()).send(ureq::SendBody::from_owned_reader(handoff.body(std::io::Cursor::new(body)))),
+                    None => post.send(body),
+                }
+            }
             // A picture can take longer than an API answer on a slow connection.
             ("PUT", Some(u)) => self
                 .0
@@ -1082,17 +1143,18 @@ impl Transport for Http {
                 .header("Content-MD5", &u.md5)
                 .send(&u.bytes[..]),
             ("PUT", None) => match r.body {
-                Some(body) => self.0.put(&r.url).header("Cookie", &r.cookie).header("Content-Type", "application/json").send(body),
-                None => self.0.put(&r.url).header("Cookie", &r.cookie).send_empty(),
+                Some(body) => self.0.put(&r.url).config().timeout_global(within).build().header("Cookie", &r.cookie).header("Content-Type", "application/json").send(body),
+                None => self.0.put(&r.url).config().timeout_global(within).build().header("Cookie", &r.cookie).send_empty(),
             },
-            ("DELETE", _) => self.0.delete(&r.url).header("Cookie", &r.cookie).call(),
+            ("DELETE", _) => self.0.delete(&r.url).config().timeout_global(within).build().header("Cookie", &r.cookie).call(),
             _ => return Err(Error::InvalidResponse),
         }
         .map_err(|_| Error::Unavailable)?;
         Self::answer(response)
     }
-}
-impl Http {
+    fn download_to(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
+        builds::http_download(&self.0, url, to, max, progress)
+    }
     fn answer(response: ureq::http::Response<ureq::Body>) -> Result<Response> {
         let status = response.status().as_u16();
         let cookies = response.headers().get_all("set-cookie").iter().filter_map(|h| h.to_str().ok().map(str::to_owned)).collect();
@@ -1286,6 +1348,22 @@ impl ClientLock {
         }
     }
 
+    /// [`Self::locked`], given up at `deadline`: a request with a time limit (the window's, Home's) says it could not be
+    /// sent instead of waiting behind another holder past the time its asker waits for an answer (batch 1211).
+    #[track_caller]
+    pub fn locked_until(&self, deadline: Instant) -> Option<std::sync::MutexGuard<'_, Client>> {
+        loop {
+            if let Some(client) = self.try_locked() {
+                return Some(client);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(5)));
+        }
+    }
+
     #[track_caller]
     fn recover<'a>(&self, poisoned: std::sync::PoisonError<std::sync::MutexGuard<'a, Client>>) -> std::sync::MutexGuard<'a, Client> {
         let mut client = poisoned.into_inner();
@@ -1318,6 +1396,7 @@ pub struct Client {
     cookies: Cookies,
     allowed: Arc<Gate>,
     operation: Option<Operation>,
+    handoff: Option<crate::handoff::Handoff>,
     #[cfg(test)]
     pacing_pause: Option<Arc<std::sync::Barrier>>,
     limiter: Arc<Mutex<Limiter>>,
@@ -1357,6 +1436,7 @@ impl Client {
         // Changing Orbiters accounts or refreshing the feature cannot reset the rate limit or a 429 backoff.
         let agent = ureq::Agent::config_builder()
             .tls_config(crate::http_tls())
+            .middleware(crate::origin::guard)
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(10)))
@@ -1369,6 +1449,7 @@ impl Client {
             cookies: Cookies::default(),
             allowed,
             operation: None,
+            handoff: None,
             #[cfg(test)]
             pacing_pause: None,
             limiter: process_limiter(),
@@ -1398,6 +1479,13 @@ impl Client {
         self.operation = Some(operation);
         let result = self.permitted().and_then(|_| work(self));
         self.operation = None;
+        result
+    }
+    /// `work`, each request of it that changes something asked about as it is handed to the network.
+    pub fn with_handoff<T>(&mut self, handoff: crate::handoff::Handoff, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.handoff = Some(handoff);
+        let result = work(self);
+        self.handoff = None;
         result
     }
     fn permitted(&self) -> Result<()> {
@@ -1571,6 +1659,7 @@ impl Client {
             cookies: std::mem::take(&mut self.cookies),
             allowed: gate,
             operation: None,
+            handoff: None,
             #[cfg(test)]
             pacing_pause: None,
             limiter: self.limiter.clone(),
@@ -1622,7 +1711,7 @@ impl Client {
         self.pace("auth")?;
         let cookie = self.cookies.header();
         self.permitted()?;
-        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie, basic: None, body: None, upload: None, form: None })?;
+        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie, basic: None, body: None, upload: None, handoff: None, form: None, deadline: self.operation.map(|o| o.deadline) })?;
         if r.status == 429 {
             return Err(self.back_off(&r));
         }
@@ -1744,7 +1833,16 @@ impl Client {
         let shape_url = url.clone();
         // The groups' own policy (verify-r22 Major 2): an invite or an instance VRChat rate-limits says so, as before.
         let group_write = method != "GET" && family == groups::WRITES;
-        let request = Request { method, url, cookie, basic, body, upload: None, form };
+        let handoff = self.handoff.clone().filter(|_| method != "GET");
+        // Whoever asked may have been told to stop while this waited its turn: asked here, and again as its first byte goes.
+        if let Some(handoff) = &handoff {
+            handoff.at_wire();
+        }
+        if handoff.as_ref().is_some_and(|h| h.now().is_err()) {
+            return Err(Error::Disabled);
+        }
+        let called_off = || handoff.as_ref().is_some_and(|h| h.refused());
+        let request = Request { method, url, cookie, basic, body, upload: None, handoff: handoff.clone(), form, deadline: self.operation.map(|o| o.deadline) };
         // The last thing before it is the network's: nothing is waited for between, and what is given is held meanwhile.
         let held = match leave {
             Some(leave) => Some(leave().ok_or(Error::Disabled)?),
@@ -1752,7 +1850,7 @@ impl Client {
         };
         let sent = self.transport.send(request);
         drop(held);
-        let response = sent.map_err(|e| if unknown { Error::OutcomeUnknown } else { e })?;
+        let response = sent.map_err(|e| if called_off() { Error::Disabled } else if unknown { Error::OutcomeUnknown } else { e })?;
         // Backoff survives a revoked grant. No response data or cookies do. A 429 that came back to a group write that went out
         // proves nothing about what the server did with it: unknown, the back-off kept (verify-r22 Major 2).
         if response.status == 429 {
@@ -1863,6 +1961,36 @@ impl Client {
         (self.origin, self.signed_in_at) = ("sign_in", None);
         let response = self.request("auth", "GET", format!("{BASE}/auth/user"), Some(basic_header(username, password)), None)?;
         self.accept_login(&response.body)
+    }
+    /// Starts VRChat's device authorization (QR code) sign-in flow (`POST /api/1/auth/device/code`).
+    /// Clears the in-memory session without replacing any saved session on disk until sign-in finishes.
+    pub fn start_device_login(&mut self) -> Result<DeviceLogin> {
+        self.permitted()?;
+        self.clear();
+        (self.origin, self.signed_in_at) = ("qr_sign_in", None);
+        let response = self.request("auth", "POST", format!("{BASE}/auth/device/code"), None, Some("{}".into()))?;
+        parse_device_login(&response.body)
+    }
+    /// Polls VRChat for approval of a pending QR code sign-in (`POST /api/1/auth/device/status`).
+    /// On `DeviceStatus::Approved`, VRChat's `Set-Cookie` headers have been absorbed into memory; call [`Self::finish_device_login`].
+    pub fn poll_device_login(&mut self, device_code: &str) -> Result<DeviceStatus> {
+        self.permitted()?;
+        if device_code.is_empty() {
+            return Err(Error::InvalidResponse);
+        }
+        let body = serde_json::json!({ "deviceCode": device_code }).to_string();
+        let response = self.request_accepting("auth", "POST", format!("{BASE}/auth/device/status"), None, Some(body), &[400])?;
+        Ok(parse_device_status(response.status, &response.body))
+    }
+    /// Completes a QR code sign-in after [`DeviceStatus::Approved`]: confirms the account (`GET /api/1/auth/user`),
+    /// saves the encrypted session on disk, or surfaces a two-factor challenge if VRChat asks for one.
+    pub fn finish_device_login(&mut self) -> Result<Login> {
+        self.permitted()?;
+        if self.cookies.auth.is_empty() {
+            return Err(Error::InvalidResponse);
+        }
+        (self.origin, self.signed_in_at) = ("qr_sign_in", None);
+        self.current_login()
     }
     pub fn verify(&mut self, method: TwoFactor, code: &str) -> Result<Login> {
         self.permitted()?;
@@ -1981,7 +2109,7 @@ impl Client {
         // One look, apart from this client's own session (which stays as it is until the given one is taken).
         self.pace("auth")?;
         self.permitted()?;
-        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie: cookies.header(), basic: None, body: None, upload: None, form: None })?;
+        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie: cookies.header(), basic: None, body: None, upload: None, handoff: None, form: None, deadline: self.operation.map(|o| o.deadline) })?;
         if r.status == 429 {
             return Err(self.back_off(&r));
         }
@@ -2049,7 +2177,7 @@ impl Client {
         if cookie.is_empty() {
             return Told::Nothing;
         }
-        let asked = self.pace("auth").and_then(|()| self.transport.send(Request { method: "PUT", url: format!("{BASE}/logout"), cookie, basic: None, body: None, upload: None, form: None }));
+        let asked = self.pace("auth").and_then(|()| self.transport.send(Request { method: "PUT", url: format!("{BASE}/logout"), cookie, basic: None, body: None, upload: None, handoff: None, form: None, deadline: None }));
         match asked {
             Err(e) => Told::Failed(e),
             Ok(r) if r.status == 429 => Told::Failed(self.back_off(&r)),
@@ -2113,21 +2241,35 @@ impl Client {
         let w = self.fetch_world(id)?;
         Ok(if w.thumbnail_image_url.is_empty() { w.image_url } else { w.thumbnail_image_url })
     }
+    /// The author's VRChat user ID of `id` (an avatar or a world) if already in the day-long in-memory cache; never sends a request.
+    pub fn cached_author_of(&self, id: &str) -> Option<String> {
+        let author = match Kind::of(id)? {
+            Kind::Avatar => self.avatars.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)).map(|(_, a)| &a.author_id)?,
+            Kind::World => self.worlds.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)).map(|(_, w)| &w.author_id)?,
+        };
+        (!author.is_empty()).then(|| author.clone())
+    }
+    /// The author's VRChat user ID of `id` (an avatar or a world), from the day-long caches. An ID VRChat does not
+    /// show to the account, or of another kind, returns `Ok(None)`.
+    pub fn author_of(&mut self, id: &str) -> Result<Option<String>> {
+        self.authenticated()?;
+        let author = match Kind::of(id) {
+            Some(Kind::Avatar) => self.avatar(id).map(|a| a.author_id),
+            Some(Kind::World) => self.world(id).map(|w| w.author_id),
+            None => return Ok(None),
+        };
+        match author {
+            Ok(author) => Ok((!author.is_empty()).then_some(author)),
+            Err(Error::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
     /// Whether the signed-in account uploaded `id` (an avatar or a world), from the day-long caches. An ID VRChat does not
     /// show to the account, or of another kind, is not its own.
     pub fn owns(&mut self, id: &str) -> Result<bool> {
         self.authenticated()?;
         let me = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
-        let author = match Kind::of(id) {
-            Some(Kind::Avatar) => self.avatar(id).map(|a| a.author_id),
-            Some(Kind::World) => self.world(id).map(|w| w.author_id),
-            None => return Ok(false),
-        };
-        match author {
-            Ok(author) => Ok(!author.is_empty() && author == me),
-            Err(Error::NotFound) => Ok(false),
-            Err(e) => Err(e),
-        }
+        Ok(self.author_of(id)?.is_some_and(|author| !me.is_empty() && author.eq_ignore_ascii_case(&me)))
     }
     /// The friends, every page; kept five minutes.
     pub fn friends(asks: &mut impl Asks) -> Result<Vec<User>> {
@@ -2269,6 +2411,15 @@ impl Client {
         let reply: serde_json::Value = serde_json::from_slice(&r.body).map_err(|_| Error::InvalidResponse)?;
         created_instance(&reply, world, &owner).ok_or(Error::InvalidResponse)
     }
+    /// The short name of an instance the account may enter (`GET /instances/{world}:{instance}/shortName`): its `shortName`, else
+    /// its `secureName`, as VRCX takes them for the launch link of an instance that is not public. Read only; `None` when VRChat
+    /// gives neither in VRChat's own shape.
+    pub fn instance_short_name(&mut self, world: &str, instance: &str) -> Result<Option<String>> {
+        self.authenticated()?;
+        let r = self.get("instances", &format!("/instances/{}:{}/shortName", path_segment(world), path_segment(instance)))?;
+        let v: serde_json::Value = serde_json::from_slice(&r.body).map_err(|_| Error::InvalidResponse)?;
+        Ok(short_name_of(&v))
+    }
     /// Sends the signed-in account an invite to an exact instance. UI callers must use the service's scoped
     /// listed/created destination validation before reaching this transport operation.
     pub fn invite_self(&mut self, world: &str, instance: &str) -> Result<()> {
@@ -2342,6 +2493,16 @@ impl Client {
         // One part, so no ETags (the signature never has any); the two counters are always zero, in strings.
         let body = serde_json::json!({"maxParts": "0", "nextPartNumber": "0"}).to_string();
         self.request("files", "PUT", format!("{BASE}/file/{}/{version}/{part}/finish", encode(id)), None, Some(body)).map(drop)
+    }
+    /// Deletes the latest unfinished version of file `id` (`DELETE /file/{id}/{version}`).
+    fn delete_file_version(&mut self, id: &str, version: u64) -> Result<()> {
+        self.authenticated()?;
+        self.request("files", "DELETE", format!("{BASE}/file/{}/{version}", encode(id)), None, None).map(drop)
+    }
+    /// Deletes a newly created file container (`DELETE /file/{id}`) when its first upload failed before finishing.
+    fn delete_file(&mut self, id: &str) -> Result<()> {
+        self.authenticated()?;
+        self.request("files", "DELETE", format!("{BASE}/file/{}", encode(id)), None, None).map(drop)
     }
     /// Points the item at its new picture; VRChat's answer must name it.
     fn set_image(&mut self, kind: Kind, id: &str, image_url: &str) -> Result<Replaced> {
@@ -2507,6 +2668,20 @@ fn file_id(url: &str) -> Option<&str> {
     url.split(['/', '?', '#']).find(|s| s.len() > 5 && s.starts_with("file_") && s[5..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
+/// Best-effort cleanup of a newly created file or unfinished file version when an upload fails before saving.
+/// Skipped when the grant was revoked, auth dropped, or VRChat rate-limited us.
+fn cleanup_unfinished(client: &ClientLock, file: &str, version: Option<u64>, created_new: bool, err: &Error) {
+    if matches!(err, Error::Disabled | Error::Unauthorized | Error::RateLimited(_)) {
+        return;
+    }
+    let mut c = client.locked();
+    if created_new {
+        let _ = c.delete_file(file);
+    } else if let Some(v) = version {
+        let _ = c.delete_file_version(file, v);
+    }
+}
+
 /// Replaces the picture of `id`, an avatar or a world the signed-in account uploaded, with `png` (a PNG), the way
 /// VRChat's SDK and VRCX do: a new version of the item's own picture file (or of a new file when it has none that
 /// can take one) gets the picture and its librsync signature, each put to the storage address VRChat hands out for
@@ -2514,9 +2689,9 @@ fn file_id(url: &str) -> Option<&str> {
 /// `https://api.vrchat.cloud/api/1/file/<file>/<version>/file`. `progress` hears each step as it starts.
 ///
 /// The owner is asked again first: anything another account uploaded is refused before a byte is sent. The client
-/// is locked for each VRChat request only, so the uploads and the waits leave it to other requests. Nothing is
-/// retried: a failure leaves at most an unfinished version of the account's own file, which the next attempt does
-/// not reuse.
+/// is locked for each VRChat request only, so the uploads and the waits leave it to other requests. When an upload
+/// fails before saving, the half-created file version (or newly created file) is cleaned up best-effort so the file
+/// stays reusable on the next attempt.
 pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: impl FnMut(Step)) -> Result<Replaced> {
     let kind = Kind::of(id).ok_or(Error::NotFound)?;
     progress(Step::Checking);
@@ -2532,7 +2707,7 @@ pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: im
     progress(Step::Preparing);
     let signature = signature(png);
     let parts = [("file", Part::new(png, "image/png")), ("signature", Part::new(&signature, "application/x-rsync-signature"))];
-    let (file, version) = {
+    let (file, version, created_new) = {
         let mut c = client.locked();
         let existing = match file_id(&item.image_url) {
             Some(f) => match c.file(f) {
@@ -2542,39 +2717,53 @@ pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: im
             },
             None => None,
         };
-        let file = match existing {
-            Some(f) => f,
-            None => c.create_file(&format!("{} - {} - Image", kind.label(), item.name))?.id,
+        let (file, created_new) = match existing {
+            Some(f) => (f, false),
+            None => (c.create_file(&format!("{} - {} - Image", kind.label(), item.name))?.id, true),
         };
-        let version = c.add_version(&file, &parts[0].1, &parts[1].1)?;
-        (file, version)
+        let version = match c.add_version(&file, &parts[0].1, &parts[1].1) {
+            Ok(v) => v,
+            Err(e) => {
+                drop(c);
+                cleanup_unfinished(client, &file, None, created_new, &e);
+                return Err(e);
+            }
+        };
+        (file, version, created_new)
     };
-    for ((name, part), step) in parts.iter().zip([Step::Uploading, Step::Signing]) {
-        progress(step);
-        let url = client.locked().start_part(&file, version, name)?;
-        put_part(client, &url, part)?;
-        client.locked().finish_part(&file, version, name)?;
-    }
-    progress(Step::Processing);
-    let mut attempts = 0;
-    loop {
-        let status = {
-            let mut c = client.locked();
-            let f = c.file(&file)?;
-            f.versions.into_iter().find(|v| v.version == version).map(|v| v.status).unwrap_or_default()
-        };
-        match status.as_str() {
-            "complete" => break,
-            "waiting" | "queued" if attempts < 30 => {}
-            "waiting" | "queued" => return Err(Error::Processing),
-            _ => return Err(Error::InvalidResponse),
+    let uploaded = (|| -> Result<()> {
+        for ((name, part), step) in parts.iter().zip([Step::Uploading, Step::Signing]) {
+            progress(step);
+            let url = client.locked().start_part(&file, version, name)?;
+            put_part(client, &url, part)?;
+            client.locked().finish_part(&file, version, name)?;
         }
-        attempts += 1;
-        // The client stays free meanwhile; a revoked grant ends the wait.
-        for _ in 0..4 {
-            std::thread::sleep(Duration::from_millis(500));
-            client.locked().permitted()?;
+        progress(Step::Processing);
+        let mut attempts = 0;
+        loop {
+            let status = {
+                let mut c = client.locked();
+                let f = c.file(&file)?;
+                f.versions.into_iter().find(|v| v.version == version).map(|v| v.status).unwrap_or_default()
+            };
+            match status.as_str() {
+                "complete" => break,
+                "waiting" | "queued" if attempts < 30 => {}
+                "waiting" | "queued" => return Err(Error::Processing),
+                _ => return Err(Error::InvalidResponse),
+            }
+            attempts += 1;
+            // The client stays free meanwhile; a revoked grant ends the wait.
+            for _ in 0..4 {
+                std::thread::sleep(Duration::from_millis(500));
+                client.locked().permitted()?;
+            }
         }
+        Ok(())
+    })();
+    if let Err(e) = uploaded {
+        cleanup_unfinished(client, &file, Some(version), created_new, &e);
+        return Err(e);
     }
     progress(Step::Saving);
     client.locked().set_image(kind, id, &format!("{BASE}/file/{file}/{version}/file"))
@@ -2592,7 +2781,7 @@ fn put_part(client: &ClientLock, url: &str, part: &Part) -> Result<()> {
         (c.transport.clone(), c.allowed.clone())
     };
     let upload = Upload { mime: part.mime, md5: part.md5.clone(), bytes: part.bytes.to_vec() };
-    let r = transport.send(Request { method: "PUT", url: url.into(), cookie: String::new(), basic: None, body: None, upload: Some(upload), form: None })?;
+    let r = transport.send(Request { method: "PUT", url: url.into(), cookie: String::new(), basic: None, body: None, upload: Some(upload), handoff: None, form: None, deadline: None })?;
     if !gate.allowed() {
         return Err(Error::Disabled);
     }
@@ -2790,7 +2979,7 @@ pub(crate) mod tests {
             Ok(self.answers.lock().unwrap().pop_front().expect("unexpected HTTP request"))
         }
     }
-    fn response(status: u16, body: &str, cookies: &[&str]) -> Response {
+    pub(super) fn response(status: u16, body: &str, cookies: &[&str]) -> Response {
         Response { status, body: body.as_bytes().to_vec(), cookies: cookies.iter().map(|s| s.to_string()).collect(), retry_after: None, location: None }
     }
     fn mock(answers: Vec<Response>) -> (Client, Arc<Mutex<Vec<Request>>>) {
@@ -2895,6 +3084,26 @@ pub(crate) mod tests {
         assert_eq!(made.id, id);
         assert!(made.can_join && !made.closed && !made.full, "{made:?}");
     }
+    /// Batch 1202: the short name of an instance that is not public, for the link into a running VRChat, read as VRCX reads it
+    /// (`GET /instances/{world}:{instance}/shortName`): `shortName`, else `secureName`; nothing outside VRChat's own shape.
+    #[test]
+    fn an_instance_s_short_name_is_read_for_its_link() {
+        let world = "wrld_266523e8-9161-40da-acd0-6bd82e075833";
+        let id = "52503~hidden(usr_test)~region(eu)";
+        for (answer, expected) in [
+            (serde_json::json!({"secureName":"7eavhhng","shortName":"02u7yz8j"}), Some("02u7yz8j")),
+            (serde_json::json!({"secureName":"7eavhhng","shortName":null}), Some("7eavhhng")),
+            (serde_json::json!({"secureName":"7eav&id=wrld_x","shortName":"a b"}), None),
+            (serde_json::json!({}), None),
+        ] {
+            let (mut c, seen) = mock(vec![json(answer)]);
+            assert_eq!(c.instance_short_name(world, id).unwrap().as_deref(), expected);
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].url.ends_with(&format!("/instances/{world}:{}/shortName", path_segment(id))), "{}", calls[0].url);
+            assert!(calls[0].body.is_none(), "a read: nothing is sent");
+        }
+    }
     #[test]
     fn chooser_full_closed_and_unknown_are_not_joinable() {
         for (field,value) in [("full",serde_json::json!(true)),("hardClose",serde_json::json!(true)),("closedAt",serde_json::json!("2026-01-01T00:00:00Z")),("hasCapacityForYou",serde_json::json!(false)),("accessType",serde_json::json!("new-kind"))] {
@@ -2928,6 +3137,58 @@ pub(crate) mod tests {
         assert_eq!(source.personal("usr_test",|| false,|c| c.world_instances("wrld_test")),Err(Error::Disabled));
         assert_eq!(calls.load(Ordering::Relaxed),1,"stale work never reaches HTTP");
         assert_eq!(source.personal("usr_other",|| true,|c| c.world_instances("wrld_test")),Err(Error::Unauthorized));
+    }
+    /// Batch 1211: a personal request with a time limit says it could not be sent when another holder keeps the client
+    /// past that limit, instead of waiting for it with no end (the window gave up after two minutes, saying nothing true);
+    /// once the client is free it goes as before.
+    #[test]
+    fn a_personal_request_gives_up_at_its_deadline_behind_another_holder() {
+        let (c, seen) = mock(vec![json(serde_json::json!({"instances":[]}))]);
+        let lock = Arc::new(ClientLock::new(c));
+        let source = crate::vrchat_source::Source::new(Some(lock.clone()), None, None);
+        let held = lock.locked();
+        let started = Instant::now();
+        let answer = std::thread::scope(|s| {
+            s.spawn(|| source.personal_until("usr_test", || true, Instant::now() + Duration::from_millis(300), |c| c.world_instances("wrld_test"))).join().unwrap()
+        });
+        assert_eq!(answer.map(|_| ()), Err(Error::DeadlineExceeded));
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(seen.lock().unwrap().is_empty(), "nothing was sent");
+        drop(held);
+        assert!(source.personal_until("usr_test", || true, Instant::now() + Duration::from_secs(30), |c| c.world_instances("wrld_test")).is_ok());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+    /// Astra 1214 SOC-04: a request already on the wire is given up at its asker's deadline (a server that takes the
+    /// connection and never answers, or stops halfway through the body), not at the agent's own 30 s, and says "deadline".
+    #[test]
+    fn a_request_on_the_wire_is_given_up_at_its_deadline() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for (i, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                // The first never answers; the second sends its head and half of its body.
+                if i == 1 {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"a\":");
+                }
+                held.push(stream);
+            }
+        });
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(Duration::from_secs(30))).build().new_agent();
+        let http = Http(agent);
+        for _ in 0..2 {
+            let started = Instant::now();
+            let r = Request { method: "GET", url: format!("http://{at}/x"), cookie: String::new(), basic: None, body: None, upload: None, handoff: None, form: None, deadline: Some(Instant::now() + Duration::from_millis(400)) };
+            assert_eq!(http.send(r).map(|_| ()), Err(Error::DeadlineExceeded));
+            assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        }
+        // Past its deadline already: nothing is opened.
+        let r = Request { method: "GET", url: format!("http://{at}/x"), cookie: String::new(), basic: None, body: None, upload: None, handoff: None, form: None, deadline: Some(Instant::now()) };
+        assert_eq!(http.send(r).map(|_| ()), Err(Error::DeadlineExceeded));
     }
 
 
@@ -3174,6 +3435,43 @@ pub(crate) mod tests {
             assert!(seen[1].url.ends_with(&format!("/{}/verify", method.path())));
         }
     }
+    /// b1203 (the sign-in open to every member): the answers only other people's accounts give, recorded. An account without
+    /// two-factor signs in at once; one offering two methods lists both; a wrong code, a wrong password, VRChat's rate limit
+    /// and a refused account (403: locked or suspended) each end as their own error, nothing saved, nothing else sent.
+    #[test]
+    fn sign_in_answers_other_accounts_give() {
+        let (mut c, seen) = mock(vec![response(200, signed_in_body(), &["auth=session; HttpOnly"])]);
+        assert!(matches!(c.sign_in("user", "pass"), Ok(Login::SignedIn(u)) if u.id == "usr_test"), "no two-factor: signed in at once");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        let (mut c, _) = mock(vec![response(200, r#"{"requiresTwoFactorAuth":["totp","otp"]}"#, &["auth=session; HttpOnly"])]);
+        assert_eq!(c.sign_in("user", "pass"), Ok(Login::TwoFactor(vec![TwoFactor::Totp, TwoFactor::Recovery])), "an authenticator and its recovery codes");
+        assert_eq!(c.verify(TwoFactor::Email, "123456"), Err(Error::InvalidResponse), "a method VRChat did not offer is never sent");
+
+        let (mut c, seen) = mock(vec![
+            response(200, r#"{"requiresTwoFactorAuth":["emailOtp"]}"#, &["auth=session; HttpOnly"]),
+            response(200, r#"{"verified":false}"#, &[]),
+            response(400, r#"{"error":{"message":"Invalid 2FA code","status_code":400}}"#, &[]),
+        ]);
+        assert!(matches!(c.sign_in("user", "pass"), Ok(Login::TwoFactor(_))));
+        assert_eq!(c.verify(TwoFactor::Email, "000000"), Err(Error::WrongCode), "a code VRChat says is not verified");
+        assert_eq!(c.verify(TwoFactor::Email, "000000"), Err(Error::WrongCode), "a code VRChat answers 400 to");
+        assert_eq!(seen.lock().unwrap().len(), 3, "the password went once");
+
+        let (mut c, _) = mock(vec![response(401, r#"{"error":{"message":"Invalid Username/Email or Password","status_code":401}}"#, &[])]);
+        assert_eq!(c.sign_in("user", "wrong"), Err(Error::Unauthorized), "the window words it as a password not accepted");
+        assert!(!c.holds_session());
+
+        let (mut c, _) = mock(vec![response(429, r#"{"error":{"message":"Too many requests","status_code":429}}"#, &[])]);
+        assert!(matches!(c.sign_in("user", "pass"), Err(Error::RateLimited(_))));
+
+        // To fix before a public release: VRChat's own words for a refused account are not shown; the person reads that
+        // VRChat "does not show this item" (LINK.md, VRChat sign-in for everyone).
+        let (mut c, _) = mock(vec![response(403, r#"{"error":{"message":"Account suspended","status_code":403}}"#, &[])]);
+        assert_eq!(c.sign_in("user", "pass"), Err(Error::NotFound));
+        assert!(!c.holds_session());
+    }
+
     #[test]
     fn a_damaged_session_file_is_not_read_whole() {
         let dir = std::env::temp_dir().join(format!("orbiters-session-size-{}", uuid::Uuid::new_v4()));
@@ -4132,11 +4430,13 @@ pub(crate) mod tests {
                 serde_json::json!({"id":"file_new","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":0,"status":"complete"},{"version":1,"status":"waiting"}]}),
             ),
             json(serde_json::json!({"url": "https://uploads.example.com/file_new.png"})),
+            // Cleanup of the newly created unfinished file container.
+            response(200, "{}", &[]),
         ]);
         let client = ClientLock::new(c);
         assert_eq!(replace_image(&client, "wrld_a", b"picture", |_| {}), Err(Error::UnsafeUrl));
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 5);
+        assert_eq!(seen.len(), 6);
         assert_eq!(seen[0].url, format!("{BASE}/worlds/wrld_a"));
         assert_eq!((seen[2].method, seen[2].url.as_str()), ("POST", format!("{BASE}/file").as_str()));
         assert_eq!(
@@ -4145,6 +4445,73 @@ pub(crate) mod tests {
         );
         assert_eq!(seen[3].url, format!("{BASE}/file/file_new"));
         assert_eq!(seen[4].url, format!("{BASE}/file/file_new/1/file/start"));
+        assert_eq!((seen[5].method, seen[5].url.as_str()), ("DELETE", format!("{BASE}/file/file_new").as_str()));
+    }
+    #[test]
+    fn an_upload_failure_on_an_existing_file_cleans_up_only_the_unfinished_version() {
+        let (c, seen) = unpaced(vec![
+            json(serde_json::json!({"id":"avtr_a","name":"Mine","authorId":"usr_test","imageUrl":format!("{FILE}/3/file")})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"}]})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"},{"version":4,"status":"waiting"}]})),
+            json(serde_json::json!({ "url": STORAGE })),
+            response(503, "", &[]),
+            response(200, "{}", &[]),
+        ]);
+        let client = ClientLock::new(c);
+        assert_eq!(replace_image(&client, "avtr_a", b"picture", |_| {}), Err(Error::Unavailable));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 6);
+        assert_eq!((seen[5].method, seen[5].url.as_str()), ("DELETE", format!("{FILE}/4").as_str()));
+    }
+    #[test]
+    fn a_signature_or_processing_failure_cleans_up_the_unfinished_file_or_version() {
+        // Signature PUT failure on a newly created file -> DELETE /file/file_new
+        let (c, seen) = unpaced(vec![
+            json(serde_json::json!({"id":"avtr_a","name":"Mine","authorId":"usr_test","imageUrl":""})),
+            json(serde_json::json!({"id":"file_new","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":0,"status":"complete"}]})),
+            json(serde_json::json!({"id":"file_new","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":0,"status":"complete"},{"version":1,"status":"waiting"}]})),
+            json(serde_json::json!({ "url": STORAGE })),
+            response(200, "", &[]),
+            response(200, "{}", &[]),
+            json(serde_json::json!({ "url": STORAGE_SIGNATURE })),
+            response(403, "", &[]),
+            response(200, "{}", &[]),
+        ]);
+        let client = ClientLock::new(c);
+        assert_eq!(replace_image(&client, "avtr_a", b"picture", |_| {}), Err(Error::Upload));
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen.last().unwrap().method, seen.last().unwrap().url.as_str()), ("DELETE", format!("{BASE}/file/file_new").as_str()));
+
+        // Processing failure on an existing file -> DELETE /file/{id}/4
+        let (c2, seen2) = unpaced(vec![
+            json(serde_json::json!({"id":"avtr_a","name":"Mine","authorId":"usr_test","imageUrl":format!("{FILE}/3/file")})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"}]})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"},{"version":4,"status":"waiting"}]})),
+            json(serde_json::json!({ "url": STORAGE })),
+            response(200, "", &[]),
+            response(200, "{}", &[]),
+            json(serde_json::json!({ "url": STORAGE_SIGNATURE })),
+            response(200, "", &[]),
+            response(200, "{}", &[]),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","versions":[{"version":3,"status":"complete"},{"version":4,"status":"error"}]})),
+            response(200, "{}", &[]),
+        ]);
+        let client2 = ClientLock::new(c2);
+        assert_eq!(replace_image(&client2, "avtr_a", b"picture", |_| {}), Err(Error::InvalidResponse));
+        let seen2 = seen2.lock().unwrap();
+        assert_eq!((seen2.last().unwrap().method, seen2.last().unwrap().url.as_str()), ("DELETE", format!("{FILE}/4").as_str()));
+    }
+    #[test]
+    fn cleanup_is_skipped_when_rate_limited_and_after_saving() {
+        let (c, seen) = unpaced(vec![
+            json(serde_json::json!({"id":"avtr_a","name":"Mine","authorId":"usr_test","imageUrl":format!("{FILE}/3/file")})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"}]})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"},{"version":4,"status":"waiting"}]})),
+            Response { status: 429, cookies: vec![], retry_after: Some("10".into()), location: None, body: vec![] },
+        ]);
+        let client = ClientLock::new(c);
+        assert!(matches!(replace_image(&client, "avtr_a", b"picture", |_| {}), Err(Error::RateLimited(_))));
+        assert_eq!(seen.lock().unwrap().len(), 4);
     }
     #[test]
     fn a_revoked_grant_stops_an_upload_at_its_next_step() {
@@ -4244,6 +4611,306 @@ pub(crate) mod tests {
             assert_eq!((s.len(), md5_base64(&s).as_str()), (len, md5), "{n} bytes");
         }
     }
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&raw[..pos]);
+                            for line in head.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    #[test]
+    fn device_qr_login_local_server_happy_path_backoff_and_session_save() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("orbiters-qr-login-happy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join(SESSION_FILE);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen_ua = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (ua_out, paths_out) = (seen_ua.clone(), seen_paths.clone());
+
+        let server = std::thread::spawn(move || {
+            let replies: &[(&str, &str, &[&str])] = &[
+                ("200 OK", r#"{"deviceCode":"dev_secret_99","verificationUrlComplete":"https://vrchat.com/home/device?userCode=ABCD-EFGH","interval":2,"expiresIn":900}"#, &[]),
+                ("400 Bad Request", r#"{"error":{"message":"authorization_pending","status_code":400}}"#, &[]),
+                ("400 Bad Request", r#"{"error":{"message":"slow_down","status_code":400}}"#, &[]),
+                ("429 Too Many Requests", r#"{"error":{"message":"Too many requests","status_code":429}}"#, &["Retry-After: 1"]),
+                ("200 OK", r#"{"user":{"id":"usr_qr_1","displayName":"QrPlayer"}}"#, &["Set-Cookie: auth=authcookie_qr_secret; Path=/; HttpOnly"]),
+                ("200 OK", r#"{"id":"usr_qr_1","displayName":"QrPlayer"}"#, &[]),
+            ];
+            for (status, body, headers) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                let first_line = req.lines().next().unwrap_or_default().to_string();
+                paths_out.lock().unwrap().push(first_line);
+                for line in req.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("user-agent") {
+                            ua_out.lock().unwrap().push(v.trim().to_string());
+                        }
+                    }
+                }
+                let extra: String = headers.iter().map(|h| format!("{h}\r\n")).collect();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+        });
+
+        let gate = Arc::new(Gate::for_duration(Duration::from_secs(60)));
+        let mut c = loopback_client_inner(gate.clone(), base, Some(store.clone()));
+
+        let auth = c.start_device_login().unwrap();
+        assert_eq!(auth.code(), "dev_secret_99");
+        assert_eq!(auth.verification_url(), "https://vrchat.com/home/device?userCode=ABCD-EFGH");
+        assert_eq!(auth.interval(), Duration::from_secs(5));
+        assert_eq!(auth.expires_in(), Duration::from_secs(300));
+        let dbg = format!("{auth:?}");
+        assert!(!dbg.contains("dev_secret_99") && !dbg.contains("ABCD-EFGH"), "{dbg}");
+
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Pending));
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::SlowDown));
+        assert_eq!(next_device_poll_interval(Duration::from_secs(5)), Duration::from_secs(10));
+        assert_eq!(next_device_poll_interval(Duration::from_secs(58)), Duration::from_secs(60));
+        assert_eq!(c.poll_device_login(auth.code()), Err(Error::RateLimited(Duration::from_secs(1))));
+        c.limiter.lock().unwrap().blocked = None;
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Approved));
+        drop(auth);
+
+        let login = c.finish_device_login().unwrap();
+        assert!(matches!(login, Login::SignedIn(ref u) if u.id == "usr_qr_1" && u.display_name == "QrPlayer"));
+        assert!(c.signed_in());
+        assert_eq!(c.signed_in_user_id(), Some("usr_qr_1"));
+        assert!(store.is_file(), "DPAPI session saved identically to password sign-in");
+
+        server.join().unwrap();
+        assert_eq!(
+            *seen_paths.lock().unwrap(),
+            vec![
+                "POST /auth/device/code HTTP/1.1",
+                "POST /auth/device/status HTTP/1.1",
+                "POST /auth/device/status HTTP/1.1",
+                "POST /auth/device/status HTTP/1.1",
+                "POST /auth/device/status HTTP/1.1",
+                "GET /auth/user HTTP/1.1",
+            ]
+        );
+        for ua in seen_ua.lock().unwrap().iter() {
+            assert!(ua.starts_with("Orbiters-N4N0/"), "real app User-Agent sent: {ua}");
+        }
+        assert_eq!(call_shape("POST", "https://api.vrchat.cloud/api/1/auth/device/code"), "POST /auth/device/code");
+        assert_eq!(call_shape("POST", "https://api.vrchat.cloud/api/1/auth/device/status"), "POST /auth/device/status");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn device_qr_login_handles_two_factor_expiry_denial_and_untrusted_urls() {
+        for bad in [
+            "http://vrchat.com/home/device?code=1",
+            "https://evil.vrchat.com/home/device?code=1",
+            "https://vrchat.com:8443/home/device?code=1",
+            "https://user@vrchat.com/home/device?code=1",
+            "https://vrchat.com/home/device/extra",
+            "https://vrchat.com/home/other",
+            "https://vrchat.com/home/device?a=1\r\n",
+            "",
+        ] {
+            let body = serde_json::json!({"deviceCode": "d1", "verificationUrlComplete": bad}).to_string();
+            assert_eq!(parse_device_login(body.as_bytes()).unwrap_err(), Error::InvalidResponse, "{bad}");
+        }
+
+        let (mut c, _) = mock(vec![
+            response(200, r#"{"deviceCode":"d1","verificationUrlComplete":"https://vrchat.com/home/device?c=1"}"#, &[]),
+            response(400, r#"{"error":{"message":"expired_token","status_code":400}}"#, &[]),
+            response(400, r#"{"error":{"message":"access_denied","status_code":400}}"#, &[]),
+        ]);
+        let auth = c.start_device_login().unwrap();
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Expired));
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Denied));
+
+        let (mut c, _) = mock(vec![
+            response(200, r#"{"deviceCode":"d2","verificationUrlComplete":"https://vrchat.com/home/device?c=2"}"#, &[]),
+            response(200, r#"{"user":{"id":"usr_2fa"}}"#, &["auth=qr_2fa_cookie"]),
+            response(200, r#"{"requiresTwoFactorAuth":["totp","otp"]}"#, &[]),
+            response(200, r#"{"verified":true}"#, &["twoFactorAuth=ok"]),
+            response(200, r#"{"id":"usr_2fa","displayName":"TwoFactorPlayer"}"#, &[]),
+        ]);
+        let auth = c.start_device_login().unwrap();
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Approved));
+        assert_eq!(c.finish_device_login(), Ok(Login::TwoFactor(vec![TwoFactor::Totp, TwoFactor::Recovery])));
+        let done = c.verify(TwoFactor::Totp, "123456").unwrap();
+        assert!(matches!(done, Login::SignedIn(u) if u.id == "usr_2fa"));
+    }
+}
+
+/// A VRChat device-authorization (QR code) challenge returned by `POST /api/1/auth/device/code`.
+/// Both `code` and `url` are overwritten in memory on drop and never appear in `Debug`.
+pub struct DeviceLogin {
+    code: String,
+    url: String,
+    interval: Duration,
+    expires_in: Duration,
+}
+impl std::fmt::Debug for DeviceLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeviceLogin(hidden)") // i18n: not shown (Debug)
+    }
+}
+impl Drop for DeviceLogin {
+    fn drop(&mut self) {
+        wipe(&mut self.code);
+        wipe(&mut self.url);
+    }
+}
+impl DeviceLogin {
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+    pub fn verification_url(&self) -> &str {
+        &self.url
+    }
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+    pub fn expires_in(&self) -> Duration {
+        self.expires_in
+    }
+}
+
+/// Outcome of polling `POST /api/1/auth/device/status`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceStatus {
+    Approved,
+    Pending,
+    SlowDown,
+    Expired,
+    Denied,
+    Failed(String),
+}
+
+const DEVICE_POLL_MIN: u64 = 5;
+const DEVICE_POLL_MAX: u64 = 60;
+const DEVICE_POLL_STEP: u64 = 5;
+const DEVICE_TTL_MAX: u64 = 300;
+
+/// Increases a QR sign-in poll delay after VRChat asks to slow down (RFC 8628 `+5 s`, capped at `60 s`).
+pub fn next_device_poll_interval(current: Duration) -> Duration {
+    (current + Duration::from_secs(DEVICE_POLL_STEP)).min(Duration::from_secs(DEVICE_POLL_MAX))
+}
+
+/// Only `https://vrchat.com/home/device` (optional query/fragment, no port, no userinfo, no control bytes).
+fn valid_device_url(raw: &str) -> bool {
+    if raw.is_empty() || raw.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let Some(rest) = raw.strip_prefix("https://") else { return false };
+    let (authority, path_and_query) = match rest.find(['/', '?', '#']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => return false,
+    };
+    if authority != "vrchat.com" {
+        return false;
+    }
+    let path = path_and_query.split(['?', '#']).next().unwrap_or("");
+    path == "/home/device"
+}
+
+fn parse_device_login(body: &[u8]) -> Result<DeviceLogin> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
+    let code = v.get("deviceCode").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).ok_or(Error::InvalidResponse)?.to_string();
+    let url = v.get("verificationUrlComplete").and_then(|x| x.as_str()).filter(|s| valid_device_url(s)).ok_or(Error::InvalidResponse)?.to_string();
+    let interval = v.get("interval").and_then(|x| x.as_u64()).unwrap_or(DEVICE_POLL_MIN).clamp(DEVICE_POLL_MIN, DEVICE_POLL_MAX);
+    let expires_in = v.get("expiresIn").and_then(|x| x.as_u64()).unwrap_or(DEVICE_TTL_MAX).clamp(1, DEVICE_TTL_MAX);
+    Ok(DeviceLogin { code, url, interval: Duration::from_secs(interval), expires_in: Duration::from_secs(expires_in) })
+}
+
+fn parse_device_status(status: u16, body: &[u8]) -> DeviceStatus {
+    let json: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+    if status == 200 && json.as_ref().is_some_and(|v| v.get("user").is_some()) {
+        return DeviceStatus::Approved;
+    }
+    let msg = error_message(body);
+    match msg.as_str() {
+        "authorization_pending" => DeviceStatus::Pending,
+        "slow_down" => DeviceStatus::SlowDown,
+        "expired_token" => DeviceStatus::Expired,
+        "access_denied" => DeviceStatus::Denied,
+        _ if status == 200 => DeviceStatus::Pending,
+        _ => DeviceStatus::Failed(Error::Refused(status, msg).to_string()),
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn loopback_client_inner(gate: Arc<Gate>, base: String, store: Option<PathBuf>) -> Client {
+    struct Loopback(Http, String);
+    impl Transport for Loopback {
+        fn send(&self, mut r: Request) -> Result<Response> {
+            r.url = r.url.replace(BASE, &self.1);
+            self.0.send(r)
+        }
+        // VRChat's storage is the same fake.
+        fn download(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
+            self.0.download_to(&url.replace("https://files.vrchat.cloud", &self.1), to, max, progress)
+        }
+    }
+    let agent = ureq::Agent::config_builder()
+        .middleware(crate::origin::guard)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(10)))
+        .user_agent(user_agent())
+        .build()
+        .new_agent();
+    let mut c = Client::new(gate);
+    c.store = store;
+    c.recheck_delay = Duration::ZERO;
+    c.limiter = Arc::new(Mutex::new(Limiter { unpaced: true, ..Default::default() }));
+    c.transport = Arc::new(Loopback(Http(agent), base));
+    c
+}
+
+/// Real HTTP client pointed at a local loopback fake server for tests (never touches real VRChat or the user's session store).
+#[cfg(feature = "test-support")]
+pub fn loopback_client(gate: Arc<Gate>, base: String) -> Client {
+    loopback_client_inner(gate, base, None)
 }
 
 /// A pretend VRChat for another crate's timing tests: each request answered by `answer(method, url)` after `latency`,

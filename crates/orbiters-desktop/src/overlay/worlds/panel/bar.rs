@@ -47,8 +47,8 @@ pub fn bar_press(target: Target, status: &Status) -> Vec<Action> {
 /// Draws the bar: `name` is the capture's world.
 pub fn draw_bar(p: &Painter, status: &Status, name: Option<&str>, hover: Option<Target>, pressed: Option<Target>, time: f64) {
     let whole = Rect::from_min_size(Pos2::ZERO, vec2(BAR_PX[0] as f32, BAR_PX[1] as f32)).shrink(2.0);
-    p.rect_filled(whole, CornerRadius::same((whole.height() / 2.0) as u8), theme::ink_850());
-    p.rect_stroke(whole, CornerRadius::same((whole.height() / 2.0) as u8), Stroke::new(1.0, theme::white(0.06)), StrokeKind::Inside);
+    p.tile_filled(whole, CornerRadius::same((whole.height() / 2.0) as u8), theme::ink_850());
+    p.tile_stroke(whole, CornerRadius::same((whole.height() / 2.0) as u8), Stroke::new(1.0, theme::white(0.06)), StrokeKind::Inside);
     let state = |t: Target| (hover == Some(t), pressed == Some(t));
     let all = targets();
     for (t, rect) in &all {
@@ -56,7 +56,7 @@ pub fn draw_bar(p: &Painter, status: &Status, name: Option<&str>, hover: Option<
         match *t {
             Target::Open => {
                 let r = if pr { rect.shrink(2.0) } else { *rect };
-                p.rect_filled(r, CornerRadius::same(32), if h { RAISED } else { SURFACE });
+                p.tile_filled(r, CornerRadius::same(32), if h { raised() } else { surface() });
                 let c = pos2(r.min.x + 32.0, r.center().y);
                 if status.current.is_some() && !status.shown && status.error.is_none() {
                     loading_ring(p, c, time);
@@ -80,19 +80,19 @@ pub fn draw_bar(p: &Painter, status: &Status, name: Option<&str>, hover: Option<
                 widgets::icon(p, pos2(r.max.x - 20.0, r.center().y), icons::CARET_RIGHT, 18.0, theme::fg_3());
                 if let Some(f) = status.download {
                     let track = Rect::from_min_size(pos2(x, r.max.y - 8.0), vec2(width, 3.0));
-                    p.rect_filled(track, CornerRadius::same(1), theme::white(0.1));
-                    p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * f, 3.0)), CornerRadius::same(1), theme::accent());
+                    p.tile_filled(track, CornerRadius::same(1), theme::white(0.1));
+                    p.tile_filled(Rect::from_min_size(track.min, vec2(track.width() * f, 3.0)), CornerRadius::same(1), theme::accent());
                 }
             }
             Target::SeeThrough => {
-                let (bg, fg) = if status.see_through { (theme::accent(), theme::on_accent()) } else { (RAISED, theme::fg()) };
+                let (bg, fg) = if status.see_through { (theme::accent(), theme::on_accent()) } else { (raised(), theme::fg()) };
                 bar_button(p, *rect, icons::VIRTUAL_REALITY, tr("See VRChat"), bg, fg, h, pr, 1.0);
             }
-            Target::Recenter => bar_button(p, *rect, icons::CROSSHAIR, tr("Recenter"), RAISED, theme::fg(), h, pr, if status.shown { 1.0 } else { 0.45 }),
+            Target::Recenter => bar_button(p, *rect, icons::CROSSHAIR, tr("Recenter"), raised(), theme::fg(), h, pr, if status.shown { 1.0 } else { 0.45 }),
             Target::Quality(q) => {
                 if q == Quality::Performance {
                     let track = Rect::from_min_max(rect.min, all[5].1.max);
-                    p.rect_filled(track, CornerRadius::same(32), SURFACE);
+                    p.tile_filled(track, CornerRadius::same(32), surface());
                 }
                 let r = Rect::from_center_size(rect.center(), vec2(rect.width() - 6.0, rect.height() - 10.0));
                 segment(p, r, q.shown_label(), status.quality == q, h, pr, 1.0);
@@ -105,7 +105,7 @@ pub fn draw_bar(p: &Painter, status: &Status, name: Option<&str>, hover: Option<
                 } else {
                     tr("Cancel")
                 };
-                bar_button(p, *rect, icons::EYE_SLASH, label, theme::mix(RAISED, theme::DANGER, 0.22), theme::fg(), h, pr, 1.0);
+                bar_button(p, *rect, icons::EYE_SLASH, label, theme::mix(raised(), theme::DANGER, 0.22), theme::fg(), h, pr, 1.0);
             }
             _ => {}
         }
@@ -116,7 +116,7 @@ pub fn draw_bar(p: &Painter, status: &Status, name: Option<&str>, hover: Option<
 fn bar_button(p: &Painter, rect: Rect, glyph: &str, label: &str, bg: Color32, fg: Color32, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
     let bg = if hover { theme::mix(bg, Color32::WHITE, 0.08) } else { bg };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
     let (galley, with_icon) = button_label(p, orbit_look::txt(label, 17.0).weight(weight::SEMIBOLD).color(fade(fg, alpha)), rect.width() - 46.0, rect.width() - 20.0);
     let total = if with_icon { 28.0 } else { 0.0 } + galley.size().x;
     let left = rect.center().x - total / 2.0;

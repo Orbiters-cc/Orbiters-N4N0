@@ -9,8 +9,8 @@
 
 use crate::synth::Sound;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// The rate everything is rendered and played at (the system converts to the device's own).
@@ -189,6 +189,202 @@ impl Duplex {
     }
 }
 
+/// Bounded interleaved stereo 48 kHz f32 PCM stream queue shared between the producer (video player) and output thread.
+const MAX_PCM_STREAM_SAMPLES: usize = RATE as usize * 2 * 2; // 2 seconds stereo
+
+pub(crate) struct PcmBuffer {
+    queue: Mutex<VecDeque<f32>>,
+    volume: AtomicU32,
+    muted: AtomicBool,
+    paused: AtomicBool,
+    stop: AtomicBool,
+    played_frames: AtomicU64,
+    device_gen: AtomicU64,
+    wake: (Mutex<()>, Condvar),
+}
+
+impl PcmBuffer {
+    fn new() -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::new()),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            muted: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            played_frames: AtomicU64::new(0),
+            device_gen: AtomicU64::new(0),
+            wake: (Mutex::new(()), Condvar::new()),
+        }
+    }
+
+    fn notify(&self) {
+        let _g = self.wake.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.wake.1.notify_all();
+    }
+
+    fn push(&self, stereo_48khz: &[f32]) {
+        let len = stereo_48khz.len() & !1;
+        if len == 0 {
+            return;
+        }
+        let slice = &stereo_48khz[..len];
+        let mut q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let keep = MAX_PCM_STREAM_SAMPLES & !1;
+        let slice = if slice.len() > keep { &slice[slice.len() - keep..] } else { slice };
+        let over = (q.len() + slice.len()).saturating_sub(keep);
+        let drop_n = ((over + 1) & !1).min(q.len());
+        q.drain(..drop_n);
+        q.extend(slice.iter().copied());
+    }
+
+    fn clear(&self) {
+        self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        self.played_frames.store(0, Ordering::Release);
+    }
+
+    fn buffered_frames(&self) -> usize {
+        self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len() / 2
+    }
+
+    fn played_frames(&self) -> u64 {
+        self.played_frames.load(Ordering::Acquire)
+    }
+
+    fn device_generation(&self) -> u64 {
+        self.device_gen.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn note_device_change(&self) {
+        self.device_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn set_volume(&self, volume: f32) {
+        self.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    fn set_paused(&self, paused: bool) {
+        let prev = self.paused.swap(paused, Ordering::AcqRel);
+        if prev != paused {
+            self.notify();
+        }
+    }
+
+    pub(crate) fn paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    /// Blocks without polling while paused (woken immediately on resume or stop).
+    pub(crate) fn wait_while_paused(&self) {
+        let mut g = self.wake.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while self.paused() && !self.stopped() {
+            g = self.wake.1.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Blocks without polling until stopped (for platforms without an active audio render loop).
+    #[cfg(not(any(windows, target_os = "macos")))]
+    pub(crate) fn wait_until_stopped(&self) {
+        let mut g = self.wake.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !self.stopped() {
+            g = self.wake.1.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    pub(crate) fn drain_into(&self, out: &mut [f32]) {
+        if self.paused.load(Ordering::Acquire) {
+            out.fill(0.0);
+            return;
+        }
+        let gain = if self.muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            f32::from_bits(self.volume.load(Ordering::Relaxed))
+        };
+        let mut q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let take = q.len().min(out.len()) & !1;
+        for sample in &mut out[..take] {
+            let v = q.pop_front().unwrap_or(0.0);
+            *sample = if gain == 0.0 { 0.0 } else { soft_clip(v * gain) };
+        }
+        if take > 0 {
+            self.played_frames.fetch_add((take / 2) as u64, Ordering::AcqRel);
+        }
+        out[take..].fill(0.0);
+    }
+}
+
+/// Streams interleaved stereo 48 kHz f32 audio (such as decoded video playback) to the system's default output device,
+/// following default-device changes and stopping cleanly on drop.
+pub struct PcmStream {
+    buf: Arc<PcmBuffer>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PcmStream {
+    pub fn start() -> Self {
+        let buf = Arc::new(PcmBuffer::new());
+        let shared = buf.clone();
+        let thread = std::thread::Builder::new().name("pcm-stream".into()).spawn(move || imp::pcm_stream(shared)).ok();
+        Self { buf, thread }
+    }
+
+    /// Appends interleaved stereo 48 kHz f32 samples (bounded to 2 seconds; oldest dropped on overflow).
+    pub fn push(&self, stereo_48khz: &[f32]) {
+        self.buf.push(stereo_48khz);
+    }
+
+    /// Discards queued audio immediately and resets played-frame count (used on seek or stop).
+    pub fn clear(&self) {
+        self.buf.clear();
+    }
+
+    /// Stereo frames currently queued awaiting playback.
+    pub fn buffered_frames(&self) -> usize {
+        self.buf.buffered_frames()
+    }
+
+    /// Stereo frames drained to the audio device since the last [`Self::clear`].
+    pub fn played_frames(&self) -> u64 {
+        self.buf.played_frames()
+    }
+
+    /// Monotonic counter incremented whenever the output device disconnects or switches.
+    pub fn device_generation(&self) -> u64 {
+        self.buf.device_generation()
+    }
+
+    pub fn set_volume(&self, volume: f32) {
+        self.buf.set_volume(volume);
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.buf.set_muted(muted);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.buf.set_paused(paused);
+    }
+}
+
+impl Drop for PcmStream {
+    fn drop(&mut self) {
+        self.buf.stop.store(true, Ordering::Release);
+        self.buf.clear();
+        self.buf.notify();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// How a speaker plays a queue filled from elsewhere (the network, a microphone), in samples: it waits for `start`
 /// before it plays and again after the queue ran dry (a little longer each time, up to `most`); a backlog beyond
 /// `keep` goes at once.
@@ -346,7 +542,7 @@ fn soft_clip(v: f32) -> f32 {
 
 #[cfg(windows)]
 mod imp {
-    use super::{mix, Buffering, Command, Playout, Shared, RATE};
+    use super::{mix, Buffering, Command, PcmBuffer, Playout, Shared, RATE};
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
@@ -354,7 +550,7 @@ mod imp {
     use windows::core::{w, HSTRING};
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Media::Audio::*;
-    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
     use windows::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, WaitForMultipleObjects};
 
     const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
@@ -704,11 +900,83 @@ mod imp {
             shared.trouble(mic_trouble.clone().or(out_trouble.clone()));
         }
     }
+
+    /// RAII COM initialization guard so `CoUninitialize` always balances a successful `CoInitializeEx`,
+    /// including on early return or unwind.
+    struct ComGuard(bool);
+
+    impl ComGuard {
+        fn init() -> Self {
+            Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    pub fn pcm_stream(buf: Arc<PcmBuffer>) {
+        let _com = ComGuard::init();
+        let _mmcss = Mmcss::audio();
+        let Ok(devices) = (unsafe { enumerator() }) else {
+            return;
+        };
+        let mut render: Option<Render> = None;
+        let mut checked = Instant::now();
+        let mut disconnected = false;
+        while !buf.stopped() {
+            if buf.paused() {
+                // Stop and release the WASAPI render client while paused so we never feed silence or poll.
+                drop(render.take());
+                buf.wait_while_paused();
+                checked = Instant::now();
+                continue;
+            }
+            if render.is_none() {
+                render = unsafe { open_render(&devices) }.ok();
+                if render.is_some() && disconnected {
+                    disconnected = false;
+                    buf.note_device_change();
+                }
+                checked = Instant::now();
+            }
+            if let Some(r) = render.as_mut() {
+                if unsafe { feed(r, &mut |out| buf.drain_into(out)) }.is_err() {
+                    drop(render.take());
+                    disconnected = true;
+                    buf.note_device_change();
+                } else {
+                    unsafe { WaitForMultipleObjects(&[r.stream.event], false, 40) };
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            if checked.elapsed() >= CHECK_EVERY {
+                checked = Instant::now();
+                let default_out = unsafe { default_id(&devices, eRender) };
+                if render.is_none() || render.as_ref().is_some_and(|r| default_out.as_ref().is_some_and(|d| *d != r.id)) {
+                    let was_open = render.is_some();
+                    drop(render.take());
+                    render = unsafe { open_render(&devices) }.ok();
+                    if was_open || (render.is_some() && disconnected) {
+                        disconnected = render.is_none();
+                        buf.note_device_change();
+                    }
+                }
+            }
+        }
+        drop(render.take());
+        drop(devices);
+    }
 }
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::{mix, Buffering, Command, Playout, Shared, RATE};
+    use super::{mix, Buffering, Command, PcmBuffer, Playout, Shared, RATE};
     use crate::coreaudio::{self as ca, Capture, Flow, Render, Turn};
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -931,6 +1199,54 @@ mod imp {
             shared.trouble(mic_trouble.clone().or(out_trouble.clone()));
         }
     }
+
+    pub fn pcm_stream(buf: Arc<PcmBuffer>) {
+        ca::audio_priority();
+        let turn = Arc::new(Turn::default());
+        let mut render: Option<Render> = None;
+        let mut checked = Instant::now();
+        let mut disconnected = false;
+        while !buf.stopped() {
+            if buf.paused() {
+                drop(render.take());
+                buf.wait_while_paused();
+                checked = Instant::now();
+                continue;
+            }
+            if render.is_none() {
+                render = open_render(&turn).ok();
+                if render.is_some() && disconnected {
+                    disconnected = false;
+                    buf.note_device_change();
+                }
+                checked = Instant::now();
+            }
+            if let Some(r) = render.as_mut() {
+                if r.feed(&mut |out| buf.drain_into(out)).is_err() {
+                    drop(render.take());
+                    disconnected = true;
+                    buf.note_device_change();
+                } else {
+                    turn.wait(Duration::from_millis(40));
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            if checked.elapsed() >= CHECK_EVERY {
+                checked = Instant::now();
+                let default_out = default_output();
+                if render.is_none() || render.as_ref().is_some_and(|r| !ca::alive(&r.uid) || default_out.as_ref().is_some_and(|d| *d != r.uid)) {
+                    let was_open = render.is_some();
+                    drop(render.take());
+                    render = open_render(&turn).ok();
+                    if was_open || (render.is_some() && disconnected) {
+                        disconnected = render.is_none();
+                        buf.note_device_change();
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -939,9 +1255,9 @@ mod imp;
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
-    use super::{Buffering, Command, Shared};
+    use super::{Buffering, Command, PcmBuffer, Shared};
     use std::collections::VecDeque;
-    use std::sync::{mpsc, Mutex};
+    use std::sync::{mpsc, Arc, Mutex};
 
     pub fn output(rx: mpsc::Receiver<Command>) {
         while rx.recv().is_ok() {}
@@ -957,11 +1273,77 @@ mod imp {
     ) {
         shared.fail(orbiters_i18n::tr("sound devices need Windows for now").into());
     }
+
+    pub fn pcm_stream(buf: Arc<PcmBuffer>) {
+        buf.wait_until_stopped();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pcm_stream_buffer_respects_pause_mute_volume_clear_and_bound() {
+        let buf = PcmBuffer::new();
+        buf.push(&[0.5, -0.5, 0.4, -0.4, 0.2, -0.2]);
+        assert_eq!(buf.buffered_frames(), 3);
+
+        // Paused outputs silence without draining queued samples.
+        buf.set_paused(true);
+        let mut out = [9.0f32; 4];
+        buf.drain_into(&mut out);
+        assert_eq!(out, [0.0; 4]);
+        assert_eq!(buf.buffered_frames(), 3);
+
+        // Unpaused with volume 0.5 scales cleanly.
+        buf.set_paused(false);
+        buf.set_volume(0.5);
+        buf.drain_into(&mut out);
+        assert_eq!(out, [0.25, -0.25, 0.2, -0.2]);
+        assert_eq!(buf.buffered_frames(), 1);
+
+        // Muted still drains at playback rate but outputs silence.
+        buf.set_muted(true);
+        let mut out2 = [9.0f32; 4];
+        buf.drain_into(&mut out2);
+        assert_eq!(out2, [0.0; 4]);
+        assert_eq!(buf.buffered_frames(), 0);
+
+        // Clear and bounding work.
+        let huge = vec![0.1f32; MAX_PCM_STREAM_SAMPLES + 2000];
+        buf.push(&huge);
+        assert_eq!(buf.buffered_frames(), MAX_PCM_STREAM_SAMPLES / 2);
+        buf.clear();
+        assert_eq!(buf.buffered_frames(), 0);
+        assert_eq!(buf.played_frames(), 0);
+    }
+
+    #[test]
+    fn pcm_stream_tracks_played_frames_device_generation_and_cycles_cleanly() {
+        let buf = PcmBuffer::new();
+        buf.push(&[0.25, -0.25, 0.5, -0.5, 0.75, -0.75]);
+        assert_eq!(buf.played_frames(), 0);
+        let mut out = [0.0f32; 4];
+        buf.drain_into(&mut out);
+        assert_eq!(buf.played_frames(), 2);
+        buf.drain_into(&mut out);
+        assert_eq!(buf.played_frames(), 3);
+        buf.clear();
+        assert_eq!(buf.played_frames(), 0);
+        let g0 = buf.device_generation();
+        buf.note_device_change();
+        assert_eq!(buf.device_generation(), g0 + 1);
+
+        // 50 open/pause/close cycles must exit promptly with balanced COM and released endpoints.
+        let start = std::time::Instant::now();
+        for _ in 0..50 {
+            let stream = PcmStream::start();
+            stream.set_paused(true);
+            drop(stream);
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "50 open/pause/close cycles took {:?}", start.elapsed());
+    }
 
     #[test]
     fn the_monitor_s_queue_stays_bounded_without_an_output_and_keeps_the_newest_sound() {

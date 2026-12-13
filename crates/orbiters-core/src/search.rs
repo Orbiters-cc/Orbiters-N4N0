@@ -155,7 +155,7 @@ thread_local! {
 }
 
 /// The key of `name`, from this thread's cache (filled on first sight, emptied when its names pass 4 MB).
-fn with_key<R>(name: &str, f: impl FnOnce(&Key) -> R) -> R {
+pub fn with_key<R>(name: &str, f: impl FnOnce(&Key) -> R) -> R {
     let key = KEYS.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some(k) = cache.keys.get(name) {

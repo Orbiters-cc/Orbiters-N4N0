@@ -263,9 +263,19 @@ pub struct Renderer {
     ///
     /// See also [`CallbackTrait`].
     pub callback_resources: CallbackResources,
+
+    /// Orbiters - N4N0: a staging buffer could not be had (the device was lost): what was drawn since is nothing.
+    staging_failed: bool,
 }
 
 impl Renderer {
+    /// Orbiters - N4N0: whether [`Renderer::update_buffers`] could not get a staging buffer since the renderer was made,
+    /// which wgpu answers only on a lost device. The frame is then drawn with nothing in its buffers instead of the
+    /// panic of upstream (batch 1209: the window crashed after DXGI_ERROR_DEVICE_REMOVED).
+    pub fn staging_failed(&self) -> bool {
+        self.staging_failed
+    }
+
     /// Creates a renderer for a egui UI.
     ///
     /// `output_color_format` should preferably be [`wgpu::TextureFormat::Rgba8Unorm`] or
@@ -490,6 +500,7 @@ impl Renderer {
             samplers: HashMap::default(),
             options,
             callback_resources: CallbackResources::default(),
+            staging_failed: false,
         }
     }
 
@@ -1029,13 +1040,12 @@ impl Renderer {
                 NonZeroU64::new(required_index_buffer_size).unwrap(),
             );
 
-            let Some(mut index_buffer_staging) = index_buffer_staging else {
-                panic!(
-                    "Failed to create staging buffer for index data. Index count: {index_count}. Required index buffer size: {required_index_buffer_size}. Actual size {} and capacity: {} (bytes)",
-                    self.index_buffer.buffer.size(),
-                    self.index_buffer.capacity
-                );
-            };
+            // Orbiters - N4N0: no staging buffer (a lost device) is no panic: the slices are laid out all the same, so
+            // that `render` finds one per mesh, and nothing is copied.
+            let mut index_buffer_staging = index_buffer_staging;
+            if index_buffer_staging.is_none() {
+                self.staging_failed = true;
+            }
 
             let mut index_offset = 0;
             for epaint::ClippedPrimitive { primitive, .. } in paint_jobs {
@@ -1043,9 +1053,11 @@ impl Renderer {
                     Primitive::Mesh(mesh) => {
                         let size = mesh.indices.len() * core::mem::size_of::<u32>();
                         let slice = index_offset..(size + index_offset);
-                        index_buffer_staging
-                            .slice(slice.clone())
-                            .copy_from_slice(bytemuck::cast_slice(&mesh.indices));
+                        if let Some(staging) = index_buffer_staging.as_mut() {
+                            staging
+                                .slice(slice.clone())
+                                .copy_from_slice(bytemuck::cast_slice(&mesh.indices));
+                        }
                         self.index_buffer.slices.push(slice);
                         index_offset += size;
                     }
@@ -1075,13 +1087,11 @@ impl Renderer {
                 NonZeroU64::new(required_vertex_buffer_size).unwrap(),
             );
 
-            let Some(mut vertex_buffer_staging) = vertex_buffer_staging else {
-                panic!(
-                    "Failed to create staging buffer for vertex data. Vertex count: {vertex_count}. Required vertex buffer size: {required_vertex_buffer_size}. Actual size {} and capacity: {} (bytes)",
-                    self.vertex_buffer.buffer.size(),
-                    self.vertex_buffer.capacity
-                );
-            };
+            // Orbiters - N4N0: as for the indices.
+            let mut vertex_buffer_staging = vertex_buffer_staging;
+            if vertex_buffer_staging.is_none() {
+                self.staging_failed = true;
+            }
 
             let mut vertex_offset = 0;
             for epaint::ClippedPrimitive { primitive, .. } in paint_jobs {
@@ -1089,9 +1099,11 @@ impl Renderer {
                     Primitive::Mesh(mesh) => {
                         let size = mesh.vertices.len() * core::mem::size_of::<Vertex>();
                         let slice = vertex_offset..(size + vertex_offset);
-                        vertex_buffer_staging
-                            .slice(slice.clone())
-                            .copy_from_slice(bytemuck::cast_slice(&mesh.vertices));
+                        if let Some(staging) = vertex_buffer_staging.as_mut() {
+                            staging
+                                .slice(slice.clone())
+                                .copy_from_slice(bytemuck::cast_slice(&mesh.vertices));
+                        }
                         self.vertex_buffer.slices.push(slice);
                         vertex_offset += size;
                     }

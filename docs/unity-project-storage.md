@@ -6,7 +6,7 @@ The Unity projects panel checks the selected project's cache disk and the curren
 - **Unity ran out of disk space**: under 8 GiB free, and Unity's log says it could not write this project's files.
 - **Unity ran out of disk space earlier**: the log says so, but the disk has room now. There is nothing to move; opening the project again lets it finish.
 
-In the first two the panel measures the Library on a worker and says what **Repair storage** would do before it is pressed: how much it copies, how many files, to which folder, how much room is there. The button stays disabled until that is known, and is not offered when the Library is already redirected, holds a link, or no other disk has room; the panel then says what stands in the way.
+In the first two the panel measures the Library on a worker and says what **Move to C:** (named by the disk it moves to; until that is measured, **Move to another disk**) would do before it is pressed: how much it copies, how many files, to which folder, how much room is there. The button stays disabled until that is known, and is not offered when the Library is already redirected, holds a link, or no other disk has room; the panel then says what stands in the way.
 
 ## Opening
 

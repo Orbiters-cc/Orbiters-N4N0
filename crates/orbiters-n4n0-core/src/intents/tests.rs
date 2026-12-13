@@ -35,6 +35,8 @@ fn sample(name: &str) -> Value {
             "about" => json!(["fast_walk"]),
             "when" => json!("join_me"),
             "every" => json!(true),
+            "ask" => json!("top_worlds"),
+            "days" => json!(30),
             _ => json!("Some text"),
         };
         input.insert(p.to_string(), v);

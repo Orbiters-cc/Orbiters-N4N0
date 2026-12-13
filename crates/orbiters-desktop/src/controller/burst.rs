@@ -392,11 +392,11 @@ impl super::Controller {
         self.take_3d_picture_of(length, mode).map(|_| ())
     }
 
-    /// [`Self::take_3d_picture`] of a given length and kind (the VRChat bridge says which; a person's settings say otherwise).
+    /// [`Self::take_3d_picture`] of a given length and kind (the add-on says which; a person's settings say otherwise).
     ///
     /// What stops it is said in English, whatever the language: the two who ask are not the ones who read it in the person's language.
     /// N4N0 (a toast, and the line of the 3D picture page, which its avatar's screen draws from a Latin-only atlas) keeps the English
-    /// as the key it translates where it draws, as it does for [`orbiters_n4n0::platform::CAMERA_CLOSED`]; the VRChat bridge hands
+    /// as the key it translates where it draws, as it does for [`orbiters_n4n0::platform::CAMERA_CLOSED`]; the add-on hands
     /// it to an AI, which is told in English. Only the errors are made inside: the recording itself runs on a thread of its own.
     /// The number of the recording it started ([`super::StopOf::Recording`] stops that one only).
     pub fn take_3d_picture_of(self: &Shared, length: Photo3dLength, mode: PictureMode) -> anyhow::Result<u64> {
@@ -406,6 +406,9 @@ impl super::Controller {
     fn start_3d_picture(self: &Shared, length: Photo3dLength, mode: PictureMode) -> anyhow::Result<u64> {
         anyhow::ensure!(self.snapshot.locked().vrchat.running, "{}", tr("Start VRChat and open its camera first."));
         self.ensure_capture_idle()?;
+        if super::camera_loan::addon_start().is_none() {
+            self.person_takes_camera();
+        }
         let (pose, focus, smooth, eye_height) = {
             let osc = self.osc_values.locked();
             let pose = osc.latest.get(POSE).map(|(v, _)| floats(v)).filter(|v| v.len() == 6 && v.iter().any(|f| *f != 0.0));
@@ -417,7 +420,7 @@ impl super::Controller {
         // VRChat's camera must be open: OSC switches its mode once it is (to Stream, for Spout), nothing opens it
         // (VRChat's `/usercamera/Mode` changes nothing while the camera is closed, measured again 2026-11-06: it only stores what
         // the tree then says, no camera shows and a recording gets no frame; there is no endpoint to open it).
-        anyhow::ensure!(self.camera_open() != Some(false), orbiters_n4n0::platform::CAMERA_CLOSED);
+        anyhow::ensure!(self.camera_open() != Some(false), super::camera_loan::CameraNotOpen(orbiters_n4n0::platform::CAMERA_CLOSED));
         let Some(pose) = pose else {
             anyhow::bail!("{}", tr("Move VRChat's camera once so Orbiters knows where it is, then try again."));
         };
@@ -479,11 +482,17 @@ impl super::Controller {
                         if !ctl.owns_recording(owner) {
                             return false;
                         }
-                        if rig {
-                            // The camera and the rig in one bundle: VRChat applies them together.
-                            ctl.place_rig(Some(camera(p)), p);
-                        } else {
-                            send(POSE, p.iter().map(|v| rosc::OscType::Float(*v)).collect());
+                        // On the camera it was started on: taken back, or another chosen, this one flies no further.
+                        let flown = ctl.on_recording_camera(|| {
+                            if rig {
+                                // The camera and the rig in one bundle: VRChat applies them together.
+                                ctl.place_rig(Some(camera(p)), p);
+                            } else {
+                                send(POSE, p.iter().map(|v| rosc::OscType::Float(*v)).collect());
+                            }
+                        });
+                        if !flown {
+                            return false;
                         }
                     }
                     if let Some(wait) = (tick * (i as u32 + 1)).checked_sub(begin.elapsed()) {
@@ -585,7 +594,9 @@ impl super::Controller {
                         }
                         // The dolly moves the camera itself: the rig only follows.
                         let camera = (!dolly).then(|| camera(&p));
-                        ctl.place_rig(camera, &p);
+                        if !ctl.on_recording_camera(|| ctl.place_rig(camera, &p)) {
+                            break;
+                        }
                     }
                     if let Some(wait) = (tick * (i as u32 + 1)).checked_sub(begin.elapsed()) {
                         std::thread::sleep(wait);
@@ -598,7 +609,7 @@ impl super::Controller {
                     // Its Play(false) and what it reads of the dolly's streams under the gate too: a picture begun
                     // between the check and the send would have its dolly stopped and its counts told (verify2).
                     if ours {
-                        ctl.stop_dolly();
+                        ctl.on_recording_camera(|| ctl.stop_dolly());
                     }
                     drop(gate);
                 }
@@ -606,13 +617,14 @@ impl super::Controller {
             // What the flight changed of the camera goes back, once, unless another recording began since: that one's camera
             // is not this picture's to move. Under the start gate, so none can begin in between.
             let gate = ctl.capture_start_gate.locked();
-            let restore = ctl.no_recording_since(owner);
-            if restore {
-                send(POSE, pose.iter().map(|v| rosc::OscType::Float(*v)).collect());
-                if let Some((_, (_, back))) = zoom {
-                    send(ZOOM, vec![rosc::OscType::Float(back)]);
-                }
-            }
+            // Nor is another camera than the one it was started on: the person may have it since.
+            let restore = ctl.no_recording_since(owner)
+                && ctl.on_recording_camera(|| {
+                    send(POSE, pose.iter().map(|v| rosc::OscType::Float(*v)).collect());
+                    if let Some((_, (_, back))) = zoom {
+                        send(ZOOM, vec![rosc::OscType::Float(back)]);
+                    }
+                });
             drop(gate);
             if !around {
                 told.push("the older flight: blind, or the 1 s sweep".into()); // i18n: not shown
@@ -626,10 +638,12 @@ impl super::Controller {
             if restore {
                 let _gate = ctl.capture_start_gate.locked();
                 if ctl.no_recording_since(owner) {
-                    ctl.hold_rig(false);
-                    if let Some(smooth) = smooth.filter(|s| *s) {
-                        send(SMOOTH, vec![rosc::OscType::Bool(smooth)]);
-                    }
+                    ctl.on_recording_camera(|| {
+                        ctl.hold_rig(false);
+                        if let Some(smooth) = smooth.filter(|s| *s) {
+                            send(SMOOTH, vec![rosc::OscType::Bool(smooth)]);
+                        }
+                    });
                 }
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -903,7 +917,7 @@ mod tests {
     }
 
     /// What stops a 3D picture is told in English in any language: N4N0 keys its translation on that text where it draws it (its screen has no
-    /// Japanese), and the bridge hands it to an AI. A scan has no such reader: a toast says it in the person's language.
+    /// Japanese), and the add-on hands it to an AI. A scan has no such reader: a toast says it in the person's language.
     #[test]
     fn a_picture_that_cannot_start_says_why_in_english_and_a_scan_in_the_language() {
         let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());

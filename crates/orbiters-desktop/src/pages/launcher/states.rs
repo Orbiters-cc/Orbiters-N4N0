@@ -227,6 +227,7 @@ pub enum Live {
 pub fn app_name(app: orbiters_core::launcher::DatabaseApp) -> &'static str {
     match app {
         orbiters_core::launcher::DatabaseApp::Vrcx => "VRCX",
+        orbiters_core::launcher::DatabaseApp::Vrcx0 => "VRCX-0",
         orbiters_core::launcher::DatabaseApp::VrcNext => "VRCNext",
     }
 }

@@ -15,6 +15,7 @@ use crate::state::StateAction;
 use egui::epaint::RectShape;
 use egui::{pos2, vec2, Align, Align2, Color32, CursorIcon, Id, Key, Layout, Painter, Pos2, Rect, Sense, Stroke, TextureId, Ui, UiBuilder, Vec2};
 use orbiters_contracts::n4n0::{LIGHT_COLORS, LIGHT_LEVELS};
+#[cfg(test)]
 use orbiters_core::settings::Settings;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_n4n0_core::menu::layout::{self, Content, Icon, Tint, HOME_TILES, MORE_CARDS_QR};
@@ -58,6 +59,9 @@ fn music_shown(reading: &orbiters_n4n0::media::Reading, positions: bool) -> Musi
 /// A text of N4N0's own menu in the language now (`orbiters-n4n0-core/menu-strings`): the words the menu in VR and on the avatar uses, so
 /// the window and the menu say a timer, a flight, a colour of the light or a kind of tracker the same way.
 fn menu_text(text: Text) -> &'static str {
+    if text == Text::HomeStates {
+        return tr("Avatar state");
+    }
     Strings::builtin(orbiters_i18n::language()).get(text)
 }
 
@@ -351,7 +355,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     } else {
         None
     };
-    let idle = idle_line(&snap.settings);
     let menu = &host.menu;
     let picture = |key: &str| host.picture(key, false);
     let copied_id = copied.as_ref().filter(|(_, at)| now - at < COPIED_FOR).map(|(id, _)| id.as_str());
@@ -385,7 +388,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     if *all_tools {
                         tools(ui, cx, menu, copied_id, &mut acts)
                     } else {
-                        home(ui, cx, menu, &idle, copied_id, network, launcher, &mut acts);
+                        home(ui, cx, menu, copied_id, network, launcher, &mut acts);
                         super::groups::home_section(ui, cx, groups);
                     }
                 }
@@ -423,7 +426,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // Down to where the content starts (its top margin).
     super::under_top(ui, cx, "home", from, ui.max_rect().top() + cx.top + 8.0);
     if let (Some(column), Some(side)) = (right_margin, side) {
-        super::launcher::side_panel(ui, cx, launcher, column, side);
+        let (mut cu, column) = super::launcher::steady_column(ui, cx.visit, column);
+        super::launcher::side_panel(&mut cu, cx, launcher, column, side);
         super::launcher::over_page(ui, cx, launcher, full);
     }
     cx.visit = visit;
@@ -502,37 +506,29 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 }
 
-/// What Home's heading says while N4N0 does not listen: how to call it from here.
-fn idle_line(settings: &Settings) -> String {
-    // Enzo: saying its name should not be the first thing offered: "almost nobody will want to do that".
-    let _ = settings;
-    // Talking to N4N0 is the bar at the top of the window, on every page (REQUEST21 3); SteamVR's dashboard tab has no such
-    // bar (batch 1130 P).
-    if super::in_dashboard() {
-        return tr("Pick a feature").into();
-    }
-    tr("Pick a feature, or talk to N4N0 at the top of the window").into()
-}
+/// The height of Home's heading: the title's line, nothing over or under it (batch 1209).
+const HOME_HEADING_H: f32 = 40.0;
 
 #[allow(clippy::too_many_arguments)]
-fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>, network: &mut super::network::State, launcher: &mut super::launcher::State, acts: &mut Vec<Act>) {
+fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, network: &mut super::network::State, launcher: &mut super::launcher::State, acts: &mut Vec<Act>) {
     let mut customize = false;
-    block(ui, cx, 0, 72.0, |ui, rect| {
+    // The title alone (Enzo, batch 1209: no "N4N0 menu" over it, no hint under it); while N4N0 listens, its state beside it.
+    block(ui, cx, 0, HOME_HEADING_H, |ui, rect| {
         // Where the page's look is chosen, in sight (batch 1129 E2): Settings' Appearance.
         let b = Button::new(tr("Customize")).icon(icons::PALETTE).variant(Variant::Ghost).size(Size::Sm).id_salt("home-customize").hint(tr("The colors, the font and the background of Home and every page"));
         let bw = b.desired_width(ui);
-        customize = b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, rect.top() + 18.0), vec2(bw, 32.0))).clicked();
+        let mid = rect.top() + HOME_HEADING_H / 2.0;
+        customize = b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, mid - 16.0), vec2(bw, 32.0))).clicked();
+        let title = Txt::new(tr("Home"), 30.0).weight(weight::SEMIBOLD).tracking(-0.015);
+        let title_w = widgets::text_size(ui, &title).x;
         let p = ui.painter();
-        widgets::text(p, pos2(rect.left(), rect.top() + 7.0), Align2::LEFT_CENTER, &Txt::caps(tr("N4N0 menu")));
-        widgets::text(p, pos2(rect.left(), rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(tr("Home"), 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
-        let y = rect.top() + 62.0;
+        widgets::text(p, pos2(rect.left(), mid), Align2::LEFT_CENTER, &title);
         if menu.listening {
-            // N4N0 listens: its dot breathes.
-            widgets::status_dot(p, pos2(rect.left() + 5.0, y), Tone::Ok, true);
+            // N4N0 listens: its dot breathes, after the title.
+            let x = rect.left() + title_w + 18.0;
+            widgets::status_dot(p, pos2(x + 5.0, mid + 2.0), Tone::Ok, true);
             let line = Txt::new(layout::text(menu, Content::Status), 13.0).color(theme::accent());
-            widgets::text_truncated(p, pos2(rect.left() + 18.0, y), Align2::LEFT_CENTER, &line, rect.width() * 0.6);
-        } else {
-            widgets::text_truncated(p, pos2(rect.left(), y), Align2::LEFT_CENTER, &Txt::new(idle, 13.0).color(theme::fg_3()), rect.width() * 0.6);
+            widgets::text_truncated(p, pos2(x + 18.0, mid + 2.0), Align2::LEFT_CENTER, &line, (rect.right() - bw - 16.0 - x - 18.0).max(0.0));
         }
     });
     if customize {
@@ -546,6 +542,8 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>,
     super::launcher::hero(ui, cx, launcher, 1);
     super::launcher::options_dialog(ui, cx, launcher);
     super::launcher::mine_card(ui, cx, launcher, 3);
+    // The VRChat account played here, not linked to the member yet (b1203): Yes links it at once.
+    super::vrchat_link_card::card(ui, cx, 2);
 
     // Until a VRChat on the network is connected, the first thing to do: most of what follows goes through it.
     if !orbiters_core::osc::VRCHAT_RUNS_HERE && !matches!(cx.snap.lan.link, crate::state::LanLink::Connected | crate::state::LanLink::Off) {
@@ -593,40 +591,40 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>,
             feature(ui, cx, i, tile, rect, menu, copied, acts);
         }
     }
-    // What N4N0 says, under them, the row's whole width.
-    let said_h = if compact { COMPACT_H } else { CARD_H - 24.0 };
-    let (at, _) = ui.allocate_exact_size(vec2(w, said_h), Sense::hover());
-    said(ui, cx, 1 + count, at, menu);
-    // VRChat's cache, cleaned from here without starting VRChat (batch 1201 C): where VRChat runs on this computer (a Mac's
-    // under the engine included).
+    // (What N4N0 says no longer shows here: the assistant lives in Social, batch 1201 C round 4; All tools keeps it in its grid.)
+    // "Import database" (batch 1214): a card for each recorder found here whose history is not in the app's own yet.
+    let mut drawn = 0;
+    if orbiters_core::osc::VRCHAT_RUNS_HERE && !cx.snap.db_import.cards.is_empty() {
+        ui.add_space(if compact { COMPACT_GAP } else { GAP });
+    }
+    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+        drawn = super::db_import_card::cards(ui, cx, 1 + count);
+    }
+    // Free space: Quick clean and Move VRC pics (batch 1201 C round 4), where VRChat runs on this computer.
     if crate::controller::vrchat_cache::HERE {
-        super::vrchat_cache_card::card(ui, cx, 2 + count);
+        ui.add_space(if compact { COMPACT_GAP } else { GAP });
+        super::vrchat_cache_card::card(ui, cx, 1 + count + drawn);
     }
 }
 
 /// All tools (REQUEST21 6): every feature of N4N0's menu as Home had them, the window's whole grid of cards, with what
 /// N4N0 says in the rest of the last row. Back (or Escape) goes to Home.
 fn tools(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, acts: &mut Vec<Act>) {
-    // Home's own heading, its caption the way back (the grid stays where Home's was).
-    block(ui, cx, 0, 72.0, |ui, rect| {
-        let id = Id::unique("all-tools-back");
-        let caption = Txt::caps(tr("Home"));
-        let size = widgets::text_size(ui, &caption);
-        let link = Rect::from_min_size(pos2(rect.left() - 6.0, rect.top() - 4.0), vec2(size.x + 34.0, 22.0));
-        let resp = ui.interact(link, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Back to Home"));
+    block(ui, cx, 0, 100.0, |ui, rect| {
+        let back = Button::new(tr("Home")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm).hint(tr("Back to Home")).id_salt("all-tools-back");
+        let w = back.desired_width(ui);
+        let link = Rect::from_min_size(rect.min, vec2(w, 32.0));
         widgets::note_control(ui.ctx(), tr("Back to Home"), link, true);
-        let hover = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered(), Spring::SNAPPY);
-        let p = ui.painter();
-        p.rect_filled(link, theme::radius(11.0), theme::white(0.06 * hover));
-        let ink = theme::mix(theme::fg_3(), theme::fg(), hover);
-        widgets::icon(p, pos2(link.left() + 14.0, link.center().y), icons::ARROW_LEFT, 12.0, ink);
-        widgets::text(p, pos2(link.left() + 26.0, rect.top() + 7.0), Align2::LEFT_CENTER, &caption.color(ink));
-        widgets::text(p, pos2(rect.left(), rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(tr("All tools"), 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
-        let sub = Txt::new(tr("Every tool of N4N0's menu, as on your avatar's screen and in VR"), 13.0).color(theme::fg_3());
-        widgets::text_truncated(p, pos2(rect.left(), rect.top() + 62.0), Align2::LEFT_CENTER, &sub, rect.width() * 0.8);
-        if widgets::activated(&resp) {
+        if widgets::activated(&back.show_at(ui, link)) {
             acts.push(Act::Tools(false));
         }
+        super::heading_in(
+            ui,
+            Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max),
+            tr("All tools"),
+            Some(tr("Every tool of N4N0's menu, as on your avatar's screen and in VR")),
+            rect.width() * 0.8,
+        );
     });
     let w = ui.available_width();
     let cols = home_columns(w);
@@ -961,13 +959,13 @@ fn n4n0_face(p: &Painter, center: Pos2, radius: f32) {
 /// The top of a feature's page: back to Home (or to All tools, when it was opened there), over its heading.
 fn top(ui: &mut Ui, cx: &Cx, title: &str, sub: &str, acts: &mut Vec<Act>) {
     let to_tools = ui.ctx().data(|d| d.get_temp::<bool>(Id::unique("home-back-to-tools"))).unwrap_or(false);
-    block(ui, cx, 0, 116.0, |ui, rect| {
+    block(ui, cx, 0, 100.0, |ui, rect| {
         let back = Button::new(if to_tools { tr("All tools") } else { tr("Home") }).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm);
         let w = back.desired_width(ui);
         if back.show_at(ui, Rect::from_min_size(rect.min, vec2(w, 32.0))).clicked() {
             acts.push(Act::Home);
         }
-        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("N4N0 menu"), title, Some(sub));
+        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), title, Some(sub));
     });
 }
 
@@ -1916,6 +1914,8 @@ mod tests {
         alive_by: Mutex<std::collections::HashMap<String, (Option<bool>, Duration)>>,
         /// By address: the picture VRChat answers with (none: it fails) and how long it takes.
         images: Mutex<std::collections::HashMap<String, (Option<Vec<u8>>, Duration)>>,
+        /// Orbiters sign-ins asked for (each opens the browser in the app).
+        sign_ins: Mutex<u32>,
     }
 
     /// The instance VRChat makes in these tests.
@@ -1988,7 +1988,9 @@ mod tests {
         fn stop_reconstruction(&self) {}
         fn unqueue_reconstruction(&self, _dir: PathBuf) {}
         fn send_to_mixer(&self, _dir: PathBuf, _title: String) {}
-        fn sign_in(&self) {}
+        fn sign_in(&self) {
+            *self.sign_ins.lock().unwrap() += 1;
+        }
         fn reopen_sign_in(&self) {}
         fn cancel_sign_in(&self) {}
         fn sign_out(&self) {}
@@ -2011,7 +2013,7 @@ mod tests {
     }
 
     /// Home in a 1048 × 780 page, frame by frame. On All tools (`State::open_all_tools`) its cards are four to a row,
-    /// 233 wide from x 32, 128 high from y 140 (16 apart), as Home's were: fast walk, YouTube, Call, 3D picture, then
+    /// 233 wide from x 32, 128 high from y 168 (16 apart), as Home's were: fast walk, YouTube, Call, 3D picture, then
     /// music, light, States, Tracking, then suggest, previous instances, the QR code scanner and what N4N0 says.
     struct Harness {
         ctx: egui::Context,
@@ -2103,7 +2105,25 @@ mod tests {
     /// computer has put it.
     fn card_of(target: Target) -> Pos2 {
         let at = features().position(|t| t.0 == target).expect("a feature here");
-        pos2(147.0 + 250.0 * (at % 4) as f32, 204.0 + 144.0 * (at / 4) as f32)
+        pos2(147.0 + 250.0 * (at % 4) as f32, 232.0 + 144.0 * (at / 4) as f32)
+    }
+
+    /// Enzo (batch 1209) circled them: Home's heading is its title, with no "N4N0 menu" over it and no "Pick a feature,
+    /// or talk to N4N0..." under it. Other pages keep their caption.
+    #[test]
+    fn home_s_heading_is_its_title_alone() {
+        let mut h = Harness::new();
+        h.settle();
+        let texts = h.texts();
+        assert!(texts.lines().any(|l| l.trim() == "Home"), "Home's title shows:
+{texts}");
+        let lower = texts.to_lowercase();
+        assert!(!lower.contains("n4n0 menu"), "no eyebrow over Home's title:
+{texts}");
+        assert!(!lower.contains("pick a feature"), "no hint under Home's title:
+{texts}");
+        assert!(!lower.contains("talk to n4n0 at the top"), "no hint under Home's title:
+{texts}");
     }
 
     /// Home drew itself twice a second to look at the music, and YouTube's page ten times a second to look for
@@ -2523,7 +2543,7 @@ mod tests {
         h.state.open_all_tools();
         h.settle();
         // Fast walk's switch: one change, saved as the setting; the card under it does nothing more.
-        let walk = pos2(217.0, 180.0);
+        let walk = pos2(217.0, 208.0);
         h.press(walk);
         assert!(h.menu().fast_walk, "on at once");
         h.release(walk);
@@ -2533,7 +2553,7 @@ mod tests {
         assert_eq!(h.page(), Page::Home);
 
         // The light's switch: off at once, and it stays off while the service has not said so yet.
-        let light = pos2(466.0, 324.0);
+        let light = pos2(466.0, 352.0);
         h.press(light);
         h.release(light);
         h.frame(Vec::new());
@@ -2583,7 +2603,7 @@ mod tests {
                 h.snap.n4n0.states.avatars.pop();
                 h.frame(Vec::new());
             } else {
-                let (back, _) = widgets::control(&h.ctx, "States").expect("back to the cards");
+                let (back, _) = widgets::control(&h.ctx, "Avatar state").expect("back to the cards");
                 h.press(back.center());
                 h.release(back.center());
             }
@@ -2642,7 +2662,7 @@ mod tests {
         );
         h.release(default.center());
         // Back to the cards, then the avatar worn's.
-        let (back, _) = widgets::control(&h.ctx, "States").expect("back to the cards");
+        let (back, _) = widgets::control(&h.ctx, "Avatar state").expect("back to the cards");
         h.press(back.center());
         h.release(back.center());
         h.settle();
@@ -2669,6 +2689,42 @@ mod tests {
             h.recorder.n4n0.lock().unwrap().last(),
             Some(N4n0Command::States { action: StateAction::Save { name: Some(name), .. }, avatar: None }) if name == "State 2"
         ));
+    }
+
+    #[test]
+    fn avatar_state_shows_detected_locomotion_and_toggles_keep_pose() {
+        use crate::state::{AvatarView, LocomotionView, StatesView};
+        widgets::watch_controls();
+        let mut h = Harness::new();
+        h.state.open_all_tools();
+        h.snap.n4n0.states = StatesView {
+            avatar_id: Some("avtr_a".into()),
+            avatar_name: Some("Rexouium".into()),
+            avatars: vec![AvatarView { id: "avtr_a".into(), name: Some("Rexouium".into()), worn: true, states: vec![] }],
+            locomotion: Some(LocomotionView {
+                system_id: "gogoloco_1_8_6".into(),
+                system_name: "GoGo Loco 1.8.6".into(),
+                unwritable: vec!["desktop_posture_upright".into()],
+                has_float: true,
+                secondary_systems: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        h.settle();
+        // The tile is renamed to "Avatar state".
+        assert!(widgets::control(&h.ctx, "Avatar state").is_some(), "renamed tile on All tools");
+        let card = card_of(Target::States);
+        h.press(card);
+        h.release(card);
+        h.settle();
+        let (_, controls) = widgets::record_controls(|| h.frame(Vec::new()));
+        let toggle = controls.iter().find(|c| c.key == "orbiters-states-keep-pose").expect("keep pose toggle");
+        h.press(toggle.rect.center());
+        h.release(toggle.rect.center());
+        assert!(
+            h.recorder.patches.lock().unwrap().iter().any(|p| p.pointer("/n4n0/carry_pose").is_some()),
+            "toggling Keep my pose patches n4n0.carry_pose"
+        );
     }
 
     /// REQUEST21 7: Where's Previous instances. Opening the list sends nothing; a row chosen is asked of VRChat (whether
@@ -2966,6 +3022,61 @@ mod tests {
         assert!(!DropWhy::NoAvatarYet.greyed() && !DropWhy::Can.greyed());
     }
 
+    /// b1203 (Enzo's friend pressed "Sign in to VRChat" here and ended on the Orbiters website): Home's "Your VRChat
+    /// profile" card without a VRChat session offers what can be done now, by its name. Not signed in to Orbiters: the
+    /// Orbiters sign-in, said as such (pressed: that sign-in, which opens the browser); waiting in the browser, or Orbiters
+    /// said no: said, nothing to press; signed in (answered or not yet: yes by default): "Sign in to VRChat", which never
+    /// starts the Orbiters sign-in.
+    #[test]
+    fn the_vrchat_profile_card_never_sends_to_the_browser_under_vrchat_s_name() {
+        use crate::pages::sign_in_words as words;
+        use crate::state::AccountState;
+        orbiters_ui::widgets::watch_controls();
+        let fresh = |account: AccountState, refused: bool| {
+            let mut h = Harness::new();
+            let mut data = orbiters_core::launcher::sample();
+            data.source = orbiters_core::launcher::Source::Nothing;
+            data.possible.play = true;
+            {
+                let l = h.state.launcher_mut();
+                l.set_data(Arc::new(data));
+                l.stand_in(1_795_000_000, "");
+            }
+            h.snap.account.state = account;
+            h.snap.vrchat_login.refused = refused;
+            h.settle();
+            h
+        };
+        let drawn = |h: &Harness, label: &str| orbiters_ui::widgets::control(&h.ctx, label).is_some();
+        let vrchat = orbiters_i18n::tr("Sign in to VRChat");
+        let orbiters = orbiters_i18n::tr(words::SIGN_IN_ORBITERS);
+
+        // (Home's friends column and Where keep their own "Sign in to VRChat", which open Settings' VRChat card: it says
+        // what stands in the way. This card is the one the friend pressed.)
+        let card_line = orbiters_i18n::tr("Sign in to change your status, bio, picture and banner from here.");
+        let mut h = fresh(AccountState::SignedOut, false);
+        assert!(drawn(&h, orbiters), "not signed in to Orbiters: the Orbiters sign-in, by its name");
+        assert!(!h.texts().contains(card_line));
+        assert!(h.texts().contains(orbiters_i18n::tr(words::HOME_ORBITERS_FIRST)));
+        click(&mut h, orbiters);
+        assert_eq!(*h.recorder.sign_ins.lock().unwrap(), 1);
+
+        let mut h = fresh(AccountState::SigningIn, false);
+        assert!(!drawn(&h, orbiters));
+        assert!(h.texts().contains(orbiters_i18n::tr(words::HOME_FINISH)));
+
+        let mut h = fresh(AccountState::SignedIn { username: "TestMember".into() }, true);
+        assert!(!drawn(&h, orbiters));
+        assert!(h.texts().contains(orbiters_i18n::tr(words::HOME_NOT_OPEN)));
+
+        let mut h = fresh(AccountState::SignedIn { username: "TestMember".into() }, false);
+        assert!(drawn(&h, vrchat) && !drawn(&h, orbiters), "signed in, Orbiters not answered yet: the VRChat sign-in (yes by default)");
+        assert!(h.texts().contains(card_line));
+        // Every "Sign in to VRChat" of the page (the card's, Where's, the friends column's): none starts the Orbiters sign-in.
+        click(&mut h, vrchat);
+        assert_eq!(*h.recorder.sign_ins.lock().unwrap(), 0, "Sign in to VRChat never starts the Orbiters sign-in");
+    }
+
     fn click(h: &mut Harness, label: &str) {
         let (r, on) = orbiters_ui::widgets::control(&h.ctx, label).unwrap_or_else(|| panic!("{label} is drawn"));
         assert!(on, "{label} takes a press");
@@ -3057,6 +3168,7 @@ mod tests {
             kind: InviteKind::Invite,
             from_icon: String::new(),
             received_at: 0,
+            photo: None,
             message: String::new(),
             place: Some(Place {
                 world_id: "wrld_00000000-0000-4000-8000-000000000801".into(),
@@ -3141,12 +3253,19 @@ mod tests {
         let joining = |step: JoinStep| Joining { world: "Sample private room".into(), step };
         assert!(joining_line(&joining(JoinStep::Starting)).starts_with("Starting VRChat, then joining Sample private room"));
         assert!(joining_line(&joining(JoinStep::SigningIn)).contains("who is signed in"));
+        assert!(joining_line(&joining(JoinStep::Entering)).contains("first world"));
+        assert_eq!(joining_line(&joining(JoinStep::Arriving)), "Joining Sample private room…");
         for (why, says) in [
             (JoinFailure::OtherAccount, "another account"),
             (JoinFailure::NoProof, "did not say in time"),
             (JoinFailure::Gone, "closed too soon"),
             (JoinFailure::Log(LogTrouble::NotWritten), "Logging"),
             (JoinFailure::NotSent("no network".into()), "no network"),
+            (JoinFailure::WentElsewhere("Sample Home".into()), "went to Sample Home instead"),
+            (JoinFailure::Ignored, "while it was loading a world"),
+            (JoinFailure::Refused("Bad response data.".into()), "could not find this instance"),
+            (JoinFailure::Refused("Instance is closed.".into()), "(Instance is closed.)"),
+            (JoinFailure::NotArrived, "did not go there"),
         ] {
             let line = joining_line(&joining(JoinStep::Failed(why)));
             assert!(line.starts_with("Sample private room was not joined") && line.contains(says), "{line}");
@@ -4181,5 +4300,89 @@ mod tests {
         open_profile_of(&mut h, "Nova Sample");
         assert!(orbiters_ui::widgets::control(&h.ctx, "Select").is_none(), "no Select while VRChat runs on the profile");
         assert!(orbiters_ui::widgets::control(&h.ctx, "Request invite").is_some());
+    }
+
+    /// Batch 1201 D round 4 (owner, 2026-12-03). His own row at the top of the column: its status line opens the menu of
+    /// VRChat's statuses, and a choice goes as the account's own change (recorded here: nothing reaches VRChat); the rest of
+    /// the row opens his own profile in the modal everyone's opens in, with Edit status instead of boop and invite. With that
+    /// modal up, the wheel never scrolls Home behind it, over the modal or beside it ("it scrolls the elements behind instead").
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_own_row_sets_the_status_and_opens_the_own_profile_over_which_home_never_scrolls() {
+        use orbiters_core::launcher::{Action, ProfileEdit, Status};
+        orbiters_ui::widgets::watch_controls();
+        let mut h = where_signed_in(Vec::new());
+        let me = h.state.launcher_mut().data.me.clone().expect("the sample has its own account").id;
+        let wheel = |at: Pos2| vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -240.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Wheel }];
+        let play = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, "Play in VR").map(|(r, _)| r.top());
+        // Home scrolls under the wheel by itself (what the check below needs).
+        let home_at = play(&h).expect("Play in VR is drawn");
+        h.frame(wheel(pos2(300.0, 500.0)));
+        h.settle();
+        let scrolled = play(&h);
+        assert_ne!(scrolled, Some(home_at), "Home scrolls under the wheel");
+
+        // The status: its menu, a choice sent as the account's own.
+        click(&mut h, "Change your status");
+        assert!(h.state.launcher_mut().mine.status_open(), "the status line opens the status menu");
+        click(&mut h, crate::pages::launcher::status_name(Status::Busy));
+        let sent = h.recorder.launcher.lock().unwrap().clone();
+        assert!(
+            sent.iter().any(|a| matches!(a, Action::As { account, action } if *account == me && **action == Action::EditProfile(ProfileEdit::Status(Status::Busy)))),
+            "{sent:?}"
+        );
+        h.frame(vec![key(Key::Escape)]);
+        h.settle();
+        assert!(!h.state.launcher_mut().mine.status_open(), "Escape puts the menu away");
+
+        // The rest of the row: his own profile, in the same modal.
+        let (pill, _) = orbiters_ui::widgets::control(&h.ctx, "Change your status").expect("the status line");
+        let on_name = pos2(pill.left() + 20.0, pill.top() - 10.0);
+        h.press(on_name);
+        h.release(on_name);
+        h.settle();
+        assert_eq!(h.state.launcher_mut().modal_open(), Some(me.as_str()), "the own profile opens");
+        assert!(h.recorder.launcher.lock().unwrap().iter().any(|a| matches!(a, Action::As { action, .. } if **action == Action::OpenProfile { id: me.clone() })));
+        assert!(orbiters_ui::widgets::control(&h.ctx, "Edit status").is_some(), "Edit status in one's own profile");
+        assert!(orbiters_ui::widgets::control(&h.ctx, "Request invite").is_none(), "nothing to ask oneself");
+
+        // The wheel over the modal, then beside it: Home stays where it was.
+        let before = play(&h);
+        for at in [pos2(524.0, 520.0), pos2(60.0, 600.0)] {
+            h.frame(wheel(at));
+            h.settle();
+            assert_eq!(play(&h), before, "the wheel at {at:?} with the profile up: Home behind it does not move");
+        }
+    }
+
+    /// Batch 1201 D round 5 (owner, 2026-12-04: "make it so I can also change my bio from my own profile page modal"). In his
+    /// own profile, the bio is written in place; Save sends it as the account's own change (recorded here: nothing reaches
+    /// VRChat). Escape while writing puts the writing away and leaves the window open.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_own_profile_writes_the_bio_and_sends_it_as_the_accounts_own() {
+        use orbiters_core::launcher::{Action, ProfileEdit};
+        orbiters_ui::widgets::watch_controls();
+        let mut h = where_signed_in(Vec::new());
+        let me = h.state.launcher_mut().data.me.clone().expect("the sample has its own account").id;
+        let ctx = h.ctx.clone();
+        h.state.launcher_mut().open_profile(&ctx, &me, Rect::from_min_size(pos2(800.0, 40.0), vec2(200.0, 50.0)));
+        h.settle();
+        click(&mut h, "Change your bio");
+        assert!(h.state.launcher_mut().mine.writing_bio(), "pressed, the bio is written in place");
+        h.frame(vec![Event::Text(" Say hi.".into())]);
+        click(&mut h, "Save");
+        assert!(!h.state.launcher_mut().mine.writing_bio());
+        let sent = h.recorder.launcher.lock().unwrap().clone();
+        assert!(
+            sent.iter().any(|a| matches!(a, Action::As { account, action } if *account == me && matches!(&**action, Action::EditProfile(ProfileEdit::Bio(t)) if t.ends_with("Say hi.")))),
+            "{sent:?}"
+        );
+        // Escape while writing: the writing goes, the window stays.
+        click(&mut h, "Change your bio");
+        h.frame(vec![key(Key::Escape)]);
+        h.settle();
+        assert!(!h.state.launcher_mut().mine.writing_bio());
+        assert_eq!(h.state.launcher_mut().modal_open(), Some(me.as_str()), "the window is still open");
     }
 }

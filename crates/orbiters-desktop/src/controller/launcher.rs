@@ -40,12 +40,13 @@ const LOOKUP_AGAIN: Duration = Duration::from_secs(10 * 60);
 const PROFILE_FOR: Duration = Duration::from_secs(5 * 60);
 const PROFILES_KEPT: usize = 64;
 /// Boops put away, remembered this long (VRChat may list them again on every full read).
-const DISMISSED_FOR: i64 = 30 * 24 * 3600;
 /// A local copy caught busy is read again after this.
 const LOCAL_RETRY: Duration = Duration::from_secs(10);
 /// VRCX / VRCNext wrote since the last read: read again, at most this often (stream V: as fresh as their files).
 const LOCAL_SOON: Duration = Duration::from_secs(15);
 const FULL_EVERY: Duration = Duration::from_secs(30 * 60);
+/// How long "Dismiss all" can be taken back (its Undo, batch 1203).
+pub const UNDO_FOR: Duration = Duration::from_secs(8);
 /// A device that follows another's VRChat events (sync 1130 S) reads its list in full this rarely; the host reads every
 /// [`FULL_EVERY`] and says when its pipeline missed messages (this device then reads at once).
 const FOLLOWER_FULL_EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -57,7 +58,7 @@ const STARTING_FOR: Duration = Duration::from_secs(60);
 const PROFILE_HELD: Duration = Duration::from_secs(180);
 /// A start past [`PROFILE_HELD`] whose VRChat was never seen is not forgotten: its profile takes no new start from a
 /// person until they, told so, press again within [`CONFIRM_WITHIN`] (VRChat may still come: a long Steam update), however
-/// long that is; a start nobody pressed (the bridge's) may take the profile after this long.
+/// long that is; a start nobody pressed (an agent's) may take the profile after this long.
 const PROFILE_LAPSED: Duration = Duration::from_secs(10 * 60);
 const CONFIRM_WITHIN: Duration = Duration::from_secs(20);
 /// How long a VRChat whose profile is not known holds every start before the person may override it.
@@ -78,6 +79,15 @@ const PENDING_FOR: Duration = Duration::from_secs(10 * 60);
 /// How long a VRChat that is up may take to say who is signed in (a person may have to sign in there) before a place that
 /// waits for it is given up.
 const PROOF_WITHIN: Duration = Duration::from_secs(5 * 60);
+/// How long a VRChat that is up may take to enter its first world before a place that waits for it is handed over all the same.
+const ENTER_WITHIN: Duration = Duration::from_secs(5 * 60);
+/// How long a place handed to a VRChat that is in a world may take to show in its log; one that came with a start, the start
+/// and sign-in too.
+const HANDED_WITHIN: Duration = Duration::from_secs(5 * 60);
+const STARTED_WITHIN: Duration = Duration::from_secs(6 * 60);
+/// How long a join may follow VRChat's "Failed creating world instance" for the same place before it counts (it came 1 to 3 s
+/// after it on every start that carried an API-made instance, 2026-12-01 and 02).
+const REFUSED_FOR: Duration = Duration::from_secs(15);
 /// A VRChat that goes this soon after it came may be followed by the one that stays (VRChat's launcher, Easy Anti-Cheat).
 const AGAIN_WITHIN: Duration = Duration::from_secs(60);
 /// A VRChat that has run this long without a log to read is not going to have one (it makes it within seconds).
@@ -112,7 +122,7 @@ pub trait Machine: Send + Sync {
     /// On a Mac, whether Home's starts ask the engine for the mouse and the camera (Settings); nothing elsewhere.
     fn set_mouse_and_camera(&self, _on: bool) {}
     /// Starts one more VRChat beside those running, with these arguments (`--profile=N` among them): through VRChat's own
-    /// launcher, as the bridge does, since Steam starts a game once.
+    /// launcher, since Steam starts a game once.
     fn start_beside(&self, args: &[String]) -> Result<(), String> {
         self.start(args)
     }
@@ -185,7 +195,7 @@ pub trait Machine: Send + Sync {
     fn install_engine(&self, _progress: &dyn Fn(EngineSetup), _stop: &AtomicBool) -> Result<(), String> {
         Err(tr("VRChat could not be started: nothing to install on this computer.").into())
     }
-    /// A Mac's machine, whose start the VRChat bridge shares (`None` elsewhere, and for a test's).
+    /// A Mac's machine, whose one start others share (`None` elsewhere, and for a test's).
     fn as_mac(&self) -> Option<&MacMachine> {
         None
     }
@@ -278,8 +288,8 @@ impl RealMachine {
 
     #[cfg(not(target_os = "linux"))]
     fn route_now() -> Route {
-        let steam_has_vrchat = crate::bridge::win::steam_exe().and_then(|exe| exe.parent().map(|d| d.to_path_buf())).and_then(|steam| orbiters_core::vrchat_launch::vrchat_dir(&steam)).is_some();
-        route(steam_has_vrchat, crate::bridge::win::vrchat_launcher().is_some())
+        let steam_has_vrchat = orbiters_core::vrchat_start::steam_exe().and_then(|exe| exe.parent().map(|d| d.to_path_buf())).and_then(|steam| orbiters_core::vrchat_launch::vrchat_dir(&steam)).is_some();
+        route(steam_has_vrchat, orbiters_core::vrchat_start::vrchat_launcher().is_some())
     }
 
     fn route(&self, fresh: bool) -> Route {
@@ -304,7 +314,7 @@ pub struct MacMachine {
     play: Arc<super::obelisk_cli::Play>,
     /// Steam refused the saved sign-in at the last start: the set-up is offered again until it ran.
     signed_out: AtomicBool,
-    /// Home's own starts not told yet: each failure is told by its launch id, never another start's (the bridge's), and a
+    /// Home's own starts not told yet: each failure is told by its launch id, never another start's (an agent's), and a
     /// later start does not hide an earlier one's. Each with what it was asked with, to start that very one again.
     home_launch: std::sync::Mutex<Vec<HomeLaunch>>,
     /// The render scale Home's next Play asks for (Settings, `LaunchSettings::mac_render_percent`).
@@ -380,6 +390,29 @@ impl MacMachine {
     }
 }
 
+#[cfg(test)]
+impl MacMachine {
+    /// One whose program (nothing that runs) and records are in a test's folder.
+    pub(super) fn in_folder(root: &std::path::Path) -> Self {
+        let folder = root.join("tools/obelisk-cli-9.9.9-arm64");
+        std::fs::create_dir_all(folder.join("SteamNative")).unwrap();
+        std::fs::write(folder.join("SteamNative/obelisk-steam-host"), "").unwrap();
+        std::fs::write(folder.join("obelisk-cli"), "").unwrap();
+        MacMachine {
+            tools: root.join("tools"),
+            library: root.join("library"),
+            play: Arc::new(super::obelisk_cli::Play::default()),
+            signed_out: AtomicBool::new(false),
+            home_launch: std::sync::Mutex::new(Vec::new()),
+            render: std::sync::atomic::AtomicU32::new(100),
+            mouse_and_camera: AtomicBool::new(true),
+            host_options: std::sync::Mutex::new(None),
+            restarting: std::sync::Mutex::new(None),
+            repairing: AtomicBool::new(false),
+        }
+    }
+}
+
 impl MacMachine {
     /// Whether Game session `session` is one Home started here and it still runs (the program's word on that launch).
     fn home_session_running(&self, session: &str) -> bool {
@@ -396,7 +429,7 @@ impl MacMachine {
     /// really given, whoever started it), else as the launch it is of was made. `None`: not known.
     fn profile_of(&self, pid: u32) -> Option<u32> {
         #[cfg(target_os = "macos")]
-        let said = super::bridge_mac::born(pid).and_then(|birth| super::bridge_mac::started_with(pid, birth)).and_then(|(command, _)| super::incident::game_arguments(&command));
+        let said = orbiters_core::mac_process::born(pid).and_then(|birth| orbiters_core::mac_process::started_with(pid, birth)).and_then(|(command, _)| super::incident::game_arguments(&command));
         #[cfg(not(target_os = "macos"))]
         let said: Option<Vec<String>> = None;
         match said {
@@ -504,7 +537,7 @@ impl MacMachine {
         Err(tr("VRChat could not be started again yet: press Play in a moment.").into())
     }
 
-    /// The start shared by Home's Play and the VRChat bridge (the bridge's `controller/bridge_mac.rs`).
+    /// The one start of this Mac's VRChat, shared by Home's Play and whoever else starts it.
     pub fn play(&self) -> &Arc<super::obelisk_cli::Play> {
         &self.play
     }
@@ -521,7 +554,7 @@ impl MacMachine {
 
     /// Home's start of VRChat with `args` through the shared start, at the render scale chosen in Settings (`render`,
     /// 25 to 100 % of the display's drawing resolution, the panel's pixels at most): its launch id, or why not. The
-    /// bridge's starts (`start_launch_reserved`) keep the engine's own size, which its coordinates are measured in.
+    /// add-on's starts (`start_launch_reserved`) keep the engine's own size, which its coordinates are measured in.
     /// For the Steam account `steam` or not at all, when one is named.
     fn start_launch(&self, args: &[String], steam: Option<u64>) -> Result<u64, super::obelisk_cli::Refused> {
         let program = self.program_to_start()?;
@@ -551,7 +584,7 @@ impl MacMachine {
         options.unwrap_or_default()
     }
 
-    /// The same, with the reservation `token` the bridge took before it created the instance (`Play::reserve`).
+    /// The same, with a reservation's `token` (`Play::reserve`).
     pub fn start_launch_reserved(&self, args: &[String], token: Option<u64>) -> Result<u64, super::obelisk_cli::Refused> {
         let program = self.program().ok_or_else(|| super::obelisk_cli::Refused::Failed(tr("VRChat is not set up on this Mac yet.").to_string()))?;
         self.play.start_reserved(&program, &self.library, args, token)
@@ -559,14 +592,14 @@ impl MacMachine {
 }
 
 impl MacMachine {
-    /// The newest launch of the one start, which is Home's and the bridge's alike, runs and is the bridge's: none of Home's.
-    fn newest_is_the_bridges(&self) -> bool {
+    /// The newest launch of the one start, which is Home's and an agent's alike, runs and is an agent's: none of Home's.
+    fn newest_is_an_agents(&self) -> bool {
         self.play.newest().is_some_and(|l| l.running && !l.over && !self.home_launch.locked().iter().any(|home| home.id == l.id))
     }
 
-    /// Whether the game under launcher `pid` is the bridge's.
-    fn bridges(&self, pid: u32) -> bool {
-        self.newest_is_the_bridges() && self.play.newest().is_some_and(|l| l.launcher == Some(pid))
+    /// Whether the game under launcher `pid` is an agent's.
+    fn agents(&self, pid: u32) -> bool {
+        self.newest_is_an_agents() && self.play.newest().is_some_and(|l| l.launcher == Some(pid))
     }
 }
 
@@ -599,7 +632,7 @@ impl Machine for MacMachine {
         use crate::state::{VrchatDriverShown, VrchatRunShown};
         // Only what its own log said of the very process that runs (its birth with its number).
         let Some(player) = super::incident::player().filter(|p| still_born(p.launcher, Some(p.birth))) else { return Some(Vec::new()) };
-        let bridges = self.bridges(player.launcher);
+        let agents = self.agents(player.launcher);
         Some(vec![VrchatRunShown {
             pid: player.launcher,
             profile: player.profile.unwrap_or(0),
@@ -609,7 +642,7 @@ impl Machine for MacMachine {
             signed_out: player.signed_out,
             logged: player.logged,
             desktop: Some(true),
-            driver: if bridges { VrchatDriverShown::Agent { session: "main".into() } } else { VrchatDriverShown::Person }, // i18n: not shown (the session's name, as the bridge calls it)
+            driver: if agents { VrchatDriverShown::Agent { session: "main".into() } } else { VrchatDriverShown::Person }, // i18n: not shown (the session's name, as an agent has it)
             ..VrchatRunShown::default()
         }])
     }
@@ -624,8 +657,8 @@ impl Machine for MacMachine {
     }
 
     fn desktop_game(&self, running: &[u32]) -> Option<u32> {
-        // (before the engine's record names the game, a launch is known by its program alone: not the bridge's either)
-        running.iter().copied().find(|pid| !self.bridges(*pid) && !(self.play.program() == Some(*pid) && self.newest_is_the_bridges()))
+        // (before the engine's record names the game, a launch is known by its program alone: not an agent's either)
+        running.iter().copied().find(|pid| !self.agents(*pid) && !(self.play.program() == Some(*pid) && self.newest_is_an_agents()))
     }
 
     fn camera(&self, game: Option<u32>) -> bool {
@@ -785,7 +818,7 @@ fn log_trouble(dir: &std::path::Path) -> Option<LogTrouble> {
 fn still_born(pid: u32, birth: Option<(u64, u32)>) -> bool {
     #[cfg(target_os = "macos")]
     {
-        let born = super::bridge_mac::born(pid);
+        let born = orbiters_core::mac_process::born(pid);
         match birth {
             Some(birth) => born == Some(birth),
             None => born.is_some(),
@@ -1023,6 +1056,10 @@ impl Pending {
         let since = self.seen.get_or_insert((pid, Instant::now())).1;
         let said = roster.iter().find(|r| r.pid == pid && r.profile_known && Some(r.profile) == self.errand.profile);
         match orbiters_core::vrchat_launch::way(true, self.errand.owner(), To::Running { several: true, proven: said.and_then(|r| r.account_id.as_deref()) }) {
+            // Proven, and in no world yet: VRChat drops a link that comes before it is in one (2026-12-02, Home's Where
+            // landed home), so it waits for its log to say it entered the first (once a long load is over, it goes all the
+            // same: the arrival is checked after).
+            Way::Direct if said.is_some_and(|r| r.travels.read && !r.travels.entered) && since.elapsed() < ENTER_WITHIN => Waited::Wait(JoinStep::Entering),
             Way::Direct => Waited::Deliver,
             Way::OtherAccount => Waited::Failed(JoinFailure::OtherAccount),
             _ => match trouble {
@@ -1031,6 +1068,121 @@ impl Pending {
                 _ => Waited::Wait(JoinStep::SigningIn),
             },
         }
+    }
+}
+
+/// A place handed to a VRChat, or that went with its start, followed until that VRChat's own log shows it there or says why
+/// not: nothing is ever said to have arrived on the strength of a link written alone (2026-12-02: VRChat wrote that it ignored
+/// it, and Home had said "Sent").
+#[derive(Clone, Debug)]
+struct Arriving {
+    errand: Errand,
+    /// The VRChat it went to; `None`: a start carried it, and it is the first VRChat to come up after `before` (on the errand's
+    /// profile, where one was asked for).
+    pid: Option<u32>,
+    before: Vec<u32>,
+    /// What that VRChat's log had said when it was handed over: only what comes after counts.
+    seen: orbiters_core::vrchat_log::Travels,
+    since: Instant,
+    /// It went with a start: the start and a sign-in come first.
+    started: bool,
+    /// Handed again once already, after VRChat ignored it.
+    again: bool,
+    /// When its log first said VRChat could not make or open it: a start goes on to join it all the same (every API-made instance
+    /// a start carried logged it, then joined), so it counts only once [`REFUSED_FOR`] passed without the join.
+    refused_since: Option<Instant>,
+    /// VRChat opened the world's page for it (a running game that did not travel by itself): said once.
+    paged: bool,
+    /// It went as an invite to oneself: the person accepts it in VRChat ([`JoinStep::AcceptInvite`]).
+    invited: bool,
+    /// Home is to say it is on its way, once that VRChat's log is read (where none is, nothing could ever be told).
+    show: bool,
+    /// Home says so.
+    shown: bool,
+}
+
+/// What a look at the VRChats says of an [`Arriving`].
+#[derive(Clone, Debug, PartialEq)]
+enum Arrival {
+    Wait,
+    /// Its log shows it there.
+    There,
+    /// VRChat ignored it, and is in a world now: handed again, once.
+    Again(u32),
+    Failed(JoinFailure),
+    /// Nothing can be told (that VRChat closed, its log is not read): given up without a word.
+    Unknown,
+    /// The running VRChat opened the world's page and waits for the person's Join: said, and still followed.
+    Page,
+}
+
+impl Arriving {
+    fn new(errand: Errand, pid: Option<u32>, before: Vec<u32>, roster: &[crate::state::VrchatRunShown]) -> Self {
+        let seen = pid.and_then(|pid| roster.iter().find(|r| r.pid == pid)).map(|r| r.travels.clone()).unwrap_or_default();
+        Arriving { errand, started: pid.is_none(), pid, before, seen, since: Instant::now(), again: false, refused_since: None, paged: false, invited: false, show: false, shown: false }
+    }
+
+    fn place(&self) -> Option<String> {
+        self.errand.destination.as_ref().map(|p| format!("{}:{}", p.world_id, p.instance_id))
+    }
+
+    fn look(&mut self, runs: &[(u32, bool, Option<u32>)], roster: &[crate::state::VrchatRunShown]) -> Arrival {
+        let Some(place) = self.place() else { return Arrival::Unknown };
+        let within = if self.started && !self.again { STARTED_WITHIN } else { HANDED_WITHIN };
+        let late = self.since.elapsed() > within;
+        if self.pid.is_none() {
+            let profile = self.errand.profile;
+            self.pid = roster
+                .iter()
+                .filter(|r| !self.before.contains(&r.pid) && runs.iter().any(|run| run.0 == r.pid))
+                .find(|r| profile.is_none_or(|p| r.profile_known && r.profile == p))
+                .map(|r| r.pid);
+        }
+        let Some(pid) = self.pid else { return if late { Arrival::Unknown } else { Arrival::Wait } };
+        if !runs.iter().any(|run| run.0 == pid) {
+            return Arrival::Unknown;
+        }
+        let Some(now) = roster.iter().find(|r| r.pid == pid).map(|r| &r.travels).filter(|t| t.read) else {
+            return if late { Arrival::Unknown } else { Arrival::Wait };
+        };
+        if now.joins > self.seen.joins && now.at.as_deref() == Some(place.as_str()) {
+            return Arrival::There;
+        }
+        if now.refused > self.seen.refused {
+            if let Some((_, words)) = now.refused_at.as_ref().filter(|(at, _)| *at == place) {
+                let since = *self.refused_since.get_or_insert_with(Instant::now);
+                if since.elapsed() > REFUSED_FOR {
+                    return Arrival::Failed(JoinFailure::Refused(words.clone()));
+                }
+                return Arrival::Wait;
+            }
+        }
+        if now.ignored > self.seen.ignored && now.ignored_at.as_deref() == Some(place.as_str()) {
+            if self.again {
+                return Arrival::Failed(JoinFailure::Ignored);
+            }
+            if !now.entered {
+                return if late { Arrival::Failed(JoinFailure::Ignored) } else { Arrival::Wait };
+            }
+            self.again = true;
+            self.seen = now.clone();
+            self.since = Instant::now();
+            return Arrival::Again(pid);
+        }
+        // A running game that did not travel by itself shows the world's page: the person's Join is what is left (owner's rule 2).
+        if !self.started && !self.paged && now.world_pages > self.seen.world_pages {
+            self.paged = true;
+            return Arrival::Page;
+        }
+        // In another world than the one asked, and nothing of this place since: VRChat went there instead.
+        if now.joins > self.seen.joins && now.entered {
+            let other = now.name.clone().or_else(|| now.at.as_deref().and_then(|at| at.split_once(':')).map(|(world, _)| world.to_string())).unwrap_or_default();
+            return Arrival::Failed(JoinFailure::WentElsewhere(other));
+        }
+        if late {
+            return Arrival::Failed(if self.invited { JoinFailure::InviteNotAccepted } else { JoinFailure::NotArrived });
+        }
+        Arrival::Wait
     }
 }
 
@@ -1070,7 +1222,7 @@ fn starting_on(machine: &mut MachineParts, profile: u32, mode: LaunchMode) {
 }
 
 /// This computer's.
-fn real_machine() -> Arc<dyn Machine> {
+pub(super) fn real_machine() -> Arc<dyn Machine> {
     if cfg!(target_os = "macos") {
         // (A test's is nobody's home: nothing of this Mac's own is read.)
         let home = if cfg!(test) { std::env::temp_dir().join(format!("orbiters-no-home-{}", std::process::id())) } else { orbiters_core::obelisk::home() };
@@ -1147,20 +1299,20 @@ impl Machine for RealMachine {
             #[cfg(target_os = "linux")]
             _ => super::linux_vrchat::start(args),
             #[cfg(not(target_os = "linux"))]
-            Route::Steam => crate::bridge::win::start_vrchat(args).map_err(|f| f.message),
+            Route::Steam => orbiters_core::vrchat_start::start(args).map_err(|e| e.to_string()),
             #[cfg(not(target_os = "linux"))]
-            Route::Launcher => crate::bridge::win::start_vrchat_beside(args).map_err(|f| f.message),
+            Route::Launcher => orbiters_core::vrchat_start::start_beside(args).map_err(|e| e.to_string()),
             #[cfg(not(target_os = "linux"))]
             Route::NotInstalled => Err(tr("VRChat was not found on this computer. Install it from Steam, or start it once.").into()),
         }
     }
 
     fn start_beside(&self, args: &[String]) -> Result<(), String> {
-        // VRChat's own launch.exe with `--profile`: a process of its own every time (measured 2026-11-15, bridge).
+        // VRChat's own launch.exe with `--profile`: a process of its own every time (measured 2026-11-15).
         #[cfg(target_os = "linux")]
         return super::linux_vrchat::start_beside(args);
         #[cfg(not(target_os = "linux"))]
-        crate::bridge::win::start_vrchat_beside(args).map_err(|f| f.message)
+        orbiters_core::vrchat_start::start_beside(args).map_err(|e| e.to_string())
     }
 
     fn saved_window(&self) -> Option<SavedWindow> {
@@ -1168,7 +1320,7 @@ impl Machine for RealMachine {
     }
 
     fn roster_now(&self) -> Option<Vec<crate::state::VrchatRunShown>> {
-        let vrchats = super::bridge_side::vrchats_now();
+        let vrchats = super::vrchats::vrchats_now();
         let runs = self.roster.locked().scan_whole(&vrchats, self.log_dir().as_deref());
         Some(super::vrchats::shown_all(&runs, None, None))
     }
@@ -1239,8 +1391,10 @@ pub(super) struct Runtime {
     lookup_failed: HashMap<String, Instant>,
     /// Profiles' details read, by person: `/profile`, `/users`, mutuals.
     profiles: HashMap<String, (Instant, serde_json::Value, serde_json::Value, Option<(u32, u32)>)>,
-    /// Boops put away here (id → when), kept in `launcher-dismissed.json`; read once.
-    dismissed: Option<BTreeMap<String, i64>>,
+    /// What was put away here, kept in `launcher-dismissed.json` (`super::dismissals`); read once, before the first list shows.
+    dismissed: Option<super::dismissals::Dismissals>,
+    /// The boops "Dismiss all" just put away, and when: its Undo brings them back for [`UNDO_FOR`].
+    undo: Option<(Vec<orbiters_core::launcher::Boop>, Instant, Source)>,
     pipeline: Option<Arc<AtomicBool>>,
     /// Whose messages the pipeline's are.
     pipeline_by: Option<By>,
@@ -1258,9 +1412,10 @@ pub(super) struct Runtime {
     /// The pipeline came back after a cut: read everything again (what came meanwhile was missed).
     resync: Arc<AtomicBool>,
     game_checked: Option<Instant>,
-    machine: Arc<dyn Machine>,
     /// Where to go once the VRChat that is coming up is there, as it was asked for (it goes to that account only).
     pending: Option<Pending>,
+    /// A place handed over, until its VRChat's log shows it there ([`Arriving`]).
+    arriving: Option<Arriving>,
     /// A place that was not delivered, as it was asked for: kept to try again.
     kept: Option<Errand>,
     /// The VRChats that run without a log of their own to read, since when; and why none can be read here.
@@ -1273,7 +1428,7 @@ pub(super) struct Runtime {
     queued: Option<(Errand, Instant)>,
     /// What the Mac's engine is made of is being installed again: how far, when known.
     repairing: Option<Option<u8>>,
-    /// Starts under way, by profile (Home's Play and profile choice, Go there, the VRChat bridge): each claims its
+    /// Starts under way, by profile (Home's Play and profile choice, Go there, an agent's): each claims its
     /// profile from before the start until a VRChat on it is seen, or [`PROFILE_HELD`] passed (REQUEST15 fix B4).
     starting: Vec<Claim>,
     claims_made: u64,
@@ -1354,7 +1509,7 @@ impl Claim {
         self.at.elapsed() < PROFILE_HELD
     }
 
-    /// Still barring its profile to a start nobody pressed (the bridge's): holding, or lapsed for less than
+    /// Still barring its profile to a start nobody pressed (an agent's): holding, or lapsed for less than
     /// [`PROFILE_LAPSED`]. A person is asked about it however old it is (see [`Controller::launcher_claim`]).
     fn kept(&self) -> bool {
         self.at.elapsed() < PROFILE_HELD + PROFILE_LAPSED
@@ -1399,6 +1554,7 @@ impl Default for Runtime {
             lookup_failed: HashMap::new(),
             profiles: HashMap::new(),
             dismissed: None,
+            undo: None,
             pipeline: None,
             pipeline_client: None,
             accepted: Vec::new(),
@@ -1407,8 +1563,8 @@ impl Default for Runtime {
             epoch: 0,
             resync: Arc::new(AtomicBool::new(false)),
             game_checked: None,
-            machine: real_machine(),
             pending: None,
+            arriving: None,
             kept: None,
             unlogged: HashMap::new(),
             log_trouble: None,
@@ -1472,7 +1628,11 @@ pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String
     let members = launcher_feed::favourites(&Client::favourite_friends_value(&mut vrchat)?);
     // Notifications are a nicety: their failure leaves the list.
     let invites: Vec<_> = Client::notifications(&mut vrchat).unwrap_or_default().iter().filter_map(launcher_feed::invite).collect();
-    let boops: Vec<_> = vrchat.ask(Some("notifications"), Client::notifications_v2).unwrap_or_default().iter().filter_map(launcher_feed::boop).collect();
+    let v2 = vrchat.ask(Some("notifications"), Client::notifications_v2).unwrap_or_default();
+    let boops: Vec<_> = v2.iter().filter_map(launcher_feed::boop).collect();
+    let mut group_announcements: Vec<_> = v2.iter().filter_map(launcher_feed::group_announcement).collect();
+    group_announcements.sort_by_key(|a| std::cmp::Reverse(a.received_at));
+    group_announcements.truncate(32);
     let mut state = LauncherState {
         source: Source::SignedIn { user_id: me.as_ref().map(|m| m.id.clone()).unwrap_or_default(), name: me.as_ref().map(|m| m.name.clone()).unwrap_or_default() },
         possible: Possible { live_status: true, invites: true, request_invite: true, boop: true, play: true },
@@ -1480,6 +1640,7 @@ pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String
         friends: friends.into_values().collect(),
         invites,
         boops,
+        group_announcements,
         boop_emojis: launcher_feed::boop_emojis(),
         ..LauncherState::default()
     };
@@ -1648,6 +1809,13 @@ impl Controller {
         self.vrchat_session()
     }
 
+    /// The live VRChat roster on this computer: on a Mac, Home's authenticated fresh engine player
+    /// (verified against process birth by `MacMachine::roster`); on Windows/Linux, `snap.vrchat.runs`.
+    pub(super) fn launcher_roster(&self, snap: &crate::state::Snapshot) -> Vec<crate::state::VrchatRunShown> {
+        let machine = self.launcher_machine_now();
+        machine.roster().unwrap_or_else(|| snap.vrchat.runs.clone())
+    }
+
     /// The client, only when the list on show is this very account's: a press on a row read for another account (the
     /// sign-in changed, its new list is still being read) never sends from the new one.
     /// `expected` is the account the press was made on ([`Action::As`]); a press that names none sends nothing.
@@ -1694,7 +1862,7 @@ impl Controller {
         let rt = self.launcher.locked();
         let waits = !rt.starting.is_empty() || !rt.accepted.is_empty() || !rt.hiding.is_empty() || rt.pending.is_some() || rt.kept.is_some() || rt.play_when_ready.is_some() || rt.repairing.is_some();
         let asks = rt.pipeline.is_some() && (!rt.wanted_worlds(&view.launcher).is_empty() || !rt.wanted_pictures().is_empty());
-        let (signed_in, by_hand) = (view.vrchat_login.user.is_some() || view.vrchat_login.waiting, rt.machine.by_hand());
+        let (signed_in, by_hand) = (view.vrchat_login.user.is_some() || view.vrchat_login.waiting, self.launcher_machine_now().by_hand());
         if game || waits || asks || view.vrchat.remote || self.shown() {
             return TURN;
         }
@@ -1715,6 +1883,7 @@ impl Controller {
         if woke {
             log_info!("friends list: a look after a sleep: the pipeline opened again and the list read in full"); // i18n: not shown (a log line)
         }
+        self.service_accounts_tick();
         self.launcher_look(woke);
         self.launcher_follow();
         self.launcher.locked().following.looked = Some((Instant::now(), now()));
@@ -1739,7 +1908,7 @@ impl Controller {
                 if check_game {
                     rt.game_checked = Some(Instant::now());
                 }
-                (rt.machine.clone(), check_game)
+                (self.launcher_machine_now(), check_game)
             };
             if check_game {
                 self.launcher_game(machine.as_ref());
@@ -1811,7 +1980,7 @@ impl Controller {
                     kept_list = seed.list;
                     let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
                     if let Some(list) = kept_list.as_mut() {
-                        list.boops.retain(|b| !dismissed.contains_key(&b.id));
+                        list.boops.retain(|b| !dismissed.has_boop(b));
                     }
                 }
             }
@@ -1844,7 +2013,7 @@ impl Controller {
             if check_game {
                 rt.game_checked = Some(Instant::now());
             }
-            (due, rt.machine.clone(), check_game)
+            (due, self.launcher_machine_now(), check_game)
         };
         if forgotten {
             self.joining_goes(None);
@@ -2080,7 +2249,7 @@ impl Controller {
 
     fn launcher_started_recently(&self) -> bool {
         // A game the person starts by hand in Obelisk takes its sign-in, an update check and Easy Anti-Cheat first.
-        let patience = if self.launcher.locked().machine.by_hand() { MAC_STARTING_FOR } else { STARTING_FOR };
+        let patience = if self.launcher_machine_now().by_hand() { MAC_STARTING_FOR } else { STARTING_FOR };
         self.launcher_started.locked().is_some_and(|t| t.elapsed() < patience)
     }
 
@@ -2111,6 +2280,7 @@ impl Controller {
     /// shows once the person is in), or, for a private one where there are several profiles, once that very VRChat's own log
     /// proves its account; else Home says why not, and it is kept.
     fn launcher_go_pending(self: &Shared, machine: &dyn Machine, runs: &[(u32, bool, Option<u32>)], roster: &[crate::state::VrchatRunShown]) {
+        self.launcher_arrivals(runs, roster);
         let newest = machine.newest_launch();
         let starting = machine.starting();
         let (waited, pending) = {
@@ -2138,6 +2308,8 @@ impl Controller {
                     let notice = ctl.launcher_deliver(&errand, seen.map(|(pid, _)| pid));
                     match &notice {
                         Notice::Error(words) if proof => ctl.launcher_join_failed(errand, JoinFailure::NotSent(words.clone())),
+                        // Followed by its own log until it is there ([`Arriving`]), where it went by the link.
+                        _ if proof && ctl.launcher_shows_arriving(&errand) => ctl.joining_goes(Some(JoinStep::Arriving)),
                         _ if proof => ctl.joining_goes(None),
                         _ => {}
                     }
@@ -2283,39 +2455,202 @@ impl Controller {
     /// where the link cannot be given): to the process `to` alone, where one is named.
     fn launcher_deliver(&self, errand: &Errand, to: Option<u32>) -> Notice {
         let Some(place) = &errand.destination else { return no_longer_running() };
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         if machine.by_hand() {
             return self.launcher_invite_self(place, errand.account.as_deref());
         }
         let travel: Arc<dyn super::travel::Travel> = self.travel.locked().clone().unwrap_or_else(|| Arc::new(super::travel::Real));
-        let bridge = self.launcher_bridges(machine.as_ref());
+        let agents = self.launcher_agents(machine.as_ref());
         let processes = travel.running();
-        let chosen = super::travel::route(false, &processes, &bridge, |p| travel.whose(p));
+        let chosen = super::travel::route(false, &processes, &agents, |p| travel.whose(p));
         if chosen == super::travel::Route::Start {
             return no_longer_running();
         }
-        let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &bridge, errand, to);
+        let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
+        let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &agents, errand, to);
+        match &went {
+            Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(errand, to.or_else(|| super::travel::the_persons(&processes, &agents, travel.as_ref())), Vec::new(), &roster, true),
+            Ok(super::travel::Went::Invited(super::travel::Detour::InGame)) => self.launcher_follow_invite(errand, to.or_else(|| super::travel::the_persons(&processes, &agents, travel.as_ref())), &roster),
+            Ok(super::travel::Went::Started) => self.launcher_follow_arrival(errand, None, processes.clone(), &roster, true),
+            _ => {}
+        }
         self.launcher_handed(errand, went)
     }
 
-    /// The VRChats the bridge runs, and whether this computer uses several profiles, for [`super::travel`].
-    pub(super) fn launcher_bridges(&self, machine: &dyn Machine) -> super::travel::Bridge {
-        super::travel::Bridge { main: self.sides.main_pid(), sides: self.sides.side_pids(), several: self.launcher_several(machine, None) }
+    /// Follows the place of `errand`, handed to the VRChat `pid` (or, `None`, gone with a start made beside `before`), until its
+    /// log shows it there; `show`: Home says it is on its way meanwhile.
+    pub(super) fn launcher_follow_arrival(&self, errand: &Errand, pid: Option<u32>, before: Vec<u32>, roster: &[crate::state::VrchatRunShown], show: bool) {
+        if errand.destination.is_none() {
+            return;
+        }
+        let arriving = Arriving { show, ..Arriving::new(errand.clone(), pid, before, roster) };
+        self.launcher.locked().arriving = Some(arriving);
+    }
+
+    /// Whether the place of `errand`, just handed over, is followed by a log that is read: Home then says it is on its way.
+    fn launcher_shows_arriving(&self, errand: &Errand) -> bool {
+        let mut rt = self.launcher.locked();
+        let Some(a) = rt.arriving.as_mut().filter(|a| a.errand == *errand && a.seen.read) else { return false };
+        a.shown = true;
+        true
+    }
+
+    /// Go there's place (Worlds, 3D worlds, events, the assistant, the overlay), handed to the person's VRChat or gone with a
+    /// start: followed as Home's are ([`Arriving`]), and said on Home when it does not arrive.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn launcher_follow_go(&self, world: &str, instance: &str, bound: bool, account: &str, went: &super::travel::Went, processes: &[u32], agents: &super::travel::Agents, travel: &dyn super::travel::Travel, roster: &[crate::state::VrchatRunShown]) {
+        let name = self.launcher.locked().worlds.get(world).cloned().flatten().map(|(name, _)| name).unwrap_or_default();
+        let Some(place) = launcher_feed::place(&format!("{world}:{instance}"), &name) else { return };
+        let errand = Errand { bound, asked: self.vrchat_now(), ..Errand::plain(self.view().settings.launch.last_mode, Some(0)).to(Some(place), Some(account)) };
+        match went {
+            super::travel::Went::Direct => self.launcher_follow_arrival(&errand, super::travel::the_persons(processes, agents, travel), Vec::new(), roster, true),
+            super::travel::Went::Started => self.launcher_follow_arrival(&errand, None, processes.to_vec(), &[], true),
+            super::travel::Went::Invited(super::travel::Detour::InGame) => self.launcher_follow_invite(&errand, super::travel::the_persons(processes, agents, travel), roster),
+            super::travel::Went::Invited(_) => {}
+        }
+    }
+
+    /// An invite to oneself sent for `errand` into the game that runs (owner's decision, 2026-12-03): Home says it waits for him to
+    /// accept it in VRChat, until its log shows him there; else, after a while, that it was not accepted, with Send it again.
+    fn launcher_follow_invite(&self, errand: &Errand, pid: Option<u32>, roster: &[crate::state::VrchatRunShown]) {
+        if errand.destination.is_none() {
+            return;
+        }
+        let mut arriving = Arriving { invited: true, ..Arriving::new(errand.clone(), pid, Vec::new(), roster) };
+        let world = errand.destination.as_ref().map(|place| place.world_name.clone()).unwrap_or_default();
+        arriving.shown = errand.by().is_ok_and(|by| self.publish_joining(by.as_ref(), Joining { world, step: JoinStep::AcceptInvite }));
+        self.launcher.locked().arriving = Some(arriving);
+    }
+
+    /// The place handed over, as its VRChat's log says now: there (nothing more is said), handed again once where VRChat
+    /// ignored it, or why it is not there, with Try again.
+    fn launcher_arrivals(self: &Shared, runs: &[(u32, bool, Option<u32>)], roster: &[crate::state::VrchatRunShown]) {
+        let (arrival, arriving) = {
+            let mut rt = self.launcher.locked();
+            let Some(arriving) = rt.arriving.as_mut() else { return };
+            let arrival = arriving.look(runs, roster);
+            let copy = arriving.clone();
+            if !matches!(arrival, Arrival::Wait | Arrival::Again(_) | Arrival::Page) {
+                rt.arriving = None;
+            }
+            (arrival, copy)
+        };
+        // What each kind of instance did by each route, for the owner's test of what a running VRChat does with a link (batch 1203).
+        if !matches!(arrival, Arrival::Wait) {
+            let kind = arriving.errand.destination.as_ref().map(|p| format!("{:?}", p.access)).unwrap_or_default();
+            let route = if arriving.started { "a start carrying the link" } else { "the link into the running game" }; // i18n: not shown (a log line)
+            log_info!("launch route: {kind} instance by {route}: {arrival:?} after {secs:.0} s", kind = kind, route = route, arrival = arrival, secs = arriving.since.elapsed().as_secs_f32()); // i18n: not shown (a log line)
+        }
+        let joining = self.view().launcher.joining.clone();
+        let on_show = joining.as_ref().is_some_and(|j| matches!(j.step, JoinStep::Arriving | JoinStep::PressJoin | JoinStep::AcceptInvite));
+        match arrival {
+            Arrival::Wait => {
+                let read = arriving.pid.is_some_and(|pid| roster.iter().any(|r| r.pid == pid && r.travels.read));
+                if arriving.show && !arriving.shown && read {
+                    let world = arriving.errand.destination.as_ref().map(|place| place.world_name.clone()).unwrap_or_default();
+                    // "Joining…" until VRChat's log says what it did: joined, or opened the world's page (then: press Join).
+                    if arriving.errand.by().is_ok_and(|by| self.publish_joining(by.as_ref(), Joining { world, step: JoinStep::Arriving })) {
+                        if let Some(a) = self.launcher.locked().arriving.as_mut().filter(|a| a.errand == arriving.errand) {
+                            a.shown = true;
+                        }
+                    }
+                }
+            }
+            Arrival::There => {
+                let mut rt = self.launcher.locked();
+                if rt.kept.as_ref() == Some(&arriving.errand) {
+                    rt.kept = None;
+                }
+                drop(rt);
+                if on_show {
+                    self.joining_goes(None);
+                }
+            }
+            Arrival::Unknown => {
+                if on_show {
+                    self.joining_goes(None);
+                }
+            }
+            Arrival::Page => {
+                let world = arriving.errand.destination.as_ref().map(|place| place.world_name.clone()).unwrap_or_default();
+                if arriving.errand.by().is_ok_and(|by| self.publish_joining(by.as_ref(), Joining { world, step: JoinStep::PressJoin })) {
+                    if let Some(a) = self.launcher.locked().arriving.as_mut().filter(|a| a.errand == arriving.errand) {
+                        a.shown = true;
+                    }
+                }
+            }
+            Arrival::Failed(why) => {
+                log_info!("launcher: a place handed to VRChat did not arrive: {why:?}", why = why); // i18n: not shown (a log line)
+                self.launcher_join_failed(arriving.errand, why);
+            }
+            Arrival::Again(pid) => {
+                let ctl = self.clone();
+                std::thread::Builder::new().name("launcher-again".into()).spawn(move || {
+                    // Once more, now that VRChat is in a world: the very game it went to, and only while it may have it.
+                    let machine = ctl.launcher_machine_now();
+                    let travel: Arc<dyn super::travel::Travel> = ctl.travel.locked().clone().unwrap_or_else(|| Arc::new(super::travel::Real));
+                    let agents = ctl.launcher_agents(machine.as_ref());
+                    let processes = travel.running();
+                    let went = ctl.launcher_hand(machine.as_ref(), travel.as_ref(), super::travel::Route::Pipe, &processes, &agents, &arriving.errand, Some(pid));
+                    if went.is_err() {
+                        ctl.launcher.locked().arriving = None;
+                        ctl.launcher_join_failed(arriving.errand, JoinFailure::Ignored);
+                    }
+                }).or_log("a thread could not be started");
+            }
+        }
+    }
+
+    /// The VRChats agents run, and whether this computer uses several profiles, for [`super::travel`].
+    pub(super) fn launcher_agents(&self, machine: &dyn Machine) -> super::travel::Agents {
+        super::travel::Agents { main: self.sides.main_pid(), sides: self.sides.side_pids(), several: self.launcher_several(machine, None) }
     }
 
     /// The place of `errand` along the route `chosen`: how it went. Whoever takes the link is asked whose it is as it does, and
     /// whether it is the one named (`to`): never a private link of one account's to another's game.
     #[allow(clippy::too_many_arguments)]
-    fn launcher_hand(&self, machine: &dyn Machine, travel: &dyn super::travel::Travel, chosen: super::travel::Route, processes: &[u32], bridge: &super::travel::Bridge, errand: &Errand, to: Option<u32>) -> Result<super::travel::Went, HandFailure> {
+    fn launcher_hand(&self, machine: &dyn Machine, travel: &dyn super::travel::Travel, chosen: super::travel::Route, processes: &[u32], agents: &super::travel::Agents, errand: &Errand, to: Option<u32>) -> Result<super::travel::Went, HandFailure> {
         let Some(place) = errand.destination.as_ref() else { return Err(HandFailure::Said(no_longer_running())) };
         let account = errand.account.as_deref();
         if errand.scoped() && !self.launcher_live(account) {
             return Err(HandFailure::Said(changed_account()));
         }
         let may = |pid: Option<u32>| (to.is_none() || pid == to) && self.launcher_may_hand(machine, pid, &place.instance_id, errand.bound, account);
-        // A start is Home's Play in the errand's mode, with the default profile's Options (VRChat started beside the bridge's).
+        // A start is Home's Play in the errand's mode, with the default profile's Options (VRChat started beside the agents').
         let options = orbiters_core::vrchat_launch::arguments(errand.mode, &self.view().settings.launch, None);
-        super::travel::go_on(travel, chosen, processes, bridge, &place.world_id, &place.instance_id, &options, &may).map_err(HandFailure::Not)
+        // Into a running VRChat a place that is not public goes as the account's own invite to itself, sent now (owner's decision,
+        // 2026-12-03): he accepts it in VRChat. Where it cannot be sent, the link goes, and VRChat shows the world's page with Join.
+        if chosen == super::travel::Route::Pipe && super::travel::invite_in_game(&place.instance_id) {
+            if let Some(account) = account {
+                if let Ok(session) = self.launcher_sender(Some(account)) {
+                    match send_as(&session.client, account, |c| c.invite_self(&place.world_id, &place.instance_id)) {
+                        Ok(()) => return Ok(super::travel::Went::Invited(super::travel::Detour::InGame)),
+                        Err(_) => log_info!("launcher: the invite to oneself could not be sent: the link goes (VRChat's page)"), // i18n: not shown (a log line)
+                    }
+                }
+            }
+        }
+        // Into a running VRChat, an instance that is not public goes with its short name, read now for the account it is for.
+        let short = || self.launcher_short_name(account, place);
+        super::travel::go_on(travel, chosen, processes, agents, &place.world_id, &place.instance_id, &short, &options, &may).map_err(HandFailure::Not)
+    }
+
+    /// The short name of `place` for the link into a running VRChat, read with `account`'s session (an instance that is not
+    /// public: VRChat's own launch links and VRCX's carry it). `None` for a public one, or when it cannot be read: the bare link
+    /// goes then, as it did, and the arrival check says if VRChat does not go there.
+    fn launcher_short_name(&self, account: Option<&str>, place: &Place) -> Option<String> {
+        if orbiters_core::vrchat_launch::is_public_instance(&place.instance_id) {
+            return None;
+        }
+        let account = account?;
+        let session = self.launcher_sender(Some(account)).ok()?;
+        match send_as(&session.client, account, |c| c.instance_short_name(&place.world_id, &place.instance_id)) {
+            Ok(short) => short,
+            Err(_) => {
+                log_info!("launcher: the instance's short name could not be read: the bare link goes"); // i18n: not shown (a log line)
+                None
+            }
+        }
     }
 
     /// What is said of how it went; the account's own invite to itself is sent where that is the way (no start is held by then: it
@@ -2344,7 +2679,7 @@ impl Controller {
                     },
                     _ => Notice::Error(tr("VRChat did not take the link. Sign in to VRChat in Settings so an invite can be sent instead.").into()),
                 },
-                GoFailure::BridgeBusy => Notice::Error(tr("Only the assistant's VRChat is running. Close it first.").into()),
+                GoFailure::AgentBusy => Notice::Error(tr("Only the assistant's VRChat is running. Close it first.").into()),
                 GoFailure::Start(words) => Notice::Error(tr!("VRChat could not be started: {reason}", reason = words)),
                 GoFailure::BadDestination => Notice::Error(tr("VRChat does not know this world.").into()),
             },
@@ -2363,7 +2698,7 @@ impl Controller {
     }
 
     /// Whether this computer uses several VRChat profiles: one other than the default one is on Home's choice, or runs or starts now
-    /// (Home's or the bridge's), the one a start is about to be made on (`starting`) among them. Nothing else says so. What runs is
+    /// (Home's or an agent's), the one a start is about to be made on (`starting`) among them. Nothing else says so. What runs is
     /// what its command line says and what its log does: one that says the default profile takes nothing from the other.
     pub(super) fn launcher_several(&self, machine: &dyn Machine, starting: Option<u32>) -> bool {
         let view = self.view();
@@ -2383,7 +2718,7 @@ impl Controller {
     /// Takes `profile`, which does not run, off Home's choice: what is remembered of it goes (VRChat's own sign-in on it is
     /// VRChat's).
     fn launcher_forget_profile(self: &Shared, profile: u32) -> Option<Notice> {
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         {
             // No start is decided meanwhile: one just decided on this profile counts, and one decided after counts without it.
             let _started = self.launcher_started.locked();
@@ -2402,6 +2737,28 @@ impl Controller {
     }
 
     /// How the destination of `errand` goes to a VRChat about to be started on `profile`: the one rule.
+    /// Owner's rule 1 (2026-12-03): a private place goes with the start, on whatever profile is chosen. Before the start, a profile
+    /// whose last sign-in (its VRChat log, remembered on Home's profile choice) is another account than the one the place is for
+    /// is said, with what to do, rather than starting a game that cannot enter it. Unknown: it starts.
+    fn launcher_profile_mismatch(&self, errand: &Errand, profile: u32) -> Option<Notice> {
+        if !errand.private() {
+            return None;
+        }
+        let owner = errand.owner()?;
+        let view = self.view();
+        let me = view.vrchat_login.user.as_ref().filter(|u| u.id == owner)?;
+        let known = view.settings.launch.profiles.get(&profile).map(|name| name.trim()).filter(|name| !name.is_empty())?;
+        let mine = me.display_name.trim();
+        (!mine.is_empty() && !known.eq_ignore_ascii_case(mine)).then(|| {
+            Notice::Error(tr!(
+                "VRChat's profile {profile} was last signed in as {other}, not {me}: this instance is {me}'s. Choose {me}'s profile, or a New · Public instance.",
+                profile = profile,
+                other = known,
+                me = mine
+            ))
+        })
+    }
+
     fn launcher_start_way(&self, machine: &dyn Machine, errand: &Errand, profile: u32) -> Way {
         orbiters_core::vrchat_launch::way(errand.private(), errand.owner(), To::Start { several: self.launcher_several(machine, Some(profile)) })
     }
@@ -2476,8 +2833,7 @@ impl Controller {
             let mut rt = self.launcher.locked();
             // What was put away here stays away (the copy's files still list it).
             let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
-            state.invites.retain(|i| !dismissed.contains_key(&i.id));
-            state.boops.retain(|b| !dismissed.contains_key(&b.id));
+            keep_away(&mut state, dismissed, true);
             rt.loaded_for = Some(None);
             rt.loaded_at = Some(Instant::now());
             rt.retry_at = None;
@@ -2524,7 +2880,7 @@ impl Controller {
                     // Accepted here and on the way: VRChat still lists them until the account arrives.
                     state.invites.retain(|i| !rt.accepted.iter().any(|a| a.invite.id == i.id));
                     let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
-                    state.boops.retain(|b| !dismissed.contains_key(&b.id));
+                    keep_away(&mut state, dismissed, false);
                     for f in &mut state.friends {
                         if let Some(d) = rt.worn.get(&f.id) {
                             apply_pictures(&rt.pictures, d, &mut f.look);
@@ -2813,7 +3169,7 @@ impl Controller {
             },
             _ => return false,
         };
-        let dismissed: Vec<String> = rt.dismissed.get_or_insert_with(load_dismissed).keys().cloned().collect();
+        let dismissed = rt.dismissed.get_or_insert_with(load_dismissed).clone();
         // A clear or hide from VRChat (another device) also ends an accepted invite waiting here: its card never comes
         // back. Seen by applying the message to the accepted ones alone.
         if !rt.accepted.is_empty() {
@@ -2827,7 +3183,7 @@ impl Controller {
         let mut applied = None;
         self.publish_launcher(&by, |state| {
             let a = launcher_feed::apply(state, &groups, message, now());
-            state.boops.retain(|b| !dismissed.contains(&b.id));
+            state.boops.retain(|b| !dismissed.has_boop(b));
             // An invite accepted here and on the way does not come back with a repeated notification.
             state.invites.retain(|i| !accepted.contains(&i.id));
             applied = Some(a);
@@ -2970,11 +3326,21 @@ impl Controller {
                 self.launcher_dismiss(&id, account, stamp);
                 None
             }
+            Action::DismissBoops { ids } => {
+                self.launcher_dismiss_boops(&ids, account, stamp);
+                None
+            }
+            Action::UndoDismiss { ids } => {
+                self.launcher_undo_dismiss(&ids);
+                None
+            }
             Action::RequestInvite { to } => Some(self.launcher_send(false, &to, None, account)),
             Action::Boop { to, emoji } => Some(self.launcher_send(true, &to, emoji.as_deref(), account)),
             // Social (batch 1201 D): an invite into the instance the account is in, a request with its message.
-            Action::Invite { to, message } => Some(self.launcher_invite_with(&to, true, message.as_deref(), account)),
-            Action::RequestInviteSaying { to, message } => Some(self.launcher_invite_with(&to, false, Some(&message), account)),
+            Action::Invite { to, message } => Some(self.launcher_invite_with(&to, true, message.as_deref(), None, account)),
+            Action::RequestInviteSaying { to, message } => Some(self.launcher_invite_with(&to, false, Some(&message), None, account)),
+            // Round 3: with a picture (VRChat Plus), read and made ready here on this press only.
+            Action::InviteWithPicture { to, invite, message, picture } => Some(self.launcher_invite_with(&to, invite, message.as_deref(), Some(&picture), account)),
             Action::As { .. } => Some(changed_account()),
             Action::OpenProfile { id } => {
                 self.launcher_profile(&id, account);
@@ -2994,6 +3360,7 @@ impl Controller {
                 {
                     let mut rt = self.launcher.locked();
                     rt.kept = None;
+                    rt.arriving = None;
                     rt.pending = rt.pending.take().filter(|pending| !pending.proof);
                 }
                 self.joining_goes(None);
@@ -3001,7 +3368,7 @@ impl Controller {
             }
             Action::ForgetProfile { profile } => (profile != 0).then(|| self.launcher_forget_profile(profile)).flatten(),
             Action::OpenEngine => {
-                let machine = self.launcher.locked().machine.clone();
+                let machine = self.launcher_machine_now();
                 // Opened to download VRChat in it: the game is played once it is there.
                 if machine.by_hand() && !machine.engine_missing() && !machine.installed() {
                     let mut rt = self.launcher.locked();
@@ -3015,11 +3382,12 @@ impl Controller {
                 None => Some(Notice::Error(tr("VRChat does not know this profile.").into())),
             },
             Action::RestartLostGame { session } => {
-                let machine = self.launcher.locked().machine.clone();
+                let machine = self.launcher_machine_now();
                 // The session the press was made on, never whichever lost its picture since.
                 if machine.picture_lost().as_deref() != Some(session.as_str()) {
                     return Some(Notice::Error(tr("VRChat draws again, or is no longer the one Home started: nothing was done.").into()));
                 }
+                self.addon_yields_start();
                 let ctl = self.clone();
                 let asked = self.vrchat_now();
                 std::thread::Builder::new().name("launcher-restart-lost".into()).spawn(move || {
@@ -3069,7 +3437,7 @@ impl Controller {
                 None
             }
             Action::RepairEngine => {
-                let machine = self.launcher.locked().machine.clone();
+                let machine = self.launcher_machine_now();
                 {
                     let mut rt = self.launcher.locked();
                     if rt.repairing.is_some() || machine.engine_problem().is_none() {
@@ -3100,7 +3468,7 @@ impl Controller {
                 None
             }
             Action::SetAsideRecord { file } => {
-                let machine = self.launcher.locked().machine.clone();
+                let machine = self.launcher_machine_now();
                 match machine.set_aside(&file) {
                     Ok(aside) => {
                         self.notify(super::NoticeKind::Success, tr!("The damaged record was set aside: {path}", path = aside));
@@ -3184,7 +3552,7 @@ impl Controller {
             errand.asked = self.vrchat_now();
         }
         if errand.again {
-            let machine = self.launcher.locked().machine.clone();
+            let machine = self.launcher_machine_now();
             if errand.scoped() && !self.launcher_live(errand.account.as_deref()) {
                 return changed_account();
             }
@@ -3216,6 +3584,7 @@ impl Controller {
     /// Play: VRChat started, or the running one sent to the destination. With a profile (a Mac's start on a profile chosen,
     /// where one game runs at a time) it only starts: a game that runs, on that profile or another, refuses it.
     fn launcher_play(self: &Shared, errand: Errand) -> Notice {
+        self.addon_yields_start();
         let (mode, profile, scoped) = (errand.mode, errand.profile, errand.scoped());
         let (destination, account) = (errand.destination.clone(), errand.account.clone());
         let account = account.as_deref();
@@ -3231,7 +3600,7 @@ impl Controller {
         if scoped && !self.launcher_live(account) {
             return changed_account();
         }
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         // What a start needs first (a program to download), before anything is held.
         if machine.direct() && machine.installed() && machine.running().is_empty() {
             let _ = machine.make_ready();
@@ -3257,12 +3626,12 @@ impl Controller {
                 return self.launcher_invite_self(&place, account);
             }
             let travel: Arc<dyn super::travel::Travel> = self.travel.locked().clone().unwrap_or_else(|| Arc::new(super::travel::Real));
-            let bridge = self.launcher_bridges(machine.as_ref());
-            // Only the bridge's side sessions run: travel starts the person's own VRChat. That start is under the same
+            let agents = self.launcher_agents(machine.as_ref());
+            // Only marked VRChats run: travel starts the person's own VRChat. That start is under the same
             // start lock (two Joins at once start one), and none while one is starting.
             // The route is decided once, from one look at the processes, and that route is the one taken.
             let processes = travel.running();
-            let chosen = super::travel::route(false, &processes, &bridge, |p| travel.whose(p));
+            let chosen = super::travel::route(false, &processes, &agents, |p| travel.whose(p));
             if chosen == super::travel::Route::Start && errand.running_only {
                 // (The person's is gone, or only the assistant's run.)
                 return no_longer_running();
@@ -3285,7 +3654,15 @@ impl Controller {
             // To the game that runs: nothing is started, and nothing is held while VRChat answers.
             let held = (chosen == super::travel::Route::Start).then_some(started);
             let errand = Errand { destination: Some(place), ..errand };
-            let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &bridge, &errand, None);
+            let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
+            let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &agents, &errand, None);
+            // Followed by its VRChat's own log until it is there ([`Arriving`]).
+            match &went {
+                Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(&errand, super::travel::the_persons(&processes, &agents, travel.as_ref()), Vec::new(), &roster, true),
+                Ok(super::travel::Went::Invited(super::travel::Detour::InGame)) => self.launcher_follow_invite(&errand, super::travel::the_persons(&processes, &agents, travel.as_ref()), &roster),
+                Ok(super::travel::Went::Started) => self.launcher_follow_arrival(&errand, None, processes.clone(), &[], true),
+                _ => {}
+            }
             if let Some(mut started) = held {
                 if matches!(went, Ok(super::travel::Went::Started)) {
                     *started = Some(Instant::now());
@@ -3308,6 +3685,9 @@ impl Controller {
             return Notice::Error(tr("VRChat was not found on this computer. Install it from Steam, or start it once.").into());
         }
         let way = self.launcher_start_way(machine.as_ref(), &errand, 0);
+        if let Some(said) = self.launcher_profile_mismatch(&errand, 0) {
+            return said;
+        }
         if !matches!(way, Way::Direct | Way::AfterProof) {
             return nobodys();
         }
@@ -3336,10 +3716,15 @@ impl Controller {
             Ok(id) => id,
             Err(notice) => return notice,
         };
+        // The VRChats there before the start (a bridge's session may run): the one it opens is none of them.
+        let before: Vec<u32> = machine.running().into_iter().map(|(pid, _)| pid).collect();
         match machine.start(&args) {
             Ok(()) => {
                 if way == Way::AfterProof {
                     self.launcher_join_after(machine.as_ref(), errand, Vec::new());
+                } else if with_it.is_some() {
+                    // Gone with the start: its log says whether VRChat opened there ([`Arriving`]).
+                    self.launcher_follow_arrival(&errand, None, before, &[], true);
                 }
                 *started = Some(Instant::now());
                 drop(started);
@@ -3362,14 +3747,16 @@ impl Controller {
     }
 
     /// Claims `profile` for a start that is about to be made, called under the start lock (`launcher_started`): refused
-    /// while another start holds any profile (one start at a time) or a VRChat bridge session holds this one. The claim
+    /// while another start holds any profile (one start at a time) or a marked VRChat holds this one. The claim
     /// keeps every other start of Orbiters off that profile until a VRChat on it is seen (REQUEST15 fix B4).
-    /// This computer's machine now (a Mac's shares its start with the VRChat bridge: `bridge_mac.rs`).
+    /// This computer's machine now.
+    /// Its own lock, held only to clone it: read under the launcher's lock, and by the state's observers that a publish
+    /// made under the launcher's lock runs (batch 1211: taking the launcher's lock there again stopped the launcher).
     pub(super) fn launcher_machine_now(&self) -> Arc<dyn Machine> {
-        self.launcher.locked().machine.clone()
+        self.launcher_machine.locked().clone()
     }
 
-    /// The lock Home's starts are made under, for the bridge's start on a Mac.
+    /// The lock starts are made under.
     pub(super) fn launcher_started_lock(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
         self.launcher_started.locked()
     }
@@ -3378,7 +3765,7 @@ impl Controller {
         self.launcher_claim_as(profile, mode, true)
     }
 
-    /// [`Self::launcher_claim`] for a start nobody pressed (the VRChat bridge's): a lapsed start on the profile is never
+    /// [`Self::launcher_claim`] for a start nobody pressed (an agent's): a lapsed start on the profile is never
     /// overridden by it.
     pub(super) fn launcher_claim_unattended(&self, profile: u32, mode: LaunchMode) -> Result<u64, Notice> {
         self.launcher_claim_as(profile, mode, false)
@@ -3395,7 +3782,7 @@ impl Controller {
         // A start on this profile that never showed (past its time): not started again behind its back. The person is
         // told once; a press again within a few seconds says it is not coming, and starts.
         let now = Instant::now();
-        // Past its lapse, the bridge's start may take the profile; a person is always asked first.
+        // Past its lapse, an agent's start may take the profile; a person is always asked first.
         if !person {
             rt.starting.retain(|c| c.profile != profile || c.kept());
         }
@@ -3464,6 +3851,7 @@ impl Controller {
     ///
     /// [`vrchat_launch::arguments_on`]: orbiters_core::vrchat_launch::arguments_on
     fn launcher_play_on(self: &Shared, errand: Errand) -> Notice {
+        self.addon_yields_start();
         let (mode, profile, scoped) = (errand.mode, errand.profile.unwrap_or(0), errand.scoped());
         let (destination, account) = (errand.destination.clone(), errand.account.clone());
         let account = account.as_deref();
@@ -3480,7 +3868,7 @@ impl Controller {
         if scoped && !self.launcher_live(account) {
             return changed_account();
         }
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         if machine.by_hand() {
             // A Mac: one VRChat at a time, on the profile chosen (a game the person starts by hand takes none).
             return if machine.direct() {
@@ -3496,6 +3884,13 @@ impl Controller {
         let view = self.view();
         let runs = runs_with_profiles(machine.as_ref(), &view.vrchat.runs);
         if runs.iter().any(|r| r.2 == Some(profile)) {
+            // A place chosen while VRChat runs on this profile goes into that game (owner's decision, 2026-12-03: Where is useful in
+            // game; a public place as its link, another as an invite to oneself); nothing else starts a second game on it.
+            if errand.destination.is_some() {
+                drop(started);
+                // (Play's own way into the game that runs: no profile to start, never a second game.)
+                return self.launcher_play(Errand { profile: None, running_only: true, ..errand });
+            }
             return Notice::Error(tr!("VRChat already runs on profile {n}: choose another profile to start one more.", n = profile));
         }
         // A VRChat whose profile is not known yet could be on this one: wait until it says (a few seconds). One that has
@@ -3549,6 +3944,9 @@ impl Controller {
         };
         // A private destination goes with the start, or after it, by the one rule.
         let way = self.launcher_start_way(machine.as_ref(), &errand, profile);
+        if let Some(said) = self.launcher_profile_mismatch(&errand, profile) {
+            return said;
+        }
         if !matches!(way, Way::Direct | Way::AfterProof) {
             return nobodys();
         }
@@ -3558,7 +3956,7 @@ impl Controller {
         if scoped && !self.launcher_live(account) {
             return changed_account();
         }
-        // The claim is made before the start and while the start lock is held: a second press, Go there or the bridge
+        // The claim is made before the start and while the start lock is held: a second press, Go there or an agent
         // sees it from the moment this one decided (REQUEST15 fix B4).
         let claim = match self.launcher_claim(profile, mode) {
             Ok(id) => id,
@@ -3572,6 +3970,9 @@ impl Controller {
             Ok(()) => {
                 if way == Way::AfterProof {
                     self.launcher_join_after(machine.as_ref(), errand, runs.iter().map(|run| run.0).collect());
+                } else if with_it.is_some() {
+                    // Gone with the start: its log says whether VRChat opened there ([`Arriving`]).
+                    self.launcher_follow_arrival(&errand, None, runs.iter().map(|run| run.0).collect(), &[], true);
                 }
                 *started = Some(Instant::now());
                 drop(started);
@@ -3689,7 +4090,7 @@ impl Controller {
     /// downloads, each step shown on Home; then it is played on `profile` (the one last asked for), without another press.
     /// One at a time.
     fn launcher_install_engine(self: &Shared, profile: u32) -> Option<Notice> {
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         if !machine.by_hand() {
             return None;
         }
@@ -3737,6 +4138,9 @@ impl Controller {
         let account = account.as_deref();
         // Started by N4N0 itself, straight into the destination, as on a PC (or without it, when that one goes after the start).
         let way = if direct { self.launcher_start_way(machine, &errand, profile) } else { Way::Direct };
+        if let Some(said) = self.launcher_profile_mismatch(&errand, profile).filter(|_| direct) {
+            return said;
+        }
         let given = matches!(way, Way::Direct | Way::AfterProof);
         let args = if direct {
             let settings = self.view().settings.launch.clone();
@@ -3780,7 +4184,8 @@ impl Controller {
             if destination.is_some() {
                 let profile = direct.then_some(newest).or(errand.profile);
                 let errand = Errand { profile, ..errand };
-                if way == Way::AfterProof {
+                // Into a game already on its way it is a hand-off, not a start: a private place waits for that game's proof.
+                if way == Way::AfterProof || (errand.private() && self.launcher_several(machine, profile)) {
                     self.launcher_join_after(machine, errand, Vec::new());
                 } else {
                     self.launcher.locked().pending = Some(Pending { errand, since: Instant::now(), proof: false, before: Vec::new(), launch: None, seen: None });
@@ -3840,12 +4245,12 @@ impl Controller {
             if !self.devices_dismissed(id, stamp.clone()) {
                 return;
             }
-            // VRChat lists a boop again at each full read: remembered here, so that it does not come back.
+            // VRChat lists a boop again at each full read (and VRCX's and VRCNext's copies keep it): remembered here, on disk, so
+            // that it does not come back, after a restart too (batch 1203).
+            let boop = self.view().launcher.boops.iter().find(|b| b.id == id).cloned();
             let mut rt = self.launcher.locked();
-            let at = now();
             let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
-            dismissed.retain(|_, t| at - *t < DISMISSED_FOR);
-            dismissed.insert(id.to_string(), at);
+            dismissed.add(account.unwrap_or_default(), id, boop.as_ref(), now());
             save_dismissed(dismissed);
             drop(rt);
         }
@@ -3861,6 +4266,66 @@ impl Controller {
         if was_invite && self.launcher_hide_at_vrchat(id, account) {
             self.devices_invite_hidden(id, true, account.map(str::to_string), stamp);
         }
+    }
+
+    /// "Dismiss all" (batch 1203): the boops `ids` listed now put away here as each one's cross would, in one write; kept a moment for
+    /// its Undo. A press made on another account's list does nothing. With My devices on, each goes to the other devices as a cross
+    /// would; one that could not be kept for them stays (as with its cross).
+    fn launcher_dismiss_boops(&self, ids: &[String], account: Option<&str>, stamp: Option<super::devices::DevicesStamp>) {
+        let shown = match &self.view().launcher.source {
+            Source::SignedIn { user_id, .. } => Some(user_id.clone()),
+            _ => None,
+        };
+        if (shown.is_some() && shown.as_deref() != account) || (shown.is_some() && !self.launcher_live(account)) {
+            return;
+        }
+        let listed: Vec<orbiters_core::launcher::Boop> = self.view().launcher.boops.iter().filter(|b| ids.contains(&b.id)).cloned().collect();
+        let gone: Vec<orbiters_core::launcher::Boop> = listed.into_iter().filter(|b| self.devices_dismissed(&b.id, stamp.clone())).collect();
+        if gone.is_empty() {
+            return;
+        }
+        {
+            let mut rt = self.launcher.locked();
+            let at = now();
+            let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+            for b in &gone {
+                dismissed.add(account.unwrap_or_default(), &b.id, Some(b), at);
+            }
+            save_dismissed(dismissed);
+            rt.undo = Some((gone.clone(), Instant::now(), self.view().launcher.source.clone()));
+        }
+        let ids: Vec<&str> = gone.iter().map(|b| b.id.as_str()).collect();
+        self.forget_launcher(|l| l.boops.retain(|b| !ids.contains(&b.id.as_str())));
+    }
+
+    /// "Dismiss all"'s Undo: what it just put away, back on the list and no longer kept as put away, within [`UNDO_FOR`]. (With My devices
+    /// on, the other devices keep them put away: there is no taking back there.)
+    fn launcher_undo_dismiss(&self, ids: &[String]) {
+        let (back, source) = {
+            let mut rt = self.launcher.locked();
+            let Some((boops, at, source)) = rt.undo.take() else { return };
+            if at.elapsed() > UNDO_FOR {
+                return;
+            }
+            let (back, keep): (Vec<_>, Vec<_>) = boops.into_iter().partition(|b| ids.contains(&b.id));
+            if !keep.is_empty() {
+                rt.undo = Some((keep, at, source.clone()));
+            }
+            let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+            dismissed.remove(&back);
+            save_dismissed(dismissed);
+            (back, source)
+        };
+        if !back.is_empty() {
+            self.publish_boops_back(&source, &back);
+        }
+    }
+
+    /// Takes out of `list` the boops put away here: the list kept from the last run, before it shows (batch 1203: nothing flashes back).
+    pub(super) fn launcher_without_dismissed(&self, list: &mut LauncherState) {
+        let mut rt = self.launcher.locked();
+        let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+        list.boops.retain(|b| !dismissed.has_boop(b));
     }
 
     /// Whether this computer has a session to hide something at VRChat as `account` (nothing is sent).
@@ -3901,12 +4366,13 @@ impl Controller {
     /// Whether they were kept (the file written): only then does My devices acknowledge them (B3).
     pub(super) fn launcher_dismissed_elsewhere(&self, ids: &[String]) -> bool {
         let saved = {
+            let view = self.view();
+            let account = super::social::account_of(&view).unwrap_or_default().to_string();
             let mut rt = self.launcher.locked();
             let at = now();
             let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
-            dismissed.retain(|_, t| at - *t < DISMISSED_FOR);
             for id in ids {
-                dismissed.entry(id.clone()).or_insert(at);
+                dismissed.add(&account, id, view.launcher.boops.iter().find(|b| &b.id == id), at);
             }
             save_dismissed(dismissed)
         };
@@ -3960,7 +4426,7 @@ impl Controller {
         let notice = match sent {
             Ok(()) => {
                 // Social's history of this friend (batch 1201 D).
-                let kind = if boop { orbiters_core::social::Kind::Boop { emoji: emoji.map(str::to_string) } } else { orbiters_core::social::Kind::Request { message: String::new() } };
+                let kind = if boop { orbiters_core::social::Kind::Boop { emoji: emoji.map(str::to_string) } } else { orbiters_core::social::Kind::Request { message: String::new(), photo: None } };
                 self.social_sent(account, to, kind);
                 Notice::Sent { to: to.into(), action: if boop { SentKind::Boop } else { SentKind::RequestInvite } }
             }
@@ -3981,7 +4447,9 @@ impl Controller {
     /// in one of VRChat's twelve saved messages of that kind: one that says it already, else the last VRChat lets change now
     /// (written first), else nothing is sent and the person is told how long to wait. A request keeps the request's
     /// cool-down. Only with the press's account, checked under the lock the send takes.
-    fn launcher_invite_with(&self, to: &str, invite: bool, message: Option<&str>, account: Option<&str>) -> Notice {
+    /// An invite or an invite request, with `message` in a saved message, and `picture` (a file on this computer) when one
+    /// was chosen: made ready by [`super::invite_picture::prepare`] and sent in the same request to VRChat (VRChat Plus).
+    fn launcher_invite_with(&self, to: &str, invite: bool, message: Option<&str>, picture: Option<&std::path::Path>, account: Option<&str>) -> Notice {
         use orbiters_core::vrchat_api::{choose_slot, MessageKind, Slot};
         let kind = if invite { SentKind::Invite } else { SentKind::RequestInvite };
         let failed = |text: String| Notice::Failed { to: to.into(), action: kind, text };
@@ -4000,6 +4468,18 @@ impl Controller {
             None
         };
         let message = message.map(orbiters_core::social::message).filter(|m| !m.is_empty());
+        // A picture needs VRChat Plus (said before anything is read or sent), then is made ready here: what fails says
+        // nothing reached VRChat.
+        let png = match picture {
+            None => None,
+            Some(_) if !self.view().launcher.me.as_ref().is_some_and(|me| me.look.supporter) => {
+                return failed(tr("Sending a picture with an invite needs VRChat Plus. Nothing was sent.").into());
+            }
+            Some(path) => match super::invite_picture::prepare(path) {
+                Ok(png) => Some(png),
+                Err(problem) => return failed(tr!("Nothing was sent: {why}", why = super::invite_picture::problem_text(problem))),
+            },
+        };
         let at = now();
         if !invite {
             if let Err(until) = self.launcher.locked().cooldowns.take(false, to, at) {
@@ -4034,20 +4514,24 @@ impl Controller {
                     }
                 }
             };
-            slot.and_then(|slot| match (invite, slot, &location) {
-                (true, slot, Some(location)) => c.invite(to, location, slot),
-                (false, Some(slot), _) => c.request_invite_saying(to, slot),
+            slot.and_then(|slot| match (invite, slot, &location, png.clone()) {
+                (true, slot, Some(location), Some(png)) => c.invite_with_photo(to, location, slot, png),
+                (false, slot, _, Some(png)) => c.request_invite_with_photo(to, slot, png),
+                (true, slot, Some(location), None) => c.invite(to, location, slot),
+                (false, Some(slot), _, None) => c.request_invite_saying(to, slot),
                 _ => c.request_invite(to),
             })
         };
         match sent {
             Ok(()) => {
                 let text = message.unwrap_or_default();
+                // The copy sent, kept beside the conversations for its bubble.
+                let photo = png.as_deref().and_then(|png| super::invite_picture::keep(&super::invite_picture::kept_dir(account), png)).map(|p| p.to_string_lossy().to_string());
                 let entry = if invite {
                     let world = self.view().vrchat.world.world_name.clone().unwrap_or_default();
-                    orbiters_core::social::Kind::Invite { world, location: location.unwrap_or_default(), message: text }
+                    orbiters_core::social::Kind::Invite { world, location: location.unwrap_or_default(), message: text, photo }
                 } else {
-                    orbiters_core::social::Kind::Request { message: text }
+                    orbiters_core::social::Kind::Request { message: text, photo }
                 };
                 self.social_sent(account, to, entry);
                 if !invite {
@@ -4060,7 +4544,14 @@ impl Controller {
                 if !matches!(e, Error::OutcomeUnknown) {
                     release(self);
                 }
-                failed(error_text(&e))
+                // With a picture, whether it reached VRChat: it goes in the same request, so a refusal means it did not.
+                match (&png, &e) {
+                    (None, _) => failed(error_text(&e)),
+                    (Some(_), Error::OutcomeUnknown) => failed(tr("VRChat may have received it with the picture: look in VRChat before sending it again.").into()),
+                    // VRChat answers a photo invite it will not take with a 403: no VRChat Plus (any more), or no longer friends.
+                    (Some(_), Error::NotFound) => failed(tr("VRChat refused the picture: it takes one only from VRChat Plus, and only between friends. Nothing was sent.").into()),
+                    (Some(_), e) => failed(tr!("Not sent, and the picture did not reach VRChat: {why}", why = error_text(e))),
+                }
             }
         }
     }
@@ -4155,23 +4646,22 @@ impl Controller {
 
     #[cfg(test)]
     pub(super) fn launcher_machine(&self, machine: Arc<dyn Machine>) {
-        self.launcher.lock().unwrap().machine = machine;
+        *self.launcher_machine.lock().unwrap() = machine;
     }
 }
 
-fn dismissed_file() -> Option<std::path::PathBuf> {
-    // Tests keep it in memory: never the person's own file.
-    if cfg!(test) {
-        return None;
+/// What was put away here taken out of a list just read: its boops (by id, or by who sent it and when, whichever source read it),
+/// and with `invites` (a copy of VRCX's or VRCNext's, whose files still list them) its invites and requests.
+pub(super) fn keep_away(state: &mut LauncherState, dismissed: &super::dismissals::Dismissals, invites: bool) {
+    state.boops.retain(|b| !dismissed.has_boop(b));
+    if invites {
+        state.invites.retain(|i| !dismissed.has_id(&i.id));
     }
-    orbiters_core::paths::roots().map(|r| r.config.join("launcher-dismissed.json"))
 }
 
-fn load_dismissed() -> BTreeMap<String, i64> {
-    let at = now();
-    let mut kept: BTreeMap<String, i64> = dismissed_file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    kept.retain(|_, t| at - *t < DISMISSED_FOR);
-    kept
+/// The record of what was put away, read from its file (`super::dismissals`).
+fn load_dismissed() -> super::dismissals::Dismissals {
+    super::dismissals::Dismissals::load(super::dismissals::file().as_deref(), now())
 }
 
 #[cfg(test)]
@@ -4180,12 +4670,9 @@ thread_local! {
     pub(super) static HIDE_SPY: std::cell::RefCell<Option<Vec<(String, String)>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Whether it was written (tests keep it in memory: always).
-fn save_dismissed(kept: &BTreeMap<String, i64>) -> bool {
-    let Some(file) = dismissed_file() else { return true };
-    let Ok(bytes) = serde_json::to_vec(kept) else { return false };
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &file).map_err(|e| orbiters_core::log_warn!("launcher: the dismissals could not be kept ({e})", e = e)).is_ok() // i18n: not shown (the log)
+/// Whether it was written (tests without a file of their own keep it in memory: always).
+fn save_dismissed(kept: &super::dismissals::Dismissals) -> bool {
+    kept.save(super::dismissals::file().as_deref())
 }
 
 /// The places of the list: the invites', then the friends' in the list's order.
@@ -4273,7 +4760,7 @@ pub(super) use tests::pretend_this_computer;
 #[test]
 fn a_recorded_game_is_running_only_as_the_process_recorded() {
     let me = std::process::id();
-    let birth = super::bridge_mac::born(me).expect("this test's own process");
+    let birth = orbiters_core::mac_process::born(me).expect("this test's own process");
     assert!(still_born(me, Some(birth)));
     assert!(!still_born(me, Some((birth.0, birth.1.wrapping_add(1)))), "the same number, another birth");
     assert!(still_born(me, None), "an older record without a birth: by its number");

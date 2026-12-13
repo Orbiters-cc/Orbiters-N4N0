@@ -240,6 +240,9 @@ enum Step {
     OpenSession,
     OpenViewer,
     CloseViewer,
+    /// Public Avatars in Home's place (Home's button), then Home again.
+    PublicAvatars,
+    HomeAgain,
     /// Back on Home, at rest for the tour's `rest`.
     Rest,
 }
@@ -268,7 +271,7 @@ impl Tour {
         for feature in [Target::YouTube, Target::Call, Target::Photo, Target::Music, Target::Light] {
             round.extend([Step::Feature(feature), Step::Feature(Target::Back)]);
         }
-        round.push(Step::Rest);
+        round.extend([Step::PublicAvatars, Step::HomeAgain, Step::Rest]);
         let mut steps = vec![Step::Rest];
         for _ in 0..rounds.max(1) {
             steps.extend(round.iter().copied());
@@ -390,6 +393,10 @@ impl Bench {
                 }
             }
             Step::CloseViewer => self.app.sessions_mut().to_gallery(),
+            Step::PublicAvatars => {
+                let _ = self.app.home_mut().open_public_avatars();
+            }
+            Step::HomeAgain => self.app.home_mut().back_home(),
         }
         ctx.request_repaint();
     }
@@ -404,7 +411,7 @@ impl Bench {
     /// The viewer's centre (the 3D view covers the window below the title bar).
     fn centre(ctx: &egui::Context) -> Pos2 {
         let r = ctx.content_rect();
-        pos2(r.center().x, (r.top() + crate::app::TITLE_H + r.bottom()) * 0.5)
+        pos2(r.center().x, (r.top() + crate::pages::TITLE_H + r.bottom()) * 0.5)
     }
 
     /// Prints the frames each second from another thread (so that nothing wakes the window to count), then the

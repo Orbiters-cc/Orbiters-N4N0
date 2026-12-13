@@ -61,6 +61,10 @@ pub struct OrbitStatus {
     pub camera_provisional: bool,
     pub camera_panel_seen_ns: Option<u64>,
     pub camera_scale_measured: bool,
+    /// The overlay wants the worn avatar's camera marks on (a Reposition measures, or the camera's Translate or QR code mode keeps the tools
+    /// on its panel): the controller sets `N4N0/Capture/Marks` to it.
+    #[serde(default)]
+    pub camera_marks: bool,
 }
 
 /// How the parts around VRChat's menus are pointed at on a Mac, which its engine decides.
@@ -100,6 +104,71 @@ pub struct TranslateStatus {
     /// The AI server's model in use, when it is too small to translate well.
     #[serde(default)]
     pub small_model: Option<String>,
+    /// How translations follow VRChat's world as the person moves (batch 1130 M round 11).
+    #[serde(default)]
+    pub world: WorldFollow,
+    /// A recording of how it follows runs: seconds left.
+    #[serde(default)]
+    pub recording_s: Option<u32>,
+    /// Looks read since it was turned on, and the first line one found (a few words of it): the On button says "no text found
+    /// yet" or that line (batch 1203).
+    #[serde(default)]
+    pub looks: u32,
+    #[serde(default)]
+    pub first_line: Option<String>,
+    /// Seconds in the state shown now (the On button says how long a stage usually takes beside it).
+    #[serde(default)]
+    pub state_s: u32,
+    /// The built-in translator's model in this computer's memory, when it is the one translating (batch 1203): which process
+    /// holds it, where it is, and that process's memory before translation was turned on. Kept after Off until the model is
+    /// let go, and after, so the page can show its memory going back to nothing.
+    #[serde(default)]
+    pub model: Option<TranslateModel>,
+    /// A reader turned off a moment ago is still finishing (its look, its model being let go): Off is not done yet, and On
+    /// waits for it, so that two models are never in memory at once (batch 1208).
+    #[serde(default)]
+    pub ending: bool,
+}
+
+/// How live translation in VR follows VRChat's world (walking, turning and jumping with the sticks).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldFollow {
+    /// Not translating.
+    #[default]
+    Unknown,
+    /// The avatar was just asked to drop N4N0's world anchor; no reading came yet.
+    Waiting,
+    /// N4N0's anchor at the eyes (N4N0 1.0.26 on, Toolkit 0.5.10 on).
+    Eyes,
+    /// N4N0's first anchor, at the head bone (N4N0 1.0.25, Toolkit 0.5.6 to 0.5.9).
+    Head,
+    /// No reading came: the avatar has no N4N0 world anchor (or VRChat's OSC does not reach the app); the sticks and VRChat's
+    /// speeds alone say how the world moves.
+    NoAnchor,
+}
+
+/// The built-in translator's model in memory ([`TranslateStatus::model`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TranslateModel {
+    /// The role of the process that reads and translates ("overlay" in VR, "orbit-desktop" on the desktop): its row in the
+    /// footprint ([`crate::footprint_view`]) is where its memory is measured.
+    pub role: String,
+    /// That process's own memory (Task Manager's) before translation was turned on, MB: the model's share is what it holds
+    /// beyond this.
+    pub before_mb: Option<f32>,
+    pub held: ModelHeld,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelHeld {
+    /// Being read into memory.
+    #[default]
+    Loading,
+    InMemory,
+    /// Let go (translation turned off): its memory goes back to the system.
+    Released,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -121,6 +190,8 @@ pub enum TranslateState {
     Waking,
     /// A menu or SteamVR's dashboard covers the view.
     Paused,
+    /// Translations show only through a pane (the hand-held frame, or VRChat's camera with its Translate tile on) and none is aimed: out of view, or not held still.
+    Aim { camera: bool },
     /// Orbiters is chosen, but its notice was not accepted yet.
     NeedsAgreement,
     /// An address is chosen, but none was typed.
@@ -129,6 +200,12 @@ pub enum TranslateState {
     NoLocalTranslator,
     /// Something in the way: `key` is an English text (`mark`ed) the surfaces translate, `detail` a technical detail.
     Problem { key: String, detail: Option<String> },
+    /// The built-in translator's model being read into memory (reading the screen meanwhile).
+    LoadingTranslator,
+    /// Too little memory free for the built-in translator: what is free and what it needs, MB.
+    NoMemory { free_mb: u32, needs_mb: u32 },
+    /// On the desktop: VRChat is not running, or its window is not on the screen to be read.
+    NoVrchat,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -176,6 +253,9 @@ pub struct VrchatRunShown {
     #[serde(default)]
     pub logged: bool,
     pub world: Option<String>,
+    /// Where its own log says it is, and what became of the places handed to it (a launch's arrival is told by it).
+    #[serde(default)]
+    pub travels: orbiters_core::vrchat_log::Travels,
     /// Desktop or VR, once known.
     pub desktop: Option<bool>,
     /// Whether its camera is open (its own OSCQuery tree), when it could be asked.
@@ -194,9 +274,9 @@ pub enum VrchatDriverShown {
     /// The person's own.
     #[default]
     Person,
-    /// An agent through the VRChat bridge, in this session (shortened id, `main` for the bridge's main session).
+    /// An agent through the add-on, in this session (shortened id, `main` for the add-on's main session).
     Agent { session: String },
-    /// Started by the bridge for an agent, held by no session now.
+    /// Started by the add-on for an agent, held by no session now.
     Left,
 }
 
@@ -338,7 +418,7 @@ impl NoStrip {
         tr(self.message_english())
     }
 
-    /// The same in English, for what AI clients read (the bridge's state): never translated.
+    /// The same in English, for what AI clients read (the add-on's state): never translated.
     pub fn message_english(self) -> &'static str {
         match self {
             Self::MaskOff => mark("VRChat's camera has Local User off, which hides your avatar from the camera and N4N0's capture kit with it, so there is no camera pose and there are no keyframes. Turn Local User on in the camera's Mask menu."),
@@ -517,6 +597,9 @@ pub enum WhyPlaySpace {
     /// Quest, aligned by Space Calibrator): a calibration add-on moves those devices' poses after the driver's walk, turned by
     /// its calibration, so the play space is moved instead, which SteamVR applies to every device after every driver.
     OtherTrackingSystem,
+    WaitingForHeadset,
+    WaitingForSetup,
+    WaitingForPreview,
 }
 
 impl WalkPath {
@@ -525,7 +608,11 @@ impl WalkPath {
         use orbiters_i18n::mark;
         match self {
             WalkPath::Driver | WalkPath::PlaySpace(WhyPlaySpace::Setting) => None,
-            WalkPath::PlaySpace(WhyPlaySpace::NotRunning | WhyPlaySpace::OldDriver) => Some(mark("Restart SteamVR once for the better Fast walk.")),
+            WalkPath::PlaySpace(WhyPlaySpace::OldDriver) => Some(mark("The updated tracking driver is installed. Restart SteamVR to use it.")),
+            WalkPath::PlaySpace(WhyPlaySpace::WaitingForHeadset) => Some(mark("Fast walk is paused until SteamVR can track your headset again.")),
+            WalkPath::PlaySpace(WhyPlaySpace::WaitingForSetup) => Some(mark("Fast walk is paused until SteamVR makes your play space available.")),
+            WalkPath::PlaySpace(WhyPlaySpace::WaitingForPreview) => Some(mark("Fast walk is waiting for SteamVR to show the last play-space adjustment.")),
+            WalkPath::PlaySpace(WhyPlaySpace::NotRunning) => Some(mark("Restart SteamVR once for the better Fast walk.")),
             WalkPath::PlaySpace(WhyPlaySpace::SafeMode | WhyPlaySpace::TurnedOff) => Some(mark("Turn orbiters_smooth on in SteamVR for the better Fast walk.")),
             WalkPath::PlaySpace(WhyPlaySpace::Refused) => Some(mark("The driver could not carry your devices here.")),
             WalkPath::PlaySpace(WhyPlaySpace::OtherTrackingSystem) => Some(mark("Fast walk moves the play space to keep your trackers aligned.")),
@@ -537,7 +624,9 @@ impl WalkPath {
         use orbiters_i18n::mark;
         match self {
             WalkPath::Driver | WalkPath::PlaySpace(WhyPlaySpace::Setting) => None,
-            WalkPath::PlaySpace(WhyPlaySpace::NotRunning | WhyPlaySpace::OldDriver) => {
+            WalkPath::PlaySpace(WhyPlaySpace::OldDriver) => Some(mark("The updated tracking driver is installed. Restart SteamVR to use it.")),
+            WalkPath::PlaySpace(WhyPlaySpace::WaitingForHeadset | WhyPlaySpace::WaitingForSetup | WhyPlaySpace::WaitingForPreview) => self.lesser_short(),
+            WalkPath::PlaySpace(WhyPlaySpace::NotRunning) => {
                 Some(mark("Restart SteamVR once for the better Fast walk. Until then it moves the play space, so OVR Advanced Settings' drag and turn put you back."))
             }
             WalkPath::PlaySpace(WhyPlaySpace::SafeMode) => {
@@ -689,8 +778,8 @@ pub struct MapsMine {
 
 // N4N0's part of the snapshot, shared with the phone app (`orbiters_n4n0::status`).
 pub use orbiters_n4n0::status::{
-    AvatarView, CallContact, CallLink, CallPhase, CallView, CallsStatus, N4n0Confirmation, N4n0Face, N4n0Light, N4n0Line, N4n0Status, N4n0Who, ProcessUsage,
-    StateAction, StateView, StatesView, VoiceStatus,
+    AvatarView, CallContact, CallLink, CallPhase, CallView, CallsStatus, LocomotionView, N4n0Confirmation, N4n0Face, N4n0Light, N4n0Line, N4n0Status, N4n0Who,
+    ProcessUsage, StateAction, StateView, StatesView, VoiceStatus,
 };
 
 /// VRChat's frames the SteamVR overlay saw, about ten seconds of them (contracts `Docs/world-performance.md`).
@@ -710,8 +799,14 @@ pub struct FrameChunk {
 pub struct UpdateStatus {
     /// The setup installed this copy: it updates itself (a development build does not).
     pub enabled: bool,
-    /// The release channel it follows.
+    /// The release channel it follows (the person's choice, else the feed's default).
     pub channel: String,
+    /// The person chose that channel (in Settings or the setup); else it is the feed's default and follows it.
+    pub chosen: bool,
+    /// On the stable channel with a build newer than the latest stable release: that release, which "Install Stable
+    /// now" puts in place of this build, and why it cannot when it would not read this build's data.
+    pub stable_behind: Option<String>,
+    pub stable_refused: Option<String>,
     pub state: UpdateState,
     /// The last look that reached Orbiters (Unix seconds).
     pub checked: Option<u64>,
@@ -734,6 +829,9 @@ pub enum UpdateState {
     Ready {
         version: String,
         notes: String,
+        /// Older than this build: the latest stable chosen in its place, or the good build that replaces a withdrawn one.
+        #[serde(default)]
+        older: bool,
     },
     Failed {
         message: String,
@@ -786,9 +884,12 @@ pub struct Snapshot {
     /// What "When SteamVR starts" last did to Windows' sound devices (Settings).
     #[serde(default)]
     pub vr_audio: Slice<crate::controller::vr_audio::Status>,
-    /// The experimental VRChat bridge (`crate::bridge`): only filled in for an account the server says has it.
+    /// The experimental add-on, the app's add-on (`crate::addon`): only filled in for an account the server says has it.
     #[serde(default)]
-    pub bridge: crate::bridge::Status,
+    pub bridge: crate::addon::shown::Status,
+    /// What the person allowed the add-on, what it asks them, and what it did with it.
+    #[serde(default)]
+    pub addon_consent: crate::addon::shown::Consent,
     /// What the panels around VRChat's menus last said of themselves.
     #[serde(default)]
     pub orbit: Slice<OrbitStatus>,
@@ -801,6 +902,14 @@ pub struct Snapshot {
     /// Whether the avatar worn has N4N0's capture kit, as VRChat's parameters say: `None` when they do not say.
     #[serde(default)]
     pub worn_kit: Option<bool>,
+    /// Whether that kit draws the camera marks (`N4N0/Capture/Marks` in VRChat's tree: built by Orbiters Toolkit 0.5.13 or later), what the
+    /// camera's Reposition and its Translate and QR code modes find VRChat's panel by: `None` when the tree does not say.
+    #[serde(default)]
+    pub worn_marks: Option<bool>,
+    /// VRChat's camera mask "Local User" (`/usercamera/LocalPlayer`) as VRChat last said it: while off, the camera leaves the wearer's avatar out,
+    /// N4N0's camera marks with it. `None` when it has not said.
+    #[serde(default)]
+    pub camera_local_user: Option<bool>,
     /// Whether VRChat's camera is open, as VRChat last said: `None` when it has not said.
     #[serde(default)]
     pub camera_open_said: Option<bool>,
@@ -825,6 +934,9 @@ pub struct Snapshot {
     /// VRChat's world anew rather than moving its copy.
     #[serde(default)]
     pub vrchat_world_moved_ns: u64,
+    /// VRChat's avatar eye height (`/avatar/eyeheight`), for the camera's re-sync: its world scales with it.
+    #[serde(default)]
+    pub vrchat_eye_height: Option<f32>,
     pub camera_tools: crate::controller::camera_tools::Status,
     /// Explorer points: the notice on arriving in a world with no public 3D picture, the share buttons after a 3D
     /// picture, the member's points (controller/explorer.rs).
@@ -833,7 +945,7 @@ pub struct Snapshot {
     /// What friends share with the member (controller/shared_inbox.rs): Photos & captures follows it.
     #[serde(default)]
     pub shared_inbox: crate::controller::shared_inbox::Status,
-    /// Bumped each time the VRChat bridge's Unity projects tools change something the Unity projects tab shows: the tab
+    /// Bumped each time the add-on's Unity projects tools change something the Unity projects tab shows: the tab
     /// looks again.
     #[serde(default)]
     pub projects_changed: u64,
@@ -869,6 +981,9 @@ pub struct Snapshot {
     /// headset's band).
     #[serde(default)]
     pub friend_watch: crate::controller::friend_watch::Status,
+    /// Group photo announcements & "Want to play with you" notifications, plus the poster's auto-invite status (batch 1211).
+    #[serde(default)]
+    pub social_notice: crate::parts::social_notice::SocialNoticeState,
     /// Social (controller/social.rs, batch 1201 D): each friend's conversation kept on this computer, the instances history
     /// asked for.
     #[serde(default)]
@@ -885,6 +1000,67 @@ pub struct Snapshot {
     /// Quit everything (controller/quit_all.rs): where it is, and what it came to.
     #[serde(default)]
     pub quit_all: crate::parts::quit_all::Status,
+    /// Quick clean (controller/quick_clean.rs): VRChat's worlds and avatars, reconstructed captures' recordings.
+    #[serde(default)]
+    pub quick_clean: crate::parts::quick_clean::Status,
+    /// Home's "Import database" cards (controller/db_import.rs, batch 1214).
+    #[serde(default)]
+    pub db_import: crate::parts::db_import::Status,
+    /// The VRChat accounts linked to the member, and the offer to link the one played here (controller/vrchat_link.rs).
+    #[serde(default)]
+    pub vrchat_link: crate::parts::vrchat_link::Status,
+    /// Moving VRChat's pictures (controller/move_pictures.rs).
+    #[serde(default)]
+    pub picture_move: crate::parts::move_pictures::Status,
+    /// The whole computer, while a footprint panel shows (controller/n4n0.rs, round 5).
+    #[serde(default)]
+    pub footprint: crate::parts::footprint::Machine,
+    /// Quick video recording to `.mp4` (`controller/video_rec.rs`).
+    #[serde(default)]
+    pub video_rec: VideoRecStatus,
+}
+
+/// Phase of a quick `.mp4` video recording.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoRecState {
+    #[default]
+    Idle,
+    Starting,
+    Recording,
+    Stopping,
+}
+
+/// Live status of quick video recording shown on the camera tools tile and desktop recording badge.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoRecStatus {
+    pub session: u64,
+    pub from_vr: bool,
+    pub mic: bool,
+    pub guide: orbiters_core::video::FramingGuide,
+    pub state: VideoRecState,
+    pub seconds: u64,
+    pub path: Option<PathBuf>,
+    pub source: Option<String>,
+    pub error: Option<String>,
+    /// True when recording VRChat's desktop window (no camera open), so desktop overlays exclude themselves from capture
+    /// and display the floating recording badge.
+    #[serde(default)]
+    pub window_mode: bool,
+    /// A desktop start from All tools needs its Stop badge even when the camera supplies the frames.
+    pub desktop_badge: bool,
+    /// True when Orbiters switched VRChat's camera to Stream mode for this recording (and will restore it on stop).
+    #[serde(default)]
+    pub switched_stream: bool,
+    /// True when per-process WASAPI loopback was unsupported on this Windows version and system output loopback is used.
+    #[serde(default)]
+    pub audio_system_fallback: bool,
+    /// A first-person video (what the player sees, "Record 1st person video"), not one of VRChat's camera (batch 1214).
+    #[serde(default)]
+    pub first_person: bool,
+    /// That first-person video keeps N4N0's menus in its picture.
+    #[serde(default)]
+    pub with_menus: bool,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.
@@ -1012,7 +1188,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, social_notice, devices, vrchat_service, vrchat_cache, quit_all, quick_clean, db_import, vrchat_link, picture_move, footprint, video_rec],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1033,10 +1209,11 @@ impl Snapshot {
             None => "avatar_capture_kit_unknown",
         }
     }
+    /// The demo avatar can be asked of VRChat now: one to put on, VRChat running, nothing being recorded, no switch under way. Not signed in
+    /// to VRChat here, or signed in as another account than the one playing, it goes over OSC as the world notice's switch does (batch 1209:
+    /// VRChat's API refuses an account that is not the one playing, `VrchatSource::select_avatar_while`).
     pub fn can_switch_demo_avatar(&self) -> bool {
-        let playing = self.vrchat.world.local_player.as_ref().and_then(|name| self.vrchat.world.players.iter().find(|(_,n)| *n == name).map(|(id,_)| id));
-        self.camera_tools.demo_avatar.is_some() && self.vrchat.running && self.vrchat_login.allowed
-            && self.vrchat_login.user.as_ref().is_some_and(|u| playing == Some(&u.id))
+        self.camera_tools.demo_avatar.is_some() && self.vrchat.running
             && !self.is_capturing() && self.capture.state != CaptureState::Stopping
             && self.camera_tools.demo != crate::controller::camera_tools::Demo::Busy
     }
@@ -1052,6 +1229,8 @@ impl Snapshot {
             translate: Default::default(),
             booster: Default::default(),
             worn_kit: None,
+            worn_marks: None,
+            camera_local_user: None,
             camera_open_said: None,
             vrchat_wrists: [None; 2],
             vrchat_wrists_ns: [0; 2],
@@ -1060,6 +1239,7 @@ impl Snapshot {
             vrchat_camera_smooth: None,
             vrchat_camera_level: None,
             vrchat_world_moved_ns: 0,
+            vrchat_eye_height: None,
             camera_tools: Default::default(),
             explorer: Default::default(),
             shared_inbox: Default::default(),
@@ -1073,11 +1253,18 @@ impl Snapshot {
             public_avatars: Default::default(),
             world_favorites: Default::default(),
             friend_watch: Default::default(),
+            social_notice: Default::default(),
             social: Default::default(),
             devices: Default::default(),
             vrchat_service: Default::default(),
             vrchat_cache: Default::default(),
             quit_all: Default::default(),
+            quick_clean: Default::default(),
+            db_import: Default::default(),
+            vrchat_link: Default::default(),
+            picture_move: Default::default(),
+            footprint: Default::default(),
+            video_rec: Default::default(),
             version: orbiters_core::app_version().into(),
             vrchat: VrchatStatus {
                 running: false,
@@ -1123,6 +1310,7 @@ impl Snapshot {
             cleanup: None,
             vr_audio: Default::default(),
             bridge: Default::default(),
+            addon_consent: Default::default(),
         }
     }
 
@@ -1133,7 +1321,7 @@ impl Snapshot {
     /// What a restart (to update) would cut short now, as the interface names it: a recording being made or saved, a
     /// reconstruction running or waiting, a call, an upload to the Map explorer, the speech models downloading.
     pub fn busy_with(&self) -> Option<&'static str> {
-        if self.is_capturing() || self.capture.state == CaptureState::Stopping {
+        if self.is_capturing() || self.capture.state == CaptureState::Stopping || self.video_rec.state != VideoRecState::Idle {
             Some(mark("the recording"))
         } else if self.reconstruction.is_some() || !self.reconstruct_queue.is_empty() {
             Some(mark("the reconstruction"))
@@ -1237,6 +1425,8 @@ mod tests {
             assert!(path.lesser_words().is_none() && path.lesser_short().is_none(), "{path:?}");
         }
         let restart = WalkPath::PlaySpace(OldDriver).lesser_short().unwrap();
+        assert_ne!(Some(restart), WalkPath::PlaySpace(NotRunning).lesser_short());
+        assert_eq!(Some(restart), WalkPath::PlaySpace(OldDriver).lesser_words());
         assert!(restart.contains("Restart SteamVR"), "one step: {restart}");
     }
 }

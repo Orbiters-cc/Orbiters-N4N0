@@ -13,6 +13,19 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// The window's page for the camera's "Add N4N0 to my avatar" (batch 1209): Unity projects with the dialog that adds N4N0 open, on
+/// `worn` (the avatar VRChat says is worn, `avtr_…`) when a listed project holds it (`pages::projects::State::ask_add_n4n0`), asked with [`Backend::show_page`].
+pub fn add_n4n0_page(worn: Option<&str>) -> String {
+    format!("{ADD_N4N0}{}", worn.unwrap_or_default()) // i18n: not shown (a page's name for the app)
+}
+
+/// What [`add_n4n0_page`] asked: `Some(worn)` for its page (`worn` none when not known), `None` for another page.
+pub fn add_n4n0_asked(page: &str) -> Option<Option<String>> {
+    page.strip_prefix(ADD_N4N0).map(|id| Some(id.trim().to_string()).filter(|id| !id.is_empty()))
+}
+
+const ADD_N4N0: &str = "add-n4n0:"; // i18n: not shown (a page's name for the app)
+
 /// What a process's surface showed last: the Orbiters identity's epoch (0: nothing yet), and which surface it is. What it
 /// sends is for that identity, or for none.
 #[derive(Default)]
@@ -81,6 +94,11 @@ pub trait Backend: Send + Sync {
     fn attach(&self, ctx: &egui::Context);
     fn start_capture(&self);
     fn start_camera_recording(&self) {}
+    fn video_indicator(&self, _session: u64, _shown_ns: u64) {}
+    fn start_video(&self, _from_vr: bool, _from_tools: bool) {}
+    fn stop_video(&self) {}
+    /// "Record 1st person video": starts one, or stops the video recording (batch 1214).
+    fn view_video(&self, _from_vr: bool) {}
     fn camera_qr(&self, _active: bool) {}
     fn switch_demo_avatar(&self) {}
     /// Wears `avatar` for the VRChat account `account` (a card of N4N0's answers, the person's press): VRChat's own select,
@@ -159,8 +177,8 @@ pub trait Backend: Send + Sync {
     /// Signs in to Orbiters (the account the Unity tools share) through the browser: Connect on the page it opens.
     fn sign_in(&self);
     fn reopen_sign_in(&self);
-    /// What Settings asks of the VRChat bridge.
-    fn bridge_command(&self, _command: crate::bridge::Command) {}
+    /// What Settings asks of the add-on.
+    fn bridge_command(&self, _command: crate::addon::shown::Command) {}
     fn cancel_sign_in(&self);
     fn sign_out(&self);
     fn vrchat_login(&self, _command: crate::controller::vrchat_login::Command) {}
@@ -176,8 +194,9 @@ pub trait Backend: Send + Sync {
         Err(tr("VRChat data is unavailable.").into())
     }
     /// Uploads the picture file at `path` as the VRChat picture of `id`, an avatar or world of the signed-in VRChat
-    /// account. Its step and outcome come in the snapshot's `vrchat_login.upload`, the outcome as a notice too.
-    fn vrchat_picture(&self, _scope: controller::vrchat_data::Scope, _id: String, _path: PathBuf) {}
+    /// account. Its step and outcome come in the snapshot's `vrchat_login.upload` (under `request`, when not 0), the outcome
+    /// as a notice too.
+    fn vrchat_picture(&self, _scope: controller::vrchat_data::Scope, _id: String, _path: PathBuf, _request: u64) {}
     /// A VRChat groups request (`controller::groups`). Blocking: call on a thread of its own.
     fn groups(&self, _scope: controller::vrchat_data::Scope, _request: controller::groups::Request) -> controller::groups::Reply {
         controller::groups::Reply::Failed(controller::groups::Failure::NotHere)
@@ -205,12 +224,34 @@ pub trait Backend: Send + Sync {
     fn public_avatars(&self, _command: controller::public_avatars::Command) {}
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
+    /// Group photo announcements & "Want to play with you" notifications (controller/social_notice.rs).
+    fn social_notice(&self, _command: crate::parts::social_notice::SocialNoticeCommand) {}
     /// VRChat's caches measured, or cleaned while VRChat is closed (Home, All tools: controller/vrchat_cache.rs).
     fn vrchat_cache(&self, _ask: controller::vrchat_cache::Ask) {}
+    /// VRChat's status unfolded, or its Retry (`force`): read again unless fresh (controller/vrchat_service.rs).
+    fn vrchat_status(&self, _force: bool) {}
+    /// A footprint panel shows: the GPU is measured while this keeps coming (controller/n4n0.rs).
+    fn watch_footprint(&self) {}
+    /// The Translation page shows: the processes are measured every second while this keeps coming (controller/n4n0.rs).
+    fn watch_translation(&self) {}
+    /// The N4N0 page's Live view shows: a point a second while this keeps coming (controller/n4n0.rs, `perf::live`).
+    fn watch_live(&self) {}
+    /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
+    fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
+    /// Home's "Import database" cards: look for the recorders, import one, close a finished card (controller/db_import.rs).
+    fn db_import(&self, _ask: crate::parts::db_import::Ask) {}
+    /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
+    fn vrchat_link(&self, _ask: crate::parts::vrchat_link::Ask) {}
+    /// VRChat's pictures moved to `destination` (controller/move_pictures.rs).
+    fn move_pictures(&self, _destination: std::path::PathBuf) {}
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
     fn quit_everything(&self) {}
+    /// Cancels the quit under way while it still can be (the tile again, the headset's menu button).
+    fn cancel_quit(&self) {}
     /// Social: an instances history asked for, or put away (controller/social.rs).
     fn social(&self, _command: controller::social::Command) {}
+    /// The conversation shown in front of the person: its notifications make no sound (controller/notify_sounds.rs).
+    fn social_looking(&self, _person: Option<String>) {}
     /// My devices: rename, approve, remove, start over (controller/devices.rs).
     fn devices(&self, _command: crate::devices::Command) {}
     /// VRChat's frames the overlay saw, for world performance statistics.
@@ -225,6 +266,8 @@ pub trait Backend: Send + Sync {
     fn booster_report(&self, _report: crate::booster::OverlayReport) {}
     /// A loop's last ten seconds (`perf`).
     fn perf_turns(&self, _turns: crate::perf::ProcessTurns) {}
+    /// A loop's last second, while the N4N0 page's Live view shows (`perf::live`).
+    fn perf_live(&self, _turns: crate::perf::live::LiveTurns) {}
     /// The Performance report: make it, send it, mute a hint (`perf`).
     fn perf(&self, _command: crate::perf::Command) {}
     /// What a surface asks of the FPS booster.
@@ -237,6 +280,12 @@ pub trait Backend: Send + Sync {
     fn updates(&self, action: UpdateAction);
     /// Quits the whole app (the tray service and every window).
     fn quit(&self);
+    /// "Restart N4N0": the whole app quits and starts again, its window on `page` (relaunch.rs). Nothing where there is no
+    /// service to restart.
+    fn restart(&self, _page: Option<String>) {}
+    /// The window's GPU device was lost and this window process ends: the service opens a new window once it is gone
+    /// (its page is kept by `window_rest::resume`). Nothing where there is no service.
+    fn reopen_window(&self) {}
     /// The service asked this window to come to the front.
     fn take_show(&self) -> bool {
         false
@@ -244,6 +293,10 @@ pub trait Backend: Send + Sync {
     /// The window is behind VRChat (VRChat runs and the window does not have the focus): the service's news is drawn
     /// at most a few times a second.
     fn set_background(&self, _background: bool) {}
+    /// Visibility & repaint gate for the desktop window (`crate::win_cover`).
+    fn window_gate(&self) -> Option<Arc<crate::win_cover::Gate>> {
+        None
+    }
     /// This window should close (the app quits, or the service went away).
     fn should_close(&self) -> bool {
         false
@@ -320,8 +373,8 @@ impl Backend for Remote {
     fn groups(&self, scope: controller::vrchat_data::Scope, request: controller::groups::Request) -> controller::groups::Reply {
         self.0.groups(scope, request)
     }
-    fn vrchat_picture(&self, scope: controller::vrchat_data::Scope, id: String, path: PathBuf) {
-        self.0.send(&ToService::VrchatPicture { scope, id, path });
+    fn vrchat_picture(&self, scope: controller::vrchat_data::Scope, id: String, path: PathBuf, request: u64) {
+        self.0.send(&ToService::VrchatPicture { scope, id, path, request });
     }
     fn view(&self) -> Arc<Snapshot> {
         self.0.snapshot()
@@ -345,6 +398,18 @@ impl Backend for Remote {
 
     fn start_camera_recording(&self) {
         self.0.send(&ToService::StartCapture { origin: crate::ipc::RecordingOrigin::CameraOverlay });
+    }
+    fn video_indicator(&self, session: u64, shown_ns: u64) {
+        self.0.send(&ToService::VideoIndicator { session, shown_ns });
+    }
+    fn start_video(&self, from_vr: bool, from_tools: bool) {
+        self.0.send(&ToService::StartVideo { from_vr, from_tools });
+    }
+    fn stop_video(&self) {
+        self.0.send(&ToService::StopVideo);
+    }
+    fn view_video(&self, from_vr: bool) {
+        self.0.send(&ToService::ViewVideo { from_vr });
     }
 
     fn stop_capture(&self) {
@@ -421,7 +486,7 @@ impl Backend for Remote {
         self.0.send(&ToService::ReopenSignIn);
     }
 
-    fn bridge_command(&self, command: crate::bridge::Command) {
+    fn bridge_command(&self, command: crate::addon::shown::Command) {
         self.0.send(&ToService::Bridge { command });
     }
 
@@ -501,6 +566,10 @@ impl Backend for Remote {
         self.0.send(&ToService::PerfTurns { turns: Box::new(turns) });
     }
 
+    fn perf_live(&self, turns: crate::perf::live::LiveTurns) {
+        self.0.send(&ToService::PerfLive { turns });
+    }
+
     fn perf(&self, command: crate::perf::Command) {
         self.0.send(&ToService::PerfReport { command });
     }
@@ -533,14 +602,47 @@ impl Backend for Remote {
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.0.send(&ToService::FriendWatch { command });
     }
+    fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
+        self.0.send(&ToService::SocialNotice { command });
+    }
     fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
         self.0.send(&ToService::VrchatCache { ask });
+    }
+    fn vrchat_status(&self, force: bool) {
+        self.0.send(&ToService::VrchatStatus { force });
+    }
+    fn watch_footprint(&self) {
+        self.0.send(&ToService::WatchFootprint);
+    }
+    fn watch_translation(&self) {
+        self.0.send(&ToService::WatchTranslation);
+    }
+    fn watch_live(&self) {
+        self.0.send(&ToService::WatchLive);
+    }
+    fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
+        self.0.send(&ToService::QuickClean { ask });
+    }
+    fn db_import(&self, ask: crate::parts::db_import::Ask) {
+        self.0.send(&ToService::DbImport { ask });
+    }
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.0.send(&ToService::VrchatLink { ask });
+    }
+    fn move_pictures(&self, destination: std::path::PathBuf) {
+        self.0.send(&ToService::MovePictures { destination });
     }
     fn quit_everything(&self) {
         self.0.send(&ToService::QuitEverything);
     }
+    fn cancel_quit(&self) {
+        self.0.send(&ToService::CancelQuit);
+    }
     fn social(&self, command: controller::social::Command) {
         self.0.send(&ToService::Social { command });
+    }
+    fn social_looking(&self, person: Option<String>) {
+        self.0.send(&ToService::SocialLooking { person });
     }
     fn devices(&self, command: crate::devices::Command) {
         self.0.send(&ToService::Devices { command });
@@ -554,6 +656,14 @@ impl Backend for Remote {
         self.0.send(&ToService::Quit);
     }
 
+    fn restart(&self, page: Option<String>) {
+        self.0.send(&ToService::Restart { page });
+    }
+
+    fn reopen_window(&self) {
+        self.0.send(&ToService::ReopenWindow);
+    }
+
     fn take_show(&self) -> bool {
         self.0.take_show()
     }
@@ -563,6 +673,10 @@ impl Backend for Remote {
 
     fn set_background(&self, background: bool) {
         self.0.set_background(background);
+    }
+
+    fn window_gate(&self) -> Option<Arc<crate::win_cover::Gate>> {
+        Some(self.0.gate())
     }
 
     fn should_close(&self) -> bool {
@@ -621,8 +735,8 @@ impl Backend for Local {
     fn groups(&self, scope: controller::vrchat_data::Scope, request: controller::groups::Request) -> controller::groups::Reply {
         self.ctl.groups(controller::groups::LOCAL_LINK, scope, request)
     }
-    fn vrchat_picture(&self, scope: controller::vrchat_data::Scope, id: String, path: PathBuf) {
-        self.ctl.vrchat_picture(scope, id, path);
+    fn vrchat_picture(&self, scope: controller::vrchat_data::Scope, id: String, path: PathBuf, request: u64) {
+        self.ctl.vrchat_picture(scope, id, path, request);
     }
     fn view(&self) -> Arc<Snapshot> {
         self.ctl.view()
@@ -646,6 +760,18 @@ impl Backend for Local {
 
     fn start_camera_recording(&self) {
         self.report(self.ctl.start_capture_from(crate::ipc::RecordingOrigin::CameraOverlay));
+    }
+    fn video_indicator(&self, session: u64, shown_ns: u64) {
+        self.ctl.video_indicator(session, shown_ns);
+    }
+    fn start_video(&self, from_vr: bool, from_tools: bool) {
+        self.ctl.start_video_recording(from_vr, from_tools);
+    }
+    fn stop_video(&self) {
+        self.ctl.stop_video_recording();
+    }
+    fn view_video(&self, from_vr: bool) {
+        self.ctl.toggle_view_video(from_vr);
     }
 
     fn stop_capture(&self) {
@@ -717,7 +843,7 @@ impl Backend for Local {
         self.report(self.ctl.reopen_sign_in());
     }
 
-    fn bridge_command(&self, command: crate::bridge::Command) {
+    fn bridge_command(&self, command: crate::addon::shown::Command) {
         self.ctl.bridge_command(command);
     }
 
@@ -778,6 +904,10 @@ impl Backend for Local {
         crate::perf::keeper().locked().turns(turns);
     }
 
+    fn perf_live(&self, turns: crate::perf::live::LiveTurns) {
+        self.ctl.live_turns(turns);
+    }
+
     fn perf(&self, command: crate::perf::Command) {
         self.ctl.perf(command);
     }
@@ -805,15 +935,49 @@ impl Backend for Local {
     fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
         self.ctl.vrchat_cache(ask);
     }
+    fn vrchat_status(&self, force: bool) {
+        self.ctl.vrchat_status_refresh(force);
+    }
+    fn watch_footprint(&self) {
+        self.ctl.watch_footprint();
+    }
+    fn watch_live(&self) {
+        self.ctl.watch_live();
+    }
+    fn watch_translation(&self) {
+        self.ctl.watch_translation();
+    }
+    fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
+        self.ctl.quick_clean(ask);
+    }
+    fn db_import(&self, ask: crate::parts::db_import::Ask) {
+        self.ctl.db_import(ask);
+    }
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.ctl.vrchat_link(ask);
+    }
+    fn move_pictures(&self, destination: std::path::PathBuf) {
+        self.ctl.move_pictures(destination);
+    }
     fn quit_everything(&self) {
         self.ctl.quit_everything();
+    }
+    fn cancel_quit(&self) {
+        self.ctl.cancel_quit();
     }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.ctl.friend_watch_command(command);
     }
+    fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
+        self.ctl.social_notice_command(command);
+    }
 
     fn social(&self, command: controller::social::Command) {
         self.ctl.social_command(command);
+    }
+
+    fn social_looking(&self, person: Option<String>) {
+        self.ctl.social_looking(person);
     }
 
     fn devices(&self, command: crate::devices::Command) {

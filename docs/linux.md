@@ -30,7 +30,7 @@ Everything else keeps its `cfg(not(windows))` arm, which does nothing or says wh
 Two traps: `sysinfo` counts every thread as a process on Linux unless asked `.without_tasks()`, and Wine's threads are named
 `VRChat.exe`; and OpenVR packs `VREvent_t` and `Compositor_FrameTiming` to 4 bytes there.
 
-The VRChat bridge is off on Linux (`bridge/caps.rs` refuses every tool) and nothing sends input to the game.
+There is no VRChat bridge for Linux (`orbiters-addon`'s `Platform::here`) and nothing sends input to the game.
 
 ## Checking
 

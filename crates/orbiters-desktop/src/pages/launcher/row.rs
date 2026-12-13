@@ -27,12 +27,45 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
     let p = ui.painter().clone();
     match me {
         Some(me) => {
+            let ctx = ui.ctx().clone();
+            // The account the status menu changes is the one on show (Home's card may not be drawn: Social).
+            super::mine::sync_account(state);
+            // Owner, 2026-12-03: "if I click on the rest of the element, it opens a modal with my profile, like for all the
+            // other users in the list". The row, but its status and its buttons.
+            let whole = Rect::from_min_max(rect.min, pos2(rect.right() - right_room, rect.bottom()));
+            let row_id = Id::unique("launcher-me-row");
+            let row_resp = ui.interact(whole, row_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Your profile"));
+            let row_hover = anim::toggle(&ctx, row_id.with("hover"), row_resp.hovered(), Spring::SNAPPY);
+            if row_hover > 0.01 {
+                p.rect_filled(whole.shrink(2.0), theme::radius(12.0), theme::white(0.05 * row_hover));
+            }
             let picture = state.picture(&me.look.icon);
             let frame = state.picture(&me.look.icon_frame);
-            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), me, column_fill());
+            // What is on its way to VRChat shows at once.
+            let mut shown = me.clone();
+            shown.status = super::mine::shown_status(state, me);
+            shown.status_text = super::mine::shown_text(state, me);
+            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), &shown, column_fill());
             widgets::text_truncated(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&me.name, 15.0).weight(weight::SEMIBOLD), max_w);
-            let line = if me.status_text.is_empty() { status_name(me.status).to_string() } else { me.status_text.clone() };
-            widgets::text_truncated(&p, pos2(text_x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_2()), max_w);
+            // Owner, same day: "Make it so I can change my status directly from there": the status line is its menu.
+            let line = if shown.status_text.is_empty() { status_name(shown.status).to_string() } else { shown.status_text.clone() };
+            let lt = Txt::new(line, 12.0).color(theme::fg_2());
+            let lw = widgets::text_size(ui, &lt).x.min((max_w - 34.0).max(40.0));
+            let pill = Rect::from_min_size(pos2(text_x - 6.0, rect.center().y + 1.0), vec2(lw + 36.0, 20.0));
+            let status_id = Id::unique("launcher-me-status");
+            let status_resp = ui.interact(pill, status_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Change your status"));
+            let lit = anim::toggle(&ctx, status_id.with("hover"), status_resp.hovered() || state.mine.status_open(), Spring::SNAPPY);
+            p.rect_filled(pill, theme::radius(10.0), theme::white(0.04 + 0.08 * lit));
+            p.circle_filled(pos2(pill.left() + 11.0, pill.center().y), 4.0, super::status_color(shown.status));
+            widgets::text_truncated(&p, pos2(pill.left() + 21.0, pill.center().y), Align2::LEFT_CENTER, &lt, lw);
+            widgets::icon(&p, pos2(pill.right() - 9.0, pill.center().y + 0.5), icons::CARET_DOWN, 10.0, theme::mix(theme::fg_4(), theme::fg_2(), lit));
+            widgets::note_control(&ctx, tr("Change your status"), pill, true);
+            if widgets::activated(&status_resp) {
+                state.mine.open_status(pill, clock);
+            } else if widgets::activated(&row_resp) {
+                state.open_profile(&ctx, &me.id, rect);
+                state.act(cx, clock, Action::OpenProfile { id: me.id.clone() });
+            }
         }
         None => {
             p.circle_filled(pic.center(), 21.0, theme::control());
@@ -64,6 +97,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
     let bell = Rect::from_center_size(pos2(x, rect.center().y), vec2(32.0, 32.0));
     crate::pages::friend_alerts::bell(ui, cx, bell);
     crate::pages::friend_alerts::show(ui, cx);
+    super::mine::status_popover(ui, cx, state);
 }
 
 /// The Friends header's line while the list is VRCX's or VRCNext's copy (stream V): "Through VRCX", and how old it is only
@@ -147,7 +181,7 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
                 tr("Live status, invites and boops need your VRChat sign-in.").to_string(),
             )
         }
-        _ => (tr("Your friends will show here").to_string(), tr("Sign in to VRChat in N4N0, or keep VRCX or VRCNext on this computer: N4N0 reads their copy.").to_string()),
+        _ => (tr("Your friends will show here").to_string(), tr("Sign in to VRChat in N4N0, or keep VRCX, VRCX-0 or VRCNext on this computer: N4N0 reads their copy.").to_string()),
     };
     let w = inner.width() - 4.0;
     let body = Txt::new(&text.1, 12.0).color(theme::fg_2()).line_height(16.0);
@@ -171,20 +205,81 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
 
 /// What was received, as its row draws it.
 enum Got {
-    Boop { id: String, from: String, name: String, icon: String, at: i64 },
+    Boop { id: String, from: String, name: String, icon: String, at: i64, emoji: Option<String> },
     Request { id: String, name: String, icon: String, at: i64 },
 }
 
 /// The boop or invite request `id` received.
 fn got(state: &State, id: &str) -> Option<Got> {
     if let Some(b) = state.data.boops.iter().find(|b| b.id == id) {
-        return Some(Got::Boop { id: b.id.clone(), from: b.from_id.clone(), name: b.from_name.clone(), icon: b.from_icon.clone(), at: b.received_at });
+        return Some(Got::Boop { id: b.id.clone(), from: b.from_id.clone(), name: b.from_name.clone(), icon: b.from_icon.clone(), at: b.received_at, emoji: b.emoji.clone() });
     }
     state.data.invites.iter().find(|i| i.id == id && i.kind == InviteKind::Request).map(|i| Got::Request { id: i.id.clone(), name: i.from_name.clone(), icon: i.from_icon.clone(), at: i.received_at })
 }
 
-/// Over two or more received rows, as a section's header says its name and count: what they are, how many.
-fn got_head(ui: &Ui, rect: Rect, count: usize, boops: usize) {
+/// How long ago a boop came, short enough to stand whole under its sender's name (batch 1203): "now", "2 min", "3 h", "yesterday",
+/// "4 d", then its date ("12 Oct") beyond a week.
+pub(super) fn boop_age(at: i64, now: i64) -> String {
+    let seconds = (now - at).max(0);
+    match seconds {
+        0..60 => tr("now").into(),
+        60..3600 => orbiters_i18n::tr!("{minutes} min", minutes = seconds / 60),
+        3600..86_400 => orbiters_i18n::tr!("{hours} h", hours = seconds / 3600),
+        86_400..172_800 => tr("yesterday").into(),
+        172_800..604_800 => orbiters_i18n::tr!("{days} d", days = seconds / 86_400),
+        _ => {
+            let date = time::OffsetDateTime::from_unix_timestamp(at).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+            const MONTHS: [&str; 12] = [
+                orbiters_i18n::mark("Jan"), orbiters_i18n::mark("Feb"), orbiters_i18n::mark("Mar"), orbiters_i18n::mark("Apr"), orbiters_i18n::mark("May"), orbiters_i18n::mark("Jun"),
+                orbiters_i18n::mark("Jul"), orbiters_i18n::mark("Aug"), orbiters_i18n::mark("Sep"), orbiters_i18n::mark("Oct"), orbiters_i18n::mark("Nov"), orbiters_i18n::mark("Dec"),
+            ];
+            orbiters_i18n::tr!("{day} {month}", day = date.day(), month = tr(MONTHS[date.month() as usize - 1]))
+        }
+    }
+}
+
+/// Over two or more received rows, as a section's header says its name and count: what they are, how many; and at its right end
+/// (batch 1203, Enzo: "add a small 'dismiss all' button here") "Dismiss all" when they are all boops, "Dismiss boops" when invite
+/// requests are among them (theirs is hidden at VRChat, which Undo could not take back: each keeps its own cross).
+fn got_head(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, count: usize, boops: usize, clock: f64) {
+    if boops > 0 {
+        let label = if boops == count { tr("Dismiss all") } else { tr("Dismiss boops") };
+        let w = widgets::text_size(ui, &Txt::new(label, 11.5).weight(weight::SEMIBOLD)).x + 22.0;
+        let at = Rect::from_min_size(pos2(rect.right() - 6.0 - w, rect.center().y - 12.0), vec2(w, 24.0));
+        let pressed = widgets::Button::new(label).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).width(w).id_salt("launcher-dismiss-all").show_at(ui, at);
+        if widgets::activated(&pressed) {
+            let ids = state.listed_boops();
+            if !ids.is_empty() {
+                state.act(cx, clock, Action::DismissBoops { ids });
+            }
+        }
+    }
+    let reserve = if boops > 0 { widgets::text_size(ui, &Txt::new(if boops == count { tr("Dismiss all") } else { tr("Dismiss boops") }, 11.5).weight(weight::SEMIBOLD)).x + 30.0 } else { 0.0 };
+    got_title(ui, rect, count, boops, reserve);
+}
+
+/// "Dismiss all" just put `count` boops away: said where they were, with Undo for a few seconds (batch 1203: undone rather than asked
+/// first, since it can be).
+fn undone(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, count: usize, clock: f64) {
+    let p = ui.painter().clone();
+    let cy = rect.center().y + 1.0;
+    widgets::icon(&p, pos2(rect.left() + 16.0, cy), icons::CHECK, 13.0, theme::fg_3());
+    let words = orbiters_i18n::tr_n("{count} boop dismissed", "{count} boops dismissed", count as u64);
+    let label = tr("Undo");
+    let w = widgets::text_size(ui, &Txt::new(label, 11.5).weight(weight::SEMIBOLD)).x + 22.0;
+    widgets::text_truncated(&p, pos2(rect.left() + 29.0, cy), Align2::LEFT_CENTER, &Txt::new(words, 12.5).weight(weight::SEMIBOLD).color(theme::fg_2()), rect.width() - 50.0 - w);
+    let at = Rect::from_min_size(pos2(rect.right() - 6.0 - w, rect.center().y - 12.0), vec2(w, 24.0));
+    let pressed = widgets::Button::new(label).variant(widgets::Variant::Secondary).size(widgets::Size::Sm).width(w).id_salt("launcher-undo-dismiss").show_at(ui, at);
+    if widgets::activated(&pressed) {
+        let ids = state.undo_ids();
+        if !ids.is_empty() {
+            state.act(cx, clock, Action::UndoDismiss { ids });
+        }
+    }
+}
+
+/// The heading's words: what they are, how many.
+fn got_title(ui: &Ui, rect: Rect, count: usize, boops: usize, reserve: f32) {
     let title = match boops {
         b if b == count => tr("Boops"),
         0 => tr("Invite requests"),
@@ -193,7 +288,7 @@ fn got_head(ui: &Ui, rect: Rect, count: usize, boops: usize) {
     let p = ui.painter();
     let cy = rect.center().y + 1.0;
     widgets::icon(p, pos2(rect.left() + 16.0, cy), icons::HAND_WAVING, 13.0, theme::accent());
-    let t = widgets::text_truncated(p, pos2(rect.left() + 29.0, cy), Align2::LEFT_CENTER, &Txt::new(title, 12.5).weight(weight::SEMIBOLD), rect.width() - 80.0);
+    let t = widgets::text_truncated(p, pos2(rect.left() + 29.0, cy), Align2::LEFT_CENTER, &Txt::new(title, 12.5).weight(weight::SEMIBOLD), rect.width() - 80.0 - reserve);
     widgets::text(p, pos2(t.right() + 7.0, cy), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
 }
 
@@ -214,14 +309,28 @@ fn got_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, g: &Got, clo
         p.circle_filled(c, 9.0, theme::ink_900());
         widgets::icon(&p, c, icons::HAND_WAVING, 11.0, theme::accent());
     }
-    let what = if accent { tr("booped you") } else { tr("asks for an invite") };
+    // A boop says how long ago it came, whole (batch 1203, Enzo: "We don't need to have 'Booped you' here and it hides how old the
+    // boop is": the heading and the hand say it is a boop); a request still says what it asks.
+    let what = tr("asks for an invite");
     let x = pic.right() + 10.0;
     // Boop back as wide as its words in the language.
     let back_w = pill_width(ui, tr("Boop back")).max(92.0);
     let room = rect.right() - x - if accent { back_w + 46.0 } else { 40.0 };
     widgets::text_truncated(&p, pos2(x, rect.center().y - 8.0), Align2::LEFT_CENTER, &Txt::new(&name, 13.0).weight(weight::SEMIBOLD), room);
-    let when = super::super::ago(ui.ctx(), at.max(0) as u64, now.max(0) as u64);
-    widgets::text_truncated(&p, pos2(x, rect.center().y + 9.0), Align2::LEFT_CENTER, &Txt::new(format!("{what} · {when}"), 11.5).color(theme::fg_3()), room);
+    if let Got::Boop { emoji, .. } = g {
+        if let Some(wait) = orbiters_ui::format::relative_time_changes_in(at.max(0) as u64, now.max(0) as u64) {
+            ui.ctx().request_repaint_after(super::super::after_seconds(wait));
+        }
+        let mut left = x;
+        if let Some(e) = emoji {
+            widgets::icon(&p, pos2(left + 6.0, rect.center().y + 9.0), emoji_icon(e), 12.0, theme::accent());
+            left += 17.0;
+        }
+        widgets::text(&p, pos2(left, rect.center().y + 9.0), Align2::LEFT_CENTER, &Txt::new(boop_age(at, now), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
+    } else {
+        let when = super::super::ago(ui.ctx(), at.max(0) as u64, now.max(0) as u64);
+        widgets::text_truncated(&p, pos2(x, rect.center().y + 9.0), Align2::LEFT_CENTER, &Txt::new(format!("{what} · {when}"), 11.5).color(theme::fg_3()), room);
+    }
     let close = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(28.0, 28.0));
     if widgets::activated(&widgets::IconButton::new(icons::X, orbiters_i18n::mark("Dismiss")).size(28.0, 13.0).id_salt(("launcher-got-x", &id)).show_at(ui, close)) {
         state.act(cx, clock, Action::Dismiss { id: id.clone() });
@@ -412,7 +521,11 @@ pub(super) fn emoji_icon(id_or_glyph: &str) -> &'static str {
 
 /// The list's sections and people, only the rows in view drawn.
 pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, clock: f64) {
-    let jump = state.refresh_rows();
+    state.undo_shown = state.undo_count(clock);
+    if state.undo_shown.is_some() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let jump = state.refresh_rows(&cx.snap.social.play_intents.received);
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("launcher-list"));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     if state.rows.is_empty() {
@@ -435,7 +548,10 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
             match row {
                 Row::Header { group, section, name, count, folded } => header(ui, state, r, &group, section, &name, count, folded),
                 Row::Person { group, friend } => person(ui, cx, state, r, &group, friend, clock),
-                Row::GotHead { count, boops } => got_head(ui, r, count, boops),
+                Row::GotHead { count, boops } => got_head(ui, cx, state, r, count, boops, clock),
+                Row::Undone { count } => undone(ui, cx, state, r, count, clock),
+                Row::PlayIntentHead { count } => play_intent_head(ui, r, count),
+                Row::PlayIntentRow { row: row_idx, items } => play_intent_row(ui, cx, state, r, row_idx, &items, clock),
                 // As wide as a person's card, the gap under it.
                 Row::Got { id } => {
                     if let Some(g) = got(state, &id) {
@@ -447,6 +563,153 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
         }
     });
     state.anchor = list::anchor_at(&state.keys, &state.tops, output.state.clamped_offset().y);
+}
+
+/// Header above the "Want to play with you" profile-picture grid (batch 1211).
+fn play_intent_head(ui: &mut Ui, rect: Rect, count: usize) {
+    let p = ui.painter();
+    let y = rect.center().y + 2.0;
+    let x = rect.left() + 12.0;
+    widgets::icon_fill(p, pos2(x + 5.0, y), icons::GAME_CONTROLLER, 12.5, theme::accent());
+    let title = Txt::new(tr(crate::play_intent_ui::SECTION_TITLE), 12.5).weight(weight::SEMIBOLD).color(theme::fg_2());
+    let t = widgets::text_truncated(p, pos2(x + 17.0, y), Align2::LEFT_CENTER, &title, rect.width() - 60.0);
+    widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
+}
+
+/// One row of up to 4 profile pictures in the "Want to play with you" section above the friend list.
+fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_idx: usize, items: &[(String, i64)], clock: f64) {
+    let ctx = ui.ctx().clone();
+    let now = state.now();
+    let reduce_motion = cx.snap.settings.reduce_motion;
+    let phase = crate::play_intent_ui::phase_from_clock(clock, reduce_motion);
+    let pad_x = 8.0;
+    let gap = 6.0;
+    let cols = list::PLAY_COLS as f32;
+    let cell_w = ((rect.width() - 2.0 * pad_x - (cols - 1.0) * gap) / cols).max(52.0);
+    let avatar_d = 46.0_f32.min(cell_w - 8.0);
+    let avatar_r = avatar_d * 0.5;
+    let mut any_animating = false;
+
+    for (col, (id, set_at)) in items.iter().enumerate() {
+        let Some(friend) = state.data.friend(id).cloned() else { continue };
+        let brightness = orbiters_core::social::play_intent_brightness(*set_at, now);
+        if brightness <= 0.0 {
+            continue;
+        }
+        any_animating = true;
+        let x = rect.left() + pad_x + col as f32 * (cell_w + gap);
+        let cell = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(cell_w, rect.height() - 4.0));
+        let avatar_c = pos2(cell.center().x, cell.top() + avatar_r + 8.0);
+        let avatar_rect = Rect::from_center_size(avatar_c, vec2(avatar_d, avatar_d));
+        let x_rect = crate::play_intent_ui::dismiss_cross_rect(avatar_c, avatar_r);
+
+        let forced_hover = state.play_hover.as_deref() == Some(id.as_str());
+        let pointer_in_cell = ui.rect_contains_pointer(cell);
+        let pointer_in_x = ui.rect_contains_pointer(x_rect);
+        let tile_hovered = forced_hover || pointer_in_cell;
+
+        // Interact with the top-right dismiss `×` first when hovered so clicking it never triggers the tile underneath.
+        let mut dismissed_clicked = false;
+        let mut x_hovered = forced_hover;
+        let mut x_pressed = false;
+        if tile_hovered {
+            let x_resp = ui
+                .interact(x_rect, Id::unique(("launcher-play-x", row_idx, id.as_str())), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(tr(crate::play_intent_ui::DISMISS_TOOLTIP));
+            x_hovered = x_resp.hovered() || forced_hover;
+            x_pressed = x_resp.is_pointer_button_down_on();
+            if widgets::activated(&x_resp) {
+                dismissed_clicked = true;
+                cx.ctl.social(crate::controller::social::Command::PlayIntentDismiss {
+                    from: id.clone(),
+                    epoch: cx.snap.n4n0.account_epoch,
+                });
+            }
+        }
+
+        let tile_resp = ui
+            .interact(cell, Id::unique(("launcher-play-tile", row_idx, id.as_str())), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let hovered = tile_hovered || tile_resp.hovered();
+
+        let p = ui.painter().clone();
+        if hovered {
+            p.rect_filled(cell, theme::radius(12.0), theme::white(0.05));
+        }
+        // Blooming/glowing aura scaled by the 7d full + 30d fade curve.
+        crate::play_intent_ui::paint_avatar_bloom(&p, avatar_c, avatar_r, brightness, phase, hovered);
+
+        // Circular avatar faded smoothly with `brightness`.
+        let tint = crate::play_intent_ui::avatar_tint(brightness);
+        if let Some(tex) = state.face(&friend.look.icon, &friend.id) {
+            let uv = super::cover_uv(tex.size_vec2(), avatar_rect.size());
+            p.circle_filled(avatar_c, avatar_r, theme::control());
+            paint::circle_texture(&p, avatar_rect, tex.id(), uv, tint);
+        } else {
+            let col_bg = widgets::name_color(&friend.name);
+            let a = (0.25 + 0.75 * brightness).clamp(0.0, 1.0);
+            p.circle_filled(avatar_c, avatar_r, theme::alpha(col_bg, a));
+            let initial: String = friend.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            widgets::text(&p, avatar_c, Align2::CENTER_CENTER, &Txt::new(initial, avatar_r * 0.92).weight(weight::BOLD).color(theme::alpha(Color32::WHITE, a)));
+        }
+
+        // Status dot at bottom-right of avatar.
+        let dot_r = 4.5;
+        let dot_c = pos2(avatar_c.x + avatar_r * 0.68, avatar_c.y + avatar_r * 0.68);
+        p.circle_filled(dot_c, dot_r + 1.8, column_fill());
+        match friend.presence {
+            Presence::InGame => {
+                p.circle_filled(dot_c, dot_r, super::status_color(friend.status));
+            }
+            Presence::Website => {
+                p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.8, super::status_color(friend.status)));
+            }
+            Presence::Offline => {
+                p.circle_stroke(dot_c, dot_r - 1.0, egui::Stroke::new(1.6, theme::fg_4()));
+            }
+        }
+
+        // Friend name beneath avatar.
+        let name_alpha = (0.42 + 0.58 * brightness).clamp(0.0, 1.0);
+        let name_col = theme::alpha(if hovered { theme::fg() } else { theme::fg_2() }, name_alpha);
+        widgets::text_truncated(
+            &p,
+            pos2(cell.center().x, avatar_rect.bottom() + 12.0),
+            Align2::CENTER_CENTER,
+            &Txt::new(&friend.name, 11.0).weight(weight::MEDIUM).color(name_col),
+            cell.width() - 6.0,
+        );
+
+        // Top-right dismiss `×` on hover (mouse) or screenshot stand-in.
+        if hovered {
+            crate::play_intent_ui::paint_dismiss_cross(&p, x_rect, x_hovered, x_pressed);
+            if forced_hover {
+                let tip_txt = Txt::new(tr(crate::play_intent_ui::DISMISS_TOOLTIP), 11.0).weight(weight::MEDIUM).color(theme::fg());
+                let tw = (widgets::text_size(ui, &tip_txt).x + 16.0).min(rect.width() - 12.0);
+                let tx = (x_rect.right() - tw).clamp(rect.left() + 6.0, rect.right() - tw - 6.0);
+                let tip_rect = Rect::from_min_size(pos2(tx, x_rect.bottom() + 4.0), vec2(tw, 22.0));
+                let over_p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("play-grid-tip")));
+                over_p.rect_filled(tip_rect, theme::radius(7.0), theme::ink_950());
+                over_p.rect_stroke(tip_rect, theme::radius(7.0), egui::Stroke::new(1.0, theme::white(0.18)), egui::StrokeKind::Inside);
+                widgets::text_truncated(&over_p, tip_rect.center(), Align2::CENTER_CENTER, &tip_txt, tw - 12.0);
+            }
+        }
+
+        // Clicking anywhere on the tile except the `×` acts identically to clicking the friend's row.
+        if !dismissed_clicked && !pointer_in_x && widgets::activated(&tile_resp) {
+            if state.picking {
+                state.picked = Some(friend.id.clone());
+            } else {
+                state.open_profile(&ctx, &friend.id, cell);
+                state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
+            }
+        }
+    }
+
+    if any_animating && !reduce_motion && ui.is_rect_visible(rect) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+    }
 }
 
 fn empty(ui: &mut Ui, state: &State, rect: Rect) {
@@ -495,6 +758,10 @@ fn header(ui: &mut Ui, state: &mut State, rect: Rect, group: &str, section: Sect
         Section::Offline => {
             p.circle_filled(mark, 4.0, theme::fg_4());
         }
+        // Accounts of organisations and bots: no presence mark, they are never "online" here.
+        Section::Service => {
+            p.circle_stroke(mark, 3.3, egui::Stroke::new(1.4, theme::fg_4()));
+        }
     }
     let x = x + 16.0;
     let title = match section {
@@ -504,6 +771,7 @@ fn header(ui: &mut Ui, state: &mut State, rect: Rect, group: &str, section: Sect
         Section::InGame => Txt::caps(tr_ctx("friends section", "In game")).color(theme::fg_2()),
         Section::Website => Txt::caps(tr_ctx("friends section", "On the website")).color(theme::fg_2()),
         Section::Offline => Txt::caps(tr_ctx("friends section", "Offline")).color(theme::fg_2()),
+        Section::Service => Txt::caps(tr_ctx("friends section", "Service accounts")).color(theme::fg_2()),
     };
     let t = widgets::text_truncated(p, pos2(x, y), Align2::LEFT_CENTER, &title, rect.width() - 90.0);
     widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
@@ -699,8 +967,10 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
     }
     p.hline(rect.shrink(14.0).x_range(), top.bottom() + 12.0, egui::Stroke::new(1.0, theme::white(0.06)));
     // Online first: in the game, then on the website.
-    let mut order: Vec<usize> = (0..state.data.friends.len()).filter(|&i| state.data.friends[i].presence == Presence::InGame).collect();
-    order.extend((0..state.data.friends.len()).filter(|&i| state.data.friends[i].presence == Presence::Website));
+    // Service accounts (batch 1205) are never "online".
+    let person = |i: usize| !orbiters_core::service_accounts::is_service(&state.data.friends[i].id);
+    let mut order: Vec<usize> = (0..state.data.friends.len()).filter(|&i| state.data.friends[i].presence == Presence::InGame && person(i)).collect();
+    order.extend((0..state.data.friends.len()).filter(|&i| state.data.friends[i].presence == Presence::Website && person(i)));
     let step = 50.0;
     let first = top.bottom() + 24.0 + 20.0;
     let fits = (((rect.bottom() - 16.0 - first) / step).floor().max(0.0) as usize + 1).min(order.len());
@@ -777,6 +1047,22 @@ mod tests {
     use orbiters_core::settings::Settings;
     use std::path::PathBuf;
     use std::sync::Arc;
+
+    /// Batch 1203 (Enzo: "We don't need to have 'Booped you' here and it hides how old the boop is"): a boop's age, short, in every
+    /// language: now, minutes, hours, yesterday, days, then its date; never longer than a few characters' room under the name.
+    #[test]
+    fn a_boop_says_its_age_short_in_every_language() {
+        let now = 1_765_000_000;
+        let ages = |lang| orbiters_i18n::in_language(lang, || [0, 120, 3 * 3600, 30 * 3600, 4 * 86_400, 20 * 86_400].map(|s| boop_age(now - s, now)));
+        let en = ages(orbiters_i18n::Language::En);
+        assert_eq!(en[..5], ["now".to_string(), "2 min".into(), "3 h".into(), "yesterday".into(), "4 d".into()]);
+        assert!(en[5].chars().any(|c| c.is_ascii_digit()) && en[5].len() <= 8, "a date: {}", en[5]);
+        for lang in orbiters_i18n::Language::TRANSLATED {
+            for age in ages(lang) {
+                assert!(age.chars().count() <= 12, "{lang:?}: {age}");
+            }
+        }
+    }
 
     /// Nothing is sent from these pictures of the list.
     struct Still;

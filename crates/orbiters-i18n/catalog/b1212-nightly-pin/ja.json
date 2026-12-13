@@ -1,0 +1,8 @@
+{
+  "Get every nightly": "すべてのナイトリーを受け取る",
+  "Pre-release testing: each nightly as soon as it is published, also those not yet offered to everyone.": "リリース前のテスト用：ナイトリーを公開されるたびにすぐ受け取ります。まだ全員に提供されていないものも含みます。",
+  "On: each nightly as soon as it is published, also those not yet offered to everyone.": "オン：ナイトリーを公開されるたびにすぐ受け取ります。まだ全員に提供されていないものも含みます。",
+  "nightly pre-release testing newest updates": "ナイトリー プレリリース テスト 最新 アップデート",
+  "Shown in installed builds that update themselves": "自動更新するインストール版で表示されます",
+  "Shown on the Nightly update channel": "Nightly 更新チャンネルで表示されます"
+}

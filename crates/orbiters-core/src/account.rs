@@ -84,6 +84,20 @@ fn on_the_loopback(api: &str) -> bool {
     api.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.strip_suffix('/')).is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p != 0))
 }
 
+/// The development API: the server on this machine at port 4100 or, for a developer testing a server branch beside it,
+/// another port of this machine named by `ORBITERS_DEV_API` (`http://127.0.0.1:<port>/` only: a development credential never
+/// leaves this machine), and only in a development build or a harness's sandboxed process ([`orbiters_home::developer_switches`]).
+/// Production is never moved.
+fn development_api() -> &'static str {
+    static API: OnceLock<&'static str> = OnceLock::new();
+    API.get_or_init(|| std::env::var("ORBITERS_DEV_API").ok().filter(|_| orbiters_home::developer_switches()).and_then(|v| loopback_api(&v)).map(|s| &*Box::leak(s.into_boxed_str())).unwrap_or("http://127.0.0.1:4100/"))
+}
+
+fn loopback_api(v: &str) -> Option<String> {
+    let port: u16 = v.trim().strip_prefix("http://127.0.0.1:")?.trim_end_matches('/').parse().ok().filter(|p| *p > 0)?;
+    Some(format!("http://127.0.0.1:{port}/"))
+}
+
 impl Server {
     /// A folder or key name for what is kept of this environment apart from the other's (a cache).
     pub fn cache_name(self) -> &'static str {
@@ -120,7 +134,7 @@ impl Server {
     pub fn api(self) -> &'static str {
         match self {
             Server::Production => "https://api.orbiters.cc/",
-            Server::Development => sandbox_api().unwrap_or("http://127.0.0.1:4100/"),
+            Server::Development => sandbox_api().unwrap_or_else(development_api),
         }
     }
 
@@ -211,11 +225,11 @@ fn unity_preferences() -> Option<PathBuf> {
         return Some(r.config.join("Unity").join("Preferences"));
     }
     if cfg!(windows) {
-        dirs::config_dir().map(|d| d.join("Unity").join("Editor-5.x").join("Preferences"))
+        orbiters_home::config_dir().map(|d| d.join("Unity").join("Editor-5.x").join("Preferences"))
     } else if cfg!(target_os = "macos") {
-        dirs::home_dir().map(|d| d.join("Library").join("Preferences").join("Unity").join("Editor-5.x"))
+        orbiters_home::home_dir().map(|d| d.join("Library").join("Preferences").join("Unity").join("Editor-5.x"))
     } else {
-        dirs::data_dir().map(|d| d.join("unity3d").join("Unity").join("Editor-5.x").join("Preferences"))
+        orbiters_home::data_dir().map(|d| d.join("unity3d").join("Unity").join("Editor-5.x").join("Preferences"))
     }
 }
 
@@ -529,18 +543,49 @@ impl Api {
         if let Some((_, agent)) = agents.iter().find(|(b, _)| *b == base) {
             return Self { agent: agent.clone(), base };
         }
-        let tls = crate::http_tls();
-        let agent = ureq::Agent::config_builder()
+        let agent = Self::agent_with(None);
+        agents.push((base.clone(), agent.clone()));
+        Self { agent, base }
+    }
+
+    /// The HTTP client of an `Api`, its requests that change something asked about as they go (`handoff`).
+    fn agent_with(handoff: Option<crate::handoff::Handoff>) -> ureq::Agent {
+        let config = ureq::Agent::config_builder()
             // A credential of another environment is refused here, before anything is sent.
-            .middleware(crate::origin::guard)
-            .tls_config(tls)
+            .middleware(crate::origin::guard);
+        let config = match handoff {
+            Some(handoff) => config.middleware(handoff),
+            None => config,
+        };
+        config
+            .tls_config(crate::http_tls())
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(90)))
             .user_agent(format!("Orbiters-N4N0/{}", crate::app_version()))
             .build()
+            .new_agent()
+    }
+
+    /// The same API on a connection of its own, never one kept from an earlier call: what a read that lost its connection
+    /// is asked again on (a kept connection the server had just closed: "Peer disconnected").
+    pub fn fresh(&self) -> Self {
+        let config = ureq::Agent::config_builder().middleware(crate::origin::guard);
+        let agent = config
+            .tls_config(crate::http_tls())
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(90)))
+            .user_agent(format!("Orbiters-N4N0/{}", crate::app_version()))
+            .max_idle_connections(0)
+            .max_idle_connections_per_host(0)
+            .build()
             .new_agent();
-        agents.push((base.clone(), agent.clone()));
-        Self { agent, base }
+        Self { agent, base: self.base.clone() }
+    }
+
+    /// This one, each request it makes that changes something asked about as it is handed to the network
+    /// ([`crate::handoff`]).
+    pub fn handing(&self, handoff: crate::handoff::Handoff) -> Self {
+        Self { agent: Self::agent_with(Some(handoff)), base: self.base.clone() }
     }
 
     pub(crate) fn with_agent(agent: ureq::Agent, base: String) -> Self {
@@ -812,13 +857,22 @@ fn error(status: u16, body: &str) -> ApiError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// Mac pass (2026-12-02): a sandboxed run may name its own throwaway server, on this machine's loopback only.
     #[test]
     fn a_sandbox_s_own_server_is_on_the_loopback_only() {
         assert!(super::on_the_loopback("http://127.0.0.1:4312/"));
         for no in ["https://api.orbiters.cc/", "http://127.0.0.1:4312", "http://127.0.0.1:0/", "http://127.0.0.1:99999/", "http://192.168.1.2:4312/", "http://127.0.0.1:4312/x/", "http://127.0.0.1:4312@evil/"] {
             assert!(!super::on_the_loopback(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn only_another_port_of_this_machine_may_stand_for_the_development_api() {
+        assert_eq!(super::loopback_api("http://127.0.0.1:4101/").as_deref(), Some("http://127.0.0.1:4101/"));
+        assert_eq!(super::loopback_api("http://127.0.0.1:4101").as_deref(), Some("http://127.0.0.1:4101/"));
+        for bad in ["https://api.orbiters.cc/", "http://127.0.0.1.evil.example:4101/", "http://localhost:4101/", "http://127.0.0.1:0/", "http://127.0.0.1:4101/x", "http://10.0.0.2:4100/"] {
+            assert_eq!(super::loopback_api(bad), None, "{bad}");
         }
     }
 
@@ -880,7 +934,7 @@ mod tests {
     }
 
     /// One answer each from a server on this computer, and what was asked of it.
-    fn serve(answers: Vec<(&'static str, &'static str)>) -> (Api, std::thread::JoinHandle<Vec<String>>) {
+    pub(crate) fn serve(answers: Vec<(&'static str, &'static str)>) -> (Api, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/", listener.local_addr().unwrap());
@@ -1332,4 +1386,22 @@ mod tests {
             Check::Refused => eprintln!("the server refuses it"),
         }
     }
+}
+
+/// Whether `error` is the connection's, not the answer's: the peer closed it (a kept-alive connection it had just let go,
+/// a reset), it could not be made, or it timed out. Such a read may be asked again; an answer (a status, a body too big,
+/// a refused credential) may not.
+pub fn connection_lost(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::*;
+    let io_lost = |e: &std::io::Error| matches!(e.kind(), UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe | TimedOut | ConnectionRefused | NotConnected);
+    error.chain().any(|cause| {
+        if let Some(e) = cause.downcast_ref::<ureq::Error>() {
+            return match e {
+                ureq::Error::Io(io) => io_lost(io),
+                ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) => true,
+                _ => false,
+            };
+        }
+        cause.downcast_ref::<std::io::Error>().is_some_and(io_lost)
+    })
 }

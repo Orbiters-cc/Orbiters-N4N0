@@ -10,7 +10,135 @@
 use egui::epaint::{ClippedPrimitive, ImageData, Primitive, TextureId, Vertex};
 use egui::{Color32, ColorImage, TextureFilter, TextureWrapMode, TexturesDelta};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+/// Persistent band workers for parallel CPU rasterisation: avoids spawning and joining OS threads on every
+/// scroll frame, and parks all workers on a condvar at rest (zero idle CPU).
+struct BandPool {
+    run: Mutex<()>,
+    workers: usize,
+    state: Arc<(Mutex<BandState>, Condvar)>,
+}
+
+struct BandState {
+    gen: u64,
+    job: Option<BandJob>,
+    remaining: usize,
+}
+
+#[derive(Clone, Copy)]
+struct BandJob {
+    func: usize,
+    ctx: usize,
+    pixels_ptr: usize,
+    pixels_len: usize,
+    width: usize,
+    rows_per_band: usize,
+    bands: usize,
+}
+
+// SAFETY: `BandJob` is only read while the submitting thread holds `BandPool::run` and blocks until
+// `remaining == 0`, so every borrowed slice/closure outlives every worker invocation.
+unsafe impl Send for BandJob {}
+
+impl BandPool {
+    const WORKERS: usize = 5;
+
+    fn global() -> &'static Self {
+        static POOL: OnceLock<BandPool> = OnceLock::new();
+        POOL.get_or_init(|| {
+            let state = Arc::new((Mutex::new(BandState { gen: 0, job: None, remaining: 0 }), Condvar::new()));
+            let mut workers = 0usize;
+            for worker in 0..Self::WORKERS {
+                let shared = state.clone();
+                if std::thread::Builder::new()
+                    .name(format!("ui-raster-{worker}"))
+                    .spawn(move || {
+                        let band = worker + 1;
+                        let mut seen = 0u64;
+                        let mut guard = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            while guard.gen == seen {
+                                guard = shared.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                            }
+                            seen = guard.gen;
+                            let job = guard.job;
+                            drop(guard);
+                            if let Some(job) = job {
+                                if band < job.bands {
+                                    // SAFETY: `band` operates on a disjoint slice of `pixels_ptr`, and the caller waits
+                                    // until `remaining == 0` before returning or mutating `ctx`/`pixels`.
+                                    unsafe { run_band(job, band) };
+                                }
+                                guard = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.remaining = guard.remaining.saturating_sub(1);
+                                if guard.remaining == 0 {
+                                    shared.1.notify_all();
+                                }
+                                continue;
+                            }
+                            guard = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+                        }
+                    })
+                    .is_ok()
+                {
+                    workers += 1;
+                }
+            }
+            Self { run: Mutex::new(()), workers, state }
+        })
+    }
+
+    fn execute<F: Fn(&mut [[u8; 4]], usize) + Sync>(&self, pixels: &mut [[u8; 4]], width: usize, rows_per_band: usize, f: &F) {
+        let total_rows = pixels.len() / width.max(1);
+        let bands = total_rows.div_ceil(rows_per_band.max(1));
+        if bands <= 1 || self.workers == 0 {
+            f(pixels, 0);
+            return;
+        }
+        unsafe fn trampoline<F: Fn(&mut [[u8; 4]], usize) + Sync>(ctx: usize, slice: &mut [[u8; 4]], from: usize) {
+            let f = unsafe { &*(ctx as *const F) };
+            f(slice, from);
+        }
+        let _serialize = self.run.lock().unwrap_or_else(|e| e.into_inner());
+        let job = BandJob {
+            func: trampoline::<F> as *const () as usize,
+            ctx: (f as *const F) as usize,
+            pixels_ptr: pixels.as_mut_ptr() as usize,
+            pixels_len: pixels.len(),
+            width,
+            rows_per_band,
+            bands: bands.min(self.workers + 1),
+        };
+        {
+            let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            guard.job = Some(job);
+            guard.remaining = self.workers;
+            guard.gen = guard.gen.wrapping_add(1);
+            self.state.1.notify_all();
+        }
+        // Calling thread executes band 0 while persistent workers run bands 1..bands.
+        // SAFETY: band 0 is disjoint from bands 1..bands.
+        unsafe { run_band(job, 0) };
+        let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.remaining > 0 {
+            guard = self.state.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        guard.job = None;
+    }
+}
+
+unsafe fn run_band(job: BandJob, band: usize) {
+    let start_row = band * job.rows_per_band;
+    let start = start_row * job.width;
+    if start >= job.pixels_len {
+        return;
+    }
+    let end = ((start_row + job.rows_per_band) * job.width).min(job.pixels_len);
+    let slice = unsafe { std::slice::from_raw_parts_mut((job.pixels_ptr as *mut [u8; 4]).add(start), end - start) };
+    let func: unsafe fn(usize, &mut [[u8; 4]], usize) = unsafe { std::mem::transmute(job.func) };
+    unsafe { func(job.ctx, slice, start_row) };
+}
 
 /// The side of the square tiles frames are compared in (pixels).
 const TILE: usize = 32;
@@ -33,12 +161,18 @@ struct Texture {
     nearest_magnified: bool,
     nearest_minified: bool,
     wrap: TextureWrapMode,
+    /// Every texel of it hides what is under it: laid a texel a pixel, its rows are copied ([`Software::triangle_rows`]). Never so for the fonts' atlas.
+    opaque: bool,
     /// What it was before the picture look, while one is on and this is a picture.
     plain: Option<Arc<ColorImage>>,
 }
 
 /// How pictures are drawn instead of as they are.
 pub type PictureLook = fn(&ColorImage) -> ColorImage;
+
+/// The textures a painter holds, handed to another that paints for the same interface ([`Software::take_textures`]): egui sends a texture whole once,
+/// then only what changes in it, so a painter made anew for an interface that already ran has none of them unless it is given them.
+pub struct Textures(HashMap<TextureId, Texture>);
 
 impl Texture {
     /// Whether it is a picture: a whole opaque image of some size. Text and marks have transparency and stay.
@@ -55,6 +189,7 @@ impl Texture {
 
     fn show(&mut self, image: Arc<ColorImage>) {
         [self.width, self.height] = image.size;
+        self.opaque = image.pixels.iter().all(|c| c.a() == 255);
         self.image = image;
         // Of another size from now on; everything is painted again ([`Software::set_picture_look`]).
         self.cells.clear();
@@ -76,6 +211,7 @@ impl Texture {
             return;
         }
         let n = image.size[0].min(self.width - px);
+        self.opaque = self.opaque && image.pixels.iter().all(|c| c.a() == 255);
         let cols = self.width.div_ceil(CELL);
         let texels = &mut Arc::make_mut(&mut self.image).pixels;
         for row in 0..image.size[1].min(self.height.saturating_sub(py)) {
@@ -234,6 +370,24 @@ impl Software {
         self.stale = true;
     }
 
+    /// Its textures, for another painter of the same interface ([`Software::give_textures`]); it has none left, and paints its next frame whole.
+    pub fn take_textures(&mut self) -> Textures {
+        self.stale = true;
+        Textures(std::mem::take(&mut self.textures))
+    }
+
+    /// The textures another painter of the same interface had ([`Software::take_textures`]), in its own picture look; the next frame is painted whole.
+    pub fn give_textures(&mut self, textures: Textures) {
+        self.textures = textures.0;
+        for (id, texture) in &mut self.textures {
+            texture.unlook();
+            if let Some(look) = self.picture_look.filter(|_| Texture::is_picture(*id, &texture.image)) {
+                texture.look(look);
+            }
+        }
+        self.stale = true;
+    }
+
     /// Lets go of every texture, for an interface made anew whose textures are other ones under the same numbers: the next frame brings its own, and is painted whole.
     pub fn forget_textures(&mut self) {
         self.textures.clear();
@@ -289,6 +443,7 @@ impl Software {
                             nearest_magnified: d.options.magnification == TextureFilter::Nearest,
                             nearest_minified: d.options.minification == TextureFilter::Nearest,
                             wrap: d.options.wrap_mode,
+                            opaque: id != TextureId::default() && image.pixels.iter().all(|c| c.a() == 255),
                             plain: None,
                         };
                         if let Some(look) = self.picture_look.filter(|_| Texture::is_picture(id, image)) {
@@ -304,6 +459,24 @@ impl Software {
                 }
             }
         }
+    }
+
+    /// Whether it holds the texture `id` (the fonts' atlas is `TextureId::default()`).
+    pub fn has_texture(&self, id: TextureId) -> bool {
+        self.textures.contains_key(&id)
+    }
+
+    /// Every texture it holds as it was given (before the picture look), with how it is sampled: what another painter of the same interface
+    /// needs to start over with them, egui handing each over only once.
+    pub fn texture_images(&self) -> Vec<(TextureId, Arc<ColorImage>, egui::TextureOptions)> {
+        let filter = |nearest: bool| if nearest { TextureFilter::Nearest } else { TextureFilter::Linear };
+        self.textures
+            .iter()
+            .map(|(id, t)| {
+                let options = egui::TextureOptions { magnification: filter(t.nearest_magnified), minification: filter(t.nearest_minified), wrap_mode: t.wrap, ..egui::TextureOptions::LINEAR };
+                (*id, t.plain.clone().unwrap_or_else(|| t.image.clone()), options)
+            })
+            .collect()
     }
 
     /// Frees textures egui no longer uses (after painting); takes them out of `delta`.
@@ -357,14 +530,10 @@ impl Software {
         }
         if self.parallel && damaged > 128 * 1024 {
             // Retro's layered page remains raster-bound at four bands on the VR
-            // CPU fixture. Six bounded row jobs retain identical per-row arithmetic.
-            let rows = height.div_ceil(6);
-            std::thread::scope(|scope| {
-                for (n, pixels) in self.pixels.chunks_mut(rows * width).enumerate() {
-                    let paint_rows = &paint_rows;
-                    scope.spawn(move || paint_rows(pixels, n * rows));
-                }
-            });
+            // CPU fixture. Six bounded row jobs on persistent parked workers retain
+            // identical per-row arithmetic without per-frame OS thread creation.
+            let rows = height.div_ceil(BandPool::WORKERS + 1);
+            BandPool::global().execute(&mut self.pixels, width, rows, &paint_rows);
         } else {
             paint_rows(&mut self.pixels, 0);
         }
@@ -474,6 +643,20 @@ impl Software {
         let texels = |d: [f32; 2]| ((d[0] * texture.width as f32).powi(2) + (d[1] * texture.height as f32).powi(2)).sqrt();
         let minified = texels(duv).max(texels(duv_down)) > 1.0;
         let inside = |w: [f32; 3]| (0..3).all(|i| w[i] > 0.0 || (w[i] == 0.0 && tl[i]));
+        // A picture that hides what is under it, laid a texel a pixel and as it is (a sheet's ground): its rows are copied, nothing is worked out per pixel.
+        // A step off by less than this stays within a fifth of a texel over the widest run.
+        const STEP: f32 = 5e-5;
+        // A smoothed picture read this near a texel's middle is that texel to within half a shade, whatever lies beside it.
+        const CENTRED: f32 = 1.5e-3;
+        let (tw, th) = (texture.width as f32, texture.height as f32);
+        let copied = !flat_uv
+            && flat_color
+            && color[0] == [255.0; 4]
+            && texture.opaque
+            && (duv[0] * tw - 1.0).abs() < STEP
+            && (duv[1] * th).abs() < STEP
+            && (duv_down[0] * tw).abs() < STEP
+            && (duv_down[1] * th - 1.0).abs() < STEP;
         for y in min_y..max_y {
             let py = y as f32 + 0.5;
             let k = e.map(|(_, b, c)| b * py + c);
@@ -515,6 +698,36 @@ impl Software {
                     }
                 }
                 None => {
+                    if copied {
+                        // Where the run starts in the picture, worked out there and not stepped to: the same texels whatever part of the triangle is painted.
+                        let l = w_at(first).map(|w| w * inv_area);
+                        let at = [0, 1].map(|j| (uv[0][j] * l[0] + uv[1][j] * l[1] + uv[2][j] * l[2]) * [tw, th][j]);
+                        // Well inside a texel, both ways: the nearest one is not in doubt. A smoothed picture gives a texel as it is only read at its very
+                        // middle (a quarter of a texel off, it is a quarter its neighbour's): its rows are copied there alone, at both ends of the run, and
+                        // worked out everywhere else.
+                        let sure = |v: f32| v >= 0.0 && (0.2..=0.8).contains(&(v - v.floor()));
+                        let centred = |v: f32| v >= 0.0 && (v - v.floor() - 0.5).abs() <= CENTRED;
+                        let smoothed = !(texture.nearest_magnified && texture.nearest_minified);
+                        let as_it_is = if smoothed {
+                            let end = w_at(last).map(|w| w * inv_area);
+                            let at_end = [0, 1].map(|j| (uv[0][j] * end[0] + uv[1][j] * end[1] + uv[2][j] * end[2]) * [tw, th][j]);
+                            centred(at[0]) && centred(at[1]) && centred(at_end[0]) && centred(at_end[1])
+                        } else {
+                            sure(at[0]) && sure(at[1])
+                        };
+                        if as_it_is && texture.wrap == TextureWrapMode::ClampToEdge && texture.width > 0 && texture.height > 0 {
+                            // Past its right edge and its foot, its last texel again, as a texture held to its edges gives (a picture a pixel narrower than
+                            // what it lies under).
+                            let (tx, ty) = (at[0] as usize, (at[1] as usize).min(texture.height - 1));
+                            let from = &texture.image.pixels[ty * texture.width..(ty + 1) * texture.width];
+                            let whole = row.len().min(texture.width.saturating_sub(tx));
+                            for (px, texel) in row[..whole].iter_mut().zip(&from[tx.min(texture.width)..]) {
+                                *px = texel.to_array();
+                            }
+                            row[whole..].fill(from[texture.width - 1].to_array());
+                            continue;
+                        }
+                    }
                     // Colour and texture coordinates are linear across the triangle: step them along the run.
                     // Start at the full primitive's sample: a damage clip must not change f32 accumulation.
                     let origin = if min_x == origin_min_x { first } else {
@@ -540,12 +753,60 @@ impl Software {
                         // One texel (egui's white for shapes): it only scales the colour.
                         let texel = texture.sample(uv[0][0], uv[0][1], false);
                         let scale: [f32; 4] = std::array::from_fn(|i| texel[i] * (1.0 / 255.0));
-                        for px in row {
+                        if dc == [0.0; 4] {
+                            // Vertical gradients and uniform scanlines have constant colour across the row.
                             let src = to_u32(std::array::from_fn(|i| c[i] * scale[i]));
-                            blend(px, src, 255 - src[3]);
-                            for i in 0..4 {
-                                c[i] += dc[i];
+                            if src[3] >= 255 {
+                                row.fill([src[0] as u8, src[1] as u8, src[2] as u8, 255]);
+                            } else if src[3] > 0 || src[0] > 0 || src[1] > 0 || src[2] > 0 {
+                                let (lanes, keep) = (spread(src), 255 - src[3] as u64);
+                                for px in row {
+                                    blend_lanes(px, lanes, keep);
+                                }
                             }
+                        } else {
+                            for px in row {
+                                let src = to_u32(std::array::from_fn(|i| c[i] * scale[i]));
+                                blend(px, src, 255 - src[3]);
+                                for i in 0..4 {
+                                    c[i] += dc[i];
+                                }
+                            }
+                        }
+                    } else if flat_color
+                        && color[0] == [255.0; 4]
+                        && texture.opaque
+                        && texture.wrap == TextureWrapMode::ClampToEdge
+                        && !if minified { texture.nearest_minified } else { texture.nearest_magnified }
+                        && duv[1].abs() < 1e-6
+                        && texture.width > 0
+                        && texture.height > 0
+                    {
+                        // Fast SWAR bilinear sampling for axis-aligned opaque white-tinted pictures (world cards,
+                        // gallery photos, video thumbnails): no per-pixel wrap(), float conversions or blending.
+                        let max_x_idx = texture.width - 1;
+                        let max_y_idx = texture.height - 1;
+                        let max_u = max_x_idx as f32;
+                        let v = (t_uv[1] * th - 0.5).clamp(0.0, max_y_idx as f32);
+                        let y0 = v as usize;
+                        let y1 = (y0 + 1).min(max_y_idx);
+                        let wy1 = ((v - y0 as f32) * 256.0 + 0.5) as u64;
+                        let wy0 = 256 - wy1;
+                        let row0 = &texture.image.pixels[y0 * texture.width..(y0 + 1) * texture.width];
+                        let row1 = &texture.image.pixels[y1 * texture.width..(y1 + 1) * texture.width];
+                        for px in row {
+                            let u = (t_uv[0] * tw - 0.5).clamp(0.0, max_u);
+                            let x0 = u as usize;
+                            let x1 = (x0 + 1).min(max_x_idx);
+                            let wx1 = ((u - x0 as f32) * 256.0 + 0.5) as u64;
+                            let wx0 = 256 - wx1;
+                            let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let mut rgba = pack_lanes(out);
+                            rgba[3] = 255;
+                            *px = rgba;
+                            t_uv[0] += duv[0];
                         }
                     } else {
                         for px in row {
@@ -680,6 +941,21 @@ const LANES: u64 = 0x00ff_00ff_00ff_00ff;
 #[inline]
 fn spread(c: [u32; 4]) -> u64 {
     c[0] as u64 | (c[1] as u64) << 16 | (c[2] as u64) << 32 | (c[3] as u64) << 48
+}
+
+/// Unpacks an RGBA `Color32` into four 16-bit lanes (`0..=255` each).
+#[inline]
+fn unpack_lanes(c: Color32) -> u64 {
+    let d = u32::from_le_bytes(c.to_array()) as u64;
+    let d = (d | (d << 16)) & 0x0000_ffff_0000_ffff;
+    (d | (d << 8)) & LANES
+}
+
+/// Packs four 16-bit lanes (`0..=255` each) back into `[u8; 4]`.
+#[inline]
+fn pack_lanes(lanes: u64) -> [u8; 4] {
+    let packed = (lanes | (lanes >> 8)) & 0x0000_ffff_0000_ffff;
+    (((packed | (packed >> 16)) & 0xffff_ffff) as u32).to_le_bytes()
 }
 
 /// [`blend`] on the four channels at once: each lane holds 255 × 255 without spilling into the next, so the
@@ -978,6 +1254,70 @@ mod tests {
         assert!(img.as_chunks::<4>().0.contains(&[0, 255, 0, 255]));
     }
 
+    /// A picture laid a texel a pixel is copied: the very texels, the same as the stepped way gives, whatever part is painted again.
+    #[test]
+    fn a_picture_laid_a_texel_a_pixel_is_its_very_texels() {
+        let (w, h) = (300usize, 200usize);
+        let image = ColorImage::new([w, h], (0..w * h).map(|i| (i % w, i / w)).map(|(x, y)| Color32::from_rgb((x * 7 % 256) as u8, (y * 11 % 256) as u8, ((x + y) % 256) as u8)).collect());
+        let id = TextureId::User(7);
+        let mesh_frame = |sw: &mut Software, mesh: egui::Mesh| {
+            let prim = ClippedPrimitive { clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, 120.0)), primitive: Primitive::Mesh(mesh) };
+            sw.paint(&[prim], 1.0, Color32::BLACK).to_vec()
+        };
+        let quad = |uv: Rect, at: Rect| {
+            let mut mesh = egui::Mesh::with_texture(id);
+            mesh.add_rect_with_uv(at, uv, Color32::WHITE);
+            mesh
+        };
+        for options in [egui::TextureOptions::NEAREST, egui::TextureOptions::LINEAR] {
+            let mut sw = Software::new(w as u32, 120);
+            texture(&mut sw, id, egui::epaint::ImageDelta::full(image.clone(), options));
+            // The rows 40.. of the picture, as a page shows its part of a sheet's ground.
+            let uv = Rect::from_min_max(pos2(0.0, 40.0 / h as f32), pos2(1.0, 160.0 / h as f32));
+            let px = mesh_frame(&mut sw, quad(uv, Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, 120.0))));
+            for (x, y) in [(0usize, 0usize), (1, 0), (299, 0), (150, 60), (0, 119), (299, 119), (37, 101)] {
+                assert_eq!(px[(y * w + x) * 4..][..4], image.pixels[(y + 40) * w + x].to_array(), "{x},{y} with {options:?}");
+            }
+            // The same picture with one corner's colour a shade off takes the stepped way: the same pixels to within the shade.
+            let mut stepped = Software::new(w as u32, 120);
+            texture(&mut stepped, id, egui::epaint::ImageDelta::full(image.clone(), egui::TextureOptions::NEAREST));
+            let mut mesh = quad(uv, Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, 120.0)));
+            mesh.vertices[0].color = Color32::from_rgba_premultiplied(254, 254, 254, 255);
+            let slow = mesh_frame(&mut stepped, mesh);
+            assert!(px.iter().zip(&slow).all(|(a, b)| a.abs_diff(*b) <= 1), "copied and stepped rows differ by more than the shade");
+        }
+        // A smoothed picture a quarter of a texel off is not its texels: each pixel is three quarters one texel and a quarter the next, as it always was.
+        let edge = ColorImage::new([4, 2], [0u8, 0, 255, 255, 0, 0, 255, 255].map(Color32::from_gray).to_vec());
+        let shifted = |options: egui::TextureOptions, by: f32| {
+            let mut sw = Software::new(4, 2);
+            texture(&mut sw, id, egui::epaint::ImageDelta::full(edge.clone(), options));
+            let mut mesh = egui::Mesh::with_texture(id);
+            mesh.add_rect_with_uv(Rect::from_min_size(pos2(0.0, 0.0), vec2(4.0, 2.0)), Rect::from_min_max(pos2(by / 4.0, 0.0), pos2(1.0 + by / 4.0, 1.0)), Color32::WHITE);
+            let px = sw.paint(&[ClippedPrimitive { clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(4.0, 2.0)), primitive: Primitive::Mesh(mesh) }], 1.0, Color32::BLACK).to_vec();
+            [px[0], px[4], px[8], px[12]]
+        };
+        assert_eq!(shifted(egui::TextureOptions::LINEAR, 0.25), [0, 64, 255, 255], "a quarter toward the white texel: a quarter of it");
+        assert_eq!(shifted(egui::TextureOptions::LINEAR, 0.0), [0, 0, 255, 255], "at its texels' middles: the texels");
+        assert_eq!(shifted(egui::TextureOptions::NEAREST, 0.25), [0, 0, 255, 255], "the nearest texel, off its middle too");
+        // A picture a pixel narrower and a row shorter than what it lies under: its last texel again past its edges, as a texture held to its edges gives.
+        let mut wider = Software::new(w as u32 + 1, 61);
+        texture(&mut wider, id, egui::epaint::ImageDelta::full(image.clone(), egui::TextureOptions::NEAREST));
+        let at = Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32 + 1.0, 61.0));
+        let mut mesh = egui::Mesh::with_texture(id);
+        mesh.add_rect_with_uv(at, Rect::from_min_max(pos2(0.0, 140.0 / h as f32), pos2((w as f32 + 1.0) / w as f32, 201.0 / h as f32)), Color32::WHITE);
+        let prim = ClippedPrimitive { clip_rect: at, primitive: Primitive::Mesh(mesh) };
+        let px = wider.paint(&[prim], 1.0, Color32::BLACK).to_vec();
+        let got = |x: usize, y: usize| px[(y * (w + 1) + x) * 4..][..4].to_vec();
+        assert_eq!(got(w, 10), image.pixels[150 * w + w - 1].to_array(), "past its right edge");
+        assert_eq!(got(20, 60), image.pixels[199 * w + 20].to_array(), "past its foot");
+        assert_eq!(got(20, 59), image.pixels[199 * w + 20].to_array());
+        // Off the pixels' grid by half a texel, the nearest texel is in doubt: stepped, and still a picture.
+        let mut sw = Software::new(w as u32, 120);
+        texture(&mut sw, id, egui::epaint::ImageDelta::full(image.clone(), egui::TextureOptions::NEAREST));
+        let px = mesh_frame(&mut sw, quad(Rect::from_min_max(pos2(0.5 / w as f32, 0.0), pos2(1.0 + 0.5 / w as f32, 120.0 / h as f32)), Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, 120.0))));
+        assert_eq!(px[(60 * w + 10) * 4 + 3], 255);
+    }
+
     #[test]
     fn wrap_modes() {
         let at = |mode, i| wrap(i, 4, mode);
@@ -1024,7 +1364,7 @@ mod tests {
     }
     #[test]
     fn review_triangle_redraw_is_independent_of_damage_clip() {
-        let texture = Texture { version: 1, cells: Vec::new(), width: 64, height: 64, image: Arc::new(ColorImage::new([64, 64], (0..4096).map(|n| Color32::from_rgb((n * 37 % 256) as u8, (n * 73 % 256) as u8, (n * 19 % 256) as u8)).collect())), nearest_magnified: false, nearest_minified: false, wrap: TextureWrapMode::ClampToEdge, plain: None };
+        let texture = Texture { version: 1, cells: Vec::new(), width: 64, height: 64, image: Arc::new(ColorImage::new([64, 64], (0..4096).map(|n| Color32::from_rgb((n * 37 % 256) as u8, (n * 73 % 256) as u8, (n * 19 % 256) as u8)).collect())), nearest_magnified: false, nearest_minified: false, wrap: TextureWrapMode::ClampToEdge, opaque: true, plain: None };
         let vertices = [
             Vertex { pos: pos2(3.3, 2.2), uv: pos2(0.0013, 0.0024), color: Color32::WHITE },
             Vertex { pos: pos2(510.8, 8.1), uv: pos2(0.982, 0.2), color: Color32::WHITE },
@@ -1037,6 +1377,64 @@ mod tests {
         Software::triangle_rows(&mut split, 512, 0, [211, 0, 512, 128], [0, 0, 512, 128], vertices.each_ref(), 1.0, &texture);
         let different = full.iter().zip(&split).filter(|(a,b)| a != b).count();
         assert!(full == split, "damage clipping changed {different} pixels from the identical full redraw");
+    }
+
+    #[test]
+    fn fast_bilinear_matches_reference_within_one_shade() {
+        let (tw, th) = (48usize, 32usize);
+        let image = ColorImage::new(
+            [tw, th],
+            (0..tw * th)
+                .map(|i| {
+                    let (x, y) = (i % tw, i / tw);
+                    Color32::from_rgb(((x * 19 + y * 5) % 256) as u8, ((y * 23 + x * 3) % 256) as u8, ((x * 7 + y * 13) % 256) as u8)
+                })
+                .collect(),
+        );
+        let id = TextureId::User(99);
+        let mut fast = Software::new(137, 91);
+        texture(&mut fast, id, egui::epaint::ImageDelta::full(image.clone(), egui::TextureOptions::LINEAR));
+        let mut mesh = egui::Mesh::with_texture(id);
+        mesh.add_rect_with_uv(Rect::from_min_size(pos2(3.5, 2.25), vec2(128.0, 84.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        let got = fast.paint(&[ClippedPrimitive { clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(137.0, 91.0)), primitive: Primitive::Mesh(mesh.clone()) }], 1.0, Color32::BLACK).to_vec();
+
+        // Compare against reference scalar path using a barely-off-white tint (254) vs white (255).
+        let mut ref_sw = Software::new(137, 91);
+        texture(&mut ref_sw, id, egui::epaint::ImageDelta::full(image, egui::TextureOptions::LINEAR));
+        let mut ref_mesh = mesh;
+        for v in &mut ref_mesh.vertices {
+            v.color = Color32::from_rgba_premultiplied(254, 254, 254, 255);
+        }
+        let reference = ref_sw.paint(&[ClippedPrimitive { clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(137.0, 91.0)), primitive: Primitive::Mesh(ref_mesh) }], 1.0, Color32::BLACK).to_vec();
+        let max_diff = got.iter().zip(&reference).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(max_diff <= 2, "fast SWAR bilinear diverged from reference by {max_diff}");
+    }
+
+    #[test]
+    fn vertical_gradient_fast_path_skips_transparent_and_matches_blend() {
+        let mut sw = Software::new(64, 64);
+        let white = ColorImage::filled([2, 2], Color32::WHITE);
+        texture(&mut sw, TextureId::default(), egui::epaint::ImageDelta::full(white, egui::TextureOptions::LINEAR));
+        let mut mesh = egui::Mesh::default();
+        // Vertical gradient: top half transparent, bottom half semi-transparent red.
+        let top = Color32::TRANSPARENT;
+        let bot = Color32::from_rgba_premultiplied(120, 0, 0, 180);
+        mesh.vertices = vec![
+            Vertex { pos: pos2(0.0, 0.0), uv: pos2(0.5, 0.5), color: top },
+            Vertex { pos: pos2(64.0, 0.0), uv: pos2(0.5, 0.5), color: top },
+            Vertex { pos: pos2(64.0, 64.0), uv: pos2(0.5, 0.5), color: bot },
+            Vertex { pos: pos2(0.0, 64.0), uv: pos2(0.5, 0.5), color: bot },
+        ];
+        mesh.indices = vec![0, 1, 2, 0, 2, 3];
+        let out = sw.paint(&[ClippedPrimitive { clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(64.0, 64.0)), primitive: Primitive::Mesh(mesh) }], 1.0, Color32::from_rgb(20, 40, 60)).to_vec();
+        // Every row is constant horizontally, and bottom row has blended red > top row.
+        for y in 0..64 {
+            let first = &out[y * 64 * 4..y * 64 * 4 + 4];
+            for x in 1..64 {
+                assert_eq!(&out[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4], first, "row {y} col {x} not constant");
+            }
+        }
+        assert!(out[(63 * 64) * 4] > out[0] + 60, "bottom row should show blended red");
     }
 
 }

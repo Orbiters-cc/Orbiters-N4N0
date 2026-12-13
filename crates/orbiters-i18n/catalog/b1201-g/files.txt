@@ -1,0 +1,4 @@
+# Batch 1201 stream G round 4: a 3D picture's timer on the camera's tools (its chip, its large seconds over the camera, its words while
+# it counts and while the camera flies) and how far the person moved during it. Its texts live in overlay/orbit/panels.rs and mod.rs
+# (area orbit); kept here so that areas translated side by side never edit the same file.
+crates/orbiters-desktop/src/overlay/orbit/pose_timer.rs

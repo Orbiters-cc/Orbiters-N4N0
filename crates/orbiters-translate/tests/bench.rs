@@ -154,9 +154,9 @@ fn smallest_readable_letters() {
     let area = [size[0] * 15 / 100, size[1] * 15 / 100, size[0] * 70 / 100, size[1] * 70 / 100];
     let centre = view.project(sign.at([500.0, sign.picture.height as f32 / 2.0])).unwrap();
     let zoom = [(centre[0] as u32).saturating_sub(480), (centre[1] as u32).saturating_sub(480), 960, 960];
-    let main = engine.read(&Look { pair: Pair { ..pair }, area, shown: &[], zoom: None }).unwrap().0;
+    let main = engine.read(&Look { pair: Pair { ..pair }, area, shown: &[], zoom: None }).unwrap().0.complete;
     let pair = Pair { pictures: [left.view(), left.view()], from: [[0, 0]; 2], views };
-    let zoomed = engine.read(&Look { pair, area: zoom, shown: &[], zoom: None }).unwrap().0;
+    let zoomed = engine.read(&Look { pair, area: zoom, shown: &[], zoom: None }).unwrap().0.complete;
     let mut log = String::new();
     for h in heights {
         let found = |lines: &[orbiters_translate::ocr::Line], want: &str| lines.iter().any(|l| l.text.replace(' ', "").contains(&want.replace(' ', "")));

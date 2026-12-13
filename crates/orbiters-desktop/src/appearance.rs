@@ -63,7 +63,8 @@ use orbiters_i18n::mark;
 
 /// Orbiters' own first; then the website's four palettes for profiles (their signature colour), then the app's.
 pub static PALETTES: [Palette; 8] = [
-    Palette { name: "Orbiters", tint: Tint::Zinc, accent: ACCENT, colors: BackgroundColors::Own },
+    // (its background in the accent's green, as Orbiters' own look has it since 2026-12-08: [`orbiters_core::appearance::DEFAULT_BACKGROUND_COLORS`])
+    Palette { name: "Orbiters", tint: Tint::Zinc, accent: ACCENT, colors: orbiters_core::appearance::DEFAULT_BACKGROUND_COLORS },
     Palette { name: mark("Aurora"), tint: Tint::Plum, accent: [0xb7, 0x8a, 0xff], colors: BackgroundColors::Aurora },
     Palette { name: mark("Ember"), tint: Tint::Stone, accent: [0xff, 0xab, 0x76], colors: BackgroundColors::Ember },
     Palette { name: mark("Lagoon"), tint: Tint::Slate, accent: [0x64, 0xde, 0xc3], colors: BackgroundColors::Lagoon },
@@ -142,9 +143,10 @@ pub fn backdrop(a: &AppearanceSettings) -> Backdrop {
     backdrop_in(scene(a.background), a.background_colors, a.accent)
 }
 
-/// Takes up the colours and the font `settings` ask for in this process; `woken` once a font being read is there.
-pub fn follow(settings: &Settings, woken: impl FnOnce() + Send + 'static) {
-    theme::set_look(&look(&settings.appearance));
+/// Takes up the colours and the font `settings` ask for in this process, the words' steps for lying on `over` at its brightest (the
+/// menus beside VRChat's: the sheets' ground, `overlay::orbit::ground::follow_settings`); `woken` once a font being read is there.
+pub fn follow(settings: &Settings, over: Option<Color32>, woken: impl FnOnce() + Send + 'static) {
+    theme::set_look_over(&look(&settings.appearance), over);
     faces::choose(&settings.appearance.font, woken);
 }
 
@@ -486,6 +488,126 @@ pub fn still(a: &AppearanceSettings, mood: orbiters_ui::glow::Mood, px: [u32; 2]
     })
 }
 
+
+/// The window's background as it opens, frame by frame (batch 1213, the menus' Best look: "the background copy of the orbiters n4n0 desktop
+/// window will be animated ... using the background opening animation every time we open the menu and open a page"). The very [`Wallpaper`]
+/// the window lays behind its pages, from its first frame as when the window opens: the scene comes in, gets going on the window's own ease
+/// ([`EASE`]), then eases to rest. On a GPU device of its own, which it holds while it lives: whoever plays it lets it go when it is done.
+pub struct Opening {
+    gpu: orbiters_ui::offscreen::Offscreen,
+    ctx: egui::Context,
+    wallpaper: Wallpaper,
+    look: AppearanceSettings,
+    mood: orbiters_ui::glow::Mood,
+    px: [u32; 2],
+    ppp: f32,
+    /// The time of its frames, from its first, in seconds; and from when it eases to rest.
+    t: f64,
+    resting_from: Option<f64>,
+    /// It never eases to rest: the scene goes on moving as in the window, for as long as frames are asked (the menus' Best look while a menu is up:
+    /// the owner, 2026-12-13, "the background is not animated, it was moving a bit at first and then stopped").
+    moving: bool,
+}
+
+/// How long a frame of the opening lasts: as the window's scenes run (most at 30 a second).
+pub const OPENING_FRAME: f64 = 1.0 / 30.0;
+/// It eases to rest once the scene has moved this long: past where every scene has drawn itself in ([`SHOWN_BY`], Aero Shards 2's intro).
+fn opening_moves_for(a: &AppearanceSettings) -> f64 {
+    if scene(a.background) == Scene::AeroShards2 { 3.9 } else { SHOWN_BY }
+}
+/// The longest it may take, whatever happens: a frame that takes long does not keep it going.
+const OPENING_MOST: f64 = 6.0;
+
+impl Opening {
+    /// Makes a GPU device for it. Blocking (some hundreds of milliseconds): on a thread of its own.
+    pub fn new(a: &AppearanceSettings, mood: orbiters_ui::glow::Mood, px: [u32; 2], ppp: f32) -> anyhow::Result<Self> {
+        let gpu = orbiters_ui::offscreen::Offscreen::for_one_picture()?;
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        Ok(Opening { gpu, ctx, wallpaper: Wallpaper::default(), look: a.clone(), mood, px, ppp, t: 0.0, resting_from: None, moving: false })
+    }
+
+    /// From its first frame again, for this look and this size.
+    pub fn restart(&mut self, a: &AppearanceSettings, px: [u32; 2], ppp: f32) {
+        // A new interface too: the scene's textures are of the size it was drawn at, and its time starts again from 0.
+        self.ctx = egui::Context::default();
+        orbiters_ui::install(&self.ctx);
+        (self.wallpaper, self.look, self.px, self.ppp, self.t, self.resting_from) = (Wallpaper::default(), a.clone(), px, ppp, 0.0, None);
+    }
+
+    /// From now on it never eases to rest ([`Opening::next`] then says when its coming in is over, and goes on moving), or it does.
+    pub fn keep_moving(&mut self, on: bool) {
+        self.moving = on;
+    }
+
+    /// Whether frames after its coming in still move: it is kept moving and has a scene (a picture of one's own only fades in).
+    pub fn still_moves(&self) -> bool {
+        self.moving && scene(self.look.background) != Scene::None
+    }
+
+    /// One frame of it at its time, drawn by the window's own [`Wallpaper`].
+    fn frame(&mut self, a: &AppearanceSettings, motion: Motion) -> anyhow::Result<egui::ColorImage> {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(self.px[0] as f32 / self.ppp, self.px[1] as f32 / self.ppp));
+        let tokens = look::Tokens::of(&look(a));
+        let (t, ppp, mood) = (self.t, self.ppp, self.mood);
+        let (gpu, ctx, wallpaper) = (&mut self.gpu, &self.ctx, &mut self.wallpaper);
+        theme::in_tokens(&tokens, || {
+            theme::with_background(false, || {
+                let mut input = egui::RawInput { screen_rect: Some(screen), time: Some(t), ..Default::default() };
+                input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(ppp), focused: Some(true), ..Default::default() });
+                gpu.frame(
+                    ctx,
+                    input,
+                    |ui| {
+                        let full = ui.max_rect();
+                        if wallpaper.covers(a) {
+                            ui.painter().rect_filled(full, 0.0, theme::ink_950());
+                        } else {
+                            orbiters_ui::glow::paint(ui.painter(), full, mood);
+                        }
+                        wallpaper.paint(ui.painter(), full, a, motion);
+                    },
+                    true,
+                )
+            })
+        })?
+        .ok_or_else(|| anyhow::anyhow!("no frame")) // i18n: not shown (a log's line)
+    }
+
+    /// Its frame `t` seconds after its first (later than the frame before), and whether it is the last (the scene at rest). Kept moving
+    /// ([`Opening::keep_moving`]): whether its coming in is over, the scene going on moving.
+    pub fn next(&mut self, t: f64) -> anyhow::Result<(Still, bool)> {
+        self.t = t.max(self.t);
+        let a = self.look.clone();
+        let moves_for = opening_moves_for(&a);
+        let moved = self.wallpaper.shown.as_ref().map_or(0.0, |s| s.moved);
+        // Its last stretch eases it to rest, as the window's does when nobody touches it: past the part that draws itself in, never stopped short of it.
+        if self.resting_from.is_none() && moved >= moves_for - 0.15 && !self.still_moves() {
+            self.resting_from = Some(self.t);
+        }
+        let resting = self.resting_from.is_some();
+        let motion = Motion { animate: true, while_playing: true, reduced: false, focused: true, playing: false, resting };
+        // Its very first frame is drawn twice: the scene's textures are made on the first, which shows the glow alone, and the frame after would
+        // jump from that glow to the scene's ground.
+        if self.wallpaper.shown.is_none() {
+            self.frame(&a, motion)?;
+        }
+        let image = self.frame(&a, motion)?;
+        let (b, _, ground) = self.wallpaper.wanted(&a);
+        let ground = if b.scene != Scene::None { Some(ground) } else { self.wallpaper.picture_under(&a).map(|(_, ground)| ground) };
+        let rgba = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+        let at_rest = resting && self.wallpaper.speed == 0.0 && self.wallpaper.leaving.is_none();
+        // With no scene, the person's own picture comes over the glow as the window's does, and that is all.
+        let done = if scene(a.background) == Scene::None {
+            self.t >= CROSSFADE && (a.background != Background::Picture || self.wallpaper.covers(&a))
+        } else {
+            at_rest
+        };
+        let done = if self.still_moves() { moved >= moves_for - 0.15 || self.t >= OPENING_MOST } else { done || self.t >= OPENING_MOST };
+        Ok((Still { rgba, px: [image.width() as u32, image.height() as u32], ground }, done))
+    }
+}
+
 /// `texture` over `rect` "cover" (its middle, as much as fills it), at `presence`, under the website's wash toward the page (a
 /// quarter at the top, three quarters at the bottom), then `veil` of black.
 fn paint_cover(painter: &Painter, rect: Rect, texture: &egui::TextureHandle, presence: f32, veil: f32) {
@@ -526,6 +648,38 @@ pub fn service_tone(health: crate::controller::vrchat_service::Health) -> orbite
     }
 }
 
+/// A look as the screenshots' and the paint bench's `--appearance <palette>[:<font>[:<background>[:<its colours>]]]` says it.
+pub(crate) fn parse(text: &str) -> Option<AppearanceSettings> {
+    let mut parts = text.split(':');
+    let mut a = AppearanceSettings::default();
+    let palette = parts.next().unwrap_or_default();
+    if !palette.is_empty() {
+        PALETTES.iter().find(|p| p.name.eq_ignore_ascii_case(palette))?.apply(&mut a);
+    }
+    // No font named: the look's own (Nunito); named empty (`aurora::`), Orbiters' own face.
+    if let Some(font) = parts.next() {
+        a.font = font.to_string();
+    }
+    // A background named: drawn in the palette's own colours unless a fourth part names others (the default look's are the accent's).
+    if let Some(id) = parts.next().filter(|b| !b.is_empty()) {
+        a.background = background_named(id)?;
+        a.background_colors = BackgroundColors::Own;
+    }
+    // A fourth part: the colours the background is drawn in, as Settings names them in its file (`accent`, `aurora`...).
+    if let Some(colors) = parts.next().filter(|c| !c.is_empty()) {
+        a.background_colors = serde_json::from_value(serde_json::Value::String(colors.to_string())).ok()?;
+    }
+    Some(a)
+}
+
+/// A background by its scene's id (`pattern-waves`), or `picture`.
+pub(crate) fn background_named(id: &str) -> Option<Background> {
+    if id == "picture" {
+        return Some(Background::Picture);
+    }
+    BACKGROUNDS.into_iter().find(|b| scene(*b).id() == id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +687,16 @@ mod tests {
     use std::time::Duration;
 
     const MOVING: Motion = Motion { animate: true, while_playing: false, reduced: false, focused: true, playing: false, resting: false };
+
+    /// `--appearance` (the screenshots', the paint bench's).
+    #[test]
+    fn a_look_names_its_background_s_colours_too() {
+        let a = parse("orbiters:nunito:pattern-waves:accent").unwrap();
+        assert_eq!((a.accent, a.font.as_str(), a.background, a.background_colors), (ACCENT, "nunito", Background::PatternWaves, BackgroundColors::Accent));
+        // Without the fourth part, the palette's own stay.
+        assert_eq!(parse("orbiters:nunito:pattern-waves").unwrap().background_colors, BackgroundColors::Own);
+        assert!(parse("orbiters:nunito:pattern-waves:no-such-colours").is_none());
+    }
 
     #[test]
     fn a_background_moves_only_where_it_is_looked_at_and_costs_a_game_nothing() {
@@ -570,6 +734,10 @@ mod tests {
     fn every_palette_is_readable_as_it_is_and_orbiters_is_the_look_there_was() {
         assert_eq!(look(&AppearanceSettings::default()), Look::ORBITERS);
         assert!(PALETTES[0].is(&AppearanceSettings::default()));
+        // Orbiters' own palette chosen on Orbiters' own look changes nothing of it: its background keeps the accent's green (Enzo, 2026-12-08).
+        let mut own = AppearanceSettings::default();
+        PALETTES[0].apply(&mut own);
+        assert_eq!(own.background_colors, AppearanceSettings::default().background_colors);
         for p in &PALETTES {
             assert_eq!(look::passing(color(p.accent), tint(p.tint)), color(p.accent), "{}: its accent is used as it is", p.name);
             let mut a = AppearanceSettings::default();
@@ -583,6 +751,21 @@ mod tests {
         }
         let distinct: std::collections::HashSet<_> = PALETTES.iter().map(|p| (p.look(), p.name)).collect();
         assert_eq!(distinct.len(), PALETTES.len());
+    }
+
+    /// Verification of b1208, O2: the small grey words (the captions over Home's features, the status rows' names) where the waves' brightest dots pass behind
+    /// them, at Orbiters N4N0's look. Measured in the app's Home: (7, 55, 31) at a crest near the window's top, (13, 50, 31) under the page's heading; they read
+    /// 4.48:1 and 4.72:1 with the captions lightened for the waves' colour alone. They are at AA, as every word over a background is.
+    #[test]
+    fn the_quiet_words_of_orbiters_look_are_readable_over_its_brightest_dots() {
+        let a = AppearanceSettings::default();
+        let mut wallpaper = Wallpaper::default();
+        let (_, _, ground) = wallpaper.wanted(&a);
+        let t = look::Tokens::of(&look(&a)).over(ground);
+        for dot in [Color32::from_rgb(7, 55, 31), Color32::from_rgb(13, 50, 31)] {
+            assert!(look::contrast(t.fg_3, dot) >= look::AA, "{:?} on {dot:?}: {:.2}", t.fg_3, look::contrast(t.fg_3, dot));
+        }
+        assert!(look::contrast(t.fg_2, ground) >= look::AA);
     }
 
     #[test]

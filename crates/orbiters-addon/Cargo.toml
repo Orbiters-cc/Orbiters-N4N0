@@ -1,0 +1,32 @@
+[package]
+name = "orbiters-addon"
+description = "What the app and its add-on (the VRChat bridge, a program of its own) say to each other: the requests the app answers, the wire they go over, and the front door an agent's client is given."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# A made-up app and a made-up add-on, for tests on either side.
+fake = []
+# What the app makes of a package of the add-on's: its signed documents, whether it may be had and run, its files.
+package = ["dep:ring", "dep:sha2", "dep:semver"]
+
+[dependencies]
+orbiters-core = { workspace = true }
+orbiters-i18n = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = "0.22"
+uuid = { version = "1", features = ["v4", "serde"] }
+anyhow = { workspace = true }
+time = { workspace = true }
+# Ed25519, as the app's own releases are checked (`orbiters-update`).
+ring = { version = "0.17", optional = true }
+sha2 = { version = "0.10", optional = true }
+semver = { version = "1", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+orbiters-core = { workspace = true, features = ["test-support"] }

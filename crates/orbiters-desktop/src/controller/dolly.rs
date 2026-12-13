@@ -106,7 +106,7 @@ pub fn paths(flight: &[Pose], seconds: f32, zoom: f32, focus: f32) -> serde_json
 }
 
 /// Writes the paths where VRChat can read them; `/dolly/Import` takes the file's path.
-/// A file of its own per flight: two flights close together (or two builds, or the bridge's VRChats) could otherwise import
+/// A file of its own per flight: two flights close together (or two builds, or the add-on's VRChats) could otherwise import
 /// each other's paths from one shared file (verify2-controller). Files of earlier flights older than an hour go.
 pub fn write(paths: &serde_json::Value) -> anyhow::Result<PathBuf> {
     let temp = std::env::temp_dir();

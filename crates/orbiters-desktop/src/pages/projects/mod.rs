@@ -12,6 +12,7 @@ mod opening;
 mod package_fixtures;
 mod packages_card;
 mod panel;
+mod photoshoot;
 mod preview;
 mod preview_gpu;
 mod repo_cards;

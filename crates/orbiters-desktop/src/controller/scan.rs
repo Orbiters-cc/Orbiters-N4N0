@@ -190,6 +190,7 @@ impl super::Controller {
     pub fn take_scan(self: &Shared) -> anyhow::Result<()> {
         anyhow::ensure!(self.snapshot.locked().vrchat.running, "{}", tr("Start VRChat and open its camera first."));
         self.ensure_capture_idle()?;
+        self.person_takes_camera();
         let (pose, smooth) = {
             let osc = self.osc_values.locked();
             let pose = osc.latest.get(super::burst::POSE).map(|(v, _)| super::burst::floats(v)).filter(|v| v.len() == 6 && v.iter().any(|f| *f != 0.0));

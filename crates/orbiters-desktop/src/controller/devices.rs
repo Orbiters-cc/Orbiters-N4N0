@@ -2005,12 +2005,14 @@ impl Controller {
                     };
                     let headers = [("X-Orbiters-Device-Session", s.as_str())]; // i18n: not shown (a header)
                     let opened = tx.send(Msg::Resync).is_ok();
-                    let followed = super::event_stream::follow_with(&url, &token, &headers, STREAM_IDLE, EVENT_MOST, current, |_, _| tx.send(Msg::Sync).is_ok());
+                    let at = std::time::Instant::now();
+                    let _ = super::event_stream::follow_with(&url, &token, &headers, STREAM_IDLE, EVENT_MOST, current, |_, _| tx.send(Msg::Sync).is_ok());
                     if !opened || !current() {
                         return;
                     }
-                    failures = if followed.is_ok() { 0 } else { failures + 1 };
-                    std::thread::sleep(Duration::from_secs(5).saturating_mul(1 << failures.min(5)).min(RETRY_MOST));
+                    // By how long it lived, not how it ended (Astra 1214 #4): a stream cut at once again and again (an
+                    // `Ok(false)` included) is opened, and everything read again, less and less often.
+                    std::thread::sleep(super::event_stream::retry_pause(&mut failures, at.elapsed(), Duration::from_secs(5), RETRY_MOST));
                 }
             })
             .or_log("a thread could not be started");

@@ -17,7 +17,7 @@ mod pages;
 mod shots;
 
 pub use bar::{bar_hit, bar_press, draw_bar, BAR_PX};
-pub use shots::{shots, side_live, side_loading, side_small};
+pub use shots::{render_b1210_world_search, shots, side_live, side_loading, side_small};
 
 use super::catalog::Entry;
 pub use super::finder::Section;
@@ -28,11 +28,13 @@ use orbiters_contracts::world_feedback as contract;
 use orbiters_core::maps::{FoundBy, WorldPage, WorldPerformance, WorldPicture};
 use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::feedback::{CommentRow, FeedbackAsk, FeedbackView, LabelCount, WorldFeedback};
-use orbiters_n4n0_core::menu::KeyboardLayout;
+use orbiters_n4n0_core::menu::{FieldCursor, KeyAction, KeyInput, KeyboardLayout};
 use orbiters_ui::theme::{self, weight, Txt};
 use super::super::orbit::panels::look as orbit_look;
+use orbit_look::Tiles as _;
 use orbiters_ui::{icons, widgets};
 use std::collections::HashMap;
+use crate::overlay::list_scroll;
 
 pub const WIDTH: f32 = 1024.0;
 pub const HEIGHT: f32 = 576.0;
@@ -54,12 +56,27 @@ const NOTE_FOR: f64 = 6.0;
 const PAGE_FADE: f64 = 0.22;
 const CARD_STAGGER: f64 = 0.035;
 
-const CARD: Color32 = theme::base::INK_900;
 /// The corners of the hole a capture standing small is seen through: the sheet's back cuts its own to the same shape.
 pub const HOLE_RADIUS: f32 = 14.0;
-const SURFACE: Color32 = theme::base::INK_800;
-const RAISED: Color32 = theme::base::INK_750;
-const RAISED2: Color32 = theme::base::INK_700;
+
+// The surfaces, in the look chosen in Settings, Appearance (its ink ramp with its tint), as the overlay's other menus have them
+// (`orbit::panels::look`): a page's ground, a panel, a card at rest and pointed at. Until batch 1209 they were the base greys whatever the look.
+/// A page's own ground, where no sheet lies under it.
+fn page_ground() -> Color32 {
+    if orbit_look::retro() { orbit_look::opaque() } else { theme::ink_900() }
+}
+/// A panel, a chip at rest: the menus' tile.
+fn surface() -> Color32 {
+    orbit_look::tile()
+}
+/// A card, a button at rest: a half step over the tile.
+fn raised() -> Color32 {
+    if orbit_look::retro() { theme::mix(orbit_look::tile(), orbit_look::tile_hover(), 0.5) } else { theme::ink_750() }
+}
+/// The same, pointed at.
+fn raised2() -> Color32 {
+    orbit_look::tile_hover()
+}
 
 /// How the results are ordered: as listed (newest first), by likes, or by how smoothly VRChat runs there (the
 /// website's "Smoothest first": the share of the headset's refresh rate, then frames a second; unmeasured last).
@@ -540,11 +557,20 @@ pub struct Panel {
     /// A row and how many in it, as the list last measured, and for what.
     list_step: std::cell::Cell<(f32, usize)>,
     list_headset: std::cell::Cell<bool>,
-    /// How far down a headset's endless list of worlds is, the hand on it, how fast it was thrown, and how far it can go now.
+    /// How far down the endless list of worlds is (past its ends too), where its wheel sends it, the hand on it, how fast it goes by itself (thrown, or springing home
+    /// from past an end), when it last went on, and how far it can go now: as every page's list, YouTube's results' too, with the same code ([`list_scroll`]).
     vr_scroll: f32,
-    vr_hold: Option<VrHold>,
+    list_to: f32,
+    drag: Option<list_scroll::Drag<Target>>,
     vr_throw: f32,
-    vr_throw_at: f64,
+    /// What its wheel run into an end gives it once it has glided there ([`list_scroll::glide`]).
+    wheel_bounce: f32,
+    /// The worlds in view at the last paint, by id from the first of them, its index then, and what the list was (its section, order, search and filters): what keeps
+    /// its place when the ordered results change under it ([`Panel::keep_place`]).
+    list_in_view: (Vec<(u64, String)>, usize, u64),
+    list_turned: Option<std::time::Instant>,
+    /// Active VR stick-scroll grace window so `gliding()` stays true during continuous stick scrolling.
+    stick_until: Option<std::time::Instant>,
     vr_most: std::cell::Cell<f32>,
     /// What a trackpad does to the list, on a Mac: past its ends it gives, and springs back, as every list of a sheet does ([`crate::overlay::elastic::Scroller`]); and the
     /// last line it has for `vr-test.log`, until the overlay takes it.
@@ -563,8 +589,9 @@ pub struct Panel {
     pub labels: Vec<String>,
     pub official: bool,
     pub has_3d: bool,
-    /// What a compose page typed.
+    /// What a compose page typed, and the focused text field's caret.
     pub draft: String,
+    pub cursor: FieldCursor,
     pub comments_page: usize,
     pub pictures_page: usize,
     /// The page of Go there's list, and the region a new instance is made in, when one was picked.
@@ -658,7 +685,7 @@ fn small_tile(i: usize, n: usize, vr: bool) -> Rect {
 fn small_action(p: &Painter, rect: Rect, glyph: &str, filled: bool, count: u64, word: &str, bg: Color32, fg: Color32, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
     let bg = if hover { theme::mix(bg, Color32::WHITE, 0.08) } else { bg };
-    p.rect_filled(rect, CornerRadius::same(14), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same(14), fade(bg, alpha));
     let number = count_or_nothing(count);
     // A headset's are larger: there is the room, and the need.
     let large = rect.height() > 56.0;
@@ -839,27 +866,15 @@ fn slid(p: &Painter, by: egui::Vec2, alpha: f32, draw: impl FnOnce(&Painter)) {
 const VR_LIST_TOP: f32 = 92.0;
 const VR_LIST_BOTTOM: f32 = 564.0;
 const VR_ROW: f32 = 156.0;
-/// How far a hand goes before a press on the list is a drag of it: a little more than a hand's tremble at a laser's length.
-const VR_DRAG_FROM: f32 = 14.0;
-/// How much of its speed a thrown list keeps after a second, and below what speed it stops.
-const VR_THROW_KEEPS: f64 = 0.04;
-const VR_THROW_STOPS: f32 = 24.0;
-
-/// A hand on a headset's list: where it pressed, what it pressed, and where it was last.
-#[derive(Clone, Copy, Debug)]
-struct VrHold {
-    from: f32,
-    scroll: f32,
-    target: Option<Target>,
-    dragged: bool,
-    last: (f32, f64),
-    speed: f32,
-}
+/// The longest turn a list goes on by itself in one step: a loop that stalled longer does not fling it.
+const LIST_TURN_AT_MOST: f32 = 0.25;
+/// How long after the loop's last turn of the list a paint takes it on by itself: a canvas whose page no turn steps.
+const LIST_STEPPED_LATELY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// One of them: its picture, what it is, and its name as large as the head's.
 fn vr_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, pressed: bool, selected: bool) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
-    p.rect_filled(rect, CornerRadius::same(16), if hover { RAISED2 } else { RAISED });
+    p.tile_filled(rect, CornerRadius::same(16), if hover { raised2() } else { raised() });
     // Their names at a headset's size, on two lines (round 15's judges found them at a screen's).
     let thumb = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - 62.0));
     picture(p, thumb, (d.thumb)(entry), &entry.world_id, CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 }, 1.0);
@@ -875,7 +890,7 @@ fn vr_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, presse
         let galley = p.layout_job(orbit_look::txt(word, 16.5).weight(weight::BOLD).color(orbit_look::on_accent()).job(f32::INFINITY));
         // Inside the selection's frame, clear of it (round 12's judges found it crowding the first tile).
         let back = Rect::from_min_size(thumb.min + vec2(13.0, 13.0), vec2(galley.size().x + 18.0, 28.0));
-        p.rect_filled(back, CornerRadius::same(14), tint);
+        p.tile_filled(back, CornerRadius::same(14), tint);
         p.galley(pos2(back.min.x + 9.0, back.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
     }
     // Its whole name, on two lines where it takes them: worlds are told apart by it.
@@ -884,7 +899,7 @@ fn vr_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, presse
     let galley = p.layout_job(name);
     p.galley(pos2(rect.min.x + 9.0, rect.max.y - 31.0 - galley.size().y / 2.0), galley, theme::fg());
     if selected {
-        p.rect_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
+        p.tile_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
     }
 }
 
@@ -945,7 +960,7 @@ fn draw_live(p: &Painter, hero: Rect, live: &Live, named: Option<&str>) {
         let txt = orbit_look::txt(words, 15.0).weight(weight::SEMIBOLD).color(Color32::WHITE);
         let galley = p.layout_job(txt.job_truncated(hero.width() - 64.0));
         let pill = Rect::from_min_size(pos2(hero.left() + 12.0, hero.bottom() - 12.0 - galley.size().y - 12.0), galley.size() + vec2(40.0, 12.0));
-        p.rect_filled(pill, CornerRadius::same((pill.height() / 2.0) as u8), theme::black(0.72));
+        p.tile_filled(pill, CornerRadius::same((pill.height() / 2.0) as u8), theme::black(0.72));
         p.circle_filled(pos2(pill.left() + 15.0, pill.center().y), 4.5, dot);
         p.galley(pos2(pill.left() + 28.0, pill.min.y + 6.0), galley, Color32::WHITE);
     };
@@ -957,15 +972,15 @@ fn draw_live(p: &Painter, hero: Rect, live: &Live, named: Option<&str>) {
         say(p, tr("Getting its 3D ready…"), orbit_look::accent());
         return;
     };
-    p.rect_filled(hero, corner, Color32::from_rgb(15, 17, 21));
+    p.tile_filled(hero, corner, orbit_look::opaque());
     super::super::orbit::panels::keep_colour(p, hero);
-    p.add(egui::epaint::RectShape::filled(hero, corner, Color32::WHITE).with_texture(id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
+    orbit_look::tile_texture(p, hero, corner, id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     // In its frame nothing lies on it but its full-screen button (round 18's judges counted three things on a small picture); how to look around is said under it.
     let Some(named) = named else { return };
     let txt = orbit_look::txt(named, 18.0).weight(weight::SEMIBOLD).color(Color32::WHITE);
     let galley = p.layout_job(txt.job_truncated(hero.width() - 140.0));
     let pill = Rect::from_min_size(pos2(hero.left() + 14.0, hero.bottom() - 14.0 - galley.size().y - 12.0), galley.size() + vec2(28.0, 12.0));
-    p.rect_filled(pill, CornerRadius::same((pill.height() / 2.0) as u8), theme::black(0.72));
+    p.tile_filled(pill, CornerRadius::same((pill.height() / 2.0) as u8), theme::black(0.72));
     p.galley(pos2(pill.min.x + 14.0, pill.min.y + 6.0), galley, Color32::WHITE);
 }
 
@@ -1110,13 +1125,19 @@ impl Panel {
         self.vr_scroll
     }
 
-    /// A trackpad's scroll on the list (a Mac), by `by` of its units at `time` (the panel's clock; `now`, the event's): with the fingers and macOS's momentum one to one;
-    /// past its ends it gives as Apple's rubber band does, and let go there, or carried into an end by the momentum, it springs back from the speed it had. The button
-    /// on the list (a drag) holds it: fingers resting on the trackpad meanwhile are nothing.
-    pub fn scroll_precise(&mut self, by: f32, how: crate::overlay::elastic::Scrolled, now: std::time::Instant, time: f64) {
+    /// How far its list goes and its row, as last measured, for the tests.
+    #[cfg(test)]
+    pub fn list_measure_for_test(&self) -> (f32, f32) {
+        (self.vr_most.get(), self.list_step.get().0)
+    }
+
+    /// A trackpad's scroll on the list (a Mac), by `by` of its units (`now`, the event's time): with the fingers and macOS's momentum one to one; past its ends it gives
+    /// as Apple's rubber band does, and let go there, or carried into an end by the momentum, it springs back from the speed it had. The button on the list (a drag)
+    /// holds it: fingers resting on the trackpad meanwhile are nothing. As every sheet's list ([`crate::overlay::orbit::Panels::scroll_precise`]).
+    pub fn scroll_precise(&mut self, by: f32, how: crate::overlay::elastic::Scrolled, now: std::time::Instant) {
         use crate::overlay::elastic::{Moved, Surface};
         self.scroller.on(Surface::Worlds);
-        match self.scroller.event(self.vr_scroll, by, how, self.list_span(), self.vr_hold.is_some(), now) {
+        match self.scroller.event(self.vr_scroll, by, how, self.list_span(), self.drag.is_some(), now) {
             Moved::Nothing => {}
             Moved::To(to) => {
                 self.vr_throw = 0.0;
@@ -1124,7 +1145,7 @@ impl Panel {
             }
             Moved::Bounce(to, speed) => {
                 self.vr_show(to);
-                (self.vr_throw, self.vr_throw_at) = (speed, time);
+                self.vr_throw = speed;
             }
         }
     }
@@ -1141,27 +1162,54 @@ impl Panel {
         crate::overlay::elastic::Span { max: self.vr_most.get(), length: shape.bottom - shape.top, elastic: self.moves }
     }
 
-    /// One turn of the list at `time` (the panel's clock; `now`, the loop's), whatever is painted: the trackpad's scroll ends when it is over, and nothing holding it,
-    /// past an end, its spring brings it home a frame on ([`crate::overlay::elastic::Scroller::frame`]). Asked at each of the overlay's turns as well as at each paint:
-    /// stepped only when the page was painted, a list let go past its start stood there until something else of the page changed, and then jumped home (Enzo, on
-    /// 0.3.13-dev.13: "the scroll getting stuck at the stretch position"). Whether it moved.
-    pub fn step_list(&mut self, time: f64, now: std::time::Instant) -> bool {
+    /// Where the list comes to rest near `to`: a row's top whole at the top of the list, or its very end ([`list_scroll::rest_on`], every list's).
+    fn list_rest(&self, to: f32) -> f32 {
+        let (row, _) = self.list_step.get();
+        let most = self.vr_most.get();
+        if row < 1.0 {
+            return to.clamp(0.0, most.max(0.0));
+        }
+        let rows = (most / row).ceil() as usize + 1;
+        list_scroll::rest_on(to, most, (0..rows).map(|i| i as f32 * row))
+    }
+
+    /// One turn of the list at `now`, whatever is painted, as every sheet's list's ([`crate::overlay::orbit::Panels`]' `step_lists`, [`list_scroll::step`]): the
+    /// trackpad's scroll ends when it is over ([`crate::overlay::elastic::Scroller::frame`]); nothing holding it, the list goes on by itself, thrown and slowing, past an
+    /// end and back by its spring, or gliding to where its wheel sent it; come to rest from a throw, with its first row whole. Asked at each of the overlay's turns and at
+    /// each paint, it goes on by the time since it last did, so being asked twice in a turn does nothing more (it once went on only when the page was painted: Enzo, on
+    /// 0.3.13-dev.13, "the scroll getting stuck at the stretch position"). Whether it moved.
+    pub fn step_list(&mut self, now: std::time::Instant) -> bool {
         use crate::overlay::elastic::Holder;
+        let dt = self.list_turned.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32()).min(LIST_TURN_AT_MOST);
+        self.list_turned = Some(self.list_turned.map_or(now, |at| at.max(now)));
+        if self.stick_until.is_some_and(|until| now >= until) {
+            self.stick_until = None;
+        }
         let span = self.list_span();
-        let holder = if self.vr_hold.is_some() { Holder::Button } else { Holder::Nothing };
+        let holder = if self.drag.is_some() { Holder::Button } else { Holder::Nothing };
         let (free, line) = self.scroller.frame(self.vr_scroll, self.vr_throw, span, holder, now);
         if line.is_some() {
             self.scroll_line = line;
         }
-        if free && (self.vr_scroll < 0.0 || self.vr_scroll > span.max) {
-            self.vr_spring(time, span.max);
-            return true;
+        if !free {
+            return false;
         }
-        // (the spring's first frame is one frame long, however long the fingers held it out there)
-        if self.vr_throw == 0.0 {
-            self.vr_throw_at = time;
+        let (was, moving) = (self.vr_scroll, self.vr_throw != 0.0);
+        let (x, v, to) = list_scroll::glide(was, self.vr_throw, self.list_to.clamp(0.0, span.max.max(0.0)), span.max, dt, span.elastic, &mut self.wheel_bounce);
+        self.vr_throw = v;
+        self.list_to = if moving && v == 0.0 { self.list_rest(x) } else { to };
+        if x != was {
+            self.vr_place(x);
         }
-        false
+        x != was
+    }
+
+    /// At a paint `now`: the list's turn, only where no turn of the loop has stepped it lately (a page painted by a canvas of its own); under the overlay's turns it
+    /// goes on once a turn, as every sheet's list, and a paint changes nothing of where it is ([`Panel::step_list`]).
+    pub fn step_list_at_paint(&mut self, now: std::time::Instant) {
+        if self.list_turned.is_none_or(|at| now.saturating_duration_since(at) > LIST_STEPPED_LATELY) {
+            self.step_list(now);
+        }
     }
 
     /// The line the list has for `vr-test.log`, once.
@@ -1172,7 +1220,7 @@ impl Panel {
     /// The button holds the list (a press on it, that may be a drag).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn holds_list(&self) -> bool {
-        self.vr_hold.is_some()
+        self.drag.is_some()
     }
 
     /// The list put at `to` of its units, at rest there, nothing of a trackpad's scroll going on (the lab's `list at`).
@@ -1192,9 +1240,15 @@ impl Panel {
         self.dirty = false;
     }
 
-    /// A trackpad's scroll or the spring after it moves the list: it is drawn at each of the display's frames.
+    /// The list moves (a trackpad's scroll, a hand dragging it, a throw, its spring, a wheel's glide): it is drawn at each of the display's frames, as YouTube's
+    /// results are. Drawn at most every 22 ms while a hand dragged it, a headset's 72 or 90 frames a second showed it in steps of two frames, one in three or two held.
     pub fn gliding(&self) -> bool {
-        self.scroller.holds() || self.vr_scroll < 0.0 || self.vr_scroll > self.vr_most.get() || (self.vr_throw != 0.0 && self.vr_hold.is_none())
+        self.scroller.holds()
+            || self.vr_scroll < 0.0
+            || self.vr_scroll > self.vr_most.get()
+            || self.vr_dragging()
+            || self.stick_until.is_some()
+            || (self.drag.is_none() && (self.vr_throw != 0.0 || (self.list_to - self.vr_scroll).abs() >= 0.5))
     }
 
     /// How far down the list is, past its ends too.
@@ -1202,104 +1256,170 @@ impl Panel {
         self.vr_scroll
     }
 
-    /// The list shown at `to`, past its ends too.
+    /// Maximum scroll distance measured at the last layout.
+    pub(crate) fn max_scroll(&self) -> f32 {
+        self.vr_most.get()
+    }
+
+    /// Benchmark helper: injects an inertial fling speed (units/s) without altering production paths.
+    #[cfg(windows)]
+    pub(crate) fn fling_for_bench(&mut self, speed: f32) {
+        self.vr_throw = speed;
+        self.dirty = true;
+    }
+
+    /// Benchmark helper: resets scroll position to the top.
+    #[cfg(windows)]
+    pub(crate) fn reset_scroll_for_bench(&mut self) {
+        self.vr_throw = 0.0;
+        self.wheel_bounce = 0.0;
+        self.stick_until = None;
+        self.scroller.forget();
+        self.vr_show(0.0);
+    }
+
+    /// The list shown at `to`, past its ends too, and left there.
     fn vr_show(&mut self, to: f32) {
+        self.vr_place(to);
+        self.list_to = to.clamp(0.0, self.vr_most.get().max(0.0));
+    }
+
+    /// The list shown at `to` on its way somewhere: what is near the end asks for what follows it, as a page near the end did.
+    fn vr_place(&mut self, to: f32) {
         self.vr_scroll = to;
         let (row, columns) = self.list_step.get();
         self.results_page = ((to.clamp(0.0, self.vr_most.get()) / row.max(1.0)) as usize * columns.max(1)) / PER_PAGE;
         self.dirty = true;
     }
 
-    /// The list moved by so much, by a stick or a wheel.
+    /// The list moved by so much, by a stick, from where it was going.
     pub fn scroll_by(&mut self, by: f32) {
+        let before = self.vr_scroll;
         self.vr_throw = 0.0;
-        self.vr_scroll_to(self.vr_scroll + by);
+        self.vr_scroll_to(self.list_to + by);
+        if (self.vr_scroll - before).abs() > 0.001 {
+            let now = self.list_turned.unwrap_or_else(std::time::Instant::now);
+            self.stick_until = Some(now + std::time::Duration::from_millis(80));
+        }
+    }
+
+    /// The mouse's wheel, `notches` up positive: a row at a time, gliding there, and a little past its end and back, as every sheet's list ([`list_scroll::wheel`]).
+    pub fn wheel(&mut self, notches: f32) {
+        let span = self.list_span();
+        // A throw under way gives way: the wheel's place is from where the list is now (it went on and took the wheel's place as its own: verification of b1208, W2).
+        self.vr_throw = 0.0;
+        let (to, kick) = list_scroll::wheel(self.list_to, notches, span.max, span.elastic, |to| self.list_rest(to));
+        self.list_to = to;
+        self.wheel_bounce = kick.unwrap_or(0.0);
     }
 
     /// Back to the start of a list: another section, another search.
     fn to_the_top(&mut self) {
+        self.list_in_view = Default::default();
         self.results_page = 0;
         self.vr_scroll = 0.0;
+        self.list_to = 0.0;
         self.vr_throw = 0.0;
     }
 
+    /// The list shown at `to`, within its ends, and left there.
     fn vr_scroll_to(&mut self, to: f32) {
-        self.vr_scroll = to.clamp(0.0, self.vr_most.get());
-        // What is near the end asks for what follows it, as a page near the end did.
-        let (row, columns) = self.list_step.get();
-        self.results_page = ((self.vr_scroll / row.max(1.0)) as usize * columns.max(1)) / PER_PAGE;
-        self.dirty = true;
+        self.vr_show(to.clamp(0.0, self.vr_most.get().max(0.0)));
     }
 
-    pub fn vr_press(&mut self, y: f32, target: Option<Target>, time: f64) {
+    /// A press on the list at `y`, on `target`: it may be a drag of it ([`list_scroll::Drag`], every list's).
+    pub fn vr_press(&mut self, y: f32, target: Option<Target>) {
         self.vr_throw = 0.0;
-        self.vr_hold = Some(VrHold { from: y, scroll: self.vr_scroll, target, dragged: false, last: (y, time), speed: 0.0 });
+        let mut drag = list_scroll::Drag::new(self.vr_scroll, target, false);
+        drag.from = Some(y);
+        self.drag = Some(drag);
     }
 
-    /// The hand on the list moved: past a tremble, the list goes with it.
-    pub fn vr_drag(&mut self, y: f32, time: f64) {
-        let Some(mut hold) = self.vr_hold else { return };
-        hold.dragged |= (y - hold.from).abs() >= VR_DRAG_FROM;
-        if hold.dragged {
-            let seconds = (time - hold.last.1) as f32;
-            if seconds > 0.001 {
-                hold.speed = (hold.last.0 - y) / seconds;
-                hold.last = (y, time);
-            }
-            self.vr_hold = Some(hold);
-            self.vr_scroll_to(hold.scroll + hold.from - y);
-        } else {
-            self.vr_hold = Some(hold);
+    /// The hand on the list at `y`, `now`: past a tremble the list goes with it one to one, past its ends on Apple's rubber band.
+    pub fn vr_drag(&mut self, y: f32, now: std::time::Instant) {
+        let Some(mut drag) = self.drag else { return };
+        let span = self.list_span();
+        let to = drag.follow(y, span.max, span.length, span.elastic, now);
+        self.drag = Some(drag);
+        if let Some(to) = to.filter(|to| *to != self.vr_scroll) {
+            self.scroller.dragged(to - self.vr_scroll, now);
+            self.vr_place(to);
+            self.list_to = to;
         }
     }
 
     pub fn vr_dragging(&self) -> bool {
-        self.vr_hold.is_some_and(|h| h.dragged)
+        self.drag.is_some_and(|d| d.moved)
     }
 
-    /// Let go: what was pressed, if it stayed a press; thrown, if it was moving.
-    /// A press of the lasers that ends with no let-go (its menu went): no target, no throw.
+    /// A press of the lasers that ends with no let-go (its menu went): no target, no throw; a list dragged comes to rest as when let go.
     pub fn vr_cancel(&mut self) {
-        self.vr_hold = None;
-    }
-
-    pub fn vr_release(&mut self, time: f64) -> Option<Target> {
-        let hold = self.vr_hold.take()?;
-        if hold.dragged {
-            self.vr_throw = hold.speed;
-            self.vr_throw_at = time;
-            return None;
+        if let Some(drag) = self.drag.take() {
+            if drag.dragged_list() && (0.0..=self.vr_most.get()).contains(&self.vr_scroll) {
+                self.list_to = self.list_rest(self.vr_scroll);
+            }
         }
-        hold.target
     }
 
-    /// A list thrown goes on, slowing. Past an end (where only a trackpad takes it), the spring brings it back ([`Panel::step_list`]).
-    pub fn vr_coast(&mut self, time: f64) {
-        if self.step_list(time, std::time::Instant::now()) {
+    /// Let go `now`: what was pressed, if it stayed a press; thrown at the speed the hand had in its last moments, if it was moving; else to rest with its first row
+    /// whole, or home from past an end by its spring.
+    pub fn vr_release(&mut self, now: std::time::Instant) -> Option<Target> {
+        let drag = self.drag.take()?;
+        if !drag.moved {
+            return drag.action;
+        }
+        let (x, max) = (self.vr_scroll, self.vr_most.get());
+        self.vr_throw = drag.throw(now);
+        self.scroller.thrown(x - x.clamp(0.0, max.max(0.0)), self.vr_throw, now);
+        if self.vr_throw == 0.0 && (0.0..=max).contains(&x) {
+            self.list_to = self.list_rest(x);
+        }
+        None
+    }
+
+    /// What list shows: its section, order, search and filters. Another is no list changing under the hand, and starts at its top.
+    fn list_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.section, self.sort, self.query.trim(), &self.labels, self.official, self.has_3d).hash(&mut h);
+        h.finish()
+    }
+
+    /// Before a paint: the list keeps the world first in view where it was on the page when the ordered results changed under it (a page read in under Liked or
+    /// Smoothest first ranks a world above it, a refreshed page replaces rows), thrown or held too; the first of those in view still listed, if that one went. It kept
+    /// its number of units down, and the worlds under the hand changed (verification of b1208, W3). Not at its top: that stays the top, and what ranks first
+    /// shows there. Then what is in view now, for the next.
+    pub fn keep_place(&mut self, d: &Data) {
+        let key = self.list_key();
+        if !self.vr_list_on(d.status) {
+            self.list_in_view = Default::default();
             return;
         }
-        if self.vr_throw == 0.0 {
-            return;
+        let results = self.results(d);
+        let (row, columns) = self.list_step.get();
+        let (was, from, was_key) = std::mem::take(&mut self.list_in_view);
+        // At its top (or stretched past it) it stays at its top: what comes first shows first, as a list just opened has it.
+        if was_key == key && row >= 1.0 && columns > 0 && self.vr_scroll > 0.5 {
+            // Each card in view in turn: the very card (its capture); else the same world under another id (a search's world, its capture come in, leads the list
+            // under the capture's id: verification of b1208, W3), not one another card in view still is (two captures of one world stay two); else the next card.
+            let kept: std::collections::HashSet<u64> = was.iter().map(|(id, _)| *id).filter(|id| results.iter().any(|e| e.id == *id)).collect();
+            let now_at = |(id, world): &(u64, String)| {
+                results.iter().position(|e| e.id == *id).or_else(|| results.iter().position(|e| !kept.contains(&e.id) && e.world_id.eq_ignore_ascii_case(world)))
+            };
+            if let Some((then, now)) = was.iter().enumerate().find_map(|(k, card)| now_at(card).map(|now| (from + k, now))) {
+                let shift = ((now / columns) as f32 - (then / columns) as f32) * row;
+                if shift != 0.0 {
+                    self.vr_place(self.vr_scroll + shift);
+                    self.list_to += shift;
+                    if let Some(drag) = self.drag.as_mut() {
+                        drag.scroll += shift;
+                        drag.last = drag.last.map(|(at, to)| (at, to + shift));
+                    }
+                }
+            }
         }
-        let seconds = (time - self.vr_throw_at).clamp(0.0, 0.1);
-        self.vr_throw_at = time;
-        let to = self.vr_scroll + self.vr_throw * seconds as f32;
-        self.vr_throw *= VR_THROW_KEEPS.powf(seconds) as f32;
-        self.vr_scroll_to(to);
-        if self.vr_throw.abs() < VR_THROW_STOPS || self.vr_scroll <= 0.0 || self.vr_scroll >= self.vr_most.get() {
-            self.vr_throw = 0.0;
-        }
-        self.dirty = true;
-    }
-
-    /// One frame of the spring that brings a list past its end back to it, every list's ([`crate::overlay::elastic::home`]); a throw that came back in goes on as one.
-    fn vr_spring(&mut self, time: f64, most: f32) {
-        // (the spring is exact over any time: a slow paint leaves it where it would be, not behind)
-        let seconds = (time - self.vr_throw_at).clamp(0.0, 0.5) as f32;
-        self.vr_throw_at = time;
-        let (x, v) = crate::overlay::elastic::home(self.vr_scroll, self.vr_throw, most, seconds);
-        self.vr_throw = v;
-        self.vr_show(x);
+        let window = self.list_window(self.list_headset.get(), results.len());
+        self.list_in_view = (results[window.clone()].iter().map(|e| (e.id, e.world_id.clone())).collect(), window.start, key);
     }
 
     /// How far a list of `n` goes, with a row more when more are coming.
@@ -1363,9 +1483,12 @@ impl Panel {
                 self.page = page;
                 let now = self.list_shape(headset);
                 self.vr_scroll = (first / now.columns) as f32 * now.row;
+                self.list_to = self.vr_scroll;
+                self.vr_throw = 0.0;
             }
             self.page = page;
             self.page_at = time;
+            self.cursor.to_end();
         }
         self.dirty = true;
     }
@@ -1596,10 +1719,13 @@ impl Panel {
             Page::Typing => {
                 out.push((Target::Field, self.field_here()));
                 out.push((Target::Done, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0))));
-                for (i, _) in self.results(d).iter().enumerate().take(PER_ROW) {
+                let limit = if d.status.headset { PER_ROW } else { PER_ROW * 3 };
+                for (i, _) in self.results(d).iter().enumerate().take(limit) {
                     out.push((Target::Card(i), compact_rect(i)));
                 }
-                out.extend(keys(self.layout, false));
+                if d.status.headset {
+                    out.extend(keys(self.layout, false));
+                }
             }
             Page::Detail => {
                 let vr = d.status.headset;
@@ -2168,37 +2294,51 @@ impl Panel {
 
     fn type_text(&mut self, text: &str) {
         let room = self.room();
-        let typed = self.typed();
-        for c in text.chars().filter(|c| !c.is_control()) {
-            if typed.chars().count() >= room {
-                break;
-            }
-            typed.push(c);
-        }
+        let mut cursor = self.cursor;
+        let _ = cursor.apply(self.typed(), room, false, &KeyInput::Text(text.to_string()), || None, |_| {});
+        self.cursor = cursor;
         self.to_the_top();
         self.dirty = true;
     }
 
     fn erase(&mut self) {
-        self.typed().pop();
+        let room = self.room();
+        let mut cursor = self.cursor;
+        let _ = cursor.apply(self.typed(), room, false, &KeyInput::Backspace, || None, |_| {});
+        self.cursor = cursor;
         self.to_the_top();
         self.dirty = true;
     }
 
     /// A key of the computer's keyboard while the panel types (the service takes them from VRChat).
-    pub fn key(&mut self, key: &orbiters_n4n0_core::menu::KeyInput, d: &Data, time: f64) -> Vec<Action> {
-        use orbiters_n4n0_core::menu::KeyInput;
+    pub fn key(&mut self, key: &KeyInput, d: &Data, time: f64) -> Vec<Action> {
+        use orbiters_n4n0::Clipboard as _;
         if !self.typing() {
             return Vec::new();
         }
-        match key {
-            KeyInput::Text(t) => self.type_text(t),
-            KeyInput::Backspace => self.erase(),
-            KeyInput::Enter => return self.press(Target::Done, d, time),
-            KeyInput::Escape => return self.press(Target::Back, d, time),
-            KeyInput::Paste => {}
+        let room = self.room();
+        let mut cursor = self.cursor;
+        let action = cursor.apply(
+            self.typed(),
+            room,
+            false,
+            key,
+            || crate::device::WindowsClipboard.paste(),
+            |s| {
+                let _ = crate::device::WindowsClipboard.copy(s);
+            },
+        );
+        self.cursor = cursor;
+        match action {
+            KeyAction::Edited => {
+                self.to_the_top();
+                self.dirty = true;
+                Vec::new()
+            }
+            KeyAction::Ignored => Vec::new(),
+            KeyAction::Submit => self.press(Target::Done, d, time),
+            KeyAction::Leave => self.press(Target::Back, d, time),
         }
-        Vec::new()
     }
 
     /// Whether the computer's keyboard should type here.
@@ -2206,12 +2346,26 @@ impl Panel {
         matches!(self.page, Page::Typing | Page::Compose(_))
     }
 
+    /// The page's ground: its sheet's (the window's background, as every page of a sheet has it) where it lies on one and the look has one; its own
+    /// card everywhere else. `hole`: where a capture standing small is seen through the page.
+    fn ground(&self, p: &Painter, page: Rect, hole: Option<Rect>) {
+        if self.on_sheet && crate::overlay::orbit::panels::page_ground_shaped(p, 28.0, hole.map(|hole| (hole, HOLE_RADIUS))) {
+            return;
+        }
+        match hole {
+            Some(hole) => fill_around(p, page, 28.0, hole, HOLE_RADIUS, page_ground()),
+            None => {
+                p.rect_filled(page, CornerRadius::same(28), page_ground());
+            }
+        }
+    }
+
     /// Draws the panel.
     pub fn draw(&self, p: &Painter, d: &Data, time: f64) {
         let page = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, HEIGHT));
         // The live view on the whole page: only it, and the button that brings it back to its frame.
         if let Some(live) = self.live.as_ref().filter(|l| l.full && !d.status.headset && self.page == Page::Detail && self.entry(d).is_some_and(|e| e.id == l.id)) {
-            p.rect_filled(page, CornerRadius::same(28), CARD);
+            self.ground(p, page, None);
             // Its world's name stays in view (round 18's judges: on the whole page nothing said what was looked at).
             draw_live(p, page, live, self.entry(d).map(|e| e.name.as_str()));
             let state = (self.hover == Some(Target::FullView), self.pressed == Some(Target::FullView));
@@ -2219,12 +2373,7 @@ impl Panel {
             return;
         }
         // A hole where a capture standing small is seen through, or the page whole.
-        match self.hole(d.status) {
-            Some(hole) => fill_around(p, page, 28.0, hole, HOLE_RADIUS, CARD),
-            None => {
-                p.rect_filled(page, CornerRadius::same(28), CARD);
-            }
-        }
+        self.ground(p, page, self.hole(d.status));
         let shown = ease_out((time - self.page_at) / PAGE_FADE);
         let targets = self.targets(d);
         let state = |t: Target| (self.hover == Some(t), self.pressed == Some(t));
@@ -2237,9 +2386,9 @@ impl Panel {
             Page::Browse => self.browse(p, d, &targets, time, shown),
             Page::Typing => {
                 let results = self.results(d);
-                field(p, self.field_here(), &self.query, tr("Search VRChat worlds"), icons::MAGNIFYING_GLASS, true, state(Target::Field), time, 1.0);
+                field(p, self.field_here(), &self.query, tr("Search VRChat worlds"), icons::MAGNIFYING_GLASS, true, self.cursor, state(Target::Field), time, 1.0);
                 let (h, pr) = state(Target::Done);
-                pill_button(p, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0)), Some(icons::MAGNIFYING_GLASS), tr("Done"), orbit_look::accent(), orbit_look::on_accent(), h, pr, 1.0);
+                pill_button(p, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0)), Some(icons::MAGNIFYING_GLASS), tr(SEARCH_SUBMIT_LABEL), orbit_look::accent(), orbit_look::on_accent(), h, pr, 1.0);
                 for (t, rect) in &targets {
                     if let Target::Card(i) = *t {
                         let (h, pr) = state(*t);
@@ -2256,9 +2405,12 @@ impl Panel {
                     } else {
                         tr("No world matches")
                     };
-                    text(p, pos2(512.0, 162.0), Align2::CENTER_CENTER, orbit_look::txt(msg, 19.0).color(fade(theme::fg_3(), shown)));
+                    let empty_y = if d.status.headset { 162.0 } else { 290.0 };
+                    text(p, pos2(512.0, empty_y), Align2::CENTER_CENTER, orbit_look::txt(msg, 19.0).color(fade(theme::fg_3(), shown)));
                 }
-                self.keyboard(p, &targets, shown);
+                if d.status.headset {
+                    self.keyboard(p, &targets, shown);
+                }
             }
             Page::Detail => {
                 self.browse(p, d, &targets, time, 1.0);
@@ -2282,9 +2434,9 @@ impl Panel {
         for (t, rect) in targets {
             let (h, pr) = state(*t);
             match *t {
-                Target::Key(c) => key_cap(p, *rect, &c.to_string(), None, RAISED, theme::fg(), h, pr, shown),
-                Target::Space => key_cap(p, *rect, tr("space"), None, RAISED, theme::fg(), h, pr, shown),
-                Target::Backspace => key_cap(p, *rect, "", Some(icons::BACKSPACE), RAISED2, theme::fg_2(), h, pr, shown),
+                Target::Key(c) => key_cap(p, *rect, &c.to_string(), None, raised(), theme::fg(), h, pr, shown),
+                Target::Space => key_cap(p, *rect, tr("space"), None, raised(), theme::fg(), h, pr, shown),
+                Target::Backspace => key_cap(p, *rect, "", Some(icons::BACKSPACE), raised2(), theme::fg_2(), h, pr, shown),
                 _ => {}
             }
         }
@@ -2301,14 +2453,14 @@ impl Panel {
             // bar). All of it is one press, which goes back to the full list where they are.
             let tile = head.height();
             let named = Rect::from_min_max(head.min, pos2(head.max.x - 2.0 * (tile + 6.0), head.max.y));
-            p.rect_filled(if pr { named.shrink(2.0) } else { named }, CornerRadius::same(16), if h { RAISED2 } else { RAISED });
+            p.tile_filled(if pr { named.shrink(2.0) } else { named }, CornerRadius::same(16), if h { raised2() } else { raised() });
             widgets::icon(p, pos2(named.min.x + 24.0, named.center().y), icons::CARET_LEFT, 24.0, theme::fg());
             let name = if self.query.is_empty() { self.section.label(d.status.list.vrchat).to_string() } else { self.query.clone() };
             let galley = p.layout_job(orbit_look::txt(name, 21.0).weight(weight::SEMIBOLD).color(theme::fg()).job_truncated(named.width() - 52.0));
             p.galley(pos2(named.min.x + 42.0, named.center().y - galley.size().y / 2.0), galley, theme::fg());
             for (i, glyph) in [icons::MAGNIFYING_GLASS, icons::SLIDERS_HORIZONTAL].into_iter().enumerate() {
                 let at = Rect::from_min_size(pos2(head.max.x - (2 - i) as f32 * (tile + 6.0) + 6.0, head.min.y), egui::Vec2::splat(tile));
-                p.rect_filled(if pr { at.shrink(2.0) } else { at }, CornerRadius::same(16), if h { RAISED2 } else { RAISED });
+                p.tile_filled(if pr { at.shrink(2.0) } else { at }, CornerRadius::same(16), if h { raised2() } else { raised() });
                 widgets::icon(p, at.center(), glyph, 25.0, theme::fg());
             }
             // While it is on its way to its two columns, it still has their room.
@@ -2335,11 +2487,11 @@ impl Panel {
                 let track = VR_LIST_BOTTOM - VR_LIST_TOP;
                 let high = (track * track / (track + most)).max(48.0);
                 let y = VR_LIST_TOP + (track - high) * (self.vr_scroll / most).clamp(0.0, 1.0);
-                p.rect_filled(Rect::from_min_size(pos2(VR_LIST_RIGHT + 3.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
+                p.tile_filled(Rect::from_min_size(pos2(VR_LIST_RIGHT + 3.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
             }
             return;
         }
-        field(p, if side { side_field_rect(self.on_sheet) } else { self.field_here() }, &self.query, tr("Search VRChat worlds"), icons::MAGNIFYING_GLASS, false, state(Target::Field), time, 1.0);
+        field(p, if side { side_field_rect(self.on_sheet) } else { self.field_here() }, &self.query, tr("Search VRChat worlds"), icons::MAGNIFYING_GLASS, false, FieldCursor::default(), state(Target::Field), time, 1.0);
         // How many, at the field's end (while what is typed leaves room).
         if !side && self.query.chars().count() <= 28 && !results.is_empty() {
             // How many of what the filter that is on shows.
@@ -2353,24 +2505,25 @@ impl Panel {
         // What is browsed (searching: every world, 3D only), the order, the labels kept to.
         if self.searching(d) {
             let (h, pr) = state(Target::Has3d);
-            let (bg, fg) = if self.has_3d { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { RAISED } else { SURFACE }, theme::fg_2()) };
+            let (bg, fg) = if self.has_3d { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { raised() } else { surface() }, theme::fg_2()) };
             chip_button(p, ONLY_3D, icons::CUBE, tr("3D only"), bg, fg, pr, 1.0);
             let from = match d.status.list.source {
                 Some(FoundBy::Vrchat) => tr("Every VRChat world, from your VRChat account"),
                 Some(FoundBy::Orbiters) => tr("Every public VRChat world, from Orbiters"),
+                Some(FoundBy::VrcSearch) => tr("Worlds like it, from VRC Search"),
                 None => tr("Every VRChat world"),
             };
             text_cut(p, pos2(ONLY_3D.max.x + 14.0, 106.0), (if side { SIDE_SORT.min.x } else { SORT.min.x }) - ONLY_3D.max.x - 24.0, orbit_look::txt(from, 15.0).color(theme::fg_3()));
         } else {
             let track = Rect::from_min_max(section_rect(0).min, section_rect(Section::ALL.len() - 1).max);
-            p.rect_filled(track, CornerRadius::same(20), SURFACE);
+            p.tile_filled(track, CornerRadius::same(20), surface());
             for (i, s) in Section::ALL.into_iter().enumerate() {
                 let (h, pr) = state(Target::Section(s));
                 segment(p, section_rect(i), s.label(d.status.list.vrchat), self.section == s, h, pr, 1.0);
             }
         }
         let (h, pr) = state(Target::Sort(self.sort.next()));
-        let (bg, fg) = if self.sort != Sort::Newest { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { RAISED } else { SURFACE }, theme::fg_2()) };
+        let (bg, fg) = if self.sort != Sort::Newest { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { raised() } else { surface() }, theme::fg_2()) };
         if side {
             chip_button(p, SIDE_SORT, self.sort.icon(), "", bg, fg, pr, 1.0);
         } else {
@@ -2394,7 +2547,7 @@ impl Panel {
             tr("Filter by label").to_string()
         };
         let lit = !self.labels.is_empty() || self.official || self.has_3d && !self.searching(d);
-        let (bg, fg) = if lit { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { RAISED } else { SURFACE }, theme::fg_2()) };
+        let (bg, fg) = if lit { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { raised() } else { surface() }, theme::fg_2()) };
         if side {
             chip_button(p, SIDE_FILTER, icons::TAG, "", bg, fg, pr, 1.0);
         } else {
@@ -2402,14 +2555,14 @@ impl Panel {
         }
         if self.filtered() && !side {
             let (h, pr) = state(Target::ClearFilters);
-            p.circle_filled(CLEAR.center(), if pr { 18.0 } else { 20.0 }, if h { RAISED } else { SURFACE });
+            p.circle_filled(CLEAR.center(), if pr { 18.0 } else { 20.0 }, if h { raised() } else { surface() });
             widgets::icon(p, CLEAR.center(), icons::X, 18.0, theme::fg_2());
         }
         // Worlds that follow few captures, under a heading of their own.
         if let Some(n) = self.few_leading(d, &results) {
             let (_, heading) = few_rects(results.len(), n, side);
             let line = Rect::from_min_size(pos2(32.0, heading - 2.0), vec2(if side { 620.0 } else { 960.0 }, 1.5));
-            p.rect_filled(line, CornerRadius::ZERO, theme::white(0.12));
+            p.tile_filled(line, CornerRadius::ZERO, theme::white(0.12));
             let name = if d.status.list.vrchat { tr("Popular worlds") } else { tr("Featured worlds") };
             text(p, pos2(32.0, heading + 13.0), Align2::LEFT_CENTER, orbit_look::txt(name, 16.5).weight(weight::SEMIBOLD).color(theme::fg()));
             let wide = p.layout_job(orbit_look::txt(name, 16.5).weight(weight::SEMIBOLD).job(f32::INFINITY)).size().x;
@@ -2417,7 +2570,7 @@ impl Panel {
             let (h, pr) = state(Target::Section(Section::Popular));
             if let Some(slot) = more_slot(results.len(), n, side) {
                 let slot = if pr { slot.shrink(3.0) } else { slot };
-                p.rect_filled(slot, CornerRadius::same(20), if h { RAISED } else { SURFACE });
+                p.tile_filled(slot, CornerRadius::same(20), if h { raised() } else { surface() });
                 if side {
                     text(p, slot.center() - vec2(0.0, 13.0), Align2::CENTER_CENTER, orbit_look::txt(tr("Other worlds"), 18.0).weight(weight::SEMIBOLD).color(theme::fg()));
                     text(p, slot.center() + vec2(0.0, 15.0), Align2::CENTER_CENTER, orbit_look::txt(tr("See them all ›"), 16.0).weight(weight::SEMIBOLD).color(if h { theme::fg() } else { orbit_look::accent() }));
@@ -2436,7 +2589,7 @@ impl Panel {
             for (s, glyph, rect) in self.few_targets(side) {
                 let (h, pr) = state(Target::Section(s));
                 let label = s.label(d.status.list.vrchat);
-                pill_button(p, rect, Some(glyph), label, if h { RAISED2 } else { RAISED }, theme::fg(), h, pr, 1.0);
+                pill_button(p, rect, Some(glyph), label, if h { raised2() } else { raised() }, theme::fg(), h, pr, 1.0);
             }
         }
         // The list, as far down as it goes, and its way through.
@@ -2476,7 +2629,7 @@ impl Panel {
                 let track = shape.bottom - shape.top;
                 let high = (track * track / (track + most)).max(48.0);
                 let y = shape.top + (track - high) * (self.vr_scroll / most).clamp(0.0, 1.0);
-                p.rect_filled(Rect::from_min_size(pos2(shape.right - 5.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
+                p.tile_filled(Rect::from_min_size(pos2(shape.right - 5.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
             }
         }
         if side {
@@ -2530,7 +2683,7 @@ impl Panel {
         let line: String = line.chars().take(80).collect();
         text(p, pos2(512.0, 360.0), Align2::CENTER_CENTER, orbit_look::txt(line, 17.0).color(fade(theme::fg_3(), shown)));
         if self.failure(d).is_some() {
-            pill_button(p, Rect::from_center_size(pos2(512.0, 420.0), vec2(200.0, 56.0)), Some(icons::ARROW_CLOCKWISE), tr("Try again"), RAISED, theme::fg(), retry.0, retry.1, shown);
+            pill_button(p, Rect::from_center_size(pos2(512.0, 420.0), vec2(200.0, 56.0)), Some(icons::ARROW_CLOCKWISE), tr("Try again"), raised(), theme::fg(), retry.0, retry.1, shown);
         }
     }
 
@@ -2543,9 +2696,9 @@ impl Panel {
         let vr = status.headset;
         let side = if vr { VR_SIDE } else { SIDE };
         match hole {
-            Some(h) => fill_around(p, side, 22.0, h, 14.0, SURFACE),
+            Some(h) => fill_around(p, side, 22.0, h, 14.0, surface()),
             None => {
-                p.rect_filled(side.translate(vec2((1.0 - opening) * 28.0, 0.0)), CornerRadius::same(22), fade(SURFACE, opening.max(0.3)));
+                p.rect_filled(side.translate(vec2((1.0 - opening) * 28.0, 0.0)), CornerRadius::same(22), fade(surface(), opening.max(0.3)));
             }
         }
         let Some(entry) = self.entry(d) else {
@@ -2577,7 +2730,7 @@ impl Panel {
             // Not in the retro look, whose flat grounds have no shades.
             for i in (0..HOLE_SHADE_BANDS).filter(|_| !orbit_look::retro()) {
                 let band = Rect::from_min_size(pos2(h.left(), h.top() + i as f32 * HOLE_SHADE_BAND), vec2(h.width(), HOLE_SHADE_BAND));
-                p.rect_filled(band, CornerRadius::ZERO, theme::black(hole_shade(i)));
+                p.tile_filled(band, CornerRadius::ZERO, theme::black(hole_shade(i)));
             }
         } else {
             let hero = if vr { vr_hero() } else { SIDE_HERO };
@@ -2599,7 +2752,7 @@ impl Panel {
             }
             let foot = Rect::from_min_max(pos2(hero.min.x, hero.max.y - 44.0), hero.max);
             if current || !entry.capture {
-                p.rect_filled(foot, CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }, fade(theme::black(0.62), rest));
+                p.tile_filled(foot, CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }, fade(theme::black(0.62), rest));
             }
             if current {
                 let taken = status.small && status.small_taken;
@@ -2618,8 +2771,8 @@ impl Panel {
                 text_cut(p, pos2(hero.min.x + inset + 34.0, foot.center().y), room, orbit_look::txt(label, 15.0).weight(weight::MEDIUM).color(fade(theme::fg(), rest)));
                 if let Some(f) = status.download {
                     let track = Rect::from_min_size(pos2(hero.min.x, hero.max.y - 4.0), vec2(hero.width(), 4.0));
-                    p.rect_filled(track, CornerRadius::same(2), fade(theme::white(0.12), rest));
-                    p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * f, 4.0)), CornerRadius::same(2), fade(orbit_look::accent(), rest));
+                    p.tile_filled(track, CornerRadius::same(2), fade(theme::white(0.12), rest));
+                    p.tile_filled(Rect::from_min_size(track.min, vec2(track.width() * f, 4.0)), CornerRadius::same(2), fade(orbit_look::accent(), rest));
                 }
             } else if !entry.capture {
                 let line = match (entry.occupants.filter(|n| *n > 0), entry.preview) {
@@ -2648,7 +2801,7 @@ impl Panel {
                 p.rect_filled(peek, corner, theme::black(if h { 0.2 } else { 0.45 } * opening));
                 let r = if pr { 17.0 } else { 19.0 };
                 p.circle_filled(peek.center(), r + 1.5, theme::black(0.35 * opening));
-                p.circle_filled(peek.center(), r, fade(if h { orbit_look::accent() } else { RAISED2 }, opening));
+                p.circle_filled(peek.center(), r, fade(if h { orbit_look::accent() } else { raised2() }, opening));
                 widgets::icon(p, peek.center(), glyph, 22.0, fade(if h { orbit_look::on_accent() } else { theme::fg() }, opening));
             }
         }
@@ -2656,7 +2809,7 @@ impl Panel {
         if !vr {
             let (h, pr) = state(Target::CloseSide);
             let tab = if pr { SIDE_CLOSE.shrink(1.0) } else { SIDE_CLOSE };
-            p.rect_filled(tab, CornerRadius::same((tab.height() / 2.0) as u8), fade(if h { RAISED2 } else { RAISED }, rest));
+            p.tile_filled(tab, CornerRadius::same((tab.height() / 2.0) as u8), fade(if h { raised2() } else { raised() }, rest));
             let galley = p.layout_job(orbit_look::txt(tr("Hide details"), 17.5).weight(weight::SEMIBOLD).color(theme::fg()).job_truncated(tab.width() - 36.0));
             let wide = galley.size().x + 26.0;
             let from = tab.center().x - wide / 2.0;
@@ -2730,44 +2883,44 @@ impl Panel {
                     // On a screen it opens the Orbiters window, and says so.
                     let (glyph, label) = if !status.headset { (icons::CUBE, tr("See it in 3D")) } else { (icons::CUBE, tr("Around me")) };
                     let lit = !(current && status.small);
-                    pill_button(p, *rect, Some(glyph), label, if lit { orbit_look::accent() } else { RAISED2 }, if lit { orbit_look::on_accent() } else { theme::fg() }, h, pr, rest);
+                    pill_button(p, *rect, Some(glyph), label, if lit { orbit_look::accent() } else { raised2() }, if lit { orbit_look::on_accent() } else { theme::fg() }, h, pr, rest);
                 }
                 Target::ShowSmall => {
                     let lit = current && status.small;
-                    pill_button(p, *rect, Some(icons::HAND_GRABBING), tr("Small here"), if lit { orbit_look::accent() } else { RAISED2 }, if lit { orbit_look::on_accent() } else { theme::fg() }, h, pr, rest);
+                    pill_button(p, *rect, Some(icons::HAND_GRABBING), tr("Small here"), if lit { orbit_look::accent() } else { raised2() }, if lit { orbit_look::on_accent() } else { theme::fg() }, h, pr, rest);
                 }
                 Target::SmallBack => pill_button(p, *rect, Some(icons::ARROW_U_UP_LEFT), tr("Back here"), orbit_look::accent(), orbit_look::on_accent(), h, pr, rest),
                 Target::Join => {
                     // Its page: join an instance or create one, directly or by Invite me (batch 1201 B).
                     let (glyph, label) = (if status.list.vrchat { icons::SIGN_IN } else { icons::PLAY }, tr("Join"));
                     if entry.capture && vr {
-                        pill_button(p, *rect, Some(glyph), label, RAISED2, theme::fg(), h, pr, rest);
+                        pill_button(p, *rect, Some(glyph), label, raised2(), theme::fg(), h, pr, rest);
                     } else if entry.capture {
-                        icon_button(p, *rect, glyph, false, label, RAISED2, theme::fg(), h, pr, rest);
+                        icon_button(p, *rect, glyph, false, label, raised2(), theme::fg(), h, pr, rest);
                     } else {
                         pill_button(p, *rect, Some(glyph), label, orbit_look::accent(), orbit_look::on_accent(), h, pr, rest);
                     }
                 }
-                Target::OpenWeb if vr => pill_button(p, *rect, Some(icons::ARROW_SQUARE_OUT), tr("Web page"), RAISED, theme::fg(), h, pr, rest),
-                Target::OpenWeb => icon_button(p, *rect, icons::ARROW_SQUARE_OUT, false, tr("Web page"), RAISED, theme::fg(), h, pr, rest),
+                Target::OpenWeb if vr => pill_button(p, *rect, Some(icons::ARROW_SQUARE_OUT), tr("Web page"), raised(), theme::fg(), h, pr, rest),
+                Target::OpenWeb => icon_button(p, *rect, icons::ARROW_SQUARE_OUT, false, tr("Web page"), raised(), theme::fg(), h, pr, rest),
                 Target::Like => {
-                    let (bg, fg) = if wf.liked { (theme::alpha(theme::REC, 0.22), theme::REC) } else { (RAISED, theme::fg()) };
+                    let (bg, fg) = if wf.liked { (theme::alpha(theme::REC, 0.22), theme::REC) } else { (raised(), theme::fg()) };
                     small_action(p, *rect, icons::HEART, wf.liked, wf.likes as u64, if wf.likes == 0 { tr("Like") } else { tr("Likes") }, bg, fg, h, pr, rest * if wf.loading { 0.75 } else { 1.0 });
                 }
-                Target::Comments => small_action(p, *rect, icons::CHAT_CIRCLE_TEXT, false, wf.comment_count as u64, if wf.comment_count == 0 { tr_ctx("count", "Comment") } else { tr("Comments") }, RAISED, theme::fg(), h, pr, rest),
+                Target::Comments => small_action(p, *rect, icons::CHAT_CIRCLE_TEXT, false, wf.comment_count as u64, if wf.comment_count == 0 { tr_ctx("count", "Comment") } else { tr("Comments") }, raised(), theme::fg(), h, pr, rest),
                 Target::Pictures => {
                     let n = facts.map_or(entry.pictures as usize, |f| f.picture_count.max(entry.pictures as usize));
-                    small_action(p, *rect, icons::IMAGES, false, n as u64, tr("Pictures"), RAISED, theme::fg(), h, pr, rest);
+                    small_action(p, *rect, icons::IMAGES, false, n as u64, tr("Pictures"), raised(), theme::fg(), h, pr, rest);
                 }
                 Target::Labels => {
                     let given = wf.top().len();
-                    small_action(p, *rect, icons::TAG, false, given as u64, if given == 0 { tr("Label it") } else { tr("Labels") }, RAISED, theme::fg(), h, pr, rest);
+                    small_action(p, *rect, icons::TAG, false, given as u64, if given == 0 { tr("Label it") } else { tr("Labels") }, raised(), theme::fg(), h, pr, rest);
                 }
                 Target::Other => {
                     let n = d.others(entry).len();
                     if vr {
                         let label = if n == 1 { tr("1 more capture of this world").to_string() } else { tr!("{count} more captures of this world", count = n) };
-                        pill_button(p, *rect, Some(icons::CUBE), &label, RAISED, theme::fg(), h, pr, rest);
+                        pill_button(p, *rect, Some(icons::CUBE), &label, raised(), theme::fg(), h, pr, rest);
                         continue;
                     }
                     let label = if n == 1 { tr("1 more capture ›").to_string() } else { tr!("{count} more ›", count = n) };
@@ -2788,6 +2941,8 @@ impl Panel {
                     p.galley(pos2(x, 510.0), p.layout_job(job), theme::fg());
                 }
             } else if self.note(time).is_none() && wf.error.is_none() && (current || status.error.is_none()) {
+                // VRC Search's themes of it first (batch 1202 round 2), credited, on one line.
+                let says = SIDE_SAYS + vrc_themes(p, entry, x, width, rest);
                 // On a screen: as many whole lines as end over the panel's foot, by what they measure, and its last one cut with an ellipsis.
                 let lines = |rows: usize| {
                     let mut job = orbit_look::txt(said.clone(), 17.5).color(fade(theme::fg_2(), rest)).job(width);
@@ -2795,14 +2950,14 @@ impl Panel {
                     job.wrap.overflow_character = Some('\u{2026}');
                     p.layout_job(job)
                 };
-                let galley = (1..=3).rev().map(&lines).find(|g| SIDE_SAYS + g.size().y <= SIDE_FOOT).unwrap_or_else(|| lines(1));
-                p.galley(pos2(x, SIDE_SAYS), galley, theme::fg_2());
+                let galley = (1..=3).rev().map(&lines).find(|g| says + g.size().y <= SIDE_FOOT).unwrap_or_else(|| lines(1));
+                p.galley(pos2(x, says), galley, theme::fg_2());
             }
         }
         if vr {
             // Why a press did nothing, over what is there.
             if let Some(note) = self.note(time).map(str::to_string).or_else(|| wf.error.clone()).or_else(|| status.error.clone().filter(|_| !current)) {
-                p.rect_filled(VR_OTHER, CornerRadius::same(14), SURFACE);
+                p.tile_filled(VR_OTHER, CornerRadius::same(14), surface());
                 text_cut(p, pos2(x, VR_OTHER.min.y + 10.0), width, orbit_look::txt(note, 18.0).color(fade(theme::WARN, rest)));
             }
             return;
@@ -2876,12 +3031,23 @@ impl Panel {
     }
 }
 
+/// VRC Search's themes of a world, on one line where the side panel's words start, with its credit; the height it took
+/// (none without themes).
+fn vrc_themes(p: &Painter, entry: &Entry, x: f32, width: f32, rest: f32) -> f32 {
+    let Some(themes) = entry.vrc_search.as_ref().map(|v| &v.themes).filter(|t| !t.is_empty()) else { return 0.0 };
+    let y = SIDE_SAYS + 10.0;
+    widgets::icon(p, pos2(x + 8.0, y), icons::TAG, 15.0, fade(theme::fg_3(), rest));
+    let label = tr!("{themes} · VRC Search", themes = themes.iter().take(4).cloned().collect::<Vec<_>>().join(" · "));
+    text_cut(p, pos2(x + 24.0, y - 10.0), width - 24.0, orbit_look::txt(label, 16.0).weight(weight::MEDIUM).color(fade(theme::fg_3(), rest)));
+    26.0
+}
+
 /// A neighbour peeking out of the carousel's gutter: the edge of its picture nearest the one shown (`right_edge`: its right one), as if the row of them went on
 /// behind the panel.
 fn peek_picture(p: &Painter, rect: Rect, texture: Option<TextureId>, world_id: &str, right_edge: bool, alpha: f32, corner: CornerRadius) {
     let Some(id) = texture else {
         let hue = world_id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360;
-        p.rect_filled(rect, corner, fade(hsv(hue as f32 / 360.0, 0.45, 0.42), alpha));
+        p.tile_filled(rect, corner, fade(hsv(hue as f32 / 360.0, 0.45, 0.42), alpha));
         return;
     };
     let u = (rect.width() / (rect.height() * 16.0 / 9.0)).min(1.0);
@@ -2926,8 +3092,13 @@ fn side_card_rect_flowing(i: usize) -> Rect {
     side_card_rect(i)
 }
 
+/// The submit button label on world search (desktop and VR alike).
+const SEARCH_SUBMIT_LABEL: &str = orbiters_i18n::mark("Search");
+
 fn compact_rect(i: usize) -> Rect {
-    Rect::from_min_size(pos2(32.0 + i as f32 * 328.0, 100.0), vec2(304.0, 120.0))
+    let col = i % PER_ROW;
+    let row = i / PER_ROW;
+    Rect::from_min_size(pos2(32.0 + col as f32 * 328.0, 100.0 + row as f32 * 136.0), vec2(304.0, 120.0))
 }
 
 /// A card's picture beside the side panel: a block as high as the card, an even margin round it, cut to that shape (Enzo, 2026-11-10: a small picture
@@ -3013,7 +3184,7 @@ fn text_cut(p: &Painter, at: Pos2, width: f32, txt: Txt) {
 #[allow(clippy::too_many_arguments)]
 fn copy_button(p: &Painter, rect: Rect, copied: bool, vr: bool, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(1.5) } else { rect };
-    let (bg, fg) = if copied { (orbit_look::accent(), orbit_look::on_accent()) } else if hover { (RAISED2, theme::fg()) } else { (RAISED, theme::fg_2()) };
+    let (bg, fg) = if copied { (orbit_look::accent(), orbit_look::on_accent()) } else if hover { (raised2(), theme::fg()) } else { (raised(), theme::fg_2()) };
     let words = if copied { Some(tr("Copied")) } else if hover { Some(tr_ctx("world name", "Copy name")) } else { None };
     let galley = words.map(|w| p.layout_job(orbit_look::txt(w, if vr { 18.0 } else { 15.5 }).weight(weight::SEMIBOLD).color(fade(fg, alpha)).job(f32::INFINITY)));
     let wide = galley.as_ref().map_or(0.0, |g| g.size().x + 12.0);
@@ -3021,7 +3192,7 @@ fn copy_button(p: &Painter, rect: Rect, copied: bool, vr: bool, hover: bool, pre
     if face.right() > SIDE_RIGHT {
         face = face.translate(vec2(SIDE_RIGHT - face.right(), 0.0));
     }
-    p.rect_filled(face, CornerRadius::same((face.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(face, CornerRadius::same((face.height() / 2.0) as u8), fade(bg, alpha));
     let glyph_at = pos2(face.left() + rect.width() / 2.0, face.center().y);
     widgets::icon(p, glyph_at, if copied { icons::CHECK } else { icons::COPY }, if vr { 22.0 } else { 18.0 }, fade(fg, alpha));
     if let Some(g) = galley {
@@ -3031,7 +3202,7 @@ fn copy_button(p: &Painter, rect: Rect, copied: bool, vr: bool, hover: bool, pre
 
 fn round_button(p: &Painter, center: Pos2, glyph: &str, hover: bool, pressed: bool, alpha: f32) {
     let r = if pressed { 26.0 } else { 28.0 };
-    p.circle_filled(center, r, fade(if hover { RAISED2 } else { RAISED }, alpha));
+    p.circle_filled(center, r, fade(if hover { raised2() } else { raised() }, alpha));
     widgets::icon(p, center, glyph, 26.0, fade(theme::fg(), alpha));
 }
 
@@ -3039,7 +3210,7 @@ fn round_button(p: &Painter, center: Pos2, glyph: &str, hover: bool, pressed: bo
 fn pill_button(p: &Painter, rect: Rect, glyph: Option<&str>, label: &str, bg: Color32, fg: Color32, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
     let bg = if hover { theme::mix(bg, Color32::WHITE, 0.08) } else { bg };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
     let label_txt = orbit_look::txt(label, 20.0).weight(weight::SEMIBOLD).color(fade(fg, alpha));
     let room = (rect.width() - 40.0).max(10.0);
     let (galley, with_icon) = button_label(p, label_txt, room, if glyph.is_some() { (rect.width() - 24.0).max(10.0) } else { room });
@@ -3057,7 +3228,7 @@ fn pill_button(p: &Painter, rect: Rect, glyph: Option<&str>, label: &str, bg: Co
 fn icon_button(p: &Painter, rect: Rect, glyph: &str, filled: bool, label: &str, bg: Color32, fg: Color32, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
     let bg = if hover { theme::mix(bg, Color32::WHITE, 0.08) } else { bg };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
     let txt = orbit_look::txt(label, 18.0).weight(weight::SEMIBOLD).color(fade(fg, alpha));
     let (galley, with_icon) = button_label(p, txt, (rect.width() - 52.0).max(10.0), (rect.width() - 24.0).max(10.0));
     let with_icon = with_icon || label.is_empty();
@@ -3078,17 +3249,17 @@ fn icon_button(p: &Painter, rect: Rect, glyph: &str, filled: bool, label: &str, 
 #[allow(clippy::too_many_arguments)]
 fn chip_button(p: &Painter, rect: Rect, glyph: &str, label: &str, bg: Color32, fg: Color32, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(1.5) } else { rect };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
     widgets::icon(p, pos2(rect.min.x + 22.0, rect.center().y), glyph, 18.0, fade(fg, alpha));
     text_cut(p, pos2(rect.min.x + 40.0, rect.center().y - 10.0), rect.width() - 54.0, orbit_look::txt(label, 16.0).weight(weight::MEDIUM).color(fade(fg, alpha)));
 }
 
 /// One choice of a segmented control (the order, how sharp).
 fn segment(p: &Painter, rect: Rect, label: &str, on: bool, hover: bool, pressed: bool, alpha: f32) {
-    let bg = if on { theme::fg() } else if hover { RAISED } else { SURFACE };
-    let fg = if on { CARD } else { theme::fg_2() };
+    let bg = if on { theme::fg() } else if hover { raised() } else { surface() };
+    let fg = if on { page_ground() } else { theme::fg_2() };
     let r = if pressed { rect.shrink(2.0) } else { rect.shrink(1.0) };
-    p.rect_filled(r, CornerRadius::same((r.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(r, CornerRadius::same((r.height() / 2.0) as u8), fade(bg, alpha));
     // Its words inside it, whatever the language: smaller when they are longer.
     let size = segment_size(p, label, r.width());
     text(p, r.center(), Align2::CENTER_CENTER, orbit_look::txt(label, size).weight(weight::MEDIUM).color(fade(fg, alpha)));
@@ -3110,10 +3281,10 @@ fn label_chip(p: &Painter, rect: Rect, name: &str, count: Option<u32>, mine: boo
     let (bg, fg, sub) = if mine {
         (orbit_look::accent(), orbit_look::on_accent(), theme::alpha(orbit_look::on_accent(), 0.7))
     } else {
-        (if hover { RAISED2 } else { RAISED }, theme::fg(), theme::fg_3())
+        (if hover { raised2() } else { raised() }, theme::fg(), theme::fg_3())
     };
     let size = if rect.height() > 40.0 { 18.0 } else { 15.0 };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0).min(26.0) as u8), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0).min(26.0) as u8), fade(bg, alpha));
     let pad = rect.height() / 2.0;
     let mut right = rect.max.x - pad + 4.0;
     if let Some(n) = count.filter(|n| *n > 0) {
@@ -3134,7 +3305,7 @@ fn label_chip(p: &Painter, rect: Rect, name: &str, count: Option<u32>, mine: boo
 fn key_cap(p: &Painter, rect: Rect, label: &str, glyph: Option<&str>, bg: Color32, fg: Color32, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
     let bg = if pressed { theme::mix(bg, Color32::WHITE, 0.16) } else if hover { theme::mix(bg, Color32::WHITE, 0.07) } else { bg };
-    p.rect_filled(rect, CornerRadius::same(10), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same(10), fade(bg, alpha));
     match glyph {
         Some(g) => widgets::icon(p, rect.center(), g, 24.0, fade(fg, alpha)),
         None => text(p, rect.center(), Align2::CENTER_CENTER, orbit_look::txt(label, 22.0).color(fade(fg, alpha))),
@@ -3143,37 +3314,59 @@ fn key_cap(p: &Painter, rect: Rect, label: &str, glyph: Option<&str>, bg: Color3
 
 /// The search field, or a compose page's: what is typed (its end when longer than the field), else `hint`. `glyph` says which it is, whatever language the hint is in.
 #[allow(clippy::too_many_arguments)]
-fn field(p: &Painter, rect: Rect, typed: &str, hint: &str, glyph: &str, active: bool, (hover, _): (bool, bool), time: f64, alpha: f32) {
-    p.rect_filled(rect, CornerRadius::same(28), fade(if hover && !active { RAISED } else { SURFACE }, alpha));
+#[allow(clippy::too_many_arguments)]
+fn field(p: &Painter, rect: Rect, typed: &str, hint: &str, glyph: &str, active: bool, cursor: FieldCursor, (hover, _): (bool, bool), time: f64, alpha: f32) {
+    p.tile_filled(rect, CornerRadius::same(28), fade(if hover && !active { raised() } else { surface() }, alpha));
     if active {
-        p.rect_stroke(rect, CornerRadius::same(28), Stroke::new(2.0, fade(orbit_look::accent(), alpha)), StrokeKind::Inside);
+        p.tile_stroke(rect, CornerRadius::same(28), Stroke::new(2.0, fade(orbit_look::accent(), alpha)), StrokeKind::Inside);
     }
     widgets::icon(p, pos2(rect.min.x + 34.0, rect.center().y), glyph, 22.0, fade(theme::fg_3(), alpha));
     let at = pos2(rect.min.x + 62.0, rect.center().y);
     let room = rect.max.x - at.x - 28.0;
+    let chars: Vec<char> = typed.chars().collect();
+    let caret_idx = cursor.index(typed);
+    let measure = |s: &str| p.layout_job(orbit_look::txt(s.to_string(), 20.0).job(f32::INFINITY)).size().x;
+    let (start, end) = if typed.is_empty() || measure(typed) <= room {
+        (0, chars.len())
+    } else {
+        let mut s = 0usize;
+        let mut e = caret_idx.max(1).min(chars.len());
+        while s < caret_idx {
+            let slice: String = chars[s..e].iter().collect();
+            if measure(&slice) <= room {
+                break;
+            }
+            s += 1;
+        }
+        while e < chars.len() {
+            let slice: String = chars[s..=e].iter().collect();
+            if measure(&slice) > room {
+                break;
+            }
+            e += 1;
+        }
+        (s, e)
+    };
+    let slice: String = chars[start..end].iter().collect();
     let shown = if typed.is_empty() && !active {
         orbit_look::txt(hint, 20.0).color(fade(theme::fg_4(), alpha))
     } else if typed.is_empty() {
         orbit_look::txt("", 20.0).color(fade(theme::fg(), alpha))
     } else {
-        // The end of what is typed, where the cursor is.
-        let chars: Vec<char> = typed.chars().collect();
-        let mut from = chars.len().saturating_sub(64);
-        loop {
-            let tail: String = chars[from..].iter().collect();
-            let galley = p.layout_job(orbit_look::txt(tail.clone(), 20.0).job(f32::INFINITY));
-            if galley.size().x <= room || from + 1 >= chars.len() {
-                break orbit_look::txt(tail, 20.0).color(fade(theme::fg(), alpha));
-            }
-            from += 2;
-        }
+        orbit_look::txt(slice.clone(), 20.0).color(fade(theme::fg(), alpha))
     };
     let galley = p.layout_job(shown.job(f32::INFINITY));
     let width = galley.size().x;
     let height = galley.size().y.max(24.0);
+    if active && cursor.all && width > 0.0 {
+        let sel = Rect::from_min_max(pos2(at.x - 2.0, rect.center().y - height / 2.0 - 2.0), pos2(at.x + width + 2.0, rect.center().y + height / 2.0 + 2.0));
+        p.tile_filled(sel, CornerRadius::same(4), theme::alpha(orbit_look::accent(), 0.30 * alpha));
+    }
     p.galley(pos2(at.x, at.y - galley.size().y / 2.0), galley, theme::fg());
-    if active && (time * 2.0).fract() < 0.6 {
-        let x = at.x + if typed.is_empty() { 0.0 } else { width + 2.0 };
+    if active && !cursor.all && (time * 2.0).fract() < 0.6 {
+        let rel = caret_idx.saturating_sub(start).min(end - start);
+        let prefix: String = chars[start..start + rel].iter().collect();
+        let x = at.x + if prefix.is_empty() { 0.0 } else { measure(&prefix) + 2.0 };
         p.line_segment([pos2(x, rect.center().y - height / 2.0), pos2(x, rect.center().y + height / 2.0)], Stroke::new(2.0, fade(orbit_look::accent(), alpha)));
     }
 }
@@ -3185,7 +3378,7 @@ fn picture(p: &Painter, rect: Rect, texture: Option<TextureId>, world_id: &str, 
         None => {
             let hue = world_id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360;
             let base = hsv(hue as f32 / 360.0, 0.45, 0.42);
-            p.rect_filled(rect, corner, fade(base, alpha));
+            p.tile_filled(rect, corner, fade(base, alpha));
             widgets::icon(p, rect.center(), icons::CUBE, (rect.height() * 0.3).clamp(18.0, 64.0), fade(theme::white(0.55), alpha));
         }
     }
@@ -3202,7 +3395,7 @@ fn cover(p: &Painter, rect: Rect, id: TextureId, aspect: f32, corner: CornerRadi
         Rect::from_min_max(pos2(0.5 - u / 2.0, 0.0), pos2(0.5 + u / 2.0, 1.0))
     };
     super::super::orbit::panels::keep_colour(p, rect);
-    p.add(RectShape::filled(rect, corner, fade(Color32::WHITE, alpha)).with_texture(id, uv));
+    orbit_look::tile_texture(p, rect, corner, id, uv, fade(Color32::WHITE, alpha));
 }
 
 fn hsv(h: f32, s: f32, v: f32) -> Color32 {
@@ -3215,7 +3408,7 @@ fn chip(p: &Painter, at: Pos2, glyph: &str, label: &str, tint: Color32, alpha: f
     let txt = orbit_look::txt(label, 17.5).weight(weight::MEDIUM).color(fade(tint, alpha));
     let galley = p.layout_job(txt.job(f32::INFINITY));
     let rect = Rect::from_min_size(at, vec2(galley.size().x + 42.0, 30.0));
-    p.rect_filled(rect, CornerRadius::same(15), fade(theme::alpha(tint, 0.14), alpha));
+    p.tile_filled(rect, CornerRadius::same(15), fade(theme::alpha(tint, 0.14), alpha));
     widgets::icon(p, pos2(rect.min.x + 17.0, rect.center().y), glyph, 17.0, fade(tint, alpha));
     p.galley(pos2(rect.min.x + 31.0, rect.center().y - galley.size().y / 2.0), galley, tint);
     rect.width()
@@ -3235,7 +3428,7 @@ fn badge(p: &Painter, at: Pos2, right: bool, glyph: &str, filled: bool, label: &
     let galley = p.layout_job(orbit_look::txt(label, 14.0).weight(weight::SEMIBOLD).color(fade(theme::fg(), alpha)).job(f32::INFINITY));
     let w = galley.size().x + 36.0;
     let rect = if right { Rect::from_min_size(pos2(at.x - w, at.y), vec2(w, 26.0)) } else { Rect::from_min_size(at, vec2(w, 26.0)) };
-    p.rect_filled(rect, CornerRadius::same(13), fade(theme::black(0.6), alpha));
+    p.tile_filled(rect, CornerRadius::same(13), fade(theme::black(0.6), alpha));
     let c = pos2(rect.min.x + 15.0, rect.center().y);
     if filled {
         widgets::icon_fill(p, c, glyph, 15.0, fade(tint, alpha));
@@ -3255,7 +3448,7 @@ fn card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, pressed: 
     } else {
         rect
     };
-    p.rect_filled(rect, CornerRadius::same(20), fade(if hover { RAISED } else { SURFACE }, alpha));
+    p.tile_filled(rect, CornerRadius::same(20), fade(if hover { raised() } else { surface() }, alpha));
     let thumb = Rect::from_min_size(rect.min, vec2(rect.width(), CARD_THUMB));
     let top_only = CornerRadius { nw: 20, ne: 20, sw: 0, se: 0 };
     picture(p, thumb, (d.thumb)(entry), &entry.world_id, top_only, alpha);
@@ -3265,14 +3458,14 @@ fn card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, pressed: 
         let txt = orbit_look::txt(label, 14.0).weight(weight::SEMIBOLD).color(fade(orbit_look::on_accent(), alpha));
         let galley = p.layout_job(txt.job(f32::INFINITY));
         let chip = Rect::from_min_size(thumb.min + vec2(12.0, 12.0), vec2(galley.size().x + 22.0, 26.0));
-        p.rect_filled(chip, CornerRadius::same(13), fade(tint, alpha));
+        p.tile_filled(chip, CornerRadius::same(13), fade(tint, alpha));
         p.galley(pos2(chip.min.x + 11.0, chip.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
     } else if entry.capture {
         // A 3D capture: shown around the person from here.
         let txt = orbit_look::txt("3D", 15.5).weight(weight::SEMIBOLD).color(fade(orbit_look::on_accent(), alpha));
         let galley = p.layout_job(txt.job(f32::INFINITY));
         let chip = Rect::from_min_size(thumb.min + vec2(12.0, 12.0), vec2(galley.size().x + 44.0, 26.0));
-        p.rect_filled(chip, CornerRadius::same(13), fade(orbit_look::accent(), alpha));
+        p.tile_filled(chip, CornerRadius::same(13), fade(orbit_look::accent(), alpha));
         widgets::icon(p, pos2(chip.min.x + 16.0, chip.center().y), icons::CUBE, 15.0, fade(orbit_look::on_accent(), alpha));
         p.galley(pos2(chip.min.x + 30.0, chip.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
     }
@@ -3324,11 +3517,11 @@ fn compact_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, p
     let status = d.status;
     let rect = if pressed { rect.shrink(3.0) } else { rect };
     let (corner, accent) = (CornerRadius::same(16), orbit_look::accent());
-    let fill = if selected { theme::mix(SURFACE, accent, if hover { 0.2 } else { 0.13 }) } else if hover { RAISED } else { SURFACE };
-    p.rect_filled(rect, corner, fade(fill, alpha));
+    let fill = if selected { theme::mix(surface(), accent, if hover { 0.2 } else { 0.13 }) } else if hover { raised() } else { surface() };
+    p.tile_filled(rect, corner, fade(fill, alpha));
     // An edge of its own: a hairline at rest, the accent while its details are open.
     let edge = if selected { Stroke::new(2.0, fade(accent, alpha)) } else { Stroke::new(1.0, fade(theme::white(if hover { 0.16 } else { 0.07 }), alpha)) };
-    p.rect_stroke(rect, corner, edge, StrokeKind::Inside);
+    p.tile_stroke(rect, corner, edge, StrokeKind::Inside);
     let thumb = compact_thumb(rect);
     picture(p, thumb, (d.thumb)(entry), &entry.world_id, CornerRadius::same(10), alpha);
     if entry.capture {
@@ -3336,7 +3529,7 @@ fn compact_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, p
         // At 12 px at 1280 x 720, as the rest of the card (it was the one thing on it under that).
         let galley = p.layout_job(orbit_look::txt("3D", 17.5).weight(weight::BOLD).color(fade(orbit_look::on_accent(), alpha)).job(f32::INFINITY));
         let chip = Rect::from_min_size(thumb.min + vec2(6.0, 6.0), vec2(galley.size().x + 34.0, 26.0));
-        p.rect_filled(chip, CornerRadius::same(13), fade(accent, alpha));
+        p.tile_filled(chip, CornerRadius::same(13), fade(accent, alpha));
         widgets::icon(p, pos2(chip.min.x + 14.0, chip.center().y), icons::CUBE, 16.0, fade(orbit_look::on_accent(), alpha));
         p.galley(pos2(chip.min.x + 25.0, chip.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
     }
@@ -3385,7 +3578,7 @@ pub const CHIP_PX: [u32; 2] = [448, 72];
 pub fn draw_chip(p: &Painter, status: &Status, name: Option<&str>, hover: bool, pressed: bool, time: f64) {
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(CHIP_PX[0] as f32, CHIP_PX[1] as f32)).shrink(4.0);
     let rect = if pressed { rect.shrink(2.0) } else { rect };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), if hover { RAISED } else { theme::ink_850() });
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), if hover { raised() } else { theme::ink_850() });
     let showing = status.current.is_some();
     let (glyph, label, tint) = match name {
         Some(n) if showing => {
@@ -3429,6 +3622,70 @@ fn straight(rgba: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use orbiters_i18n::{in_language, Language};
+
+    /// Batch 1209: Worlds in 3D's cards, chips and rows are the overlay menus' own surfaces in the look chosen (Settings, Appearance), not the base greys
+    /// they kept through the overlay's overhaul, and a picture on a card keeps the card's (squircle) edge.
+    #[test]
+    fn the_worlds_surfaces_are_the_menus_own_in_every_look() {
+        use orbiters_core::settings::{MenuLook, OrbitSettings};
+        for settings in [OrbitSettings::default(), OrbitSettings { theme: MenuLook::Retro, ..Default::default() }] {
+            crate::overlay::orbit::panels::with_render_style(settings, || {
+                assert_eq!(surface(), orbit_look::tile());
+                assert_eq!(raised2(), orbit_look::tile_hover());
+                assert!(raised() != surface() && raised() != raised2(), "a card stands off a panel and lifts under the pointer");
+            });
+        }
+        // Not retro: the look's ramp, which is not the base one once the look has a tint of its own; the default's is the same as the base.
+        assert_eq!(surface(), theme::ink_800());
+        assert_eq!(raised(), theme::ink_750());
+    }
+
+    /// What the squircle corners cost a frame of the panel (batch 1209): a page of results' cards (fill, picture on its top, chip, a selection ring),
+    /// painted and drawn on the CPU as SteamVR gets it, with egui's round corners as before and with the window's squircles as now, frames taken in
+    /// turns. `cargo test -p orbiters-desktop --release -- --ignored worlds_cards_frame_cost --nocapture`.
+    #[test]
+    #[ignore]
+    fn worlds_cards_frame_cost() {
+        let mut canvas = crate::overlay::Canvas::new(WIDTH as u32, HEIGHT as u32);
+        let image = egui::ColorImage::from_rgba_unmultiplied([320, 180], &vec![140u8; 320 * 180 * 4]);
+        let texture = canvas.ctx().load_texture("cost", image, egui::TextureOptions::LINEAR);
+        let id = texture.id();
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let cards = |p: &Painter, squircle: bool| {
+            for i in 0..PER_PAGE {
+                let rect = card_rect(i);
+                let thumb = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - 62.0));
+                let top = CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 };
+                let chip = Rect::from_min_size(thumb.min + vec2(13.0, 13.0), vec2(44.0, 28.0));
+                if squircle {
+                    p.tile_filled(rect, CornerRadius::same(16), raised());
+                    orbit_look::tile_texture(p, thumb, top, id, uv, Color32::WHITE);
+                    p.tile_filled(chip, CornerRadius::same(14), orbit_look::accent());
+                    p.tile_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
+                } else {
+                    p.rect_filled(rect, CornerRadius::same(16), raised());
+                    p.add(RectShape::filled(thumb, top, Color32::WHITE).with_texture(id, uv));
+                    p.rect_filled(chip, CornerRadius::same(14), orbit_look::accent());
+                    p.rect_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
+                }
+            }
+        };
+        for _ in 0..3 {
+            canvas.paint(0.0, |p| cards(p, true));
+        }
+        let (mut round, mut ours) = (Vec::new(), Vec::new());
+        for k in 0..400 {
+            let squircle = k % 2 == 1;
+            let t = std::time::Instant::now();
+            canvas.paint(k as f64, |p| cards(p, squircle));
+            (if squircle { &mut ours } else { &mut round }).push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        println!("a page of cards, a frame: round corners {:.3} ms, squircles {:.3} ms (medians of 200)", median(&mut round), median(&mut ours));
+    }
 
     /// What a person reads follows the language; what is saved in a picture's name and in files, and what the code decides by, does not.
     #[test]
@@ -3484,28 +3741,30 @@ mod tests {
     /// Round 5's judges: beside the panel, the list lost its fifth world.
     /// Enzo, on a Mac: "the apple like scroll stretch / bounce". The worlds' list under a trackpad: one to one with the fingers, past its start Apple's rubber band, let
     /// go there home in about half a second with no swing; carried into its end by the momentum, past it in proportion to its speed and back, the rest of the momentum
-    /// ignored; with Reduce motion it stops at its ends. A headset's drag and throw are as they were.
+    /// ignored; with Reduce motion it stops at its ends.
     #[test]
     fn a_trackpad_stretches_the_worlds_list_and_it_springs_back() {
         use crate::overlay::elastic::Scrolled::{Fingers, Lifted, Momentum, Over};
         let t0 = std::time::Instant::now();
         let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let at = |s: f64| t0 + std::time::Duration::from_secs_f64(s);
         let mut panel = Panel { page: Page::Browse, moves: true, ..Default::default() };
         panel.vr_measure(40, false, false);
         let most = panel.vr_most.get();
         assert!(most > 1000.0, "{most}");
-        panel.scroll_precise(30.0, Fingers, ms(0), 0.0);
+        panel.scroll_precise(30.0, Fingers, ms(0));
         assert_eq!(panel.vr_scroll, 30.0);
         for i in 0..10u64 {
-            panel.scroll_precise(-20.0, Fingers, ms(8 + 8 * i), 0.0);
+            panel.scroll_precise(-20.0, Fingers, ms(8 + 8 * i));
+            panel.step_list(ms(8 + 8 * i));
         }
         assert!(panel.vr_scroll < -50.0 && panel.vr_scroll > -170.0 && panel.gliding(), "{}", panel.vr_scroll);
-        panel.scroll_precise(0.0, Lifted, ms(90), 1.0);
+        panel.scroll_precise(0.0, Lifted, ms(90));
         let mut back = vec![panel.vr_scroll];
-        let mut time = 1.0;
+        let mut time = 0.09;
         while panel.vr_scroll != 0.0 {
             time += 1.0 / 120.0;
-            panel.vr_coast(time);
+            panel.step_list(at(time));
             back.push(panel.vr_scroll);
             assert!(back.len() < 240, "{back:?}");
         }
@@ -3514,68 +3773,451 @@ mod tests {
         assert!((0.3..0.65).contains(&took) && back[furthest..].windows(2).all(|w| w[1] >= w[0]) && back.iter().all(|x| *x <= 0.0), "{took}: {back:?}");
         assert!(!panel.gliding());
         // Into its end with macOS's momentum, at 1500 a second.
-        panel.scroll_precise(most - 100.0, Fingers, ms(1000), time);
-        panel.scroll_precise(0.0, Lifted, ms(1008), time);
+        panel.scroll_precise(most - 100.0, Fingers, ms(1000));
+        panel.step_list(ms(1000));
+        panel.scroll_precise(0.0, Lifted, ms(1008));
+        panel.step_list(ms(1008));
         let mut furthest = 0.0f32;
         for i in 0..60u64 {
-            panel.scroll_precise(12.0, Momentum, ms(1016 + 8 * i), time);
-            time += 0.008;
-            panel.vr_coast(time);
+            panel.scroll_precise(12.0, Momentum, ms(1016 + 8 * i));
+            panel.step_list(ms(1016 + 8 * i));
             furthest = furthest.max(panel.vr_scroll - most);
             assert!(panel.vr_scroll >= most - 100.0);
         }
-        panel.scroll_precise(0.0, Over, ms(1600), time);
-        for _ in 0..120 {
-            time += 1.0 / 120.0;
-            panel.vr_coast(time);
+        panel.scroll_precise(0.0, Over, ms(1600));
+        for i in 0..120u64 {
+            panel.step_list(ms(1600 + 8 * i));
         }
         let want = 1500.0 / (crate::overlay::elastic::RETURN * std::f32::consts::E);
         assert!(furthest > 0.7 * want && furthest < 1.4 * want, "{furthest} for {want}");
         assert_eq!(panel.vr_scroll, most);
+        assert!(!panel.gliding());
         // With Reduce motion, no give.
         panel.moves = false;
-        panel.scroll_precise(-300.0, Fingers, ms(3000), time);
+        panel.scroll_precise(-300.0, Fingers, ms(3000));
         assert_eq!(panel.vr_scroll, most - 300.0);
-        panel.scroll_precise(400.0, Fingers, ms(3008), time);
+        panel.scroll_precise(400.0, Fingers, ms(3008));
         assert_eq!(panel.vr_scroll, most);
     }
 
-    /// Enzo: "infinite scroll creates less friction". A press stays a press; a drag moves the list and presses nothing; a throw coasts and stops at the end.
+    /// Enzo: "infinite scroll creates less friction". A press stays a press; a drag moves the list and presses nothing; a throw goes on, slowing, and comes to rest with
+    /// a row whole at the top.
     #[test]
     fn a_headsets_list_of_worlds_is_endless() {
+        let t0 = std::time::Instant::now();
+        let at = |s: f64| t0 + std::time::Duration::from_secs_f64(s);
         let mut panel = Panel { page: Page::Detail, ..Default::default() };
         panel.vr_measure(40, true, true);
         assert_eq!(panel.vr_most.get(), VR_LIST_TOP + 4.0 + 21.0 * VR_ROW - VR_LIST_BOTTOM);
         // A press, with a hand's tremble.
-        panel.vr_press(200.0, Some(Target::Card(3)), 0.0);
-        panel.vr_drag(204.0, 0.01);
+        panel.vr_press(200.0, Some(Target::Card(3)));
+        panel.vr_drag(204.0, at(0.01));
         assert!(!panel.vr_dragging());
-        assert_eq!(panel.vr_release(0.02), Some(Target::Card(3)));
+        assert_eq!(panel.vr_release(at(0.02)), Some(Target::Card(3)));
         assert_eq!(panel.vr_scroll, 0.0);
         // A drag.
-        panel.vr_press(400.0, Some(Target::Card(3)), 1.0);
-        panel.vr_drag(380.0, 1.01);
-        panel.vr_drag(300.0, 1.02);
-        assert!(panel.vr_dragging());
+        panel.vr_press(400.0, Some(Target::Card(3)));
+        panel.vr_drag(380.0, at(1.01));
+        panel.vr_drag(300.0, at(1.02));
+        assert!(panel.vr_dragging() && panel.gliding(), "drawn at each frame while the hand drags it");
         assert_eq!(panel.vr_scroll, 100.0);
         // Down a good way, it asks for what follows, as turning the pages did.
-        panel.vr_drag(-2400.0, 1.1);
+        panel.vr_drag(-2400.0, at(1.1));
         assert!(panel.results_page >= 4, "{}", panel.results_page);
-        assert_eq!(panel.vr_release(1.11), None, "a drag is no press");
-        // Thrown: it goes on, slowing, and stops.
+        // Back up, held still a moment: let go, nothing is thrown, and it comes to rest on a row.
+        panel.vr_drag(-600.0, at(1.2));
+        panel.vr_drag(-600.0, at(1.4));
+        assert_eq!(panel.vr_release(at(1.45)), None, "a drag is no press");
+        assert_eq!(panel.vr_throw, 0.0, "a hand at rest throws nothing");
+        for n in 0..60 {
+            panel.step_list(at(1.45 + n as f64 / 72.0));
+        }
+        assert_eq!(panel.vr_scroll, 6.0 * VR_ROW, "to rest with a row whole, the nearest: {}", panel.vr_scroll);
+        // A flick down it: thrown, it goes on, slowing, and comes to rest on a row.
+        let from = panel.vr_scroll;
+        panel.vr_press(400.0, None);
+        for (i, t) in [3.0, 3.014, 3.028, 3.042, 3.056].into_iter().enumerate() {
+            panel.vr_drag(400.0 - 40.0 * i as f32, at(t));
+        }
+        assert_eq!(panel.vr_release(at(3.06)), None);
         let thrown = panel.vr_throw;
-        assert!(thrown > 0.0);
+        assert!(thrown > 1000.0, "{thrown}");
         let was = panel.vr_scroll;
-        panel.vr_coast(1.2);
+        panel.step_list(at(3.06));
+        panel.step_list(at(3.074));
         assert!(panel.vr_scroll > was && panel.vr_throw < thrown);
         for n in 0..400 {
-            panel.vr_coast(1.2 + n as f64 * 0.05);
+            panel.step_list(at(3.074 + n as f64 / 72.0));
         }
-        assert_eq!(panel.vr_throw, 0.0);
-        assert!(panel.vr_scroll <= panel.vr_most.get());
+        assert!(panel.vr_throw == 0.0 && !panel.gliding());
+        let carried = panel.vr_scroll - from;
+        assert!(carried > 120.0 + 0.3 * thrown / list_scroll::THROW_SLOWS, "carried {carried} at {thrown}");
+        assert!(panel.vr_scroll % VR_ROW == 0.0 || panel.vr_scroll == panel.vr_most.get(), "{}", panel.vr_scroll);
         // Another list starts from its top.
         panel.to_the_top();
         assert_eq!((panel.vr_scroll, panel.results_page), (0.0, 0));
+    }
+
+    /// Enzo, on 0.3.14-nightly.14: "The 3D world gallery page scrolling is very cluncky, make it the same as the YouTube one." The worlds' list goes where every
+    /// sheet's list goes for the same hand, turn by turn ([`list_scroll`], what YouTube's results use): its drag on Apple's band past an end, its throw, its spring, its
+    /// rest on a row, its wheel; and where it is at a turn does not depend on how often its page was painted in between.
+    #[test]
+    fn the_worlds_list_scrolls_as_every_sheets_list_does() {
+        let t0 = std::time::Instant::now();
+        let at = |s: f64| t0 + std::time::Duration::from_secs_f64(s);
+        let turn = 1.0 / 72.0;
+        // The same hand on the worlds' list and on a list of the sheets' own code: down, a flick past its start, let go.
+        let hand = |n: usize| -> Option<f32> { (n < 30).then(|| 300.0 + if n < 20 { -10.0 * n as f32 } else { -200.0 + 60.0 * (n - 20) as f32 }) };
+        let mut panel = Panel { page: Page::Browse, moves: true, ..Default::default() };
+        panel.vr_measure(200, false, true);
+        let span = panel.list_span();
+        let (row, _) = panel.list_step.get();
+        panel.list_at(2.0 * row);
+        panel.step_list(at(0.0));
+        let (mut x, mut v, mut to) = (2.0 * row, 0.0f32, 2.0 * row);
+        let mut drag = Some(list_scroll::Drag::<()>::new(x, None, false));
+        drag.as_mut().unwrap().from = Some(300.0);
+        panel.vr_press(300.0, None);
+        let rest = |to: f32| list_scroll::rest_on(to, span.max, (0..400).map(|i| i as f32 * row));
+        let mut past_start = false;
+        for n in 1..400usize {
+            let (was, now) = (at((n - 1) as f64 * turn), at(n as f64 * turn));
+            if let Some(mut d) = drag {
+                if let Some(y) = hand(n) {
+                    panel.vr_drag(y, now);
+                    if let Some(want) = d.follow(y, span.max, span.length, span.elastic, now) {
+                        (x, to) = (want, want);
+                    }
+                    drag = Some(d);
+                } else {
+                    assert_eq!(panel.vr_release(now), None);
+                    v = d.throw(now);
+                    if v == 0.0 && (0.0..=span.max).contains(&x) {
+                        to = rest(x);
+                    }
+                    drag = None;
+                }
+            }
+            panel.step_list(now);
+            if drag.is_none() {
+                let moving = v != 0.0;
+                (x, v, to) = list_scroll::step(x, v, to, span.max, now.duration_since(was).as_secs_f32(), span.elastic);
+                if moving && v == 0.0 {
+                    to = rest(x);
+                }
+            }
+            past_start |= x < 0.0;
+            assert!((panel.vr_scroll - x).abs() < 1e-3, "turn {n}: the worlds' list at {} where a sheet's is at {x}", panel.vr_scroll);
+        }
+        assert!(past_start, "thrown past its start, on its spring");
+        assert_eq!(panel.vr_scroll, 0.0);
+        // Painted more or less often, a throw is where it is at a turn all the same.
+        let flick = |paints_per_turn: usize| -> Vec<f32> {
+            let mut panel = Panel { page: Page::Browse, moves: true, ..Default::default() };
+            panel.vr_measure(200, false, true);
+            panel.list_at(400.0);
+            panel.step_list(at(0.0));
+            panel.vr_press(450.0, None);
+            let mut out = Vec::new();
+            for n in 1..200usize {
+                let now = at(n as f64 * turn);
+                if n <= 8 {
+                    panel.vr_drag(450.0 - 25.0 * n as f32, now);
+                } else if n == 9 {
+                    panel.vr_release(now);
+                }
+                panel.step_list(now);
+                for k in 1..=paints_per_turn {
+                    panel.step_list_at_paint(now + std::time::Duration::from_secs_f64(turn * k as f64 / (paints_per_turn + 1) as f64));
+                }
+                out.push(panel.vr_scroll);
+            }
+            out
+        };
+        let (rarely, often) = (flick(0), flick(3));
+        assert!(rarely[20] > rarely[9] + 100.0, "{rarely:?}");
+        for (n, (a, b)) in rarely.iter().zip(&often).enumerate() {
+            assert_eq!(a, b, "turn {n}: painted at each turn, or thrice more");
+        }
+        // The wheel: a row a notch, gliding there; at its start it gives a little and comes back.
+        panel.wheel(-2.0);
+        assert!(panel.gliding());
+        let mut glide = Vec::new();
+        for n in 400..460usize {
+            panel.step_list(at(n as f64 * turn));
+            glide.push(panel.vr_scroll);
+        }
+        assert!(glide[0] > 0.0 && glide[0] < row, "a glide, no jump: {glide:?}");
+        assert_eq!(panel.vr_scroll, 2.0 * row);
+        // Back up two rows, to its start; a notch more there: a little past it, and back.
+        panel.wheel(2.0);
+        for n in 460..520usize {
+            panel.step_list(at(n as f64 * turn));
+        }
+        assert_eq!(panel.vr_scroll, 0.0);
+        panel.wheel(1.0);
+        let mut least = f32::MAX;
+        for n in 520..620usize {
+            panel.step_list(at(n as f64 * turn));
+            least = least.min(panel.vr_scroll);
+        }
+        assert!(least < -5.0 && panel.vr_scroll == 0.0 && !panel.gliding(), "{least} then {}", panel.vr_scroll);
+        // Verification of b1208, W2: one event of six notches from five rows away, up and then down past the other end: all the way there, gliding, and only
+        // then a little past it and back. Its give thrown at once stopped it short (294 units of 950).
+        let most = panel.vr_most.get();
+        let mut t = 620usize;
+        for (from, notches, end) in [(5.0 * row, 6.0, 0.0), (most - 5.0 * row, -6.0, most)] {
+            panel.list_at(from);
+            panel.step_list(at(t as f64 * turn));
+            panel.wheel(notches);
+            let (mut past, mut there) = (0.0f32, None);
+            for n in 1..300usize {
+                panel.step_list(at((t + n) as f64 * turn));
+                past = past.max(-panel.vr_scroll).max(panel.vr_scroll - most);
+                if there.is_none() && (panel.vr_scroll - end).abs() < 0.5 {
+                    there = Some(n);
+                    assert_eq!(past, 0.0, "from {from}: past its end before it got there");
+                }
+            }
+            t += 300;
+            assert!(there.is_some_and(|n| n < 72), "from {from}: at {end} within a second ({there:?}, at {})", panel.vr_scroll);
+            assert!(past > 5.0 && past < 40.0, "from {from}: a little past ({past})");
+            assert!(panel.vr_scroll == end && !panel.gliding(), "from {from}: back at rest at {end}, at {}", panel.vr_scroll);
+        }
+        // Verification of b1208, W2 again: a wheel during a throw, against it, either way. The throw went on and took the wheel's place as its own (six notches up
+        // from 950 asked for 0; the next frame had it at 960.9, and there it went). Now the throw gives way, and the wheel's place is from where the list is.
+        for (from, throw, notches, end) in [(5.0 * row, 2000.0, 6.0, 0.0), (most - 5.0 * row, -2000.0, -6.0, most)] {
+            panel.list_at(from);
+            panel.step_list(at(t as f64 * turn));
+            panel.vr_throw = throw;
+            panel.step_list(at((t + 1) as f64 * turn));
+            assert!((panel.vr_scroll - from).abs() > 5.0, "thrown from {from}: at {}", panel.vr_scroll);
+            panel.wheel(notches);
+            for n in 2..300usize {
+                panel.step_list(at((t + n) as f64 * turn));
+            }
+            t += 300;
+            assert!(panel.vr_scroll == end && !panel.gliding(), "thrown from {from}, wheeled back: at {}, not {end}", panel.vr_scroll);
+        }
+    }
+
+    /// Verification of b1208, W3 again: a search's world is first listed under an id of its own; when its first capture comes in it leads the list as that capture,
+    /// under the capture's id. The world first in view is followed by its world then (it followed the card after it). Two captures of one world stay two.
+    #[test]
+    fn a_world_first_in_view_is_followed_when_its_capture_comes_in() {
+        let (status, feedback, facts) = (Status { headset: true, ..Default::default() }, FeedbackView::default(), HashMap::new());
+        // 120 worlds a search found, none captured yet: ids of their own.
+        let found: Vec<Entry> = many(120)
+            .into_iter()
+            .map(|mut e| {
+                e.capture = false;
+                e.id += 1_000_000;
+                e
+            })
+            .collect();
+        let mut panel = Panel { page: Page::Browse, moves: true, ..Default::default() };
+        panel.targets(&data(&found, &status, &feedback, &facts));
+        let (row, columns) = panel.list_step.get();
+        panel.list_at(10.0 * row + 37.0);
+        panel.keep_place(&data(&found, &status, &feedback, &facts));
+        let first = |panel: &Panel, entries: &[Entry]| {
+            let d = data(entries, &status, &feedback, &facts);
+            let results = panel.results(&d);
+            let i = (panel.vr_scroll / row).floor() as usize * columns;
+            (results[i..i + columns].iter().map(|e| e.world_id.clone()).collect::<Vec<_>>(), panel.vr_scroll - (panel.vr_scroll / row).floor() * row)
+        };
+        let world_41 = found[40].world_id.clone();
+        assert_eq!(first(&panel, &found).0[0], world_41);
+        // World 41's capture comes in: it leads the list under the capture's id, and its world's card goes.
+        let mut captured = vec![many(41).remove(40)];
+        captured.extend(found.iter().filter(|e| e.world_id != world_41).cloned());
+        panel.keep_place(&data(&captured, &status, &feedback, &facts));
+        let (worlds, within) = first(&panel, &captured);
+        assert!(worlds.contains(&world_41) && (within - 37.0).abs() < 1e-3, "world 41 is still in view: {worlds:?} {within}");
+        // Two captures of one world, both listed: the one in view is followed by its own id, not by the other's world.
+        let mut twice = captured.clone();
+        let mut other = twice[0].clone();
+        other.id = 77_777;
+        twice.insert(0, other);
+        panel.keep_place(&data(&twice, &status, &feedback, &facts));
+        let d = data(&twice, &status, &feedback, &facts);
+        let i = (panel.vr_scroll / row).floor() as usize * columns;
+        assert!(panel.results(&d)[i..i + columns].iter().any(|e| e.id == 41), "the capture in view, by its id");
+    }
+
+    /// Verification of b1208, W3: what is read in changes the results' order under the list (a page under Liked ranks five worlds above the one first in view; a
+    /// refreshed page replaces the row in view). The world first in view stays where it was on the page, thrown or not; another order or section starts at the top.
+    #[test]
+    fn the_world_in_view_keeps_its_place_when_results_change_under_it() {
+        let liked = |ids: &[u64]| -> Vec<Entry> {
+            let mut all = many(200);
+            all.retain(|e| ids.contains(&e.id));
+            for e in &mut all {
+                e.feedback.likes = 10_000 - e.id as u32;
+            }
+            all
+        };
+        let (status, feedback, facts) = (Status { headset: true, ..Default::default() }, FeedbackView::default(), HashMap::new());
+        let first: Vec<u64> = (1..=120).collect();
+        let entries = liked(&first);
+        let mut panel = Panel { page: Page::Browse, sort: Sort::Liked, moves: true, ..Default::default() };
+        panel.targets(&data(&entries, &status, &feedback, &facts));
+        let (row, columns) = panel.list_step.get();
+        assert_eq!(columns, 4);
+        // Ten rows down and a little: world 41 first in view, 37 units of its row above the list's top. Thrown on.
+        panel.list_at(10.0 * row + 37.0);
+        panel.keep_place(&data(&entries, &status, &feedback, &facts));
+        panel.vr_throw = 900.0;
+        let in_view = |panel: &Panel, entries: &[Entry]| {
+            let d = data(entries, &status, &feedback, &facts);
+            let results = panel.results(&d);
+            let i = (panel.vr_scroll / row).floor() as usize * columns;
+            (results[i..i + columns].iter().map(|e| e.id).collect::<Vec<_>>(), panel.vr_scroll - (panel.vr_scroll / row).floor() * row)
+        };
+        assert_eq!(in_view(&panel, &entries), (vec![41, 42, 43, 44], 37.0));
+        // Five worlds liked more than any come in (ids 0 and beyond the first page's, likes above them all): world 41 is now 46th, two rows on.
+        let mut more = liked(&first);
+        for (k, e) in many(205).into_iter().skip(200).enumerate() {
+            let mut e = e;
+            e.feedback.likes = 20_000 + k as u32;
+            more.push(e);
+        }
+        panel.keep_place(&data(&more, &status, &feedback, &facts));
+        let (ids, within) = in_view(&panel, &more);
+        assert!(ids.contains(&41) && (within - 37.0).abs() < 1e-3, "{ids:?} {within}");
+        assert_eq!((panel.vr_throw, panel.list_to), (900.0, panel.vr_scroll), "thrown on as it was");
+        // A refreshed page replaces the row in view (worlds 41 to 44 gone): the first of those in view still listed keeps its place.
+        let refreshed: Vec<Entry> = more.iter().filter(|e| !(41..=44).contains(&e.id)).cloned().collect();
+        let below = in_view(&panel, &more).0;
+        let next = (panel.vr_scroll / row).floor() as usize * columns + columns;
+        let d = data(&more, &status, &feedback, &facts);
+        let second_row: Vec<u64> = panel.results(&d)[next..next + columns].iter().map(|e| e.id).collect();
+        drop(d);
+        panel.keep_place(&data(&refreshed, &status, &feedback, &facts));
+        let (ids, within) = in_view(&panel, &refreshed);
+        let survivor = below.iter().chain(&second_row).find(|id| !(41..=44).contains(*id)).copied().unwrap();
+        assert!(ids.contains(&survivor) && (within - 37.0).abs() < 1e-3, "{survivor} in {ids:?}, {within}");
+        // Held by a hand: the list and the hand's hold on it go on from the world's new place (four more liked than any: a row).
+        panel.vr_throw = 0.0;
+        let pressed_at = panel.vr_scroll;
+        panel.vr_press(400.0, None);
+        panel.vr_drag(380.0, std::time::Instant::now());
+        let held = panel.vr_scroll;
+        assert_eq!(held, pressed_at + 20.0);
+        let mut top = refreshed.clone();
+        for (k, e) in many(209).into_iter().skip(205).enumerate() {
+            let mut e = e;
+            e.feedback.likes = 30_000 + k as u32;
+            top.push(e);
+        }
+        panel.keep_place(&data(&top, &status, &feedback, &facts));
+        assert_eq!((panel.vr_scroll, panel.drag.map(|d| d.scroll)), (held + row, Some(pressed_at + row)));
+        panel.vr_cancel();
+        // At its top, what ranks first shows first: four more liked than any come in, and the top stays.
+        panel.list_at(0.0);
+        panel.keep_place(&data(&top, &status, &feedback, &facts));
+        panel.keep_place(&data(&more, &status, &feedback, &facts));
+        assert_eq!(panel.vr_scroll, 0.0);
+        // Another order: its top, nothing kept from the last.
+        panel.press(Target::Sort(Sort::Newest), &data(&more, &status, &feedback, &facts), 1.0);
+        panel.keep_place(&data(&more, &status, &feedback, &facts));
+        assert_eq!(panel.vr_scroll, 0.0);
+    }
+
+    /// What a hand does to the headset's list in [`measured_a_flick_on_the_list_of_worlds`], turn by turn.
+    #[derive(Clone, Copy)]
+    enum Hand {
+        Press(f32),
+        At(f32),
+        Release,
+        Wheel(f32),
+        Nothing,
+    }
+
+    /// Enzo, on 0.3.14-nightly.14 in his headset: "The 3D world gallery page scrolling is very cluncky, make it the same as the YouTube one." Measured: the overlay
+    /// turning at 72 Hz (his Quest Pro's), the page painted when [`super::super::Worlds::wants_paint`] lets it (something changed; 22 ms since the last paint, 4 ms
+    /// while the list glides), the list shown where it was at its last paint. For each gesture: how often the page shows a new place while the list moves, the
+    /// frames it shows the same place although the list moved, the largest and the median step between two frames, how far a throw carries it and how long it
+    /// takes to rest.
+    #[test]
+    #[ignore = "a measurement: cargo test -- --ignored --nocapture measured_a_flick"]
+    fn measured_a_flick_on_the_list_of_worlds() {
+        let turn = 1.0 / 72.0;
+        let flick: Vec<Hand> = std::iter::once(Hand::Press(450.0))
+            .chain((1..=14).map(|i| Hand::At(450.0 - 22.0 * i as f32 + if i % 2 == 0 { 2.0 } else { -2.0 })))
+            .chain(std::iter::once(Hand::Release))
+            .collect();
+        let slow_drag: Vec<Hand> = std::iter::once(Hand::Press(450.0)).chain((1..=60).map(|i| Hand::At(450.0 - 5.0 * i as f32))).chain(std::iter::once(Hand::Release)).collect();
+        let wheel = vec![Hand::Wheel(-1.0), Hand::Nothing, Hand::Nothing, Hand::Wheel(-1.0), Hand::Nothing, Hand::Nothing, Hand::Wheel(-1.0)];
+        for (name, from, hand) in [("flick", 1000.0, flick.clone()), ("slow drag", 1000.0, slow_drag), ("flick into the end", -1.0, flick), ("wheel, 3 notches", 1000.0, wheel)] {
+            let t0 = std::time::Instant::now();
+            let mut panel = Panel { page: Page::Browse, moves: true, ..Default::default() };
+            panel.vr_measure(200, false, true);
+            let most = panel.vr_most.get();
+            panel.list_at(if from < 0.0 { most - 400.0 } else { from });
+            let (mut last_paint, mut shown, mut t) = (None::<f64>, panel.vr_scroll, 0.0f64);
+            let mut shown_before = shown;
+            let (mut frames, mut paints, mut repeats, mut steps) = (0usize, 0usize, 0usize, Vec::new());
+            let mut let_go: Option<(f64, f32)> = None;
+            let mut rest = None;
+            for n in 0..(hand.len() + (12.0 / turn) as usize) {
+                t = n as f64 * turn;
+                let now = t0 + std::time::Duration::from_secs_f64(t);
+                let was_true = panel.vr_scroll;
+                match hand.get(n).copied().unwrap_or(Hand::Nothing) {
+                    Hand::Press(y) => panel.vr_press(y, None),
+                    Hand::At(y) => panel.vr_drag(y, now),
+                    Hand::Release => {
+                        panel.vr_release(now);
+                        panel.dirty = true;
+                        let_go = Some((t, panel.vr_scroll));
+                    }
+                    Hand::Wheel(notches) => {
+                        panel.wheel(notches);
+                        if let_go.is_none() {
+                            let_go = Some((t, was_true));
+                        }
+                    }
+                    Hand::Nothing => {}
+                }
+                // The overlay's turn ([`Panels::step_lists`]), then the page's paint when it is due ([`Worlds::wants_paint`], [`Worlds::prepare_paint`]).
+                panel.step_list(now);
+                let gap = if panel.gliding() { 0.004 } else { 0.022 };
+                if panel.dirty && last_paint.is_none_or(|at| t - at >= gap - 1e-9) {
+                    panel.step_list_at_paint(now);
+                    panel.dirty = false;
+                    last_paint = Some(t);
+                    paints += 1;
+                    shown = panel.vr_scroll;
+                }
+                let before = shown_before;
+                shown_before = shown;
+                let moving = panel.vr_scroll != was_true || before != shown || panel.vr_dragging() && n < hand.len();
+                if moving {
+                    frames += 1;
+                    if shown == before {
+                        repeats += 1;
+                    } else {
+                        steps.push((shown - before).abs());
+                    }
+                }
+                if rest.is_none() && let_go.is_some() && n >= hand.len() && !moving && panel.vr_throw == 0.0 && !panel.gliding() {
+                    rest = Some(t);
+                    break;
+                }
+            }
+            steps.sort_by(f32::total_cmp);
+            let median = steps.get(steps.len() / 2).copied().unwrap_or(0.0);
+            let largest = steps.last().copied().unwrap_or(0.0);
+            let (gone_at, gone_from) = let_go.unwrap_or((t, panel.vr_scroll));
+            println!(
+                "{name}: {frames} frames moving, {paints} paints ({:.0} a second), {repeats} frames showing the same place, step median {median:.1} largest {largest:.1}, after let go {:+.0} units, at rest {:.2} s later, ends at {:.0} of {most:.0}",
+                paints as f64 / (frames.max(1) as f64 * turn),
+                panel.vr_scroll - gone_from,
+                rest.map_or(f64::NAN, |r| r - gone_at),
+                panel.vr_scroll,
+            );
+        }
     }
 
     #[test]
@@ -4150,6 +4792,62 @@ mod tests {
         assert!(!targets.contains(&Target::Show), "on a screen no See it in 3D: its capture turns in the panel by itself (REQUEST15 item 6)");
         assert_eq!(panel.press(Target::Other, &d, 2.0), Vec::<Action>::new(), "back to the one shown: nothing to download");
         assert_eq!(panel.selected, Some(1));
+    }
+
+    #[test]
+    fn world_search_hides_keyboard_on_desktop_and_uses_search_label() {
+        let entries = super::super::catalog::parse(LISTING).unwrap();
+        let (feedback, facts) = (read_home(true, &[]), HashMap::new());
+        let panel = Panel { page: Page::Typing, ..Default::default() };
+
+        // Desktop: no on-screen keyboard, up to 3 rows of results, Search submit button.
+        let desktop_status = Status { headset: false, ..Default::default() };
+        let desktop_data = data(&entries, &desktop_status, &feedback, &facts);
+        let desktop_targets: Vec<Target> = panel.targets(&desktop_data).into_iter().map(|(t, _)| t).collect();
+        assert!(!desktop_targets.iter().any(|t| matches!(t, Target::Key(_) | Target::Space | Target::Backspace)), "no OSK on desktop");
+        assert!(desktop_targets.contains(&Target::Done), "submit button present");
+        let desktop_cards = desktop_targets.iter().filter(|t| matches!(t, Target::Card(_))).count();
+        assert!(desktop_cards > PER_ROW || desktop_cards == panel.results(&desktop_data).len());
+
+        // VR: on-screen keyboard stays, 1 row of results above keyboard.
+        let vr_status = Status { headset: true, ..Default::default() };
+        let vr_data = data(&entries, &vr_status, &feedback, &facts);
+        let vr_targets: Vec<(Target, Rect)> = panel.targets(&vr_data);
+        assert!(vr_targets.iter().any(|(t, _)| matches!(t, Target::Key(_))), "VR keeps on-screen keyboard");
+        assert!(vr_targets.iter().filter(|(t, _)| matches!(t, Target::Card(_))).all(|(_, r)| r.bottom() <= 240.0), "VR cards stay above keyboard");
+
+        // Submit button label is "Search" and translated in all languages.
+        assert_eq!(SEARCH_SUBMIT_LABEL, "Search");
+        for lang in orbiters_i18n::Language::TRANSLATED {
+            let localized = orbiters_i18n::in_language(lang, || tr(SEARCH_SUBMIT_LABEL).to_string());
+            assert_ne!(localized, "Search", "{lang:?} missing Search translation");
+        }
+    }
+
+    /// Regression for batch 1210: VR stick scrolling on `Worlds` sets `vr_scroll` directly, so
+    /// `gliding()` previously returned false and throttled Worlds to ~42 fps (22 ms).
+    #[test]
+    fn vr_stick_scroll_keeps_gliding_active_until_settled() {
+        let mut panel = Panel::default();
+        assert!(!panel.gliding(), "at rest");
+        // Empty list (`vr_most == 0`): stick input cannot move, so pacing stays idle.
+        panel.scroll_by(40.0);
+        assert!(!panel.gliding(), "empty list stays idle");
+
+        // Scrollable list: stick input moves and keeps gliding active during the grace window,
+        // then returns cleanly to idle once stick input stops.
+        panel.vr_most.set(800.0);
+        let t0 = std::time::Instant::now();
+        panel.list_turned = Some(t0);
+        panel.scroll_by(40.0);
+        assert!(panel.gliding(), "stick scroll marks panel gliding so paint pacing stays at display rate");
+        assert!((panel.list_scroll() - 40.0).abs() < 0.01);
+
+        panel.step_list(t0 + std::time::Duration::from_millis(40));
+        assert!(panel.gliding(), "still inside stick grace window");
+
+        panel.step_list(t0 + std::time::Duration::from_millis(100));
+        assert!(!panel.gliding(), "returns to idle after stick stops");
     }
 }
 

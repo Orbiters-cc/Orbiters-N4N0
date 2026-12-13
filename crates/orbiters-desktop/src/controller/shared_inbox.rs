@@ -16,6 +16,9 @@ use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+/// Reads of what is shared with this account: failures said only when they last (batch 1209).
+static SHARED_STATUS: super::streak::Quiet = super::streak::Quiet::new("what is shared with this account could not be read"); // i18n: not shown (the log)
+
 /// How often what is shared with the member is read while signed in, with nothing said on the stream.
 pub(super) const EVERY: Duration = Duration::from_secs(60);
 /// The longest wait after reads that failed (doubling from [`EVERY`]): an Orbiters without the route answers 404.
@@ -115,12 +118,15 @@ impl Inbox {
             Ok(read) => read,
             Err(e) => {
                 self.failures += 1;
-                if self.failures == 1 {
-                    log_warn!("what is shared with this account could not be read: {e:#}", e = e); // i18n: not shown (a log's line)
+                // A 502 while Orbiters' server restarts is said only when it lasts; a refused credential is the account's
+                // one path ([`Controller::orbiters_refused`]) (batch 1209).
+                if !super::account::refused_credential(&e) {
+                    SHARED_STATUS.failed_at(now, &e);
                 }
                 return (None, None);
             }
         };
+        SHARED_STATUS.answered_at(now);
         self.failures = 0;
         let latest = read.latest.as_ref().map_or(0, |l| l.grant_id);
         let said = match (self.baseline, &read.latest) {
@@ -238,6 +244,9 @@ impl super::Controller {
         // What the stream says from here on asks again, even while this read is on its way.
         self.shared_inbox.locked().asked = false;
         let answer = api.shared_status(&token);
+        if let Err(e) = &answer {
+            self.orbiters_refused(e, &token);
+        }
         // An arrival is said only once its item can be read (Photos & captures then has it in its list).
         let wants = answer.as_ref().ok().and_then(|read| self.shared_inbox.locked().announces(read));
         let reach = match wants {

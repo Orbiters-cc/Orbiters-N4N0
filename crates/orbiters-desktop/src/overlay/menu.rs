@@ -60,6 +60,10 @@ pub struct MenuOverlay {
     /// When the menu last closed: a request to close it that comes just after (sent before the service heard) finds
     /// it closed, and must not open it again.
     closed_at: Option<Instant>,
+    /// The standalone menu takes the opening of this one (batch 1202 round 3, Enzo: "Remove that menu"): set by the loop while the
+    /// panels around VRChat's can show it; what asked is handed on in `standalone_asked`.
+    pub standalone: bool,
+    pub standalone_asked: Option<super::orbit::standalone::Ask>,
     /// Where the menu was opened or carried to (it stays there), and whether the head is behind it: it then shows its
     /// back.
     placed: Option<Matrix34>,
@@ -142,8 +146,8 @@ pub fn in_front(head: &Matrix34, distance: f32, below: f32) -> Matrix34 {
 
 impl MenuOverlay {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let fail = |what: &str, code: i32| anyhow::anyhow!("{what}: SteamVR overlay error {code}"); // i18n: not shown (the overlay process's own stderr, a log nobody reads in a window)
-        let handle = super::slots::create(overlay, &format!("{key}.menu"), "N4N0's menu").map_err(|c| fail("menu", c))?; // i18n: not shown (a name for SteamVR)
+        let fail = |what: &'static str, code: i32| super::slots::failed(what, code);
+        let handle = super::slots::create(overlay, &format!("{key}.menu"), "N4N0's menu").map_err(|c| fail("menu: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         // No SteamVR input method: its laser mouse would take VRChat's input while the menu shows. The controllers'
         // own lasers send it the same mouse events instead (`Overlay::inject_event`, from `overlay::floating`).
@@ -169,6 +173,8 @@ impl MenuOverlay {
             dictation_seen: None,
             reported: None,
             closed_at: None,
+            standalone: false,
+            standalone_asked: None,
             placed: None,
             behind: false,
             kept: None,
@@ -270,6 +276,7 @@ impl MenuOverlay {
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, snap: &Snapshot, backend: &Ctl, button: bool, watch: bool) -> bool {
         let mut clicked = false;
+        // (`standalone`: the standalone menu takes what opened this menu; this one stays the host of the 3D worlds' views and their pane.)
         // The service asks for the menu (the wake word alone, a hand on N4N0) or, with N4N0's screen, keeps it.
         let request = snap.n4n0.menu_request;
         let asked = self.request_seen.is_some_and(|seen| seen != request);
@@ -277,6 +284,8 @@ impl MenuOverlay {
         if (button && snap.settings.n4n0.menu.button) || watch {
             if on_avatar_screen(snap) {
                 backend.n4n0(N4n0Command::ToggleScreen);
+            } else if self.standalone {
+                self.standalone_asked = Some(super::orbit::standalone::Ask::Toggle);
             } else if self.host.menu.open {
                 self.close(overlay, snap, backend);
             } else {
@@ -285,7 +294,9 @@ impl MenuOverlay {
         } else if asked && !on_avatar_screen(snap) && serves_menu_request(snap) {
             // (In VRChat's desktop mode the desktop's overlay serves it, All tools beside VRChat's menu: `orbit::Panels::serve_menu`.)
             let just_closed = self.closed_at.is_some_and(|t| t.elapsed() < TOGGLE_AFTER_CLOSE);
-            if self.host.menu.open && snap.n4n0.menu_toggle {
+            if self.standalone {
+                self.standalone_asked = Some(if snap.n4n0.menu_toggle { super::orbit::standalone::Ask::Toggle } else { super::orbit::standalone::Ask::Open });
+            } else if self.host.menu.open && snap.n4n0.menu_toggle {
                 self.close(overlay, snap, backend);
             } else if !self.host.menu.open && !(snap.n4n0.menu_toggle && just_closed) {
                 self.open(overlay, steamvr, snap);
@@ -466,7 +477,9 @@ impl MenuOverlay {
             self.host.menu.presented();
         }
         if self.worlds.open && !self.behind {
-            if self.worlds.wants_paint() || !self.shown {
+            // Its list goes on at each turn, whatever else is painted (a throw let go with nothing else moving once stood until a picture or another change
+            // painted the page: verification of b1208, W1), as the Quick Menu's Worlds sheet's does (`Panels::step_lists`).
+            if self.worlds.turn_wants_paint(Instant::now()) || !self.shown {
                 self.last_paint = Some(Instant::now());
                 if !self.shown {
                     self.canvas.invalidate();

@@ -1,0 +1,7 @@
+# Batch 1203: the uninstaller (its inventory, choices, summary; Settings' entry; a Mac's data removal) and Restart N4N0 (the close button's menu, the tray).
+crates/orbiters-desktop/src/relaunch.rs
+crates/orbiters-desktop/src/restart_ask.rs
+crates/orbiters-desktop/src/uninstall_cleanup.rs
+crates/orbiters-desktop/src/remove_data.rs
+crates/orbiters-desktop/src/pages/uninstall_offer.rs
+crates/orbiters-setup/src/uninstall.rs

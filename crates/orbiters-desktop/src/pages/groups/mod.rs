@@ -97,25 +97,32 @@ pub(crate) struct Jobs {
     rx: mpsc::Receiver<Answer>,
     generation: u64,
     running: Vec<(u64, Kind)>,
+    /// Requests of an older generation carried into the current one by [`Jobs::reset_keeping`] (Home's own reads across a
+    /// page closing, same account): their answers count as the current generation's.
+    carried: Vec<(u64, Kind)>,
 }
 
 impl Default for Jobs {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { tx, rx, generation: 1, running: Vec::new() }
+        Self { tx, rx, generation: 1, running: Vec::new(), carried: Vec::new() }
     }
 }
 
 impl Jobs {
+    /// Whether a request of `generation` counts now.
+    fn live(&self, generation: u64, kind: &Kind) -> bool {
+        generation == self.generation || self.carried.iter().any(|(g, k)| *g == generation && k == kind)
+    }
     fn running(&self, kind: &Kind) -> bool {
-        self.running.iter().any(|(g, k)| *g == self.generation && k == kind)
+        self.running.iter().any(|(g, k)| k == kind && self.live(*g, k))
     }
     /// Whether a read of this sort runs for the current generation (one list read at a time per list).
     pub(crate) fn busy_with(&self, matches: impl Fn(&Kind) -> bool) -> bool {
-        self.running.iter().any(|(g, k)| *g == self.generation && matches(k))
+        self.running.iter().any(|(g, k)| matches(k) && self.live(*g, k))
     }
     fn pictures_running(&self) -> usize {
-        self.running.iter().filter(|(g, k)| *g == self.generation && matches!(k, Kind::Picture(_))).count()
+        self.running.iter().filter(|(g, k)| matches!(k, Kind::Picture(_)) && self.live(*g, k)).count()
     }
     /// Asks `request` unless the same is on its way.
     pub(crate) fn ask(&mut self, ctx: &egui::Context, ctl: &Ctl, scope: &Scope, kind: Kind, request: Request) {
@@ -154,7 +161,9 @@ impl Jobs {
             if let Some(i) = self.running.iter().position(|(g, k)| *g == a.generation && *k == a.kind) {
                 self.running.remove(i);
             }
-            if a.generation == self.generation {
+            let live = self.live(a.generation, &a.kind);
+            self.carried.retain(|(g, k)| !(*g == a.generation && *k == a.kind));
+            if live {
                 out.push(a);
             }
         }
@@ -162,8 +171,18 @@ impl Jobs {
     }
     fn reset(&mut self) {
         self.generation += 1;
+        self.carried.clear();
         // What ran for older generations no longer counts against anything (their answers are dropped).
         self.running.retain(|(g, _)| *g == self.generation);
+    }
+    /// [`Jobs::reset`], what `keep` says still running and still taken (Astra 1214 SOC-02: Home's list read across Home
+    /// pressed again, the same account: its answer is never dropped with nothing asked in its place).
+    fn reset_keeping(&mut self, keep: impl Fn(&Kind) -> bool) {
+        let kept: Vec<(u64, Kind)> = self.running.iter().filter(|(g, k)| keep(k) && self.live(*g, k)).cloned().collect();
+        self.generation += 1;
+        self.carried = kept;
+        let carried = &self.carried;
+        self.running.retain(|(g, k)| carried.iter().any(|(cg, ck)| cg == g && ck == k));
     }
 }
 
@@ -333,6 +352,12 @@ pub struct State {
     pub(crate) jobs: Jobs,
     pub(crate) pictures: Pictures,
     pub(crate) discovery: Discovery,
+    /// Tries of the list made by themselves after a failure that passes (see [`retry_in`]); none after a read that worked
+    /// or a press of Read again.
+    pub(crate) discover_tries: u8,
+    /// The cards shown are from a read before: the last read of the list failed so, then (Astra 1214 SOC-05). Tried again as a
+    /// failure with nothing shown is, said under them.
+    pub(crate) stale: Option<(Failure, f64)>,
     /// When a card that could not be read may be asked for again (J8).
     hydrate_again: HashMap<String, f64>,
     /// A group's page, open in Home's place.
@@ -371,6 +396,12 @@ pub struct State {
     pub(crate) said: Option<String>,
     /// The section comes into view at the next frame (N4N0's assistant opened "my groups").
     pub(crate) reveal: bool,
+    /// Which groups the member may create Orbiters events for (a group's page offers Create event) (batch 1214).
+    pub(crate) create_access: crate::pages::event_create::Access,
+    /// The Create event form, open over a group's page.
+    pub(crate) creator: Option<crate::pages::event_create::Creator>,
+    /// Screenshots: Create event is pressed at the next frame.
+    pub(crate) stage_create: bool,
 }
 
 impl Default for State {
@@ -381,6 +412,8 @@ impl Default for State {
             jobs: Jobs::default(),
             pictures: Pictures::default(),
             discovery: Discovery::default(),
+            discover_tries: 0,
+            stale: None,
             hydrate_again: HashMap::new(),
             open: None,
             studio: None,
@@ -389,6 +422,9 @@ impl Default for State {
             serial: 0,
             staged: false,
             origin: Rect::NOTHING,
+            create_access: Default::default(),
+            creator: None,
+            stage_create: false,
             ledger: Vec::new(),
             ledger_due: true,
             ledger_at: 0.0,
@@ -480,7 +516,8 @@ impl State {
         self.keep_drafts();
         self.open = None;
         self.studio = None;
-        self.jobs.reset();
+        // Home's own reads (its list, its cards' names) are Home's, which stays: they go on (Astra 1214 SOC-02).
+        self.jobs.reset_keeping(|k| matches!(k, Kind::Discover | Kind::Hydrate));
         self.pictures.forget_unread();
         self.ledger_due = true;
     }
@@ -538,9 +575,17 @@ impl State {
             // The cards as they were last read; read again at once (REQUEST28).
             let cards = self.scope.as_ref().and_then(|s| kept::<Vec<GroupCard>>(s, orbiters_core::vrchat_store::kind::GROUPS, orbiters_core::vrchat_store::ONLY));
             self.discovery = cards.filter(|c| !c.is_empty()).map_or(Discovery::Idle, |c| Discovery::Ready(c, f64::NEG_INFINITY));
+            // Another account's tries are not this one's (Astra 1214 SOC-05).
+            self.discover_tries = 0;
+            self.stale = None;
             self.hydrate_again.clear();
             self.open = None;
             self.studio = None;
+            // Create event's form was for that VRChat account's group page (Astra 1214 #2); one sending keeps going until
+            // its answer is shown, nothing more.
+            if !self.creator.as_ref().is_some_and(|c| c.busy()) {
+                self.creator = None;
+            }
             self.ledger.clear();
             self.lost.clear();
             self.observed.clear();
@@ -616,10 +661,16 @@ impl State {
                         }
                     }
                     self.discovery = Discovery::Ready(cards, anim::time(ctx));
+                    self.discover_tries = 0;
+                    self.stale = None;
                 }
-                // What shows stays when it could not be read again: the next try as after any.
+                // What shows stays when it could not be read again, said so and tried again as any failure is (Astra 1214
+                // SOC-05).
                 (Kind::Discover, Reply::Failed(f)) => match &mut self.discovery {
-                    Discovery::Ready(cards, at) if !cards.is_empty() => *at = anim::time(ctx),
+                    Discovery::Ready(cards, at) if !cards.is_empty() => {
+                        *at = anim::time(ctx);
+                        self.stale = Some((f, *at));
+                    }
                     _ => self.discovery = Discovery::Failed(f, anim::time(ctx)),
                 },
                 (Kind::Hydrate, Reply::Hydrated(named)) => {
@@ -1063,6 +1114,25 @@ fn changed_text(parts: &[(bool, &str)]) -> String {
     )
 }
 
+/// How many times the list of groups is read again by itself after a failure that passes.
+const DISCOVER_RETRIES: u8 = 3;
+
+/// When a failed read of the list of groups is tried again by itself (seconds after it failed): soon, and less soon each time,
+/// for what passes (no answer in time, VRChat unreachable, an answer that could not be read, the session still being
+/// restored, every read slot taken), after the wait VRChat asks for; at the next due read for the rest (a role refused, the account changed).
+pub(crate) fn retry_in(f: Failure, tries: u8) -> Option<f64> {
+    if tries >= DISCOVER_RETRIES {
+        return None;
+    }
+    match f {
+        Failure::TimedOut | Failure::SignedOut | Failure::Offline | Failure::Lost | Failure::Api(GroupFailure::Unavailable | GroupFailure::BadAnswer) => Some(10.0 * f64::from(1u16 << tries)),
+        Failure::Api(GroupFailure::RateLimited(s)) => Some(s as f64 + 1.0),
+        // Every read slot taken by the reads before it: they end within their own wait, so soon.
+        Failure::Busy => Some(3.0 * f64::from(1u16 << tries)),
+        _ => None,
+    }
+}
+
 /// A failure in the person's words (local codes only: VRChat's own are [`refused_text`]'s).
 pub(crate) fn failure_text(f: Failure) -> String {
     match f {
@@ -1097,6 +1167,7 @@ pub(crate) fn failure_text(f: Failure) -> String {
         Failure::Offline => tr("The Orbiters service could not be reached: nothing was sent."),
         Failure::NotHere => tr("Only the Orbiters window can do this."),
         Failure::TooLarge => tr("The picture is too large: 10 MB at most."),
+        Failure::TimedOut => tr("VRChat did not answer in time."),
     }
     .to_string()
 }
@@ -1452,10 +1523,24 @@ pub fn home_section(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let now = anim::time(&ctx);
     let due = match &state.discovery {
         Discovery::Idle => true,
-        Discovery::Ready(_, at) | Discovery::Failed(_, at) => now - at > READ_AGAIN,
-        Discovery::Loading => false,
+        Discovery::Ready(_, at) => match state.stale {
+            Some((f, at)) => now - at > retry_in(f, state.discover_tries).unwrap_or(READ_AGAIN),
+            None => now - at > READ_AGAIN,
+        },
+        Discovery::Failed(f, at) => now - at > retry_in(*f, state.discover_tries).unwrap_or(READ_AGAIN),
+        // Asked, and nothing of it on its way any more (its answer dropped with its generation): asked again, never left
+        // loading (Astra 1214 SOC-02).
+        Discovery::Loading => !state.jobs.running(&Kind::Discover),
     };
     if due && !state.staged && !state.held {
+        let failed = match &state.discovery {
+            Discovery::Failed(f, _) => Some(*f),
+            Discovery::Ready(..) => state.stale.map(|(f, _)| f),
+            _ => None,
+        };
+        if failed.is_some_and(|f| retry_in(f, state.discover_tries).is_some()) {
+            state.discover_tries += 1;
+        }
         if !matches!(state.discovery, Discovery::Ready(..)) {
             state.discovery = Discovery::Loading;
         }
@@ -1504,21 +1589,47 @@ pub fn home_section(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             if !unnamed.is_empty() && !state.staged && !state.held && !state.jobs.busy_with(|k| *k == Kind::Hydrate) {
                 state.jobs.ask(&ctx, cx.ctl, &scope, Kind::Hydrate, Request::Hydrate { ids: unnamed });
             }
+            // The last read failed: these are from the one before, said so with why and when it is tried again.
+            if let Some((f, at)) = state.stale {
+                let mut line = format!("{} {}", tr("Showing what was last read."), failure_text(f));
+                if let Some(after) = retry_in(f, state.discover_tries) {
+                    let left = (at + after - now).ceil().max(1.0) as u64;
+                    line = format!("{line} {}", orbiters_i18n::tr!("Trying again in {seconds} s.", seconds = left));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                }
+                page::note(ui, &line, theme::fg_2());
+            }
         }
-        Discovery::Failed(f, _) => {
-            let f = *f;
+        // Asked and not answered yet: said so, never an empty space for as long as VRChat takes.
+        Discovery::Loading => {
+            caption(ui, w, tr("Your groups"));
+            ui.add_space(-8.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
+            let p = ui.painter().clone();
+            widgets::frame(&p, rect, theme::CARD_RADIUS, theme::surface());
+            widgets::icon(&p, pos2(rect.left() + 26.0, rect.center().y), icons::ARROW_CLOCKWISE, 18.0, theme::fg_3());
+            widgets::text_truncated(&p, pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Reading your groups from VRChat…"), 13.0).color(theme::fg_2()), rect.width() - 62.0);
+        }
+        Discovery::Failed(f, at) => {
+            let (f, at) = (*f, *at);
             caption(ui, w, tr("Your groups"));
             ui.add_space(-8.0);
             let (rect, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
             let p = ui.painter().clone();
             widgets::frame(&p, rect, theme::CARD_RADIUS, theme::surface());
             widgets::icon(&p, pos2(rect.left() + 26.0, rect.center().y), icons::WARNING_CIRCLE, 18.0, theme::WARN);
-            let line = format!("{} {}", tr("Your groups could not be loaded."), failure_text(f));
+            let mut line = format!("{} {}", tr("Your groups could not be loaded."), failure_text(f));
+            if let Some(after) = retry_in(f, state.discover_tries) {
+                let left = (at + after - now).ceil().max(1.0) as u64;
+                line = format!("{line} {}", orbiters_i18n::tr!("Trying again in {seconds} s.", seconds = left));
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
             let bw = fits(ui, tr("Read again"), 24.0);
             widgets::text_truncated(&p, pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(line, 13.0).color(theme::fg_2()), rect.width() - 74.0 - bw);
             let b = Rect::from_min_size(pos2(rect.right() - 16.0 - bw, rect.center().y - 17.0), vec2(bw, 34.0));
             if widgets::Button::new(tr("Read again")).icon(icons::ARROW_CLOCKWISE).size(widgets::Size::Sm).id_salt("groups-retry").show_at(ui, b).clicked() {
                 state.discovery = Discovery::Loading;
+                state.discover_tries = 0;
                 state.jobs.ask(&ctx, cx.ctl, &scope, Kind::Discover, Request::Discover);
             }
         }

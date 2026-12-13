@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+pub mod channels;
 #[cfg(feature = "net")]
 pub mod net;
 #[cfg(feature = "payload")]
@@ -51,16 +52,53 @@ pub const STEAMVR_APP_KEY: &str = "cc.orbiters.n4n0";
 pub const STEAMVR_ARGUMENTS: &str = "--hidden";
 pub const STEAMVR_DESCRIPTION: &str = "N4N0's menu for VRChat: fast walk, YouTube, calls, 3D pictures, music and the light"; // i18n: not shown (written into the file SteamVR reads, in English)
 
+/// The account sandbox (`orbiters_home::sandbox`, `ORBITERS_SETUP_SANDBOX`): a test of the real setup programs (install,
+/// update, uninstall), or the app's sandboxed service, that must touch nothing of the person's. Its registry is then a
+/// private hive in that folder ([`enter_registry_sandbox`]), and every folder of the account lies inside it. Never set in a
+/// normal run.
+pub fn setup_sandbox() -> Option<PathBuf> {
+    orbiters_home::sandbox()
+}
+
+/// `%LOCALAPPDATA%`, or the sandbox's stand-in for it.
+pub fn local_data_dir() -> Option<PathBuf> {
+    orbiters_home::data_local_dir()
+}
+
+/// `%APPDATA%`, or the sandbox's stand-in for it.
+pub fn roaming_data_dir() -> Option<PathBuf> {
+    orbiters_home::config_dir()
+}
+
+/// From here on, this process's `HKEY_CURRENT_USER` is the private hive `<sandbox>/registry.hive` (`RegLoadAppKey`: no
+/// administrator rights, nothing of the person's registry opened, nor seen by any other program), when the account
+/// sandbox is set; nothing otherwise. Called first, before anything reads or writes the registry. `Ok(true)`: entered.
+#[cfg(windows)]
+pub fn enter_registry_sandbox() -> std::io::Result<bool> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{RegLoadAppKeyW, RegOverridePredefKey, HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS};
+    let Some(folder) = setup_sandbox() else { return Ok(false) };
+    std::fs::create_dir_all(&folder)?;
+    let hive = folder.join("registry.hive");
+    let mut key = HKEY::default();
+    // SAFETY: the out-handle is ours, and is kept open for the process's life (it is HKEY_CURRENT_USER from now on).
+    unsafe {
+        RegLoadAppKeyW(&HSTRING::from(hive.as_os_str()), &mut key, KEY_ALL_ACCESS.0, 0, None).ok().map_err(std::io::Error::other)?;
+        RegOverridePredefKey(HKEY_CURRENT_USER, Some(key)).ok().map_err(std::io::Error::other)?;
+    }
+    Ok(true)
+}
+
 /// The app's SteamVR manifest, in its settings folder (`%APPDATA%\Orbiters\Desktop`), where SteamVR reads it from:
 /// the app and the setup write it there (the install folder's files are only the setup's payload).
 pub fn steamvr_manifest_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("Orbiters").join("Desktop").join("orbiters-n4n0.vrmanifest"))
+    roaming_data_dir().map(|d| d.join("Orbiters").join("Desktop").join("orbiters-n4n0.vrmanifest"))
 }
 
 /// The app's settings file (`orbiters_core::paths::settings_file` in the app), where the setup leaves its "Start with
 /// SteamVR" for the app when SteamVR could not be told at once.
 pub fn app_settings_file() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("Orbiters").join("Desktop").join("settings.json"))
+    roaming_data_dir().map(|d| d.join("Orbiters").join("Desktop").join("settings.json"))
 }
 
 /// The public half of the release key (`update-key.pub`, written by `cargo xtask keygen`).
@@ -83,11 +121,18 @@ pub fn parse_public_key(text: &str) -> Option<[u8; 32]> {
 /// The feed releases are read from: [`DEFAULT_FEED`], or `ORBITERS_UPDATE_FEED` when set (a test server; what it
 /// serves is checked against the same key).
 pub fn feed() -> String {
+    feed_of(development())
+}
+
+/// The feed of the development environment (`development`) or of orbiters.cc, unless `ORBITERS_UPDATE_FEED` names
+/// another: what [`feed`] is once the app follows that environment (read before it does, at the start: a hand-over to
+/// the setup checks the download came from the environment the settings name).
+pub fn feed_of(development: bool) -> String {
     std::env::var("ORBITERS_UPDATE_FEED")
         .ok()
         .map(|f| f.trim().trim_end_matches('/').to_string())
         .filter(|f| !f.is_empty())
-        .unwrap_or_else(|| if development() { DEVELOPMENT_FEED } else { DEFAULT_FEED }.into())
+        .unwrap_or_else(|| if development { DEVELOPMENT_FEED } else { DEFAULT_FEED }.into())
 }
 
 /// Where the development environment publishes its builds: the development server on this computer (the server
@@ -122,6 +167,35 @@ pub const PLATFORM_FOLDER: &str = if cfg!(target_os = "macos") {
 /// Where a channel's release is published.
 pub fn release_url(feed: &str, channel: &str) -> String {
     format!("{}/{PLATFORM_FOLDER}{channel}.json", feed.trim_end_matches('/'))
+}
+
+/// What asks the feed for its newest nightly. orbiters.cc may offer installs an older nightly than the newest published
+/// (the website's Admin → N4N0, "Nightly offered to users": its server sends that version's own signed release file at
+/// `nightly.json`); with this query it sends the newest. A feed of static files ignores it and sends the newest anyway.
+pub const NEWEST_QUERY: &str = "newest=1";
+
+static EVERY_NIGHTLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reads the newest nightly from now on, not the one the feed offers everyone ([`NEWEST_QUERY`]): the app's "Get every
+/// nightly" setting, and `cargo xtask`, which checks what it publishes.
+pub fn set_every_nightly(on: bool) {
+    EVERY_NIGHTLY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the newest nightly is read ([`set_every_nightly`]).
+pub fn every_nightly() -> bool {
+    EVERY_NIGHTLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Where an install reads a channel's release: [`release_url`], asking for the newest nightly when `every_nightly` (only the
+/// nightly channel's file has a choice made on the server).
+pub fn offer_url(feed: &str, channel: &str, every_nightly: bool) -> String {
+    let url = release_url(feed, channel);
+    if every_nightly && channel == channels::NIGHTLY {
+        format!("{url}?{NEWEST_QUERY}")
+    } else {
+        url
+    }
 }
 
 /// The application on the Mac, as the disk image and the update archive hold it.
@@ -162,6 +236,10 @@ pub struct Release {
     pub notes: String,
     /// The setup that installs it (and updates an install to it).
     pub installer: Artifact,
+    /// The format of the data its programs keep ([`channels::DATA_FORMAT`] when it was built; 0 for releases from before):
+    /// a build of a newer format is never replaced by it ([`channels::downgrade`]).
+    #[serde(default)]
+    pub data_format: u32,
 }
 
 /// A published file, checked against its size and SHA-256 once downloaded.
@@ -254,8 +332,13 @@ pub struct InstallRecord {
     /// Always [`PRODUCT`].
     pub product: String,
     pub version: String,
-    /// The channel the app looks for updates on.
+    /// The channel the app looks for updates on, when [`channel_chosen`](Self::channel_chosen); otherwise the one the
+    /// feed's policy names ([`channels::effective_channel`]).
     pub channel: String,
+    /// The person chose [`channel`](Self::channel) (in the setup or in Settings › Updates). Records from before the
+    /// channels say no: those installs follow the feed's default (nightly, for now).
+    #[serde(default)]
+    pub channel_chosen: bool,
     /// The installed files, relative to the install folder with `/` between folders: what an update replaces and an
     /// uninstall removes. Nothing else in the folder is touched (it may be one the person chose, with their files).
     pub files: Vec<String>,
@@ -267,6 +350,29 @@ pub struct InstallRecord {
     pub start_with_steamvr: bool,
     /// When this version was installed (UTC, RFC 3339).
     pub installed: String,
+    /// What the setup made outside the install folder for this install, written by every install and update (batch 1203 A):
+    /// what the uninstaller removes, rather than guessing. A record of a setup from before has none, and the uninstaller then
+    /// goes by its inventory of what N4N0 puts on a computer (`orbiters-setup`'s `uninstall.rs`), which it also always looks at.
+    #[serde(default)]
+    pub made: Vec<Made>,
+    /// The app of this install has `--uninstall-cleanup` (what only it knows how to undo: its entries in other tools'
+    /// settings). An older app would take that argument for an ordinary start, so the uninstaller asks it only when this says so.
+    #[serde(default)]
+    pub app_cleanup: bool,
+}
+
+/// One thing the setup made outside the install folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "at", rename_all = "snake_case")]
+pub enum Made {
+    /// A shortcut file (the Start menu's, the desktop's).
+    Shortcut(String),
+    /// A key of the person's registry (`HKCU\...`), made whole by the setup (Windows' installed apps entry).
+    RegistryKey(String),
+    /// A value of the person's registry: `key` and `value` (the start with Windows).
+    RegistryValue(String, String),
+    /// The app's SteamVR application manifest.
+    SteamvrManifest(String),
 }
 
 /// The bytes of the file at `path`, or `None` only when it is confirmed not there. Any other failure to read it (another
@@ -353,13 +459,19 @@ impl InstallRecord {
 /// Where the setup installs by default: `%LOCALAPPDATA%\Programs\Orbiters - N4N0`, the person's own programs
 /// folder (no administrator rights, to install or to update).
 pub fn default_install_dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Programs").join(DISPLAY_NAME)
+    local_data_dir().unwrap_or_else(std::env::temp_dir).join("Programs").join(DISPLAY_NAME)
 }
 
 /// Where the app keeps a downloaded setup until it installs it: `%LOCALAPPDATA%\Orbiters\Desktop\updates`, beside
 /// its cache (`orbiters_core::paths::cache_dir`).
 pub fn updates_dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("Desktop").join("updates")
+    local_data_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("Desktop").join("updates")
+}
+
+/// Where the app keeps the channel policy it accepted last, per feed (`orbiters_update::channels::remembered`): beside
+/// the updates folder, not in it (that one is emptied of what it does not need).
+pub fn policy_store() -> PathBuf {
+    updates_dir().with_file_name("update-policy.json")
 }
 
 /// The file a release's setup is downloaded to (on the Mac, its archive).
@@ -409,6 +521,7 @@ mod tests {
     #[cfg(feature = "signing")]
     fn release(channel: &str) -> Release {
         Release {
+            data_format: 0,
             product: PRODUCT.into(),
             channel: channel.into(),
             version: "1.2.3".into(),
@@ -475,6 +588,11 @@ mod tests {
         let b = Artifact { url: "https://cdn.example/x.exe".into(), ..a };
         assert_eq!(b.resolve("https://orbiters.cc/downloads/desktop"), "https://cdn.example/x.exe");
         assert_eq!(release_url("https://orbiters.cc/downloads/desktop/", STABLE), format!("https://orbiters.cc/downloads/desktop/{PLATFORM_FOLDER}stable.json"));
+        // The newest nightly is asked for only on the nightly channel, and only when wanted.
+        let feed = "https://orbiters.cc/downloads/desktop";
+        assert_eq!(offer_url(feed, channels::NIGHTLY, true), format!("{feed}/{PLATFORM_FOLDER}nightly.json?newest=1"));
+        assert_eq!(offer_url(feed, channels::NIGHTLY, false), format!("{feed}/{PLATFORM_FOLDER}nightly.json"));
+        assert_eq!(offer_url(feed, STABLE, true), format!("{feed}/{PLATFORM_FOLDER}stable.json"));
     }
 
     #[test]
@@ -492,6 +610,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-update-record-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let record = InstallRecord {
+            channel_chosen: false,
             product: PRODUCT.into(),
             version: "1.2.3".into(),
             channel: STABLE.into(),
@@ -500,11 +619,23 @@ mod tests {
             start_with_windows: false,
             start_with_steamvr: true,
             installed: "2026-10-23T12:00:00Z".into(),
+            made: vec![Made::Shortcut(r"C:\S\Orbiters - N4N0.lnk".into()), Made::RegistryValue(RUN_KEY.into(), RUN_VALUE.into())],
+            app_cleanup: true,
         };
         record.write(&dir).unwrap();
         assert_eq!(InstallRecord::read(&dir), Some(record));
         std::fs::write(dir.join(RECORD_FILE), br#"{"product":"something-else"}"#).unwrap();
         assert_eq!(InstallRecord::read(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record of a setup from before batch 1203 (no manifest) still reads: it made nothing the uninstaller was told of.
+    #[test]
+    fn a_record_without_a_manifest_reads() {
+        let old = r#"{"product":"orbiters-desktop","version":"0.3.1","channel":"stable","files":["orbiters-desktop.exe"],"desktop_shortcut":true,"start_with_windows":false,"installed":""}"#;
+        let record: InstallRecord = serde_json::from_str(old).unwrap();
+        assert!(record.made.is_empty() && !record.app_cleanup && !record.start_with_steamvr);
+        let json = serde_json::to_value(Made::RegistryValue("K".into(), "V".into())).unwrap();
+        assert_eq!(json, serde_json::json!({"kind": "registry_value", "at": ["K", "V"]}));
     }
 }

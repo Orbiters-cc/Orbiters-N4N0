@@ -72,6 +72,11 @@ fn drive_of(path: &Path) -> String {
     }
 }
 
+/// The button that moves a Library to `cache_root`: "Move to C:", by the disk it goes to.
+fn move_to(cache_root: &Path) -> String {
+    tr!("Move to {disk}", disk = drive_of(cache_root))
+}
+
 /// The same at the start of a sentence.
 fn starting(disk: &str) -> String {
     let mut chars = disk.chars();
@@ -421,7 +426,7 @@ pub(super) fn card(ui: &mut Ui, state: &mut State, project: &Project) {
                 let p = measuring.clone().unwrap_or_default();
                 let (r, _) = cu.allocate_exact_size(vec2(cu.available_width(), 22.0), Sense::hover());
                 feedback::spinner(cu.painter(), pos2(r.left() + 8.0, r.center().y), 6.0, 1.8, theme::accent());
-                let text = tr!("Measuring the Library, to say what a repair would move: {detail}", detail = detail(&Progress { phase: Phase::Measuring, ..p }));
+                let text = tr!("Measuring the Library, to say what moving it would take: {detail}", detail = detail(&Progress { phase: Phase::Measuring, ..p }));
                 widgets::text_truncated(cu.painter(), pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &note(text), r.width() - 22.0);
                 false
             }
@@ -435,7 +440,8 @@ pub(super) fn card(ui: &mut Ui, state: &mut State, project: &Project) {
             Some(Ok(plan)) => match &plan.verdict {
                 Verdict::Ready { cache_root, free } => {
                     para(cu, body(tr!(
-                        "Repair storage moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.",
+                        "“{button}” moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.",
+                        button = move_to(cache_root),
                         size = bytes(plan.bytes),
                         files = files(plan.files),
                         folder = cache_root.display(),
@@ -487,7 +493,21 @@ pub(super) fn card(ui: &mut Ui, state: &mut State, project: &Project) {
         cu.add_space(2.0);
         let enabled = ready && !health.open && other_running.is_none() && !action_running;
         let variant = if notice == Notice::OutOfSpace { Variant::Primary } else { Variant::Secondary };
-        let resp = Button::new(tr("Repair storage")).icon(icons::HARD_DRIVE).variant(variant).size(Size::Sm).enabled(enabled).id_salt("storage-repair").show(cu);
+        // Named for what it does (the owner, 2026-12-03: "Repair storage" read as something else): it only ever moves the Library, to
+        // the disk the plan found; until that is known, to "another disk".
+        let target = match &plan {
+            Some(Ok(p)) => match &p.verdict {
+                Verdict::Ready { cache_root, .. } => Some(cache_root.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let label = target.as_deref().map_or_else(|| tr("Move to another disk").to_string(), move_to);
+        let hint = match target.as_deref() {
+            Some(folder) => tr!("Copies the Library to {folder}, checks every file, then removes the old one. You can cancel until then.", folder = folder.display()),
+            None => tr("Measuring first: the disk it goes to is said once that is known.").to_string(),
+        };
+        let resp = Button::new(&label).icon(icons::HARD_DRIVE).variant(variant).size(Size::Sm).enabled(enabled).id_salt("storage-repair").show(cu).on_hover_text(hint);
         anchor = Some(resp.rect);
         if widgets::activated(&resp) {
             repair = true;

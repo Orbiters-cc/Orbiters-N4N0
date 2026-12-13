@@ -149,13 +149,18 @@ pub(super) fn draw_tracking(p: &Painter, facts: &Facts) {
 pub(super) fn draw_smoothing_bar(p: &Painter, rect: Rect, which: Smoothed, facts: &Facts, hovered: bool) {
     let ms = which.value(facts);
     let bar = Rect::from_min_max(pos2(rect.left(), rect.center().y - 15.0), pos2(BAR_RIGHT, rect.center().y + 15.0));
-    let fill = if hovered { look::TILE_HOVER } else { look::TILE };
-    p.rect_filled(bar, look::radius(15.0), fill);
+    let fill = if hovered { look::tile_hover() } else { look::tile() };
+    p.tile_filled(bar, look::radius(15.0), fill);
     let x = bar.left() + 12.0 + (bar.width() - 24.0) * ms as f32 / MAX_MS as f32;
     if ms > 0 {
-        p.rect_filled(Rect::from_min_max(bar.min, pos2(x + 12.0, bar.bottom())), look::radius(15.0), theme::mix(look::TILE, look::accent(), 0.55));
+        // What is set, in the accent itself (batch 1208): how far along reads from the colour alone.
+        p.tile_filled(Rect::from_min_max(bar.min, pos2(x + 12.0, bar.bottom())), look::radius(15.0), if look::retro() { theme::mix(look::tile(), look::accent(), 0.55) } else { look::solid(look::accent(), if hovered { look::Tone::Pointed } else { look::Tone::Rest }) });
     }
     p.circle_filled(pos2(x, bar.center().y), 12.0, look::label());
+    if !look::retro() {
+        // Its knob stands off the colour under it.
+        p.circle_stroke(pos2(x, bar.center().y), 12.0, Stroke::new(2.0, look::on_accent()));
+    }
     let words = if ms == 0 { tr("Off").to_string() } else { orbiters_i18n::tr!("{ms} ms", ms = ms) };
     // In its column after the slider: "Desactivado" ran onto the slider's end.
     let (words, font) = fitted(p, &words, 20.0, weight::SEMIBOLD, VALUE_WIDTH - 12.0, 14.0);

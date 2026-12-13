@@ -1,0 +1,4 @@
+# The texts of batch 1202's overlay stream (All tools without Ask N4N0, Call, VRChat cache, FPS booster and Open Orbiters; Social's live
+# tile; the fused Social chat screen with its composer; the quick menu's slim row with friends' pictures; Settings' FPS booster), in
+# files of other areas; and the files it adds.
+crates/orbiters-desktop/src/overlay/orbit/faces.rs

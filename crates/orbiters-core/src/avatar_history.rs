@@ -56,6 +56,13 @@ pub fn remember(path: &Path, id: &str, name: Option<&str>, now: u64) {
     }
 }
 
+/// N4N0's own record as it is: each avatar's id, when it was last put on (Unix seconds) and its name (batch 1201 A3: the
+/// assistant's history of the owner).
+pub fn own_record(path: &Path) -> Vec<(String, u64, String)> {
+    let record: Record = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    record.avatars.into_iter().map(|(id, (at, name))| (id, at, name)).collect()
+}
+
 /// An avatar worn, as read: when last (Unix seconds, 0 when not said), and what is known of it.
 struct Seen {
     at: i64,
@@ -81,8 +88,8 @@ fn text(r: &rusqlite::Row, i: usize) -> String {
     r.get::<_, Option<String>>(i).ok().flatten().unwrap_or_default()
 }
 
-/// VRCX's history of the account `user` (every account's when none), newest first.
-fn from_vrcx(db: &Connection, user: Option<&str>) -> Vec<Seen> {
+/// VRCX's or VRCX-0's history of the account `user` (every account's when none), newest first.
+fn from_vrcx(db: &Connection, user: Option<&str>, app_name: &'static str) -> Vec<Seen> {
     let tables: Vec<String> = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%\\_avatar\\_history' ESCAPE '\\'") // i18n: not shown (SQL)
         .and_then(|mut q| q.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()))
@@ -113,10 +120,10 @@ fn from_vrcx(db: &Connection, user: Option<&str>) -> Vec<Seen> {
                 thumbnail,
                 created: row[9].clone(),
                 updated: row[10].clone(),
-                source: "VRCX".into(), // i18n: not shown (an app's name)
+                source: app_name.into(),
                 ..PublicAvatar::default()
             };
-            out.push(Seen { at: unix(&row[1]), avatar, from: "VRCX" }); // i18n: not shown (an app's name)
+            out.push(Seen { at: unix(&row[1]), avatar, from: app_name });
         }
     }
     out
@@ -173,15 +180,41 @@ fn from_vrcnext(db: &Connection, ids: &[String]) -> HashMap<String, PublicAvatar
     out
 }
 
+/// What VRCX or VRCX-0 (`app_name`) says `user` wore, with when (Home's import, batch 1214): what [`read_all`] reads.
+pub fn vrcx_all(db: &Connection, user: &str, app_name: &'static str) -> Vec<(i64, PublicAvatar)> {
+    from_vrcx(db, Some(user), app_name).into_iter().map(|s| (s.at, s.avatar)).collect()
+}
+
+/// Everything VRCNext's `avatar_tracking` knows (Home's import): what [`read_all`] completes avatars with.
+pub fn vrcnext_all(db: &Connection) -> Vec<PublicAvatar> {
+    let ids: Vec<String> = db
+        .prepare("SELECT avatar_id FROM avatar_tracking") // i18n: not shown (SQL)
+        .and_then(|mut q| q.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()))
+        .unwrap_or_default();
+    from_vrcnext(db, &ids).into_values().collect()
+}
+
 /// The avatars worn, newest first, each once: from VRCX's database `vrcx`, N4N0's record `own`, completed from VRCNext's
 /// database `vrcnext` (each optional); `user` the signed-in VRChat account, when known (VRCX's history of that account
 /// alone; else every account's on this computer).
 pub fn read(vrcx: Option<&Path>, vrcnext: Option<&Path>, own: Option<&Path>, user: Option<&str>) -> Vec<PublicAvatar> {
+    let dbs: Vec<(&'static str, &Path)> = vrcx.into_iter().map(|p| ("VRCX", p)).collect();
+    read_all(&dbs, vrcnext, own, user)
+}
+
+/// [`read`] across any number of VRCX / VRCX-0 databases (`(app_name, db_path)`), merging without duplicates.
+pub fn read_all(vrcx_dbs: &[(&'static str, &Path)], vrcnext: Option<&Path>, own: Option<&Path>, user: Option<&str>) -> Vec<PublicAvatar> {
     let mut seen: Vec<Seen> = Vec::new();
-    if let Some(db) = vrcx.and_then(crate::vrchat_accounts::open) {
-        let _ = db.busy_timeout(std::time::Duration::from_millis(500));
-        seen.extend(from_vrcx(&db, user));
+    for &(app_name, path) in vrcx_dbs {
+        if let Some(db) = crate::vrchat_accounts::open(path) {
+            seen.extend(from_vrcx(&db, user, app_name));
+        }
     }
+    finish(seen, own, |ids| vrcnext.and_then(crate::vrchat_accounts::open).map(|db| from_vrcnext(&db, ids)))
+}
+
+/// What was read, with N4N0's own record, newest first and each once, completed with `details` (VRCNext's knowledge).
+fn finish(mut seen: Vec<Seen>, own: Option<&Path>, details: impl FnOnce(&[String]) -> Option<HashMap<String, PublicAvatar>>) -> Vec<PublicAvatar> {
     if let Some(record) = own.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Record>(&b).ok()) {
         for (id, (at, name)) in record.avatars {
             if is_avatar_id(&id) {
@@ -200,10 +233,8 @@ pub fn read(vrcx: Option<&Path>, vrcnext: Option<&Path>, own: Option<&Path>, use
         let _ = s.from;
     }
     out.truncate(MOST);
-    if let Some(db) = vrcnext.and_then(crate::vrchat_accounts::open) {
-        let _ = db.busy_timeout(std::time::Duration::from_millis(500));
-        let ids: Vec<String> = out.iter().map(|a| a.id.clone()).collect();
-        let known = from_vrcnext(&db, &ids);
+    let ids: Vec<String> = out.iter().map(|a| a.id.clone()).collect();
+    if let Some(known) = details(&ids) {
         out.retain_mut(|a| match known.get(&a.id) {
             Some(k) => {
                 complete(a, k);
@@ -244,12 +275,33 @@ fn complete(a: &mut PublicAvatar, more: &PublicAvatar) {
     a.impostor |= more.impostor;
 }
 
-/// [`read`] on the person's own computer: VRCX's and VRCNext's folders where they keep them (none where the app's
-/// folders were given, a test or a harness), and N4N0's record.
+/// [`read`] on the person's own computer: VRCX-0's, VRCX's and VRCNext's folders where they keep them (none where the
+/// app's folders were given, a test or a harness), and N4N0's record.
+///
+/// A recorder imported into the account's own history (Home's "Import database", batch 1214) is read from there, never
+/// from its database again.
 pub fn read_here(user: Option<&str>) -> Vec<PublicAvatar> {
-    let vrcx = crate::vrchat_accounts::vrcx_db();
+    use crate::history_store::Source as Stored;
+    let store = user.and_then(crate::history_import::reader);
+    let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
+    let mut seen = Vec::new();
+    for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
+        let stored = match variant {
+            crate::vrchat_accounts::VrcxVariant::Vrcx0 => Stored::Vrcx0,
+            crate::vrchat_accounts::VrcxVariant::Vrcx => Stored::Vrcx,
+        };
+        if let Some(conn) = imported(stored) {
+            seen.extend(crate::history_import::avatars_worn(conn, stored).into_iter().map(|(at, avatar)| Seen { at, avatar, from: variant.name() }));
+        } else if let Some(db) = crate::vrchat_accounts::open(&path) {
+            seen.extend(from_vrcx(&db, user, variant.name()));
+        }
+    }
     let vrcnext = crate::vrchat_accounts::vrcnext_dir().map(|d| d.join("VRCNData.db"));
-    read(vrcx.as_deref(), vrcnext.as_deref(), Some(&record_path()), user)
+    let from_store = imported(Stored::Vrcnext);
+    finish(seen, Some(&record_path()), |ids| match from_store {
+        Some(conn) => Some(crate::history_import::avatar_details(conn, Stored::Vrcnext, ids)),
+        None => vrcnext.as_deref().and_then(crate::vrchat_accounts::open).map(|db| from_vrcnext(&db, ids)),
+    })
 }
 
 #[cfg(test)]
@@ -334,5 +386,31 @@ mod tests {
     fn vrcx_names_an_accounts_tables_without_its_separators() {
         assert_eq!(vrcx_prefix("usr_12ab-34cd"), "usr12ab34cd");
         assert_eq!(unix("1970-01-02T01:00:05Z"), 86400 + 3605);
+    }
+
+    #[test]
+    fn merges_vrcx0_and_vrcx_avatar_histories_without_duplicates() {
+        let dir = std::env::temp_dir().join(format!("orbiters-worn-vrcx0-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let x = vrcx(&dir);
+        let x0 = dir.join("VRCX-0.sqlite3");
+        let db = Connection::open(&x0).unwrap();
+        let mine = format!("{}_avatar_history", vrcx_prefix(ME));
+        db.execute_batch(&format!(
+            "CREATE TABLE cache_avatar (id TEXT PRIMARY KEY, added_at TEXT, author_id TEXT, author_name TEXT, created_at TEXT, description TEXT, image_url TEXT, name TEXT, release_status TEXT, thumbnail_image_url TEXT, updated_at TEXT, version INTEGER);
+             CREATE TABLE \"{mine}\" (avatar_id TEXT PRIMARY KEY, created_at TEXT, time INTEGER);"
+        ))
+        .unwrap();
+        db.execute("INSERT INTO cache_avatar VALUES (?1, '', 'usr_m', 'Maker', '', '', '', 'Paper Fox', 'public', '', '', 1)", [id(1)]).unwrap();
+        db.execute("INSERT INTO cache_avatar VALUES (?1, '', 'usr_m', 'Maker', '', '', '', 'Star Owl', 'public', '', '', 1)", [id(6)]).unwrap();
+        db.execute(&format!("INSERT INTO \"{mine}\" VALUES (?1, '2026-12-01T10:00:00Z', 0)"), [id(1)]).unwrap();
+        db.execute(&format!("INSERT INTO \"{mine}\" VALUES (?1, '2026-12-02T10:00:00Z', 0)"), [id(6)]).unwrap();
+        drop(db);
+        let worn = read_all(&[("VRCX-0", &x0), ("VRCX", &x)], None, None, Some(ME));
+        let names: Vec<&str> = worn.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Star Owl", "Paper Fox"], "deduped across VRCX-0 and VRCX, newest first");
+        assert_eq!(worn[0].source, "VRCX-0");
+        assert_eq!(worn[1].thumbnail, "https://api.vrchat.cloud/api/1/image/file_x/1/256", "completed from VRCX");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

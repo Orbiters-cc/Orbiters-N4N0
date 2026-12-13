@@ -49,20 +49,21 @@ fn unix(iso: Option<&str>) -> Option<i64> {
 
 use super::offset;
 
+/// With the offset of its own date: an event in July shows its summer time, read in December too.
 fn local(t: OffsetDateTime) -> OffsetDateTime {
-    t.to_offset(offset())
+    super::zoned(t)
 }
 
 const MONTHS: [&str; 12] = [mark("Jan"), mark("Feb"), mark("Mar"), mark("Apr"), mark("May"), mark("Jun"), mark("Jul"), mark("Aug"), mark("Sep"), mark("Oct"), mark("Nov"), mark("Dec")];
 const DAYS: [&str; 7] = [mark("Mon"), mark("Tue"), mark("Wed"), mark("Thu"), mark("Fri"), mark("Sat"), mark("Sun")];
 const DAYS_LONG: [&str; 7] = [mark("Monday"), mark("Tuesday"), mark("Wednesday"), mark("Thursday"), mark("Friday"), mark("Saturday"), mark("Sunday")];
 
-fn clock(t: OffsetDateTime) -> String {
+pub(crate) fn clock(t: OffsetDateTime) -> String {
     format!("{:02}:{:02}", t.hour(), t.minute())
 }
 
 /// "Sat 1 Nov" (and its year when it is not this one).
-fn date_short(t: OffsetDateTime, today: OffsetDateTime) -> String {
+pub(crate) fn date_short(t: OffsetDateTime, today: OffsetDateTime) -> String {
     let date = tr!("{weekday} {day} {month}", weekday = tr(DAYS[t.weekday().number_days_from_monday() as usize]), day = t.day(), month = tr(MONTHS[t.month() as usize - 1]));
     if t.year() != today.year() {
         tr!("{date} {year}", date = date, year = t.year())
@@ -208,8 +209,6 @@ pub fn category_label(id: &str) -> String {
 pub enum CoverSize {
     Card,
     Large,
-    /// A few pixels: drawn large and soft as the event's light.
-    Glow,
 }
 
 /// Where events' covers come from: Orbiters (`Picture::EventCover`), the main world's picture for events without one,
@@ -236,7 +235,7 @@ impl Covers {
             let url = world_image.filter(|u| u.starts_with("https://"))?;
             Picture::Remote { world_id: format!("event-world-{id}"), url: url.to_string(), large: size == CoverSize::Large }
         };
-        Some(if size == CoverSize::Glow { Picture::Glow(Box::new(picture)) } else { picture })
+        Some(picture)
     }
 
     pub fn card(&self, c: &Card, size: CoverSize) -> Option<Picture> {
@@ -284,55 +283,6 @@ pub fn paint_cover_at(p: &Painter, rect: Rect, radii: [f32; 4], tex: Option<&Tex
             widgets::icon(p, pos2(rect.left() + rect.width() * icon_x, rect.center().y), icons::CALENDAR_DOTS, s, theme::white(0.5 * alpha));
         }
     }
-}
-
-/// The event's light: its cover a few pixels wide (so already soft), spread around `rect` (corners `radius`) and fading
-/// out over `spread` (a ring of the picture's own colours, as the website's blurred cover behind an event).
-pub fn paint_glow(p: &Painter, rect: Rect, radius: f32, spread: egui::Vec2, tex: Option<&TextureHandle>, strength: f32) {
-    let Some(t) = tex else { return };
-    if strength <= 0.001 {
-        return;
-    }
-    let outer = rect.expand2(spread);
-    let uv = |q: Pos2| pos2((q.x - outer.left()) / outer.width(), (q.y - outer.top()) / outer.height());
-    // Three rounded outlines with the same points: the shape, halfway out, the outer edge; the light fades along them.
-    let grow = spread.x.max(spread.y);
-    let rings = [(0.0, 0.62), (0.4, 0.22), (1.0, 0.0)].map(|(k, a)| (glow_outline(rect.expand2(spread * k), radius + grow * k, 10), a * strength));
-    let mut mesh = egui::Mesh::with_texture(t.id());
-    for (points, a) in &rings {
-        for q in points {
-            mesh.vertices.push(egui::epaint::Vertex { pos: *q, uv: uv(*q), color: Color32::WHITE.gamma_multiply(*a) });
-        }
-    }
-    let n = rings[0].0.len() as u32;
-    for ring in 0..2u32 {
-        for i in 0..n {
-            let j = (i + 1) % n;
-            let (a, b, c, d) = (ring * n + i, ring * n + j, (ring + 1) * n + j, (ring + 1) * n + i);
-            mesh.indices.extend_from_slice(&[a, b, c, a, c, d]);
-        }
-    }
-    p.add(egui::Shape::mesh(mesh));
-}
-
-/// A rounded rect's outline, `per_corner` + 1 points a corner (the same count whatever its size, so outlines of
-/// several sizes pair up).
-fn glow_outline(rect: Rect, radius: f32, per_corner: usize) -> Vec<Pos2> {
-    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
-    let corners = [
-        (pos2(rect.right() - r, rect.top() + r), -std::f32::consts::FRAC_PI_2),
-        (pos2(rect.right() - r, rect.bottom() - r), 0.0),
-        (pos2(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2),
-        (pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI),
-    ];
-    let mut out = Vec::with_capacity(4 * (per_corner + 1));
-    for (c, start) in corners {
-        for k in 0..=per_corner {
-            let a = start + std::f32::consts::FRAC_PI_2 * k as f32 / per_corner as f32;
-            out.push(pos2(c.x + r * a.cos(), c.y + r * a.sin()));
-        }
-    }
-    out
 }
 
 /// A status over a cover: a countdown with a green dot, Happening now in red with a pulse, the rest quiet.
@@ -1012,9 +962,8 @@ impl Window {
         let now = now();
         let large = covers.card(&self.card, CoverSize::Large).and_then(|p| pictures.get(&ctx, &p));
         let small = covers.card(&self.card, CoverSize::Card).and_then(|p| pictures.get(&ctx, &p));
-        let glow = covers.card(&self.card, CoverSize::Glow).and_then(|p| pictures.get(&ctx, &p));
         let window = ctx.content_rect();
-        let catcher = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+        let catcher = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
         let mut acts: Vec<Act> = Vec::new();
         let mut close = false;
         let mut reopen = false;
@@ -1029,8 +978,7 @@ impl Window {
             if widgets::pressed(&ui.interact(f.rect, wid.with("surface"), Sense::click())) && closing {
                 reopen = true;
             }
-            // The event's light around the window, its cover's colours on the dimmed page.
-            paint_glow(&ui.painter().with_clip_rect(window), f.rect, f.radius, vec2(90.0, 80.0), glow.as_ref(), 0.85 * f.content * f.shape);
+            // No light of the cover's colours round it (batch 1202 round 2: a pale cover made a grey halo): the dimmed page alone.
             let p = ui.painter().clone();
             viewer::paint_surface(&p, &f);
             ui.multiply_opacity(f.shape);
@@ -1656,7 +1604,8 @@ fn note(ui: &mut Ui, id: Id, tone: Tone, text: &str, actions: &[NoteAction]) -> 
             NoteAction::Url(l, _) => tr(l).to_string(),
             NoteAction::Connect => tr("Connect on Orbiters").into(),
             NoteAction::Check => tr("Check again").into(),
-            NoteAction::SignIn => tr("Sign in").into(),
+            // The Orbiters sign-in, in the browser (b1203).
+            NoteAction::SignIn => tr(crate::pages::sign_in_words::SIGN_IN_ORBITERS).into(),
         })
         .collect();
     let bws: Vec<f32> = labels.iter().map(|l| Button::new(l).size(Size::Sm).desired_width(ui)).collect();
@@ -1748,6 +1697,12 @@ pub struct State {
     listed_at: Option<i64>,
     /// Refresh was pressed: every source is asked again.
     force: bool,
+    /// Which communities the member may create events for (Create event shows when any) (batch 1214).
+    pub create_access: super::event_create::Access,
+    /// The Create event form, open.
+    pub creator: Option<super::event_create::Creator>,
+    /// Screenshots: Create event is pressed at the next frame.
+    pub stage_create: bool,
 }
 
 /// The sources the person switched off (kept in settings).
@@ -1767,7 +1722,7 @@ impl State {
 
     /// An event's or a picture's window is open (`crate::window_rest`).
     pub fn holds(&self) -> bool {
-        self.window.is_some() || self.picture.is_some()
+        self.window.is_some() || self.picture.is_some() || super::event_create::shown(&self.creator)
     }
 
     fn busy_now(&self) -> bool {
@@ -1793,6 +1748,13 @@ impl State {
         }
         self.covers = Covers { development: false, fixture: Covers::stand_ins(sessions_dir), order: page.items.iter().map(|c| c.id.clone()).collect() };
         self.covers.order.extend(["vrchat-cal_s2", "vrchat-cal_s4", "vrcsearch-cal_s5", "vrchat-cal_s3"].map(str::to_string));
+        // A pale cover (batch 1202 round 2: the owner saw a grey shadow round the hero of a light picture): an invented
+        // grey-and-gold picture, in the temporary folder.
+        if name == "events-cover-light" {
+            if let Some(p) = light_cover() {
+                self.covers.fixture = vec![p];
+            }
+        }
         if self.covers.fixture.is_empty() {
             // No VRChat pictures here: the events' own colours.
             for c in &mut page.items {
@@ -1874,6 +1836,23 @@ impl State {
             self.next = None;
         }
     }
+}
+
+/// Screenshots: a light grey picture with a gold ring, as a pale event cover (written once to this process's stand-ins folder:
+/// several screenshot runs at once never share one file).
+fn light_cover() -> Option<Picture> {
+    let path = orbiters_core::paths::stand_ins().join("event-cover-light.png");
+    if !path.exists() {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        let img = image::RgbImage::from_fn(1280, 720, |x, y| {
+            let (dx, dy) = (x as f32 - 560.0, y as f32 - 360.0);
+            let d = (dx * dx + dy * dy).sqrt();
+            if (150.0..230.0).contains(&d) { image::Rgb([196, 160, 40]) } else { let g = (205.0 - y as f32 * 0.05) as u8; image::Rgb([g, g, g]) }
+        });
+        img.save(&path).ok()?;
+    }
+    let size = std::fs::metadata(&path).ok()?.len();
+    Some(Picture::Shot { path, size, width: 1280 })
 }
 
 /// The fixture's times, moved: the first event started 35 minutes ago, the second starts in 2 h 14 min, the others on
@@ -2006,8 +1985,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let counts = sources::counts(&state.listed);
     let now = now();
     let title = tr("Events");
+    state.create_access.see(&ctx, server);
+    let creates = state.create_access.offers(None);
+    let mut actions = Vec::new();
+    if creates {
+        actions.push(super::header::Action::new("create", tr("Create event"), icons::PLUS).primary().lead().enabled(super::event_create::may_open(&state.creator)));
+    }
+    actions.push(
+        super::header::Action::new("refresh", tr("Refresh"), icons::ARROW_CLOCKWISE)
+            .icon_only()
+            .enabled(!state.list.running())
+            .spinning(state.list.running() || state.sources.busy()),
+    );
     let header = super::header::Header {
-        caption: "Orbiters",
         title,
         sub: &if (state.list.running() || state.sources.busy()) && shown.is_empty() {
             tr("Finding what's on…").to_string()
@@ -2022,17 +2012,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         },
         busy: state.list.running() || state.sources.busy(),
         search: Some(("events-search", tr("Search events"))),
-        actions: vec![super::header::Action::new("refresh", tr("Refresh"), icons::ARROW_CLOCKWISE)
-            .icon_only()
-            .enabled(!state.list.running())
-            .spinning(state.list.running() || state.sources.busy())],
+        actions,
     };
     let placed = header.place(ui, page, cx);
     let top = placed.content_top;
 
     // The open window's card sits under it (hidden while it is out, back as it lands).
     let open_id = state.window.as_ref().map(|w| (w.id.clone(), w.card_shown()));
-    let modal = state.window.is_some() || state.picture.is_some();
+    let modal = state.window.is_some() || state.picture.is_some() || super::event_create::shown(&state.creator);
     let from = orbiters_ui::blur::next_shape(ui);
     let mut gu = ui.new_child(UiBuilder::new().max_rect(page).id_salt("events-grid"));
     let mut clicked: Option<(Listed, Rect, f32)> = None;
@@ -2094,13 +2081,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 let card_alpha = open_id.as_ref().filter(|(id, _)| *id == hero.card.id).map_or(1.0, |(_, a)| *a);
                 let cover = state.covers.card(&hero.card, CoverSize::Large).and_then(|p| pictures.get(&ctx, &p));
                 let small = state.covers.card(&hero.card, CoverSize::Card).and_then(|p| pictures.get(&ctx, &p));
-                let glow = state.covers.card(&hero.card, CoverSize::Glow).and_then(|p| pictures.get(&ctx, &p));
                 place(&mut state.cover_rects, &hero.card.id, hr);
                 let mut hu = ui.new_child(UiBuilder::new().max_rect(hr.expand(90.0)).id_salt("events-hero"));
                 hu.set_clip_rect(ui.clip_rect());
                 hu.multiply_opacity(ha * card_alpha);
                 let signed = state.signed_up.get(&hero.card.id).copied().unwrap_or(false);
-                if hero_card(&mut hu, cx, hero, hr, cover.as_ref().or(small.as_ref()), glow.as_ref(), !modal, signed, now) {
+                if hero_card(&mut hu, cx, hero, hr, cover.as_ref().or(small.as_ref()), !modal, signed, now) {
                     clicked = Some((hero.clone(), hr, 26.0));
                 }
                 ui.add_space(36.0);
@@ -2154,9 +2140,31 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         },
     );
     super::under_top(&gu, cx, "events", from, placed.band_bottom);
-    if header.show(ui, cx, &placed, Some(&mut state.query)) == Some("refresh") && state.fixture.is_none() {
-        state.fetch(&ctx, server, false);
-        state.force = true;
+    let pressed = header.show(ui, cx, &placed, Some(&mut state.query));
+    let pressed = if std::mem::take(&mut state.stage_create) && creates { Some("create") } else { pressed };
+    match pressed {
+        Some("refresh") if state.fixture.is_none() => {
+            state.fetch(&ctx, server, false);
+            state.force = true;
+            // Who may create events is read again too (a community connected or taken away since).
+            state.create_access.invalidate();
+        }
+        Some("create") if super::event_create::may_open(&state.creator) => {
+            if let Some(c) = state.create_access.communities() {
+                state.creator = Some(super::event_create::Creator::new(placed.actions[0], server, c.clone(), None));
+            }
+        }
+        _ => {}
+    }
+    if let Some(creator) = state.creator.as_mut() {
+        if creator.show(&ctx, cx) {
+            // Published: it is among the upcoming events now.
+            let published = matches!(creator.outcome(), Some(super::event_create::Outcome::Published(_)));
+            state.creator = None;
+            if published && state.fixture.is_none() {
+                state.fetch(&ctx, server, false);
+            }
+        }
     }
     match row_act {
         Some(sources::RowAct::Toggle(kind)) if state.fixture.is_none() => {
@@ -2264,7 +2272,6 @@ fn hero_card(
     l: &Listed,
     rect: Rect,
     tex: Option<&TextureHandle>,
-    glow: Option<&TextureHandle>,
     interactive: bool,
     signed: bool,
     now: i64,
@@ -2279,7 +2286,7 @@ fn hero_card(
     let landing = morph::bounce(&ctx, rect);
     let r = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.012 * press) * landing);
     let p = ui.painter().clone();
-    paint_glow(&p, r, 28.0, vec2(26.0, 30.0), glow, 0.75 + 0.25 * hover);
+    // A transparent black shadow only: a light of the cover's own colours went grey round a pale picture (batch 1202 round 2).
     paint::shadow(&p, r, 28.0, vec2(0.0, 20.0), 50.0, -10.0, theme::black(0.45));
     paint_cover_at(&p, r, [28.0; 4], tex, &c.id, 1.0 + 0.035 * ease::out_cubic(hover), 1.0, 0.8);
     // A dark side for the words, the picture free on the other.
@@ -2295,7 +2302,7 @@ fn hero_card(
         (false, true) => tr!("Happening now · {source}", source = sources::badge(l)),
         (false, false) => tr!("Next · {source}", source = sources::badge(l)),
     };
-    widgets::text(&p, pos2(x, r.top() + 36.0), Align2::LEFT_CENTER, &Txt::caps(eyebrow).color(theme::white(0.7)));
+    widgets::text(&p, pos2(x, r.top() + 36.0), Align2::LEFT_CENTER, &Txt::new(eyebrow, 13.5).weight(weight::MEDIUM).color(theme::white(0.78)));
     let g = p.layout_job({
         let mut job = Txt::new(&c.title, if r.width() < 700.0 { 28.0 } else { 36.0 })
             .weight(weight::BOLD)

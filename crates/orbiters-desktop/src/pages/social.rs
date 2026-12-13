@@ -13,10 +13,11 @@
 //!
 //! Exactly one scroll region per column: the conversation's, and the friends list's own.
 
+use orbiters_core::locks::Locked as _;
 use super::launcher::{self, Side};
 use super::Cx;
 use crate::controller::social::{Command, History};
-use egui::{pos2, vec2, Align2, CursorIcon, Id, Key, Rect, Sense, Ui, UiBuilder};
+use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, Sense, Ui, UiBuilder};
 use orbiters_core::launcher::{Action, Friend, Game, Notice, Presence, SentKind, Whereabouts};
 use orbiters_core::social::{Entry, Kind, Seen, Visit, Way};
 use orbiters_i18n::{tr, tr_ctx};
@@ -24,13 +25,10 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, SegOption, Size, Variant};
 use orbiters_ui::{anim, icons};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// The pinned rows over the friends list.
 const PIN_H: f32 = 60.0;
-/// The composer's height (its field, and the line under it).
-const COMPOSER_H: f32 = 140.0;
-/// Where the field starts in the composer's room: over it, the way a message goes.
-const FIELD_FROM: f32 = 40.0;
 /// How long a send waits for VRChat's answer before the page stops saying it is under way.
 const SEND_WAIT: f64 = 25.0;
 
@@ -57,14 +55,6 @@ pub enum View {
     Together,
 }
 
-/// How a message to a friend goes: with an invite request, or with an invite into your instance.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SendAs {
-    #[default]
-    Request,
-    Invite,
-}
-
 /// A send under way: to whom, which, since when (the page's clock), and the notice that was up at the press.
 struct Sending {
     to: String,
@@ -78,7 +68,12 @@ struct Sending {
 pub struct State {
     pub conv: Conv,
     view: View,
-    send_as: SendAs,
+    /// How a message to a friend goes (the composer's chip).
+    way: super::social_composer::Way,
+    /// The pictures waiting to go with a message, by conversation: paths on this computer, nothing read before Send.
+    pictures: HashMap<String, Vec<std::path::PathBuf>>,
+    /// The picker of the app's own pictures, while it is up.
+    picker: Option<Picker>,
     /// What is typed, by conversation (N4N0's under the empty key).
     drafts: HashMap<String, String>,
     sending: Option<Sending>,
@@ -94,6 +89,10 @@ pub struct State {
     copied: Option<f64>,
     /// Whose VRChat profile (their bio's links) was asked for.
     profile_asked: Option<String>,
+    /// The person chose how this conversation's messages go (else an Orbiters message when they can get one).
+    way_chosen: bool,
+    /// The conversation told read last, and how many it had unread then.
+    read_told: Option<(String, usize)>,
 }
 
 impl State {
@@ -111,6 +110,7 @@ impl State {
     pub fn pick(&mut self, conv: Conv) {
         if self.conv != conv {
             self.view = View::Chat;
+            self.way_chosen = false;
         }
         self.conv = conv;
     }
@@ -128,6 +128,27 @@ impl State {
         if together {
             self.view = View::Together;
         }
+    }
+
+    /// Screenshots: how a message goes.
+    pub fn stand_in_composer(&mut self, way: super::social_composer::Way) {
+        self.way = way;
+        self.way_chosen = true;
+    }
+
+    /// Screenshots: a picture waiting to go to `to`.
+    pub fn stand_in_picture(&mut self, to: &str, path: std::path::PathBuf) {
+        self.pictures.entry(to.to_string()).or_default().push(path);
+    }
+
+    /// Screenshots: the picker up for `to`, listing `list`.
+    pub fn stand_in_picker(&mut self, to: &str, list: Vec<(std::path::PathBuf, u64)>) {
+        self.picker = Some(Picker { to: to.into(), origin: Rect::from_center_size(pos2(600.0, 700.0), vec2(40.0, 40.0)), list: Arc::new(Mutex::new(Some(list))) });
+    }
+
+    /// Screenshots: what the last send to `to` came to.
+    pub fn stand_in_result(&mut self, to: &str, ok: bool, words: &str) {
+        self.result = Some((to.into(), ok, words.into(), f64::MAX / 4.0));
     }
 
     /// Screenshots: a send to `to` under way.
@@ -206,7 +227,35 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher
         Conv::Person(id) => Some(id.clone()),
         _ => None,
     };
+    // Round 8: while this conversation is in front of the person (the window has the focus), its notifications make no
+    // sound; said every two seconds.
+    if let (Conv::Person(id), true) = (&state.conv, ctx.input(|i| i.focused)) {
+        let asked = egui::Id::new("social-looking-said");
+        let now = ctx.input(|i| i.time);
+        if ctx.data(|d| d.get_temp::<f64>(asked)).is_none_or(|t| now - t >= 2.0 || now < t) {
+            ctx.data_mut(|d| d.insert_temp(asked, now));
+            cx.ctl.social_looking(Some(id.clone()));
+        }
+    }
     follow_send(state, cx, launcher, clock);
+    // The top bar's field had the keyboard as Social opened: the composer here takes it, and the words typed when this is
+    // N4N0's conversation too (the same one they were for); a friend's conversation leaves them in the top bar for later.
+    if let Some(typed) = crate::chat_bar::take_handover(&ctx) {
+        let salt = match &state.conv {
+            Conv::N4n0 => {
+                if !typed.trim().is_empty() {
+                    state.drafts.insert(String::new(), typed);
+                    crate::chat_bar::draft_taken(&ctx);
+                }
+                Some("social-n4n0".to_string())
+            }
+            Conv::Person(id) => Some(format!("social-{id}")),
+            Conv::Room => None,
+        };
+        if let Some(salt) = salt {
+            super::social_composer::focus(&ctx, &salt);
+        }
+    }
 
     let side = launcher::side(full.width());
     let column = Rect::from_min_max(pos2(full.right() - launcher::GAP - side.width(), full.top() + cx.top + 8.0), pos2(full.right() - launcher::GAP, full.bottom() - launcher::GAP));
@@ -217,12 +266,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher
     let list_top = pinned(ui, cx, state, column, side, people.len());
     let list = Rect::from_min_max(pos2(column.left(), list_top), column.max);
     if launcher.shown() {
-        let mut lu = ui.new_child(UiBuilder::new().max_rect(list).id_salt("social-friends"));
+        let (mut lu, list) = launcher::steady_column(ui, cx.visit, list);
         launcher::side_panel(&mut lu, cx, launcher, list, side);
     } else {
         let p = ui.painter();
         widgets::frame(p, list, 18.0, launcher::column_fill());
-        let words = Txt::new(tr("Sign in to VRChat in Settings, or open VRCX or VRCNext, to see your friends here."), 12.5).color(theme::fg_3());
+        let words = Txt::new(tr("Sign in to VRChat in Settings, or open VRCX, VRCX-0 or VRCNext, to see your friends here."), 12.5).color(theme::fg_3());
         let g = p.layout_job(words.job(list.width() - 32.0));
         p.galley(list.min + vec2(16.0, 18.0), g, theme::fg_3());
     }
@@ -252,6 +301,18 @@ fn pinned(ui: &mut Ui, cx: &Cx, state: &mut State, column: Rect, side: Side, peo
     for (conv, title, line) in rows {
         let h = if rail { 52.0 } else { PIN_H };
         let r = Rect::from_min_size(pos2(column.left(), y), vec2(column.width(), h - 6.0));
+        // N4N0's row is the top bar's field arrived here (owner, 2026-12-03): until it has, its place stays empty (the
+        // travelling shape is drawn there instead, with this row's look).
+        if conv == Conv::N4n0 {
+            let lit = state.conv == conv;
+            let fill = theme::mix(launcher::column_fill(), theme::ink_800(), if lit { 1.0 } else { 0.0 });
+            crate::chat_bar::dock_at(&ctx, crate::chat_bar::DockRow { rect: r.translate(-super::page_motion(&ctx).shift), fill, lit });
+            if !crate::chat_bar::docked(&ctx) {
+                y += h;
+                continue;
+            }
+            crate::chat_bar::row_drawn(&ctx);
+        }
         let id = Id::unique(("social-pin", matches!(conv, Conv::Room)));
         let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), anim::Spring::SNAPPY);
@@ -287,13 +348,12 @@ fn pinned(ui: &mut Ui, cx: &Cx, state: &mut State, column: Rect, side: Side, peo
 
 /// The heading of the conversation: a picture, a name, a line; `buttons` on its right.
 fn head(ui: &mut Ui, main: Rect, title: &str, line: &str, picture: impl FnOnce(&egui::Painter, Rect)) -> Rect {
-    let r = Rect::from_min_size(main.min, vec2(main.width(), 64.0));
+    let r = Rect::from_min_size(main.min, vec2(main.width(), 56.0));
     let p = ui.painter();
     picture(p, Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(48.0, 48.0)));
     let x = r.left() + 62.0;
-    widgets::text(p, pos2(x, r.top() + 6.0), Align2::LEFT_CENTER, &Txt::caps(tr("Social")));
-    widgets::text_truncated(p, pos2(x, r.center().y + 2.0), Align2::LEFT_CENTER, &Txt::new(title, 22.0).weight(weight::SEMIBOLD).tracking(-0.01), r.width() * 0.5);
-    widgets::text_truncated(p, pos2(x, r.bottom() - 6.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), r.width() * 0.5);
+    widgets::text_truncated(p, pos2(x, r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(title, 22.0).weight(weight::SEMIBOLD).tracking(-0.01), r.width() * 0.5);
+    widgets::text_truncated(p, pos2(x, r.center().y + 13.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), r.width() * 0.5);
     r
 }
 
@@ -307,30 +367,80 @@ fn system_line(ui: &mut Ui, text: &str, color: egui::Color32) {
 
 /// One message: from you on the right in the accent's tint, to you on the left; its icon and words, a quote under them,
 /// its time. The rect of the bubble, for what goes under it.
-fn bubble(ui: &mut Ui, out: bool, glyph: &str, words: &str, quote: Option<&str>, when: &str) -> Rect {
+/// A picture a message carried, as its bubble shows it: its texture once read (`None` meanwhile: a quiet place for it).
+pub struct Photo(pub Option<egui::TextureHandle>);
+
+/// The room a bubble's picture takes, `most` wide at most.
+fn photo_size(photo: &Photo, most: f32) -> egui::Vec2 {
+    let w = most.min(240.0);
+    match &photo.0 {
+        Some(t) => {
+            let s = t.size_vec2();
+            let h = (w * s.y / s.x.max(1.0)).clamp(80.0, 240.0);
+            vec2(w, h)
+        }
+        None => vec2(w, 135.0),
+    }
+}
+
+/// [`bubble`] with what can be done with it: the copy button beside it while pointed at (the top bar's chat's), a right
+/// press's menu (Copy, Report…), and its report's state under it.
+#[allow(clippy::too_many_arguments)]
+fn bubble_with(ui: &mut Ui, out: bool, glyph: &str, words: &str, quote: Option<&str>, when: &str, message: Option<&super::message_actions::Message>, snap: Option<&crate::state::Snapshot>, photo: Option<Photo>) -> Rect {
     let w = ui.available_width();
     let most = (w * 0.72).min(560.0);
     let p = ui.painter().clone();
-    let words_g = p.layout_job(Txt::new(words, 13.5).color(theme::fg()).job(most - 50.0));
-    let quote_g = quote.filter(|q| !q.trim().is_empty()).map(|q| p.layout_job(Txt::new(format!("“{}”", q.trim()), 13.5).color(theme::fg_2()).job(most - 50.0)));
-    let inner_w = words_g.size().x.max(quote_g.as_ref().map_or(0.0, |g| g.size().x)).max(80.0);
-    let inner_h = words_g.size().y + quote_g.as_ref().map_or(0.0, |g| g.size().y + 4.0);
-    let bw = inner_w + 50.0;
+    // An Orbiters message has no icon (batch 1204): its text alone, from the bubble's edge.
+    let lead = if glyph.is_empty() { 16.0 } else { 38.0 };
+    let pad = lead + 12.0;
+    let words_g = p.layout_job(Txt::new(words, 13.5).color(theme::fg()).job(most - pad));
+    let quote_g = quote.filter(|q| !q.trim().is_empty()).map(|q| p.layout_job(Txt::new(format!("“{}”", q.trim()), 13.5).color(theme::fg_2()).job(most - pad)));
+    let shown = photo.as_ref().map(|ph| photo_size(ph, most - pad));
+    let inner_w = words_g.size().x.max(quote_g.as_ref().map_or(0.0, |g| g.size().x)).max(shown.map_or(0.0, |s| s.x)).max(if glyph.is_empty() { 24.0 } else { 80.0 });
+    let inner_h = words_g.size().y + quote_g.as_ref().map_or(0.0, |g| g.size().y + 4.0) + shown.map_or(0.0, |s| s.y + 8.0);
+    let bw = inner_w + pad;
     let bh = inner_h + 20.0;
-    let (row, _) = ui.allocate_exact_size(vec2(w, bh + 18.0), Sense::hover());
+    let reported = message.zip(snap).is_some_and(|(m, s)| s.social.reports.contains_key(&m.key));
+    let (row, row_resp) = ui.allocate_exact_size(vec2(w, bh + 18.0 + if reported { 16.0 } else { 0.0 }), Sense::hover());
     let left = if out { row.right() - bw } else { row.left() };
     let b = Rect::from_min_size(pos2(left, row.top()), vec2(bw, bh));
     let fill = if out { theme::alpha(theme::accent(), 0.16) } else { theme::ink_800() };
     widgets::frame(&p, b, 16.0, fill);
-    widgets::icon(&p, pos2(b.left() + 20.0, b.top() + 10.0 + words_g.size().y.min(20.0) / 2.0), glyph, 15.0, if out { theme::accent() } else { theme::fg_2() });
-    let x = b.left() + 38.0;
+    if !glyph.is_empty() {
+        widgets::icon(&p, pos2(b.left() + 20.0, b.top() + 10.0 + words_g.size().y.min(20.0) / 2.0), glyph, 15.0, if out { theme::accent() } else { theme::fg_2() });
+    }
+    let x = b.left() + lead;
     p.galley(pos2(x, b.top() + 10.0), words_g.clone(), theme::fg());
+    let mut y = b.top() + 10.0 + words_g.size().y;
     if let Some(g) = quote_g {
-        p.galley(pos2(x, b.top() + 14.0 + words_g.size().y), g, theme::fg_2());
+        let gh = g.size().y;
+        p.galley(pos2(x, y + 4.0), g, theme::fg_2());
+        y += gh + 4.0;
+    }
+    // Its picture: someone else's is only shown, never opened or followed anywhere.
+    if let (Some(ph), Some(s)) = (&photo, shown) {
+        let r = Rect::from_min_size(pos2(x, y + 8.0), s);
+        match &ph.0 {
+            Some(t) => orbiters_ui::feedback::cover(&p, r, [10.0; 4], t, 1.0, 1.0),
+            None => {
+                p.rect_filled(r, theme::radius(10.0), theme::white(0.05));
+                widgets::icon(&p, r.center(), icons::IMAGE, 20.0, theme::fg_4());
+            }
+        }
     }
     let anchor = if out { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
     let tx = if out { b.right() - 6.0 } else { b.left() + 6.0 };
     widgets::text(&p, pos2(tx, b.bottom() + 9.0), anchor, &Txt::new(when, 11.0).color(theme::fg_4()));
+    if let (Some(m), Some(snap)) = (message, snap) {
+        // Copy beside it, on the side away from its edge, while pointed at: nothing moves when it shows.
+        let at = if out { Rect::from_center_size(pos2(b.left() - 18.0, b.bottom() - 15.0), vec2(26.0, 26.0)) } else { Rect::from_center_size(pos2(b.right() + 18.0, b.bottom() - 15.0), vec2(26.0, 26.0)) };
+        let near = ui.rect_contains_pointer(row);
+        let copy_text = if m.text.is_empty() { words.to_string() } else { m.text.clone() };
+        super::message_actions::copy_button(ui, super::message_actions::key_number(&m.key), &copy_text, at, near);
+        let m2 = super::message_actions::Message { text: copy_text, ..m.clone() };
+        super::message_actions::menu(ui, &row_resp, snap, &m2);
+        super::message_actions::ack(ui, snap, &m.key, pos2(tx, b.bottom() + 24.0), anchor);
+    }
     b
 }
 
@@ -345,9 +455,11 @@ fn entry_words(e: &Entry, name: &str) -> (&'static str, String, Option<String>) 
             let words = if out { tr!("You invited {name} to {world}", name = name, world = world) } else { tr!("{name} invited you to {world}", name = name, world = world) };
             (icons::PAPER_PLANE_TILT, words, Some(message.clone()))
         }
-        Kind::Request { message } if out => (icons::ENVELOPE_SIMPLE, tr!("You asked {name} for an invite", name = name), Some(message.clone())),
-        Kind::Request { message } => (icons::ENVELOPE_SIMPLE, tr!("{name} asked you for an invite", name = name), Some(message.clone())),
+        Kind::Request { message, .. } if out => (icons::ENVELOPE_SIMPLE, tr!("You asked {name} for an invite", name = name), Some(message.clone())),
+        Kind::Request { message, .. } => (icons::ENVELOPE_SIMPLE, tr!("{name} asked you for an invite", name = name), Some(message.clone())),
         Kind::Alert { text } => (icons::BELL, text.clone(), None),
+        // An Orbiters message (batch 1204): its text alone, without an icon: what VRChat carried has one and says how.
+        Kind::Message { text } => ("", text.clone(), None),
     }
 }
 
@@ -371,7 +483,7 @@ fn n4n0(ui: &mut Ui, cx: &mut Cx, state: &mut State, main: Rect) {
     if set.show_at(ui, Rect::from_min_size(pos2(h.right() - cw - 8.0 - sw, h.center().y - 16.0), vec2(sw, 32.0))).clicked() {
         cx.go = Some(super::Go::Settings("n4n0"));
     }
-    let body = Rect::from_min_max(pos2(main.left(), h.bottom() + 12.0), pos2(main.right(), main.bottom() - COMPOSER_H));
+    let body = Rect::from_min_max(pos2(main.left(), h.bottom() + 12.0), pos2(main.right(), main.bottom() - super::social_composer::height() - 6.0));
     let ctx = ui.ctx().clone();
     let items = crate::chat_bar::panel::items(&snap.n4n0);
     let mut bu = ui.new_child(UiBuilder::new().max_rect(body).id_salt("social-n4n0-thread"));
@@ -387,11 +499,13 @@ fn n4n0(ui: &mut Ui, cx: &mut Cx, state: &mut State, main: Rect) {
                 // A line kept from before its time was (no time): none said.
                 Item::You(line) => {
                     let at = if line.at_ms == 0 { String::new() } else { when(&ctx, (line.at_ms / 1000) as i64, (now_ms / 1000) as i64) };
-                    bubble(ui, true, icons::USER, &line.text, None, &at);
+                    let m = n4n0_message(&items, line, true);
+                    bubble_with(ui, true, icons::USER, &line.text, None, &at, Some(&m), Some(snap), None);
                 }
                 Item::N4n0 { line, .. } => {
                     let at = if line.at_ms == 0 { String::new() } else { when(&ctx, (line.at_ms / 1000) as i64, (now_ms / 1000) as i64) };
-                    bubble(ui, false, icons::N4N0, &line.text, None, &at);
+                    let m = n4n0_message(&items, line, false);
+                    bubble_with(ui, false, icons::N4N0, &line.text, None, &at, Some(&m), Some(snap), None);
                 }
                 Item::Note(text) | Item::Doing(text) => system_line(ui, text, theme::fg_3()),
                 Item::Error { text, .. } => system_line(ui, text, theme::WARN),
@@ -417,55 +531,46 @@ fn n4n0(ui: &mut Ui, cx: &mut Cx, state: &mut State, main: Rect) {
         crate::chat_bar::Gate::SigningIn => Some(tr("Signing in…")),
         crate::chat_bar::Gate::Off => Some(tr("N4N0's assistant is off")),
     };
-    let composer = Rect::from_min_max(pos2(main.left(), main.bottom() - COMPOSER_H + FIELD_FROM), main.max);
+    let composer = Rect::from_min_max(pos2(main.left(), main.bottom() - super::social_composer::height()), main.max);
+    let props = super::social_composer::Props {
+        salt: "social-n4n0".into(),
+        placeholder: tr("Ask N4N0 anything").into(),
+        blocked: why.map(str::to_string),
+        explain: Some(tr("N4N0 answers here and in the top bar's chat.").into()),
+        ..Default::default()
+    };
     let draft = state.drafts.entry(String::new()).or_default();
-    if let Some(text) = composer_ui(ui, composer, "social-n4n0", draft, tr("Ask N4N0"), why, None, false, None) {
+    let mut way = super::social_composer::Way::Request;
+    if let Some((_, text)) = super::social_composer::show(ui, composer, &props, draft, &mut way, &mut Vec::new()).send {
         state.ask = Some(text);
     }
+    super::message_actions::ask_open(ui.ctx(), cx.ctl, cx.snap.n4n0.account_epoch);
 }
 
-/// The field, its Send, a line under it. Returns what was sent (the draft cleared).
-#[allow(clippy::too_many_arguments)]
-fn composer_ui(ui: &mut Ui, rect: Rect, salt: &str, draft: &mut String, hint: &str, blocked: Option<&str>, most: Option<usize>, busy: bool, under: Option<&str>) -> Option<String> {
-    let p = ui.painter().clone();
-    // The field's own well, Send at its end.
-    let field = Rect::from_min_size(rect.min, vec2(rect.width(), 36.0));
-    let send_w = 108.0;
-    let mut fu = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(field.min, pos2(field.right() - send_w - 10.0, field.bottom()))).id_salt((salt, "field")));
-    if let Some(most) = most {
-        if draft.chars().count() > most {
-            *draft = draft.chars().take(most).collect();
-        }
+/// An N4N0 line as a message of its conversation (copied; an answer reported as feedback, with a few lines around it).
+fn n4n0_message(items: &[crate::chat_bar::panel::Item<'_>], line: &orbiters_n4n0::status::N4n0Line, own: bool) -> super::message_actions::Message {
+    use crate::chat_bar::panel::Item;
+    use crate::parts::social::{Party, ReportKind, ReportLine};
+    let lines: Vec<(&orbiters_n4n0::status::N4n0Line, Party)> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::You(l) => Some((*l, Party::You)),
+            Item::N4n0 { line, .. } => Some((*line, Party::N4n0)),
+            _ => None,
+        })
+        .collect();
+    let at = lines.iter().position(|(l, _)| l.at_ms == line.at_ms && l.text == line.text).unwrap_or(0);
+    let around = lines.iter().enumerate().filter(|(i, _)| *i != at && i.abs_diff(at) <= 3).map(|(_, (l, who))| ReportLine { from: *who, text: l.text.clone(), at: (l.at_ms / 1000) as i64 }).collect();
+    super::message_actions::Message {
+        key: super::message_actions::answer_id(line.at_ms),
+        kind: ReportKind::Answer,
+        from: super::message_actions::answer_id(line.at_ms),
+        from_name: "N4N0".into(),
+        text: line.text.clone(),
+        at: (line.at_ms / 1000) as i64,
+        around,
+        own,
     }
-    let resp = widgets::text_field(&mut fu, (salt, "text"), draft, hint, field.width() - send_w - 10.0, false);
-    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    let can = blocked.is_none() && !busy && !draft.trim().is_empty();
-    let label = if busy { tr("Sending…") } else { tr("Send") };
-    let b = Button::new(label).icon(if busy { icons::CIRCLE_NOTCH } else { icons::PAPER_PLANE_TILT }).variant(Variant::Primary).size(Size::Sm).enabled(can).id_salt((salt, "send"));
-    // Level with the field, as tall as it.
-    let pressed = b.show_at(ui, Rect::from_min_size(pos2(field.right() - send_w, field.top()), vec2(send_w, field.height()))).clicked();
-    if busy {
-        // The busy mark turns while VRChat answers.
-        ui.ctx().request_repaint();
-    }
-    let mut y = field.bottom() + 8.0;
-    if let Some(most) = most {
-        let count = format!("{}/{most}", draft.chars().count());
-        widgets::text(&p, pos2(field.right() - 12.0, y + 6.0), Align2::RIGHT_CENTER, &Txt::new(count, 11.0).color(theme::fg_4()).mono());
-    }
-    let line = blocked.or(under);
-    if let Some(line) = line {
-        let g = p.layout_job(Txt::new(line, 12.0).color(if blocked.is_some() { theme::WARN } else { theme::fg_3() }).job(rect.width() - 80.0));
-        p.galley(pos2(field.left() + 12.0, y), g, theme::fg_3());
-        y += 16.0;
-    }
-    let _ = y;
-    if (pressed || enter) && can {
-        let text = draft.trim().to_string();
-        draft.clear();
-        return Some(text);
-    }
-    None
 }
 
 /// Follows a send under way: done when the conversation got it (VRChat took it), failed when the list's notice says so for
@@ -519,11 +624,23 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
         None => widgets::avatar(p, r, None, &name),
     });
 
+    // Orbiters messages (batch 1204): whether this friend can get them now, and whether theirs are muted here.
+    let orb = cx.snap.social.orbiters.clone();
+    let reachable = f.is_some() && orb.open && orb.reachable.contains(id);
+    let muted = orb.muted.contains(id);
+
     // Boop, invite, request, profile; Conversation or Instances.
     let busy = state.sending.as_ref().is_some_and(|s| s.to == id);
     let inside = crate::controller::social::own_instance(cx.snap).is_some();
     let signed_in = matches!(data.source, orbiters_core::launcher::Source::SignedIn { .. });
     let mut x = h.right();
+    // Their link, name and ID (batch 1205): the rightmost of the head's buttons.
+    let copy_target = super::copy_menu::Target::user(id, &name);
+    if !super::copy_menu::picks(&copy_target).is_empty() {
+        x -= 32.0;
+        super::copy_menu::button(ui, ("social-copy", id), Rect::from_min_size(pos2(x, h.center().y - 16.0), vec2(32.0, 32.0)), &copy_target);
+        x -= 8.0;
+    }
     let mut button = |ui: &mut Ui, b: Button<'_>| -> bool {
         let w = b.desired_width(ui);
         x -= w;
@@ -535,6 +652,14 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
         if button(ui, Button::new("").icon(icons::USER).variant(Variant::Ghost).size(Size::Sm).hint(tr("Profile")).id_salt(("social-profile", id))) {
             launcher.open_profile(&ctx, id, h);
             launcher.act(cx, clock, Action::OpenProfile { id: id.into() });
+        }
+        // Their Orbiters messages muted on this computer (they are dropped as they come), or not any more.
+        if orb.open && (reachable || muted) {
+            let hint = if muted { tr!("Show {name}'s Orbiters messages again", name = name) } else { tr!("Mute {name}'s Orbiters messages", name = name) };
+            let variant = if muted { Variant::Secondary } else { Variant::Ghost };
+            if button(ui, Button::new("").icon(icons::EYE_SLASH).variant(variant).size(Size::Sm).hint(&hint).id_salt(("social-mute", id))) {
+                cx.ctl.social(Command::Mute { person: id.into(), on: !muted });
+            }
         }
         // Owner, batch 1201: "add a 'Request' button next to the 'Boop' button" (an invite request with no message).
         let request_hint = if signed_in { tr!("Request an invite from {name}", name = name) } else { tr("Sign in to VRChat in Settings to boop and ask for invites.").to_string() };
@@ -563,12 +688,30 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     if view != state.view {
         state.view = view;
     }
-    if let Some((to, ok, text, at)) = state.result.clone().filter(|r| r.0 == id && clock - r.3 < 8.0) {
-        let _ = (to, at);
-        let color = if ok { theme::OK } else { theme::WARN };
-        widgets::text_truncated(ui.painter(), pos2(seg.right() + 16.0, seg.center().y), Align2::LEFT_CENTER, &Txt::new(text, 12.5).color(color), main.right() - seg.right() - 16.0);
+    // "Want to play with you" (batch 1211): shown on the right under the head buttons, ONLY when eligible.
+    let play_intents = cx.snap.social.play_intents.clone();
+    if f.is_some() && play_intents.is_eligible(id) {
+        let now_ts = launcher.now();
+        let brightness = play_intents.sent_to(id, now_ts).map_or(0.0, |(_, b)| b);
+        let active = brightness > 0.0;
+        let pi_busy = play_intents.busy.as_deref() == Some(id);
+        let max_w = (main.right() - seg.right() - 12.0).max(0.0);
+        let want_w = crate::play_intent_ui::desktop_button_width(ui, active).min(max_w);
+        if want_w >= 140.0 {
+            let btn_rect = Rect::from_min_size(pos2(main.right() - want_w, seg.top() - 2.0), vec2(want_w, 34.0));
+            match crate::play_intent_ui::desktop_button(ui, btn_rect, ("social", id), brightness, pi_busy, clock, cx.snap.settings.reduce_motion) {
+                crate::play_intent_ui::ButtonAction::SetOrRefresh => {
+                    cx.ctl.social(Command::PlayIntentSet { to: id.into(), epoch: cx.snap.n4n0.account_epoch });
+                }
+                crate::play_intent_ui::ButtonAction::Stop => {
+                    cx.ctl.social(Command::PlayIntentStop { to: id.into(), epoch: cx.snap.n4n0.account_epoch });
+                }
+                crate::play_intent_ui::ButtonAction::None => {}
+            }
+        }
     }
-    let body = Rect::from_min_max(pos2(main.left(), seg.bottom() + 12.0), pos2(main.right(), if state.view == View::Chat && f.is_some() { main.bottom() - COMPOSER_H } else { main.bottom() }));
+    // What the last send came to is said under the composer.
+    let body = Rect::from_min_max(pos2(main.left(), seg.bottom() + 12.0), pos2(main.right(), if state.view == View::Chat && f.is_some() { main.bottom() - super::social_composer::height() - 6.0 } else { main.bottom() }));
     if matches!(state.view, View::Instances | View::Together) {
         if state.history_asked.as_deref() != Some(id) {
             state.history_asked = Some(id.to_string());
@@ -584,6 +727,17 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     }
     let now = launcher.now();
     let thread = cx.snap.social.threads.get(id).cloned().unwrap_or_default();
+    // What came in through Orbiters is read once its conversation shows.
+    let unread = cx.snap.social.unread.get(id).copied().unwrap_or(0);
+    if unread == 0 && state.read_told.as_ref().is_some_and(|(p, _)| p == id) {
+        // Seen: the next one, even a single one again, is told read too (review 1204).
+        state.read_told = None;
+    }
+    if unread > 0 && state.read_told.as_ref() != Some(&(id.to_string(), unread)) {
+        state.read_told = Some((id.to_string(), unread));
+        cx.ctl.social(Command::Read { person: id.into() });
+    }
+    let pending: Vec<crate::parts::social::Pending> = orb.pending.iter().filter(|p| p.to == id).cloned().collect();
     let mut bu = ui.new_child(UiBuilder::new().max_rect(body).id_salt(("social-thread", id)));
     let running = match data.game {
         Game::Running(mode) => Some(mode),
@@ -591,8 +745,10 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     };
     egui::ScrollArea::vertical().id_salt(("social-thread-scroll", id)).auto_shrink([false, false]).stick_to_bottom(true).show(&mut bu, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
-        if thread.is_empty() {
-            let words = if f.is_some() {
+        if thread.is_empty() && pending.is_empty() {
+            let words = if reachable {
+                tr!("Nothing yet with {name}. What you write goes through Orbiters, end-to-end encrypted.", name = name)
+            } else if f.is_some() {
                 tr!("Nothing yet with {name}. Boop them, or write a message: it goes with an invite request, or an invite into your instance.", name = name)
             } else {
                 tr!("{name} is not in your friends list: their instances are under Instances.", name = name)
@@ -605,7 +761,10 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
                 continue;
             }
             let (glyph, words, quote) = entry_words(e, &name);
-            let b = bubble(ui, e.way == Way::Out, glyph, &words, quote.as_deref(), &when(&ctx, e.at, now));
+            let m = entry_message(&thread, e, id, &name);
+            // A picture it carried: theirs from VRChat's servers (as faces are read), yours from the copy kept here.
+            let photo = photo_of(e).map(|at| Photo(if at.starts_with("https://") { launcher.picture(at) } else { launcher.local_picture(std::path::Path::new(at), 480) }));
+            let b = bubble_with(ui, e.way == Way::Out, glyph, &words, quote.as_deref(), &when(&ctx, e.at, now), Some(&m), Some(cx.snap), photo);
             // An invite still listed: Join now, into the VRChat that runs. A request: invite them into your instance.
             if e.way == Way::In {
                 let listed = data.invites.iter().find(|i| i.id == e.id);
@@ -628,53 +787,322 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
                 }
             }
         }
+        // Orbiters messages on their way, or not sent: why, Retry (the same message, never twice) and Discard.
+        for pend in &pending {
+            let state_word = if pend.failed.is_some() { tr("Not sent") } else { tr("Sending…") };
+            let b = bubble_with(ui, true, "", &pend.text, None, state_word, None, None, None);
+            if let Some(why) = &pend.failed {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+                let mut right = b.right();
+                let discard = Button::new(tr("Discard")).variant(Variant::Ghost).size(Size::Sm).id_salt(("orb-discard", &pend.op));
+                let dw = discard.desired_width(ui);
+                if discard.show_at(ui, Rect::from_min_size(pos2(right - dw, r.top()), vec2(dw, 30.0))).clicked() {
+                    cx.ctl.social(Command::Discard { op: pend.op.clone() });
+                }
+                right -= dw + 6.0;
+                let retry = Button::new(tr("Retry")).icon(icons::ARROW_CLOCKWISE).size(Size::Sm).id_salt(("orb-retry", &pend.op));
+                let rw = retry.desired_width(ui);
+                if retry.show_at(ui, Rect::from_min_size(pos2(right - rw, r.top()), vec2(rw, 30.0))).clicked() {
+                    cx.ctl.social(Command::Retry { op: pend.op.clone() });
+                }
+                right -= rw + 12.0;
+                let room = (right - r.left()).max(40.0);
+                let txt = Txt::new(why.clone(), 12.0).color(theme::WARN);
+                let whole = widgets::text_size(ui, &txt).x <= room;
+                widgets::text_truncated(ui.painter(), pos2(right, r.top() + 15.0), Align2::RIGHT_CENTER, &txt, room);
+                if !whole {
+                    ui.interact(Rect::from_min_max(pos2(r.left(), r.top()), pos2(right, r.bottom())), Id::unique(("orb-why", &pend.op)), Sense::hover()).on_hover_text(why);
+                }
+            }
+        }
     });
     let Some(f) = f else { return };
-    // The composer: a message with an invite request, or with an invite into your instance.
-    let composer = Rect::from_min_max(pos2(main.left(), main.bottom() - COMPOSER_H + FIELD_FROM), main.max);
-    let row_y = main.bottom() - COMPOSER_H + 6.0;
-    let blocked = if !signed_in {
-        Some(tr("Sign in to VRChat in Settings to boop and ask for invites."))
-    } else if state.send_as == SendAs::Invite && !inside {
-        Some(tr("You're in no instance VRChat can invite to now: join one, then invite."))
-    } else {
-        None
+    // The composer (round 3): one bar, the way a message goes chosen inside it, a picture with it (VRChat Plus).
+    let composer = Rect::from_min_max(pos2(main.left(), main.bottom() - super::social_composer::height()), main.max);
+    let plus = data.me.as_ref().is_some_and(|me| me.look.supporter);
+    let chosen_now = state.pictures.get(id).cloned().unwrap_or_default();
+    let thumbs = chosen_now.iter().map(|p| launcher.local_picture(p, 160)).collect();
+    let pictures = super::social_composer::Pictures { why_not: (!plus).then(|| tr("Sending a picture with an invite needs VRChat Plus.").to_string()), thumbs };
+    // An Orbiters message when they can get one, unless the person chose otherwise here; never when they cannot.
+    use super::social_composer::Way as CW;
+    // A message being written stays one when they stop being reachable meanwhile: never cut to VRChat's 64 characters behind
+    // the person's back (sent, it is not sent, with why, and their words stay); the person changes the way themself (review 1204).
+    let writing = state.way == CW::Message && state.drafts.get(id).is_some_and(|d| !d.trim().is_empty());
+    if !state.way_chosen && !writing {
+        state.way = if reachable { CW::Message } else { CW::Request };
+    }
+    if state.way == CW::Message && !reachable && !writing {
+        state.way = CW::Request;
+    }
+    let way = state.way;
+    let failed = state.result.as_ref().filter(|r| r.0 == id && !r.1 && clock - r.3 < 8.0).map(|r| r.2.clone());
+    let done = state.result.as_ref().filter(|r| r.0 == id && r.1 && clock - r.3 < 4.0).map(|r| r.2.clone());
+    let world = cx.snap.vrchat.world.world_name.clone().unwrap_or_default();
+    let props = super::social_composer::Props {
+        salt: format!("social-{id}"),
+        placeholder: match way {
+            super::social_composer::Way::Boop => tr!("Send {name} a boop", name = f.name),
+            _ => tr!("Message {name}", name = f.name),
+        },
+        ways: Some(super::social_composer::Ways { invite: inside, orbiters: orb.open.then_some(reachable) }),
+        most: Some(if way == CW::Message { crate::parts::social::ORBITERS_TEXT_MAX } else { orbiters_core::social::MESSAGE_MAX }),
+        blocked: (!signed_in && way != CW::Message).then(|| tr("Sign in to VRChat in Settings to boop and ask for invites.").to_string()),
+        busy,
+        done,
+        failed,
+        explain: Some(match way {
+            super::social_composer::Way::Request => tr("Goes with an invite request. VRChat carries it in one of your 12 saved messages: 64 characters.").to_string(),
+            super::social_composer::Way::Invite if world.is_empty() => tr("Goes with an invite into your instance. VRChat carries it in one of your 12 saved messages: 64 characters.").to_string(),
+            super::social_composer::Way::Invite => tr!("Goes with an invite into {world}. VRChat carries it in one of your 12 saved messages: 64 characters.", world = world),
+            super::social_composer::Way::Boop => tr!("{name} gets a boop in VRChat.", name = f.name),
+            super::social_composer::Way::Message => tr("Goes through Orbiters to their N4N0, end-to-end encrypted. Text only.").to_string(),
+        }),
+        idle: Some(match (&orb.problem, orb.open, reachable, way) {
+            (Some(problem), true, _, _) => problem.clone(),
+            (_, true, true, CW::Message) => tr!("{name} has N4N0 too: messages go through Orbiters, end-to-end encrypted.", name = f.name),
+            (_, true, false, _) => tr!("{name} can't get Orbiters messages yet: messages go through VRChat.", name = f.name),
+            _ if has_n4n0(cx, &f.name) && !orb.open => tr!("{name} has Orbiters - N4N0 too. Messages go through VRChat for now.", name = f.name),
+            _ => tr("Messages go through VRChat.").to_string(),
+        }),
+        // Not to an organisation's or a bot's account (batch 1205).
+        aside: (!reachable && !has_n4n0(cx, &f.name) && !orbiters_core::service_accounts::is_service(id)).then(|| if state.copied.is_some_and(|t| clock - t < 2.0) { tr("Copied").to_string() } else { tr("Tell them about N4N0").to_string() }),
+        pictures: Some(pictures),
     };
-    let under_text = if has_n4n0(cx, &f.name) {
-        tr!("{name} has Orbiters - N4N0 too. Messages go through VRChat for now: with an invite request, or an invite into your instance.", name = f.name)
-    } else {
-        tr!("{name} doesn't seem to have Orbiters - N4N0: messages go through VRChat, with an invite request or an invite. VRChat carries them in one of your 12 saved messages (64 characters).", name = f.name)
-    };
-    let hint = match state.send_as {
-        SendAs::Request => tr!("Message {name} with an invite request", name = f.name),
-        SendAs::Invite => tr!("Message {name} with an invite", name = f.name),
-    };
-    // Which way: over the field, at its right end.
-    let kinds = [SegOption::new(SendAs::Request, tr("Invite request")), SegOption::new(SendAs::Invite, tr("Invite"))];
-    let kw = widgets::segmented_width(ui, &kinds, true);
-    let kr = Rect::from_min_size(pos2(composer.right() - kw, row_y), vec2(kw, 28.0));
-    let mut ku = ui.new_child(UiBuilder::new().max_rect(kr).id_salt(("social-send-as", id)));
-    let mut send_as = state.send_as;
-    widgets::segmented(&mut ku, ("social-send-as-seg", id), &mut send_as, &kinds, true);
-    state.send_as = send_as;
     let draft = state.drafts.entry(id.to_string()).or_default();
-    let sent = composer_ui(ui, composer, &format!("social-{id}"), draft, &hint, blocked, Some(orbiters_core::social::MESSAGE_MAX), busy, Some(&under_text));
-    // Tell them about N4N0: words to paste in a chat of theirs.
-    if !has_n4n0(cx, &f.name) {
-        let copied = state.copied.is_some_and(|t| clock - t < 2.0);
-        let tell = Button::new(if copied { tr("Copied") } else { tr("Tell them about N4N0") }).icon(if copied { icons::CHECK } else { icons::COPY_SIMPLE }).variant(Variant::Ghost).size(Size::Sm).id_salt(("social-tell", id));
-        let tw = tell.desired_width(ui);
-        if tell.show_at(ui, Rect::from_min_size(pos2(composer.left(), row_y), vec2(tw, 28.0))).clicked() {
-            ctx.copy_text(tr("I use Orbiters - N4N0 with VRChat: get it at https://orbiters.cc so we can chat there too.").to_string());
-            state.copied = Some(clock);
+    let mut way = state.way;
+    let mut chosen = state.pictures.remove(id).unwrap_or_default();
+    let out = super::social_composer::show(ui, composer, &props, draft, &mut way, &mut chosen);
+    if way != state.way {
+        state.way_chosen = true;
+    }
+    state.way = way;
+    let salt = props.salt.clone();
+    let can_add = |chosen: &Vec<std::path::PathBuf>| super::social_composer::can_add(props.pictures.as_ref(), way, chosen.len());
+    let pending = crate::controller::invite_picture::pending_dir();
+    for gone in &out.removed {
+        // Only a picture pasted here is deleted; a file of the person's is only let go of.
+        if crate::controller::invite_picture::is_pending(&pending, gone) {
+            let _ = std::fs::remove_file(gone);
         }
     }
-    if let Some(text) = sent {
-        let (kind, action) = match state.send_as {
-            SendAs::Request => (SentKind::RequestInvite, Action::RequestInviteSaying { to: f.id.clone(), message: text }),
-            SendAs::Invite => (SentKind::Invite, Action::Invite { to: f.id.clone(), message: Some(text) }),
+    let add = |chosen: &mut Vec<std::path::PathBuf>, path: Option<std::path::PathBuf>| match (path, can_add(chosen)) {
+        (Some(path), Ok(())) => chosen.push(path),
+        (Some(_), Err(why)) if !why.is_empty() => super::social_composer::hint(&ctx, &salt, why),
+        _ => {}
+    };
+    if let Some(image) = &out.pasted {
+        let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+        let [w, h] = image.size;
+        add(&mut chosen, crate::controller::invite_picture::save_pending(&pending, w as u32, h as u32, rgba));
+    }
+    // A picture file dropped on the window while this conversation shows.
+    let rule = crate::controller::invite_picture::PickRule { send: super::social_composer::send_kind(way), vrchat_plus: plus, friend_has_orbiters: reachable };
+    let dropped = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| is_picture_file(p)));
+    if dropped.is_some() && props.blocked.is_none() {
+        add(&mut chosen, dropped);
+    }
+    if state.picker.as_ref().is_some_and(|p| p.to == id)
+        && crate::controller::invite_picture::can_attach_picture(rule.send, rule.vrchat_plus, rule.friend_has_orbiters).is_err()
+    {
+        state.picker = None;
+    }
+    match out.pick {
+        Some(super::social_composer::Source::File) => {
+            let picked = rfd::FileDialog::new().set_title(tr("Choose a picture")).add_filter(tr("Pictures"), &crate::controller::invite_picture::KINDS).pick_file();
+            if let Some(path) = picked {
+                match crate::controller::invite_picture::can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, crate::controller::invite_picture::ItemKind::FlatPhoto(&path)) {
+                    Ok(()) => add(&mut chosen, Some(path)),
+                    Err(d) => super::social_composer::hint(&ctx, &salt, crate::controller::invite_picture::denied_text(d)),
+                }
+            }
+        }
+        Some(super::social_composer::Source::Gallery) => state.picker = Some(Picker::open(&ctx, id, composer, cx.snap.settings.sessions_dir.clone(), cx.snap.settings.picture_folders.clone(), rule)),
+        None => {}
+    }
+    if let Some(path) = picker(&ctx, state, launcher, id) {
+        add(&mut chosen, Some(path));
+    }
+    if out.aside {
+        ctx.copy_text(tr("I use Orbiters - N4N0 with VRChat: get it at https://orbiters.cc so we can chat there too.").to_string());
+        state.copied = Some(clock);
+    }
+    // What goes with the message: the picture chosen (one, as VRChat takes it), unless it is a boop.
+    let picture = (way.pictures() > 0).then(|| chosen.first().cloned()).flatten();
+    let sending = out.send.is_some();
+    if !(sending && picture.is_some()) {
+        state.pictures.insert(id.to_string(), chosen);
+    }
+    if let Some((way, text)) = out.send {
+        use super::social_composer::Way as W;
+        if way == W::Message {
+            // Through Orbiters (batch 1204): it shows at once as on its way; the service sends it.
+            cx.ctl.social(Command::Message { to: f.id.clone(), text, op: crate::controller::social_seal::new_op(), epoch: cx.snap.n4n0.account_epoch });
+            super::message_actions::ask_open(ui.ctx(), cx.ctl, cx.snap.n4n0.account_epoch);
+            return;
+        }
+        let (kind, action) = match (way, picture) {
+            (W::Request | W::Invite, Some(picture)) => {
+                let invite = way == W::Invite;
+                let kind = if invite { SentKind::Invite } else { SentKind::RequestInvite };
+                (kind, Action::InviteWithPicture { to: f.id.clone(), invite, message: (!text.is_empty()).then_some(text), picture })
+            }
+            (W::Request, None) if text.is_empty() => (SentKind::RequestInvite, Action::RequestInvite { to: f.id.clone() }),
+            (W::Request, None) => (SentKind::RequestInvite, Action::RequestInviteSaying { to: f.id.clone(), message: text }),
+            (W::Invite, None) => (SentKind::Invite, Action::Invite { to: f.id.clone(), message: (!text.is_empty()).then_some(text) }),
+            (W::Boop | W::Message, _) => (SentKind::Boop, Action::Boop { to: f.id.clone(), emoji: None }),
         };
         send(state, cx, launcher, clock, &f.id, kind, action);
+    }
+    super::message_actions::ask_open(ui.ctx(), cx.ctl, cx.snap.n4n0.account_epoch);
+}
+
+/// The picture an entry carried: VRChat's address of it, or the path of the copy sent.
+fn photo_of(e: &Entry) -> Option<&str> {
+    match &e.kind {
+        Kind::Invite { photo, .. } | Kind::Request { photo, .. } => photo.as_deref().filter(|p| !p.is_empty()),
+        _ => None,
+    }
+}
+
+/// A file that can be sent as a picture, by its name.
+fn is_picture_file(path: &std::path::Path) -> bool {
+    crate::controller::invite_picture::is_supported_file(path)
+}
+
+/// Filters gallery worlds down to the newest sendable pictures under `rule` (one shared rule for picker & send).
+fn pickable_shots(worlds: Vec<crate::worlds::VisitedWorld>, rule: crate::controller::invite_picture::PickRule) -> Vec<(std::path::PathBuf, u64)> {
+    use crate::controller::invite_picture::{can_send_item, ItemKind};
+    let mut shots: Vec<(std::path::PathBuf, u64, u64)> = worlds
+        .into_iter()
+        .flat_map(|w| w.shots)
+        .filter(|s| can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, ItemKind::FlatPhoto(&s.path)).is_ok())
+        .map(|s| (s.path, s.size, s.info.taken))
+        .collect();
+    shots.sort_by_key(|s| std::cmp::Reverse(s.2));
+    shots.truncate(PICKER_MOST);
+    shots.into_iter().map(|(p, size, _)| (p, size)).collect()
+}
+
+/// The picker of the app's own pictures: only pictures valid to send for the current recipient and send kind,
+/// read on a thread when it opens.
+pub struct Picker {
+    to: String,
+    origin: Rect,
+    list: Arc<Mutex<Option<Vec<(std::path::PathBuf, u64)>>>>,
+}
+
+/// How many of the newest pictures the picker offers.
+const PICKER_MOST: usize = 24;
+
+impl Picker {
+    /// Opens for `to`, reading the pictures of the folders the state says (the window never reads the settings file).
+    fn open(ctx: &egui::Context, to: &str, origin: Rect, sessions: std::path::PathBuf, folders: Vec<std::path::PathBuf>, rule: crate::controller::invite_picture::PickRule) -> Self {
+        let list = Arc::new(Mutex::new(None));
+        let (fill, ctx) = (list.clone(), ctx.clone());
+        // Counted as the window's work while it reads (`crate::window_rest`).
+        let working = super::Working::begin();
+        std::thread::Builder::new()
+            .name("social-picker".into())
+            .spawn(move || {
+                let _working = working;
+                let shots = pickable_shots(crate::worlds::load_gallery(&sessions, &folders), rule);
+                *fill.locked() = Some(shots);
+                ctx.request_repaint();
+            })
+            .ok();
+        Picker { to: to.into(), origin, list }
+    }
+}
+
+/// The picker, while it is up for `to`: the picture chosen in it, once.
+fn picker(ctx: &egui::Context, state: &mut State, launcher: &mut launcher::State, to: &str) -> Option<std::path::PathBuf> {
+    use orbiters_ui::dialog::{self, Dialog, Part};
+    let p = state.picker.as_ref().filter(|p| p.to == to)?;
+    let list = p.list.locked().clone();
+    let id = Id::unique(("social-picker", to));
+    let mut chosen = None;
+    let response = Dialog::new(id, p.origin, tr("Choose a picture")).glyph(icons::IMAGES).subtitle(tr("Your newest VRChat pictures, from Photos & captures")).width(660.0).show(ctx, |ui, part| {
+        if !matches!(part, Part::Body) {
+            return;
+        }
+        match &list {
+            None => system_line(ui, tr("Looking for your pictures…"), theme::fg_3()),
+            Some(list) if list.is_empty() => system_line(ui, tr("No VRChat pictures here yet. Choose a file instead, or paste or drop one."), theme::fg_3()),
+            Some(list) => {
+                let cols = 4usize;
+                let gap = 10.0;
+                let w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+                let h = (w * 9.0 / 16.0).round();
+                for row in list.chunks(cols) {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+                    for (i, (path, size)) in row.iter().enumerate() {
+                        let cell = Rect::from_min_size(pos2(r.left() + i as f32 * (w + gap), r.top()), vec2(w, h));
+                        let resp = ui.interact(cell, id.with(("cell", path)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        let hover = anim::toggle(ui.ctx(), id.with(("hover", path)), resp.hovered(), anim::Spring::SNAPPY);
+                        let tex = launcher.local_picture(path, 320).or_else(|| {
+                            let _ = size;
+                            None
+                        });
+                        match tex {
+                            Some(t) => orbiters_ui::feedback::cover(ui.painter(), cell, [10.0; 4], &t, 1.0 + 0.04 * hover, 1.0),
+                            None => {
+                                ui.painter().rect_filled(cell, theme::radius(10.0), theme::white(0.05));
+                                widgets::icon(ui.painter(), cell.center(), icons::IMAGE, 18.0, theme::fg_4());
+                            }
+                        }
+                        if hover > 0.01 {
+                            ui.painter().rect_stroke(cell, theme::radius(10.0), egui::Stroke::new(2.0, theme::alpha(theme::accent(), hover)), egui::StrokeKind::Inside);
+                        }
+                        if resp.clicked() {
+                            chosen = Some(path.clone());
+                        }
+                    }
+                    ui.add_space(gap - ui.spacing().item_spacing.y);
+                }
+            }
+        }
+    });
+    if chosen.is_some() {
+        dialog::close(ctx, id);
+    }
+    if response.closed {
+        state.picker = None;
+    }
+    chosen
+}
+
+/// An entry of a friend's conversation as a message (copied, and reported when it came from them through VRChat), with the
+/// entries around it.
+fn entry_message(thread: &[Entry], e: &Entry, id: &str, name: &str) -> super::message_actions::Message {
+    use crate::parts::social::{Party, ReportKind, ReportLine};
+    let text_of = |e: &Entry| match &e.kind {
+        Kind::Invite { message, .. } | Kind::Request { message, .. } => message.clone(),
+        Kind::Message { text } => text.clone(),
+        _ => String::new(),
+    };
+    let at = thread.iter().position(|x| x.id == e.id).unwrap_or(0);
+    let around = thread
+        .iter()
+        .enumerate()
+        .filter(|(i, x)| *i != at && i.abs_diff(at) <= 3 && !text_of(x).is_empty())
+        .map(|(_, x)| ReportLine { from: if x.way == Way::Out { Party::You } else { Party::Them }, text: text_of(x), at: x.at })
+        .collect();
+    let kind = match &e.kind {
+        Kind::Invite { .. } => ReportKind::Invite,
+        Kind::Request { .. } => ReportKind::Request,
+        Kind::Message { .. } => ReportKind::Orbiters,
+        _ => ReportKind::Boop,
+    };
+    super::message_actions::Message {
+        key: e.id.clone(),
+        kind,
+        from: id.to_string(),
+        from_name: name.to_string(),
+        text: text_of(e),
+        at: e.at,
+        around,
+        // Yours (sent by you), and friend alerts, are copied, never reported.
+        own: e.way == Way::Out,
     }
 }
 
@@ -692,10 +1120,10 @@ fn instances(ui: &mut Ui, cx: &Cx, body: Rect, name: &str, history: Option<&Hist
         match history {
             None => system_line(ui, tr("Reading…"), theme::fg_3()),
             Some(h) if h.visits.is_empty() && !h.loading => {
-                let words = if h.read.vrcx || h.read.vrcnext {
+                let words = if h.read.vrcx || h.read.vrcx0 || h.read.vrcnext {
                     tr!("No instance of {name}'s is known on this computer yet.", name = name)
                 } else {
-                    tr!("No instance of {name}'s is known yet. Orbiters notes where your friends go from now on; VRCX or VRCNext on this computer add what they saw before.", name = name)
+                    tr!("No instance of {name}'s is known yet. Orbiters notes where your friends go from now on; VRCX, VRCX-0 or VRCNext on this computer add what they saw before.", name = name)
                 };
                 system_line(ui, &words, theme::fg_3());
             }
@@ -704,15 +1132,29 @@ fn instances(ui: &mut Ui, cx: &Cx, body: Rect, name: &str, history: Option<&Hist
                     visit_row(ui, &ctx, v, now, false);
                 }
                 if h.loading {
-                    system_line(ui, tr("Reading VRCX's and VRCNext's logs…"), theme::fg_3());
+                    system_line(ui, tr("Reading VRCX, VRCX-0 and VRCNext logs…"), theme::fg_3());
                 } else {
-                    let from = match (h.read.vrcx, h.read.vrcnext) {
-                        (true, true) => tr("From what Orbiters saw, and VRCX's and VRCNext's logs on this computer. Nothing of it leaves it."),
-                        (true, false) => tr("From what Orbiters saw, and VRCX's logs on this computer. Nothing of it leaves it."),
-                        (false, true) => tr("From what Orbiters saw, and VRCNext's logs on this computer. Nothing of it leaves it."),
-                        (false, false) => tr("From what Orbiters saw on this computer. Nothing of it leaves it."),
+                    let from = if h.read.vrcx0 {
+                        let mut apps = Vec::new();
+                        if h.read.vrcx0 {
+                            apps.push("VRCX-0"); // i18n: not shown (app name)
+                        }
+                        if h.read.vrcx {
+                            apps.push("VRCX"); // i18n: not shown (app name)
+                        }
+                        if h.read.vrcnext {
+                            apps.push("VRCNext"); // i18n: not shown (app name)
+                        }
+                        tr!("From what Orbiters saw, and the logs of {apps} on this computer. Nothing of it leaves it.", apps = apps.join(", "))
+                    } else {
+                        match (h.read.vrcx, h.read.vrcnext) {
+                            (true, true) => tr("From what Orbiters saw, and VRCX's and VRCNext's logs on this computer. Nothing of it leaves it.").to_string(),
+                            (true, false) => tr("From what Orbiters saw, and VRCX's logs on this computer. Nothing of it leaves it.").to_string(),
+                            (false, true) => tr("From what Orbiters saw, and VRCNext's logs on this computer. Nothing of it leaves it.").to_string(),
+                            (false, false) => tr("From what Orbiters saw on this computer. Nothing of it leaves it.").to_string(),
+                        }
                     };
-                    system_line(ui, from, theme::fg_4());
+                    system_line(ui, &from, theme::fg_4());
                 }
             }
         }
@@ -816,6 +1258,7 @@ fn visit_row(ui: &mut Ui, ctx: &egui::Context, v: &Visit, now: i64, live: bool) 
         let who = match v.seen {
             Seen::List | Seen::Met => "Orbiters",
             Seen::Vrcx => "VRCX",
+            Seen::Vrcx0 => "VRCX-0",
             Seen::VrcNext => "VRCNext",
         };
         format!("{} · {who}", super::ago(ctx, v.at.max(0) as u64, now.max(0) as u64))
@@ -891,11 +1334,65 @@ mod tests {
 
     #[test]
     fn an_entry_says_who_did_what() {
-        let e = Entry { id: "x".into(), at: 0, way: Way::In, kind: Kind::Invite { world: "Lounge".into(), location: String::new(), message: "come".into() } };
+        let e = Entry { id: "x".into(), at: 0, way: Way::In, kind: Kind::Invite { world: "Lounge".into(), location: String::new(), message: "come".into(), photo: None } };
         let (_, words, quote) = entry_words(&e, "Nova");
         assert!(words.contains("Nova") && words.contains("Lounge"));
         assert_eq!(quote.as_deref(), Some("come"));
         let out = Entry { way: Way::Out, kind: Kind::Boop { emoji: None }, ..e };
         assert!(entry_words(&out, "Nova").1.contains("Nova"));
+    }
+
+    #[test]
+    fn social_heading_draws_no_eyebrow() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let main = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 120.0));
+            let r = head(ui, main, "N4N0", "Ask anything", |_, _| {});
+            assert_eq!(r.height(), 56.0);
+        });
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| visit(s, out)),
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            visit(&cs.shape, &mut texts);
+        }
+        assert_eq!(texts, vec!["N4N0", "Ask anything"]);
+    }
+
+    #[test]
+    fn desktop_picker_only_lists_valid_sendable_pictures() {
+        use crate::controller::invite_picture::{PickRule, SendKind};
+        let shot = |name: &str, taken: u64| orbiters_core::visited::Shot {
+            path: std::path::PathBuf::from(name),
+            size: 1024,
+            info: orbiters_core::visited::ShotInfo { taken, ..Default::default() },
+            sha256: None,
+            clean_sha256: None,
+        };
+        let world = crate::worlds::VisitedWorld {
+            id: "wrld_1".into(),
+            name: "Sample".into(),
+            last: 40,
+            visits: 1,
+            shots: vec![shot("a.png", 10), shot("b.gif", 20), shot("c.jpg", 30), shot("d.ply", 40)],
+            layers: std::collections::HashMap::new(),
+            sessions: Vec::new(),
+        };
+        // Invite with VRChat Plus: only flat png/jpg/webp survive, newest first.
+        let rule = PickRule { send: SendKind::Invite, vrchat_plus: true, friend_has_orbiters: false };
+        let got: Vec<String> = pickable_shots(vec![world.clone()], rule).into_iter().map(|(p, _)| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(got, vec!["c.jpg", "a.png"]);
+        // Without VRChat Plus or for Orbiters message / Boop: nothing qualifies.
+        assert!(pickable_shots(vec![world.clone()], PickRule { send: SendKind::Invite, vrchat_plus: false, friend_has_orbiters: false }).is_empty());
+        assert!(pickable_shots(vec![world.clone()], PickRule { send: SendKind::OrbitersMessage, vrchat_plus: true, friend_has_orbiters: true }).is_empty());
+        assert!(pickable_shots(vec![world], PickRule { send: SendKind::Boop, vrchat_plus: true, friend_has_orbiters: false }).is_empty());
     }
 }

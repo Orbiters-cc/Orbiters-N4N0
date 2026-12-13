@@ -32,7 +32,7 @@ pub enum Status {
     Declined,
     Failed,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultFile {
     pub schema: u32,
@@ -43,7 +43,7 @@ pub struct ResultFile {
     #[serde(default)]
     pub installed: Vec<Installed>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Installed {
     pub asset_id: u64,
@@ -106,3 +106,133 @@ pub fn take_result(project: &Path, id: &str) -> anyhow::Result<Option<ResultFile
     }
     Ok(result)
 }
+
+/// Where a request is waited for, besides its result (batch 1202: an Update & upload stayed on "Confirm in Unity" for good).
+fn requests(project: &Path) -> std::path::PathBuf {
+    project.join("UserSettings/Orbiters/SetupRequests")
+}
+
+/// How a request stands, read from the project alone (each look reads it again): its result, the state file Toolkit writes once
+/// the person said Add, and My Avatar's own record of its installations (`Library/OrbitersMyAvatar/gallery-jobs.json`), where an
+/// update made by any route shows (the person's own Update press in Unity included).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// Not answered in Unity yet (its question not seen, or not shown yet).
+    Waiting,
+    /// Answered, or My Avatar is installing the item on that avatar: its step, and what it asks the person, if anything.
+    Working { step: Option<String>, asks: Option<String> },
+    /// The item is on the avatar at the version asked (or newer), however it got there; `version`, the one My Avatar put.
+    Reached { version: String },
+    /// Unity's answer for the request.
+    Answered(ResultFile),
+    /// The request is gone with no answer (taken back, or removed by someone).
+    Gone,
+}
+
+/// One installation of My Avatar's, as its record has it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Job {
+    asset_id: u64,
+    avatar_name: String,
+    scene_path: String,
+    version: String,
+    stage: String,
+    status: String,
+    waiting: Option<String>,
+    question_summary: Option<String>,
+    context: Option<String>,
+    /// .NET ticks (100 ns since 0001-01-01, UTC).
+    updated_at: i64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Jobs {
+    jobs: Vec<Job>,
+}
+
+/// .NET ticks of an RFC 3339 time.
+fn ticks(utc: &str) -> Option<i64> {
+    let t = time::OffsetDateTime::parse(utc, &time::format_description::well_known::Rfc3339).ok()?;
+    Some((t.unix_timestamp_nanos() / 100) as i64 + 621_355_968_000_000_000)
+}
+
+/// My Avatar's latest installation of `request`'s item on its avatar (by the avatar's name and scene, on the request's server)
+/// begun or changed since the request was made.
+fn job_for(project: &Path, request: &Request) -> Option<Job> {
+    let item = request.items.first()?;
+    let since = ticks(&request.created_utc)?;
+    let bytes = std::fs::read(project.join("Library/OrbitersMyAvatar/gallery-jobs.json")).ok()?;
+    let jobs: Jobs = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).ok()?;
+    let server = request.server.trim_end_matches('/').to_lowercase();
+    jobs.jobs
+        .into_iter()
+        .filter(|j| j.asset_id == item.asset_id && j.avatar_name == request.avatar.name && j.updated_at >= since)
+        .filter(|j| request.avatar.scene.is_empty() || j.scene_path.is_empty() || j.scene_path == request.avatar.scene)
+        // A record of another server's gallery is another asset under the same number (an older My Avatar writes none).
+        .filter(|j| j.context.as_deref().is_none_or(|c| c.split('|').next().unwrap_or("").trim_end_matches('/').to_lowercase() == server))
+        .max_by_key(|j| j.updated_at)
+}
+
+/// How `request` stands in `project` now.
+pub fn progress(project: &Path, request: &Request) -> anyhow::Result<Progress> {
+    if let Some(result) = read_result(project, &request.id)? {
+        return Ok(Progress::Answered(result));
+    }
+    let wanted = request.items.first().and_then(|i| i.version.clone());
+    let job = job_for(project, request);
+    if let Some(job) = &job {
+        let enough = wanted.as_deref().is_none_or(|w| job.version == w || crate::gallery_updates::newer(&job.version, w));
+        if job.stage == "complete" && enough {
+            return Ok(Progress::Reached { version: job.version.clone() });
+        }
+    }
+    let dir = requests(project);
+    let answered = dir.join(format!("{}.state.json", request.id)).is_file();
+    if !dir.join(format!("{}.json", request.id)).is_file() {
+        return Ok(Progress::Gone);
+    }
+    let running = job.as_ref().filter(|j| !matches!(j.stage.as_str(), "complete" | "failed" | "cancelled"));
+    Ok(match (answered, running) {
+        (_, Some(j)) => Progress::Working {
+            step: Some(if j.status.is_empty() { j.stage.clone() } else { j.status.clone() }),
+            asks: j.question_summary.clone().or_else(|| j.waiting.clone()).filter(|s| !s.trim().is_empty()),
+        },
+        (true, None) => Progress::Working { step: None, asks: None },
+        (false, None) => Progress::Waiting,
+    })
+}
+
+/// Takes `id` back while Unity has not answered it (its question never seen, or the item put in place another way): its file is
+/// removed, so Unity never asks it. False when it was answered already (Toolkit is applying it: it is left to finish).
+pub fn withdraw(project: &Path, id: &str) -> anyhow::Result<bool> {
+    if uuid::Uuid::parse_str(id)?.to_string() != id {
+        bail!("{}", tr("Invalid setup request id"));
+    }
+    let dir = requests(project);
+    if dir.join(format!("{id}.state.json")).is_file() {
+        return Ok(false);
+    }
+    match crate::disk::remove_file(dir.join(format!("{id}.json"))) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The same request asked again under a new id (a question Unity lost, as it did on 2026-12-02 when its window opened just before
+/// a script reload): the old one taken back first, unless Unity answered it meanwhile (then none: it is followed instead).
+pub fn ask_again(project: &Path, old: &Request, handoff: &crate::unity6::authority::Handoff) -> anyhow::Result<Option<Request>> {
+    if !withdraw(project, &old.id)? {
+        return Ok(None);
+    }
+    let mut again = old.clone();
+    again.id = uuid::Uuid::new_v4().to_string();
+    again.created_utc = time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?;
+    write(project, &again, handoff)?;
+    Ok(Some(again))
+}
+
+#[cfg(test)]
+mod progress_tests;

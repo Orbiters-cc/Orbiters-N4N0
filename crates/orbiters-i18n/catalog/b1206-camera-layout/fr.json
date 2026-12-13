@@ -1,0 +1,16 @@
+{
+  "World picture": "Photo du monde",
+  "People picture": "Photo de personnes",
+  "duration": "durée",
+  "Center": "Centrer",
+  "Timer of {seconds} s": "Minuteur de {seconds} s",
+  "3D pictures start as soon as you press.": "Les photos 3D commencent dès que tu appuies.",
+  "3D pictures start {seconds} s after you press: time to take your pose.": "Les photos 3D commencent {seconds} s après ton appui : le temps de prendre la pose.",
+  "Longer flies around more, and takes longer to make.": "Plus long tourne davantage autour, et prend plus de temps à créer.",
+  "Back to the timers.": "Retour aux minuteurs.",
+  "Turn the timer off, or record a 3D scene.": "Couper le minuteur, ou enregistrer une scène 3D.",
+  "These tools float above your left hand.": "Ces outils flottent au-dessus de ta main gauche.",
+  "These tools float above your right hand.": "Ces outils flottent au-dessus de ta main droite.",
+  "These tools go back over VRChat's camera.": "Ces outils retournent au-dessus de la caméra de VRChat.",
+  "Reposition needs the next N4N0 update on your avatar.": "Repositionner a besoin de la prochaine mise à jour de N4N0 sur ton avatar."
+}

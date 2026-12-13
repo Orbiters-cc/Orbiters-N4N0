@@ -42,7 +42,7 @@ fn a_line_holds_no_name_no_token_no_id_no_path_and_no_text() {
     let error = anyhow::anyhow!("{name} is not in {}", world.as_ref().unwrap()).context(format!("asking {url}"));
     let io = std::io::Error::from_raw_os_error(5);
     let io_text = std::io::Error::other(format!("{name} could not be read"));
-    let home = dirs::home_dir().unwrap().join("Documents").join("My secret project").join("notes.txt");
+    let home = orbiters_home::home_dir().unwrap().join("Documents").join("My secret project").join("notes.txt");
     let session = crate::paths::documents_root().join("Sessions").join("The Great Pug 2026-11-25").join("frames.bin");
     let lines = [
         kept!("could not invite {name}: {e:#}", name = name, e = error),
@@ -61,7 +61,7 @@ fn a_line_holds_no_name_no_token_no_id_no_path_and_no_text() {
         for never in ["Mira", "Vale", "friend", "Pug", "authcookie", "0f1e2d3c", "usr_", "apiKey", "JlE5", "OnPlayerJoined", "Behaviour", "usual place", "secret", "notes", "Documents", "Sessions", "vrchat.cloud"] {
             assert!(!line.contains(never), "{never} in {line}");
         }
-        if let Some(user) = dirs::home_dir().and_then(|h| h.file_name().map(|n| n.to_string_lossy().into_owned())) {
+        if let Some(user) = orbiters_home::home_dir().and_then(|h| h.file_name().map(|n| n.to_string_lossy().into_owned())) {
             assert!(!line.contains(&user), "{line}");
         }
     }
@@ -108,10 +108,28 @@ fn a_line_says_kinds_codes_counts_and_the_app_s_own_files() {
     assert!(odd.ends_with("Odd: TimedOut") && !odd.contains("Mira"), "{odd}");
 }
 
+/// Batch 1209: errors built of words alone, and Orbiters' typed refusals, said "an error of words alone". A [`Fault`] and
+/// those refusals now say their kind and code, and never their words (the person's name, the server's sentence).
+#[test]
+fn faults_and_orbiters_refusals_say_their_kind_never_their_words() {
+    let shown = fault("HTTP status", Some(503), "Mira Vale's server said 503");
+    assert_eq!(shown.to_string(), "Mira Vale's server said 503", "a person reads the words of before");
+    assert_eq!(kept!("{e:#}", e = shown), "controller::shares:12 HTTP status 503");
+    assert_eq!(fault_of(&shown), Some(Fault { what: "HTTP status", code: Some(503) }));
+    let wrapped = fault("no keyframe", None, "Mira's session").context("Mira's capture");
+    assert_eq!(kept!("{e:#}", e = wrapped), "controller::shares:12 no keyframe");
+    let limited: anyhow::Error = crate::shares::RateLimited { retry_after_s: 30, message: "Mira, slow down".into() }.into();
+    assert_eq!(kept!("{e:#}", e = limited), "controller::shares:12 HTTP 429 rate limited, again in 30 s");
+    let refused: anyhow::Error = crate::community::Refused { status: 403, code: Some("not_member".into()), message: "Mira is not in".into() }.into();
+    assert_eq!(kept!("{e:#}", e = refused), "controller::shares:12 HTTP 403 not member");
+    let store: anyhow::Error = crate::keystore::StoreError::Locked("Mira's keyring".into()).into();
+    assert_eq!(kept!("{e:#}", e = store), "controller::shares:12 key store: locked");
+}
+
 /// The second look, on what a mistake in a line's making would let through.
 #[test]
 fn what_looks_like_a_secret_or_a_person_s_is_taken_out() {
-    let home = dirs::home_dir().unwrap().to_string_lossy().into_owned();
+    let home = orbiters_home::home_dir().unwrap().to_string_lossy().into_owned();
     for (from, to) in [
         ("Authorization: Bearer abc.def", "Authorization: Bearer …"),
         ("token: s3cr3t and more", "token: … and more"),
@@ -246,4 +264,19 @@ fn the_macros_take_what_eprintln_takes() {
     let failed: Result<(), std::io::Error> = Err(std::io::ErrorKind::NotFound.into());
     failed.or_log("a file of a test could not be written");
     Ok::<(), std::io::Error>(()).or_log("nothing is said");
+}
+
+/// Production, 2026-12-02: Orbiters refusing the shared view's presence was logged as "an error of words alone", so nobody
+/// could tell a VRChat account that is not linked from a broken server. Its status and code are kept; its message (words for
+/// the person, which may name them) never is, nor a code that is not one of the contract's identifiers.
+#[test]
+fn orbiters_refusal_says_its_status_and_code_and_never_its_message() {
+    use crate::account::ApiError;
+    let refused = |code: Option<&str>| anyhow::Error::from(ApiError { status: 403, message: "Link Mira Vale's VRChat account".into(), code: code.map(str::to_string) });
+    let e = refused(Some("not_linked"));
+    assert_eq!(kept!("shared view presence: {e:#}", e = e), "controller::shares:12 shared view presence: HTTP 403 not linked");
+    let e = refused(None).context("the presence");
+    assert_eq!(kept!("shared view presence: {e:#}", e = e), "controller::shares:12 shared view presence: HTTP 403");
+    let e = refused(Some("Mira Vale"));
+    assert_eq!(kept!("shared view presence: {e:#}", e = e), "controller::shares:12 shared view presence: HTTP 403");
 }

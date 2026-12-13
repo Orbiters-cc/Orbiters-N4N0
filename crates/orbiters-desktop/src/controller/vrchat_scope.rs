@@ -154,11 +154,11 @@ fn blank(l: &LauncherState) -> LauncherState {
 /// waiting, not signed out (r20).
 fn follow_orbiters(st: &mut Status, grounds: Grounds) {
     match grounds {
-        Grounds::Gone if st.allowed || st.user.is_some() || st.waiting || st.busy => {
+        Grounds::Gone if st.allowed || st.user.is_some() || st.waiting || st.busy || st.qr.is_some() => {
             let known = st.user.take().or(st.known.take());
             *st = Status { revision: st.revision, known, upload: st.upload.take(), ..Status::default() };
         }
-        Grounds::Switching if st.allowed || st.user.is_some() => {
+        Grounds::Switching if st.allowed || st.user.is_some() || st.qr.is_some() => {
             let known = st.user.take().or(st.known.take());
             *st = Status { revision: st.revision, waiting: true, restoring: true, known, picture: st.picture.take(), upload: st.upload.take(), ..Status::default() };
         }
@@ -174,7 +174,7 @@ fn drop_foreign(st: &mut Status, rt: &mut Runtime, now: Option<&Stamp>) {
     }
     // What could not be removed of a session from this computer is said to whoever is at it.
     let local = st.recovery == super::vrchat_login::Recovery::RemoveSavedSession;
-    let theirs = st.user.is_some() || st.known.is_some() || st.picture.is_some() || st.upload.is_some() || !st.methods.is_empty() || (st.error.is_some() && !local);
+    let theirs = st.user.is_some() || st.known.is_some() || st.picture.is_some() || st.upload.is_some() || !st.methods.is_empty() || st.qr.is_some() || (st.error.is_some() && !local);
     if same(rt.status_for.as_ref(), now) || !(theirs || st.allowed) {
         return;
     }
@@ -443,6 +443,44 @@ impl Controller {
             *s.launcher = state;
             true
         })
+    }
+
+    /// Boops "Dismiss all" put away, back on the list it took them from (its Undo, batch 1203): only while that very list (`source`) is
+    /// on show; one there already is left as it is.
+    pub(super) fn publish_boops_back(&self, source: &Source, boops: &[orbiters_core::launcher::Boop]) -> bool {
+        self.update_if(|s| {
+            if s.launcher.source != *source {
+                return false;
+            }
+            let fresh: Vec<_> = boops.iter().filter(|b| !s.launcher.boops.iter().any(|x| x.id == b.id)).cloned().collect();
+            if fresh.is_empty() {
+                return false;
+            }
+            let mut state = (*s.launcher).clone();
+            state.boops.extend(fresh);
+            state.boops.sort_by_key(|b| std::cmp::Reverse(b.received_at));
+            *s.launcher = state;
+            true
+        })
+    }
+
+    /// Home's list sorted into its sections again, the same friends (the service accounts changed: batch 1205).
+    pub(super) fn regroup_launcher(&self) {
+        self.update_if(|s| {
+            // A list never sorted into sections (none read yet) stays as it is.
+            if s.launcher.groups.is_empty() {
+                return false;
+            }
+            let favourites: Vec<(String, String)> =
+                s.launcher.groups.iter().filter(|g| g.kind == orbiters_core::launcher::GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
+            let mut state = (*s.launcher).clone();
+            orbiters_core::launcher_feed::regroup(&mut state, &favourites);
+            let changed = state != *s.launcher;
+            if changed {
+                *s.launcher = state;
+            }
+            changed
+        });
     }
 
     /// Home's list with something taken away (a profile closed, an invite put away), or whether it is being read.

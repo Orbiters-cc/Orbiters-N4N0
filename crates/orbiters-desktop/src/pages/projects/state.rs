@@ -70,7 +70,26 @@ pub(super) struct Flow {
     pub acknowledged: bool,
     /// Update & upload of a gallery asset the avatar carries (batch 1201 F), rather than adding N4N0.
     pub update: Option<super::gallery_card::ItemUpdate>,
+    /// The request as written for Unity: followed look after look (`setup::progress`), taken back by Cancel, asked again.
+    pub sent: Option<setup::Request>,
+    /// How it stood at the last look (batch 1202: an answer that never came used to be waited for with no end).
+    pub progress: Option<setup::Progress>,
+    /// When the wait for Unity's answer began (the request written, asked again, or Unity opened for it).
+    pub since: Instant,
 }
+impl Flow {
+    /// An Update & upload that stopped before Unity was asked anything: ended, failed, saying `why` (ST12).
+    pub(super) fn stopped(project: Project, avatar: Avatar, update: super::gallery_card::ItemUpdate, why: String) -> Self {
+        let result = setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Failed, message: why, finished_utc: String::new(), installed: Vec::new() };
+        Self { project, avatar, request: None, unity_open: false, result: Some(result), packages_only: false, warning: None, acknowledged: false, update: Some(update), sent: None, progress: None, since: Instant::now() }
+    }
+
+    /// Unity is still being followed for it, or it has not been asked yet: not ended (ST11).
+    pub(super) fn in_flight(&self) -> bool {
+        self.result.is_none() && !matches!(self.progress, Some(setup::Progress::Reached { .. } | setup::Progress::Gone))
+    }
+}
+
 pub(super) enum Outcome {
     Changed(String),
     /// A project added to the list or created: its folder, and what to say.
@@ -105,8 +124,11 @@ impl PackageIcon {
 /// Packages whose icons one batch looks for.
 const ICON_BATCH: usize = 12;
 
-/// A batch of pictures asked for: the different ones with their sums, the ids whose picture was the same, the errors.
-pub(super) type ThumbBatch = (HashMap<String, (ColorImage, u64)>, Vec<String>, Vec<String>, HashMap<String, u64>);
+/// A batch of pictures asked for: the different ones with their sums, the ids whose picture was the same, the errors,
+/// the requested versions, and any newly learned `blueprint_id -> author_id` pairs.
+/// The waits before a picture that did not load is asked for again by itself; after the last, the page says it.
+pub(super) const THUMB_AGAIN: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(6), Duration::from_secs(15)];
+pub(super) type ThumbBatch = (HashMap<String, (ColorImage, u64)>, Vec<String>, Vec<String>, HashMap<String, u64>, HashMap<String, String>);
 
 pub struct State {
     pub(super) scan: Slice<Scan>,
@@ -156,10 +178,24 @@ pub struct State {
     /// serial names the fade).
     pub(super) thumb_before: HashMap<String, (TextureHandle, u64)>,
     pub(super) thumb_swaps: u64,
-    /// The pictures kept on this computer by the last window, being read ([`thumb_cache::preload`]).
-    pub(super) thumb_preload: Option<mpsc::Receiver<Vec<thumb_cache::Cached>>>,
+    /// The pictures and known authors kept on this computer by the last window, being read ([`thumb_cache::preload`]).
+    pub(super) thumb_preload: Option<mpsc::Receiver<(Vec<thumb_cache::Cached>, HashMap<String, String>)>>,
+    /// VRChat user IDs belonging to the person (signed-in session + linked accounts), lowercased.
+    pub(super) own_vrchat_ids: HashSet<String>,
+    /// Known `blueprint_id -> author_id` pairs, loaded from disk cache and filled from VRChat responses.
+    pub(super) authors: HashMap<String, String>,
+    /// Blueprint IDs already asked about for their author in the current VRChat session scope.
+    authors_asked: HashSet<String>,
+    authors_scope: Option<crate::controller::vrchat_data::Scope>,
+    authors_job: Job<(Vec<String>, Result<HashMap<String, String>, String>)>,
+    authors_retry_at: Option<Instant>,
     /// Pictures asked for (or not to ask for) in this window.
     pub(super) thumb_ids: HashSet<String>,
+    /// Pictures that did not load: how many times, and when each is asked for again by itself (a passing network failure
+    /// is never shown to the person before [`THUMB_AGAIN`] ran out).
+    pub(super) thumb_retry: HashMap<String, (usize, Instant)>,
+    /// The pictures the running `thumb_job` asks for.
+    thumb_asking: Vec<String>,
     pub(super) thumb_versions: Arc<Mutex<HashMap<String, u64>>>,
     thumb_preload_waited: bool,
     /// The preload was started.
@@ -205,7 +241,7 @@ pub struct State {
     /// A project added or created, opened once the scan lists it.
     pub(super) reveal: Option<PathBuf>,
     pub(super) flow: Option<Flow>,
-    pub(super) result_job: Job<Result<Option<setup::ResultFile>, String>>,
+    pub(super) result_job: Job<Result<(String, setup::Progress), String>>,
     pub(super) ack_job: Job<Result<(), String>>,
     pub(super) result_at: Option<Instant>,
     pub(super) action: Job<Result<Outcome, String>>,
@@ -216,7 +252,7 @@ pub struct State {
     pub(super) storage_watch: crate::pages::Watch<PathBuf, super::storage_card::Seen>,
     pub(super) storage_health: Option<(PathBuf, orbiters_projects::storage::Health)>,
     pub(super) storage: super::storage_card::Storage,
-    /// Screenshots: a real run's Repair storage was pressed.
+    /// Screenshots: a real run's Move to <disk> (the Library's move) was pressed.
     pub(super) stage_repair_started: bool,
     pub(super) error: Option<String>,
     /// Open in Unity: what it came to, and the editor being installed (`opening`).
@@ -238,6 +274,10 @@ pub struct State {
     pub(super) copy_cancel: Arc<AtomicBool>,
     pub(super) copy_progress: templates::SharedProgress,
     pub(super) preselected: Option<String>,
+    /// The add dialog asked for from the camera's "Add N4N0 to my avatar" (batch 1209), with the avatar worn then: only that one is
+    /// selected for the person (when a listed project holds it), never the list's first, so that with no match they choose. Until the
+    /// dialog closes.
+    pub(super) asked_add: Option<Option<String>>,
     /// Screenshots: a scan, the packages' reading or an action shown as running.
     pub(super) fixture_scanning: bool,
     pub(super) fixture_view_loading: bool,
@@ -294,6 +334,8 @@ pub struct State {
     pub(super) scroll_gallery: Option<f32>,
     /// The member's avatars and worlds whose pictures can be changed on VRChat from their thumbnails.
     pub(super) vrchat_pictures: super::vrchat_picture::Pictures,
+    /// Open avatar thumbnail photoshoot studio modal (batch or attached Unity worker).
+    pub(super) photoshoot: super::photoshoot::Photoshoot,
     /// The selected project's package updates (for releases and with pre-releases) and the check running.
     pub(super) updates: Option<(PathBuf, updates::Check)>,
     /// Orbiters' own listings asked again (every minute while a project is shown, and at once when Orbiters' event stream says
@@ -308,8 +350,18 @@ pub struct State {
     pub(super) gallery_checked: Option<(PathBuf, Instant)>,
     /// The asset (avatar, asset) whose release notes are shown whole.
     pub(super) gallery_unfolded: Option<(String, u64)>,
+    /// Every listed project's avatar asset updates (batch 1213: the cards' Update), the look for them, and when it was taken.
+    pub(super) asset_looks: HashMap<PathBuf, super::gallery_card::Look>,
+    pub(super) asset_looks_job: Job<Vec<super::gallery_card::Look>>,
+    pub(super) asset_looks_checked: Option<Instant>,
+    /// Whether each avatar of the shown project carries N4N0 (batch 1203), the look reading it, and when it was taken.
+    pub(super) n4n0_on: Option<(PathBuf, HashMap<String, orbiters_projects::gallery_updates::N4n0On>)>,
+    pub(super) n4n0_job: Job<(PathBuf, HashMap<String, orbiters_projects::gallery_updates::N4n0On>)>,
+    pub(super) n4n0_checked: Option<(PathBuf, Instant)>,
     /// Update & upload under way, before its flow exists.
     pub(super) pending_update: Option<super::gallery_card::ItemUpdate>,
+    /// Its project and avatar, so that a failure before the flow exists still has one to say it (ST12).
+    pub(super) pending_update_for: Option<(Project, Avatar)>,
     pub(super) updates_job: Job<(PathBuf, Result<updates::Check, String>)>,
     /// The repositories last downloaded again for the update check (once a window, then every half hour).
     pub(super) repos_checked: Option<Instant>,
@@ -396,8 +448,16 @@ impl Default for State {
             thumb_swaps: 0,
             // Read at the window's start, so that the page's first visit shows them; never in unit tests.
             thumb_preload: None,
+            own_vrchat_ids: HashSet::new(),
+            authors: HashMap::new(),
+            authors_asked: HashSet::new(),
+            authors_scope: None,
+            authors_job: Job::default(),
+            authors_retry_at: None,
             thumb_warmed: false,
             thumb_ids: HashSet::new(),
+            thumb_retry: HashMap::new(),
+            thumb_asking: Vec::new(),
             thumb_versions: Arc::default(),
             thumb_preload_waited: false,
             thumb_fresh: HashSet::new(),
@@ -453,6 +513,7 @@ impl Default for State {
             copy_cancel: Arc::new(AtomicBool::new(false)),
             copy_progress: Arc::new(Mutex::default()),
             preselected: None,
+            asked_add: None,
             fixture_scanning: false,
             fixture_view_loading: false,
             fixture_action: None,
@@ -488,6 +549,7 @@ impl Default for State {
             fixture_uploads: vec![],
             scroll_gallery: None,
             vrchat_pictures: Default::default(),
+            photoshoot: Default::default(),
             updates: None,
             ours_checked: None,
             ours_job: Job::default(),
@@ -496,7 +558,14 @@ impl Default for State {
             gallery_job: Job::default(),
             gallery_checked: None,
             gallery_unfolded: None,
+            asset_looks: HashMap::new(),
+            asset_looks_job: Job::default(),
+            asset_looks_checked: None,
+            n4n0_on: None,
+            n4n0_job: Job::default(),
+            n4n0_checked: None,
             pending_update: None,
+            pending_update_for: None,
             updates_job: Job::default(),
             repos_checked: None,
             view_quiet: false,
@@ -530,6 +599,7 @@ impl Drop for State {
         self.cancel.store(true, Ordering::Relaxed);
         self.copy_cancel.store(true, Ordering::Relaxed);
         self.size_cancel.store(true, Ordering::Relaxed);
+        self.photoshoot.close_now();
         if let Some(run) = &self.u6.run {
             run.cancel.store(true, Ordering::Relaxed);
         }
@@ -556,9 +626,15 @@ impl State {
         self.busy_now()
     }
 
+    /// The thumbnail studio has something unsaved or being saved: it stays, pointing at its Save and Discard, and the window
+    /// must not close or quit (ST04). Returns whether it refused.
+    pub fn studio_refuses_leave(&mut self, ctx: &egui::Context) -> bool {
+        self.photoshoot.refuse_leave(ctx)
+    }
+
     /// A dialog of the page is open (`crate::window_rest`).
     pub fn holds(&self) -> bool {
-        self.modal.is_some()
+        self.modal.is_some() || self.photoshoot.is_open()
     }
 
     fn busy_now(&self) -> bool {
@@ -797,6 +873,10 @@ impl State {
             self.refresh(ctx, false);
         }
         self.poll_thumbs(ctx);
+        if !self.fixture {
+            self.own_vrchat_ids = Self::own_vrchat_accounts(cx.snap);
+            self.poll_authors(ctx, cx);
+        }
         self.poll_unity6(ctx, cx);
         self.poll_listings(ctx, cx);
         let environment = crate::controller::vrchat_data::Scope::of(cx.snap);
@@ -879,6 +959,8 @@ impl State {
             self.busy_package = None;
             self.repo_adding = None;
             let change = self.last_change.take();
+            // Whatever it ended in, the update being prepared is no longer (ST11: never a project left waiting on it).
+            let update_for = self.pending_update_for.take();
             if result.is_ok() {
                 self.missing = None;
             }
@@ -932,6 +1014,17 @@ impl State {
                 }
                 Ok(Outcome::Picked(Some(p))) => self.new_location = p.display().to_string(),
                 Ok(Outcome::Picked(None)) => {}
+                Err(e) if self.pending_update.is_some() && update_for.is_some() => {
+                    // Update & upload stopped before Unity was asked (a package change refused, its request not written):
+                    // its own ended flow says why, on the card and in the dialog, with Try again (ST12). Nothing was sent.
+                    let (Some(item), Some((project, avatar))) = (self.pending_update.take(), update_for) else { unreachable!() };
+                    // Packages no repository lists: the card still offers to add the repositories that have them.
+                    self.missing = super::missing_card::Card::from_error(&e, change.or_else(|| Some((project.path.clone(), vpm::Change::Resolve))));
+                    self.pending = None;
+                    self.flow = Some(Flow::stopped(project, avatar, item, e));
+                    self.load_view(ctx, false);
+                    self.refresh(ctx, false);
+                }
                 Err(e) => {
                     // Packages no repository lists: the card offers to add the repositories that have them.
                     self.missing = super::missing_card::Card::from_error(&e, change.or_else(|| self.selected.clone().map(|p| (p, vpm::Change::Resolve))));
@@ -956,6 +1049,7 @@ impl State {
             let ids = self.pending_thumbnails();
             if !ids.is_empty() {
                 self.thumb_ids.extend(ids.iter().cloned());
+                self.thumb_asking = ids.clone();
                 let backend = cx.ctl.clone();
                 let scope = crate::controller::vrchat_data::Scope::of(cx.snap);
                 // A world's own picture (My World's thumbnail) is read here; the others are asked for.
@@ -975,6 +1069,7 @@ impl State {
                     use crate::controller::vrchat_data::{Request, Response};
                     let mut images = HashMap::new();
                     let mut errors = Vec::new();
+                    let mut authors = HashMap::new();
                     for (id, file) in &local {
                         if let Some(i) = image::open(file).ok().map(|i| i.thumbnail(640, 480).to_rgba8()) {
                             images.insert(id.clone(), ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i));
@@ -985,13 +1080,15 @@ impl State {
                     let requests =
                         [(!avatars.is_empty()).then_some(Request::Avatars { ids: avatars }), (!worlds.is_empty()).then_some(Request::Worlds { ids: worlds })];
                     for request in requests.into_iter().flatten() {
-                        if let Response::Avatars { pictures, errors: failures } = backend.vrchat_data(scope.clone(), request)? {
+                        if let Response::Avatars { pictures, errors: failures, authors: got_authors } = backend.vrchat_data(scope.clone(), request)? {
                             errors.extend(failures);
+                            authors.extend(got_authors);
                             for (id, p) in pictures {
                                 images.insert(id, ColorImage::from_rgba_unmultiplied([p.width as usize, p.height as usize], &p.rgba));
                             }
                         }
                     }
+                    thumb_cache::save_authors(&authors);
                     // Hold through disk writes: an upload cannot be overwritten by an older response.
                     let current = versions.locked();
                     let mut same = Vec::new();
@@ -1011,7 +1108,7 @@ impl State {
                             Some((id, (image, sum)))
                         })
                         .collect();
-                    Ok((images, same, errors, requested_versions))
+                    Ok((images, same, errors, requested_versions, authors))
                 });
             }
         }
@@ -1019,27 +1116,49 @@ impl State {
             ctx.request_repaint(); // Publish this batch before requesting the next one.
             match result {
                 Ok(batch) => self.apply_thumb_batch(ctx, batch),
-                Err(e) => self.error = Some(e),
+                // The whole ask failed (the service did not answer): each of its pictures is asked for again by itself.
+                Err(e) => {
+                    let failed = std::mem::take(&mut self.thumb_asking).into_iter().map(|id| (id, e.clone())).collect();
+                    self.thumbs_failed(ctx, failed);
+                }
             }
         }
-        if !self.fixture && matches!(self.modal, Some(Modal::Setup)) && self.flow.as_ref().is_some_and(|f| f.request.is_some() && f.result.is_none()) {
+        // The request followed until it ends one way or another (batch 1202): Unity's answer, My Avatar's work on it, or the item on
+        // the avatar by any route (the person's own Update press in Unity included).
+        let followed = |f: &Flow| f.sent.is_some() && f.result.is_none() && !matches!(f.progress, Some(setup::Progress::Reached { .. } | setup::Progress::Gone));
+        // An asset update is also followed with its dialog closed (batch 1213): its project card shows how it goes.
+        if !self.fixture && (matches!(self.modal, Some(Modal::Setup)) || self.flow.as_ref().is_some_and(|f| f.update.is_some())) && self.flow.as_ref().is_some_and(followed) {
             ctx.request_repaint_after(Duration::from_secs(1));
             if !self.result_job.running() && self.result_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 let f = self.flow.as_ref().unwrap();
-                let path = f.project.path.clone();
-                let id = f.request.clone().unwrap();
+                let (path, sent) = (f.project.path.clone(), f.sent.clone().unwrap());
                 self.result_at = Some(Instant::now());
-                self.result_job = Job::spawn(ctx, move || setup::read_result(&path, &id).map_err(|e| e.to_string()));
+                self.result_job = Job::spawn(ctx, move || {
+                    let now = setup::progress(&path, &sent).map_err(|e| e.to_string())?;
+                    // On the avatar another way: the question is taken back, so that Unity never asks it later.
+                    if matches!(now, setup::Progress::Reached { .. }) {
+                        let _ = setup::withdraw(&path, &sent.id);
+                    }
+                    Ok((sent.id, now))
+                });
             }
         }
         if let Some(result) = self.result_job.take() {
             match result {
-                Ok(Some(result)) => {
-                    if let Some(f) = &mut self.flow {
-                        f.result = Some(result);
+                // (A look at a request asked again since is not this one's.)
+                Ok((id, now)) => {
+                    if let Some(f) = self.flow.as_mut().filter(|f| f.sent.as_ref().is_some_and(|s| s.id == id)) {
+                        // An asset update that ended is asked about again, so its card and panel drop the offer it answered.
+                        if f.update.is_some() && matches!(now, setup::Progress::Answered(_) | setup::Progress::Reached { .. }) {
+                            self.gallery_checked = None;
+                            self.asset_looks_checked = None;
+                        }
+                        match now {
+                            setup::Progress::Answered(result) => f.result = Some(result),
+                            now => f.progress = Some(now),
+                        }
                     }
                 }
-                Ok(None) => {}
                 Err(e) => self.error = Some(e),
             }
         }
@@ -1049,7 +1168,13 @@ impl State {
         self.poll_panel(ctx, cx);
     }
     fn apply_thumb_batch(&mut self, ctx: &egui::Context, batch: ThumbBatch) {
-        let (images, same, errors, requested_versions) = batch;
+        let (images, same, errors, requested_versions, authors) = batch;
+        let asked = std::mem::take(&mut self.thumb_asking);
+        let came: HashSet<String> = images.keys().cloned().collect();
+        self.authors.extend(authors);
+        for id in images.keys().chain(&same) {
+            self.thumb_retry.remove(id);
+        }
         let current = self.thumb_versions.locked().clone();
         self.thumb_fresh.extend(same.into_iter().filter(|id| current.get(id) == requested_versions.get(id)));
         for (id, (image, sum)) in images {
@@ -1059,10 +1184,40 @@ impl State {
             self.thumb_fresh.insert(id.clone());
             self.set_thumb(ctx, id, image, sum);
         }
-        if !errors.is_empty() {
+        // Each failure is its picture's ("<id>: <why>"); one that names none stands for all that were asked for.
+        let mut failed: Vec<(String, String)> = Vec::new();
+        for e in errors {
+            match e.split_once(": ").filter(|(id, _)| asked.iter().any(|a| a == id)) {
+                Some((id, why)) => failed.push((id.to_string(), why.to_string())),
+                None => failed.extend(asked.iter().filter(|id| !came.contains(*id)).map(|id| (id.clone(), e.clone()))),
+            }
+        }
+        failed.dedup_by(|a, b| a.0 == b.0);
+        self.thumbs_failed(ctx, failed);
+    }
+    /// Pictures that did not load (`id`, why): each asked for again by itself after a growing wait, the reason only in the
+    /// log; said, without it, once the last try failed too. Refresh starts them over.
+    pub(super) fn thumbs_failed(&mut self, ctx: &egui::Context, failed: Vec<(String, String)>) {
+        let mut given_up = 0u64;
+        for (id, why) in failed {
+            let tries = self.thumb_retry.get(&id).map_or(0, |t| t.0);
+            orbiters_core::log_warn!("projects: the picture of {id} did not load (try {}): {why}", tries + 1);
+            match THUMB_AGAIN.get(tries) {
+                Some(wait) => {
+                    self.thumb_retry.insert(id.clone(), (tries + 1, Instant::now() + *wait));
+                    self.thumb_ids.remove(&id);
+                    ctx.request_repaint_after(*wait);
+                }
+                None => {
+                    self.thumb_retry.remove(&id);
+                    given_up += 1;
+                }
+            }
+        }
+        if given_up > 0 {
             self.error = Some(orbiters_i18n::fill(
-                &tr_n("{count} avatar picture could not load: {reason}. Refresh to retry.", "{count} avatar pictures could not load: {reason}. Refresh to retry.", errors.len() as u64),
-                &[("reason", &errors[0])],
+                &tr_n("{count} avatar picture could not load. Refresh to try again.", "{count} avatar pictures could not load. Refresh to try again.", given_up),
+                &[("count", &given_up)],
             ));
         }
     }
@@ -1075,7 +1230,7 @@ impl State {
             .projects
             .iter()
             .flat_map(|p| p.avatars.iter().chain(&p.worlds).map(|a| &a.id))
-            .filter(|id| !self.thumb_ids.contains(*id) && seen.insert(*id))
+            .filter(|id| !self.thumb_ids.contains(*id) && self.thumb_retry.get(*id).is_none_or(|(_, at)| *at <= Instant::now()) && seen.insert(*id))
             .take(8)
             .cloned()
             .collect()
@@ -1121,9 +1276,12 @@ impl State {
                 rx.try_recv()
             };
             match kept {
-                Ok(kept) => {
+                Ok((kept, authors)) => {
                     self.thumb_preload = None;
                     if !self.fixture {
+                        for (id, author) in authors {
+                            self.authors.entry(id).or_insert(author);
+                        }
                         for c in kept {
                             if c.fresh {
                                 self.thumb_fresh.insert(c.id.clone());
@@ -1143,6 +1301,125 @@ impl State {
             }
         }
         self.thumb_before.retain(|id, (_, serial)| Self::thumb_swap(ctx, id, *serial) < 1.0);
+    }
+
+    /// Collects every VRChat account ID known to belong to this user (signed-in VRChat session, remembered sign-in,
+    /// linked accounts on Orbiters, and the launcher's active account), lowercased for comparison.
+    pub(super) fn own_vrchat_accounts(snap: &crate::state::Snapshot) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let mut push = |id: &str| {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() {
+                out.insert(trimmed.to_ascii_lowercase());
+            }
+        };
+        if let Some(u) = &snap.vrchat_login.user {
+            push(&u.id);
+        }
+        if let Some(u) = &snap.vrchat_login.known {
+            push(&u.id);
+        }
+        for a in &snap.vrchat_link.accounts {
+            push(&a.vrchat_id);
+        }
+        if let Some(s) = &snap.vrchat_link.session {
+            push(s);
+        }
+        match &snap.launcher.source {
+            orbiters_core::launcher::Source::SignedIn { user_id, .. } => push(user_id),
+            orbiters_core::launcher::Source::Database { following: true, account, .. } => push(account),
+            _ => {}
+        }
+        out
+    }
+
+    /// Whether `id` (an avatar or world blueprint) is known to be authored by one of the user's own VRChat accounts.
+    pub(super) fn is_owned(&self, id: &str) -> bool {
+        self.vrchat_pictures.is_owned(id)
+            || self.authors.get(id).is_some_and(|author| self.own_vrchat_ids.contains(&author.to_ascii_lowercase()))
+    }
+
+    /// Orders `items` with those authored by one of the user's own VRChat accounts first, then the rest,
+    /// preserving the exact previous relative order inside each group.
+    pub(super) fn order_owned<'a, T>(&self, items: impl IntoIterator<Item = &'a T>, id_of: impl Fn(&T) -> &str) -> Vec<&'a T> {
+        let mut mine = Vec::new();
+        let mut rest = Vec::new();
+        for item in items {
+            if self.is_owned(id_of(item)) {
+                mine.push(item);
+            } else {
+                rest.push(item);
+            }
+        }
+        mine.extend(rest);
+        mine
+    }
+
+    /// Backfills missing blueprint authors once per VRChat session for projects that hold more than one avatar or world
+    /// (so already-cached thumbnails can still put the user's own items first without per-paint requests).
+    fn poll_authors(&mut self, ctx: &egui::Context, cx: &Cx) {
+        use crate::controller::vrchat_data::{Request, Response, Scope, OWNED_BATCH};
+        let scope = Scope::of(cx.snap);
+        if self.authors_scope.as_ref() != Some(&scope) {
+            self.authors_scope = Some(scope.clone());
+            self.authors_asked.clear();
+            self.authors_job = Job::default();
+            self.authors_retry_at = None;
+        }
+        if let Some((ids, result)) = self.authors_job.take() {
+            match result {
+                Ok(found) => {
+                    self.authors.extend(found);
+                }
+                Err(_) => {
+                    for id in ids {
+                        self.authors_asked.remove(&id);
+                    }
+                    self.authors_retry_at = Some(Instant::now() + Duration::from_secs(60));
+                }
+            }
+        }
+        if !self.started
+            || self.thumb_preload.is_some()
+            || self.authors_job.running()
+            || !scope.signed_in()
+            || self.authors_retry_at.is_some_and(|t| Instant::now() < t)
+        {
+            return;
+        }
+        let mut ids = Vec::new();
+        for project in &self.scan.projects {
+            if project.avatars.len() + project.worlds.len() <= 1 {
+                continue;
+            }
+            for item in project.worlds.iter().chain(&project.avatars) {
+                if ids.len() >= OWNED_BATCH {
+                    break;
+                }
+                if !self.authors.contains_key(&item.id) && !self.authors_asked.contains(&item.id) && !ids.contains(&item.id) {
+                    ids.push(item.id.clone());
+                }
+            }
+            if ids.len() >= OWNED_BATCH {
+                break;
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        self.authors_asked.extend(ids.iter().cloned());
+        let backend = cx.ctl.clone();
+        self.authors_job = Job::spawn(ctx, move || {
+            let result = match backend.vrchat_data(scope, Request::Authors { ids: ids.clone() }) {
+                Ok(Response::Authors(authors)) => {
+                    thumb_cache::save_authors(&authors);
+                    Ok(authors)
+                }
+                Ok(_) => Err(tr("Unexpected answer.").to_string()),
+                Err(e) => Err(e),
+            };
+            (ids, result)
+        });
     }
     /// The panel's own jobs: projects' sizes, the Blender links, the worlds' captures and pictures, files picked to
     /// add to a world, and the Duplicate dialog's check.
@@ -1384,6 +1661,7 @@ impl State {
         self.open_modal(ctx, Modal::Setup, origin);
         self.flow = None;
         self.pending_update = None;
+        self.pending_update_for = None;
         self.pending = Some((project.name.clone(), avatar.name.clone(), nano));
         self.task(ctx, if nano { tr("Installing My Avatar and preparing N4N0…") } else { tr("Installing My Avatar…") }, move || {
             // It ends in an upload of the avatar: leave for that first, from the project as it is now.
@@ -1393,16 +1671,33 @@ impl State {
             if !nano {
                 leave.still(&project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
             }
-            let request = if nano {
+            let sent = if nano {
                 let r = setup::request(avatar.clone(), server.n4n0_gallery_asset_id().unwrap(), server.api(), env!("ORBITERS_VERSION"))?;
                 setup::write(&project.path, &r, &leave)?;
-                Some(r.id)
+                Some(r)
             } else {
                 None
             };
             let unity_open = orbiters_projects::unity_open(&project.path);
-            Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning, update: None }))
+            let request = sent.as_ref().map(|r| r.id.clone());
+            Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning, update: None, sent, progress: None, since: Instant::now() }))
         });
+    }
+    /// The camera's "Add N4N0 to my avatar" (batch 1209, [`crate::backend::add_n4n0_page`]): the add dialog open, the avatar worn selected when a
+    /// listed project holds it (one press of Add N4N0 then adds it), else nothing selected and the person picks the avatar. While the
+    /// projects are still being read the dialog shows them coming, and the avatar worn is selected as soon as it is among them. A setup
+    /// under way shows its steps instead.
+    pub fn ask_add_n4n0(&mut self, ctx: &egui::Context, worn: Option<String>) {
+        self.ensure(ctx);
+        self.modal_fill = orbiters_ui::theme::surface();
+        if self.running() {
+            self.open_modal(ctx, Modal::Setup, Rect::NOTHING);
+            return;
+        }
+        let worn = worn.filter(|id| !id.is_empty());
+        self.preselected = worn.clone().filter(|id| !self.copies(id).is_empty());
+        self.asked_add = Some(worn);
+        self.open_modal(ctx, Modal::Avatars, Rect::NOTHING);
     }
     /// The registered projects' copies of the avatar `id`, with their projects.
     pub(super) fn copies(&self, id: &str) -> Vec<(Project, Avatar)> {
@@ -1634,6 +1929,9 @@ impl State {
             warning: None,
             acknowledged: true,
             update: None,
+            sent: None,
+            progress: None,
+            since: Instant::now(),
         };
         let now = discovery::now();
         let commit = |short: &str, author: &str, ago: u64, subject: &str, body: &str| git::Commit {
@@ -1735,11 +2033,81 @@ impl State {
                 self.git = None;
                 self.fixture_view_loading = true;
             }
+            // Batch 1203: the Avatars card says which avatar carries N4N0 (and its version), which has none, and which is not known yet.
+            "projects-n4n0-on" => {
+                use orbiters_projects::gallery_updates::N4n0On;
+                self.selected = Some(first.path.clone());
+                let on = first.avatars.iter().enumerate().map(|(i, a)| {
+                    let on = match i {
+                        0 => N4n0On::Yes { version: Some("1.0.26".into()) },
+                        1 => N4n0On::Unknown,
+                        _ => N4n0On::No,
+                    };
+                    (a.id.clone(), on)
+                });
+                self.n4n0_on = Some((first.path.clone(), on.collect()));
+            }
+            // Batch 1213: the cards' Update: offered (one asset, two), under way with its dialog closed, stopped, done.
+            name if name.starts_with("projects-card-updat") => {
+                use orbiters_projects::gallery_updates::{Carried, Release, Update};
+                let with_avatars: Vec<Project> = self.scan.projects.iter().filter(|p| p.registered && !p.avatars.is_empty()).cloned().collect();
+                let offer = |p: &Project, asset_id: u64, asset: &str, from: &str, to: &str| Update {
+                    carried: Carried {
+                        avatar_id: p.avatars[0].id.clone(),
+                        avatar_name: p.avatars[0].name.clone(),
+                        scene: "Assets/Avatar.unity".into(),
+                        asset_id,
+                        name: asset.into(),
+                        version: from.into(),
+                    },
+                    latest: to.into(),
+                    notes: vec![Release { version: to.into(), title: asset.into(), changelog: String::new() }],
+                };
+                let (a, b) = (with_avatars[0].clone(), with_avatars[1].clone());
+                let look = |p: &Project, updates: Vec<Update>| super::gallery_card::Look { path: p.path.clone(), updates, in_place: true };
+                // Once it is on the avatar, the gallery asked again no longer offers it.
+                let first_offers = if name == "projects-card-updated" { vec![] } else { vec![offer(&a, 30, "N4N0", "1.0.19", "1.0.27")] };
+                self.asset_looks.insert(a.path.clone(), look(&a, first_offers));
+                self.asset_looks.insert(b.path.clone(), look(&b, vec![offer(&b, 30, "N4N0", "1.0.25", "1.0.27"), offer(&b, 41, "Avatar gun", "1.2.0", "1.3.1")])); // i18n: not shown (sample data of the screenshot scenes)
+                let item = super::gallery_card::ItemUpdate { asset_id: 30, name: "N4N0".into(), from: "1.0.19".into(), to: "1.0.27".into() };
+                let flow = |progress: Option<setup::Progress>, result: Option<(setup::Status, &str)>| Flow {
+                    project: a.clone(),
+                    avatar: a.avatars[0].clone(),
+                    request: Some("00000000-0000-4000-8000-000000000003".into()),
+                    unity_open: true,
+                    result: result.map(|(status, message)| setup::ResultFile {
+                        schema: 1,
+                        id: "00000000-0000-4000-8000-000000000003".into(),
+                        status,
+                        message: message.into(),
+                        finished_utc: "2026-12-11T10:00:00Z".into(),
+                        installed: vec![],
+                    }),
+                    packages_only: false,
+                    acknowledged: false,
+                    warning: None,
+                    update: Some(item.clone()),
+                    sent: None,
+                    progress,
+                    since: Instant::now(),
+                };
+                self.flow = match name {
+                    "projects-card-updating" => Some(flow(Some(setup::Progress::Working { step: None, asks: None }), None)),
+                    "projects-card-update-failed" => Some(flow(None, Some((setup::Status::Failed, "The avatar's scene has unsaved changes: save it in Unity, then try again.")))), // i18n: not shown (sample data of the screenshot scenes)
+                    "projects-card-updated" => Some(flow(Some(setup::Progress::Reached { version: "1.0.27".into() }), None)),
+                    _ => None,
+                };
+            }
             name if name.starts_with("projects-asset-") => {
                 use orbiters_projects::gallery_updates::{Carried, Release, Update};
                 self.selected = Some(first.path.clone());
+                // The first avatar carries N4N0 1.0.23: its row offers the update rather than Add N4N0.
+                if let Some(a) = first.avatars.first() {
+                    let on = [(a.id.clone(), orbiters_projects::gallery_updates::N4n0On::Yes { version: Some("1.0.23".into()) })];
+                    self.n4n0_on = Some((first.path.clone(), on.into_iter().collect()));
+                }
                 let carried = Carried {
-                    avatar_id: "avtr_00000000-0000-4000-8000-000000000001".into(),
+                    avatar_id: first.avatars.first().map(|a| a.id.clone()).unwrap_or_default(),
                     avatar_name: first.avatars.first().map(|a| a.name.clone()).unwrap_or_default(),
                     scene: "Assets/Avatar.unity".into(),
                     asset_id: 30,
@@ -1754,10 +2122,17 @@ impl State {
                 let update = Update { carried: carried.clone(), latest: "1.0.25".into(), notes };
                 let in_place = name != "projects-asset-update-old";
                 self.gallery = Some(super::gallery_card::Look { path: first.path.clone(), updates: vec![update], in_place });
-                if name == "projects-asset-updating" {
+                if name.starts_with("projects-asset-updating") {
                     let avatar = Avatar { id: carried.avatar_id.clone(), name: carried.avatar_name.clone(), scene: carried.scene.clone(), ..Avatar::default() };
                     let item = super::gallery_card::ItemUpdate { asset_id: 30, name: "N4N0".into(), from: "1.0.23".into(), to: "1.0.25".into() };
-                    self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item) });
+                    // Batch 1202: the question unanswered for minutes, My Avatar at work, the version reached by the person's own press.
+                    let (progress, since) = match name {
+                        "projects-asset-updating-lost" => (None, Instant::now().checked_sub(Duration::from_secs(300)).unwrap_or_else(Instant::now)),
+                        "projects-asset-updating-working" => (Some(setup::Progress::Working { step: Some("Importing N4N0 1.0.25…".into()), asks: None }), Instant::now()), // i18n: not shown (sample data of the screenshot scenes)
+                        "projects-asset-updating-reached" => (Some(setup::Progress::Reached { version: "1.0.25".into() }), Instant::now()),
+                        _ => (None, Instant::now()),
+                    };
+                    self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item), sent: None, progress, since });
                     self.modal = Some(Modal::Setup);
                 }
             }
@@ -1952,6 +2327,19 @@ impl State {
                 self.modal = Some(Modal::Avatars);
                 self.preselected = Some(first.avatars[0].id.clone());
             }
+            // Batch 1209: asked from the camera's "Add N4N0 to my avatar": the avatar worn found in a project (selected, one press adds
+            // it), and not found (nothing selected: the person picks).
+            "projects-add-n4n0-worn" => {
+                let worn = "avtr_00000000-0000-4000-8000-000000000000".to_string(); // i18n: not shown (sample data of the screenshot scenes)
+                self.preselected = Some(worn.clone()).filter(|id| !self.copies(id).is_empty());
+                self.asked_add = Some(Some(worn));
+                self.modal = Some(Modal::Avatars);
+            }
+            "projects-add-n4n0-pick" => {
+                self.preselected = None;
+                self.asked_add = Some(Some("avtr_00000000-0000-4000-8000-999999999999".into())); // i18n: not shown (sample data of the screenshot scenes)
+                self.modal = Some(Modal::Avatars);
+            }
             "projects-avatars-loading" => {
                 self.modal = Some(Modal::Avatars);
                 self.scan.projects.clear();
@@ -2005,6 +2393,14 @@ impl State {
         }
         self.stage_panel(name);
         super::vrchat_picture::stage(self, name);
+        if name.starts_with("projects-thumbshoot-") {
+            if let Some(p) = self.scan.projects.first().cloned() {
+                self.selected = Some(p.path.clone());
+                if let Some(a) = p.avatars.first().cloned() {
+                    self.photoshoot.stage(ctx, &p, &a, name);
+                }
+            }
+        }
         self.stage_unity6(name);
         if self.modal.is_some() {
             self.modal_serial = 1;
@@ -2198,7 +2594,7 @@ impl State {
                 p.installed = Some("0.7.0".into());
             }
         }
-        if name.starts_with("projects-vrchat-picture") {
+        if name.starts_with("projects-vrchat-picture") || name.starts_with("projects-thumbshoot-hover") {
             return super::vrchat_picture::stage_frame(self, name, frame);
         }
         let at = |key: &str| self.anchors.get(key).map(|r| r.center());
@@ -2320,7 +2716,7 @@ mod thumbnail_tests {
         state.set_thumb(&ctx, id.clone(), new, 123);
         let texture = state.thumbs[&id].id();
         let old = ColorImage::new([2, 2], vec![egui::Color32::RED; 4]);
-        state.apply_thumb_batch(&ctx, (HashMap::from([(id.clone(), (old, 456))]), vec![], vec![], HashMap::new()));
+        state.apply_thumb_batch(&ctx, (HashMap::from([(id.clone(), (old, 456))]), vec![], vec![], HashMap::new(), HashMap::new()));
         assert_eq!(state.thumbs[&id].id(), texture);
         assert_eq!(state.thumb_sums[&id], 123);
     }
@@ -2375,6 +2771,51 @@ mod thumbnail_tests {
         assert!(state.thumb_preload.is_some());
     }
 
+    /// Batch 1214: "1 image d'avatar n'a pas pu se charger : io: Peer disconnected." A picture whose loading failed is asked
+    /// for again by itself after a growing wait, nothing said; only once the last try failed too the page says so, plainly,
+    /// without the transport's words; Refresh asks again, with its tries anew.
+    #[test]
+    fn a_picture_that_failed_to_load_is_asked_again_before_anything_is_said() {
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        state.started = true;
+        let ids = ["avtr_a", "avtr_b"].map(String::from);
+        state.scan.projects.push(Project { avatars: ids.iter().map(|id| Avatar { id: id.clone(), ..Default::default() }).collect(), ..Default::default() });
+        let fail = |state: &mut State, why: &str| {
+            let asked = state.pending_thumbnails();
+            assert_eq!(asked, vec!["avtr_a".to_string()], "only the one that failed is asked for again");
+            state.thumb_ids.extend(asked.iter().cloned());
+            state.thumb_asking = asked;
+            // The service's answer: one failure, its picture named.
+            state.apply_thumb_batch(&ctx, (HashMap::new(), Vec::new(), vec![format!("avtr_a: {why}")], HashMap::new(), HashMap::new()));
+        };
+        state.thumb_ids.insert("avtr_b".into());
+        for (try_, wait) in THUMB_AGAIN.iter().enumerate() {
+            fail(&mut state, "io: Peer disconnected");
+            assert!(state.error.is_none(), "try {try_}: nothing said yet");
+            assert!(state.pending_thumbnails().is_empty(), "not before its wait");
+            let (n, at) = state.thumb_retry["avtr_a"];
+            assert_eq!(n, try_ + 1);
+            assert!(at > Instant::now() + *wait - Duration::from_millis(500));
+            state.thumb_retry.get_mut("avtr_a").unwrap().1 = Instant::now();
+        }
+        fail(&mut state, "io: Peer disconnected");
+        let said = state.error.clone().expect("said once the last try failed");
+        assert!(said.contains('1') && !said.contains("Peer") && !said.contains("io:"), "{said}");
+        assert!(state.pending_thumbnails().is_empty(), "not asked again by itself after that");
+        // Refresh: asked for again, with its tries anew.
+        state.thumb_ids.clear();
+        state.thumb_fresh.clear();
+        assert_eq!(state.pending_thumbnails().len(), 2);
+        assert!(!state.thumb_retry.contains_key("avtr_a"));
+        // A failure of the whole ask (the service did not answer) is each picture's: asked for again, not shown.
+        let mut state2 = State::default();
+        state2.scan.projects.push(Project { avatars: vec![Avatar { id: "avtr_c".into(), ..Default::default() }], ..Default::default() });
+        state2.thumb_asking = vec!["avtr_c".into()];
+        state2.thumbs_failed(&ctx, vec![("avtr_c".into(), "service gone".into())]);
+        assert!(state2.error.is_none() && state2.thumb_retry.contains_key("avtr_c"));
+    }
+
     #[test]
     fn projects_window_cache_is_present_before_requests_and_unchanged_keeps_texture() {
         let dir = std::env::temp_dir().join(format!("orbiters-projects-state-{}", std::process::id()));
@@ -2388,7 +2829,7 @@ mod thumbnail_tests {
         let (tx, rx) = mpsc::channel();
         state.thumb_preload = Some(rx);
         assert!(state.pending_thumbnails().is_empty(), "no requests while preload runs");
-        tx.send(thumb_cache::load_in(&dir)).unwrap();
+        tx.send((thumb_cache::load_in(&dir), HashMap::new())).unwrap();
         let ctx = egui::Context::default();
         state.poll_thumbs(&ctx);
         assert!(state.thumbs.contains_key(&id), "present on first poll");
@@ -2402,5 +2843,97 @@ mod thumbnail_tests {
         assert_eq!(texture, state.thumbs[&id].id());
         assert!(state.thumb_before.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn owned_avatars_and_worlds_come_first_preserving_order_across_linked_accounts() {
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_Primary".into(), ..Default::default() });
+        snap.vrchat_link.accounts = vec![
+            orbiters_core::vrchat_links::Linked { vrchat_id: "usr_AltOne".into(), display_name: "Alt 1".into(), proven: true, ..Default::default() },
+            orbiters_core::vrchat_links::Linked { vrchat_id: "usr_AltTwo".into(), display_name: "Alt 2".into(), proven: false, ..Default::default() },
+        ];
+        let own = State::own_vrchat_accounts(&snap);
+        assert!(own.contains("usr_primary") && own.contains("usr_altone") && own.contains("usr_alttwo"));
+
+        let mut state = State::default();
+        state.own_vrchat_ids = own;
+        state.authors.insert("avtr_other_1".into(), "usr_rezillo".into());
+        state.authors.insert("avtr_mine_alt".into(), "usr_altone".into());
+        state.authors.insert("avtr_other_2".into(), "usr_someone".into());
+        state.authors.insert("avtr_mine_main".into(), "usr_PRIMARY".into());
+        // avtr_unknown has no author entry at all.
+        state.authors.insert("wrld_other".into(), "usr_rezillo".into());
+        state.authors.insert("wrld_mine".into(), "usr_alttwo".into());
+
+        let mk = |id: &str| Avatar { id: id.into(), name: id.into(), ..Default::default() };
+        let project = Project {
+            worlds: vec![mk("wrld_other"), mk("wrld_mine")],
+            avatars: vec![mk("avtr_other_1"), mk("avtr_unknown"), mk("avtr_mine_alt"), mk("avtr_other_2"), mk("avtr_mine_main")],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let img = ColorImage::new([4, 4], vec![egui::Color32::WHITE; 16]);
+        for item in project.worlds.iter().chain(&project.avatars) {
+            state.set_thumb(&ctx, item.id.clone(), img.clone(), 1);
+        }
+
+        let ordered_pics: Vec<&str> = super::super::art::pictured(&state, &project).into_iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            ordered_pics,
+            vec!["wrld_mine", "avtr_mine_alt", "avtr_mine_main", "wrld_other", "avtr_other_1", "avtr_unknown", "avtr_other_2"],
+            "owned items from primary and linked accounts come first; relative order preserved inside each group"
+        );
+
+        let ordered_avatars: Vec<&str> = state.order_owned(&project.avatars, |a| &a.id).into_iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ordered_avatars, vec!["avtr_mine_alt", "avtr_mine_main", "avtr_other_1", "avtr_unknown", "avtr_other_2"]);
+
+        let ordered_worlds: Vec<&str> = state.order_owned(&project.worlds, |w| &w.id).into_iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ordered_worlds, vec!["wrld_mine", "wrld_other"]);
+
+        // Without any known own VRChat accounts, original order is untouched.
+        state.own_vrchat_ids.clear();
+        let unchanged: Vec<&str> = state.order_owned(&project.avatars, |a| &a.id).into_iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(unchanged, vec!["avtr_other_1", "avtr_unknown", "avtr_mine_alt", "avtr_other_2", "avtr_mine_main"]);
+    }
+}
+#[cfg(test)]
+mod add_n4n0_tests {
+    use super::*;
+
+    /// Batch 1209, Enzo: the camera's "Add N4N0 to my avatar" opens Unity projects with the dialog that adds N4N0: on the avatar worn,
+    /// selected, when a listed project holds it (its id is a project avatar's blueprint id), so one press adds it; else the same dialog
+    /// with nothing selected, which asks the person which avatar. The page's name carries the avatar worn.
+    #[test]
+    fn the_camera_s_add_n4n0_opens_the_dialog_on_the_avatar_worn_or_asks_which() {
+        let worn = "avtr_00000000-0000-4000-8000-000000000000";
+        use crate::backend::{add_n4n0_asked, add_n4n0_page};
+        assert_eq!(add_n4n0_asked(&add_n4n0_page(Some(worn))), Some(Some(worn.to_string())));
+        assert_eq!(add_n4n0_asked(&add_n4n0_page(None)), Some(None), "the avatar worn not known");
+        assert_eq!(add_n4n0_asked("projects"), None);
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        state.stage(&ctx, "projects");
+        state.modal = None;
+        assert_eq!(state.copies(worn).len(), 1, "a listed project holds the avatar worn");
+        // A match: the dialog, the avatar worn selected.
+        state.ask_add_n4n0(&ctx, Some(worn.into()));
+        assert!(state.modal == Some(Modal::Avatars), "the add dialog");
+        assert_eq!(state.preselected.as_deref(), Some(worn));
+        assert_eq!(state.asked_add, Some(Some(worn.to_string())));
+        // The dialog keeps it as the list is laid out (the worn avatar first), and keeps nothing else for the person.
+        let list: Vec<(Project, Avatar, usize)> = state.scan.projects.iter().filter(|p| p.registered).flat_map(|p| p.avatars.iter().map(move |a| (p.clone(), a.clone(), 1))).collect();
+        assert_eq!(super::super::dialogs::preselect(&list, state.asked_add.as_ref()).as_deref(), Some(worn));
+        // No match: the same dialog, nothing selected: the person picks.
+        state.modal = None;
+        state.ask_add_n4n0(&ctx, Some("avtr_00000000-0000-4000-8000-999999999999".into()));
+        assert!(state.modal == Some(Modal::Avatars), "the add dialog");
+        assert_eq!(state.preselected, None);
+        assert_eq!(super::super::dialogs::preselect(&list, state.asked_add.as_ref()), None, "never the list's first for them");
+        // The avatar worn not known: the same, asking.
+        state.ask_add_n4n0(&ctx, None);
+        assert!(state.modal == Some(Modal::Avatars) && state.preselected.is_none());
+        // Opened from the page itself, the dialog selects the list's first as it always did.
+        assert_eq!(super::super::dialogs::preselect(&list, None), list.first().map(|(_, a, _)| a.id.clone()));
     }
 }

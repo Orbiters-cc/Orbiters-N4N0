@@ -114,9 +114,19 @@ pub enum Request {
     Image {
         url: String,
     },
+    /// The Windows build of the account's own avatar `id`, written into the instant studio's downloads
+    /// (`orbiters_projects::photoshoot::builds::downloads_dir`), answered as [`Response::AvatarBuild`].
+    OwnAvatarBuild {
+        id: String,
+    },
     /// Which of these avatars and worlds (at most [`OWNED_BATCH`]) the signed-in VRChat account uploaded, answered as
     /// [`Response::Owned`]: none without a personal session.
     Owned {
+        ids: Vec<String>,
+    },
+    /// Author VRChat user IDs for these avatars and worlds (at most [`OWNED_BATCH`]), answered as
+    /// [`Response::Authors`]: empty without a personal session.
+    Authors {
         ids: Vec<String>,
     },
     /// A page of a world list (the overlay's world search), answered as [`Response::Worlds`]: VRChat's through the
@@ -124,6 +134,11 @@ pub enum Request {
     WorldList {
         list: orbiters_core::maps::WorldList,
         page: usize,
+    },
+    /// Worlds like these, or of these themes (VRC Search's VibeDive through Orbiters, batch 1202 round 2), answered as
+    /// [`Response::Worlds`]. Needs Orbiters' sign-in.
+    WorldsLike {
+        like: orbiters_core::vrc_search::Like,
     },
     /// Invite to an exact destination listed or created in this scope within five minutes.
     /// A fresh lookup checks capacity/closure before sending. Answer: Invited or WorldError.
@@ -162,6 +177,16 @@ pub enum Request {
     /// search from then on) or [`Response::ListError`].
     PublicAvatar {
         id: String,
+    },
+    /// Public Avatars: the public avatars of every favourite list of the account, each once, in VRChat's order:
+    /// [`Response::PublicAvatarPage`] or [`Response::ListError`]. (One request to the service for all the lists: it is one
+    /// entry of the cache.)
+    FavoriteAvatars,
+    /// Public Avatars: `inner` answered from the shared cache when it holds it (`controller/avatar_cache.rs`), with whether
+    /// it is stale (the page shows it and asks `inner` itself again behind it); else asked as `inner`, and kept:
+    /// [`Response::Cached`].
+    Cached {
+        inner: Box<Request>,
     },
     /// Public Avatars: the signed-in account's own public avatars, page `page` (VRChat lists no one else's):
     /// [`Response::PublicAvatarPage`] or [`Response::ListError`].
@@ -204,13 +229,21 @@ pub enum Response {
     WorldInstances(orbiters_core::vrchat_api::WorldInstances),
     CreatedInstance(orbiters_core::vrchat_api::WorldInstance),
     WorldError(WorldError),
-    Avatars { pictures: Vec<(String, super::vrchat_login::Picture)>, errors: Vec<String> },
+    Avatars {
+        pictures: Vec<(String, super::vrchat_login::Picture)>,
+        errors: Vec<String>,
+        #[serde(default)]
+        authors: std::collections::HashMap<String, String>,
+    },
     Friends(Vec<User>),
     Instance(Option<bool>),
     InstanceSeen { open: Option<bool>, age_ms: u64 },
     /// The file's bytes, as base64 on the link (CTL2-1).
     Image(#[serde(with = "super::vrchat_login::bytes_b64")] Vec<u8>),
+    /// Where an own avatar's build was written, and with which Unity it was built.
+    AvatarBuild { file: std::path::PathBuf, unity_version: String },
     Owned(Vec<String>),
+    Authors(std::collections::HashMap<String, String>),
     Worlds(orbiters_core::maps::FoundWorlds),
     Invited,
     Went(super::travel::Went),
@@ -222,9 +255,28 @@ pub enum Response {
     PublicAvatars(orbiters_core::avatar_search::Found),
     /// A page of VRChat's featured public avatars, and whether a next may hold more.
     PublicAvatarPage { avatars: Vec<orbiters_core::avatar_search::PublicAvatar>, more: bool },
+    /// An answer from the shared cache (or asked now and kept), and whether it is stale.
+    Cached { response: Box<Response>, stale: bool },
     /// One avatar's details, when VRChat says it is public.
     PublicAvatar(Option<Box<orbiters_core::avatar_search::Details>>),
     ListError(ListError),
+}
+
+/// Where Public Avatars' answer to `request` is kept in the shared cache: by the VRChat account for what is the account's
+/// (its featured, favourite, own, worn lists, a maker's: their own when it is theirs), by what was asked for the rest.
+/// None for what is not kept.
+pub(crate) fn cache_key(request: &Request, s: &Snapshot) -> Option<String> {
+    let account = scope_user(s).unwrap_or_else(|| "-".into());
+    Some(match request {
+        Request::FeaturedAvatars { page } => format!("{account}|featured|{page}"),
+        Request::FavoriteAvatars => format!("{account}|favorites"),
+        Request::OwnAvatars { page } => format!("{account}|own|{page}"),
+        Request::WornAvatars => format!("{account}|worn"),
+        Request::AuthorAvatars { author, page } => format!("{account}|author|{author}|{page}"),
+        Request::PublicAvatarSearch { query, page } => format!("-|search|{}|{page}", orbiters_core::avatar_search::Searcher::query(query).to_lowercase()),
+        Request::PublicAvatar { id } => format!("-|details|{id}"),
+        _ => return None,
+    })
 }
 
 /// The VRChat account signed in here, if any.
@@ -236,8 +288,8 @@ fn scope_user(s: &Snapshot) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorldError {
     AccountChanged, SignInRequired, InvalidWorld, NotListed, Full, Closed, NotJoinable,
-    /// Only Orbiters' AI bridge's own VRChat runs, with the person's account: none of the person's to take there.
-    BridgeBusy,
+    /// Only an agent's own VRChat runs, with the person's account: none of the person's to take there.
+    AgentBusy,
     /// VRChat could not be started in the instance, in its launcher's words.
     NotStarted(String),
     Api(orbiters_core::vrchat_api::Error),
@@ -255,7 +307,7 @@ impl WorldError {
             WorldError::Full => tr("That instance is full now."),
             WorldError::Closed => tr("That instance has closed."),
             WorldError::NotJoinable => tr("You cannot join that instance."),
-            WorldError::BridgeBusy => tr("Orbiters' AI bridge is using VRChat with your account on this computer: go there once it is done."),
+            WorldError::AgentBusy => tr("An agent is using VRChat with your account on this computer: go there once it is done."),
             WorldError::NotStarted(e) => return orbiters_i18n::tr!("VRChat could not be started there: {error}", error = e),
             WorldError::Api(e) => return e.to_string(),
         }
@@ -344,6 +396,28 @@ impl Controller {
         if scope != Scope::of(&self.view()) {
             return Err(tr("The account changed. Please try again.").into());
         }
+        // Public Avatars' shared cache: an answer kept is given at once (stale or not: the page asks again behind it).
+        if let Request::Cached { inner } = request {
+            let key = cache_key(&inner, &self.view());
+            if let Some(answer) = key.as_ref().and_then(|k| self.avatar_cache.locked().get::<Response>(k)) {
+                return Ok(Response::Cached { response: Box::new(answer.0), stale: answer.1 });
+            }
+            let response = self.vrchat_data_until(scope, *inner, deadline)?;
+            return Ok(Response::Cached { response: Box::new(response), stale: false });
+        }
+        // One asker at a time per entry: a second one (the window and the menus at once, a neighbour prefetched twice) gets
+        // what the first just kept instead of asking VRChat again.
+        let key = cache_key(&request, &self.view());
+        let lock = key.as_ref().map(|k| picture_lock(&std::path::PathBuf::from(format!("public-avatars:{k}"))));
+        let _one = lock.as_ref().map(|l| l.locked());
+        if let Some(k) = &key {
+            let mut cache = self.avatar_cache.locked();
+            if cache.written_within(k, 5) {
+                if let Some((answer, _)) = cache.get::<Response>(k) {
+                    return Ok(answer);
+                }
+            }
+        }
         let source = self.vrchat_source();
         let result = (|| -> anyhow::Result<Response> {
             Ok(match request {
@@ -352,7 +426,11 @@ impl Controller {
                     let mut pictures = Vec::new();
                     let mut missing = Vec::new();
                     let mut errors = Vec::new();
+                    let mut authors = std::collections::HashMap::new();
                     for id in ids {
+                        if let Some(author) = source.cached_author(&id) {
+                            authors.insert(id.clone(), author);
+                        }
                         if let Some(bytes) = orbiters_projects::avatars::local_thumbnail(&id).and_then(|p| std::fs::read(p).ok()) {
                             if let Some(p) = avatar_picture(&bytes) {
                                 pictures.push((id, p));
@@ -366,14 +444,21 @@ impl Controller {
                             let file = orbiters_projects::data_dir()
                                 .join("avatar-thumbnails/direct")
                                 .join(format!("{}.image", orbiters_projects::avatars::filename(&id)));
+                            let mut fetched_author = None;
                             let result = cached_avatar_picture(&file, || {
                                 let Some(a) = source.avatar(&id)? else { return Ok(None) };
+                                if !a.author_id.is_empty() {
+                                    fetched_author = Some(a.author_id.clone());
+                                }
                                 let url = if a.thumbnail_image_url.is_empty() { &a.image_url } else { &a.thumbnail_image_url };
                                 if url.is_empty() {
                                     return Ok(None);
                                 }
                                 Ok(Some(source.image(url)?))
                             });
+                            if let Some(author) = fetched_author.or_else(|| source.cached_author(&id)) {
+                                authors.insert(id.clone(), author);
+                            }
                             match result {
                                 Ok(Some(p)) => pictures.push((id, p)),
                                 Ok(None) => {}
@@ -389,6 +474,7 @@ impl Controller {
                         files.dedup();
                         let locks: Vec<_> = files.iter().map(|file| picture_lock(file)).collect();
                         let _ours: Vec<_> = locks.iter().map(|lock| lock.locked()).collect();
+                        let asked = missing.clone();
                         match orbiters_projects::network::thumbnails(server, missing) {
                             Ok(paths) => {
                                 for (id, t) in paths {
@@ -397,10 +483,11 @@ impl Controller {
                                     }
                                 }
                             }
-                            Err(e) => errors.push(e.to_string()),
+                            // Each picture it was for, so that the page counts them and asks for each again.
+                            Err(e) => errors.extend(asked.iter().map(|id| format!("{id}: {e:#}"))),
                         }
                     }
-                    Response::Avatars { pictures, errors }
+                    Response::Avatars { pictures, errors, authors }
                 }
                 Request::Worlds { ids } => {
                     anyhow::ensure!(ids.len() <= 8, "{}", tr("Too many world thumbnails requested."));
@@ -408,6 +495,7 @@ impl Controller {
                     let cache = orbiters_projects::data_dir().join("world-thumbnails");
                     let mut pictures = Vec::new();
                     let mut errors = Vec::new();
+                    let mut authors = std::collections::HashMap::new();
                     for id in ids {
                         let file = cache.join(format!("{}.image", orbiters_projects::avatars::filename(&id)));
                         let result = cached_avatar_picture(&file, || {
@@ -417,13 +505,16 @@ impl Controller {
                             }
                             Ok(Some(source.image(&url)?))
                         });
+                        if let Some(author) = source.cached_author(&id) {
+                            authors.insert(id.clone(), author);
+                        }
                         match result {
                             Ok(Some(p)) => pictures.push((id, p)),
                             Ok(None) => {}
                             Err(e) => errors.push(format!("{id}: {e}")),
                         }
                     }
-                    Response::Avatars { pictures, errors }
+                    Response::Avatars { pictures, errors, authors }
                 }
                 Request::Friends => Response::Friends(source.friends()?),
                 Request::Instance { world, instance } => Response::Instance(source.instance_alive(&world, &instance)?),
@@ -432,9 +523,17 @@ impl Controller {
                     Response::InstanceSeen { open, age_ms: age.as_millis() as u64 }
                 }
                 Request::Image { url } => Response::Image(source.image(&url)?),
+                Request::OwnAvatarBuild { id } => {
+                    let (file, unity_version) = own_avatar_build(&source, &id, &orbiters_projects::photoshoot::builds::downloads_dir())?;
+                    Response::AvatarBuild { file, unity_version }
+                }
                 Request::Owned { ids } => {
                     anyhow::ensure!(ids.len() <= OWNED_BATCH, "{}", tr("Too many avatars and worlds asked about."));
                     Response::Owned(source.owned(&ids)?)
+                }
+                Request::Authors { ids } => {
+                    anyhow::ensure!(ids.len() <= OWNED_BATCH, "{}", tr("Too many avatars and worlds asked about."));
+                    Response::Authors(source.authors(&ids)?)
                 }
                 Request::WorldList { list, page } => {
                     anyhow::ensure!(page <= orbiters_core::maps::FOUND_PAGES, "{}", tr("That page of worlds is too far."));
@@ -442,6 +541,10 @@ impl Controller {
                         anyhow::ensure!(q.trim().chars().count() >= 2, "{}", tr("Type at least two characters."));
                     }
                     Response::Worlds(source.worlds(&list, page)?)
+                }
+                Request::WorldsLike { like } => {
+                    anyhow::ensure!(!like.worlds.is_empty() || !like.themes.is_empty(), "{}", tr("Pick a world or a theme to start from."));
+                    Response::Worlds(source.worlds_like(&like)?)
                 }
                 Request::AvatarFavoriteGroups => match source.favorite_avatar_groups() {
                     Ok(groups) => Response::AvatarGroups(groups),
@@ -474,6 +577,29 @@ impl Controller {
                         Err(e) => Response::ListError(ListError::of(&e)),
                     }
                 }
+                Request::FavoriteAvatars => match source.favorite_avatar_groups() {
+                    Ok(groups) => {
+                        let mut out: Vec<orbiters_core::avatar_search::PublicAvatar> = Vec::new();
+                        for (tag, _) in groups {
+                            match source.favorite_avatars(&tag) {
+                                Ok(list) => {
+                                    for a in list.iter().filter_map(orbiters_core::avatar_search::PublicAvatar::from_vrchat) {
+                                        if !out.iter().any(|b| b.id == a.id) {
+                                            out.push(a);
+                                        }
+                                    }
+                                }
+                                // A rate limit holds the rest: what was read is the answer.
+                                Err(e) if matches!(ListError::of(&e), ListError::RateLimited { .. }) => break,
+                                Err(e) if out.is_empty() => return Ok(Response::ListError(ListError::of(&e))),
+                                Err(_) => {}
+                            }
+                        }
+                        Response::PublicAvatarPage { avatars: out, more: false }
+                    }
+                    Err(e) => Response::ListError(ListError::of(&e)),
+                },
+                Request::Cached { .. } => unreachable!(),
                 Request::OwnAvatars { page } => match source.own_avatars(page) {
                     Ok((avatars, more)) => Response::PublicAvatarPage { avatars: avatars.iter().filter_map(orbiters_core::avatar_search::PublicAvatar::from_vrchat).collect(), more },
                     Err(e) => Response::ListError(ListError::of(&e)),
@@ -501,6 +627,12 @@ impl Controller {
         .map_err(|e| e.to_string());
         if scope != Scope::of(&self.view()) {
             return Err(tr("The account changed. Please try again.").into());
+        }
+        // Kept for the next asker (the window, the menus, the next start): never a failure.
+        if let (Some(k), Ok(answer)) = (&key, &result) {
+            if !matches!(answer, Response::ListError(_)) {
+                self.avatar_cache.locked().put(k, answer);
+            }
         }
         result
     }
@@ -580,14 +712,14 @@ impl Controller {
                     let detour = if direct {
                         let travel: std::sync::Arc<dyn super::travel::Travel> = self.travel.locked().clone().unwrap_or_else(|| std::sync::Arc::new(super::travel::Real));
                         let machine = self.launcher_machine_now();
-                        let bridge = self.launcher_bridges(machine.as_ref());
+                        let agents = self.launcher_agents(machine.as_ref());
                         // The person's VRChat is started under Home's one start lock: never two at once, and while one
                         // is starting the invite to oneself goes instead (that VRChat shows it once up).
                         let remote = self.view().vrchat.remote;
                         let started = self.launcher_started.locked();
                         // The route decided once, from one look at the processes, is the one taken.
                         let processes = travel.running();
-                        let chosen = super::travel::route(remote, &processes, &bridge, |p| travel.whose(p));
+                        let chosen = super::travel::route(remote, &processes, &agents, |p| travel.whose(p));
                         // A start claims profile 0 for itself, as Home's do (REQUEST15 fix B4). Go there says nothing of a
                         // start that never showed (it sends an invite instead): its claim never arms Home's second press.
                         let start = chosen == super::travel::Route::Start;
@@ -615,7 +747,24 @@ impl Controller {
                                 // A start is Home's Play in the mode last played, with the default profile's Options.
                                 let launch = self.view().settings.launch.clone();
                                 let options = orbiters_core::vrchat_launch::arguments(launch.last_mode, &launch, None);
-                                super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance, &options, &may)
+                                let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
+                                // Into a running VRChat, an instance that is not public goes with its short name (VRCX's way).
+                                let short = || source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.instance_short_name(&world, &instance)).ok().flatten();
+                                // Into a running VRChat a place that is not public goes as the account's invite to itself, sent now (owner's
+                                // decision, 2026-12-03); where it cannot be sent, the link (VRChat's page with Join).
+                                let invited = chosen == super::travel::Route::Pipe
+                                    && super::travel::invite_in_game(&instance)
+                                    && source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.invite_self(&world, &instance)).is_ok();
+                                let went = if invited {
+                                    Ok(super::travel::Went::Invited(super::travel::Detour::InGame))
+                                } else {
+                                    super::travel::go_on(travel.as_ref(), chosen, &processes, &agents, &world, &instance, &short, &options, &may)
+                                };
+                                // Followed by its VRChat's own log until it is there, as Home's are.
+                                if let Ok(went) = &went {
+                                    self.launcher_follow_go(&world, &instance, bound, user, went, &processes, &agents, travel.as_ref(), &roster);
+                                }
+                                went
                             }
                         };
                         match held {
@@ -624,7 +773,7 @@ impl Controller {
                         }
                         match went {
                             Ok(went) => return Ok(Response::Went(went)),
-                            Err(super::travel::GoFailure::BridgeBusy) => return Err(WorldError::BridgeBusy),
+                            Err(super::travel::GoFailure::AgentBusy) => return Err(WorldError::AgentBusy),
                             Err(super::travel::GoFailure::Start(words)) => return Err(WorldError::NotStarted(words)),
                             Err(super::travel::GoFailure::BadDestination) => return Err(WorldError::InvalidWorld),
                             Err(super::travel::GoFailure::Invite(why)) => why,
@@ -649,7 +798,7 @@ pub fn public_instance(instance: &str) -> bool {
 }
 
 /// The largest picture file a page may pick.
-const PICTURE_FILE_LIMIT: u64 = 50 * 1024 * 1024;
+pub(crate) const PICTURE_FILE_LIMIT: u64 = 50 * 1024 * 1024;
 /// VRChat's picture size for avatars and worlds (its SDK's camera takes them at 1200 × 900).
 pub const PICTURE_SIZE: (u32, u32) = (1200, 900);
 /// The shortest side a picked picture may have.
@@ -659,7 +808,7 @@ impl Controller {
     /// Changes the picture of `id`, an avatar or a world of the signed-in VRChat account, to the picture file at `path`.
     /// Answers at once: the file is read, checked and made VRChat's size, then uploaded, on a thread of its own; its
     /// step and outcome are in [`Snapshot::vrchat_login`]'s `upload`, the outcome a notice too. One picture at a time.
-    pub fn vrchat_picture(self: &Shared, scope: Scope, id: String, path: PathBuf) {
+    pub fn vrchat_picture(self: &Shared, scope: Scope, id: String, path: PathBuf, request: u64) {
         use super::vrchat_login::PictureUpload;
         // Never repeats, even after an account change empties the snapshot's record: a page takes each outcome once.
         static SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -679,7 +828,7 @@ impl Controller {
             } else if login.upload.as_ref().is_some_and(PictureUpload::running) {
                 refused = Some(tr("A picture is already uploading to VRChat. Try again once it is done."));
             } else {
-                login.upload = Some(PictureUpload { serial, id: id.clone(), step: Some(Step::Checking), outcome: None });
+                login.upload = Some(PictureUpload { serial, id: id.clone(), request, step: Some(Step::Checking), outcome: None });
             }
         });
         if let Some(message) = refused {
@@ -1000,7 +1149,12 @@ mod tests {
             matches!(c.vrchat_data(scope.clone(), Request::Owned { ids: vec!["avtr_a".into(), "wrld_b".into()] }), Ok(Response::Owned(ids)) if ids.is_empty())
         );
         let many = (0..=OWNED_BATCH).map(|i| format!("avtr_{i}")).collect();
-        assert!(c.vrchat_data(scope, Request::Owned { ids: many }).unwrap_err().contains("Too many"));
+        assert!(c.vrchat_data(scope.clone(), Request::Owned { ids: many }).unwrap_err().contains("Too many"));
+        assert!(
+            matches!(c.vrchat_data(scope.clone(), Request::Authors { ids: vec!["avtr_a".into(), "wrld_b".into()] }), Ok(Response::Authors(m)) if m.is_empty())
+        );
+        let many = (0..=OWNED_BATCH).map(|i| format!("avtr_{i}")).collect();
+        assert!(c.vrchat_data(scope, Request::Authors { ids: many }).unwrap_err().contains("Too many"));
     }
     #[test]
     fn world_lists_and_invites_are_checked_before_any_request() {
@@ -1111,18 +1265,18 @@ mod tests {
     #[test]
     fn pictures_need_a_vrchat_session_and_go_one_at_a_time() {
         let c = Controller::new(orbiters_core::settings::Settings::default());
-        c.vrchat_picture(Scope::of(&c.view()), "avtr_a".into(), "picture.png".into());
+        c.vrchat_picture(Scope::of(&c.view()), "avtr_a".into(), "picture.png".into(), 0);
         assert!(c.view().vrchat_login.upload.is_none());
         assert!(c.take_notices().iter().any(|n| format!("{n:?}").contains("Sign in to VRChat")));
         c.test_vrchat(vec![]);
         c.update(|s| {
             s.vrchat_login.upload =
-                Some(super::super::vrchat_login::PictureUpload { serial: 0, id: "avtr_b".into(), step: Some(Step::Uploading), outcome: None });
+                Some(super::super::vrchat_login::PictureUpload { serial: 0, id: "avtr_b".into(), step: Some(Step::Uploading), outcome: None, ..Default::default() });
         });
-        c.vrchat_picture(Scope::of(&c.view()), "avtr_a".into(), "picture.png".into());
+        c.vrchat_picture(Scope::of(&c.view()), "avtr_a".into(), "picture.png".into(), 0);
         assert_eq!(c.view().vrchat_login.upload.as_ref().unwrap().id, "avtr_b");
         assert!(c.take_notices().iter().any(|n| format!("{n:?}").contains("already uploading")));
-        c.vrchat_picture(Scope::of(&c.view()), "usr_test".into(), "picture.png".into());
+        c.vrchat_picture(Scope::of(&c.view()), "usr_test".into(), "picture.png".into(), 0);
         assert!(c.take_notices().iter().any(|n| format!("{n:?}").contains("Only avatars")));
     }
     #[test]
@@ -1360,14 +1514,15 @@ mod tests {
     fn making_one_keeps_the_listed_ones_open_to_go_to() {
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         let kept = || { let mut v = review_instance(); v["worldId"] = KEEP_WORLD.into(); v };
-        ctl.test_vrchat(vec![(200, serde_json::json!({"instances":[[REVIEW_ID,1,{}]]})), (200, kept()), (200, made_answer(KEEP_WORLD)), (200, kept())]);
+        ctl.test_vrchat(vec![(200, serde_json::json!({"instances":[[REVIEW_ID,1,{}]]})), (200, kept()), (200, made_answer(KEEP_WORLD)), (200, kept()), (200, serde_json::json!({}))]);
         let pc = fake_pc(&ctl, crate::controller::travel::tests::Fake { running: vec![10], server: Some(10), ..Default::default() });
         let scope = Scope::of(&ctl.view());
         ctl.vrchat_data(scope.clone(), Request::WorldInstances { world: KEEP_WORLD.into() }).unwrap();
         ctl.vrchat_data(scope.clone(), Request::CreateInstance { world: KEEP_WORLD.into(), access: orbiters_core::vrchat_api::CreateAccess::FriendsPlus, region: orbiters_core::vrchat_api::InstanceRegion::Eu }).unwrap();
         let reply = ctl.vrchat_data(scope, Request::GoThere { world: KEEP_WORLD.into(), instance: REVIEW_ID.into() }).unwrap();
-        assert!(matches!(reply, Response::Went(crate::controller::travel::Went::Direct)), "{reply:?}");
-        assert_eq!(pc.written.lock().unwrap().len(), 1);
+        // A private listed instance into the running game: the invite to oneself (owner's decision, 2026-12-03).
+        assert!(matches!(reply, Response::Went(crate::controller::travel::Went::Invited(crate::controller::travel::Detour::InGame))), "{reply:?}");
+        assert_eq!(pc.written.lock().unwrap().len(), 0);
     }
 
     /// Tenth verification: Go there hands a private place to no VRChat that is not known to be signed in with the account it is
@@ -1390,17 +1545,18 @@ mod tests {
                 let scope = Scope::of(&ctl.view());
                 ctl.vrchat_data(scope.clone(), Request::CreateInstance { world: MADE_WORLD.into(), access, region: orbiters_core::vrchat_api::InstanceRegion::Eu }).unwrap();
                 let reply = ctl.vrchat_data(scope, Request::GoThere { world: MADE_WORLD.into(), instance: id.into() }).unwrap();
-                assert!(matches!(reply, Response::Went(Went::Invited(Detour::OtherAccount))), "{reply:?}");
+                // The invite to oneself either way: as the owner's in-game route (2026-12-03), or because that game is not his.
+                assert!(matches!(reply, Response::Went(Went::Invited(Detour::OtherAccount | Detour::InGame))), "{reply:?}");
                 assert!(pc.written.lock().unwrap().is_empty() && pc.started.lock().unwrap().is_empty());
                 assert!(calls.lock().unwrap().last().unwrap().1.contains("/invite/myself/to/"));
             }
         }
     }
 
-    /// R1: Go there with no VRChat running: where there is one profile, VRChat starts right in the instance, as it always did; where
-    /// there are several, a private one (or one made for the account) comes after a start without it, and no start carries it.
+    /// Owner's rule 1 (2026-12-03): Go there with no VRChat running starts it right in the instance, on one profile or several, a
+    /// private one included (it was: where there were several, a start without it, then the place after it).
     #[test]
-    fn go_there_s_start_carries_no_private_place_where_there_are_several_profiles() {
+    fn go_there_s_start_carries_its_place_on_any_profile() {
         use crate::controller::travel::{tests::Fake, Went};
         for several in [false, true] {
             for (access, id) in [(orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID), (orbiters_core::vrchat_api::CreateAccess::Public, "46657~region(eu)")] {
@@ -1422,10 +1578,10 @@ mod tests {
                 ctl.vrchat_data(scope.clone(), Request::CreateInstance { world: MADE_WORLD.into(), access, region: orbiters_core::vrchat_api::InstanceRegion::Eu }).unwrap();
                 let reply = ctl.vrchat_data(scope, Request::GoThere { world: MADE_WORLD.into(), instance: id.into() }).unwrap();
                 assert!(matches!(reply, Response::Went(Went::Started)), "{reply:?}");
-                assert_eq!((pc.started.lock().unwrap().len(), started.lock().unwrap().len()), if several { (0, 1) } else { (1, 0) });
-                assert!(!started.lock().unwrap().iter().flatten().any(|arg: &String| arg.contains("vrchat://")));
-                assert_eq!(ctl.view().launcher.joining.is_some(), several);
-                assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")), "nothing before it is proven");
+                // Owner's rule 1 (2026-12-03): VRChat starts IN the instance, however many profiles there are.
+                assert_eq!((pc.started.lock().unwrap().len(), started.lock().unwrap().len()), (1, 0), "several: {several}");
+                assert!(pc.started.lock().unwrap()[0].contains(id), "the start carries the link");
+                assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")), "no invite");
             }
         }
     }
@@ -1487,13 +1643,16 @@ mod tests {
         // The person's VRChat owns the link pipe.
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         let world = DIRECT_WORLDS[0];
-        let (_, calls) = ctl.test_vrchat(vec![(200, made_answer(DIRECT_WORLDS[0])), (200, made_answer(DIRECT_WORLDS[0]))]);
+        let short = serde_json::json!({"secureName": "7eavhhng", "shortName": "02u7yz8j"});
+        let (_, calls) = ctl.test_vrchat(vec![(200, made_answer(DIRECT_WORLDS[0])), (200, made_answer(DIRECT_WORLDS[0])), (200, short)]);
         let pc = fake_pc(&ctl, Fake { running: vec![10], server: Some(10), ..Default::default() });
         let scope = Scope::of(&ctl.view());
         ctl.vrchat_data(scope.clone(), make(world)).unwrap();
-        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Direct)));
-        assert_eq!(*pc.written.lock().unwrap(), [format!("vrchat://launch?ref=orbiters.cc&id={world}:{MADE_ID}")]);
-        assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")), "no invite to accept");
+        // Owner's decision (2026-12-03): a new Friends+ instance into the running VRChat is the invite to himself, sent at once; nothing
+        // is written into the game (a link there only opens the world's page).
+        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Invited(Detour::InGame))));
+        assert!(pc.written.lock().unwrap().is_empty());
+        assert!(calls.lock().unwrap().last().unwrap().1.contains("/invite/myself/to/"));
         // A bridge side session owns the pipe: nothing written there, the invite goes, and says why.
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         ctl.update_settings(|s| drop(s.launch.profiles.insert(1, "Sample Alt".into())));
@@ -1502,10 +1661,11 @@ mod tests {
         let pc = fake_pc(&ctl, Fake { running: vec![20, 10], server: Some(20), side_args: vec![20], ..Default::default() });
         let scope = Scope::of(&ctl.view());
         ctl.vrchat_data(scope.clone(), make(world)).unwrap();
-        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Invited(Detour::OtherVrchat))));
+        // (A private place in game is the invite to oneself before any pipe is looked at, owner's decision 2026-12-03.)
+        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Invited(Detour::OtherVrchat | Detour::InGame))));
         assert!(pc.written.lock().unwrap().is_empty());
         assert!(calls.lock().unwrap().last().unwrap().1.contains("/invite/myself/to/"));
-        // The bridge's main VRChat alone: nothing moved, nothing sent.
+        // The add-on's main VRChat alone: nothing moved, nothing sent.
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         let world = DIRECT_WORLDS[2];
         let (_, calls) = ctl.test_vrchat(vec![(200, made_answer(DIRECT_WORLDS[2])), (200, made_answer(DIRECT_WORLDS[2]))]);
@@ -1513,8 +1673,37 @@ mod tests {
         fake_pc(&ctl, Fake { running: vec![30], server: Some(30), ..Default::default() });
         let scope = Scope::of(&ctl.view());
         ctl.vrchat_data(scope.clone(), make(world)).unwrap();
-        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::WorldError(WorldError::BridgeBusy)));
+        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::WorldError(WorldError::AgentBusy)));
         assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")));
     }
 
+}
+
+/// Downloads the account's own avatar `id` into `folder` (kept by file and version: a build downloaded before is not
+/// read again), then forgets the older downloads of that avatar. Gives the file and the Unity it was built with.
+pub(crate) fn own_avatar_build(source: &orbiters_core::vrchat_source::Source, id: &str, folder: &std::path::Path) -> anyhow::Result<(std::path::PathBuf, String)> {
+    anyhow::ensure!(id.starts_with("avtr_") && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{}", tr("That is not an avatar."));
+    std::fs::create_dir_all(folder)?;
+    let part = folder.join(format!("{id}.{}.part", uuid::Uuid::new_v4().simple()));
+    let written = (|| {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        let build = source.own_avatar_build(id, &mut out, &mut |_, _| true)?;
+        std::io::Write::flush(&mut out)?;
+        drop(out);
+        let file = orbiters_projects::photoshoot::builds::download_path(folder, id, &build.file, build.version);
+        std::fs::rename(&part, &file)?;
+        anyhow::Ok((file, build.unity_version))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    let (file, unity) = written?;
+    let prefix = format!("{id}-");
+    for old in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = old.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&prefix) && old.path() != file && name.ends_with(".vrca") {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    Ok((file, unity))
 }

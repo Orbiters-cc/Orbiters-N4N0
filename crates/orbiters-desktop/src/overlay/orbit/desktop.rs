@@ -54,25 +54,40 @@ use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CON
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_LMENU};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
-    LoadCursorW, PeekMessageW, RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowThreadProcessId, IsIconic, IsWindow, LoadCursorW, PeekMessageW, RegisterClassW, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 /// A turn of the loop with nothing showing: Esc and R are looked at, with the game in front, and nothing else happens.
 const REST: Duration = Duration::from_millis(33);
 /// With something showing: the pointer follows at about 120 a second, each panel at most once a frame.
-const TURN: Duration = Duration::from_millis(8);
+pub(super) const TURN: Duration = Duration::from_millis(8);
 /// VRChat's main window's class.
 const UNITY_CLASS: &str = "UnityWndClass";
 
-
-pub fn run(args: &[String]) -> anyhow::Result<()> {
-    let endpoint = Endpoint::from_args(args).context("--orbit-desktop needs --service <port> <token>")?;
+/// Initializes per-monitor DPI awareness and WinRT MTA for the desktop overlay process or benchmark.
+pub(super) fn init_dpi_and_winrt() {
     // SAFETY: at the start of the process, before any window.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+}
+
+/// Constructs the production desktop-overlay `Panels` instance (shared with `--orbit-scroll-bench`).
+pub(super) fn desktop_panels(backend: Ctl) -> Panels {
+    Panels::new(backend, 1.0, true).in_windows()
+}
+
+pub fn run(args: &[String]) -> anyhow::Result<()> {
+    let endpoint = Endpoint::from_args(args).context("--orbit-desktop needs --service <port> <token>")?;
+    init_dpi_and_winrt();
+    // The overlay's budget for pictures, as beside SteamVR (overlay::run): the window's larger one kept up to 48 MB of worlds' pictures here (batch 1213).
+    if !crate::overlay::ram_before() {
+        crate::worlds::keep_by_default(crate::overlay::PICTURES_HOLD);
     }
     let client = Client::connect(&endpoint, Role::Orbit)?;
     let backend: Ctl = Arc::new(crate::backend::Remote(client.clone()));
@@ -80,7 +95,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     crate::usage::forward(backend.clone());
     let mut game = Game::default();
     let mut windows = Windows::default();
-    let mut panels = Panels::new(backend.clone(), 1.0, true);
+    let mut panels = desktop_panels(backend.clone());
     let mut watcher = Watcher::default();
     // The capture and its looks, off this thread: nothing here waits for the GPU.
     let looker = Looker::start();
@@ -90,21 +105,29 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut keys = Keys::default();
     let mut hints = Hints::default();
     let mut pill = Pill::default();
+    let mut video_badge = VideoBadge::default();
     let mut pointer = pointer::Pointer::default();
     let mut scroller = scroll::Scroller::default();
     let mut said: Option<OrbitStatus> = None;
     let mut last_turn = Instant::now();
     let mut camera = detect::CameraWatch::default();
     let mut was_menu = false;
+    let mut was_watching = false;
+    let mut wheel_coming_seen = false;
     // When VRChat's camera panel was last seen, as said to the service (it is part of what proves a live camera before a recording), at most twice a second.
     let mut panel_seen_ns: Option<u64> = None;
     let mut frames_seen = FrameRate::default();
-    let clicks = Clicks::start();
+    let mut clicks = Clicks::start();
     let mut corner = Corner::default();
     let mut noted = MismatchNoted::default();
     // What the person said with the corner's buttons (batch 1130 L): "Wrong menu showing" shows the other menu's parts while VRChat's window shows what the
     // watcher saw at the press; "Menu should be off" over the camera's tools keeps them away while OSC says the same of VRChat's camera.
     let mut swapped: Option<(Seen, Around)> = None;
+    // Ours kept as they were while another window has the keyboard, and looked for again when VRChat's comes back (batch 1202).
+    let mut refocus = super::desk_shared::Refocus::default();
+    // Left Alt's pointer over the wheel (batch 1206), and what was in front the last turn it held while VRChat was not, said once a hold.
+    let mut alt_pointer = super::desk_shared::AltPointer::default();
+    let mut alt_front_said = false;
     let mut camera_said_off: Option<Option<bool>> = None;
     // The performance self-check (`perf`): this loop's cost, to the service every ten seconds.
     let mut meter = crate::perf::TurnMeter::new("orbit-desktop", Instant::now());
@@ -114,13 +137,32 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut notice = super::desk_notice::Card::<crate::controller::explorer::WorldNotice>::default();
     // The avatar gun's question or notice, in the same corner (over the world notice, which waits meanwhile).
     let mut gun_card = super::desk_notice::Card::<crate::controller::avatar_gun::Card>::default();
+    // The card of a 3D picture just taken, with its shares, in the same corner while VRChat's camera does not show them (batch 1201 B round 2).
+    let mut capture_card = super::desk_notice::Card::<crate::overlay::offer_card::OfferCard>::default();
+    // Group photo announcement & "Want to play with you" cards (batch 1211).
+    let mut group_photo_card = super::desk_notice::Card::<crate::parts::social_notice::GroupPhotoCard>::default();
+    let mut want_to_play_card = super::desk_notice::Card::<crate::parts::social_notice::WantToPlayCard>::default();
+    // "Stop translating" at the top centre while translation reads the window and no menu is open (batch 1213), and the times
+    // translation came on (a press puts it away for that time only).
+    let mut stop_card = super::desk_notice::Card::<super::desk_stop::StopChip>::default();
+    let mut stop_session = 0_u64;
+    let mut stop_was = false;
+    // The picture whose card was up last turn: a card comes up only while its sharing is undecided (batch 1205, `offer_card::wanted`).
+    let mut capture_up: Option<u64> = None;
     let mut settling = crate::backend::Settling::default();
+    let mut pacer = super::pacing::ScrollPacer::new(super::pacing::monitor_refresh_hz(None));
+    let mut hz_checked: Option<(HWND, Instant)> = None;
+    let timer = super::pacing::HighResTimer::new();
+    let mut last_cursor = cursor_at();
     loop {
         let turn = Instant::now();
         let dt = turn.duration_since(last_turn).as_secs_f32();
         last_turn = turn;
         pump();
         let snap = backend.view();
+        // How the sheets are drawn (Optimized, Best look), each turn: with the game behind another window too, where nothing else follows the settings
+        // and the parts of closed menus are let go of on the keep time of the look chosen now (R5).
+        super::ground::follow_settings(&snap.settings);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         backend.shown(settling.turn(snap.n4n0.account_epoch, turn), orbiters_n4n0::Surface::Overlay);
         if client.should_close() || !super::wanted_on_desktop(&snap) {
@@ -128,6 +170,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         let mismatch_on = crate::mismatch::switches(&snap.settings).buttons;
         crate::mismatch::set_on(mismatch_on);
+        // A developer's press from the dev feed (`desk_dev_press`), taken as a real one before the cards take their clicks.
+        super::desk_dev_press::step(|down, window| MOUSE.with(|m| m.borrow_mut().push((down, window))), card_window_at);
         // The corner's clicks: its own, kept apart from the panels'.
         let corner_clicks: Vec<bool> = MOUSE.with(|m| {
             let mut m = m.borrow_mut();
@@ -148,6 +192,47 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
+        let capture_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| capture_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        let group_photo_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| group_photo_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        let want_to_play_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| want_to_play_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        let stop_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| stop_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        let badge_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| video_badge.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
+        if badge_clicks.into_iter().any(|down| down) {
+            if let Some((session, _, _)) = video_badge.displayed {
+                clicks.play();
+                backend.video_indicator(session, 0);
+            }
+        }
+        // Desktop window video recording excludes every Orbiters overlay window from capture via
+        // SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE), restoring WDA_NONE as soon as recording ends.
+        let recording = matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording);
+        let exclude_capture = snap.video_rec.window_mode && recording;
+        EXCLUDE_OVERLAYS.with(|c| c.set(exclude_capture));
         let found = game.find(&snap);
         // Exclusive full screen shows no other window: say so, and do nothing.
         if found.is_some() && exclusive_said.1.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
@@ -159,7 +244,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         // The shell says someone is in exclusive full screen, for the whole system: VRChat only when it is the one in front (a game on another screen is not).
         let exclusive = exclusive_said.0 && found.is_some_and(front_is);
-        let status = OrbitStatus { note: exclusive.then(|| mark("VRChat is in exclusive full screen, which no other window can be above. Use a window or borderless full screen.").to_string()), needs: None, pointing: None, steamvr_overrides: None, camera_note: None, camera_provisional: false, camera_panel_seen_ns: panel_seen_ns, camera_scale_measured: false };
+        let status = OrbitStatus { note: exclusive.then(|| mark("VRChat is in exclusive full screen, which no other window can be above. Use a window or borderless full screen.").to_string()), needs: None, pointing: None, steamvr_overrides: None, camera_note: None, camera_provisional: false, camera_panel_seen_ns: panel_seen_ns, camera_scale_measured: false, camera_marks: false };
         if said.as_ref() != Some(&status) {
             backend.orbit_status(status.clone());
             said = Some(status);
@@ -174,24 +259,50 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // Laid again, in order, when the layer changes or another window came between VRChat's and ours.
             let layer = (!keyboard).then_some(game);
             let changed = stack::set(layer);
-            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref()]))) {
+            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), stop_card.window.as_ref(), video_badge.window.as_ref()]))) {
                 // The translations lowest: they lie on VRChat's text, under anything of ours.
                 translations.raise();
                 windows.raise_all();
                 pill.raise();
                 notice.raise();
                 gun_card.raise();
+                capture_card.raise();
+                group_photo_card.raise();
+                want_to_play_card.raise();
+                stop_card.raise();
                 pointer.raise();
                 corner.raise();
             }
         }
-        // Over a menu of VRChat's or of ours nothing is read and no translation shows (the menus cover the view): as last turn found them.
-        let covered = was_menu || !panels.is_empty();
-        translations.update(&snap, &backend, shown_on.map(|w| super::desk_translate::OnScreen { window: w, origin: client_origin(w), client: client_size(w), pid: snap.vrchat.pid.unwrap_or(0) }), covered);
+        // Keep the floating desktop recording badge visible & heartbeating for desktop window recordings
+        // (both while VRChat is on screen and while minimized, hiding immediately if VRChat exits).
+        if snap.video_rec.desktop_badge && recording && !exclusive && snap.vrchat.running && snap.vrchat.pid.is_some() {
+            video_badge.show(&snap, shown_on.map(|w| (client_origin(w), client_size(w))));
+        } else {
+            video_badge.hide();
+        }
+        set_all_overlays_excluded(
+            exclude_capture,
+            &windows,
+            &pointer,
+            &corner,
+            &pill,
+            &video_badge,
+            &translations,
+            &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), stop_card.window.as_ref()],
+        );
+        panels.video_badge_visibility(&snap, video_badge.presented_for(&snap));
         let Some(window) = shown_on else {
+            translations.update(&snap, &backend, None, true, None, Default::default());
+            was_watching = false;
+            panels.video_visibility(&snap, false, false);
             corner.show(false, pos2(0.0, 0.0), vec2(0.0, 0.0), turn);
             notice.hide();
             gun_card.hide();
+            capture_card.hide();
+            group_photo_card.hide();
+            want_to_play_card.hide();
+            stop_card.hide();
             // The parts of menus that closed are kept for a while; with the game behind another window nothing else comes by to let them go.
             panels.let_go(turn);
             pill.show(None, pos2(0.0, 0.0), vec2(0.0, 0.0));
@@ -209,14 +320,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // N4N0's menu here went with VRChat's window: the service hears it closed.
             panels.serve_menu(&snap);
             keys.reset();
+            refocus = Default::default();
+            alt_pointer = Default::default();
+            pacer.reset();
             beat(&mut meter, &backend, turn);
             std::thread::sleep(REST);
             continue;
         };
-        // The pointer over ours: VRChat's own shape in the accent chosen (REQUEST15 item 5), at the size of VRChat's screen's cursors.
+        // The pointer over ours: VRChat's own shape in the accent chosen in Settings › Appearance (updates at once, even before panels open).
+        let orbit_look = crate::appearance::orbit(&snap.settings);
+        super::panels::set_style(&orbit_look);
+        let cursor_accent = egui::Color32::from_rgb(orbit_look.accent[0], orbit_look.accent[1], orbit_look.accent[2]);
         // SAFETY: a plain query; a window gone answers 0, read as 96.
-        cursor::follow(super::panels::look::accent(), unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window) });
-        // VRChat's camera panel: for the person's own VRChat only, never one an agent drives through the bridge (its sessions' VRChats, the app's when the bridge
+        cursor::follow(cursor_accent, unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window) });
+        // VRChat's camera panel: for the person's own VRChat only, never one an agent drives through the add-on (its sessions' VRChats, the app's when the add-on
         // started it, one lent to the app for a picture): those are the agent's, and it clicks on that panel.
         let camera_wanted = camera_tools_here(&snap);
         if !camera_wanted {
@@ -226,8 +343,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         crate::mismatch::note_change("vrchat: camera open (OSC)", &mut noted.camera, snap.camera_open_said); // i18n: not shown (a menu mismatch report's line)
         // VRChat's window of another size: its camera panel's place goes with it now, not two looks later.
         camera.follow_size(client_size(window));
-        // Another program's keyboard: what is typed there is never a key of ours (R typed in a chat is not VRChat's R).
-        if let Some(key) = if keyboard { keys.pressed() } else { keys.reset(); None } {
+        // Another program's keyboard, or a focused text field of ours: what is typed there is never a shortcut of ours or VRChat's
+        // (R typed in a search bar is not VRChat's wheel, Escape leaves the field first).
+        let mut key_pressed = false;
+        let menu_keys = keyboard && !panels.typing();
+        if let Some(key) = if menu_keys { keys.pressed() } else { keys.reset(); None } {
+            key_pressed = true;
             crate::mismatch::note("input: key", || format!("{key:?}")); // i18n: not shown (a menu mismatch report's line)
             watcher.pressed(key, turn);
             if key == MenuKey::Esc {
@@ -241,6 +362,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             camera_log.look(&answer);
             if let Some((found, coming)) = answer.menu {
                 crate::mismatch::note_change("look: VRChat's window shows (menu, the wheel's rim coming)", &mut noted.look, (found, coming)); // i18n: not shown (a menu mismatch report's line)
+                wheel_coming_seen = coming;
                 watcher.frame_coming(found, coming, answer.at);
             }
             if let Some(look) = answer.camera.filter(|_| camera_wanted) {
@@ -275,6 +397,15 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 menu
             }
         };
+        // Another window in front and back again (batch 1202): ours as they were, and a look at VRChat's menu when its window has the keyboard again.
+        let was = refocus;
+        let (menu, look_again) = refocus.turn(keyboard, key_pressed, seen, menu, turn);
+        if look_again {
+            watcher.refocused(turn);
+        }
+        if was != refocus {
+            super::super::vr_log::line(&format!("desk: keyboard {keyboard}, ours {was:?} -> {refocus:?}")); // i18n: not shown (a log's line)
+        }
         if camera_said_off.is_some_and(|said| said != snap.camera_open_said) {
             camera_said_off = None;
         }
@@ -283,7 +414,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if was_menu && !menu_up {
             camera.menu_went(turn);
         }
+        let watching = watcher.wants_frames();
+        let menu_settled = was_watching && !watching;
+        was_watching = watching;
         was_menu = menu_up;
+        if !watching {
+            wheel_coming_seen = false;
+        }
         let panel = if camera_wanted { camera.tick(snap.camera_open_said, turn) } else { None };
         panel_seen_ns = match panel {
             Some(_) if panel_seen_ns.is_none_or(|at| orbiters_core::clock::now_ns().saturating_sub(at) >= 500_000_000) => Some(orbiters_core::clock::now_ns()),
@@ -297,7 +434,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let origin = client_origin(window);
         // The menu mismatch corner: shown, its clicks and keys, a report for a press. Never anything more.
         corner.show(mismatch_on, origin, size, turn);
-        let mut asked = corner.keyed().filter(|_| mismatch_on && keyboard);
+        let mut asked = corner.keyed().filter(|_| mismatch_on && keyboard && !panels.typing());
         for down in corner_clicks {
             if down && asked.is_none() {
                 asked = corner.clicked(cursor_at());
@@ -320,8 +457,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // VRChat's own frame with ours laid over it: never the screen, which may hold another program's window or a notification by then
             // (verify2-r15 blocker 2). No frame within half a second: no picture.
             let picture = if crate::mismatch::switches(&snap.settings).picture {
-                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
-                report_picture(window, origin, size, &ours)
+                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(group_photo_card.window.as_ref()).chain(want_to_play_card.window.as_ref()).chain(stop_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
+                let extra = windows.gpu_sheet.as_mut().and_then(DesktopGpuSheet::readback_bgra);
+                report_picture_with_extra(window, origin, size, &ours, extra.as_ref())
             } else {
                 None
             };
@@ -331,55 +469,176 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pointer.stop();
             super::super::vr_log::line(&format!("desk mismatch: {kind:?} pressed, ours now follow {open:?}")); // i18n: not shown (a log's line)
         }
+        let camera_shown = panel.filter(|_| open == Some(Around::Camera));
         let places = match (open, panel) {
             (Some(Around::Camera), Some(panel)) => zones::camera_on_screen(panel, size),
             (Some(menu), _) => zones::layout_as(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip),
             (None, _) => Vec::new(),
         };
-        panels.takeover_place = zones::place(Zone::Takeover, size);
-        panels.back_place = zones::place(Zone::SheetBack, size);
+        // The page at its size chosen in Settings (batch 1202 round 3).
+        (panels.takeover_place, panels.back_place) = zones::sheet_places(size, snap.settings.orbit.page_size(true));
         panels.hint_place = zones::place(Zone::SheetHint, size);
+        panels.set_peek_client(Some(size));
         panels.set_open(open, places, &snap);
         // The service's request for N4N0's menu, on the desktop with no avatar screen for it: All tools on the sheet (REQUEST15 item 3 fix B1).
         panels.serve_menu(&snap);
         panels.serve_assistant(&snap);
         panels.serve_avatar_gun(&snap);
+        // Over a menu of VRChat's or of ours nothing is read and no translation shows (the menus cover the view).
+        // Updated after `watcher.tick` and `panels` so raw-mouse gating reflects this turn's exact menu state.
+        let covered = menu_up || snap.vrchat.world.main_menu.up() || (!panels.is_empty() && camera_shown.is_none());
+        let walking_keys = keyboard
+            && !panels.typing()
+            && super::desk_translate::reads_window(&snap.settings.translate)
+            && [0x57_i32, 0x41, 0x53, 0x44, 0x26, 0x28, 0x25, 0x27]
+                .into_iter()
+                .any(|vk| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0);
+        let walking_osc = snap.vrchat.motion.is_some_and(|m| m.speed > 0.1);
+        let gate_input = super::desk_translate::MenuGate {
+            vrchat_menu_open: watching || wheel_coming_seen || snap.vrchat.world.main_menu.up(),
+            n4n0_menu_open: !panels.is_empty() || panels.typing() || pointer.active(),
+            menu_settled,
+            walking: walking_keys || walking_osc,
+        };
+        translations.update(
+            &snap,
+            &backend,
+            Some(super::desk_translate::OnScreen { window, origin, client: size, pid: snap.vrchat.pid.unwrap_or(0) }),
+            covered,
+            camera_shown,
+            gate_input,
+        );
+        clicks.countdown(snap.n4n0.photo_countdown);
         panels.follow_note(&snap);
-        // "No 3D picture of this world yet" (Request20): in the bottom right corner while nothing is in its way. One of our
-        // pages, VRChat's wheel (it holds the pointer) or its camera panel puts it away; VRChat's Quick Menu or a part of
-        // ours only where they lie on its place.
+        // The corner cards: "No 3D picture of this world yet" (Request20), the avatar gun's, a 3D picture just taken's. They stay
+        // while a menu is open, where nothing of it lies, their time waiting (batch 1203: the Quick Menu is how a pointer is had on
+        // the desktop, and it put the card away); only VRChat's camera panel puts them away. Left Alt and a number presses them.
         {
             let mut parts: Vec<egui::Rect> = panels.all().filter(|p| p.shown).map(|p| p.placed.rect).collect();
-            if seen == Seen::Open(Around::QuickMenu) {
-                parts.push(super::desk_notice::quick_menu_rect(size));
+            match seen {
+                Seen::Open(Around::QuickMenu) => parts.push(super::desk_notice::quick_menu_rect(size)),
+                Seen::Open(Around::Wheel) => parts.push(super::desk_notice::wheel_rect(size)),
+                _ => {}
             }
-            let in_the_way = panels.sheet_open() || matches!(seen, Seen::Open(Around::Wheel | Around::Camera)) || panel.is_some();
-            let gun = snap.avatar_gun.card.as_ref().filter(|c| c.up(crate::controller::unix_ms()));
-            if gun_card.update(&backend, gun, in_the_way, &parts, origin, size, &gun_clicks, cursor_at(), turn) {
+            if mismatch_on {
+                parts.push(Corner::rect(size).0);
+            }
+            let alt = keyboard && alt_held();
+            // The numbers are the wheel's while it is open with no page on it.
+            let wheel_digits = open == Some(Around::Wheel) && !panels.sheet_open();
+            let card_keys = keyboard && !wheel_digits && !panels.typing();
+            let room = super::desk_notice::Room {
+                away: matches!(seen, Seen::Open(Around::Camera)) || panel.is_some(),
+                parts: &parts,
+                origin,
+                client: size,
+                hold: matches!(seen, Seen::Open(_)) || !panels.is_empty() || alt,
+                keys: card_keys,
+                alt,
+            };
+            let key = keys.card_digit(card_keys && alt);
+            // Over VRChat's wheel, the pointer that Left Alt gives presses a card it is on (its buttons are kept from the game).
+            let pointed = pointer.at().filter(|p| gun_card.covers(*p) || capture_card.covers(*p) || group_photo_card.covers(*p) || want_to_play_card.covers(*p) || notice.covers(*p));
+            let pointer_clicks = if pointed.is_some() { pointer.take_buttons() } else { Vec::new() };
+            let input = |own: Vec<bool>| match pointed {
+                Some(p) => super::desk_notice::Input { clicks: pointer_clicks.clone(), cursor: (p.x.round() as i32, p.y.round() as i32), key },
+                None => super::desk_notice::Input { clicks: own, cursor: cursor_at(), key },
+            };
+            let now_ms = crate::controller::unix_ms();
+            let gun = snap.avatar_gun.card.as_ref().filter(|c| c.up(now_ms));
+            if gun_card.update(&backend, gun, &room, &input(gun_clicks), turn) {
                 clicks.play();
             }
-            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none()), in_the_way, &parts, origin, size, &notice_clicks, cursor_at(), turn) {
+            let capture = crate::overlay::offer_card::wanted(&snap, crate::overlay::offer_card::desk_asking(), capture_up).filter(|_| gun.is_none());
+            if capture.is_none() {
+                crate::overlay::offer_card::desk_ask(None);
+            }
+            capture_up = capture.as_ref().map(|c| c.offer.id);
+            if capture_card.update(&backend, capture.as_ref(), &room, &input(capture_clicks), turn) {
+                clicks.play();
+            }
+            let group_photo = snap.social_notice.group_photo.as_ref().filter(|c| c.up(now_ms) && gun.is_none() && capture.is_none());
+            if let Some(c) = group_photo {
+                crate::social_notice_ui::prime_art(&c.group_icon, None, &backend, &snap);
+            }
+            if group_photo_card.update(&backend, group_photo, &room, &input(group_photo_clicks), turn) {
+                clicks.play();
+            }
+            let want_to_play = snap.social_notice.want_to_play.as_ref().filter(|c| c.up(now_ms) && gun.is_none() && capture.is_none() && group_photo.is_none());
+            if let Some(c) = want_to_play {
+                crate::social_notice_ui::prime_art(&c.from_icon, Some(&c.from_id), &backend, &snap);
+            }
+            if want_to_play_card.update(&backend, want_to_play, &room, &input(want_to_play_clicks), turn) {
+                clicks.play();
+            }
+            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none() && group_photo.is_none() && want_to_play.is_none()), &room, &input(notice_clicks), turn) {
+                clicks.play();
+            }
+            // "Stop translating" (batch 1213): its own window's clicks; Left Alt and 1 only while no corner card has the keys.
+            let reads = super::desk_translate::reads_window(&snap.settings.translate);
+            if reads && !stop_was {
+                stop_session += 1;
+            }
+            stop_was = reads;
+            let vrchat_menu = open.is_some() || menu_up || matches!(seen, Seen::Open(_)) || snap.vrchat.world.main_menu.up();
+            let stop = super::desk_stop::shown(reads, vrchat_menu, !panels.is_empty() || pointer.active()).then_some(super::desk_stop::StopChip { session: stop_session });
+            let cards_keyed = gun_card.showing() || capture_card.showing() || group_photo_card.showing() || want_to_play_card.showing() || notice.showing();
+            let stop_room = super::desk_notice::Room { away: room.away, parts: room.parts, origin, client: size, hold: false, keys: room.keys && !cards_keyed, alt: room.alt };
+            let stop_input = super::desk_notice::Input { clicks: stop_clicks, cursor: cursor_at(), key: key.filter(|_| !cards_keyed) };
+            if stop_card.update(&backend, stop.as_ref(), &stop_room, &stop_input, turn) {
                 clicks.play();
             }
         }
         if panels.is_empty() {
+            panels.video_visibility(&snap, false, false);
             pointer.stop();
             windows.hide_all();
+            pacer.reset();
             pill.show(panels.away_words(&snap), origin, size);
             beat(&mut meter, &backend, turn);
             camera_log.turn(turn.elapsed(), false, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
-            std::thread::sleep(if watcher.wants_frames() || camera_frames { TURN } else { REST });
+            // A menu of VRChat's up: the menu's own wait (the mouse is VRChat's menu's then, never the view's). Otherwise redraw at display rate
+            // (DwmFlush) while the view moves or translations animate, and idle when still (woken at once when raw mouse deltas arrive).
+            if watcher.wants_frames() {
+                std::thread::sleep(TURN);
+            } else if translations.needs_display_rate() {
+                super::desk_mouse::wait_display_refresh();
+            } else if camera_frames {
+                std::thread::sleep(TURN);
+            } else {
+                translations.wait_idle(REST);
+            }
             continue;
+        }
+        if hz_checked.is_none_or(|(h, at)| h != window || at.elapsed() >= Duration::from_secs(2)) {
+            pacer.set_refresh_hz(super::pacing::monitor_refresh_hz(Some(window)));
+            hz_checked = Some((window, turn));
         }
         pill.show(None, origin, size);
         panels.follow(&snap, backend.library_version());
         panels.menu_turn(&snap);
-        panels.step_springs(dt);
         // The pointer: Windows' with the Quick Menu; ours while Alt is held with the wheel, which holds Windows'. A sheet opened from the wheel keeps it, with no key held.
         let cursor = cursor_at();
+        let pointer_moved = cursor != last_cursor || pointer.active();
+        last_cursor = cursor;
         let sheet_on_wheel = open == Some(Around::Wheel) && panels.sheet_open();
-        // Only while VRChat has the keyboard: the hook keeps the mouse from every program, and Alt held in another one is that one's.
-        pointer.follow(keyboard && open == Some(Around::Wheel) && (alt_held() || sheet_on_wheel), origin, size, window, sheet_on_wheel);
+        // Started only while VRChat has the keyboard (Alt held in another program is that one's); then as long as Left Alt is held, whoever comes in front
+        // meanwhile (batch 1206: it stopped after a few seconds of holding, when VRChat's window was no longer the one in front).
+        let typing = panels.typing();
+        let alt = alt_held() && !typing;
+        let was_on = alt_pointer.holds();
+        let wanted = alt_pointer.turn(super::desk_shared::AltTurn { alt, keyboard, wheel: open == Some(Around::Wheel), sheet_on_wheel, switching: switch_key_held() });
+        if alt_pointer.holds() && !keyboard && !alt_front_said {
+            alt_front_said = true;
+            super::super::vr_log::line(&format!("desk: Alt pointer kept while {} is in front", front_said())); // i18n: not shown (a log's line)
+        }
+        if was_on && !alt_pointer.holds() {
+            let why = if open != Some(Around::Wheel) { "the wheel went" } else if !alt { "Alt let go" } else { "a key that changes windows" }; // i18n: not shown (a log's line)
+            super::super::vr_log::line(&format!("desk: Alt pointer ended: {why}, VRChat in front {keyboard}")); // i18n: not shown (a log's line)
+            alt_front_said = false;
+        }
+        pointer::hold(alt_pointer.holds());
+        pointer.follow(wanted, origin, size, window, sheet_on_wheel);
         // With no key held, the scroll wheel picks a cell (VRChat's wheel has no use for it), and the next click opens it.
         scroller.follow(SCROLL_TO_PICK && keyboard && open == Some(Around::Wheel) && !pointer.active() && !panels.sheet_open());
         let scrolled = scroller.lit();
@@ -388,7 +647,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // shown stepped back, still in view (round 13's judges: an opaque disc hid it all); while a 3D picture waits, an opaque disc says what waits.
         let _ = scrolled;
         panels.set_pointing((pointer.active() || panels.picture_waiting()) && !panels.sheet_open(), !snap.settings.reduce_motion);
-        panels.set_key_caps(keyboard && alt_held());
+        panels.set_key_caps(keyboard && alt_held() && !typing);
         let at = pointer.at().unwrap_or(pos2(cursor.0 as f32, cursor.1 as f32));
         let on = match scrolled {
             Some(cell) => panels.cell_point(cell),
@@ -408,7 +667,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if wheel != 0 {
             panels.wheel(wheel as f32 / 120.0);
         }
-        if let Some(cell) = keys.digit(keyboard && open == Some(Around::Wheel) && !panels.sheet_open()) {
+        if let Some(cell) = keys.digit(keyboard && open == Some(Around::Wheel) && !panels.sheet_open() && !typing) {
             if panels.press_cell(cell, &snap).clicked {
                 clicks.play();
             }
@@ -425,17 +684,52 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if !pointer.active() && !button_down() && panels.all().any(|p| p.pressed.is_some()) {
             panels.release();
         }
+        // Advance scroll/appear springs AFTER this turn's wheel & pointer input so scrolling reacts in the same turn.
+        panels.step_springs(dt);
         // What came into view lies over everything of ours, the pointer included: it goes back on top.
         let painted = windows.painted;
-        if windows.show(&mut panels, &snap, origin, open) {
+        let (came_up, sheet_presented) = windows.show(&mut panels, &snap, origin, open);
+        if came_up {
             pointer.raise();
             corner.raise();
         }
+        if let Some(paint_dur) = sheet_presented {
+            meter.presented(Instant::now(), paint_dur);
+        }
+        panels.video_visibility(&snap, false, keyboard && windows.list.get(&Zone::CameraVideo).is_some_and(|w| w.alpha > 0 && w.presented()));
         beat(&mut meter, &backend, turn);
         camera_log.turn(turn.elapsed(), windows.painted != painted, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
-        let wait = TURN.saturating_sub(turn.elapsed());
-        std::thread::sleep(wait);
+        let pace = pacer.step(panels.animating() || sheet_presented.is_some(), pointer_moved, Instant::now());
+        match menu_up_wait(pace, translations.needs_display_rate(), turn.elapsed()) {
+            MenuUpWait::Timed(wait, high_res) => timer.sleep(wait, high_res),
+            MenuUpWait::DisplayRefresh => super::desk_mouse::wait_display_refresh(),
+        }
     }
+}
+
+/// The one wait that ends a turn with a menu up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MenuUpWait {
+    /// So long, on the high-resolution timer or not.
+    Timed(Duration, bool),
+    /// Until the display's next refresh ([`super::desk_mouse::wait_display_refresh`]).
+    DisplayRefresh,
+}
+
+/// While something of the menu moves, the pacer's interval (one picture a refresh); else, while translations move with their text, the display's
+/// refresh, as with no menu up; else [`TURN`]. Never two waits in one turn: that would halve the rate.
+fn menu_up_wait(pace: super::pacing::PaceDecision, translations_move: bool, spent: Duration) -> MenuUpWait {
+    if !pace.high_res && translations_move {
+        return MenuUpWait::DisplayRefresh;
+    }
+    MenuUpWait::Timed(turn_wait(pace).saturating_sub(spent), pace.high_res)
+}
+
+/// How long a turn with something showing lasts. While something moves, one picture a refresh of VRChat's screen ([`super::pacing::ScrollPacer`]);
+/// at rest, [`TURN`] as before the pacer: this loop also reads the number keys by their state alone (a tap shorter than a turn is lost), follows
+/// VRChat's camera panel and menus from the looks' answers, and moves the translations, none of which may slow down while nothing scrolls.
+fn turn_wait(pace: super::pacing::PaceDecision) -> Duration {
+    if pace.high_res { pace.interval } else { TURN }
 }
 
 /// A turn of the loop ended (its wait not counted): the self-check notes it, and sends its ten seconds when they are up.
@@ -444,9 +738,13 @@ fn beat(meter: &mut crate::perf::TurnMeter, backend: &Ctl, turn: Instant) {
     if let Some(turns) = meter.take(Instant::now()) {
         backend.perf_turns(turns);
     }
+    // The N4N0 page's Live view: this loop's last second, only while it shows.
+    if let Some(live) = meter.take_live(Instant::now(), || backend.view().footprint.live) {
+        backend.perf_live(live);
+    }
 }
 
-/// Whether the camera's column is for this VRChat: the setting is on, and it is the person's own, not one an agent drives through the bridge.
+/// Whether the camera's column is for this VRChat: the setting is on, and it is the person's own, not one an agent drives through the add-on.
 fn camera_tools_here(snap: &Snapshot) -> bool {
     let driven = snap.vrchat.pid.is_some_and(|pid| snap.bridge.driven.contains(&pid));
     snap.settings.orbit.camera_tiles && !driven
@@ -501,6 +799,40 @@ fn seen_at(at: (i32, i32), game: HWND) -> bool {
     under == game || stack::ours(under)
 }
 
+/// A key that changes windows while Alt is held (Alt+Tab, Alt+Esc) or on its own (a Windows key): the pointer's hold gives the mouse back.
+fn switch_key_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_RWIN, VK_TAB};
+    // SAFETY: plain queries.
+    [VK_TAB, VK_ESCAPE, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } as u16 & 0x8000 != 0)
+}
+
+/// What is in front, for the log: its window class and its program's file name, never its title.
+fn front_said() -> String {
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain queries about the window in front; its process opened to read its program's name only, closed at once.
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.is_invalid() {
+            return "no window".into(); // i18n: not shown (a log's line)
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(front, &mut class).max(0) as usize;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(front, Some(&mut pid));
+        let program = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().and_then(|process| {
+            let mut buffer = [0u16; 512];
+            let mut size = buffer.len() as u32;
+            let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(buffer.as_mut_ptr()), &mut size);
+            let _ = windows::Win32::Foundation::CloseHandle(process);
+            read.ok()?;
+            let path = String::from_utf16_lossy(&buffer[..size as usize]);
+            std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned())
+        });
+        let hung = windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(front).as_bool();
+        format!("{} of {} (not answering {hung})", String::from_utf16_lossy(&class[..n]), program.unwrap_or_else(|| format!("process {pid}"))) // i18n: not shown (a log's line)
+    }
+}
+
 fn alt_held() -> bool {
     // SAFETY: a plain query.
     unsafe { GetAsyncKeyState(VK_LMENU.0 as i32) as u16 & 0x8000 != 0 }
@@ -511,7 +843,38 @@ fn button_down() -> bool {
     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 }
 }
 
+/// This thread's shown window under the screen's point `p` (our cards' and panels' windows are all made on it), for a
+/// developer's press (`desk_dev_press`).
+fn card_window_at(p: (i32, i32)) -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetWindowRect, IsWindowVisible};
+    struct Ask {
+        p: (i32, i32),
+        found: Option<isize>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `data` is the `Ask` below, alive for the whole enumeration.
+        let ask = unsafe { &mut *(data.0 as *mut Ask) };
+        let mut r = RECT::default();
+        // SAFETY: plain queries on a window of this thread.
+        let shown = unsafe { IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() };
+        if shown && (r.left..r.right).contains(&ask.p.0) && (r.top..r.bottom).contains(&ask.p.1) {
+            ask.found = Some(hwnd.0 as isize);
+            return windows::core::BOOL(0);
+        }
+        windows::core::BOOL(1)
+    }
+    let mut ask = Ask { p, found: None };
+    // SAFETY: the callback only reads windows and writes `ask`, which outlives the call.
+    unsafe {
+        let _ = EnumThreadWindows(windows::Win32::System::Threading::GetCurrentThreadId(), Some(each), LPARAM(&mut ask as *mut Ask as isize));
+    }
+    ask.found
+}
+
 fn cursor_at() -> (i32, i32) {
+    if let Some(at) = super::desk_dev_press::cursor() {
+        return at;
+    }
     let mut p = POINT::default();
     // SAFETY: the output is valid.
     let _ = unsafe { GetCursorPos(&mut p) };
@@ -544,14 +907,36 @@ fn front_is(game: HWND) -> bool {
     front == game || stack::ours(front)
 }
 
+/// Applies or restores `WDA_EXCLUDEFROMCAPTURE` across every Orbiters desktop overlay window.
+#[allow(clippy::too_many_arguments)]
+fn set_all_overlays_excluded(
+    exclude: bool,
+    windows: &Windows,
+    pointer: &pointer::Pointer,
+    corner: &Corner,
+    pill: &Pill,
+    video_badge: &VideoBadge,
+    translations: &super::desk_translate::Host,
+    cards: &[Option<&PanelWindow>],
+) {
+    windows.set_exclude_from_capture(exclude);
+    for w in translations
+        .windows()
+        .chain([pointer.window(), corner.window.as_ref(), pill.window.as_ref(), video_badge.window.as_ref()].into_iter().flatten())
+        .chain(cards.iter().copied().flatten())
+    {
+        w.set_exclude_from_capture(exclude);
+    }
+}
+
 /// Every window of ours that shows: what must lie right above VRChat's while another program has the keyboard.
 fn shown_windows(windows: &Windows, pointer: &pointer::Pointer, corner: &Corner, pill: &Pill, translations: &super::desk_translate::Host, cards: &[Option<&PanelWindow>]) -> Vec<HWND> {
-    let mut all: Vec<HWND> = windows.list.values().filter(|w| w.shown).map(|w| w.hwnd).chain(translations.windows().map(|w| w.hwnd)).collect();
+    let mut all: Vec<HWND> = windows.shown_hwnds().into_iter().chain(translations.windows().map(|w| w.hwnd)).collect();
     all.extend([pointer.window(), corner.window.as_ref(), pill.window.as_ref()].into_iter().chain(cards.iter().copied()).flatten().filter(|w| w.shown).map(|w| w.hwnd));
     all
 }
 
-fn pump() {
+pub(super) fn pump() {
     let mut msg = MSG::default();
     // SAFETY: this thread's own messages.
     unsafe {
@@ -606,7 +991,7 @@ impl Game {
                 let n = unsafe { GetClassNameW(hwnd, &mut name) } as usize;
                 if String::from_utf16_lossy(&name[..n]) == UNITY_CLASS {
                     search.found = Some(hwnd.0 as isize);
-                    return false.into();
+                    return windows::core::BOOL(0);
                 }
             }
             true.into()
@@ -644,17 +1029,20 @@ pub(super) fn is_vrchat_window(hwnd: HWND, pid: u32) -> bool {
 struct Keys {
     was: [bool; 2],
     digits: [bool; 9],
+    /// The numbers as a corner card's keys (with Left Alt).
+    card: [bool; 9],
 }
 
 impl Keys {
     /// The key just pressed, Esc before R when both were.
     fn pressed(&mut self) -> Option<MenuKey> {
         let mut any = None;
-        for (was, (code, key)) in self.was.iter_mut().zip([(VK_ESCAPE.0 as i32, MenuKey::Esc), (0x52, MenuKey::R)]) {
+        for (i, (was, (code, key))) in self.was.iter_mut().zip([(VK_ESCAPE.0 as i32, MenuKey::Esc), (0x52, MenuKey::R)]).enumerate() {
             // SAFETY: a plain query.
             let state = unsafe { GetAsyncKeyState(code) } as u16;
             let down = state & 0x8000 != 0;
-            if (down && !*was) || state & 1 != 0 {
+            let packet_edge = super::desk_mouse::take_menu_edge(i);
+            if (down && !*was) || state & 1 != 0 || packet_edge {
                 any = any.or(Some(key));
             }
             *was = down;
@@ -670,6 +1058,25 @@ impl Keys {
         }
         let mut pressed = None;
         for (i, was) in self.digits.iter_mut().enumerate() {
+            // SAFETY: a plain query.
+            let down = unsafe { GetAsyncKeyState(0x31 + i as i32) } as u16 & 0x8000 != 0;
+            if down && !*was {
+                pressed = pressed.or(Some(i));
+            }
+            *was = down;
+        }
+        pressed
+    }
+
+    /// A number from 1 to 9 just pressed with Left Alt held, as an index, when `live` (Left Alt held, the card's keys live): a corner card's key
+    /// (batch 1203). A key already down when it became live counts for nothing.
+    fn card_digit(&mut self, live: bool) -> Option<usize> {
+        if !live {
+            self.card = [true; 9];
+            return None;
+        }
+        let mut pressed = None;
+        for (i, was) in self.card.iter_mut().enumerate() {
             // SAFETY: a plain query.
             let down = unsafe { GetAsyncKeyState(0x31 + i as i32) } as u16 & 0x8000 != 0;
             if down && !*was {
@@ -1117,6 +1524,8 @@ pub(super) fn client_in_frame(window: HWND) -> (u32, u32) {
 thread_local! {
     /// What the panels' windows heard: a button going down or up, and which window.
     static MOUSE: RefCell<Vec<(bool, isize)>> = const { RefCell::new(Vec::new()) };
+    /// Whether newly created overlay `PanelWindow`s start excluded from Windows Graphics Capture (`WDA_EXCLUDEFROMCAPTURE`).
+    static EXCLUDE_OVERLAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What this thread's panel windows heard since the last call: a button going down or up, and which window
@@ -1128,6 +1537,26 @@ pub(crate) fn take_presses() -> Vec<(bool, isize)> {
 /// The panels' window procedure: takes the mouse's button, and never the focus. That it answers at all is what keeps the click from the game.
 /// The mouse wheel's movement since last read, in Windows' units (120 a notch): from our windows' messages, or the pointer's hook.
 static WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Whether a window of ours made now starts out of captures: a window video records ([`EXCLUDE_OVERLAYS`]).
+pub(super) fn exclude_overlays_now() -> bool {
+    EXCLUDE_OVERLAYS.with(|c| c.get())
+}
+
+/// Records mouse wheel deltas forwarded from the DirectComposition sheet window procedure.
+pub(super) fn record_wheel(delta: i32) {
+    WHEEL.fetch_add(delta, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Records mouse button edges forwarded from the DirectComposition sheet window procedure.
+pub(super) fn record_mouse(down: bool, hwnd: isize) {
+    MOUSE.with(|m| m.borrow_mut().push((down, hwnd)));
+}
+
+/// Places a DirectComposition window in this thread's overlay Z-order layer.
+pub(super) fn lay_hwnd(hwnd: HWND) {
+    stack::lay(hwnd);
+}
 
 unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
@@ -1177,6 +1606,9 @@ pub(crate) struct PanelWindow {
     size: SIZE,
     shown: bool,
     at: POINT,
+    /// Source offset and visible sub-rectangle inside the DIB bitmap (`place_clipped` clips covers cleanly at window edges).
+    src: POINT,
+    visible_size: SIZE,
     alpha: u8,
     /// New pixels are in its bitmap, not yet on the screen: `UpdateLayeredWindow` is what shows them, moved or not.
     stale: bool,
@@ -1184,12 +1616,45 @@ pub(crate) struct PanelWindow {
     first_bitmap: windows::Win32::Graphics::Gdi::HGDIOBJ,
     /// Its painted pixels take the mouse from what is under them (no `WS_EX_TRANSPARENT`).
     catches: bool,
+    /// Currently excluded from screen/window capture via `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`.
+    excluded: std::cell::Cell<bool>,
+}
+
+/// Intersects a requested source sub-rectangle `(src, size)` with a DIB bitmap of `full` pixels.
+/// Returns `None` when the intersection is empty or out of bounds so the caller hides the window
+/// instead of clamping to a stray 1x1 pixel.
+pub(crate) fn intersect_dib_rect(full: [u32; 2], src: [u32; 2], size: [u32; 2]) -> Option<([u32; 2], [u32; 2])> {
+    if full[0] == 0 || full[1] == 0 || size[0] == 0 || size[1] == 0 {
+        return None;
+    }
+    if src[0] >= full[0] || src[1] >= full[1] {
+        return None;
+    }
+    let vw = size[0].min(full[0] - src[0]);
+    let vh = size[1].min(full[1] - src[1]);
+    if vw == 0 || vh == 0 {
+        return None;
+    }
+    Some((src, [vw, vh]))
 }
 
 impl PanelWindow {
     /// What tells its presses from other windows' ([`take_presses`]).
     pub(crate) fn id(&self) -> isize {
         self.hwnd.0 as isize
+    }
+
+    /// Excludes this overlay window from Windows Graphics Capture while desktop window recording runs,
+    /// keeping it fully visible to the user on screen, and restores `WDA_NONE` afterwards.
+    pub(crate) fn set_exclude_from_capture(&self, exclude: bool) {
+        if self.excluded.get() == exclude {
+            return;
+        }
+        let affinity = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        // SAFETY: live window owned by this thread; best-effort on older Windows versions.
+        if unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) }.is_ok() {
+            self.excluded.set(exclude);
+        }
     }
 
     /// Whether its painted pixels take the mouse from what is under them, from now on: with `false` every pixel of it lets the mouse through, as if it were not there.
@@ -1235,7 +1700,9 @@ impl PanelWindow {
                 }
             };
             let first_bitmap = SelectObject(dc, bitmap.into());
-            Ok(Self { hwnd, dc, bitmap, bits: bits.cast(), size: SIZE { cx: width as i32, cy: height as i32 }, shown: false, at: POINT::default(), alpha: 0, stale: true, first_bitmap, catches: clicks })
+            let excluded = EXCLUDE_OVERLAYS.with(|c| c.get()) && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
+            let size = SIZE { cx: width as i32, cy: height as i32 };
+            Ok(Self { hwnd, dc, bitmap, bits: bits.cast(), size, shown: false, at: POINT::default(), src: POINT::default(), visible_size: size, alpha: 0, stale: true, first_bitmap, catches: clicks, excluded: std::cell::Cell::new(excluded) })
         }
     }
 
@@ -1262,13 +1729,26 @@ impl PanelWindow {
     /// Puts the window where it goes, at this alpha, and shows it: above everything while VRChat has the keyboard (VRChat's a window among others, and what it has
     /// it may come above again), right above VRChat's window while another program has it ([`stack`]).
     pub(crate) fn place(&mut self, at: POINT, alpha: u8) {
+        self.place_clipped(at, [0, 0], [self.size.cx.max(0) as u32, self.size.cy.max(0) as u32], alpha);
+    }
+
+    /// Places a clipped sub-rectangle (`src` offset and `size` pixels inside this window's DIB bitmap) at screen
+    /// position `at`, so covers clip cleanly at VRChat's client edges with zero bitmap reallocation.
+    /// Hides the window if the requested source region is empty or lies outside the DIB.
+    pub(crate) fn place_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) {
+        let full = [self.size.cx.max(0) as u32, self.size.cy.max(0) as u32];
+        let Some(([sx, sy], [vw, vh])) = intersect_dib_rect(full, src, size) else {
+            self.hide();
+            return;
+        };
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
-        let origin = POINT { x: 0, y: 0 };
-        // SAFETY: live handles; the structures outlive the call.
-        crate::perf::uploaded(u64::from(self.size.cx.max(0) as u32) * u64::from(self.size.cy.max(0) as u32));
+        let origin = POINT { x: sx as i32, y: sy as i32 };
+        let vis = SIZE { cx: vw as i32, cy: vh as i32 };
+        // SAFETY: live handles; the structures outlive the call; `origin + vis` lies inside the DIB section.
+        crate::perf::uploaded(u64::from(vw) * u64::from(vh));
         unsafe {
             let screen = GetDC(None);
-            let updated = UpdateLayeredWindow(self.hwnd, Some(screen), Some(&at), Some(&self.size), Some(self.dc), Some(&origin), COLORREF(0), Some(&blend), ULW_ALPHA);
+            let updated = UpdateLayeredWindow(self.hwnd, Some(screen), Some(&at), Some(&vis), Some(self.dc), Some(&origin), COLORREF(0), Some(&blend), ULW_ALPHA);
             ReleaseDC(None, screen);
             // A layered window shown without its picture is drawn as an opaque black rectangle of its whole size: what round 17's judges saw round the wheel's
             // caption. It shows only with its picture on it, and is hidden, to try again on the next turn, when Windows refused the picture.
@@ -1282,12 +1762,27 @@ impl PanelWindow {
                 return;
             }
             if !self.shown {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW};
+                // Place the panel in its target z-order band while it is still hidden, then reveal
+                // it in place with `SWP_NOZORDER | SWP_SHOWWINDOW`. Calling `ShowWindow` first would
+                // briefly expose a newly created topmost window above a covering window (or raise a
+                // non-topmost window to the top of its band) for a frame before `stack::lay` moved it.
                 stack::lay(self.hwnd);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                );
             }
         }
         self.shown = true;
         self.at = at;
+        self.src = origin;
+        self.visible_size = vis;
         self.alpha = alpha;
         self.stale = false;
     }
@@ -1295,8 +1790,21 @@ impl PanelWindow {
     /// [`PanelWindow::place`] only when something changed: new pixels, not shown, moved or another alpha. A translation at rest is not given to Windows
     /// again every turn (verify-r15). Says whether it was.
     pub(crate) fn place_if_changed(&mut self, at: POINT, alpha: u8) -> bool {
-        if self.stale || !self.shown || self.at != at || self.alpha != alpha {
-            self.place(at, alpha);
+        self.place_if_changed_clipped(at, [0, 0], [self.size.cx.max(0) as u32, self.size.cy.max(0) as u32], alpha)
+    }
+
+    /// [`PanelWindow::place_clipped`] only when pixels, position, clip rect, or alpha changed.
+    pub(crate) fn place_if_changed_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) -> bool {
+        let full = [self.size.cx.max(0) as u32, self.size.cy.max(0) as u32];
+        let Some(([sx, sy], [vw, vh])) = intersect_dib_rect(full, src, size) else {
+            let was = self.shown;
+            self.hide();
+            return was;
+        };
+        let origin = POINT { x: sx as i32, y: sy as i32 };
+        let vis = SIZE { cx: vw as i32, cy: vh as i32 };
+        if self.stale || !self.shown || self.at != at || self.src != origin || self.visible_size != vis || self.alpha != alpha {
+            self.place_clipped(at, [sx, sy], [vw, vh], alpha);
             return true;
         }
         false
@@ -1350,10 +1858,200 @@ impl Drop for PanelWindow {
     }
 }
 
+/// Hardware-composited D3D11 + DirectComposition surface for the scrolling sheet (`Zone::Takeover`).
+pub(super) struct DesktopGpuSheet {
+    gpu: Gpu,
+    dcomp: super::dcomp::DCompDevice,
+    renderer: super::gpu_sheet::GpuSheetRenderer,
+    window: Option<super::dcomp::DCompWindow>,
+}
+
+impl DesktopGpuSheet {
+    pub(super) fn new() -> Result<Self, String> {
+        let gpu = Gpu::new()?;
+        let dcomp = super::dcomp::DCompDevice::new(&gpu.device)?;
+        let renderer = super::gpu_sheet::GpuSheetRenderer::new(gpu.device.clone(), gpu.context.clone())?;
+        Ok(Self { gpu, dcomp, renderer, window: None })
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn with_gpu(gpu: Gpu) -> Result<Self, String> {
+        let dcomp = super::dcomp::DCompDevice::new(&gpu.device)?;
+        let renderer = super::gpu_sheet::GpuSheetRenderer::new(gpu.device.clone(), gpu.context.clone())?;
+        Ok(Self { gpu, dcomp, renderer, window: None })
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn clear_all_textures(&mut self) {
+        self.hide_and_clear();
+        self.renderer.clear_all_textures();
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn renderer_mut(&mut self) -> &mut super::gpu_sheet::GpuSheetRenderer {
+        &mut self.renderer
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn render_composed_vr_style(
+        &mut self,
+        back_px: [u32; 2],
+        compose_top: u32,
+        clicks: bool,
+    ) -> Result<(), String> {
+        self.ensure_window(back_px[0], back_px[1], clicks)?;
+        let backbuf = self.window.as_ref().unwrap().backbuffer()?;
+        self.renderer.compose_vr_sheet(&backbuf, compose_top)?;
+        self.present_sheet()?;
+        Ok(())
+    }
+
+    #[cfg_attr(not(any(feature = "scroll-bench", feature = "ram-study")), allow(dead_code))] // the scroll bench's GPU timer
+    pub(super) fn device(&self) -> &ID3D11Device {
+        &self.gpu.device
+    }
+
+    #[cfg_attr(not(any(feature = "scroll-bench", feature = "ram-study")), allow(dead_code))] // the scroll bench's GPU timer
+    pub(super) fn context(&self) -> &ID3D11DeviceContext {
+        &self.gpu.context
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(super) fn ram_stats(&self) -> serde_json::Value {
+        let bufs = 3;
+        let sc_bytes = self.window.as_ref().map_or(0usize, |w| {
+            let [cw, ch] = w.size();
+            (cw as usize) * (ch as usize) * 4 * bufs
+        });
+        serde_json::json!({
+            "has_window": self.window.is_some(),
+            "swapchain_est_bytes": sc_bytes,
+            "renderer": self.renderer.ram_stats(),
+        })
+    }
+
+    pub(super) fn window(&self) -> Option<&super::dcomp::DCompWindow> {
+        self.window.as_ref()
+    }
+
+    pub(super) fn window_mut(&mut self) -> Option<&mut super::dcomp::DCompWindow> {
+        self.window.as_mut()
+    }
+
+    fn ensure_window(&mut self, width: u32, height: u32, clicks: bool) -> Result<(), String> {
+        let needs_create = self.window.is_none();
+        if needs_create {
+            let mut win = super::dcomp::DCompWindow::new(&self.dcomp, &self.gpu.device, width, height, clicks)?;
+            win.shape_to_sheet();
+            self.window = Some(win);
+            self.renderer.invalidate_page();
+            return Ok(());
+        }
+        let win = self.window.as_mut().unwrap();
+        if win.size() != [width, height] {
+            win.resize(&self.dcomp, width, height)?;
+            self.renderer.invalidate_page();
+        }
+        win.catch_mouse(clicks);
+        win.shape_to_sheet();
+        Ok(())
+    }
+
+    /// Renders a tessellated `Takeover` frame into the DirectComposition swap chain back buffer without presenting yet.
+    /// Returns `Ok(true)` if a new frame was rendered (caller should call [`Self::present_sheet`]), `Ok(false)` if unchanged.
+    pub(super) fn render_sheet_only(
+        &mut self,
+        canvas: &crate::overlay::Canvas,
+        frame: crate::overlay::TessellatedFrame,
+        post: &super::gpu_sheet::PostSpec,
+        clicks: bool,
+    ) -> Result<bool, String> {
+        // SAFETY: plain D3D11 query.
+        if let Err(e) = unsafe { self.gpu.device.GetDeviceRemovedReason() } {
+            return Err(format!("D3D11 device removed: {e}")); // i18n: not shown (a log's line)
+        }
+        let px = canvas.pixel_size();
+        self.ensure_window(px[0], px[1], clicks)?;
+        let force = self.window.as_ref().is_none_or(|w| !w.has_frame());
+        let backbuf = self.window.as_ref().unwrap().backbuffer()?;
+        self.renderer.render_desktop_sheet(canvas, frame, post, &backbuf, force)
+    }
+
+    /// Presents the previously rendered DirectComposition swap chain back buffer.
+    pub(super) fn present_sheet(&mut self) -> Result<(), String> {
+        if let Some(win) = self.window.as_mut() {
+            win.present(&self.dcomp)?;
+        }
+        Ok(())
+    }
+
+    /// Renders a tessellated `Takeover` frame into the DirectComposition swap chain and presents it.
+    /// Returns `Ok(true)` if a new frame was rendered and presented, `Ok(false)` if unchanged.
+    pub(super) fn render_and_present(
+        &mut self,
+        canvas: &crate::overlay::Canvas,
+        frame: crate::overlay::TessellatedFrame,
+        post: &super::gpu_sheet::PostSpec,
+        clicks: bool,
+    ) -> Result<bool, String> {
+        let drawn = self.render_sheet_only(canvas, frame, post, clicks)?;
+        if drawn {
+            self.present_sheet()?;
+        }
+        Ok(drawn)
+    }
+
+    /// Re-runs only the lightweight GPU post-pass when only the appear fade alpha changed.
+    pub(super) fn re_post_alpha(&mut self, alpha: u8) -> Result<bool, String> {
+        let Some(win) = self.window.as_ref() else { return Ok(false) };
+        if !win.has_frame() || win.alpha() == alpha {
+            return Ok(false);
+        }
+        let drawn = {
+            let backbuf = win.backbuffer()?;
+            self.renderer.re_post_desktop_alpha(alpha, &backbuf)?
+        };
+        if drawn {
+            self.window.as_mut().unwrap().present(&self.dcomp)?;
+        }
+        Ok(drawn)
+    }
+
+    /// The sheet closed (or VRChat's window went): its window and swap chain go (about 13 MB of video memory at 2560x1440) and the page's render
+    /// target; what egui handed over once (the pictures' textures, the fonts) stays, as the software painter keeps its copies.
+    pub(super) fn hide_and_clear(&mut self) {
+        if let Some(w) = self.window.as_mut() {
+            w.hide();
+        }
+        self.window = None;
+        self.renderer.clear_caches();
+        // What was released only goes once DirectComposition commits its target away and D3D11 flushes its deferred destruction: without
+        // these, each close kept three handles (the swap chain's buffers and the composition target) until the next frame drawn.
+        let _ = self.dcomp.commit();
+        // SAFETY: the sheet's own immediate context, on its thread.
+        unsafe {
+            self.gpu.context.ClearState();
+            self.gpu.context.Flush();
+        }
+    }
+
+    /// On-demand premultiplied BGRA8 readback for mismatch report screenshots (never called during normal rendering).
+    pub(super) fn readback_bgra(&mut self) -> Option<(POINT, [u32; 2], Vec<u8>)> {
+        let win = self.window.as_ref().filter(|w| w.shown() && w.has_frame())?;
+        let (at, alpha) = (win.at(), win.alpha());
+        let (size, bgra) = self.renderer.readback_last_desktop_bgra(alpha)?;
+        Some((at, size, bgra))
+    }
+}
+
 /// The windows of the panels showing, by zone: each kept while hidden as long as its size is the panel's.
+/// `Zone::Takeover` renders through [`DesktopGpuSheet`] (D3D11 + DirectComposition) on Windows and falls
+/// back transparently to a layered [`PanelWindow`] if DirectComposition or D3D11 is unavailable.
 #[derive(Default)]
 struct Windows {
     list: HashMap<Zone, PanelWindow>,
+    gpu_sheet: Option<DesktopGpuSheet>,
+    gpu_sheet_failed: bool,
     /// Pictures put in windows so far: what the log counts.
     painted: u64,
     /// The zones showing, in the order they lie, bottom first.
@@ -1365,56 +2063,234 @@ impl Windows {
         for w in self.list.values_mut() {
             w.hide();
         }
+        if let Some(gpu) = self.gpu_sheet.as_mut() {
+            gpu.hide_and_clear();
+        }
+    }
+
+    /// Every window of the panels out of captures or back in them, the sheet's DirectComposition window too.
+    fn set_exclude_from_capture(&self, exclude: bool) {
+        for w in self.list.values() {
+            w.set_exclude_from_capture(exclude);
+        }
+        if let Some(w) = self.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window) {
+            w.set_exclude_from_capture(exclude);
+        }
+    }
+
+    fn shown_hwnds(&self) -> Vec<HWND> {
+        let mut out: Vec<HWND> = self.list.values().filter(|w| w.shown).map(|w| w.hwnd).collect();
+        if let Some(w) = self.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window).filter(|w| w.shown()) {
+            out.push(w.hwnd());
+        }
+        out
+    }
+
+    #[cfg(test)]
+    fn zone_of(&self, hwnd: HWND) -> Option<Zone> {
+        if self.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window).is_some_and(|w| w.hwnd() == hwnd) {
+            return Some(Zone::Takeover);
+        }
+        self.list.iter().find(|(_, w)| w.hwnd == hwnd).map(|(z, _)| *z)
+    }
+
+    #[cfg(test)]
+    fn hwnd_of(&self, zone: Zone) -> Option<HWND> {
+        if zone == Zone::Takeover {
+            if let Some(w) = self.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window).filter(|w| w.shown()) {
+                return Some(w.hwnd());
+            }
+        }
+        self.list.get(&zone).map(|w| w.hwnd)
+    }
+
+    #[cfg(test)]
+    fn all_hwnds(&self) -> Vec<HWND> {
+        let mut out: Vec<HWND> = self.list.values().map(|w| w.hwnd).collect();
+        if let Some(w) = self.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window) {
+            out.push(w.hwnd());
+        }
+        out
+    }
+
+    #[cfg(test)]
+    fn shown_geom(&self, zone: Zone) -> Option<(POINT, SIZE)> {
+        if zone == Zone::Takeover {
+            if let Some(w) = self.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window).filter(|w| w.shown()) {
+                let [cx, cy] = w.size();
+                return Some((w.at(), SIZE { cx: cx as i32, cy: cy as i32 }));
+            }
+        }
+        self.list.get(&zone).filter(|w| w.shown).map(|w| (w.at, w.size))
     }
 
     /// Every one showing laid again in the order they lie, bottom first: where ours lie changed ([`stack`]).
     fn raise_all(&self) {
         for zone in &self.order {
+            if *zone == Zone::Takeover {
+                if let Some(w) = self.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window).filter(|w| w.shown()) {
+                    w.raise();
+                    continue;
+                }
+            }
             if let Some(w) = self.list.get(zone).filter(|w| w.shown) {
                 w.raise();
             }
         }
     }
 
-    /// New pictures, then every panel where its spring has it, taking the mouse or not as [`catches_mouse`] says for the menu `open`. Says whether one came into view,
-    /// which then lies over all others.
-    fn show(&mut self, panels: &mut Panels, snap: &Snapshot, origin: Pos2, open: Option<Around>) -> bool {
-        let list = &mut self.list;
-        let painted = &mut self.painted;
-        panels.paint(snap, |panel, changed| {
-            *painted += 1;
-            let [w, h] = panel.px;
-            let clicks = catches_mouse(panel.zone, open);
-            let window = list.entry(panel.zone).and_modify(|window| {
-                if window.size.cx != w as i32 || window.size.cy != h as i32 {
-                    *window = PanelWindow::new(w, h, clicks).expect("a window was made before");
+    /// New pictures, then every panel where its spring has it, taking the mouse or not as [`catches_mouse`] says for the menu `open`.
+    /// Returns `(came_up, sheet_presented)` where `came_up` says a window entered view (so overlays above it raise) and
+    /// `sheet_presented` gives the paint-to-present duration whenever `Zone::Takeover` updated.
+    fn show(&mut self, panels: &mut Panels, snap: &Snapshot, origin: Pos2, open: Option<Around>) -> (bool, Option<Duration>) {
+        if panels.takeover.is_none() {
+            if let Some(gpu) = self.gpu_sheet.as_mut() {
+                gpu.hide_and_clear();
+            }
+        } else if self.gpu_sheet.is_none() && !self.gpu_sheet_failed && !super::gpu_sheet::switched_off() {
+            match DesktopGpuSheet::new() {
+                Ok(gpu) => self.gpu_sheet = Some(gpu),
+                Err(e) => {
+                    log_warn!("desktop gpu sheet unavailable, falling back to layered window: {e}", e = e); // i18n: not shown (a log's line)
+                    self.gpu_sheet_failed = true;
                 }
-            });
-            let window = match window {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => match PanelWindow::new(w, h, clicks) {
-                    Ok(made) => e.insert(made),
-                    Err(err) => {
-                        log_warn!("panel window: {err}", err = err);
-                        return;
+            }
+        }
+
+        let mut sheet_presented: Option<Duration> = None;
+        let mut use_gpu_takeover = panels.takeover.is_some() && self.gpu_sheet.is_some();
+        if use_gpu_takeover {
+            if let Some(w) = self.list.get_mut(&Zone::Takeover) {
+                w.hide();
+            }
+            let takeover_clicks = catches_mouse(Zone::Takeover, open);
+            let (_, _, takeover_alpha) = placed_at(panels.takeover.as_ref().unwrap(), origin);
+            let takeover_px = panels.takeover.as_ref().unwrap().px;
+            let force_takeover = self
+                .gpu_sheet
+                .as_ref()
+                .unwrap()
+                .window()
+                .is_none_or(|w| w.size() != takeover_px || !w.has_frame());
+            let sheet_began = Instant::now();
+            let list = &mut self.list;
+            let painted = &mut self.painted;
+            let gpu = self.gpu_sheet.as_mut().unwrap();
+            let res = panels.paint_desktop_gpu(
+                snap,
+                takeover_alpha,
+                force_takeover,
+                |panel, changed| {
+                    *painted += 1;
+                    paint_panel_window(list, panel, changed, open);
+                },
+                |canvas, frame, post| gpu.render_and_present(canvas, frame, post, takeover_clicks),
+            );
+            match res {
+                Ok(true) => {
+                    *painted += 1;
+                    sheet_presented = Some(sheet_began.elapsed());
+                }
+                Ok(false) => match gpu.re_post_alpha(takeover_alpha) {
+                    Ok(true) => {
+                        *painted += 1;
+                        sheet_presented = Some(sheet_began.elapsed());
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        log_warn!("desktop gpu sheet alpha pass failed, falling back to layered window: {e}", e = e); // i18n: not shown (a log's line)
+                        self.gpu_sheet = None;
+                        self.gpu_sheet_failed = true;
+                        use_gpu_takeover = false;
+                        if let Some(p) = panels.takeover.as_mut() {
+                            p.painted = false;
+                            p.dirty = true;
+                        }
                     }
                 },
-            };
-            window.picture(panel.pixels(), changed);
-        });
+                Err(e) => {
+                    log_warn!("desktop gpu sheet render failed, falling back to layered window: {e}", e = e); // i18n: not shown (a log's line)
+                    self.gpu_sheet = None;
+                    self.gpu_sheet_failed = true;
+                    use_gpu_takeover = false;
+                    if let Some(p) = panels.takeover.as_mut() {
+                        p.painted = false;
+                        p.dirty = true;
+                    }
+                }
+            }
+        }
+
+        if !use_gpu_takeover {
+            let list = &mut self.list;
+            let painted = &mut self.painted;
+            let sheet_began = Instant::now();
+            let mut layered_sheet = false;
+            panels.paint(snap, |panel, changed| {
+                *painted += 1;
+                if panel.zone == Zone::Takeover {
+                    layered_sheet = true;
+                }
+                paint_panel_window(list, panel, changed, open);
+            });
+            if layered_sheet {
+                sheet_presented = Some(sheet_began.elapsed());
+            }
+        }
+
         for (zone, window) in &mut self.list {
             window.catch_mouse(catches_mouse(*zone, open));
         }
+        if let Some(w) = self.gpu_sheet.as_mut().and_then(DesktopGpuSheet::window_mut) {
+            w.catch_mouse(catches_mouse(Zone::Takeover, open));
+        }
+
         let showing: Vec<(Zone, POINT, u8)> = panels.all().filter(|p| p.painted && p.shown).map(|p| placed_at(p, origin)).collect();
-        let came_up = place_in_order(&mut self.list, &showing);
+        let gpu_owns_takeover = use_gpu_takeover
+            && self
+                .gpu_sheet
+                .as_ref()
+                .and_then(DesktopGpuSheet::window)
+                .is_some_and(super::dcomp::DCompWindow::has_frame);
+        let came_up = place_in_order_with_gpu(
+            &mut self.list,
+            if gpu_owns_takeover { self.gpu_sheet.as_mut().and_then(DesktopGpuSheet::window_mut) } else { None },
+            &showing,
+        );
         self.order = showing.iter().map(|(z, _, _)| *z).collect();
         for (zone, window) in &mut self.list {
-            if !showing.iter().any(|(z, _, _)| z == zone) {
+            if (*zone == Zone::Takeover && gpu_owns_takeover) || !showing.iter().any(|(z, _, _)| z == zone) {
                 window.hide();
             }
         }
-        came_up
+        if !showing.iter().any(|(z, _, _)| *z == Zone::Takeover) {
+            if let Some(w) = self.gpu_sheet.as_mut().and_then(DesktopGpuSheet::window_mut) {
+                w.hide();
+            }
+        }
+        (came_up, sheet_presented)
     }
+}
+
+fn paint_panel_window(list: &mut HashMap<Zone, PanelWindow>, panel: &Panel, changed: [u32; 4], open: Option<Around>) {
+    let [w, h] = panel.px;
+    let clicks = catches_mouse(panel.zone, open);
+    let window = list.entry(panel.zone).and_modify(|window| {
+        if window.size.cx != w as i32 || window.size.cy != h as i32 {
+            *window = PanelWindow::new(w, h, clicks).expect("a window was made before");
+        }
+    });
+    let window = match window {
+        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::hash_map::Entry::Vacant(e) => match PanelWindow::new(w, h, clicks) {
+            Ok(made) => e.insert(made),
+            Err(err) => {
+                log_warn!("panel window: {err}", err = err);
+                return;
+            }
+        },
+    };
+    window.picture(panel.pixels(), changed);
 }
 
 /// Whether the window of a part in `zone` takes the mouse from VRChat where it has pixels, with the menu `open` up; where it does not, the mouse reaches VRChat exactly
@@ -1430,9 +2306,29 @@ fn catches_mouse(zone: Zone, open: Option<Around>) -> bool {
 }
 
 /// Places the windows in the order they lie: what comes into view goes above what shows, so the sheet's page stays over its back. Says whether one came into view.
+#[cfg_attr(not(test), allow(dead_code))]
 fn place_in_order(list: &mut HashMap<Zone, PanelWindow>, showing: &[(Zone, POINT, u8)]) -> bool {
+    place_in_order_with_gpu(list, None, showing)
+}
+
+fn place_in_order_with_gpu(
+    list: &mut HashMap<Zone, PanelWindow>,
+    mut gpu_takeover: Option<&mut super::dcomp::DCompWindow>,
+    showing: &[(Zone, POINT, u8)],
+) -> bool {
     let mut raise = false;
     for (zone, at, alpha) in showing {
+        if *zone == Zone::Takeover {
+            if let Some(window) = gpu_takeover.as_deref_mut() {
+                let just_shown = window.place(*at, *alpha);
+                if just_shown {
+                    raise = true;
+                } else if raise {
+                    window.raise();
+                }
+                continue;
+            }
+        }
         if let Some(window) = list.get_mut(zone) {
             // One coming into view goes on top: those after it in order go on top of it again.
             let was_up = window.shown;
@@ -1450,7 +2346,7 @@ fn place_in_order(list: &mut HashMap<Zone, PanelWindow>, showing: &[(Zone, POINT
 }
 
 /// Where the panel's window goes and its alpha ([`desk_shared::spot`]).
-fn placed_at(panel: &Panel, origin: Pos2) -> (Zone, POINT, u8) {
+pub(super) fn placed_at(panel: &Panel, origin: Pos2) -> (Zone, POINT, u8) {
     let (zone, [x, y], alpha) = desk_shared::spot(panel, origin);
     (zone, POINT { x, y }, alpha)
 }
@@ -1478,7 +2374,7 @@ pub(crate) mod cursor {
         (side.max(0) as u32).clamp(32, 256)
     }
 
-    pub(crate) use super::desk_shared::arrow::{picture, TIP};
+    pub(crate) use super::desk_shared::arrow::{picture, BOX, TIP};
 
     /// The cursor for the accent now, when one was made.
     pub(crate) fn current() -> Option<HCURSOR> {
@@ -1510,9 +2406,9 @@ pub(crate) mod cursor {
         }
     }
 
-    /// A cursor of `side` pixels: the arrow about as large as VRChat's on a screen (21 pixels from its tip at Windows' usual 32), its hotspot on the tip.
+    /// A cursor of `side` pixels: VRChat's rounded arrowhead at VRChat's on-screen size, its hotspot on the tip.
     pub(crate) fn make(side: u32, colour: Color32) -> Option<HCURSOR> {
-        let scale = side as f32 / 28.0;
+        let scale = side as f32 / BOX;
         let premultiplied = picture(side, scale, colour);
         // A cursor's colours are straight, not premultiplied, in BGRA rows from the top.
         let mut bgra = Vec::with_capacity(premultiplied.len());
@@ -1589,7 +2485,8 @@ pub(crate) mod stack {
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
             GetClassNameW(hwnd, &mut name)
         };
-        pid == std::process::id() && String::from_utf16_lossy(&name[..n.max(0) as usize]) == "OrbitersOrbitPanel"
+        let cls = String::from_utf16_lossy(&name[..n.max(0) as usize]);
+        pid == std::process::id() && matches!(cls.as_str(), "OrbitersOrbitPanel" | "OrbitersOrbitSheetDComp")
     }
 
     /// The first window above `game` in Windows' order that shows and is not ours: what lies over VRChat's window, which ours go right under. `None`: nothing but ours.
@@ -1620,6 +2517,14 @@ pub(crate) mod stack {
                     let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
                     if let Some(cover) = over(game) {
                         let _ = SetWindowPos(hwnd, Some(cover), 0, 0, 0, 0, flags);
+                        // With a system hard-error dialog up (2026-12-08, zdiag1208.log), Windows accepts that insert-after for an
+                        // already-topmost panel and yet leaves it just below the dialog, above the cover. Only then: leave the
+                        // topmost band and enter it again at the cover. A placement that came out right never drops for a frame.
+                        let landed = windows::Win32::UI::WindowsAndMessaging::GetWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::GW_HWNDPREV);
+                        if landed.ok() != Some(cover) {
+                            let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+                            let _ = SetWindowPos(hwnd, Some(cover), 0, 0, 0, 0, flags);
+                        }
                     }
                 }
                 Some(game) => match over(game) {
@@ -1872,16 +2777,41 @@ pub(crate) fn paint_corner(p: &egui::Painter, noted: Option<crate::mismatch::Kin
 /// What VRChat's window shows now, made small for a menu mismatch report: VRChat's own frame ([`super::desk_translate::frame_of`]: its pixels only), with
 /// `ours` laid over it where they lie, as the person saw them. Never a copy of the screen, where another program's window or a notification may lie by the
 /// time it is taken (verify2-r15 blocker 2).
+#[cfg_attr(not(test), allow(dead_code))]
 fn report_picture(window: HWND, origin: Pos2, client: Vec2, ours: &[&PanelWindow]) -> Option<crate::mismatch::Picture> {
+    report_picture_with_extra(window, origin, client, ours, None)
+}
+
+fn report_picture_with_extra(
+    window: HWND,
+    origin: Pos2,
+    client: Vec2,
+    ours: &[&PanelWindow],
+    extra: Option<&(POINT, [u32; 2], Vec<u8>)>,
+) -> Option<crate::mismatch::Picture> {
     let size = [client.x.max(0.0) as u32, client.y.max(0.0) as u32];
     let frame = super::desk_translate::frame_of(window, size, Duration::from_millis(500))?;
-    composed(frame, size, ours, origin)
+    composed_with_extra(frame, size, ours, extra, origin)
 }
 
 /// VRChat's frame `rgba` of `size`, ours laid over it, made small: nothing else goes in.
-fn composed(mut rgba: Vec<u8>, size: [u32; 2], ours: &[&PanelWindow], origin: Pos2) -> Option<crate::mismatch::Picture> {
+#[cfg_attr(not(test), allow(dead_code))]
+fn composed(rgba: Vec<u8>, size: [u32; 2], ours: &[&PanelWindow], origin: Pos2) -> Option<crate::mismatch::Picture> {
+    composed_with_extra(rgba, size, ours, None, origin)
+}
+
+fn composed_with_extra(
+    mut rgba: Vec<u8>,
+    size: [u32; 2],
+    ours: &[&PanelWindow],
+    extra: Option<&(POINT, [u32; 2], Vec<u8>)>,
+    origin: Pos2,
+) -> Option<crate::mismatch::Picture> {
     for w in ours.iter().filter(|w| w.shown) {
         lay_over(&mut rgba, size, w, origin);
+    }
+    if let Some((at, extra_size, bgra)) = extra {
+        lay_over_bgra(&mut rgba, size, *at, *extra_size, 255, bgra, origin);
     }
     crate::mismatch::Picture::small(size[0], size[1], &rgba)
 }
@@ -1889,20 +2819,35 @@ fn composed(mut rgba: Vec<u8>, size: [u32; 2], ours: &[&PanelWindow], origin: Po
 /// `w`'s pixels (premultiplied BGRA, at its alpha) over `rgba`, a client area of `size` whose corner is at `origin` on the screen.
 fn lay_over(rgba: &mut [u8], size: [u32; 2], w: &PanelWindow, origin: Pos2) {
     let [ww, wh] = w.size();
-    let bgra = w.bgra();
-    let (ox, oy) = (w.at.x - origin.x as i32, w.at.y - origin.y as i32);
-    let alpha = w.alpha as u32;
-    for y in 0..wh as i32 {
+    let (sx0, sy0) = (w.src.x.max(0) as u32, w.src.y.max(0) as u32);
+    let visible = [(w.visible_size.cx.max(0) as u32).min(ww.saturating_sub(sx0)), (w.visible_size.cy.max(0) as u32).min(wh.saturating_sub(sy0))];
+    lay_over_part(rgba, size, w.at, w.size(), [sx0, sy0], visible, w.alpha, w.bgra(), origin);
+}
+
+/// Premultiplied BGRA pixels of `wsize`, at `at` on the screen with `alpha`, over `rgba` as [`lay_over`] lays a window: the whole picture.
+fn lay_over_bgra(rgba: &mut [u8], size: [u32; 2], at: POINT, wsize: [u32; 2], alpha: u8, bgra: &[u8], origin: Pos2) {
+    lay_over_part(rgba, size, at, wsize, [0, 0], wsize, alpha, bgra, origin);
+}
+
+/// The part of a picture of `wsize` from `src` and of `visible` size, its corner at `at` on the screen (a window showing only part of its picture).
+#[allow(clippy::too_many_arguments)]
+fn lay_over_part(rgba: &mut [u8], size: [u32; 2], at: POINT, wsize: [u32; 2], src: [u32; 2], visible: [u32; 2], alpha: u8, bgra: &[u8], origin: Pos2) {
+    let [ww, _] = wsize;
+    let [sx0, sy0] = src;
+    let [vw, vh] = visible;
+    let (ox, oy) = (at.x - origin.x as i32, at.y - origin.y as i32);
+    let alpha = alpha as u32;
+    for y in 0..vh as i32 {
         let ty = oy + y;
         if ty < 0 || ty >= size[1] as i32 {
             continue;
         }
-        for x in 0..ww as i32 {
+        for x in 0..vw as i32 {
             let tx = ox + x;
             if tx < 0 || tx >= size[0] as i32 {
                 continue;
             }
-            let s = ((y as u32 * ww + x as u32) * 4) as usize;
+            let s = (((sy0 + y as u32) * ww + (sx0 + x as u32)) * 4) as usize;
             let d = ((ty as u32 * size[0] + tx as u32) * 4) as usize;
             let a = bgra[s + 3] as u32 * alpha / 255;
             for (c, from) in [(0usize, 2usize), (1, 1), (2, 0)] {
@@ -1976,7 +2921,137 @@ impl Pill {
     }
 }
 
+/// Floating recording indicator and clickable Stop pill for desktop window video recording (`window_mode`).
+/// Always marked `WDA_EXCLUDEFROMCAPTURE` so it stays visible to the user without appearing in the `.mp4`.
+#[derive(Default)]
+struct VideoBadge {
+    window: Option<PanelWindow>,
+    canvas: Option<crate::overlay::Canvas>,
+    px: [u32; 2],
+    rendered: Option<(u64, crate::state::VideoRecState, u64, bool)>,
+    displayed: Option<(u64, bool, crate::state::VideoRecState)>,
+}
+
+impl VideoBadge {
+    const SIZE: Vec2 = vec2(264.0, 42.0);
+    const TOP: f32 = 14.0;
+
+    fn owns(&self, id: isize) -> bool {
+        self.window.as_ref().is_some_and(|w| w.id() == id)
+    }
+
+    fn hide(&mut self) {
+        if let Some(window) = self.window.as_mut() {
+            window.hide();
+        }
+        self.displayed = None;
+    }
+
+    fn presented_for(&self, snap: &Snapshot) -> bool {
+        let s = &snap.video_rec;
+        self.displayed == Some((s.session, s.mic, s.state)) && self.window.as_ref().is_some_and(|w| {
+            // IsWindowVisible also reports a fully covered/off-screen window. Check the actual Stop chip.
+            let stop = POINT { x: w.at.x + w.size.cx * 85 / 100, y: w.at.y + w.size.cy / 2 };
+            let timer = POINT { x: w.at.x + w.size.cx / 4, y: stop.y };
+            w.presented() && [stop, timer].into_iter().all(|p| unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(p) } == w.hwnd)
+        })
+    }
+
+    fn show(&mut self, snap: &Snapshot, game_rect: Option<(Pos2, Vec2)>) {
+        use crate::state::VideoRecState;
+        use orbiters_ui::theme::{self, weight};
+        let s = &snap.video_rec;
+        let zoom = game_rect.map_or(1.0, |(_, client)| (client.y / 720.0).clamp(0.75, 1.4));
+        let px = [(Self::SIZE.x * zoom).ceil() as u32, (Self::SIZE.y * zoom).ceil() as u32];
+        if self.px != px || self.window.is_none() {
+            self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| log_warn!("video badge window: {e}", e = e)).ok(); // i18n: not shown (a log's line)
+            self.canvas = Some(crate::overlay::Canvas::zoomed(px[0], px[1], zoom));
+            self.px = px;
+            self.rendered = None;
+            self.displayed = None;
+        }
+        let (Some(window), Some(canvas)) = (self.window.as_mut(), self.canvas.as_mut()) else { return };
+        let key = (s.session, s.state, s.seconds, s.mic);
+        if self.rendered != Some(key) {
+            let secs = s.seconds as u32;
+            let label = match s.state {
+                VideoRecState::Starting => orbiters_i18n::tr("Starting…").to_string(),
+                VideoRecState::Stopping => orbiters_i18n::tr("Stopping…").to_string(),
+                VideoRecState::Recording => format!("{:02}:{:02}", secs / 60, secs % 60),
+                VideoRecState::Idle => String::new(),
+            };
+            let mic_tag = s.mic && matches!(s.state, VideoRecState::Starting | VideoRecState::Recording);
+            let stop_word = orbiters_i18n::tr_ctx("stop recording", "Stop").to_string();
+            let can_stop = matches!(s.state, VideoRecState::Starting | VideoRecState::Recording);
+            let pixels = canvas.paint(0.0, |p| {
+                let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), Self::SIZE).shrink(2.0);
+                let r = rect.height() / 2.0;
+                p.rect_filled(rect, r, theme::mix(egui::Color32::from_rgba_unmultiplied(18, 20, 26, 236), theme::REC, 0.22));
+                p.rect_stroke(rect, r, egui::Stroke::new(1.5, theme::alpha(theme::REC, 0.85)), egui::StrokeKind::Inside);
+                let cy = rect.center().y;
+                p.circle_filled(pos2(rect.left() + 18.0, cy), 5.5, theme::REC);
+                let text = if mic_tag { format!("{label} · {}", orbiters_i18n::tr("Mic on")) } else { label.clone() };
+                p.text(
+                    pos2(rect.left() + 32.0, cy),
+                    egui::Align2::LEFT_CENTER,
+                    text,
+                    super::panels::look::font(13.5, weight::BOLD),
+                    egui::Color32::WHITE,
+                );
+                if can_stop {
+                    let chip = egui::Rect::from_min_max(pos2(rect.right() - 74.0, rect.top() + 5.0), pos2(rect.right() - 6.0, rect.bottom() - 5.0));
+                    p.rect_filled(chip, chip.height() / 2.0, theme::REC);
+                    p.text(
+                        chip.center(),
+                        egui::Align2::CENTER_CENTER,
+                        stop_word.clone(),
+                        super::panels::look::font(12.5, weight::BOLD),
+                        egui::Color32::WHITE,
+                    );
+                }
+            });
+            window.picture(pixels, [0, 0, px[0], px[1]]);
+            self.rendered = Some(key);
+        }
+        let at = match game_rect {
+            Some((origin, client)) => POINT {
+                x: (origin.x + (client.x - px[0] as f32) / 2.0) as i32,
+                y: (origin.y + Self::TOP * zoom) as i32,
+            },
+            None => {
+                // VRChat minimized or off-screen: anchor top-center of primary monitor so Stop remains in reach.
+                let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(px[0] as i32);
+                POINT { x: (screen_w - px[0] as i32) / 2, y: 14 }
+            }
+        };
+        if window.stale || !window.shown || window.at.x != at.x || window.at.y != at.y {
+            window.place(at, 255);
+        }
+        if window.presented() {
+            if !stack::topmost(window.hwnd) {
+                let flags = SWP_NOACTIVATE | SWP_NOSIZE | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE;
+                let _ = unsafe { SetWindowPos(window.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+            }
+            self.displayed = Some((s.session, s.mic, s.state));
+        }
+    }
+}
+
 // --------------------------------------------------------------------------------------------- the pointer while the wheel has the mouse
+
+/// A mouse button's edge as a hook sees it: whether it is kept from the game. A press is kept when the hook `takes` it now, and
+/// a release only when its own press was (batch 1130 M round 8d): a button pressed before the hook took the mouse (the right
+/// button held as Alt went down, the left one held as the wheel scrolled) is the game's, and its release reaches the game, or
+/// the game holds the button. `kept`: this button's press was kept, until its release.
+fn kept_from_game(takes: bool, kept: &std::sync::atomic::AtomicBool, down: bool) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if down {
+        kept.store(takes, Relaxed);
+        takes
+    } else {
+        kept.swap(false, Relaxed)
+    }
+}
 
 /// While the wheel is open VRChat holds the system's pointer (clipped to one pixel) and reads the mouse's movement for its slices. Holding Left Alt keeps the mouse
 /// from the game for that time and moves a pointer of ours over the panels. A low-level hook is the one means to keep it from the game; it is set only
@@ -1996,6 +3071,8 @@ pub mod scroll {
     static NOTCHES: AtomicI32 = AtomicI32::new(0);
     static MOVED: AtomicI32 = AtomicI32::new(0);
     static DOWNS: AtomicU32 = AtomicU32::new(0);
+    /// The left button's press was kept from the game (a scroll's click), until its release.
+    static LEFT: AtomicBool = AtomicBool::new(false);
     static REST_X: AtomicI32 = AtomicI32::new(0);
     static REST_Y: AtomicI32 = AtomicI32::new(0);
     /// How far the mouse moves, in pixels from where VRChat holds it, before the ring gives the click back.
@@ -2019,11 +3096,15 @@ pub mod scroll {
                         ENGAGED.store(false, Ordering::Relaxed);
                     }
                 }
-                WM_LBUTTONDOWN if ENGAGED.load(Ordering::Relaxed) => {
-                    DOWNS.fetch_add(1, Ordering::Relaxed);
-                    return LRESULT(1);
+                WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                    let down = wparam.0 as u32 == WM_LBUTTONDOWN;
+                    if kept_from_game(down && ENGAGED.load(Ordering::Relaxed), &LEFT, down) {
+                        if down {
+                            DOWNS.fetch_add(1, Ordering::Relaxed);
+                        }
+                        return LRESULT(1);
+                    }
                 }
-                WM_LBUTTONUP if ENGAGED.load(Ordering::Relaxed) => return LRESULT(1),
                 _ => {}
             }
         }
@@ -2088,6 +3169,7 @@ pub mod scroll {
 
         fn begin(&mut self) {
             ENGAGED.store(false, Ordering::Relaxed);
+            LEFT.store(false, Ordering::Relaxed);
             MOVED.store(0, Ordering::Relaxed);
             self.taken_notches = NOTCHES.load(Ordering::Relaxed);
             self.downs = DOWNS.load(Ordering::Relaxed);
@@ -2197,17 +3279,46 @@ pub mod pointer {
     static REST_Y: AtomicI32 = AtomicI32::new(0);
     static EDGES: std::sync::Mutex<Option<Edges>> = std::sync::Mutex::new(None);
     static SET: AtomicBool = AtomicBool::new(false);
-    /// VRChat's window while the hook is set: the hook keeps nothing from anyone once it is not in front (verify-r15).
+    /// The right and middle buttons' presses kept from the game, until their releases.
+    static RIGHT: AtomicBool = AtomicBool::new(false);
+    static MIDDLE: AtomicBool = AtomicBool::new(false);
+    /// VRChat's window while the hook is set: the hook keeps nothing from anyone once it is not in front (verify-r15), but while Left Alt's hold has the
+    /// pointer ([`HOLD`]).
     static GAME: AtomicI64 = AtomicI64::new(0);
+    /// Left Alt is held for the pointer (`desk_shared::AltPointer`): the mouse stays ours whoever comes in front for a moment, until Alt is let go
+    /// (batch 1206).
+    static HOLD: AtomicBool = AtomicBool::new(false);
 
-    /// Whether the hook may keep the mouse now: VRChat (or a window of ours) has the keyboard.
+    /// What the loop's [`super::super::desk_shared::AltPointer`] says this turn.
+    pub fn hold(on: bool) {
+        HOLD.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the hook may keep the mouse now: VRChat (or a window of ours) has the keyboard, or Left Alt's hold has the pointer.
     pub(super) fn takes_now(game: isize) -> bool {
+        if game != 0 && HOLD.load(Ordering::Relaxed) {
+            return true;
+        }
         // SAFETY: a plain query.
         let front = unsafe { GetForegroundWindow() };
         game != 0 && (front.0 as isize == game || stack::ours(front))
     }
 
     unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        // The right and middle buttons: kept from the game while the hook takes the mouse, a release only for a press that was,
+        // and followed even when VRChat is not in front (a kept press let go elsewhere is over: its button is the game's again).
+        if code >= 0 && SET.load(Ordering::Relaxed) {
+            let message = wparam.0 as u32;
+            if matches!(message, WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP) {
+                let down = message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN;
+                let button = if message == WM_RBUTTONDOWN || message == WM_RBUTTONUP { &RIGHT } else { &MIDDLE };
+                if kept_from_game(takes_now(GAME.load(Ordering::Relaxed) as isize), button, down) {
+                    return LRESULT(1);
+                }
+                // SAFETY: passing on what the system passed.
+                return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+            }
+        }
         if code >= 0 && SET.load(Ordering::Relaxed) && takes_now(GAME.load(Ordering::Relaxed) as isize) {
             let message = wparam.0 as u32;
             // SAFETY: for WH_MOUSE_LL, lparam is a live MSLLHOOKSTRUCT.
@@ -2230,7 +3341,6 @@ pub mod pointer {
                     WHEEL.fetch_add((info.mouseData >> 16) as u16 as i16 as i32, Ordering::Relaxed);
                     return LRESULT(1);
                 }
-                WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => return LRESULT(1),
                 _ => {}
             }
         }
@@ -2240,8 +3350,8 @@ pub mod pointer {
 
     /// Where it starts from the wheel's centre: on the first cell.
     const START: Vec2 = vec2(0.0, -140.0);
-    /// The pointer's picture, in pixels at 100 %.
-    const PX: u32 = 24;
+    /// The pointer's picture, in pixels at 100 % (matching Windows' 32 px cursor & VRChat's on-screen size).
+    const PX: u32 = 32;
 
     #[derive(Default)]
     pub struct Pointer {
@@ -2293,15 +3403,17 @@ pub mod pointer {
                 self.look = look;
                 self.window = None;
             }
+            let scale = px as f32 / super::cursor::BOX;
             if self.window.is_none() {
                 self.window = PanelWindow::new(px, px, false).map_err(|e| log_warn!("pointer window: {e}", e = e)).ok().map(|mut w| {
-                    let picture = super::cursor::picture(px, px as f32 / PX as f32, accent);
+                    let picture = super::cursor::picture(px, scale, accent);
                     w.picture(&picture, [0, 0, px, px]);
                     w
                 });
             }
             if let Some(w) = self.window.as_mut() {
-                let spot = POINT { x: at.x as i32, y: at.y as i32 };
+                let tip = super::cursor::TIP.to_vec2() * scale;
+                let spot = POINT { x: (at.x - tip.x).round() as i32, y: (at.y - tip.y).round() as i32 };
                 if !w.shown || w.at != spot {
                     w.place(spot, 255);
                 }
@@ -2311,6 +3423,8 @@ pub mod pointer {
         fn begin(&mut self) {
             DX.store(0, Ordering::Relaxed);
             DY.store(0, Ordering::Relaxed);
+            RIGHT.store(false, Ordering::Relaxed);
+            MIDDLE.store(false, Ordering::Relaxed);
             let (x, y) = cursor_at();
             REST_X.store(x, Ordering::Relaxed);
             REST_Y.store(y, Ordering::Relaxed);
@@ -2368,6 +3482,7 @@ pub mod pointer {
         pub fn stop(&mut self) {
             // First, as the scroll's `stop` does: the hook passes everything on from now, whatever its thread does.
             SET.store(false, Ordering::Relaxed);
+            HOLD.store(false, Ordering::Relaxed);
             if let Some((id, handle)) = self.thread.take() {
                 // SAFETY: a message to the hook's own thread.
                 unsafe {
@@ -2396,6 +3511,10 @@ pub mod pointer {
 
 }
 
+/// The sheets over a real desktop VRChat, run by hand (`#[ignore]`d): see its comment.
+#[cfg(test)]
+mod live;
+
 #[cfg(test)]
 mod tests {
     /// OVL2-6 and verify-vr: the edges come in the order they happened; a button held by the game as the hook started has its up
@@ -2421,6 +3540,20 @@ mod tests {
         }
         assert!(!edges.edge(false), "full: a release goes on to the game rather than vanish");
         assert_eq!(edges.take().len(), EDGES_AT_MOST, "bounded");
+    }
+
+    /// Round 8d: a hook keeps a button's release from the game only when it kept its press: a button the game held when the hook
+    /// took the mouse (right button held as Alt went down; left button held as the wheel scrolled) is let go in the game.
+    #[test]
+    fn a_release_is_kept_from_the_game_only_for_a_press_that_was() {
+        use super::kept_from_game;
+        use std::sync::atomic::AtomicBool;
+        let button = AtomicBool::new(false);
+        assert!(!kept_from_game(false, &button, true), "pressed before the hook takes: the game's");
+        assert!(!kept_from_game(true, &button, false), "its release reaches the game although the hook takes now");
+        assert!(kept_from_game(true, &button, true), "a press while the hook takes is kept");
+        assert!(kept_from_game(false, &button, false), "and its release, even once the hook no longer takes (a scroll's click done)");
+        assert!(!kept_from_game(true, &button, false), "a second release is nobody's: it goes on");
     }
 
     /// REL-3: a part's copy box is used only when it lies wholly inside the frame (a frame of the window's older size read with the
@@ -2701,7 +3834,7 @@ mod tests {
                 if got == stand_in.0 {
                     return (p, None);
                 }
-                let zone = windows.list.iter().find(|(_, w)| w.hwnd == got).map(|(z, _)| *z);
+                let zone = windows.zone_of(got);
                 (p, Some(zone.unwrap_or_else(|| panic!("at {p:?} the mouse goes to a window that is neither ours nor the stand-in: {}", whose(got)))))
             })
             .collect()
@@ -2721,7 +3854,7 @@ mod tests {
                 if got == stand_in.0 {
                     return Some((p, None));
                 }
-                let zone = windows.list.iter().find(|(_, w)| w.hwnd == got).map(|(z, _)| *z);
+                let zone = windows.zone_of(got);
                 Some((p, Some(zone.unwrap_or_else(|| panic!("at {p:?} the mouse goes to a window that is neither ours nor the stand-in: {}", whose(got))))))
             })
             .collect()
@@ -2827,7 +3960,7 @@ mod tests {
                     let on_row = [0.0, -2.0, 2.0].iter().any(|dy| Corner::row_at(q + vec2(0.0, dy / zoom)).is_some() || Corner::row_at(q + vec2(dy / zoom, 0.0)).is_some());
                     assert!(rect.expand(2.0).contains(p) && on_row, "{open:?} {client:?}: {p:?} goes to the corner off its rows"); // i18n: not shown (a menu mismatch report's line)
                 } else if got != stand_in.0 {
-                    assert!(windows.list.values().any(|w| w.hwnd == got), "{open:?} {client:?}: {p:?} goes to a window neither ours nor VRChat's: {}", whose(got)); // i18n: not shown (a menu mismatch report's line)
+                    assert!(windows.zone_of(got).is_some(), "{open:?} {client:?}: {p:?} goes to a window neither ours nor VRChat's: {}", whose(got)); // i18n: not shown (a menu mismatch report's line)
                     assert!(open != Around::Wheel, "{open:?} {client:?}: with the wheel open {p:?} goes to a part of ours"); // i18n: not shown (a menu mismatch report's line)
                     on_ours += 1;
                 }
@@ -2885,11 +4018,21 @@ mod tests {
                 snap.camera_open_said = Some(true);
                 if looking {
                     snap.camera_tools.qr = crate::controller::camera_tools::Qr::Looking;
+                } else {
+                    // Batch 1209: an avatar known without the capture kit: its two tiles beside the 3D pictures take the mouse too.
+                    snap.worn_kit = Some(false);
                 }
                 let (panels, windows, stand_in, origin) = put_up_as(Around::Camera, client, false, zones::camera_on_screen(panel, client), snap);
                 hit_testing_reads_the_pixels(origin, &stand_in);
-                let column = [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr];
-                for zone in column {
+                let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate, Zone::CameraFraming];
+                if orbiters_core::here::HERE.video_recording {
+                    column.push(Zone::CameraVideo);
+                }
+                if !looking {
+                    column.extend([Zone::CameraKitDemo, Zone::CameraKitAdd]);
+                }
+                assert_eq!(panels.all().any(|p| p.zone == Zone::CameraKitAdd && p.shown), !looking, "{client:?}: the kit tiles only without the kit");
+                for zone in column.iter().copied() {
                     let part = panels.all().find(|p| p.zone == zone && p.shown).unwrap_or_else(|| panic!("{client:?}: no {zone:?}"));
                     let middle = part.placed.rect.center();
                     let got = under(POINT { x: origin.x as i32 + middle.x as i32, y: origin.y as i32 + middle.y as i32 });
@@ -2905,7 +4048,7 @@ mod tests {
                 for (p, zone) in &seen {
                     if zone.is_some() {
                         assert!(hit(&panels, *p).is_some(), "{client:?}: {p:?} goes to {zone:?}, where nothing of ours is pressed");
-                        assert!(column.contains(&zone.unwrap()) || zone == &Some(Zone::CameraAct), "{client:?}: {p:?} goes to {zone:?}");
+                        assert!(column.contains(&zone.unwrap()) || matches!(zone, Some(Zone::CameraAct | Zone::CameraTimer)), "{client:?}: {p:?} goes to {zone:?}");
                     }
                     if panel.expand(2.0).contains(*p) || buttons.contains(*p) {
                         assert_eq!(*zone, None, "{client:?}: {p:?}, on VRChat's camera, goes to ours");
@@ -2916,7 +4059,7 @@ mod tests {
         }
     }
 
-    /// The camera's column is the person's: a VRChat the bridge started (main's or a side session's, lent to the app or not) never gets it, as an agent clicks on
+    /// The camera's column is the person's: a VRChat the add-on started (main's or a side session's, lent to the app or not) never gets it, as an agent clicks on
     /// that panel; and the setting turns it off.
     #[test]
     fn the_camera_column_is_only_for_the_person_s_own_vrchat() {
@@ -2924,9 +4067,9 @@ mod tests {
         snap.vrchat.pid = Some(4242);
         assert!(camera_tools_here(&snap));
         snap.bridge.driven = vec![17, 4242];
-        assert!(!camera_tools_here(&snap), "a VRChat the bridge drives");
+        assert!(!camera_tools_here(&snap), "a VRChat the add-on drives");
         snap.bridge.driven = vec![17];
-        assert!(camera_tools_here(&snap), "the bridge drives another one beside it");
+        assert!(camera_tools_here(&snap), "the add-on drives another one beside it");
         snap.settings.orbit.camera_tiles = false;
         assert!(!camera_tools_here(&snap), "turned off in Settings");
     }
@@ -3237,7 +4380,7 @@ mod tests {
             self.panels.step_springs(0.05);
             // As `run`: the corner each turn at the window's size, back on top when a part came into view.
             self.corner.show(true, origin, client, Instant::now());
-            if self.windows.show(&mut self.panels, &self.snap, origin, Some(self.open)) {
+            if self.windows.show(&mut self.panels, &self.snap, origin, Some(self.open)).0 {
                 self.corner.raise();
             }
         }
@@ -3304,11 +4447,11 @@ mod tests {
                 if !(panel.shown && panel.painted) {
                     continue;
                 }
-                match self.windows.list.get(&panel.zone).filter(|w| w.shown) {
-                    Some(window) => {
+                match self.windows.shown_geom(panel.zone) {
+                    Some((win_at, win_size)) => {
                         let (_, at, _) = placed_at(panel, origin);
-                        if window.at != at || window.size.cx != panel.px[0] as i32 || window.size.cy != panel.px[1] as i32 {
-                            wrong.push(format!("{when}: the window of {:?} is at {:?} {:?}, its part at {at:?} {:?}", panel.zone, window.at, window.size, panel.px));
+                        if win_at != at || win_size.cx != panel.px[0] as i32 || win_size.cy != panel.px[1] as i32 {
+                            wrong.push(format!("{when}: the window of {:?} is at {win_at:?} {win_size:?}, its part at {at:?} {:?}", panel.zone, panel.px));
                         }
                     }
                     None => wrong.push(format!("{when}: {:?} shows with no window up", panel.zone)),
@@ -3318,6 +4461,11 @@ mod tests {
                 if window.shown && !self.panels.all().any(|p| p.zone == *zone && p.shown && p.painted) {
                     wrong.push(format!("{when}: the window of {zone:?} shows with no part of it up"));
                 }
+            }
+            if self.windows.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window).is_some_and(|w| w.shown())
+                && !self.panels.all().any(|p| p.zone == Zone::Takeover && p.shown && p.painted)
+            {
+                wrong.push(format!("{when}: the GPU window of Takeover shows with no part of it up"));
             }
             // The mismatch corner: where this size puts it, at its size.
             let (rect, _) = Corner::rect(client);
@@ -3357,11 +4505,11 @@ mod tests {
                     let middle = panel.placed.rect.center();
                     let got = under(POINT { x: origin.x as i32 + middle.x as i32, y: origin.y as i32 + middle.y as i32 });
                     let found = hit(&self.panels, middle).map(|(i, _)| self.panels.all().nth(i).expect("a part").zone);
-                    let window = found.and_then(|z| self.windows.list.get(&z)).map(|w| w.hwnd);
+                    let window = found.and_then(|z| self.windows.hwnd_of(z));
                     if window != Some(got) {
                         // What tells a window lying under another from a window with nothing painted there.
-                        let ours: Vec<HWND> = self.windows.list.values().map(|w| w.hwnd).collect();
-                        let order: Vec<Zone> = from_the_top(&ours).iter().filter_map(|h| self.windows.list.iter().find(|(_, w)| w.hwnd == *h).map(|(z, _)| *z)).collect();
+                        let ours: Vec<HWND> = self.windows.all_hwnds();
+                        let order: Vec<Zone> = from_the_top(&ours).iter().filter_map(|h| self.windows.zone_of(*h)).collect();
                         let facts = found.and_then(|z| self.windows.list.get(&z)).map(|w| {
                             let (x, y) = (origin.x as i32 + middle.x as i32 - w.at.x, origin.y as i32 + middle.y as i32 - w.at.y);
                             let inside = x >= 0 && y >= 0 && x < w.size.cx && y < w.size.cy;
@@ -3372,7 +4520,7 @@ mod tests {
                         wrong.push(format!(
                             "{when}: the middle of {:?} is found on {found:?}, and Windows gives it to {} ({}; ours from the top: {order:?})",
                             panel.zone,
-                            if got == self.stand_in.0 { "VRChat".to_string() } else { self.windows.list.iter().find(|(_, w)| w.hwnd == got).map_or_else(|| whose(got), |(z, _)| format!("{z:?}")) },
+                            if got == self.stand_in.0 { "VRChat".to_string() } else { self.windows.zone_of(got).map_or_else(|| whose(got), |z| format!("{z:?}")) },
                             facts.unwrap_or_default()
                         ));
                     }
@@ -3532,7 +4680,7 @@ mod tests {
             Up::Page(Sheet::Pictures),
             Up::Page(Sheet::Instances),
             Up::Page(Sheet::Menu),
-            Up::Page(Sheet::Talk),
+            Up::Page(Sheet::Social),
             Up::Page(Sheet::Settings),
             Up::Wheel,
             Up::WheelPage,
@@ -3589,8 +4737,9 @@ mod tests {
         let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(x, y)| (*x as i32 - y as i32).abs() <= 3);
         assert!(near(at(9, 6), [220, 60, 140, 255]), "the accent inside it: {:?}", at(9, 6));
         assert!(near(at(8, 12), [220, 60, 140, 255]), "both wings: {:?}", at(8, 12));
-        for (x, y) in [(17, 17), (23, 0), (0, 23), (14, 14)] {
-            assert_eq!(at(x, y)[3], 0, "clear behind its notch and round it at {x},{y}");
+        assert!(at(2, 2)[3] > 180 && at(2, 2)[0] < 40, "dark outline at the tip: {:?}", at(2, 2));
+        for (x, y) in [(17, 17), (18, 18), (23, 0), (0, 23)] {
+            assert_eq!(at(x, y)[3], 0, "clear behind its concave tail and round it at {x},{y}");
         }
         for side in [32, 48, 64] {
             assert!(cursor::make(side, accent).is_some(), "a cursor of {side} pixels");
@@ -3641,6 +4790,35 @@ mod tests {
     #[test]
     fn ours_stay_under_a_topmost_cover_of_a_topmost_vrchat() {
         let _alone = windows_alone();
+        use windows::core::{HSTRING, Owned};
+        use windows::Win32::System::StationsAndDesktops::{
+            CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_ENUMERATE, DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK,
+        };
+
+        // A system error dialog on the input desktop can override even a successful SetWindowPos.
+        // Give these three windows their own real z-order for the duration of this test.
+        let name = HSTRING::from(format!("OrbitersTopmostCover-{}", uuid::Uuid::new_v4()));
+        let access = DESKTOP_CREATEWINDOW.0 | DESKTOP_ENUMERATE.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0;
+        // SAFETY: this test owns the new desktop until its window thread has exited.
+        let desktop = unsafe { Owned::new(CreateDesktopW(&name, None, None, Default::default(), access, None).expect("create test desktop")) };
+        let handle = (*desktop).0 as usize;
+        // The window thread's own check of the keyboard sees its private desktop only; the input desktop is asked here.
+        // SAFETY: a plain query.
+        let input_front = unsafe { GetForegroundWindow() };
+        let result = std::thread::spawn(move || {
+            // SAFETY: the desktop handle is process-wide. This new thread has no windows or hooks yet.
+            unsafe { SetThreadDesktop(HDESK(handle as *mut _)) }.expect("attach test window thread");
+            check_topmost_cover_order();
+        })
+        .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+        // SAFETY: a plain query.
+        assert_eq!(unsafe { GetForegroundWindow() }, input_front, "nothing took the keyboard on the input desktop");
+    }
+
+    fn check_topmost_cover_order() {
         let client = vec2(320.0, 180.0);
         let at = off_screen(client);
         // SAFETY: a plain query.
@@ -3658,11 +4836,50 @@ mod tests {
         ours.place(at, 255);
         assert_eq!(order(&[cover.0, ours.hwnd, game.0]), [cover.0, ours.hwnd, game.0], "under the cover, right above VRChat");
         assert!(stack::holds(game.0, &[ours.hwnd]));
+        check_system_dialog_placement(at, client, game.0, cover.0, ours.hwnd);
         stack::set(None);
         // SAFETY: a plain query.
         assert_eq!(unsafe { GetForegroundWindow() }, front, "nothing took the keyboard");
         assert!(!pointer::takes_now(game.0 .0 as isize), "VRChat not in front: the hook keeps nothing");
         assert!(!pointer::takes_now(0));
+    }
+
+    // Model the observed system dialog without generating a real OS error: while our panel is already topmost,
+    // a nominally successful insert after the cover lands directly under the dialog. Only the test panel is subclassed.
+    // This guards the remedy in stack::lay against removal; it is no evidence of how the real dialog behaves (the model
+    // redirects exactly what the remedy avoids). The evidence is the live probe with the real dialog up: zfix1208-verified.log.
+    fn check_system_dialog_placement(at: POINT, client: Vec2, game: HWND, cover: HWND, panel: HWND) {
+        use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, WINDOWPOS, WM_WINDOWPOSCHANGING};
+
+        unsafe extern "system" fn redirect(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, cover: usize, dialog: usize) -> LRESULT {
+            if msg == WM_WINDOWPOSCHANGING {
+                // SAFETY: this message supplies the mutable WINDOWPOS for the duration of the callback.
+                let pos = unsafe { &mut *(l.0 as *mut WINDOWPOS) };
+                if pos.hwndInsertAfter.0 as usize == cover && stack::topmost(hwnd) {
+                    pos.hwndInsertAfter = HWND(dialog as *mut _);
+                }
+            }
+            // SAFETY: forward the same message on the panel's window thread.
+            unsafe { DefSubclassProc(hwnd, msg, w, l) }
+        }
+
+        let dialog = StandIn::new(at, client);
+        let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // SAFETY: all handles are live on this thread. The callback keeps only HWND values and is removed before we assert.
+        let (before, after) = unsafe {
+            SetWindowPos(dialog.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).expect("topmost dialog");
+            assert!(SetWindowSubclass(panel, Some(redirect), cover.0 as usize, dialog.0.0 as usize).as_bool());
+            SetWindowPos(panel, Some(cover), 0, 0, 0, 0, flags).expect("Windows accepted the redirected move");
+            let before = order(&[dialog.0, cover, panel, game]);
+            stack::lay(panel);
+            let after = order(&[dialog.0, cover, panel, game]);
+            assert!(RemoveWindowSubclass(panel, Some(redirect), cover.0 as usize).as_bool());
+            (before, after)
+        };
+        assert_eq!(before, [dialog.0, panel, cover, game], "the dialog redirected the insert-after");
+        assert_eq!(after, [dialog.0, cover, panel, game], "the cover and the system dialog both stay above ours");
+        assert!(stack::topmost(panel) && stack::holds(game, &[panel]));
     }
 
     /// verify-r15: a window at rest is not given to Windows again; moved, faded or repainted it is.
@@ -3821,6 +5038,406 @@ mod tests {
         ours.place(at, 255);
         assert!(!stack::topmost(ours.hwnd));
         assert!(stack::holds(game.0, &[ours.hwnd]), "right above VRChat");
+        stack::set(None);
+    }
+
+    /// Overlay exclusion for desktop window video recording: `PanelWindow::set_exclude_from_capture` applies
+    /// `WDA_EXCLUDEFROMCAPTURE` during recording and restores `WDA_NONE` afterwards.
+    #[test]
+    fn panel_window_excludes_itself_from_capture_and_restores_after() {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+        let _alone = windows_alone();
+        let existing = PanelWindow::new(16, 16, false).expect("panel window");
+        EXCLUDE_OVERLAYS.with(|c| c.set(true));
+        let new_window = PanelWindow::new(16, 16, false).expect("panel created during recording");
+        EXCLUDE_OVERLAYS.with(|c| c.set(false));
+        existing.set_exclude_from_capture(true);
+        for window in [&existing, &new_window] {
+            let mut affinity = 0;
+            unsafe { GetWindowDisplayAffinity(window.hwnd, &mut affinity) }.expect("read excluded affinity");
+            assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+            window.set_exclude_from_capture(false);
+            unsafe { GetWindowDisplayAffinity(window.hwnd, &mut affinity) }.expect("read restored affinity");
+            assert_eq!(affinity, WDA_NONE.0);
+        }
+    }
+
+    #[test]
+    fn review_clipped_layered_window_hides_on_empty_or_out_of_dib_and_supports_negative_origins() {
+        use orbiters_translate::mouse_view::clip_cover_to_client;
+        let _alone = windows_alone();
+        // Pure intersection checks: zero area, out-of-DIB, and partial overlap.
+        assert_eq!(intersect_dib_rect([40, 20], [0, 0], [0, 20]), None);
+        assert_eq!(intersect_dib_rect([40, 20], [0, 0], [40, 0]), None);
+        assert_eq!(intersect_dib_rect([40, 20], [40, 0], [10, 10]), None);
+        assert_eq!(intersect_dib_rect([40, 20], [0, 20], [10, 10]), None);
+        assert_eq!(intersect_dib_rect([40, 20], [30, 10], [20, 20]), Some(([30, 10], [10, 10])));
+
+        // All four client edges + wholly outside quad + signed negative monitor origin (e.g. left secondary monitor).
+        let client = [1920u32, 1080];
+        let cover = [40u32, 20];
+        let neg_origin = POINT { x: -1920, y: -100 };
+        let edges = [
+            ([10.0, 500.0], [10u32, 0], [30u32, 20], [0i32, 490]),         // left edge
+            ([1910.0, 500.0], [0, 0], [30, 20], [1890, 490]),              // right edge
+            ([500.0, 4.0], [0, 6], [40, 14], [480, 0]),                    // top edge
+            ([500.0, 1076.0], [0, 0], [40, 14], [480, 1066]),              // bottom edge
+        ];
+        let mut w = PanelWindow::new(cover[0], cover[1], false).expect("panel window");
+        w.picture(&[30u8, 180, 90, 255].repeat((cover[0] * cover[1]) as usize), [0, 0, cover[0], cover[1]]);
+        for (centre, exp_src, exp_size, exp_dst) in edges {
+            let cr = clip_cover_to_client(centre, cover, client).expect("partially visible");
+            assert_eq!(cr.src, exp_src);
+            assert_eq!(cr.size, exp_size);
+            assert_eq!(cr.dst, exp_dst);
+            let screen_at = POINT { x: neg_origin.x + cr.dst[0], y: neg_origin.y + cr.dst[1] };
+            w.place_if_changed_clipped(screen_at, cr.src, cr.size, 255);
+            assert!(w.shown, "visible clipped edge must show");
+            assert_eq!(w.at, screen_at);
+            assert_eq!(w.visible_size, SIZE { cx: cr.size[0] as i32, cy: cr.size[1] as i32 });
+        }
+        // Wholly outside quad produces None from clip_cover_to_client.
+        assert!(clip_cover_to_client([-100.0, 500.0], cover, client).is_none());
+        // Zero-area or out-of-DIB source hides the layered window instead of leaving a 1x1 stray pixel.
+        w.place_if_changed_clipped(neg_origin, [0, 0], [0, 20], 255);
+        assert!(!w.shown && !w.presented(), "zero-width clip must hide window");
+        w.place_clipped(neg_origin, [0, 0], cover, 255);
+        assert!(w.shown);
+        w.place_clipped(neg_origin, [cover[0], 0], [10, 10], 255);
+        assert!(!w.shown && !w.presented(), "out-of-DIB source must hide window");
+    }
+
+    /// A press at the sheet's cut corner goes to the game's window under it, as it did through a layered window's clear pixels, though the game's
+    /// window belongs to another thread (another process, in life): `HTTRANSPARENT` alone hands a press only to windows of the same thread.
+    #[test]
+    fn a_press_at_the_sheet_s_corner_reaches_a_window_of_another_thread_under_it() {
+        let _alone = windows_alone();
+        let Ok(mut gpu) = DesktopGpuSheet::new() else {
+            eprintln!("no DirectComposition here: the layered window shows the sheet");
+            return;
+        };
+        let size = [1408u32, 792];
+        let client = vec2(size[0] as f32, size[1] as f32);
+        let at = off_screen(client);
+        let (made, stop) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let game_thread = std::thread::spawn(move || {
+            let stand_in = StandIn::new(at, client);
+            made.0.send(stand_in.0 .0 as isize).unwrap();
+            while stop.1.try_recv().is_err() {
+                pump();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let game = HWND(made.1.recv().unwrap() as *mut _);
+        gpu.ensure_window(size[0], size[1], true).expect("the sheet's window");
+        let sheet = gpu.window().expect("made").hwnd();
+        gpu.window_mut().expect("made").place(at, 255);
+        let zoom = size[0] as f32 / 1024.0;
+        let (cx, cy) = (0i32, size[1] as i32 - 1);
+        assert!(super::super::panels::on_the_sheet(cx as f32 + 0.5, cy as f32 + 0.5, zoom) <= 0.0, "the corner pixel is outside the sheet");
+        let corner = POINT { x: at.x + cx, y: at.y + cy };
+        let middle = POINT { x: at.x + size[0] as i32 / 2, y: at.y + size[1] as i32 / 2 };
+        let (got_corner, got_middle) = (under(corner), under(middle));
+        // What the window did without its region, for the record (the test's output).
+        // SAFETY: a live window of this thread; no region is given.
+        unsafe { windows::Win32::Graphics::Gdi::SetWindowRgn(sheet, None, false) };
+        let unshaped = under(corner);
+        eprintln!("without a region the corner went to {}", if unshaped == game { "the game" } else if unshaped == sheet { "the sheet" } else { "another window" });
+        stop.0.send(()).unwrap();
+        game_thread.join().unwrap();
+        assert_eq!(got_middle, sheet, "the sheet's middle is the sheet's");
+        assert_eq!(got_corner, game, "a press at the sheet's cut corner stays with N4N0 instead of reaching VRChat");
+    }
+
+    /// The silhouette's runs cover exactly the pixels the sheet covers at all, in either look.
+    #[test]
+    fn the_sheet_s_region_is_its_silhouette() {
+        for retro in [false, true] {
+            super::super::panels::look::set_retro_for_test(retro);
+            for size in [[1408u32, 792], [1024, 576], [700, 394]] {
+                let spans = super::super::dcomp::sheet_spans(size);
+                let zoom = size[0] as f32 / 1024.0;
+                for y in (0..size[1] as i32).step_by(7).chain(size[1] as i32 - 30..size[1] as i32) {
+                    for x in (0..size[0] as i32).step_by(5).chain(0..30).chain(size[0] as i32 - 30..size[0] as i32) {
+                        let covered = super::super::panels::on_the_sheet(x as f32 + 0.5, y as f32 + 0.5, zoom) > 0.0;
+                        let inside = spans.iter().any(|(t, b, l, r)| y >= *t && y < *b && x >= *l && x < *r);
+                        assert_eq!(covered, inside, "retro {retro} {size:?}: pixel {x},{y}");
+                    }
+                }
+            }
+        }
+        super::super::panels::look::set_retro_for_test(false);
+    }
+
+    /// At rest the loop turns as often as before the pacer (keys, VRChat's camera and menus are read each turn); only moving goes by the screen's rate.
+    #[test]
+    fn at_rest_the_desktop_loop_turns_as_often_as_before() {
+        let mut pacer = super::super::pacing::ScrollPacer::new(60.0);
+        let now = Instant::now();
+        assert_eq!(turn_wait(pacer.step(false, false, now)), TURN, "still and the pointer still");
+        assert_eq!(turn_wait(pacer.step(false, true, now)), TURN, "the pointer moving");
+        let moving = turn_wait(pacer.step(true, false, now));
+        assert!(moving > Duration::from_millis(15) && moving < Duration::from_millis(17), "scrolling goes by a 60 Hz screen: {moving:?}");
+        assert_eq!(turn_wait(pacer.step(false, false, now + Duration::from_secs(1))), TURN, "settled again");
+    }
+
+    /// With a menu up, one wait ends a turn: the pacer's while the menu moves (translations then move at that rate too), the display's refresh while
+    /// only translations move (as with no menu up), else TURN less what the turn took.
+    #[test]
+    fn a_turn_with_a_menu_up_waits_once_for_what_moves() {
+        let mut pacer = super::super::pacing::ScrollPacer::new(60.0);
+        let now = Instant::now();
+        let spent = Duration::from_millis(2);
+        let rest = pacer.step(false, false, now);
+        assert_eq!(menu_up_wait(rest, false, spent), MenuUpWait::Timed(TURN - spent, false), "nothing moves");
+        assert_eq!(menu_up_wait(rest, true, spent), MenuUpWait::DisplayRefresh, "translations move with their text");
+        let moving = pacer.step(true, false, now);
+        for translations in [false, true] {
+            match menu_up_wait(moving, translations, spent) {
+                MenuUpWait::Timed(wait, true) => assert!(wait > Duration::from_millis(13) && wait < Duration::from_millis(15), "a 60 Hz refresh less the turn: {wait:?}"),
+                other => panic!("scrolling goes by the pacer alone, translations moving {translations}: {other:?}"),
+            }
+        }
+    }
+
+    /// Opening and closing a sheet two hundred times leaves no window, handle or GDI object behind.
+    #[test]
+    fn a_sheet_opened_and_closed_two_hundred_times_leaves_nothing_behind() {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GetProcessHandleCount, GR_GDIOBJECTS, GR_USEROBJECTS};
+        let _alone = windows_alone();
+        let Ok(mut gpu) = DesktopGpuSheet::new() else { return };
+        let count = || {
+            let mut handles = 0u32;
+            // SAFETY: plain queries of this process.
+            unsafe {
+                let me = GetCurrentProcess();
+                let _ = GetProcessHandleCount(me, &mut handles);
+                (handles, GetGuiResources(me, GR_USEROBJECTS), GetGuiResources(me, GR_GDIOBJECTS))
+            }
+        };
+        let cycle = |gpu: &mut DesktopGpuSheet| {
+            gpu.ensure_window(1408, 792, true).expect("the sheet's window");
+            gpu.window_mut().expect("made").place(off_screen(vec2(1408.0, 792.0)), 255);
+            gpu.hide_and_clear();
+            pump();
+        };
+        for _ in 0..10 {
+            cycle(&mut gpu);
+        }
+        let before = count();
+        let types_before = handle_types();
+        for _ in 0..200 {
+            cycle(&mut gpu);
+        }
+        let after = count();
+        assert!(gpu.window().is_none(), "the window stays while the sheet is closed");
+        let grown = |before: &std::collections::BTreeMap<String, i64>| {
+            let now = handle_types();
+            now.iter().map(|(k, v)| (k.clone(), v - before.get(k).copied().unwrap_or(0))).filter(|(_, d)| *d != 0).collect::<Vec<_>>()
+        };
+        assert!(after.0 <= before.0 + 8 && after.1 <= before.1 + 2 && after.2 <= before.2 + 2, "handles, windows, GDI objects grew: {before:?} -> {after:?}; by type: {:?}", grown(&types_before));
+    }
+
+    /// This process's handles counted by their type's name (a failing count says what grew).
+    fn handle_types() -> std::collections::BTreeMap<String, i64> {
+        #[repr(C)]
+        struct Entry {
+            object: usize,
+            pid: usize,
+            handle: usize,
+            access: u32,
+            backtrace: u16,
+            type_index: u16,
+            attributes: u32,
+            reserved: u32,
+        }
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn NtQuerySystemInformation(class: u32, info: *mut u8, len: u32, needed: *mut u32) -> i32;
+            fn NtQueryObject(handle: isize, class: u32, info: *mut u8, len: u32, needed: *mut u32) -> i32;
+        }
+        let me = std::process::id() as usize;
+        let mut out = std::collections::BTreeMap::new();
+        let mut buffer = vec![0u64; 1 << 21];
+        // SAFETY: the system fills a buffer of the size said; entries are read within what it says it wrote, and a type is asked of this process's own handles.
+        unsafe {
+            let mut needed = 0u32;
+            for _ in 0..4 {
+                if NtQuerySystemInformation(64, buffer.as_mut_ptr().cast(), (buffer.len() * 8) as u32, &mut needed) >= 0 {
+                    break;
+                }
+                buffer = vec![0u64; needed as usize / 8 + (1 << 18)];
+            }
+            let count = *(buffer.as_ptr() as *const usize);
+            let entries = std::slice::from_raw_parts((buffer.as_ptr() as *const u8).add(16).cast::<Entry>(), count.min((buffer.len() * 8 - 16) / std::mem::size_of::<Entry>()));
+            let mut info = vec![0u64; 512];
+            for e in entries.iter().filter(|e| e.pid == me) {
+                let mut needed = 0u32;
+                let name = if NtQueryObject(e.handle as isize, 2, info.as_mut_ptr().cast(), (info.len() * 8) as u32, &mut needed) >= 0 {
+                    let len = *(info.as_ptr() as *const u16) as usize / 2;
+                    let ptr = *((info.as_ptr() as *const u8).add(8) as *const *const u16);
+                    if ptr.is_null() { format!("#{}", e.type_index) } else { String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)) }
+                } else {
+                    format!("#{}", e.type_index)
+                };
+                *out.entry(name).or_insert(0) += 1;
+            }
+        }
+        out
+    }
+
+    /// The sheet drawn through DirectComposition is one of ours like the others: a window video leaves it out while it records, from the
+    /// first frame of a window made meanwhile, and lets it back after (merge of the GPU sheet with window recording).
+    #[test]
+    fn the_sheet_s_composition_window_is_out_of_a_window_video_as_every_other() {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+        let _alone = windows_alone();
+        let affinity = |hwnd: HWND| {
+            let mut aff = 0u32;
+            // SAFETY: a plain query of a live window of this thread.
+            unsafe { GetWindowDisplayAffinity(hwnd, &mut aff) }.expect("its affinity");
+            aff
+        };
+        let Ok(mut gpu) = DesktopGpuSheet::new() else {
+            eprintln!("no DirectComposition here: the layered window, tested above, is what shows");
+            return;
+        };
+        gpu.ensure_window(64, 48, true).expect("the sheet's window");
+        let hwnd = gpu.window().expect("made").hwnd();
+        let windows = Windows { gpu_sheet: Some(gpu), ..Default::default() };
+        let (pointer, corner, pill, badge, translations) = (pointer::Pointer::default(), Corner::default(), Pill::default(), VideoBadge::default(), super::super::desk_translate::Host::default());
+        set_all_overlays_excluded(true, &windows, &pointer, &corner, &pill, &badge, &translations, &[]);
+        assert_eq!(affinity(hwnd), WDA_EXCLUDEFROMCAPTURE.0, "the sheet shows in the window video");
+        set_all_overlays_excluded(false, &windows, &pointer, &corner, &pill, &badge, &translations, &[]);
+        assert_eq!(affinity(hwnd), WDA_NONE.0, "the sheet stays out of captures after the recording");
+        drop(windows);
+        // One made while a recording runs.
+        EXCLUDE_OVERLAYS.with(|c| c.set(true));
+        let mut gpu = DesktopGpuSheet::new().expect("made once already");
+        gpu.ensure_window(64, 48, true).expect("the sheet's window");
+        EXCLUDE_OVERLAYS.with(|c| c.set(false));
+        assert_eq!(affinity(gpu.window().expect("made").hwnd()), WDA_EXCLUDEFROMCAPTURE.0, "a sheet opened during a window video shows in it");
+    }
+
+    /// `PanelWindow::place` must lay the panel into its target z-order band BEFORE making it visible,
+    /// and then show it in place (`SWP_NOZORDER | SWP_SHOWWINDOW`), so it never flashes visible while
+    /// topmost or above a covering window on first show or re-show.
+    #[test]
+    fn place_lays_z_order_before_showing() {
+        use windows::core::{HSTRING, Owned};
+        use windows::Win32::System::StationsAndDesktops::{
+            CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_ENUMERATE,
+            DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK,
+        };
+        let name = HSTRING::from(format!("OrbitersPlaceOrder-{}", uuid::Uuid::new_v4()));
+        let access = DESKTOP_CREATEWINDOW.0 | DESKTOP_ENUMERATE.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0;
+        // SAFETY: isolated test desktop owned until the window thread exits.
+        let desktop = unsafe { Owned::new(CreateDesktopW(&name, None, None, Default::default(), access, None).expect("create test desktop")) };
+        let handle = (*desktop).0 as usize;
+        let input_front = unsafe { GetForegroundWindow() };
+        let result = std::thread::spawn(move || {
+            // SAFETY: fresh thread with no windows yet.
+            unsafe { SetThreadDesktop(HDESK(handle as *mut _)) }.expect("attach test desktop");
+            check_place_lays_before_showing();
+        })
+        .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+        assert_eq!(unsafe { GetForegroundWindow() }, input_front, "nothing took the keyboard on the input desktop");
+    }
+
+    fn check_place_lays_before_showing() {
+        use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsWindowVisible, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_WINDOWPOSCHANGED,
+        };
+
+        #[derive(Debug)]
+        struct Step {
+            visible: bool,
+            topmost: bool,
+            above_cover: bool,
+            z_changed: bool,
+            show_flag: bool,
+        }
+        struct Log {
+            cover: HWND,
+            steps: Vec<Step>,
+        }
+
+        unsafe extern "system" fn watch(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, data: usize) -> LRESULT {
+            let ret = unsafe { DefSubclassProc(hwnd, msg, w, l) };
+            if msg == WM_WINDOWPOSCHANGED && data != 0 {
+                // SAFETY: `data` points to `Log` on the caller's stack for the duration of `place`.
+                let pos = unsafe { &*(l.0 as *const WINDOWPOS) };
+                let log = unsafe { &mut *(data as *mut Log) };
+                let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+                let topmost = stack::topmost(hwnd);
+                let above_cover = order(&[log.cover, hwnd]) == [hwnd, log.cover];
+                log.steps.push(Step {
+                    visible,
+                    topmost,
+                    above_cover,
+                    z_changed: (pos.flags & SWP_NOZORDER).0 == 0,
+                    show_flag: (pos.flags & SWP_SHOWWINDOW).0 != 0,
+                });
+            }
+            ret
+        }
+
+        let client = vec2(320.0, 180.0);
+        let at = off_screen(client);
+
+        // Scenario A: ordinary VRChat covered by an ordinary window (e.g. browser or Orbiters main window).
+        let game = StandIn::new(at, client);
+        let cover = StandIn::new(at, client);
+        stack::set(Some(game.0));
+        let mut ours = clear_window();
+        let mut log = Log { cover: cover.0, steps: Vec::new() };
+        unsafe {
+            assert!(SetWindowSubclass(ours.hwnd, Some(watch), 1, (&mut log as *mut Log) as usize).as_bool());
+            ours.place(at, 255);
+            assert!(RemoveWindowSubclass(ours.hwnd, Some(watch), 1).as_bool());
+        }
+        let z_idx = log.steps.iter().position(|s| s.z_changed && !s.visible).expect("z-order laid while still hidden");
+        let show_idx = log.steps.iter().position(|s| s.show_flag && s.visible).expect("shown in place");
+        assert!(z_idx < show_idx, "z-order must be laid before showing: {:?}", log.steps);
+        assert!(
+            log.steps.iter().all(|s| !(s.visible && (s.topmost || s.above_cover))),
+            "panel was visible while topmost or above cover: {:?}",
+            log.steps
+        );
+        assert!(unsafe { IsWindowVisible(ours.hwnd) }.as_bool());
+        assert!(!stack::topmost(ours.hwnd));
+        assert_eq!(order(&[cover.0, ours.hwnd, game.0]), [cover.0, ours.hwnd, game.0]);
+        assert!(stack::holds(game.0, &[ours.hwnd]));
+
+        // Scenario B: hide, promote game & cover to topmost, then re-show — still never visible above cover.
+        ours.hide();
+        let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
+        unsafe {
+            let _ = SetWindowPos(game.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(cover.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+        let mut log2 = Log { cover: cover.0, steps: Vec::new() };
+        unsafe {
+            assert!(SetWindowSubclass(ours.hwnd, Some(watch), 2, (&mut log2 as *mut Log) as usize).as_bool());
+            ours.place(at, 255);
+            assert!(RemoveWindowSubclass(ours.hwnd, Some(watch), 2).as_bool());
+        }
+        let z_idx2 = log2.steps.iter().position(|s| s.z_changed && !s.visible).expect("topmost z-order laid while hidden");
+        let show_idx2 = log2.steps.iter().position(|s| s.show_flag && s.visible).expect("re-shown in place");
+        assert!(z_idx2 < show_idx2, "z-order must precede show on re-show: {:?}", log2.steps);
+        assert!(
+            log2.steps.iter().all(|s| !(s.visible && s.above_cover)),
+            "panel flashed visible above topmost cover: {:?}",
+            log2.steps
+        );
+        assert!(unsafe { IsWindowVisible(ours.hwnd) }.as_bool());
+        assert_eq!(order(&[cover.0, ours.hwnd, game.0]), [cover.0, ours.hwnd, game.0]);
+        assert!(stack::holds(game.0, &[ours.hwnd]));
+
         stack::set(None);
     }
 }

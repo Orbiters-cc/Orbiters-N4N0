@@ -1,2 +1,4 @@
 /target/
 *.log
+# The VRChat bridge add-on: the private repository Orbiters-cc/Orbiters-N4N0-Bridge, cloned here by its developers (AGENTS.md).
+/bridge/

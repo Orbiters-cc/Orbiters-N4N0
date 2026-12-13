@@ -2,7 +2,8 @@
 //! the game), the web active friends and the offline friends to be separated, in the same exact way it is in VRCNext"):
 //! first the favourites who are in the game (one section, split by favourite group when two or more groups have someone
 //! in it), then the others in the game, those active on the website (or the companion app) but not in the game, and the
-//! offline ones. A favourite who is not in the game is in their presence section only, and nobody shows twice. Each
+//! offline ones, and last the service accounts (batch 1205: Orbiters', Furality's), in that section only whatever their
+//! presence. A favourite who is not in the game is in their presence section only, and nobody shows twice. Each
 //! section is a header with its count and its people unless folded (remembered; Offline starts folded, as VRCNext's
 //! does); a section with nobody says nothing. A search keeps the people it finds in the sections they are in, opens the
 //! folded ones and drops the sections left empty. Only the rows in view are drawn ([`visible`]); a refresh keeps the
@@ -20,6 +21,10 @@ pub const PERSON_H: f32 = 58.0;
 /// with the gap under it.
 pub const GOT_HEAD_H: f32 = 28.0;
 pub const GOT_H: f32 = 54.0;
+/// "Want to play with you" section header and one horizontal row (4 profile pics) above the friend list (batch 1211).
+pub const PLAY_HEAD_H: f32 = 30.0;
+pub const PLAY_ROW_H: f32 = 82.0;
+pub const PLAY_COLS: usize = 4;
 
 /// The sections' keys (what a fold remembers): a favourite group's own is its id (`group_0`…).
 pub const FAVOURITES: &str = "favourites";
@@ -27,6 +32,8 @@ pub const OTHER_FAVOURITES: &str = "favourites-other";
 pub const IN_GAME: &str = "in-game";
 pub const WEBSITE: &str = "website";
 pub const OFFLINE: &str = "offline";
+/// The VRChat accounts of organisations and bots (batch 1205): last, under Offline.
+pub const SERVICE: &str = "service";
 
 /// What a section is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +47,8 @@ pub enum Section {
     InGame,
     Website,
     Offline,
+    /// The service accounts ([`orbiters_core::service_accounts`]): in no other section, whatever their presence.
+    Service,
 }
 
 impl Section {
@@ -71,6 +80,12 @@ pub enum Row {
     GotHead { count: usize, boops: usize },
     /// A boop or an invite request received, by its notification id.
     Got { id: String },
+    /// "Dismiss all" just put this many boops away: its Undo, for a few seconds (batch 1203).
+    Undone { count: usize },
+    /// Heading above the "Want to play with you" profile-picture grid (only shown when non-empty).
+    PlayIntentHead { count: usize },
+    /// One row (up to `PLAY_COLS` profile pictures) of the "Want to play with you" grid inside the single list scroll.
+    PlayIntentRow { row: usize, items: Vec<(String, i64)> },
 }
 
 impl Row {
@@ -78,8 +93,10 @@ impl Row {
         match self {
             Row::Header { .. } => HEADER_H,
             Row::Person { .. } => PERSON_H,
-            Row::GotHead { .. } => GOT_HEAD_H,
+            Row::GotHead { .. } | Row::Undone { .. } => GOT_HEAD_H,
             Row::Got { .. } => GOT_H,
+            Row::PlayIntentHead { .. } => PLAY_HEAD_H,
+            Row::PlayIntentRow { .. } => PLAY_ROW_H,
         }
     }
 
@@ -89,7 +106,10 @@ impl Row {
             Row::Header { group, .. } => format!("h:{group}"),
             Row::Person { group, friend } => format!("p:{group}:{}", state.friends.get(*friend).map_or("", |f| f.id.as_str())),
             Row::GotHead { .. } => "gh".into(),
+            Row::Undone { .. } => "undone".into(),
             Row::Got { id } => format!("g:{id}"),
+            Row::PlayIntentHead { .. } => "play-head".into(),
+            Row::PlayIntentRow { row, .. } => format!("play-row:{row}"),
         }
     }
 }
@@ -115,7 +135,13 @@ fn knows_presence(state: &LauncherState) -> bool {
 
 /// The rows of the list for `query` with the sections in `folded` closed.
 pub fn rows(state: &LauncherState, query: &str, folded: &HashSet<String>) -> Vec<Row> {
+    rows_kept(state, query, folded, &|_| true)
+}
+
+/// [`rows`] of the friends `keep` keeps alone (batch 1213: those with Orbiters - N4N0), each section counting them alone and none left empty.
+pub fn rows_kept(state: &LauncherState, query: &str, folded: &HashSet<String>, keep: &dyn Fn(&Friend) -> bool) -> Vec<Row> {
     let query = query.trim().to_lowercase();
+    let matches = |f: &Friend, query: &str| keep(f) && matches(f, query);
     let searching = !query.is_empty();
     let is_folded = |key: &str| !searching && folded.contains(key);
     let index: HashMap<&str, usize> = state.friends.iter().enumerate().map(|(i, f)| (f.id.as_str(), i)).collect();
@@ -145,7 +171,7 @@ pub fn rows(state: &LauncherState, query: &str, folded: &HashSet<String>) -> Vec
     let other: Vec<usize> = state
         .groups
         .iter()
-        .filter(|g| g.kind != GroupKind::Favourite)
+        .filter(|g| !matches!(g.kind, GroupKind::Favourite | GroupKind::Service))
         .flat_map(|g| g.members.iter())
         .filter_map(|id| index.get(id.as_str()).copied())
         .filter(|&i| in_favourites(&state.friends[i]) && home(&state.friends[i]).is_none() && matches(&state.friends[i], &query))
@@ -176,7 +202,13 @@ pub fn rows(state: &LauncherState, query: &str, folded: &HashSet<String>) -> Vec
             }
         }
     }
-    for (key, kind, section) in [(IN_GAME, GroupKind::InGame, Section::InGame), (WEBSITE, GroupKind::Website, Section::Website), (OFFLINE, GroupKind::Offline, Section::Offline)] {
+    let sections = [
+        (IN_GAME, GroupKind::InGame, Section::InGame),
+        (WEBSITE, GroupKind::Website, Section::Website),
+        (OFFLINE, GroupKind::Offline, Section::Offline),
+        (SERVICE, GroupKind::Service, Section::Service),
+    ];
+    for (key, kind, section) in sections {
         let found: Vec<usize> = state
             .groups
             .iter()
@@ -222,6 +254,26 @@ pub fn with_received(state: &LauncherState, query: &str, folded: &HashSet<String
     }
     out.extend(got.into_iter().map(|(id, _)| Row::Got { id }));
     out.extend(rows(state, query, folded));
+    out
+}
+
+/// "Want to play with you" section rows above the friend list (empty when nobody active matches).
+pub fn play_intent_rows(state: &LauncherState, received: &[crate::parts::social::PlayIntent], query: &str, now: i64) -> Vec<Row> {
+    let query = query.trim().to_lowercase();
+    let active: Vec<(String, i64)> = received
+        .iter()
+        .filter(|p| orbiters_core::social::play_intent_brightness(p.set_at, now) > 0.0)
+        .filter(|p| state.friend(&p.vrchat_id).is_some_and(|f| matches(f, &query)))
+        .map(|p| (p.vrchat_id.clone(), p.set_at))
+        .collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(1 + active.len().div_ceil(PLAY_COLS));
+    out.push(Row::PlayIntentHead { count: active.len() });
+    for (row, chunk) in active.chunks(PLAY_COLS).enumerate() {
+        out.push(Row::PlayIntentRow { row, items: chunk.to_vec() });
+    }
     out
 }
 
@@ -288,7 +340,10 @@ mod tests {
                 Row::Header { group, count, .. } => format!("[{group} {count}]"),
                 Row::Person { friend, .. } => state.friends[*friend].name.clone(),
                 Row::GotHead { count, .. } => format!("<{count} received>"),
+                Row::Undone { count } => format!("<{count} dismissed>"),
                 Row::Got { id } => format!("<{id}>"),
+                Row::PlayIntentHead { count } => format!("<play-head {count}>"),
+                Row::PlayIntentRow { row, items } => format!("<play-row {row} {}>", items.len()),
             })
             .collect()
     }
@@ -311,6 +366,7 @@ mod tests {
                 GroupKind::InGame => presence == Presence::InGame,
                 GroupKind::Website => presence == Presence::Website,
                 GroupKind::Offline => presence == Presence::Offline,
+                GroupKind::Service => false,
             };
             if here {
                 g.members.push(id.clone());
@@ -458,6 +514,30 @@ mod tests {
         assert!(people(&rows(&state, "meetup", &folded), &state).contains(&"Pixel Fox".to_string()));
         assert_eq!(people(&rows(&state, "e", &folded), &state).iter().filter(|r| r.starts_with('[')).count(), 6, "{:?}", people(&rows(&state, "e", &folded), &state));
         assert!(rows(&state, "nobody by this name", &folded).is_empty());
+    }
+
+    /// Batch 1205: a service account (Orbiters' own here) is listed last, under Offline, in "Service accounts", even in a
+    /// world and in a favourite group; it is not counted in the header's line; a search still finds it.
+    #[test]
+    fn a_service_account_is_listed_last_under_offline_and_found_by_a_search() {
+        orbiters_core::service_accounts::reset();
+        let mut state = sample();
+        let mut bot = state.friends[0].clone();
+        bot.id = orbiters_core::service_accounts::BUILT_IN[0].0.into();
+        bot.name = "Orbiters".into();
+        bot.favourite_groups = vec!["group_0".into()];
+        state.friends.push(bot);
+        let favourites: Vec<(String, String)> = state.groups.iter().filter(|g| g.kind == GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
+        let before = counts(&state);
+        orbiters_core::launcher_feed::regroup(&mut state, &favourites);
+        let shown = rows(&state, "", &HashSet::new());
+        assert_eq!(people(&shown, &state)[people(&shown, &state).len() - 5..], ["[offline 2]", "Quiet Kite", "Sample Seven", "[service 1]", "Orbiters"]);
+        assert_eq!(headers(&shown).last().map(|h| h.1), Some(Section::Service));
+        assert_eq!(people(&shown, &state).iter().filter(|p| *p == "Orbiters").count(), 1, "not among the favourites too");
+        let (in_game, web, _) = counts(&state);
+        assert_eq!((in_game, web), (before.0, before.1), "never counted online");
+        let folded: HashSet<String> = [SERVICE.to_string()].into();
+        assert_eq!(people(&rows(&state, "orbit", &folded), &state), ["[in-game 1]", "Orbit Tester", "[service 1]", "Orbiters"], "found, its section opened");
     }
 
     /// Exactly one scrolling region in the panel (Enzo 2026-11-20, never a scroll area inside another): the list's own,

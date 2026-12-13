@@ -351,6 +351,11 @@ pub struct WgpuConfiguration {
     /// in that case either.
     pub on_surface_status:
         Arc<dyn Fn(&wgpu::CurrentSurfaceTexture) -> SurfaceErrorAction + Send + Sync>,
+
+    /// Orbiters - N4N0: optional predicate checked before GPU upload, swap chain acquire and `Present`
+    /// when no screenshot capture is pending. Returning `false` skips rendering and presenting while
+    /// preserving pending texture deltas for the next visible frame.
+    pub should_present: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 // Compile-time check that `WgpuConfiguration` is `Send + Sync`.
@@ -375,6 +380,7 @@ impl core::fmt::Debug for WgpuConfiguration {
             surface,
             wgpu_setup,
             on_surface_status: _,
+            should_present: _,
         } = self;
         f.debug_struct("WgpuConfiguration")
             .field("surface", &surface)
@@ -422,6 +428,7 @@ impl Default for WgpuConfiguration {
                     SurfaceErrorAction::SkipFrame
                 }
             }),
+            should_present: None,
         }
     }
 }

@@ -305,12 +305,60 @@ pub fn rescan_pictures(folders: &[PathBuf]) {
     scan_pictures(&visited::shot_index_file(), visited::screenshot_dirs_with(folders));
 }
 
+/// [`rescan_pictures`], saying whether the walk started: one asked while another runs is not, and is to be asked again once that one is over (it may
+/// have passed the folder of a picture saved meanwhile).
+pub fn rescan_pictures_started(folders: &[PathBuf]) -> bool {
+    scan_pictures(&visited::shot_index_file(), visited::screenshot_dirs_with(folders))
+}
+
+/// How many times the system told of a change in the folders [`watch_media`] follows (batch 1213); `None` while none is followed that way (a Mac, a
+/// folder on a drive that gives no notice): who shows them looks by itself then.
+pub fn media_notices() -> Option<u64> {
+    MEDIA_WATCHED.load(std::sync::atomic::Ordering::Acquire).then(|| MEDIA_NOTICES.load(std::sync::atomic::Ordering::Acquire))
+}
+static MEDIA_NOTICES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MEDIA_WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Each set of folders followed so far, and whether the system tells of it.
+static MEDIA_FOLLOWED: Mutex<Vec<(Vec<PathBuf>, bool)>> = Mutex::new(Vec::new());
+
+/// Has the system tell of every picture or video made, written, renamed or removed in `folders` and below them (VRChat's month folders), from now on
+/// and for as long as the process runs: what shows them learns it at once ([`media_notices`]) instead of at its next look (batch 1213: a picture taken
+/// did not show in the overlay's gallery until something else made it look again). Each set of folders is followed once.
+///
+/// What [`media_notices`] says is of the set asked for last (Astra 1214 SOC-07): another set the system gives no notice of is
+/// looked at by whoever shows it, even after an earlier set was followed.
+pub fn watch_media(folders: Vec<PathBuf>) {
+    let mut followed = MEDIA_FOLLOWED.locked();
+    if folders.is_empty() {
+        MEDIA_WATCHED.store(false, std::sync::atomic::Ordering::Release);
+        return;
+    }
+    if let Some((_, told)) = followed.iter().find(|(f, _)| *f == folders) {
+        MEDIA_WATCHED.store(*told, std::sync::atomic::Ordering::Release);
+        return;
+    }
+    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), || {
+        MEDIA_NOTICES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        for ctx in &*PICTURE_WAKE.locked() {
+            orbiters_ui::anim::wake(ctx);
+        }
+    });
+    followed.push((folders, told));
+    MEDIA_WATCHED.store(told, std::sync::atomic::Ordering::Release);
+}
+
 /// One walk of `dirs` at a time, on a thread: a walk asked for while one runs is not started (the next one asked sees
 /// what it would have).
 /// A walk of the picture folders is running ([`scan_pictures`]; tests wait for it).
 static SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) {
+/// Whether a walk of the picture folders runs (tests wait for it).
+#[cfg(test)]
+pub fn picture_scan_running() -> bool {
+    SCANNING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) -> bool {
     let file = file.to_path_buf();
     one_at_a_time(&SCANNING, "picture-scan", move || {
         let _one = shot_index_lock();
@@ -319,7 +367,7 @@ fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) {
             let _ = current.save(&file);
             publish_pictures(&current);
         }
-    });
+    })
 }
 
 /// Runs `work` on a thread named `name` unless one started with the same `running` flag still runs; says whether it
@@ -589,45 +637,8 @@ impl Infos {
     }
 }
 
-/// A picture to show.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Picture {
-    /// A VRChat person's picture (`user`: theirs, a `usr_…` id, when known), read through the service with the session of
-    /// `scope`, kept small on this computer and completed from VRCX's and VRCNext's copies ([`profile_pictures`]).
-    Profile { scope: crate::controller::vrchat_data::Scope, url: String, user: Option<String> },
-    /// A protected sharing-contract picture, fetched with the current environment's account on a loader thread.
-    Capture { development: bool, id: u64, large: bool },
-    /// A 3D capture's own picture on Orbiters (its item's `capture.pictureUrl`, which names its revision), its thumbnail
-    /// unless `large`: what the card of a capture that is on Orbiters only shows (its folder on this computer deleted,
-    /// or never here). Read with the account when signed in, and kept on this computer once read
-    /// ([`capture_view_file`]): deleting a capture's local files never takes its card's picture away.
-    CaptureView { development: bool, id: u64, url: String, large: bool },
-    /// A screenshot, at most `width` wide.
-    Shot { path: PathBuf, size: u64, width: u32 },
-    /// A layer of a multi-layer picture ([`Layer`]), at most `width` wide, with its transparency.
-    Layer { path: PathBuf, width: u32 },
-    /// A session's thumbnail.
-    Session(PathBuf),
-    /// A world's picture on VRChat (as Orbiters lists it): its thumbnail, or the full picture when `large`.
-    Remote { world_id: String, url: String, large: bool },
-    /// The picture of the world VRChat will start in, at the address VRChat gave for it (a friend's place, an invite's):
-    /// read with the session of `scope`, at the size given, and kept on this computer as [`Picture::Remote`] is.
-    World { scope: crate::controller::vrchat_data::Scope, world_id: String, url: String },
-    /// A world's thumbnail only if it is already kept on this computer: never fetched (verify-r21 Major 6).
-    RemoteKept { world_id: String, url: String },
-    /// An avatar's thumbnail at the address VRChat gave for it (the avatar gun's picker, its cards): kept on this computer
-    /// once read, read through the service with the session of `scope` (no cookie leaves it), as [`Picture::World`] is.
-    Avatar { scope: crate::controller::vrchat_data::Scope, avatar_id: String, url: String },
-    /// An event's cover on Orbiters, read with the account's credential when signed in (members-only covers need it).
-    EventCover { development: bool, id: String },
-    /// Another picture a few pixels wide, to draw large and soft as its light (behind an event, its window).
-    Glow(Box<Picture>),
-    /// A picture of a community gallery on Orbiters: its preview, or the full picture when `large` (kept in memory).
-    /// `id` is its placement (0: a picture that is not a gallery's, such as an author's); an empty `url` or one that
-    /// does not load (Discord's links expire) is renewed by Orbiters with the member's credential. `asset`: the asset
-    /// whose showcase gallery it is in (0: a community gallery's), where its link is renewed.
-    Gallery { development: bool, asset: u64, id: u64, url: String, large: bool },
-}
+/// A picture to show: below the window and the overlay, since the service lists them too (its gallery entries).
+pub use crate::controller::picture_source::Picture;
 
 /// Where a picture stands ([`Pictures::look`]).
 pub enum Look {
@@ -694,6 +705,15 @@ type Loaded = (Picture, Result<Option<ColorImage>, ()>, bool);
 /// most recently. The others are decoded again (from the small copies kept on disk) when they come back into view.
 const KEEP_BYTES: usize = 48 << 20;
 
+/// What a new set of pictures keeps ([`KEEP_BYTES`] unless the process says less: the SteamVR overlay, which paints on the
+/// processor, so that its textures are the computer's memory; batch 1202 footprint).
+static DEFAULT_KEEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(KEEP_BYTES);
+
+/// Every set of pictures made from now on in this process keeps `bytes` of textures at most.
+pub fn keep_by_default(bytes: usize) {
+    DEFAULT_KEEP.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A waiting picture nobody asked for since this long (scrolled past) is not decoded after all.
 const STALE_REQUEST: f64 = 2.0;
 
@@ -729,7 +749,7 @@ impl Pictures {
     pub fn with_backend(ctx: &egui::Context, backend: Option<crate::backend::Ctl>) -> Self {
         Self {
             slots: HashMap::new(),
-            keep: KEEP_BYTES,
+            keep: DEFAULT_KEEP.load(std::sync::atomic::Ordering::Relaxed),
             queue: Arc::default(),
             done: Arc::default(),
             trimmed: f64::NEG_INFINITY,
@@ -1030,7 +1050,7 @@ impl Drop for Pictures {
 }
 
 /// How a person's picture is asked of VRChat: through the service, with the session of `scope`.
-fn profile_fetch(backend: &crate::backend::Ctl, scope: &crate::controller::vrchat_data::Scope) -> profile_pictures::Fetch {
+pub(crate) fn profile_fetch(backend: &crate::backend::Ctl, scope: &crate::controller::vrchat_data::Scope) -> profile_pictures::Fetch {
     use crate::controller::vrchat_data::{Request, Response};
     let (backend, scope) = (backend.clone(), scope.clone());
     std::sync::Arc::new(move |url: &str| match backend.vrchat_data(scope.clone(), Request::Image { url: url.to_string() }) {
@@ -1219,12 +1239,46 @@ fn avatar_file(avatar_id: &str, url: &str) -> PathBuf {
     cache_dir().join("avatars").join(remote_file_name(avatar_id, url, false))
 }
 
+/// Where an avatar's picture is kept (tests: to put one there as the window would have).
+#[cfg(test)]
+pub(crate) fn avatar_file_for_test(avatar_id: &str, url: &str) -> PathBuf {
+    avatar_file(avatar_id, url)
+}
+
 fn kept_avatar(avatar_id: &str, url: &str) -> Option<ColorImage> {
     if !orbiters_contracts::avatar_gun::is_avatar_id(avatar_id) {
         return None;
     }
-    let (w, h, rgba) = decode_image(&std::fs::read(avatar_file(avatar_id, url)).ok()?)?;
+    let (w, h, rgba) = decode_avatar(&std::fs::read(avatar_file(avatar_id, url)).ok()?)?;
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
+}
+
+/// The widest an avatar's picture is decoded: a card shows it at most this wide (VRChat's full pictures are 1200 wide;
+/// a smaller texture loads and uploads faster and keeps more cards within the textures kept).
+pub const AVATAR_PICTURE_WIDTH: u32 = 512;
+/// The avatars' pictures kept on disk: at most so many files and bytes, the oldest written first out.
+/// Kept for as long as they fit (a search made months later shows its pictures at once); emptied on its own by a
+/// cleaning surface (`controller::avatar_cache::empty`).
+pub const AVATAR_FILES_KEPT: usize = 10_000;
+pub const AVATAR_BYTES_KEPT: u64 = 500 << 20;
+
+/// An avatar's picture as RGBA at the size a card shows (made smaller, never larger), on the loader thread.
+pub fn decode_avatar(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let image = if image.width() > AVATAR_PICTURE_WIDTH { image.thumbnail(AVATAR_PICTURE_WIDTH, AVATAR_PICTURE_WIDTH * 4) } else { image };
+    let image = image.to_rgba8();
+    Some((image.width(), image.height(), image.into_raw()))
+}
+
+/// (Below both the service and the surfaces, which trim their folders alike: `layers`.)
+pub use orbiters_core::trim_folder;
+
+/// Every so many avatar pictures written, their folder is trimmed (on the loader thread that wrote).
+fn trim_avatars_now_and_then() {
+    static WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64 == 0 {
+        trim_folder(&cache_dir().join("avatars"), AVATAR_FILES_KEPT, AVATAR_BYTES_KEPT);
+    }
 }
 
 /// [`Picture::Avatar`], on a loader thread: kept, or read through the service (VRChat's image hosts with the person's
@@ -1241,10 +1295,11 @@ fn avatar_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controll
         None if cfg!(test) => return None,
         None => public_api().0.image(url).ok()?,
     };
-    let (w, h, rgba) = decode_image(&bytes)?;
+    let (w, h, rgba) = decode_avatar(&bytes)?;
     let file = avatar_file(avatar_id, url);
     if file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) {
         orbiters_core::write_atomic(&file, &bytes).or_log("a file could not be written");
+        trim_avatars_now_and_then();
     }
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
 }
@@ -1385,6 +1440,42 @@ pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Round 5 (batch 1201 E): an avatar's picture decodes at the size a card shows, quickly (timed: VRChat's thumbnail
+    /// and its full picture); the folder of kept pictures stays bounded, the oldest written going first.
+    #[test]
+    fn avatar_pictures_decode_at_the_shown_size_and_their_folder_is_bounded() {
+        let encode = |w: u32, h: u32| {
+            let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8, 255]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        for (w, h) in [(256, 192), (1200, 900)] {
+            let bytes = encode(w, h);
+            let began = std::time::Instant::now();
+            let (dw, dh, rgba) = decode_avatar(&bytes).unwrap();
+            println!("{w}x{h} png ({} KB) decoded to {dw}x{dh} in {:?}", bytes.len() / 1024, began.elapsed());
+            assert!(dw <= AVATAR_PICTURE_WIDTH && dw == w.min(AVATAR_PICTURE_WIDTH));
+            assert_eq!(dh, h * dw / w);
+            assert_eq!(rgba.len(), (dw * dh * 4) as usize);
+        }
+        let dir = std::env::temp_dir().join(format!("orbiters-tests-avatar-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 0..12u32 {
+            let f = dir.join(format!("avtr_{n:02}.png"));
+            std::fs::write(&f, vec![0u8; 100]).unwrap();
+            let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + u64::from(n));
+            std::fs::File::options().write(true).open(&f).unwrap().set_modified(at).unwrap();
+        }
+        assert_eq!(trim_folder(&dir, 10, 10_000), 2, "past the most files");
+        assert!(!dir.join("avtr_00.png").exists() && !dir.join("avtr_01.png").exists() && dir.join("avtr_02.png").exists());
+        assert_eq!(trim_folder(&dir, 10, 500), 5, "past the most bytes");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+        assert!(dir.join("avtr_11.png").exists(), "the newest stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Where a test holds the hash worker ([`hashed_index`]) of one index file: after it saw what to read, and after it
     /// read it; each time until the test met it twice there. Once only.

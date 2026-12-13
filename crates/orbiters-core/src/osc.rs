@@ -97,8 +97,21 @@ pub const AVATAR_NAME: &str = "/avatar/name";
 /// in the Action Menu, or the app while it records), whose changes start and stop recording, and its depth-frames
 /// toggle. [`CAPTURE_PARAMETERS`] are all of N4N0's capture parameters, the camera rig's included: the app's own.
 pub const RECORD_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_RECORD;
+
+/// Whether the avatar in this VRChat tree has the capture kit (`None`: the tree says nothing of the avatar).
+pub fn capture_kit_in(vrchat: &[(String, OscValue)]) -> Option<bool> {
+    let says = vrchat.iter().any(|(p, _)| p.starts_with(PARAMETERS_PREFIX));
+    says.then(|| vrchat.iter().any(|(p, _)| p.strip_prefix(PARAMETERS_PREFIX) == Some(RECORD_PARAMETER)))
+}
+/// Whether the worn avatar's kit draws the camera marks, as VRChat's tree says: `None` when it says nothing of the avatar.
+pub fn capture_marks_in(vrchat: &[(String, OscValue)]) -> Option<bool> {
+    let says = vrchat.iter().any(|(p, _)| p.starts_with(PARAMETERS_PREFIX));
+    says.then(|| vrchat.iter().any(|(p, _)| p.strip_prefix(PARAMETERS_PREFIX) == Some(MARKS_PARAMETER)))
+}
 pub const DEPTH_FRAMES_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_DEPTH;
-pub const CAPTURE_PARAMETERS: [&str; 9] = crate::contracts::n4n0::params::CAPTURE;
+pub const CAPTURE_PARAMETERS: [&str; 10] = crate::contracts::n4n0::params::CAPTURE;
+/// While on, the capture kit draws its camera marks into the handheld camera's frames (`Docs/camera-marks.md`); an avatar built before has none.
+pub const MARKS_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_MARKS;
 /// Flipped while recording without the wearer: an avatar uploaded before it could be built has no such parameter.
 pub const HIDE_SELF_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_HIDE_SELF;
 
@@ -126,6 +139,11 @@ impl Latest {
         } else if self.values.len() < Self::MOST {
             self.values.insert(address, (values, at_ns));
         }
+    }
+
+    /// What was said at `address` is not known any more.
+    pub fn forget(&mut self, address: &str) {
+        self.values.remove(address);
     }
 
     /// The first argument VRChat last sent to `address`.
@@ -337,7 +355,9 @@ const MAX_ANSWER: usize = 8 << 20;
 /// answer included, which may be at most [`MAX_ANSWER`] bytes.
 pub fn http_get(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::Result<String> {
     let (status, body) = http_request(addr, path, timeout)?;
-    anyhow::ensure!(status == 200, "{}", tr!("HTTP status {status}", status = status));
+    if status != 200 {
+        return Err(http_status(status));
+    }
     Ok(String::from_utf8(body)?)
 }
 
@@ -354,6 +374,11 @@ fn encode_path(path: &str) -> String {
     out
 }
 
+/// An answer of another status than 200: shown as before, and its status said to the log.
+fn http_status(status: u16) -> anyhow::Error {
+    crate::app_log::fault("HTTP status", Some(status as i64), tr!("HTTP status {status}", status = status)) // i18n: not shown (the log)
+}
+
 /// [`http_get`] with the answer's status: (status, body).
 fn http_request(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::Result<(u16, Vec<u8>)> {
     let deadline = Instant::now() + timeout;
@@ -366,7 +391,10 @@ fn http_request(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::Resu
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        anyhow::ensure!(!left.is_zero(), "{}", tr!("no complete answer from {addr} within {ms} ms", addr = addr, ms = timeout.as_millis()));
+        if left.is_zero() {
+            let shown = tr!("no complete answer from {addr} within {ms} ms", addr = addr, ms = timeout.as_millis());
+            return Err(crate::app_log::fault("no complete answer in ms", Some(timeout.as_millis() as i64), shown)); // i18n: not shown (the log)
+        }
         stream.set_read_timeout(Some(left))?;
         let n = match stream.read(&mut chunk) {
             Ok(0) => break,
@@ -374,13 +402,23 @@ fn http_request(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::Resu
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         };
-        anyhow::ensure!(raw.len() + n <= MAX_ANSWER, "{}", tr!("the answer from {addr} is over {size} MB", addr = addr, size = MAX_ANSWER >> 20));
+        if raw.len() + n > MAX_ANSWER {
+            let shown = tr!("the answer from {addr} is over {size} MB", addr = addr, size = MAX_ANSWER >> 20);
+            return Err(crate::app_log::fault("answer over MB", Some((MAX_ANSWER >> 20) as i64), shown)); // i18n: not shown (the log)
+        }
         raw.extend_from_slice(&chunk[..n]);
     }
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow::anyhow!("{}", tr("no HTTP header")))?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| {
+        // Nothing at all: VRChat closed the connection without a word (loading a world, quitting).
+        let what = if raw.is_empty() { "connection closed without an answer" } else { "no HTTP header" }; // i18n: not shown (the log)
+        crate::app_log::fault(what, (!raw.is_empty()).then_some(raw.len() as i64), tr("no HTTP header"))
+    })?;
     let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
     let status = head.strip_prefix("http/1.").and_then(|h| h.split_whitespace().nth(1)).and_then(|s| s.parse::<u16>().ok());
-    let status = status.ok_or_else(|| anyhow::anyhow!("{}", tr!("not an HTTP answer: {first_line}", first_line = head.lines().next().unwrap_or(""))))?;
+    let status = status.ok_or_else(|| {
+        let shown = tr!("not an HTTP answer: {first_line}", first_line = head.lines().next().unwrap_or(""));
+        crate::app_log::fault("not an HTTP answer", None, shown) // i18n: not shown (the log)
+    })?;
     let body = &raw[split + 4..];
     let body = if head.contains("transfer-encoding: chunked") { dechunk(body)? } else { body.to_vec() };
     Ok((status, body))
@@ -389,23 +427,43 @@ fn http_request(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::Resu
 fn dechunk(mut data: &[u8]) -> anyhow::Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
-        let line_end = data.windows(2).position(|w| w == b"\r\n").ok_or_else(|| anyhow::anyhow!("{}", tr("bad chunk")))?;
+        let line_end = data.windows(2).position(|w| w == b"\r\n").ok_or_else(|| crate::app_log::fault("bad chunk", None, tr("bad chunk")))?; // i18n: not shown (the log)
         let size_text = String::from_utf8_lossy(&data[..line_end]);
         let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)?;
         data = &data[line_end + 2..];
         if size == 0 {
             return Ok(out);
         }
-        anyhow::ensure!(data.len() >= size, "{}", tr("truncated chunk"));
+        if data.len() < size {
+            return Err(crate::app_log::fault("truncated chunk", None, tr("truncated chunk"))); // i18n: not shown (the log)
+        }
         out.extend_from_slice(&data[..size]);
         data = data.get(size + 2..).unwrap_or(&[]);
     }
 }
 
+/// What VRChat's OSCQuery answers for `/avatar` while it has no avatar tree (404: just started, no avatar loaded yet).
+/// VRChat answered: no failure to count, nor to warn of (batch 1214, production 489: "VRChat has not answered for 60 s
+/// (31 reads in a row), the last: HTTP status 404", from 6 people). What was known of the avatar stays, as for a miss.
+pub const NO_AVATAR_TREE: &str = "no avatar tree"; // i18n: not shown (the log)
+
+/// Whether `e` is VRChat answering that it has no avatar tree ([`NO_AVATAR_TREE`]).
+pub fn no_avatar_tree(e: &anyhow::Error) -> bool {
+    crate::app_log::fault_of(e).is_some_and(|f| f.what == NO_AVATAR_TREE)
+}
+
 /// Current values VRChat reports through its OSCQuery tree at `addr` ([`OscService::vrchat_query`]): the avatar
-/// (`/avatar/change`) and every avatar parameter, by address. `timeout` bounds the whole request.
+/// (`/avatar/change`) and every avatar parameter, by address. `timeout` bounds the whole request. VRChat answering 404 is
+/// the error [`no_avatar_tree`] tells apart.
 pub fn vrchat_values(addr: SocketAddr, timeout: Duration) -> anyhow::Result<Vec<(String, OscValue)>> {
-    let tree: serde_json::Value = serde_json::from_str(&http_get(addr, "/avatar", timeout)?)?;
+    let (status, body) = http_request(addr, "/avatar", timeout)?;
+    if status == 404 {
+        return Err(crate::app_log::fault(NO_AVATAR_TREE, Some(404), tr!("HTTP status {status}", status = status)));
+    }
+    if status != 200 {
+        return Err(http_status(status));
+    }
+    let tree: serde_json::Value = serde_json::from_str(&String::from_utf8(body)?)?;
     let mut out = Vec::new();
     tree_values(&tree, &mut out);
     Ok(out)
@@ -429,12 +487,21 @@ pub fn vrchat_value(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::
     if status == 404 {
         return Ok(None);
     }
-    anyhow::ensure!(status == 200, "{}", tr!("HTTP status {status}", status = status));
+    if status != 200 {
+        return Err(http_status(status));
+    }
     let node: serde_json::Value = serde_json::from_slice(&body)?;
     let mut values = Vec::new();
     tree_values(&node, &mut values);
     let value = values.into_iter().find(|(p, _)| p == path).map(|(_, v)| v);
     value.map(Some).ok_or_else(|| anyhow::anyhow!("{}", tr!("VRChat's {path} has no value", path = path)))
+}
+
+/// Every value of one node of VRChat's OSCQuery tree at `addr`, when they are all numbers (`/usercamera/Pose`: six).
+pub fn vrchat_node_values(addr: SocketAddr, path: &str, timeout: Duration) -> Option<Vec<OscValue>> {
+    let node: serde_json::Value = serde_json::from_str(&http_get(addr, path, timeout).ok()?).ok()?;
+    let values: Option<Vec<OscValue>> = node["VALUE"].as_array()?.iter().map(|v| v.as_f64().map(|f| f as f32).filter(|f| f.is_finite()).map(OscValue::Float)).collect();
+    values.filter(|v| !v.is_empty())
 }
 
 /// Current values of an OSCQuery tree: every node with a `VALUE`, by full path (first value of each node).
@@ -557,12 +624,12 @@ struct Route {
     target: Mutex<Option<SocketAddr>>,
     /// The VRChat chosen on the network, the only one heard (LAN).
     peer: Mutex<Option<Ipv4Addr>>,
-    /// The input port of this machine's VRChat (loopback): a VRChat whose OSCQuery says another port is one the VRChat
-    /// bridge started beside the person's with ports of its own (`--osc`), never the one this app talks with.
+    /// The input port of this machine's VRChat (loopback): a VRChat whose OSCQuery says another port is one the
+    /// app's add-on has beside the person's with ports of its own (`--osc`), never the one this app talks with.
     local_port: Option<u16>,
-    /// A VRChat of the bridge's the app is lent to for a 3D picture: its input port and its OSCQuery service.
+    /// A VRChat of the add-on's the app is lent to for a 3D picture: its input port and its OSCQuery service.
     lent: Mutex<Option<(SocketAddr, SocketAddr)>>,
-    /// Whose datagrams are taken, by their source (`false`: dropped, a VRChat of the bridge's beside the person's).
+    /// Whose datagrams are taken, by their source (`false`: dropped, a VRChat of the add-on's beside the person's).
     filter: Mutex<Option<FilterSlot>>,
 }
 
@@ -618,7 +685,7 @@ impl Route {
     }
 
     /// Whether the VRChat OSCQuery service at `addr` is one this app talks with: it answers as VRChat and, on this
-    /// machine, takes input on the app's VRChat port (a side session of the bridge's says its own `--osc` port).
+    /// machine, takes input on the app's VRChat port (a side session of the add-on's says its own `--osc` port).
     fn answers(&self, addr: SocketAddr) -> bool {
         vrchat_client_port(addr).is_some_and(|port| self.local_port.is_none_or(|local| port == local))
     }
@@ -947,7 +1014,19 @@ impl OscService {
                         (Some(d), Some(announcement), None)
                     }
                     Err(e) => {
-                        eprintln!("OSCQuery browsing failed: {e}");
+                        match handed_query_file() {
+                            // The VR sandbox browses for this test app, which must not (see `handed_sightings`).
+                            Some(path) => {
+                                eprintln!("OSCQuery: VRChat's service is read from {}", path.display()); // i18n: not shown (a log line)
+                                let (stop, found, a, route) = (stop.clone(), vrchat_query.clone(), announcement.clone(), route.clone());
+                                threads.push(
+                                    std::thread::Builder::new()
+                                        .name("oscquery-browse".into())
+                                        .spawn(move || watch_vrchat(handed_sightings(path), &stop, &found, &a, wanted.as_ref(), &route))?,
+                                );
+                            }
+                            None => eprintln!("OSCQuery browsing failed: {e}"),
+                        }
                         (None, Some(announcement), None)
                     }
                 }
@@ -1023,7 +1102,7 @@ impl OscService {
         *self.vrchat_query.locked()
     }
 
-    /// Lends the app to another VRChat on this machine for a while (the VRChat bridge's 3D picture in a session of its
+    /// Lends the app to another VRChat on this machine for a while (the add-on's 3D picture in a session of its
     /// own): messages go to `osc` and VRChat's tree is read from `query` until `None` gives it back.
     pub fn lend(&self, to: Option<(SocketAddr, SocketAddr)>) {
         *self.route.lent.locked() = to;
@@ -1034,8 +1113,8 @@ impl OscService {
         *self.route.lent.locked()
     }
 
-    /// Which datagrams are taken, by their source: the VRChat bridge drops those of its own VRChats beside the person's,
-    /// which find these services over mDNS like any VRChat and would mix their avatar's values with the person's.
+    /// Which datagrams are taken, by their source: the app drops those of the VRChats started beside the person's, which
+    /// find these services over mDNS like any VRChat and would mix their avatar's values with the person's.
     pub fn set_datagram_filter(&self, filter: Option<DatagramFilter>) {
         *self.route.filter.locked() = filter.map(FilterSlot);
     }
@@ -1056,6 +1135,7 @@ impl OscService {
         let packet = OscPacket::Message(OscMessage { addr: address.to_string(), args });
         let bytes = rosc::encoder::encode(&packet)?;
         self.sender.send_to(&bytes, to)?;
+        told_sent(&packet);
         Ok(())
     }
 
@@ -1071,7 +1151,21 @@ impl OscService {
         let packet = OscPacket::Bundle(rosc::OscBundle { timetag: (0, 1).into(), content });
         let bytes = rosc::encoder::encode(&packet)?;
         self.sender.send_to(&bytes, to)?;
+        told_sent(&packet);
         Ok(())
+    }
+}
+
+/// What is told of every message sent to VRChat once it went (the desktop app's flight recorder): set once by the program. A send
+/// that failed is not told: a record of a message means it left.
+pub static SENT: std::sync::OnceLock<fn(&str, &[OscType])> = std::sync::OnceLock::new();
+
+/// Tells [`SENT`] of each message in a packet that was sent.
+fn told_sent(packet: &OscPacket) {
+    let Some(seen) = SENT.get() else { return };
+    match packet {
+        OscPacket::Message(m) => seen(&m.addr, &m.args),
+        OscPacket::Bundle(b) => b.content.iter().for_each(told_sent),
     }
 }
 
@@ -1081,6 +1175,57 @@ impl OscService {
 /// or agent gets the focus. mDNS is what listens: a test run has nothing to find on the network anyway.
 pub fn no_network_listening() -> bool {
     std::env::var_os("ORBITERS_NO_NETWORK_LISTENING").is_some()
+}
+
+/// Where the VR sandbox writes the VRChat OSCQuery service it found for a test app (`ORBITERS_VRCHAT_OSCQUERY_FILE`), read
+/// only by a run under [`no_network_listening`]: such an app cannot browse mDNS (that listens on the network), so without
+/// it the app never reads VRChat's tree (camera values, the worn avatar's parameters, an N4N0 kit). Batch 1213.
+fn handed_query_file() -> Option<std::path::PathBuf> {
+    no_network_listening().then(|| std::env::var_os("ORBITERS_VRCHAT_OSCQUERY_FILE")).flatten().map(Into::into)
+}
+
+/// The service in a handed file: one line, `VRChat-Client-ABCDEF 127.0.0.1:54321`. Anything else is no service.
+fn handed_query(text: &str) -> Option<(String, std::net::SocketAddrV4)> {
+    let mut words = text.split_whitespace();
+    let (name, addr) = (words.next()?, words.next()?.parse().ok()?);
+    (words.next().is_none() && name.starts_with("VRChat-Client-")).then(|| (name.to_string(), addr))
+}
+
+/// How often a handed file is read, and how often the service in it is told again (as mDNS repeats an announcement: one
+/// refused while VRChat was still starting is tried again once [`REFUSED_FOR`] is over).
+const HANDED_LOOK: Duration = Duration::from_millis(250);
+const HANDED_AGAIN: Duration = Duration::from_secs(5);
+
+/// The sightings of a handed file, as [`watch_vrchat`] takes them from mDNS: the service written there is found, the one
+/// it replaces (VRChat started again) or that is no longer written is gone. Never waits longer than [`HANDED_LOOK`], so
+/// the service's end does not wait for it.
+fn handed_sightings(path: std::path::PathBuf) -> impl FnMut(Duration) -> Option<Option<Sighting>> {
+    let mut known: Option<(String, std::net::SocketAddrV4)> = None;
+    let mut told = Instant::now();
+    let mut then: Option<Sighting> = None;
+    move |most| {
+        if let Some(sighting) = then.take() {
+            return Some(Some(sighting));
+        }
+        let now = std::fs::read_to_string(&path).ok().and_then(|t| handed_query(&t));
+        let found = |(name, addr): &(String, std::net::SocketAddrV4)| Sighting::Found { name: name.clone(), addresses: vec![*addr.ip()], port: addr.port() };
+        if now != known {
+            let gone = known.take().map(|(name, _)| Sighting::Gone { name });
+            known = now;
+            told = Instant::now();
+            then = known.as_ref().map(found);
+            if let Some(gone) = gone {
+                return Some(Some(gone));
+            }
+            return Some(then.take());
+        }
+        if known.is_some() && told.elapsed() >= HANDED_AGAIN {
+            told = Instant::now();
+            return Some(known.as_ref().map(found));
+        }
+        std::thread::sleep(most.min(HANDED_LOOK));
+        Some(None)
+    }
 }
 
 /// The address this machine reaches the network from (no packet is sent: connecting a UDP socket only picks the
@@ -1554,6 +1699,60 @@ mod platform_tests {
         assert!(asked[1] <= RECHECK - Duration::from_millis(300), "the next look stays where it was: {asked:?}");
     }
 
+    #[test]
+    fn a_handed_file_holds_one_vrchat_service() {
+        let addr = std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 54321);
+        assert_eq!(handed_query("VRChat-Client-ABCDEF 127.0.0.1:54321\n"), Some(("VRChat-Client-ABCDEF".into(), addr)));
+        assert_eq!(handed_query(""), None);
+        assert_eq!(handed_query("VRChat-Client-ABCDEF"), None, "no address");
+        assert_eq!(handed_query("VRChat-Client-ABCDEF 127.0.0.1"), None, "no port");
+        assert_eq!(handed_query("VRCFT 127.0.0.1:54321"), None, "another OSC app");
+        assert_eq!(handed_query("VRChat-Client-ABCDEF 127.0.0.1:54321 more"), None);
+    }
+
+    /// The VR sandbox's test app reads VRChat's service from the file the sandbox writes (it cannot browse mDNS): the one
+    /// written is found and used, one written in its place (VRChat started again) replaces it, and the file going takes it
+    /// away once it no longer answers.
+    #[test]
+    fn a_service_handed_in_a_file_is_found_replaced_and_gone() {
+        let dir = std::env::temp_dir().join(format!("orbiters-handed-{}-{}", std::process::id(), crate::clock::now_ns()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vrchat-oscquery.txt");
+        let mut next = handed_sightings(path.clone());
+        let look = |next: &mut dyn FnMut(Duration) -> Option<Option<Sighting>>| next(Duration::from_millis(10)).unwrap();
+        assert!(look(&mut next).is_none(), "no file, nothing seen");
+        std::fs::write(&path, "VRChat-Client-AAAAAA 127.0.0.1:50001").unwrap();
+        assert!(matches!(look(&mut next), Some(Sighting::Found { name, addresses, port: 50001 }) if name == "VRChat-Client-AAAAAA" && addresses == vec![Ipv4Addr::LOCALHOST]));
+        assert!(look(&mut next).is_none(), "the same is not told again at once");
+        std::fs::write(&path, "VRChat-Client-BBBBBB 127.0.0.1:50002").unwrap();
+        assert!(matches!(look(&mut next), Some(Sighting::Gone { name }) if name == "VRChat-Client-AAAAAA"));
+        assert!(matches!(look(&mut next), Some(Sighting::Found { name, port: 50002, .. }) if name == "VRChat-Client-BBBBBB"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(look(&mut next), Some(Sighting::Gone { name }) if name == "VRChat-Client-BBBBBB"));
+        assert!(look(&mut next).is_none());
+
+        // Through the watcher, as the app's browsing thread runs it: the VRChat answering at the handed address is used.
+        let vrchat = vrchat(VRCHAT_OSC_PORT);
+        std::fs::write(&path, format!("VRChat-Client-CCCCCC {vrchat}")).unwrap();
+        let (stop, found) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+        let route = Route::of(&Network::Loopback { vrchat_port: VRCHAT_OSC_PORT });
+        let a = Announcement { interface: None, instance: "Test-1".into(), host: "test-1.local".into(), address: Ipv4Addr::LOCALHOST, osc_port: 1, query_port: 2, direct: None };
+        let watcher = {
+            let (stop, found, path) = (stop.clone(), found.clone(), path.clone());
+            std::thread::spawn(move || watch_vrchat(handed_sightings(path), &stop, &found, &a, None, &route))
+        };
+        let begin = Instant::now();
+        while *found.lock().unwrap() != Some(vrchat) {
+            assert!(begin.elapsed() < Duration::from_secs(30), "the handed VRChat was never used");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let ending = Instant::now();
+        watcher.join().unwrap();
+        assert!(ending.elapsed() < Duration::from_secs(2), "the watcher ends without waiting for its next look");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `next` as the mdns-sd and system-Bonjour paths both drive it. (127.0.0.1 is no address of the local network, so
     /// the name's check is what is exercised here; the choice itself is `lan_vrchat_address`'s tests.)
     #[test]
@@ -1761,6 +1960,34 @@ mod tests {
                 ("/avatar/parameters/v2/JawOpen".into(), OscValue::Float(0.25)),
             ]
         );
+    }
+
+    /// Field reports (batch 1209) said "an error of words alone": what failed now reaches the log as a kind and a code,
+    /// never words made while running, and a person still reads the words of before.
+    #[test]
+    fn what_fails_in_an_answer_can_be_said_to_the_log() {
+        use crate::app_log::Plain as _;
+        fn serve(answer: &'static [u8]) -> SocketAddr {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = s.read(&mut [0u8; 1024]);
+                let _ = s.write_all(answer);
+            });
+            addr
+        }
+        let said = |answer: &'static [u8]| http_get(serve(answer), "/avatar", PATIENCE).unwrap_err();
+        let status = said(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(status.plain(), "HTTP status 503");
+        assert!(status.to_string().contains("503"), "{status}");
+        assert_eq!(crate::app_log::fault_of(&status).and_then(|f| f.code), Some(503));
+        assert_eq!(said(b"").plain(), "connection closed without an answer");
+        assert_eq!(said(b"SSH-2.0-other\r\n\r\n").plain(), "not an HTTP answer");
+        assert_eq!(said(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40\r\nshort").plain(), "truncated chunk");
+        // An empty tree (VRChat answering while it loads) is JSON's end of input, which the log says too.
+        let empty = vrchat_values(serve(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"), PATIENCE).unwrap_err();
+        assert!(empty.plain().starts_with("JSON: Eof"), "{}", empty.plain());
     }
 
     #[test]
@@ -2024,6 +2251,30 @@ mod tests {
         assert!(vrchat_value(gone, "/avatar/parameters/Nope", Duration::from_millis(500)).is_err());
     }
 
+    /// Production (batch 1214, report 489): VRChat answers 404 for `/avatar` for a minute after it starts; that is an
+    /// answer, told apart from VRChat not answering.
+    #[test]
+    fn a_404_for_the_avatar_tree_is_an_answer_without_a_tree() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for answer in ["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"] {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = s.read(&mut [0u8; 1024]).unwrap();
+                s.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let e = vrchat_values(addr, PATIENCE).unwrap_err();
+        assert!(no_avatar_tree(&e), "{e:#}");
+        use crate::app_log::Plain as _;
+        assert_eq!(e.plain(), "no avatar tree 404");
+        let e = vrchat_values(addr, PATIENCE).unwrap_err();
+        assert!(!no_avatar_tree(&e), "another status is a failure: {e:#}");
+        server.join().unwrap();
+        let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert!(!no_avatar_tree(&vrchat_values(gone, Duration::from_millis(500)).unwrap_err()), "not reached is a miss");
+    }
+
     #[test]
     fn only_vrchat_answers_as_vrchat() {
         let host = |info: &'static str| {
@@ -2043,7 +2294,7 @@ mod tests {
         assert!(!is_vrchat_client(host(r#"{"NAME":"VRCFT","OSC_IP":"127.0.0.1","OSC_PORT":9010}"#)), "another OSC app");
         assert!(!is_vrchat_client(host(r#"{"NAME":"Orbiters desktop","OSC_PORT":50000}"#)), "this one");
         assert!(!is_vrchat_client(host(r#"{"NAME":"VRChat-Client-A1B2C3"}"#)), "no OSC port");
-        // On this machine, only the VRChat on the app's port is the app's: one the bridge started with `--osc=9010:…`
+        // On this machine, only the VRChat on the app's port is the app's: one the add-on started with `--osc=9010:…`
         // is a side session, and the app never talks with it or reads its tree (measured 2026-11-15: each VRChat
         // advertises its own `VRChat-Client-*` service with its own OSC port).
         let route = Route::of(&Network::Loopback { vrchat_port: 9000 });

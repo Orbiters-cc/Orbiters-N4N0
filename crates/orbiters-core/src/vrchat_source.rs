@@ -21,7 +21,8 @@ impl Source {
         // Capture cancellation before contending for the mutex.
         let direct = self.direct.as_ref().ok_or(Error::Unauthorized)?;
         let operation = self.operation.as_ref().copied().ok_or(Error::Disabled)?;
-        let mut client = direct.locked();
+        // Bounded by the request's own time: another holder (a long read) never makes it wait past what its asker waits.
+        let mut client = direct.locked_until(deadline).ok_or(Error::DeadlineExceeded)?;
         if !client.signed_in() { return Err(Error::Unauthorized); }
         // Cached authenticated identity, no additional HTTP request.
         if client.signed_in_user_id() != Some(user) { return Err(Error::Unauthorized); }
@@ -112,6 +113,25 @@ impl Source {
         }
         Ok(owned)
     }
+    /// The author's VRChat user ID of `id` if already in the client's day-long cache; makes no request.
+    pub fn cached_author(&self, id: &str) -> Option<String> {
+        self.direct(|c| Ok(c.cached_author_of(id)))?.ok().flatten()
+    }
+    /// The author VRChat user IDs for `ids` (avatars or worlds), using the personal session's day-long cache.
+    pub fn authors(&self, ids: &[String]) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        let mut out = std::collections::HashMap::new();
+        for id in ids {
+            match self.direct(|c| c.author_of(id)) {
+                None => return Ok(std::collections::HashMap::new()),
+                Some(Ok(Some(author))) => {
+                    out.insert(id.clone(), author);
+                }
+                Some(Ok(None)) => {}
+                Some(Err(e)) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
     /// Replaces the picture of an avatar or world the signed-in VRChat account uploaded
     /// ([`crate::vrchat_api::replace_image`]). A change has no fallback: it needs the personal session.
     pub fn replace_image(&self, id: &str, png: &[u8], progress: impl FnMut(Step)) -> anyhow::Result<Replaced> {
@@ -141,14 +161,28 @@ impl Source {
     /// Map explorer (a search, the featured worlds; the lists only VRChat has say to sign in).
     pub fn worlds(&self, list: &crate::maps::WorldList, page: usize) -> anyhow::Result<crate::maps::FoundWorlds> {
         use crate::maps::{FoundBy, FoundWorlds};
-        if let Some(r) = self.direct(|c| c.find_worlds(list, page)) {
-            return r.map(|(items, more)| FoundWorlds { items, more, source: FoundBy::Vrchat });
-        }
-        let api = match &self.orbiters {
-            Some((api, _)) => api.clone(),
-            None => Api::new(crate::account::Server::current()),
+        let mut found = match self.direct(|c| c.find_worlds(list, page)) {
+            Some(r) => r.map(|(items, more)| FoundWorlds { items, more, source: FoundBy::Vrchat })?,
+            None => {
+                let api = match &self.orbiters {
+                    Some((api, _)) => api.clone(),
+                    None => Api::new(crate::account::Server::current()),
+                };
+                api.find_worlds(list, page)?
+            }
         };
-        api.find_worlds(list, page)
+        // What VRC Search adds, by world id, through Orbiters for a member signed in there (never in place of VRChat's).
+        if let Some((api, token)) = &self.orbiters {
+            crate::vrc_search::enrich(api, token, &mut found.items);
+        }
+        Ok(found)
+    }
+
+    /// VRC Search's VibeDive through Orbiters: worlds like these, or of these themes. Needs Orbiters' sign-in.
+    pub fn worlds_like(&self, like: &crate::vrc_search::Like) -> anyhow::Result<crate::maps::FoundWorlds> {
+        let Some((api, token)) = &self.orbiters else { anyhow::bail!("{}", tr("Sign in to Orbiters to find worlds like this one.")) };
+        let items = api.vrc_search_like(token, like)?.into_iter().map(|f| crate::maps::FoundWorld { world: f.world, vrc_search: Some(f.data), ..Default::default() }).collect();
+        Ok(crate::maps::FoundWorlds { items, more: false, source: crate::maps::FoundBy::VrcSearch })
     }
     /// The signed-in VRChat account's world playlists (favourite groups): tag and name. Needs the personal session.
     pub fn favorite_world_groups(&self) -> anyhow::Result<Vec<(String, String)>> {
@@ -231,12 +265,10 @@ impl Source {
             None => Err(Error::Unauthorized.into()),
         }
     }
-    /// A new private instance of `world`, owned by the signed-in account. Needs the personal session.
-    pub fn create_private_instance(&self, world: &str, region: &str) -> anyhow::Result<String> {
-        match self.direct(|c| c.create_private_instance(world, region)) {
-            Some(r) => r,
-            None => Err(Error::Unauthorized.into()),
-        }
+    /// A new private instance of `world`, owned by `user`, who is signed in (another signed in meanwhile: refused). `handoff` is
+    /// asked as the request goes, after its turn came. Needs the personal session.
+    pub fn create_private_instance(&self, user: &str, handoff: crate::handoff::Handoff, world: &str, region: &str) -> crate::vrchat_api::Result<String> {
+        self.personal(user, || true, |c| c.with_handoff(handoff, |c| c.create_private_instance(world, region)))
     }
     /// An invite to oneself to `world`'s instance `instance`, shown in VRChat. Needs the personal session.
     pub fn invite_self(&self, world: &str, instance: &str) -> anyhow::Result<()> {
@@ -270,6 +302,17 @@ impl Source {
     }
     pub fn current_user(&self) -> anyhow::Result<Option<User>> {
         self.direct(Client::current_user).transpose()
+    }
+    /// The Windows build of the signed-in account's own avatar `id`, written into `to` (with progress as
+    /// `progress(read, total)`, which stops it by answering false): which file it is. Only VRChat's own session is
+    /// asked; the file itself is read without the session's cookie and without holding the client.
+    pub fn own_avatar_build(&self, id: &str, to: &mut dyn std::io::Write, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> anyhow::Result<crate::vrchat_api::OwnBuild> {
+        let (build, download) = match self.direct(|c| c.own_avatar_build(id).map(|b| (b, c.build_download()))) {
+            Some(r) => r?,
+            None => return Err(Error::Unauthorized.into()),
+        };
+        download.write(&build, to, progress)?;
+        Ok(build)
     }
     pub fn image(&self, url: &str) -> anyhow::Result<Vec<u8>> {
         if let Some(r) = self.direct(|c| c.image(url)) {

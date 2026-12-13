@@ -70,9 +70,10 @@ fn picture(p: &Painter, state: &State, a: &Avatar, rect: Rect, radii: [f32; 4], 
     }
 }
 
-/// The avatars and worlds of `project` whose pictures are loaded, worlds first (a world project's own thumbnail).
+/// The avatars and worlds of `project` whose pictures are loaded: items owned by one of the person's own VRChat
+/// accounts come first, then the others, preserving the worlds-first and relative order inside each group.
 pub(super) fn pictured<'a>(state: &State, project: &'a Project) -> Vec<&'a Avatar> {
-    project.worlds.iter().chain(&project.avatars).filter(|a| state.thumbs.contains_key(&a.id)).collect()
+    state.order_owned(project.worlds.iter().chain(&project.avatars).filter(|a| state.thumbs.contains_key(&a.id)), |a| &a.id)
 }
 
 /// Whether the project has one of those.

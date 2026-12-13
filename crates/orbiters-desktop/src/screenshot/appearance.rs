@@ -1,36 +1,15 @@
 //! `--only appearance`: Settings' Appearance (the default look, palettes, fonts, each background's still frame, the fonts of this
 //! computer as a made-up list, a small window), and pages of the app under another look. `--appearance
-//! <palette>[:<font>[:<background>]]` draws any scene in a look (`aurora:nunito:aero-shards`).
+//! <palette>[:<font>[:<background>[:<its colours>]]]` draws any scene in a look (`aurora:nunito:aero-shards`,
+//! `orbiters:nunito:pattern-waves:accent`).
 
 use super::{Page, Scenario};
 use crate::app::App;
 use crate::appearance::PALETTES;
 use orbiters_core::appearance::{AppearanceSettings, Background};
 
-/// What `--appearance` says.
-pub(super) fn parse(text: &str) -> Option<AppearanceSettings> {
-    let mut parts = text.split(':');
-    let mut a = AppearanceSettings::default();
-    let palette = parts.next().unwrap_or_default();
-    if !palette.is_empty() {
-        PALETTES.iter().find(|p| p.name.eq_ignore_ascii_case(palette))?.apply(&mut a);
-    }
-    a.font = parts.next().unwrap_or_default().to_string();
-    if let Some(id) = parts.next().filter(|b| !b.is_empty()) {
-        a.background = background(id)?;
-    }
-    Some(a)
-}
-
-fn background(id: &str) -> Option<Background> {
-    if id == "picture" {
-        return Some(Background::Picture);
-    }
-    crate::appearance::BACKGROUNDS.into_iter().find(|b| crate::appearance::scene(*b).id() == id)
-}
-
 /// A made-up picture of one's own (a dusk sky over hills, painted here), kept as the app keeps a chosen one: its name.
-fn sample_picture() -> Option<String> {
+pub(super) fn sample_picture() -> Option<String> {
     let dir = orbiters_core::paths::stand_ins().join("appearance");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join("dusk.png");
@@ -61,10 +40,14 @@ fn look_of(name: &str) -> Option<AppearanceSettings> {
         a.font = font.to_string();
     }
     if let Some((_, id)) = rest.split_once("bg-") {
-        a.background = background(id)?;
+        a.background = crate::appearance::background_named(id)?;
         if a.background == Background::Picture {
             a.picture = sample_picture()?;
         }
+    }
+    // The look before 2026-12-08: Orbiters' own face, no background (still one press away in Appearance).
+    if rest == "page-plain" {
+        (a.font, a.background, a.background_colors) = (String::new(), Background::None, orbiters_core::appearance::BackgroundColors::Own);
     }
     if rest == "dark-accent" {
         a.accent = [0x23, 0x2a, 0x78];
@@ -120,6 +103,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         // Batch 1129 E3: Neon Glyphs, a picture of one's own.
         "appearance-bg-neon-glyphs",
         "appearance-bg-picture",
+        // 2026-12-08: Nunito over Pattern waves is the default look; the look before it, chosen.
+        "appearance-page-plain",
     ] {
         add(name, Page::Settings);
     }

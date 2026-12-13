@@ -493,10 +493,13 @@ fn png_texts(path: &Path) -> Option<PngTexts> {
         return None;
     }
     let mut texts = PngTexts { width: 0, height: 0, xmp: None, vrcx: None };
+    // Only a whole picture (its size given, its end there) is one: a file still being written is read again at the next look
+    // (Astra 1214 SOC-10).
+    let file_len = f.metadata().ok()?.len();
     loop {
         let mut head = [0u8; 8];
         if f.read_exact(&mut head).is_err() {
-            break;
+            return None;
         }
         let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64;
         let kind = &head[4..8];
@@ -517,12 +520,14 @@ fn png_texts(path: &Path) -> Option<PngTexts> {
                 texts.vrcx = serde_json::from_str::<serde_json::Value>(&text).ok();
             }
         } else if kind == b"IEND" {
-            break;
+            return (texts.width > 0 && texts.height > 0).then_some(texts);
         } else {
             f.seek(SeekFrom::Current(len as i64 + 4)).ok()?;
         }
+        if f.stream_position().ok()? > file_len {
+            return None;
+        }
     }
-    Some(texts)
 }
 
 /// Reads a PNG's size and VRChat XMP, seeking past the image data (a 4K screenshot costs a few small reads).
@@ -534,7 +539,7 @@ pub fn read_shot(path: &Path) -> Option<ShotInfo> {
         info.world_name = xml_value(x, "vrc:WorldDisplayName").filter(|n| !n.is_empty());
         info.taken = xml_value(x, "xmp:CreateDate").and_then(|d| iso_unix(&d)).unwrap_or(0);
     }
-    if let Some(world) = vrcx.as_ref().filter(|v| v["application"] == "VRCX").and_then(|v| v.get("world")) {
+    if let Some(world) = vrcx.as_ref().filter(|v| matches!(v["application"].as_str(), Some("VRCX" | "VRCX-0"))).and_then(|v| v.get("world")) {
         if let Some(id) = world["id"].as_str().filter(|id| id.starts_with("wrld_")) {
             info.world_id = Some(id.to_owned());
             info.world_name = world["name"].as_str().map(str::to_owned).or(info.world_name);
@@ -547,11 +552,11 @@ pub fn read_shot(path: &Path) -> Option<ShotInfo> {
     Some(info)
 }
 
-/// Who VRCX wrote was in the instance when the picture at `path` was taken (its description's `players`, VRCX's
-/// screenshot helper): each one's VRChat user id and display name, the id empty where it gave none. None from any other
-/// picture (VRChat's own XMP names only who took it).
+/// Who VRCX or VRCX-0 wrote was in the instance when the picture at `path` was taken (its description's `players`,
+/// VRCX's screenshot helper): each one's VRChat user id and display name, the id empty where it gave none. None from
+/// any other picture (VRChat's own XMP names only who took it).
 pub fn shot_players(path: &Path) -> Vec<(String, String)> {
-    let Some(vrcx) = png_texts(path).and_then(|t| t.vrcx).filter(|v| v["application"] == "VRCX") else { return Vec::new() };
+    let Some(vrcx) = png_texts(path).and_then(|t| t.vrcx).filter(|v| matches!(v["application"].as_str(), Some("VRCX" | "VRCX-0"))) else { return Vec::new() };
     let Some(players) = vrcx["players"].as_array() else { return Vec::new() };
     players
         .iter()
@@ -1142,6 +1147,23 @@ mod tests {
 
     fn png_with_xmp(xmp: &str) -> Vec<u8> { png_with_text("XML:com.adobe.xmp", xmp) }
 
+    /// Astra 1214 SOC-10: a picture still being written (its signature alone, or cut before its end) is no picture yet; whole,
+    /// it is.
+    #[test]
+    fn a_picture_being_written_is_not_one_until_it_is_whole() {
+        let dir = std::env::temp_dir().join(format!("orbiters-png-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("VRChat_2099-01-01_12-00-00.000_3840x2160.png");
+        let whole = png_with_xmp("<x/>");
+        for cut in [8, 8 + 8, 8 + 25, whole.len() - 12] {
+            std::fs::write(&path, &whole[..cut]).unwrap();
+            assert!(read_shot(&path).is_none(), "cut at {cut}");
+        }
+        std::fs::write(&path, &whole).unwrap();
+        assert_eq!(read_shot(&path).map(|i| (i.width, i.height)), Some((3840, 2160)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn png_with_text(keyword: &str, xmp: &str) -> Vec<u8> {
         fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
             out.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -1516,7 +1538,7 @@ mod tests {
         let newest = new.join("VRChat_2026-10-26_01-14-29.026_3840x2160.png");
         let older = old.join("VRChat_2024-01-23_20-59-16.428_3840x2160.png");
         for path in [&newest, &older] {
-            std::fs::write(path, b"\x89PNG\r\n\x1a\n").unwrap();
+            std::fs::write(path, png_with_xmp("<x/>")).unwrap();
         }
         let mut index = ShotIndex::default();
         let mut first = None;
@@ -1709,5 +1731,39 @@ mod tests {
         }
         assert_eq!(h.worlds.len(), MAX_WORLDS);
         assert!(!h.worlds.contains_key("wrld_00000000-0000-4000-8000-000000000000"), "the world visited longest ago went first");
+    }
+
+    #[test]
+    fn vrcx0_screenshot_description_metadata_is_read() {
+        let dir = std::env::temp_dir().join(format!("orbiters-vrcx0-shot-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("VRChat_2026-12-01_20-00-00.000_1920x1080.png");
+        let chunk = |kind: &[u8; 4], data: &[u8]| -> Vec<u8> {
+            let mut out = (data.len() as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            out.extend_from_slice(&[0u8; 4]);
+            out
+        };
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = 1920u32.to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&1080u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend(chunk(b"IHDR", &ihdr));
+        let desc = format!(
+            r#"{{"application":"VRCX-0","version":1,"world":{{"id":"{A}","name":"Glass Observatory","instanceId":"{A}:42~region(eu)"}},"players":[{{"displayName":"Nova","id":"usr_00000000-0000-4000-8000-000000000001"}}]}}"#
+        );
+        let mut itxt = b"Description\0\0\0\0\0".to_vec();
+        itxt.extend_from_slice(desc.as_bytes());
+        png.extend(chunk(b"iTXt", &itxt));
+        png.extend(chunk(b"IEND", &[]));
+        std::fs::write(&path, &png).unwrap();
+
+        let info = read_shot(&path).unwrap();
+        assert_eq!(info.world_id.as_deref(), Some(A));
+        assert_eq!(info.world_name.as_deref(), Some("Glass Observatory"));
+        assert_eq!(info.instance.as_deref(), Some("42~region(eu)"));
+        assert_eq!(shot_players(&path), vec![("usr_00000000-0000-4000-8000-000000000001".to_string(), "Nova".to_string())]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -83,10 +83,19 @@ struct Modal {
     from: Rect,
     opened: f64,
     closing: Option<f64>,
+    /// Selected presence heatmap period (defaults to 3 months weighted).
+    heatmap_period: orbiters_core::presence_history::Period,
+    /// Last `(person_id, period)` requested from the service for this modal.
+    heatmap_asked: Option<(String, orbiters_core::presence_history::Period)>,
+    /// When it was asked, until its answer was on show (the window's timing of a heatmap, in the app's log).
+    heatmap_asked_at: Option<std::time::Instant>,
 }
 
 #[cfg(test)]
 thread_local!(static ROSTER_IDS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// How long "Dismiss all"'s Undo shows (seconds of the page's clock; the service takes it back for a little longer).
+pub(in crate::pages) const UNDO_SHOWN: f64 = 6.0;
 
 pub struct State {
     pub(in crate::pages) data: Arc<LauncherState>,
@@ -109,12 +118,18 @@ pub struct State {
     booped: HashMap<String, (f64, Option<String>)>,
     /// Invites, requests and boops put away here.
     dismissed: HashSet<String>,
+    /// The boops "Dismiss all" just put away and when (the page's clock): their Undo shows at the list's top for [`UNDO_SHOWN`]
+    /// (batch 1203); the count shown now, for the rows.
+    undo: Option<(Vec<String>, f64)>,
+    undo_shown: Option<usize>,
     modal: Option<Modal>,
     /// The list over the page on a narrow window, and since when.
     drawer: Option<f64>,
     pictures: HashMap<String, egui::TextureHandle>,
     /// People whose kept picture was looked for and is not there (looked for again with new data).
     no_kept_face: HashSet<String>,
+    /// The sizes of pictures on this computer shown here (they name their thumbnails), read once.
+    local_sizes: HashMap<std::path::PathBuf, u64>,
     wanted: Vec<String>,
     /// A fixed clock (pictures of the page).
     now_fixed: Option<i64>,
@@ -154,6 +169,10 @@ pub struct State {
     pub(in crate::pages) picking: bool,
     pub(in crate::pages) picked: Option<String>,
     pub(in crate::pages) selected: Option<String>,
+    /// Stand-in presence heatmap for screenshots of the profile modal.
+    stand_in_heatmap: Option<orbiters_core::presence_history::PresenceHeatmap>,
+    /// Screenshots: friend id forced into hover state in the "Want to play with you" grid so the top-right `×` & tooltip show.
+    pub(in crate::pages) play_hover: Option<String>,
 }
 
 impl Default for State {
@@ -173,10 +192,13 @@ impl Default for State {
             requested: HashMap::new(),
             booped: HashMap::new(),
             dismissed: HashSet::new(),
+            undo: None,
+            undo_shown: None,
             modal: None,
             drawer: None,
             pictures: HashMap::new(),
             no_kept_face: HashSet::new(),
+            local_sizes: HashMap::new(),
             wanted: Vec::new(),
             now_fixed: None,
             loader: None,
@@ -199,6 +221,8 @@ impl Default for State {
             picking: false,
             picked: None,
             selected: None,
+            stand_in_heatmap: None,
+            play_hover: None,
         }
     }
 }
@@ -402,6 +426,11 @@ impl State {
         self.dismissed.insert(id.to_string());
     }
 
+    /// Pictures of the page: "Dismiss all" just put `count` boops away (its Undo showing, whatever the picture's clock).
+    pub fn stand_in_undone(&mut self, count: usize) {
+        self.undo = Some(((0..count).map(|i| format!("not_undone_{i}")).collect(), f64::INFINITY));
+    }
+
     /// Pictures of the page: these sections folded (never saved).
     pub fn stand_in_folded(&mut self, sections: &[&str]) {
         self.folded = sections.iter().map(|s| s.to_string()).collect();
@@ -422,6 +451,11 @@ impl State {
         self.set_data(Arc::new(data));
     }
 
+    /// Screenshots: force-hover a tile in the "Want to play with you" grid so its top-right `×` & tooltip show.
+    pub fn stand_in_play_hover(&mut self, id: Option<&str>) {
+        self.play_hover = id.map(str::to_string);
+    }
+
     /// The list's data (tests).
     #[cfg(test)]
     pub fn data_for_tests(&self) -> Arc<LauncherState> {
@@ -436,7 +470,23 @@ impl State {
 
     /// Opens a person's profile as if their row was pressed at `from`.
     pub fn open_profile(&mut self, ctx: &egui::Context, id: &str, from: Rect) {
-        self.modal = Some(Modal { id: id.to_string(), from, opened: anim::time(ctx), closing: None });
+        self.modal = Some(Modal {
+            id: id.to_string(),
+            from,
+            opened: anim::time(ctx),
+            closing: None,
+            heatmap_period: orbiters_core::presence_history::Period::default(),
+            heatmap_asked: None,
+            heatmap_asked_at: None,
+        });
+    }
+
+    /// Screenshots: supplies a deterministic presence heatmap for the profile modal.
+    pub fn stand_in_heatmap(&mut self, heatmap: orbiters_core::presence_history::PresenceHeatmap) {
+        if let Some(m) = self.modal.as_mut() {
+            m.heatmap_period = heatmap.period;
+        }
+        self.stand_in_heatmap = Some(heatmap);
     }
 
     /// Opens the list over the page (the rail's button).
@@ -534,7 +584,7 @@ impl State {
                 if !account.is_empty()
                     && matches!(
                         action,
-                        Action::AcceptInvite { .. } | Action::AcceptInviteOn { .. } | Action::AcceptInviteRunning { .. } | Action::PlayAt { .. } | Action::JoinRunning { .. } | Action::Play { destination: Some(_), .. } | Action::Dismiss { .. }
+                        Action::AcceptInvite { .. } | Action::AcceptInviteOn { .. } | Action::AcceptInviteRunning { .. } | Action::PlayAt { .. } | Action::JoinRunning { .. } | Action::Play { destination: Some(_), .. } | Action::Dismiss { .. } | Action::DismissBoops { .. } | Action::UndoDismiss { .. }
                     ) =>
             {
                 Action::As { account: account.clone(), action: Box::new(action) }
@@ -555,6 +605,12 @@ impl State {
             Action::Dismiss { id } => {
                 self.dismissed.remove(id);
             }
+            Action::DismissBoops { ids } => {
+                for id in ids {
+                    self.dismissed.remove(id);
+                }
+                self.undo = None;
+            }
             _ => {}
         }
     }
@@ -571,8 +627,36 @@ impl State {
             Action::Dismiss { id } => {
                 self.dismissed.insert(id.clone());
             }
+            Action::DismissBoops { ids } => {
+                self.dismissed.extend(ids.iter().cloned());
+                self.undo = Some((ids.clone(), clock));
+            }
+            Action::UndoDismiss { ids } => {
+                for id in ids {
+                    self.dismissed.remove(id);
+                }
+                self.undo = None;
+            }
             _ => {}
         }
+    }
+
+    /// How many "Dismiss all" just put away while its Undo still shows at `clock` (batch 1203).
+    pub(in crate::pages) fn undo_count(&mut self, clock: f64) -> Option<usize> {
+        if self.undo.as_ref().is_some_and(|(_, at)| clock - at > UNDO_SHOWN) {
+            self.undo = None;
+        }
+        self.undo.as_ref().map(|(ids, _)| ids.len())
+    }
+
+    /// The boops of the received rows listed now (the search applied): what "Dismiss all" puts away.
+    pub(in crate::pages) fn listed_boops(&self) -> Vec<String> {
+        list::received(&self.data, &self.dismissed, &self.query).into_iter().filter(|(_, boop)| *boop).map(|(id, _)| id).collect()
+    }
+
+    /// "Dismiss all"'s Undo pressed: those boops back.
+    pub(in crate::pages) fn undo_ids(&self) -> Vec<String> {
+        self.undo.as_ref().map(|(ids, _)| ids.clone()).unwrap_or_default()
     }
 
     pub(in crate::pages) fn picture(&mut self, url: &str) -> Option<egui::TextureHandle> {
@@ -596,6 +680,20 @@ impl State {
             self.wanted.push(url.to_string());
         }
         None
+    }
+
+    /// A picture on this computer (one chosen to send with a message, the copy of one sent), at most `width` wide, once read
+    /// on the loader's threads; screenshots hand theirs in by its path ([`State::provide_picture`]).
+    pub(in crate::pages) fn local_picture(&mut self, path: &std::path::Path, width: u32) -> Option<egui::TextureHandle> {
+        if let Some(found) = self.pictures.get(path.to_string_lossy().as_ref()) {
+            return Some(found.clone());
+        }
+        let size = *self.local_sizes.entry(path.to_path_buf()).or_insert_with(|| std::fs::metadata(path).map_or(0, |m| m.len()));
+        if size == 0 {
+            return None;
+        }
+        let (Some(loader), Some(ctx)) = (self.loader.as_mut(), self.ctx.as_ref()) else { return None };
+        loader.get(ctx, &crate::worlds::Picture::Shot { path: path.to_path_buf(), size, width })
     }
 
     /// A person's face: the picture at `url` (live, kept, VRCX's or VRCNext's copy, asked of VRChat), and meanwhile, or
@@ -640,24 +738,40 @@ impl State {
     }
 
     /// The rows again when the data, the search or a fold changed; the row at the top stays where it was.
-    fn refresh_rows(&mut self) -> Option<f32> {
+    fn refresh_rows(&mut self, play_received: &[crate::parts::social::PlayIntent]) -> Option<f32> {
         if !self.folded_read {
             self.folded_read = true;
             self.folded = load_folded();
         }
-        // What was put away (its received rows go), whatever the order the set gives it in.
-        let put_away = self.dismissed.iter().fold(self.dismissed.len() as u64, |sum, id| {
+        // What was put away (its received rows go) + active "Want to play with you" intents, whatever order the set gives them in.
+        let mut put_away = self.dismissed.iter().fold(self.dismissed.len() as u64 ^ (self.undo_shown.map_or(0, |n| n as u64 + 1) << 40), |sum, id| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             id.hash(&mut h);
             sum.wrapping_add(h.finish())
         });
+        {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for p in play_received {
+                p.vrchat_id.hash(&mut h);
+                p.set_at.hash(&mut h);
+            }
+            put_away ^= h.finish().rotate_left(17);
+        }
         if self.made_for.as_ref().is_some_and(|(data, query, folds, away)| Arc::ptr_eq(data, &self.data) && *query == self.query && *folds == self.folds && *away == put_away) {
             return None;
         }
         let same_search = self.made_for.as_ref().is_some_and(|m| m.1 == self.query);
         self.made_for = Some((self.data.clone(), self.query.clone(), self.folds, put_away));
-        self.rows = list::with_received(&self.data, &self.query, &self.folded, &self.dismissed);
+        let now = self.now();
+        let mut rows = list::play_intent_rows(&self.data, play_received, &self.query, now);
+        rows.extend(list::with_received(&self.data, &self.query, &self.folded, &self.dismissed));
+        self.rows = rows;
+        // "Dismiss all" just pressed: its Undo at the list's top (batch 1203).
+        if let Some(count) = self.undo_shown {
+            self.rows.insert(0, list::Row::Undone { count });
+        }
         self.keys = self.rows.iter().map(|r| r.key(&self.data)).collect();
         self.tops = list::tops(&self.rows);
         // A new search starts at the top; new data keeps the row in view.
@@ -841,6 +955,46 @@ fn local_play(action: &Action) -> bool {
 }
 
 /// The column (or the rail) beside Home's content, at `rect`.
+/// Home and Social both show the friends column (owner, 2026-12-03: "when I switch between the two, this element just
+/// slightly moves up or down to accommodate the N4N0 element above it and doesn't completely disappear and reappear"). It
+/// is drawn in a Ui of its own scope, so its scroll and what it holds are one across pages and visits. On a switch between
+/// two pages that both show it (it was drawn the pass before), it takes back the page's slide and fade and its top edge
+/// springs to `column`'s, at the page transition's pace; shown after a page without it, it comes in with its page, as before.
+/// The Ui to draw it in, and the rect it has now.
+pub fn steady_column(ui: &mut Ui, visit: u64, column: Rect) -> (Ui, Rect) {
+    let ctx = ui.ctx().clone();
+    let pass = ctx.cumulative_pass_nr();
+    let key = Id::unique("launcher-steady-column");
+    // (pass drawn last, the page visit it was drawn for, its spring's generation, whether this visit carries it over)
+    let (last, was_visit, generation, steady) = ctx.data(|d| d.get_temp::<(u64, u64, u64, bool)>(key)).unwrap_or((u64::MAX, u64::MAX, 0, false));
+    let (generation, steady) = if visit == was_visit {
+        (generation, steady)
+    } else {
+        // (A pass or two between the pages may draw neither: a switch's own frame, a pass egui discards.)
+        let carried = last != u64::MAX && last + 3 >= pass;
+        (if carried { generation } else { generation + 1 }, carried)
+    };
+    ctx.data_mut(|d| d.insert_temp(key, (pass, visit, generation, steady)));
+    let top = anim::spring_from(&ctx, key.with(generation), [column.top()], [column.top()], Spring::SOFT)[0];
+    let mut rect = Rect::from_min_max(pos2(column.left(), top), column.max);
+    let motion = super::page_motion(&ctx);
+    if steady {
+        rect = rect.translate(-motion.shift);
+    }
+    let mut child = ui.new_child(UiBuilder::new().id(Id::unique("launcher-steady-column-ui")).max_rect(rect));
+    // Drawn at what the page is drawn in, not at the page's fade (which is nothing at a switch's first frame: owner's video,
+    // 2026-12-04, the column gone for a frame).
+    if steady {
+        child.set_opacity(motion.base);
+    }
+    (child, rect)
+}
+
+/// Whether the column shown for `visit` was carried over from the page before ([`steady_column`]).
+fn carried_over(ctx: &egui::Context, visit: u64) -> bool {
+    ctx.data(|d| d.get_temp::<(u64, u64, u64, bool)>(Id::unique("launcher-steady-column"))).is_some_and(|(_, v, _, steady)| v == visit && steady)
+}
+
 pub fn side_panel(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, side: Side) {
     state.wanted.clear();
     if state.stale() {
@@ -886,7 +1040,8 @@ pub fn over_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool) {
     let ctx = ui.ctx().clone();
     let clock = anim::time(&ctx);
-    let (alpha, dy) = widgets::entrance(ui, Id::unique(("launcher-column", cx.visit)), cx.entered, 1);
+    // Carried over from the page before (Home and Social): it stays as it was, no entrance of its own.
+    let (alpha, dy) = if !drawer && carried_over(&ctx, cx.visit) { (1.0, 0.0) } else { widgets::entrance(ui, Id::unique(("launcher-column", cx.visit)), cx.entered, 1) };
     let rect = rect.translate(vec2(0.0, dy * 0.5));
     let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("launcher-column"));
     ui.multiply_opacity(alpha);
@@ -1039,7 +1194,15 @@ mod tests {
         let friend = data.friends[0].clone();
         let mut state = State { data: Arc::new(data), login: Some(Some("usr_a".into())), ..Default::default() };
         assert!(!state.stale());
-        state.modal = Some(Modal { id: friend.id.clone(), from: Rect::NOTHING, opened: 0.0, closing: None });
+        state.modal = Some(Modal {
+            id: friend.id.clone(),
+            from: Rect::NOTHING,
+            opened: 0.0,
+            closing: None,
+            heatmap_period: orbiters_core::presence_history::Period::default(),
+            heatmap_asked: None,
+            heatmap_asked_at: None,
+        });
         state.drawer = Some(0.0);
         // Signed out: the service has not looked again yet, A's list is still the data.
         state.login = Some(None);
@@ -1152,5 +1315,63 @@ mod tests {
         data.possible.play = true;
         state.set_data(Arc::new(data));
         assert!(state.shown(), "VRChat to start, nobody signed in: the list says how to sign in");
+    }
+
+    /// Batch 1201 D round 4 (owner, 2026-12-03: the friends column "just slightly moves up or down to accommodate the N4N0
+    /// element above it and doesn't completely disappear and reappear"). Home then Social: one Ui scope (its scroll and
+    /// state), the page's slide and fade taken back, its top springing from Home's place to Social's. After a page without
+    /// it, it comes in with its page at its place.
+    #[test]
+    fn the_column_carries_over_a_switch_between_its_pages_and_comes_in_with_any_other() {
+        use crate::pages::PageMotion;
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let column = |top: f32| Rect::from_min_max(pos2(700.0, top), pos2(980.0, 780.0));
+        let mut run = |visit: u64, top: f32, motion: PageMotion, draw: bool| -> Option<(Rect, f32, Id)> {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))), time: Some(time), ..Default::default() };
+            let mut out = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                crate::pages::set_page_motion(ui.ctx(), motion);
+                if draw {
+                    // As the window draws a page: its own Ui, salted by its visit, sliding and fading.
+                    let mut page = ui.new_child(UiBuilder::new().id_salt(("page", visit)));
+                    page.multiply_opacity(motion.opacity);
+                    let (child, rect) = steady_column(&mut page, visit, column(top).translate(motion.shift));
+                    out = Some((rect, child.opacity(), child.id()));
+                }
+            });
+            // Nothing paints these frames.
+            output.textures_delta.clear();
+            out
+        };
+        let rest = PageMotion::default();
+        let entering = PageMotion { shift: vec2(24.0, 0.0), opacity: 0.0, base: 1.0 };
+        // Home, settled.
+        let mut home = None;
+        for _ in 0..40 {
+            home = run(1, 48.0, rest, true);
+        }
+        let (home_rect, _, home_id) = home.unwrap();
+        assert_eq!(home_rect.top(), 48.0);
+        // Social's first frame: where Home had it, not slid in, not faded, the same Ui scope.
+        let (r, opacity, id) = run(2, 180.0, entering, true).unwrap();
+        assert!((r.top() - 48.0).abs() < 8.0, "it starts from Home's place: {}", r.top());
+        assert_eq!(r.left(), 700.0, "the page's slide is taken back");
+        assert_eq!(opacity, 1.0, "the page's fade is taken back");
+        assert_eq!(id, home_id, "one Ui scope across the pages: its scroll and state carry over");
+        // Then it settles at Social's place.
+        let mut last = None;
+        for _ in 0..60 {
+            last = run(2, 180.0, rest, true);
+        }
+        assert!((last.unwrap().0.top() - 180.0).abs() < 0.5);
+        // A page without it (Settings) for a while, then Home: it comes in with Home at Home's place.
+        for _ in 0..5 {
+            run(3, 0.0, rest, false);
+        }
+        let (r, opacity, _) = run(4, 48.0, entering, true).unwrap();
+        assert_eq!((r.top(), r.left()), (48.0, 724.0), "no spring from where it was before; it slides in with its page");
+        assert!(opacity < 0.1, "it fades in with its page");
     }
 }

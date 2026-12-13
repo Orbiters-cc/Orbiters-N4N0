@@ -1,2 +1,3 @@
 # The texts of batch 1201, stream B (3D pictures and worlds in the overlay: the pane beside a small view, a 3D picture's buttons on its tile, Join and Invite me on a world's page), in files of other areas; and the files it adds.
 crates/orbiters-desktop/src/overlay/worlds/small_pane.rs
+crates/orbiters-desktop/src/overlay/offer_card.rs

@@ -37,6 +37,8 @@ pub enum Notice {
     /// Toasts with these messages go at once (posted for an account that left: a friend's name calling it).
     Retract { messages: Vec<String> },
     SessionSaved { reason: String, frames: u64, keyframes: u64, depth_frames: u64 },
+    /// Quick video recording saved to disk: shown as a toast offering to open the folder.
+    VideoSaved { path: PathBuf, duration_s: u64, interrupted: bool },
 }
 
 /// A raw capture written by Mixer's capture simulator.
@@ -58,6 +60,8 @@ pub struct RawCaptureSummary {
 struct OscValues {
     camera_received: Option<bool>,
     camera_closed_at: Option<u64>,
+    camera_choice_epoch: u64,
+    camera_read_since: u64,
     camera_command: Option<(i32,u64)>,
     /// The camera modes the app wrote on this connection, with when it last wrote each: a Mode received within
     /// [`CAMERA_ECHO_WINDOW_NS`] of the app writing it may be VRChat's echo, never proof of a camera opened.
@@ -172,9 +176,18 @@ pub struct Controller {
     headset_off_since: Mutex<Option<Instant>>,
     /// Sessions waiting to be reconstructed, first first: 3D pictures taken while one ran, and a run a capture stopped.
     reconstruct_queue: Mutex<VecDeque<PathBuf>>,
-    /// VRChat's camera as it was before a recording opened it in Stream mode (put back when recording ends).
+    /// VRChat's camera as it was before any Orbiters feature switched it to Stream mode (put back only when the last owner releases).
     camera_before: Mutex<Option<CameraState>>,
-    camera_stream_owners: Mutex<[bool; 2]>,
+    /// Single shared owner set for VRChat's Stream Camera (`/usercamera/Mode = 2`, `/usercamera/Streaming = true`):
+    /// 0: 3D picture / capture (`STREAM_OWNER_CAPTURE`), 1: QR code (`STREAM_OWNER_QR`),
+    /// 2: Camera Translate (`camera_translate::STREAM_OWNER`), 3: Quick video (`video_rec::STREAM_OWNER`).
+    camera_stream_owners: Mutex<[bool; 4]>,
+    video_rec: Mutex<video_rec::ActiveVideo>,
+    /// The camera's Translate tile's session (batch 1206).
+    camera_translate: Mutex<camera_translate::CameraTranslate>,
+    /// Held while the tile switches VRChat's camera or puts it back: a Stop during the press's question to VRChat (up to half a second)
+    /// waits for it, then puts the camera back, instead of finding nothing to put back (batch 1207's adversarial pass, finding 3).
+    camera_translate_turn: Mutex<()>,
     camera_scan: Mutex<Option<Box<dyn orbiters_n4n0::QrScan>>>,
     stop_generation: AtomicU64,
     osc_generation: AtomicU64,
@@ -182,17 +195,29 @@ pub struct Controller {
     /// camera answer asked for before is that VRChat's, and is not shown for the next one (C-8).
     camera_route: AtomicU64,
     capture_start_gate: Mutex<()>,
+    /// The number of the last start sent to the worker (`StartCapture::segment`): one for each, a world split's next part
+    /// included.
+    capture_segment: AtomicU64,
+    /// The number of the last recording started for the add-on: never the person's, whatever the host knows of it.
+    addon_recording: AtomicU64,
+    /// Whose camera the recording under way (or the last one) was started on: what it changed of it goes back there, or
+    /// nowhere.
+    recording_camera: Mutex<Option<camera_loan::CameraOwner>>,
     /// Bumped (under `capture_start_gate`) by every start of a new recording, a world split's next part excepted: what
     /// belongs to one recording (a scan's flight) checks it is still the current one under the gate (C-2).
     capture_serial: AtomicU64,
     /// Bumped by every capture worker process started; and the one the recording under way was started on.
     worker_incarnation: AtomicU64,
+    /// When the app may next start the worker on its own after a failed start, and which causes the log was told.
+    worker_retry: Mutex<worker_retry::WorkerRetry>,
     recording_worker: AtomicU64,
     /// The worker installed now (set under `worker` when it is), and the number of the recording `recording_worker`
     /// was started for (verify2-controller: an end is judged by both, in the same update that acts on it).
     worker_installed: AtomicU64,
     recording_worker_number: AtomicU64,
     kit_epoch: Mutex<(u64,Option<String>)>,
+    /// Reads of VRChat's OSCQuery tree that went unanswered in a row (batch 1209).
+    osc_misses: Mutex<streak::Streak>,
     /// The capture kit's toggles as they were before a recording started from the app switched them on (Some while
     /// the app drives them), and when the avatar last (re)loaded, which resets them.
     avatar_before: Mutex<Option<AvatarToggles>>,
@@ -210,28 +235,38 @@ pub struct Controller {
     vrchat_login: StartsOver<vrchat_login::Runtime>,
     /// Home's launcher: friends, invites, boops, Play (controller/launcher.rs).
     launcher: Mutex<launcher::Runtime>,
+    /// This computer as Home sees it (its VRChat, Steam, profiles): apart from `launcher`, whose lock is held while a
+    /// state is published, so the state's observers can read it ([`Controller::launcher_machine_now`]).
+    launcher_machine: Mutex<Arc<dyn launcher::Machine>>,
     /// When Play last started VRChat ("starting" until it shows up).
     launcher_started: Mutex<Option<Instant>>,
-    /// The VRChat bridge's keeper (`crate::bridge`), in the tray service once it started.
-    bridge: Mutex<Option<Arc<crate::bridge::keeper::Keeper>>>,
-    /// The VRChats the bridge runs beside the person's (bridge/sessions.rs): the app follows none of them, unless lent.
-    pub(crate) sides: Arc<crate::bridge::sessions::Sides>,
+    /// What the app holds for its add-on, in the tray service once it started.
+    addon_host: Mutex<Option<Arc<addon_host::Core>>>,
+    /// The add-on (`crate::addon`), in the tray service once it started.
+    addon: Mutex<Option<Arc<dyn crate::addon::Manages>>>,
+    /// The VRChats on this computer, and the one the app follows (`crate::roster`).
+    pub(crate) sides: Arc<crate::roster::Sides>,
     /// The VRChat the app's OSC, camera evidence and capture were last pointed at ([`Controller::follow_target`]).
     followed: Mutex<Option<u32>>,
     /// The other VRChats whose Spout Stream a recording switched off (their OSC input), to switch on again after it.
     quieted: Mutex<Vec<std::net::SocketAddr>>,
     /// How Go there reaches the person's VRChat (controller/travel.rs): this computer, or a test's.
     pub(crate) travel: Mutex<Option<Arc<dyn travel::Travel>>>,
-    /// The bridge restarts VRChat between two worlds: the moments it is closed start no reconstruction.
-    bridge_holds_reconstructions: AtomicBool,
+    /// A VRChat restarts between two worlds: the moments it is closed start no reconstruction until then, at most.
+    reconstructions_held_until: Mutex<Option<Instant>>,
+    /// When the camera, lent to another VRChat, is taken back if it was not given back by then.
+    camera_loan: Mutex<Option<camera_loan::Loan>>,
+    camera_loans: AtomicU64,
     /// The overlay shows a 3D capture that follows VRChat's world (`ToService::WorldMotion`): how the player moves is
     /// forwarded to it, as for live translation.
     world_motion: AtomicBool,
+    /// The overlay wants the worn avatar's camera marks on ([`crate::state::OrbitStatus::camera_marks`]).
+    camera_marks: AtomicBool,
     /// N4N0's world anchor on the avatar, held while a capture follows the world (controller/world_anchor.rs).
     world_anchor: Mutex<world_anchor::AnchorRuntime>,
     /// What the FPS booster holds back, and all it keeps here (controller/booster.rs).
     pub(crate) booster: booster::Hub,
-    /// Why a session's last reconstruction failed, for the VRChat bridge: a toast reaches no agent.
+    /// Why a session's last reconstruction failed, for the add-on: a toast reaches no agent.
     reconstruction_failures: Mutex<std::collections::HashMap<PathBuf, String>>,
     /// What this member added to the Map explorer, and the uploads' numbering (controller/maps.rs).
     /// The list with whose it is (server and credential), so another account's is never shown as mine.
@@ -247,6 +282,8 @@ pub struct Controller {
     explorer: Mutex<explorer::ExplorerState>,
     /// What friends share with the member, as it arrives (controller/shared_inbox.rs).
     shared_inbox: Mutex<shared_inbox::Inbox>,
+    /// Linking the VRChat account played here to the member (controller/vrchat_link.rs).
+    vrchat_link: Mutex<vrchat_link::Linker>,
     /// VRChat's frame rate per world, gathered for Orbiters (controller/performance.rs).
     performance: Mutex<performance::PerformanceRuntime>,
     /// A 3D picture under way (controller/burst.rs).
@@ -263,10 +300,22 @@ pub struct Controller {
     calls: Mutex<calls::CallsRuntime>,
     /// The avatar gun: its parameters, the event stream, shots, hits and the change (controller/avatar_gun.rs).
     avatar_gun: Mutex<avatar_gun::Runtime>,
+    /// Public Avatars' lists and details, shared by the window and the menus, kept between starts (`avatar_cache`).
+    pub(crate) avatar_cache: Mutex<avatar_cache::AvatarCache>,
     /// Friend alerts (controller/friend_watch.rs): read once, the alerts' numbers, the one held back.
     friend_watch: Mutex<friend_watch::Runtime>,
+    /// Shared social notifications (group photo announcements, want-to-play alerts, auto-invite session).
+    social_notice: Mutex<social_notice::Runtime>,
+    /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
+    self_weak: std::sync::Weak<Controller>,
+    /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
+    service_accounts: Mutex<service_accounts::Runtime>,
     /// Social (controller/social.rs): the account's conversations and places, the friend alert written last.
     social: Mutex<social::Runtime>,
+    /// Serializes presence heatmap snapshot publications so stale worker completions can never overwrite a newer selection.
+    presence_pub: Mutex<()>,
+    /// Orbiters messages (controller/social_messages.rs): the member, the gate, this app's key, the contacts, what waits.
+    social_messages: Mutex<social_messages::Runtime>,
     /// My devices (controller/devices.rs): the replica of this device, what waits to be written, the stream's number.
     devices: Mutex<devices::Runtime>,
     world_favorites: Mutex<world_favorites::Runtime>,
@@ -275,7 +324,7 @@ pub struct Controller {
     updates: Mutex<update::UpdateRuntime>,
     /// Space being freed in the library (controller/cleanup.rs).
     cleanup: Mutex<cleanup::CleanupRuntime>,
-    /// Held for the whole of a lend to a side session's VRChat, or a give-back ([`Controller::lend_vrchat`]).
+    /// Held for the whole of a loan of the camera to another VRChat, or its end ([`Controller::lend_camera`]).
     lend_gate: Mutex<()>,
     /// The instances Go and Invite may send the person to (controller/vrchat_data.rs).
     instance_permits: Mutex<vrchat_data::InstancePermits>,
@@ -310,6 +359,9 @@ pub struct Controller {
     pending_start: Mutex<Option<(SourceSpec, bool, bool, u64)>>,
     #[cfg(test)]
     test_commands: Mutex<Option<Vec<WorkerCommand>>>,
+    /// A test's: called right before the worker is sent a start, after all that is before it.
+    #[cfg(test)]
+    test_before_worker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
     test_qr_events: Mutex<Option<orbiters_n4n0::QrEvents>>,
     /// Since when the running capture is being stopped (a worker that never says it finished is restarted).
@@ -359,6 +411,25 @@ const OSC_QUIET: Duration = Duration::from_secs(60);
 struct CameraState {
     mode: i32,
     streaming: bool,
+    route: u64,
+    pid: Option<u32>,
+    choice_epoch: u64,
+    started: u64,
+    video: bool,
+}
+
+/// Owner slots in `Controller::camera_stream_owners`.
+pub(super) const STREAM_OWNER_CAPTURE: usize = 0;
+pub(super) const STREAM_OWNER_QR: usize = 1;
+pub(super) const STREAM_OWNER_VIDEO: usize = 3;
+
+/// Outcome of acquiring VRChat's Stream Camera through the shared owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CameraStreamLease {
+    /// True if the camera is open and this owner now holds a stream slot.
+    pub acquired: bool,
+    /// True if Orbiters had to switch VRChat's camera mode or Spout Stream on (as opposed to it already streaming).
+    pub switched: bool,
 }
 
 const CAMERA_MODE: &str = "/usercamera/Mode";
@@ -413,12 +484,19 @@ const QUIT_PAUSE_LIMIT: Duration = Duration::from_secs(10);
 /// How long the headset stays off before reconstructions held for VRChat start.
 const HEADSET_BREAK: Duration = Duration::from_secs(60);
 
+/// How long VRChat's OSCQuery may go without answering before the log says so (batch 1209). The kit probe asks every
+/// 2 s; VRChat does not answer while it loads a world, which takes up to about a minute for a large one, nor while it
+/// quits. A minute of misses in a row while its service is still announced is past any of these.
+const OSC_MISSES_SAID_AFTER: Duration = Duration::from_secs(60);
+
 /// `calibration.json` in the config folder: the latest calibration, kept across restarts.
 /// A change of the settings, made and not acted on yet.
 struct SettingsChange {
     previous: orbiters_core::slice::Slice<Settings>,
     settings: orbiters_core::slice::Slice<Settings>,
     echo: bool,
+    /// What the camera's Translate tile does with VRChat's camera after this change ([`camera_translate::CameraTranslate::settle`]).
+    camera_step: Option<camera_translate::Step>,
 }
 
 /// The changes of the settings waiting to be acted on, in the order they were made, by one thread at a time.
@@ -519,8 +597,50 @@ fn world_moved_said(s: &mut Snapshot, name: &str, value: f32, now: u64) -> bool 
 /// When the service last handed out VRChat's pose of its camera ([`camera_pose_said`]).
 static CAMERA_POSE_HANDED: AtomicU64 = AtomicU64::new(0);
 
+/// When the camera's switches were last asked of VRChat's OSCQuery tree ([`Controller::ask_camera_switches`]), ns.
+static CAMERA_SWITCHES_ASKED_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// VRChat's camera switches the copy of its panel needs (Smooth Movement, Auto Level), of what its OSCQuery tree says, to be kept as if
+/// VRChat had sent them; only those not heard yet (`heard`).
+fn camera_switches_found(found: &[(String, OscValue)], heard: impl Fn(&str) -> bool) -> Vec<(String, OscValue)> {
+    found.iter().filter(|(path, _)| (path == burst::SMOOTH || AUTO_LEVEL.contains(&path.as_str())) && !heard(path)).cloned().collect()
+}
+
+impl Controller {
+    /// VRChat sends its camera's switches only when they change, so a person who never touched them never has them said (batch 1201 G round 5:
+    /// Enzo's session had Auto Level unknown all day, taken as on, and the copy of the panel never learnt VRChat's world). They are read from
+    /// VRChat's OSCQuery tree instead, off this thread, at most every 5 s while one is unknown.
+    fn ask_camera_switches(self: &Shared) {
+        use std::sync::atomic::Ordering;
+        let now = orbiters_core::clock::now_ns();
+        let last = CAMERA_SWITCHES_ASKED_NS.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < 5_000_000_000 || CAMERA_SWITCHES_ASKED_NS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            return;
+        }
+        let ctl = self.clone();
+        std::thread::Builder::new().name("camera-switches".into()).spawn(move || {
+            let found = ctl.camera_values();
+            let kept = {
+                let mut osc = ctl.osc_values.locked();
+                let kept = camera_switches_found(&found, |path| osc.latest.get(path).is_some());
+                for (path, value) in &kept {
+                    // Timestamped 1: older than anything VRChat sends, which replaces it.
+                    osc.latest.record(path.clone(), vec![value.clone()], 1);
+                }
+                kept
+            };
+            static SAID_NONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if kept.is_empty() && SAID_NONE.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            let said: Vec<String> = kept.iter().map(|(path, value)| format!("{path} {}", u8::from(value.truthy()))).collect();
+            log_info!("camera switches read from VRChat's OSCQuery tree ({} camera values): {}", found.len(), if said.is_empty() { "none of Smooth Movement or Auto Level" .to_string() } else { said.join(", ") }); // i18n: not shown (diagnostics)
+        }).or_log("a thread could not be started");
+    }
+}
+
 /// VRChat's pose of its camera panel (it sends it each frame the camera moves, `/usercamera/Pose`): kept in the state always, handed out at most
-/// 25 times a second and only as the wrists are (its camera said open in VR): the overlay's copy of the panel is put back on VRChat's with it
+/// about 66 times a second (round 3: a take VRChat decided otherwise is seen at its next pose, not up to 40 ms later) and only as the wrists are (its camera said open in VR): the overlay's copy of the panel is put back on VRChat's with it
 /// whenever they part (`camera_reckon::Resync`, batch 1201 G).
 fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, level: Option<bool>, now: u64) -> bool {
     s.vrchat_camera_pose = Some(pose);
@@ -528,7 +648,7 @@ fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, leve
     s.vrchat_camera_smooth = smooth;
     s.vrchat_camera_level = level;
     let wanted = (s.camera_open_said == Some(true) && s.steamvr.running) || crate::perf::old_publishing();
-    if !wanted || now.saturating_sub(CAMERA_POSE_HANDED.load(Ordering::Relaxed)) < 40_000_000 {
+    if !wanted || now.saturating_sub(CAMERA_POSE_HANDED.load(Ordering::Relaxed)) < 15_000_000 {
         return false;
     }
     CAMERA_POSE_HANDED.store(now, Ordering::Relaxed);
@@ -586,25 +706,30 @@ fn publish_log(line: &str) {
 mod account;
 pub mod avatar_gun;
 pub mod assistant;
+mod assistant_history;
 mod assistant_access;
 mod around;
 mod booster;
 pub(crate) use booster::{dev_build as booster_dev_build, restore_at_sign_in as booster_restore_at_sign_in, store as booster_store};
-mod bridge_game;
-#[cfg(target_os = "macos")]
-mod bridge_mac;
-mod bridge_publish;
-mod bridge_side;
+mod addon_host;
 mod burst;
 #[cfg(all(test, windows))]
 mod pause_tests;
 mod calls;
 mod calls_access;
 mod event_stream;
+pub(crate) mod streak;
+mod worker_retry;
 mod cleanup;
 mod dolly;
 pub mod friend_watch;
+pub mod social_notice;
 pub mod social;
+pub mod social_messages;
+#[cfg(test)]
+mod social_messages_tests;
+pub mod social_seal;
+pub mod invite_picture;
 pub mod devices;
 pub mod groups;
 mod groups_ledger;
@@ -615,6 +740,7 @@ mod lan;
 mod mac_game;
 #[cfg(target_os = "linux")]
 mod linux_vrchat;
+pub mod dismissals;
 pub mod launcher;
 mod obelisk_cli;
 mod identity;
@@ -627,24 +753,31 @@ pub(crate) mod menu_shares;
 mod n4n0;
 mod perf;
 mod previous_invite;
+mod paced_publish;
 pub(crate) mod rest;
 mod performance;
 pub mod publish_cost;
 pub mod picture_repair;
 mod rig;
 mod scan;
+mod service_accounts;
+pub mod picture_source;
 pub mod shares;
 pub mod update;
 mod videos;
 pub(crate) mod vrchats;
 pub mod translate;
+mod through;
 pub mod travel;
 pub mod vrchat_data;
 pub mod vrchat_login;
+mod camera_loan;
+mod camera_translate;
 mod vrchat_devices;
 mod vrchat_kept;
 mod vrchat_scope;
 pub mod camera_tools;
+pub mod video_rec;
 pub mod vr_audio;
 pub mod explorer;
 mod shared_view;
@@ -656,9 +789,16 @@ mod world_feedback;
 pub mod world_favorites;
 pub mod vrchat_service;
 pub mod vrchat_cache;
+pub mod quick_clean;
+pub mod db_import;
+pub mod notify_sounds;
+pub mod vrchat_link;
+pub mod cleanable;
+pub mod move_pictures;
 pub mod quit_all;
 pub mod notice_switch;
 pub mod public_avatars;
+pub mod avatar_cache;
 pub use account::open_url;
 pub(crate) use maps::{prepare as prepare_upload, Prepared};
 
@@ -670,7 +810,7 @@ impl Controller {
         let mut snapshot = Snapshot::with(settings);
         let calibration = read_calibration();
         snapshot.steamvr.calibration = calibration.as_ref().map(calibration_info);
-        let sides = Arc::<crate::bridge::sessions::Sides>::default();
+        let sides = Arc::<crate::roster::Sides>::default();
         let published = Arc::new(Mutex::new(Arc::new(snapshot.clone())));
         let last_good = published.clone();
         // N4N0 lives in the controller and reaches it through a weak link: no cycle keeps either alive.
@@ -700,18 +840,26 @@ impl Controller {
             headset_off_since: Mutex::new(None),
             reconstruct_queue: Mutex::new(VecDeque::new()),
             camera_before: Mutex::new(None),
-            camera_stream_owners: Mutex::new([false; 2]),
+            camera_stream_owners: Mutex::new([false; 4]),
+            video_rec: Mutex::new(video_rec::ActiveVideo::default()),
+            camera_translate: Mutex::new(Default::default()),
+            camera_translate_turn: Mutex::new(()),
             camera_scan: Mutex::new(None),
             stop_generation: AtomicU64::new(0),
             osc_generation: AtomicU64::new(0),
             camera_route: AtomicU64::new(0),
             capture_start_gate: Mutex::new(()),
+            capture_segment: AtomicU64::new(0),
+            addon_recording: AtomicU64::new(0),
+            recording_camera: Mutex::new(None),
             capture_serial: AtomicU64::new(0),
             worker_incarnation: AtomicU64::new(0),
+            worker_retry: Mutex::new(worker_retry::WorkerRetry::default()),
             recording_worker: AtomicU64::new(0),
             worker_installed: AtomicU64::new(0),
             recording_worker_number: AtomicU64::new(0),
             kit_epoch: Mutex::default(),
+            osc_misses: Mutex::new(streak::Streak::new(OSC_MISSES_SAID_AFTER)),
             avatar_before: Mutex::new(None),
             hide: Mutex::new(hide_self::HideRuntime::with_journal((!cfg!(test)).then(hide_self::masks_journal))),
             avatar_changed_at: Mutex::new(None),
@@ -729,14 +877,19 @@ impl Controller {
             identity_epoch: AtomicU64::new(orbiters_n4n0::FIRST_EPOCH),
             vrchat_login: StartsOver::new("the VRChat sign-in", vrchat_login::Runtime::default(), vrchat_login::Runtime::start_over), // i18n: not shown (the log)
             launcher: Mutex::new(launcher::Runtime::default()),
+            launcher_machine: Mutex::new(launcher::real_machine()),
             launcher_started: Mutex::new(None),
-            bridge: Mutex::new(None),
+            addon_host: Mutex::new(None),
+            addon: Mutex::new(None),
             sides: sides.clone(),
             followed: Mutex::new(None),
             quieted: Mutex::new(Vec::new()),
             travel: Mutex::new(None),
-            bridge_holds_reconstructions: AtomicBool::new(false),
+            reconstructions_held_until: Mutex::new(None),
+            camera_loan: Mutex::new(None),
+            camera_loans: AtomicU64::new(0),
             world_motion: AtomicBool::new(false),
+            camera_marks: AtomicBool::new(false),
             world_anchor: Mutex::default(),
             booster: Default::default(),
             reconstruction_failures: Mutex::default(),
@@ -750,6 +903,7 @@ impl Controller {
             menu_shares: Mutex::new(menu_shares::MenuShares::default()),
             explorer: Mutex::new(explorer::ExplorerState::default()),
             shared_inbox: Mutex::new(shared_inbox::Inbox::default()),
+            vrchat_link: Mutex::new(vrchat_link::Linker::default()),
             performance: Mutex::new(performance::PerformanceRuntime::default()),
             burst: Mutex::new(burst::BurstRuntime::default()),
             world_captures: Mutex::new(world_captures::WorldCapturesRuntime::default()),
@@ -759,8 +913,14 @@ impl Controller {
             // (Counted on from the moment it starts: a press that waited in a window since before is for no call of now.)
             calls: Mutex::new(calls::CallsRuntime::from(if cfg!(test) { 0 } else { orbiters_n4n0::unix_ms() })),
             avatar_gun: Mutex::new(avatar_gun::Runtime::default()),
+            avatar_cache: Mutex::new(avatar_cache::AvatarCache::here()),
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
+            social_notice: Mutex::new(social_notice::Runtime::default()),
+            self_weak: me.clone(),
+            service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
+            presence_pub: Mutex::new(()),
+            social_messages: Mutex::new(social_messages::Runtime::default()),
             devices: Mutex::new(devices::Runtime::default()),
             world_favorites: Mutex::new(world_favorites::Runtime::default()),
             shared_view: Mutex::new(shared_view::SharedRuntime::default()),
@@ -788,6 +948,8 @@ impl Controller {
             #[cfg(test)]
             test_commands: Mutex::new(None),
             #[cfg(test)]
+            test_before_worker: Mutex::new(None),
+            #[cfg(test)]
             test_qr_events: Mutex::new(None),
             stopping_since: Mutex::new(None),
             osc_actions: orbiters_n4n0::Actions::default(),
@@ -797,6 +959,10 @@ impl Controller {
             quitting: AtomicBool::new(false),
             perf_last: Mutex::new(None),
         })
+    }
+
+    pub(super) fn shared(&self) -> Option<Shared> {
+        self.self_weak.upgrade()
     }
 
     /// What tracking smoothing's driver does now, as the service's keeper found it.
@@ -812,6 +978,9 @@ impl Controller {
 
     /// Starts OSC, the worker and the watchers.
     pub fn start(self: &Shared) {
+        // The camera's Translate tile never outlives a run: VRChat's camera is not open at the start. Left on, the run ended without
+        // putting things back (killed): Translation goes off with it, the side the tile turned it to (batch 1207's adversarial pass).
+        self.camera_translate_ends(true);
         self.start_osc();
         self.start_lan();
         {
@@ -837,11 +1006,7 @@ impl Controller {
             }
         }).or_log("a thread could not be started");
         let c = self.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = c.ensure_worker() {
-                log_warn!("capture worker: {e}", e = e);
-            }
-        });
+        std::thread::spawn(move || c.send_in_background(None));
         self.start_loops();
     }
 
@@ -857,6 +1022,7 @@ impl Controller {
         shares::spawn_presence(self.clone());
         explorer::spawn(self.clone());
         shared_inbox::spawn(self.clone());
+        vrchat_link::spawn(self.clone());
         world_captures::spawn(self.clone());
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
@@ -870,6 +1036,7 @@ impl Controller {
         self.start_n4n0();
         self.start_perf();
         self.start_calls();
+        self.start_social_messages();
         self.start_avatar_gun();
         self.start_devices();
         // Every end of a VRChat session told to the diagnostics, whatever the switches say (sync 1130 S).
@@ -1018,9 +1185,12 @@ impl Controller {
         if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world)) {
             self.friend_watch_observe(&s);
         }
-        // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired.
+        // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired,
+        // and local VRChat runs (owner presence identity).
         if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world))
             || previous.friend_watch.alert != s.friend_watch.alert
+            || previous.vrchat.runs != s.vrchat.runs
+            || previous.vrchat.running != s.vrchat.running
         {
             self.social_observe(&s);
         }
@@ -1029,6 +1199,7 @@ impl Controller {
         // VRChat across devices (sync 1130 S): an invite, a request or a boop told once on this device.
         if !orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) {
             self.vrchat_arrivals(&s);
+            self.social_notice_observe(&s);
         }
     }
 
@@ -1063,7 +1234,7 @@ impl Controller {
     pub fn notify(&self, kind: NoticeKind, message: impl Into<String>) {
         let mut message = message.into();
         // Several VRChats on this computer: the camera to open is the target's, named (in any language the key came in).
-        if message == tr("Open VRChat's camera first") || message == "Open VRChat's camera first" { // i18n: not shown (the English key, as the bridge and N4N0 pass it)
+        if message == tr("Open VRChat's camera first") || message == "Open VRChat's camera first" { // i18n: not shown (the English key, as the add-on and N4N0 pass it)
             message = self.camera_first();
         }
         self.push_notice(Notice::Toast { kind, message });
@@ -1135,7 +1306,41 @@ impl Controller {
             handle
         };
         *guard = Some(handle);
+        self.worker_retry.locked().started();
         Ok(())
+    }
+
+    /// What the app asks the worker on its own, not for a person's request (its start, the microphones every 15 ticks,
+    /// the world): a worker that could not start is tried again only after [`worker_retry::WorkerRetry`]'s wait, and each
+    /// cause is said once per run. Production (batch 1214, reports 478-486): a copy of the app without its worker program
+    /// tried and warned at every tick that asked, 138 reports from one account, each "an error of words alone".
+    fn send_in_background(self: &Shared, cmd: Option<&WorkerCommand>) {
+        #[cfg(test)]
+        if let (Some(cmd), Some(commands)) = (cmd, self.test_commands.lock().unwrap().as_mut()) { commands.push(cmd.clone()); return; }
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        let running = self.worker.locked().as_mut().is_some_and(WorkerHandle::alive);
+        if !running {
+            let program_there = crate::worker::sibling_exe("orbiters-capture").is_file();
+            if !self.worker_retry.locked().may_try(Instant::now(), program_there) {
+                return;
+            }
+            if let Err(e) = self.ensure_worker() {
+                if self.quitting.load(Ordering::Relaxed) {
+                    return;
+                }
+                use orbiters_core::app_log::Plain as _;
+                let (say, wait) = self.worker_retry.locked().failed(Instant::now(), e.plain());
+                if say {
+                    log_warn!("capture worker: could not start ({e:#}), tried again in {wait:?}", e = e, wait = wait);
+                }
+                return;
+            }
+        }
+        if let Some(cmd) = cmd {
+            self.send_if_running(cmd).or_log("what a worker was asked did not reach it");
+        }
     }
 
     /// Whether what worker `incarnation` says still counts: it is the newest worker, or the recording under way was
@@ -1257,7 +1462,7 @@ impl Controller {
             WorkerEvent::Sources { mics, .. } => {
                 self.update_if(|s| s.mics.set(mics));
             }
-            WorkerEvent::Started { session_dir, source } => {
+            WorkerEvent::Started { session_dir, source, segment } => {
                 // Worker events run off the UI thread. Save before publishing the new recording.
                 let mut content = orbiters_core::explicit::Content::parameters(
                     self.osc_values.locked().latest.keys().filter(|n| n.starts_with(PARAMETERS_PREFIX)).map(String::as_str),
@@ -1273,6 +1478,8 @@ impl Controller {
                 if let Err(e) = content.save(&session_dir) {
                     self.notify(NoticeKind::Error, tr!("Could not save capture content flags: {error}", error = e));
                 }
+                // Whose it is, before anything can ask: the very start it answers, its own folder.
+                self.recording_began(segment, &session_dir);
                 self.update(|s| {
                     // Stopping: a stop came before the worker started, and its Stop follows the Start.
                     if !matches!(s.capture.state, CaptureState::Importing | CaptureState::Stopping) {
@@ -1509,6 +1716,13 @@ impl Controller {
         if exclusive {
             self.ensure_capture_idle()?;
         }
+        // The add-on's start: only while what it was accepted on still stands. Anybody else's: the camera is the person's.
+        if !rollover && !importing {
+            match camera_loan::addon_start() {
+                Some(start) => drop((start.leave)(camera_loan::StartStep::Asked)?),
+                None => self.person_takes_camera(),
+            }
+        }
         anyhow::ensure!(!self.quitting.load(Ordering::Relaxed), "{}", tr("Orbiters - N4N0 is quitting."));
         let settings = self.settings();
         let spout = matches!(source, SourceSpec::Spout { .. });
@@ -1545,7 +1759,23 @@ impl Controller {
         } else {
             self.capture_serial.fetch_add(1, Ordering::AcqRel) + 1
         };
+        // Accepted for the add-on: written down as its own here, before the worker is told anything, or not started.
+        if let Some(start) = camera_loan::addon_start().filter(|_| !rollover) {
+            if let Err(refused) = (start.leave)(camera_loan::StartStep::Accepted(number)) {
+                // Refused, it takes no number (under the gate: no other start took one since).
+                self.capture_serial.store(number - 1, Ordering::Release);
+                return Err(refused);
+            }
+            self.addon_recording.store(number, Ordering::Release);
+        }
+        let segment = self.capture_segment.fetch_add(1, Ordering::AcqRel) + 1;
+        // The add-on's recording goes on in another folder only while it may.
+        if rollover && !self.segment_may_start(number, segment) {
+            let _ = self.stop_capture_now();
+            anyhow::bail!("{}", tr("Finish the current capture first."));
+        }
         let cmd = StartCapture {
+            segment,
             source: source.clone(),
             sessions_dir: settings.sessions_dir.clone(),
             mode: settings.capture_mode,
@@ -1579,16 +1809,22 @@ impl Controller {
         let fetch_started = clock::now_ns();
         // A 3D picture always needs VRChat's camera streaming over Spout; a recording, as the setting says.
         let drive_camera = {
-            let mut owners=self.camera_stream_owners.locked();
-            let drive = !importing && settings.osc.enabled && spout && (settings.osc.drive_camera || self.burst.locked().recording || owners[1]);
-            // Reserve before querying: QR completion cannot restore the producer midway through this read.
-            if drive { owners[0]=true; }
+            let mut owners = self.camera_stream_owners.locked();
+            let drive = !importing && settings.osc.enabled && spout && (settings.osc.drive_camera || self.burst.locked().recording || owners[1..].iter().any(|on| *on));
+            // Reserve before querying: another owner finishing cannot restore the producer midway through this read.
+            if drive { owners[STREAM_OWNER_CAPTURE] = true; }
             drive
         };
         // N4N0's capture kit draws only while its record toggle is on (the app sets it, or N4N0 › Record in the Action
         // Menu did), with depth frames while its depth toggle is (only the app sets it); the camera rig follows the camera.
         let drive_avatar = !importing && settings.osc.enabled && spout;
         let vrchat = if record_parameters || drive_camera || drive_avatar { self.vrchat_values() } else { Vec::new() };
+        // What is changed of a camera and an avatar from here is that one's, and goes back there.
+        if !rollover {
+            *self.recording_camera.locked() = Some(self.camera_owner());
+        }
+        let setup = camera_loan::addon_start().filter(|_| !rollover).is_none_or(|start| (start.leave)(camera_loan::StartStep::Setup(number)).is_ok());
+        let (drive_camera, drive_avatar) = (drive_camera && setup, drive_avatar && setup);
         if drive_camera && self.view().camera_open_said == Some(true) {
             self.open_stream_camera(&vrchat);
         }
@@ -1599,13 +1835,28 @@ impl Controller {
             let world = self.burst.locked().picture_mode() == Some(orbiters_core::settings::PictureMode::World);
             self.start_hide_self(&vrchat, drive_camera, world);
         }
+        #[cfg(test)]
+        {
+            let hook = self.test_before_worker.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        // The add-on's: for as long as that took, too.
+        let refused = !setup || !self.segment_may_start(number, segment);
+        if refused && rollover {
+            // Nothing is recorded where it went; what was is kept, and ends here.
+            let _ = self.stop_capture_now();
+            anyhow::bail!("{}", tr("Finish the current capture first."));
+        }
         let sent = {
             let mut osc = self.osc_values.locked();
             // A stop came while VRChat's values were read: nothing starts. Checked under the lock `stop_capture`
             // takes to send its Stop, so a stop that comes later reaches the worker after this Start.
             if self.snapshot.locked().capture.state == CaptureState::Stopping
                 || self.stop_generation.load(Ordering::Acquire) != stop_generation
-                || (spout && self.view().camera_open_said != Some(true)) {
+                || (spout && self.view().camera_open_said != Some(true))
+                || refused {
                 None
             } else {
                 // The previous session (a world change restarts it) gets its last values first.
@@ -1688,11 +1939,29 @@ impl Controller {
     /// gate, so no other recording can begin between the check and the effect. Whether it was done.
     pub(super) fn for_recording(&self, owner: u64, effect: impl FnOnce()) -> bool {
         let _gate = self.capture_start_gate.locked();
-        let ours = self.owns_recording(owner);
-        if ours {
+        self.owns_recording(owner) && self.on_recording_camera(effect)
+    }
+
+    /// Whose camera the app follows now.
+    pub(super) fn camera_owner(&self) -> camera_loan::CameraOwner {
+        camera_loan::CameraOwner { process: *self.followed.locked(), loan: self.camera_loan.locked().map(|l| l.id) }
+    }
+
+    /// Does `effect` (something sent to VRChat's camera or avatar) while the camera the recording was started on is the one the
+    /// app follows, which cannot change meanwhile. Whether it was done: the person may have taken the camera, or chosen another
+    /// VRChat, and what comes after is theirs.
+    pub(super) fn on_recording_camera(&self, effect: impl FnOnce()) -> bool {
+        let _one = self.lend_gate.locked();
+        let same = self.recording_camera.locked().is_none_or(|camera| camera.still(self.camera_owner()));
+        if same {
             effect();
         }
-        ours
+        same
+    }
+
+    /// Sends what puts VRChat back as it was before a recording: on the camera that recording was started on, or not at all.
+    pub(super) fn restore_osc(&self, send: impl FnOnce(&OscService) -> anyhow::Result<()>) {
+        self.on_recording_camera(|| drop(self.with_osc(send)));
     }
 
     /// A flight that gives its start up (it never reached Recording, or its thread could not start): `flag` (what said
@@ -1732,7 +2001,7 @@ impl Controller {
     /// (VRChat 2025.3.3 and later), remembering how the camera was. Spout Stream goes on a moment after the camera
     /// opens in Stream mode.
     fn open_stream_camera(self: &Shared, vrchat: &[(String, OscValue)]) {
-        self.acquire_camera_stream(0, vrchat);
+        self.acquire_camera_stream(STREAM_OWNER_CAPTURE, vrchat);
     }
 
     fn received_camera_closed(&self, evidence:&OscValues) -> bool {
@@ -1742,43 +2011,144 @@ impl Controller {
     }
 
     fn acquire_camera_stream(self: &Shared, owner: usize, vrchat: &[(String, OscValue)]) -> bool {
+        self.acquire_camera_stream_status(owner, vrchat).acquired
+    }
+
+    pub(super) fn acquire_camera_stream_status(self: &Shared, owner: usize, vrchat: &[(String, OscValue)]) -> CameraStreamLease {
+        let owners = self.camera_stream_owners.locked();
+        self.acquire_stream_locked(owners, owner, vrchat)
+    }
+
+    fn acquire_video_stream(self: &Shared, pid: u32, control: &orbiters_video::RecordingControl, preferred: &str) -> CameraStreamLease {
+        // Keep the previous owner from restoring between reading Stream and joining it.
+        let owners = self.camera_stream_owners.locked();
+        let route = self.camera_route.load(Ordering::Acquire);
+        let choice = self.osc_values.locked().camera_choice_epoch;
+        let already_live = video_rec::has_live_spout_camera(preferred);
+        let values = if already_live || !self.view().settings.osc.enabled { Vec::new() } else { self.camera_values() };
+        let snap = self.view();
+        if snap.vrchat.pid != Some(pid) || snap.vrchat.runs.len() > 1 || self.camera_route.load(Ordering::Acquire) != route
+            || self.osc_values.locked().camera_choice_epoch != choice || !control.visible(clock::now_ns()) {
+            return CameraStreamLease { acquired: false, switched: false };
+        }
+        if already_live {
+            // Reserve the running producer even with OSC off. There is nothing to write or put back.
+            let evidence = self.osc_values.locked();
+            if snap.camera_open_said == Some(false) || self.received_camera_closed(&evidence) {
+                return CameraStreamLease { acquired: false, switched: false };
+            }
+            if let Some(before) = self.camera_before.locked().as_mut() {
+                if !self.same_stream_camera(before, &evidence) {
+                    return CameraStreamLease { acquired: false, switched: false };
+                }
+                before.video = true;
+            }
+            let mut owners = owners;
+            owners[STREAM_OWNER_VIDEO] = true;
+            return CameraStreamLease { acquired: true, switched: false };
+        }
+        if !snap.settings.osc.enabled {
+            return CameraStreamLease { acquired: false, switched: false };
+        }
+        self.acquire_stream_locked(owners, STREAM_OWNER_VIDEO, &values)
+    }
+
+    fn acquire_stream_locked(self: &Shared, mut owners: std::sync::MutexGuard<'_, [bool; 4]>, owner: usize, vrchat: &[(String, OscValue)]) -> CameraStreamLease {
         // Several VRChats: only the target's camera may stream (they all name their sender VRCSender1).
-        let shared_name = self.view().camera_open_said != Some(false) && self.quiet_other_streams();
-        let mut owners = self.camera_stream_owners.locked();
-        let mut evidence=self.osc_values.locked();
-        if self.received_camera_closed(&evidence) || self.view().camera_open_said==Some(false) { owners[owner]=false; drop(evidence); drop(owners); self.unquiet_unless_streaming(); return false; }
-        owners[owner] = true;
-        let value = |path: &str| vrchat.iter().find(|(p, _)| p == path).map(|(_, v)| v.clone());
+        let shared_name = owner != STREAM_OWNER_VIDEO && self.view().camera_open_said != Some(false) && self.quiet_other_streams();
+        let mut evidence = self.osc_values.locked();
+        if self.received_camera_closed(&evidence) || self.view().camera_open_said == Some(false) {
+            owners[owner] = false;
+            drop(evidence);
+            drop(owners);
+            self.unquiet_unless_streaming();
+            return CameraStreamLease { acquired: false, switched: false };
+        }
+        let mut before_guard = self.camera_before.locked();
+        if let Some(before) = before_guard.as_mut() {
+            if !self.same_stream_camera(before, &evidence) {
+                return CameraStreamLease { acquired: false, switched: false };
+            }
+            before.video |= owner == STREAM_OWNER_VIDEO;
+            owners[owner] = true;
+            return CameraStreamLease { acquired: true, switched: false };
+        }
+        let value = |path: &str| {
+            let queried = vrchat.iter().find(|(p, _)| p == path).map(|(_, v)| v.clone());
+            if queried.is_some() || owner != STREAM_OWNER_VIDEO {
+                return queried;
+            }
+            evidence.latest.get(path).filter(|(_, at)| *at > evidence.camera_read_since)
+                .and_then(|(values, _)| values.first().cloned())
+        };
         let mode = match value(CAMERA_MODE) {
             Some(OscValue::Int(m)) => m,
+            _ if owner == camera_translate::STREAM_OWNER => camera_translate::MODE_IF_UNKNOWN,
             _ => 0,
         };
-        let streaming = value(CAMERA_STREAMING).is_some_and(|v| v.truthy());
-        if mode == STREAM_MODE && streaming && !shared_name {
-            return true;
+        let prior_stream = value(CAMERA_STREAMING);
+        if owner == STREAM_OWNER_VIDEO && (mode == 0 || prior_stream.is_none() || self.with_osc(|_| ()).is_none()) {
+            return CameraStreamLease { acquired: false, switched: false };
         }
-        self.camera_before.locked().get_or_insert(CameraState { mode, streaming });
+        owners[owner] = true;
+        let streaming = prior_stream.is_some_and(|v| v.truthy());
+        if mode == STREAM_MODE && streaming && !shared_name {
+            return CameraStreamLease { acquired: true, switched: false };
+        }
+        let started = clock::now_ns();
+        *before_guard = Some(CameraState {
+            mode, streaming, route: self.camera_route.load(Ordering::Acquire), pid: self.view().vrchat.pid,
+            choice_epoch: evidence.camera_choice_epoch, started, video: owner == STREAM_OWNER_VIDEO,
+        });
+        drop(before_guard);
         if streaming && shared_name {
             // The target streamed already, under the name the others just left: it announces its own picture again.
             let _ = self.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(false)]));
         }
         if mode != STREAM_MODE {
-            let now=clock::now_ns();
-            evidence.camera_command=Some((STREAM_MODE,now));
-            evidence.camera_commanded.insert(STREAM_MODE,now);
-            let _ = self.with_osc(|o| o.send(CAMERA_MODE, vec![rosc::OscType::Int(STREAM_MODE)]));
+            let now = clock::now_ns();
+            evidence.camera_command = Some((STREAM_MODE, now));
+            evidence.camera_commanded.insert(STREAM_MODE, now);
+            let sent = self.with_osc(|o| o.send(CAMERA_MODE, vec![rosc::OscType::Int(STREAM_MODE)]));
+            if owner == STREAM_OWNER_VIDEO && !matches!(sent, Some(Ok(_))) {
+                self.camera_before.locked().take();
+                owners[owner] = false;
+                return CameraStreamLease { acquired: false, switched: false };
+            }
         }
         drop(evidence);
-        let ctl = self.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
-            // Unless the camera was put back meanwhile (the start failed).
-            let owners = ctl.camera_stream_owners.locked();
-            if owners.iter().any(|on| *on) && ctl.view().camera_open_said != Some(false) && !ctl.received_camera_closed(&ctl.osc_values.locked()) && ctl.camera_before.locked().is_some() {
-                let _ = ctl.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(true)]));
-            }
-        });
-        true
+        if mode == STREAM_MODE && !shared_name {
+            // Already in Stream mode with Spout Stream off: enable Spout Stream right away.
+            let _ = self.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(true)]));
+        } else {
+            let ctl = self.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                // Unless the camera was put back or replaced meanwhile.
+                ctl.assert_camera_streaming_for(Some(started));
+            });
+        }
+        CameraStreamLease { acquired: true, switched: true }
+    }
+
+    /// Re-sends `/usercamera/Streaming = true` if an Orbiters owner still holds the same live camera stream session
+    /// and the camera has not been closed or replaced meanwhile.
+    pub(super) fn assert_camera_streaming(&self) {
+        self.assert_camera_streaming_for(None);
+    }
+
+    fn assert_camera_streaming_for(&self, expected_started: Option<u64>) {
+        let owners = self.camera_stream_owners.locked();
+        let evidence = self.osc_values.locked();
+        if owners.iter().any(|on| *on)
+            && !self.received_camera_closed(&evidence)
+            && self
+                .camera_before
+                .locked()
+                .is_some_and(|b| expected_started.is_none_or(|s| b.started == s) && self.same_stream_camera(&b, &evidence))
+        {
+            let _ = self.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(true)]));
+        }
     }
 
     /// Switches N4N0's capture kit's record and depth-frames toggles on (OSC), remembering how depth frames were.
@@ -1801,7 +2171,7 @@ impl Controller {
     /// runs any more, and depth frames as they were.
     fn restore_kit(&self) {
         let Some(before) = self.avatar_before.locked().take() else { return };
-        let _ = self.with_osc(|o| {
+        self.restore_osc(|o| {
             o.send(&format!("{PARAMETERS_PREFIX}{RECORD_PARAMETER}"), vec![rosc::OscType::Bool(false)])?;
             o.send(&format!("{PARAMETERS_PREFIX}{DEPTH_FRAMES_PARAMETER}"), vec![rosc::OscType::Bool(before.depth)])
         });
@@ -1855,7 +2225,7 @@ impl Controller {
 
     /// Puts VRChat's camera back as it was before recording opened it.
     fn restore_camera(&self) {
-        self.release_camera_stream(0);
+        self.release_camera_stream(STREAM_OWNER_CAPTURE);
     }
 
     /// The other VRChats' Spout Stream back on, unless a recording or a code scan still streams here.
@@ -1865,20 +2235,45 @@ impl Controller {
         }
     }
 
-    fn release_camera_stream(&self, owner: usize) {
+    fn same_stream_camera(&self, before: &CameraState, evidence: &OscValues) -> bool {
+        let snap = self.view();
+        before.route == self.camera_route.load(Ordering::Acquire) && before.pid == snap.vrchat.pid
+            && before.choice_epoch == evidence.camera_choice_epoch && snap.camera_open_said != Some(false)
+    }
+
+    pub(super) fn release_camera_stream(&self, owner: usize) {
         let mut owners = self.camera_stream_owners.locked();
         owners[owner] = false;
         if owners.iter().any(|on| *on) { return; }
         self.unquiet_other_streams();
         let Some(before) = self.camera_before.locked().take() else { return };
-        let _ = self.with_osc(|o| {
-            o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(before.streaming)])?;
-            // Closing the real camera wins over restoration. Writing a nonzero Mode while closed
-            // changes its stored query value and would falsely certify the next live start.
-            if self.view().camera_open_said == Some(false) || self.received_camera_closed(&self.osc_values.locked()) { return Ok(()); }
-            self.camera_mode_command(before.mode);
-            o.send(CAMERA_MODE, vec![rosc::OscType::Int(before.mode)])
-        });
+        let current = if before.video { self.camera_values() } else { Vec::new() };
+        let query_mode = current.iter().find(|(p, _)| p == CAMERA_MODE).map(|(_, v)| v);
+        let put_back = || {
+            let mut evidence = self.osc_values.locked();
+            if !self.same_stream_camera(&before, &evidence) || self.received_camera_closed(&evidence) {
+                return;
+            }
+            // Video only restores while the same camera is still in Stream. Accept a fresh
+            // received Mode if OSCQuery is unavailable. A close/reopen invalidates both.
+            let mode = query_mode.or_else(|| evidence.latest.get(CAMERA_MODE)
+                .filter(|(_, at)| *at >= before.started).and_then(|(args, _)| args.first()));
+            if before.video && !matches!(mode, Some(OscValue::Int(STREAM_MODE))) {
+                return;
+            }
+            let _ = self.with_osc(|o| {
+                o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(before.streaming)])?;
+                let now = clock::now_ns();
+                evidence.camera_command = Some((before.mode, now));
+                evidence.camera_commanded.insert(before.mode, now);
+                o.send(CAMERA_MODE, vec![rosc::OscType::Int(before.mode)])
+            });
+        };
+        if owner == 0 {
+            self.on_recording_camera(put_back);
+        } else {
+            put_back();
+        }
     }
 
     fn performance_spec(&self, settings: &Settings) -> PerformanceSpec {
@@ -1899,16 +2294,52 @@ impl Controller {
     /// The overlay process connected or left (with it, whether the headset is worn is unknown).
     /// What the panels around VRChat's menus say of themselves, for Settings.
     pub fn set_orbit_status(self: &Shared, status: crate::state::OrbitStatus) {
+        let marks = status.camera_marks;
         self.update(|s| {
             s.orbit.set(status);
         });
+        self.want_camera_marks(marks);
+    }
+
+    /// The overlay asks for the worn avatar's camera marks, or no longer: told to VRChat when it changes (`N4N0/Capture/Marks`, local to the
+    /// avatar, read by nothing else). An avatar without them ignores it.
+    fn want_camera_marks(&self, on: bool) {
+        if self.camera_marks.swap(on, Ordering::AcqRel) != on {
+            self.send_camera_marks(on);
+        }
+    }
+
+    fn send_camera_marks(&self, on: bool) {
+        let _ = self.with_osc(|o| o.send(&format!("{PARAMETERS_PREFIX}{}", orbiters_core::osc::MARKS_PARAMETER), vec![rosc::OscType::Bool(on)]));
+    }
+
+    /// Whether the avatar worn has the kit and draws the marks, from VRChat's tree (`tree`, asked only while VRChat runs;
+    /// `None`: it did not answer). True when the marks are lit.
+    fn observe_worn_kit(&self, running: bool, tree: impl FnOnce() -> Option<Vec<(String, OscValue)>>) -> bool {
+        let epoch=self.kit_epoch.locked().clone();
+        if !running {
+            self.apply_kit_observation_kept(&epoch, None, None, false);
+            return false;
+        }
+        // No answer (VRChat loads a world, or quits): what was known stays, "has the kit" or "no kit" alike (batch 1209).
+        // A miss read as "not known" took the kit's tools away from the camera for as long as the world loaded.
+        let Some(tree) = tree() else { return false };
+        let lit = tree.iter().any(|(path, value)| path.strip_prefix(PARAMETERS_PREFIX) == Some(orbiters_core::osc::MARKS_PARAMETER)
+            && matches!(value, OscValue::Bool(true)));
+        self.apply_kit_observation_kept(&epoch, orbiters_core::osc::capture_kit_in(&tree), orbiters_core::osc::capture_marks_in(&tree), true);
+        lit
     }
 
     /// Reads again whether the avatar worn has the capture kit, for what offers 3D pictures. Published only when it changed.
     pub fn follow_worn_kit(self: &Shared) {
-        let epoch=self.kit_epoch.locked().clone();
-        let kit = if self.view().vrchat.running { self.worn_avatar_has_kit() } else { None };
-        self.apply_kit_observation(&epoch,kit);
+        let running = self.view().vrchat.running;
+        let marks_lit = self.observe_worn_kit(running, || self.vrchat_avatar_tree().1);
+        // The camera's Local User mask, for Reposition: off, the camera does not show the avatar's marks.
+        let local = if running { self.local_user() } else { None };
+        self.update_if(|s| { let changed = s.camera_local_user != local; s.camera_local_user = local; changed });
+        // Reassert the desired state if a lost OSC packet left the avatar lit after release.
+        let wanted = self.camera_marks.load(Ordering::Acquire);
+        if running && (wanted || marks_lit) { self.send_camera_marks(wanted); }
         if self.view().camera_open_said.is_none() {
             let route = self.camera_route.load(Ordering::Acquire);
             let camera = self.camera_values().into_iter().find_map(|(p,v)| match v {
@@ -1932,28 +2363,44 @@ impl Controller {
     /// Another VRChat's camera from now on ([`Controller::apply_keeper_camera`]).
     pub(super) fn camera_route_changed(&self) {
         self.camera_route.fetch_add(1, Ordering::AcqRel);
+        self.osc_values.locked().camera_read_since = clock::now_ns();
     }
 
     fn invalidate_kit(&self, avatar: Option<String>) {
         let mut epoch=self.kit_epoch.locked();
         epoch.0=epoch.0.wrapping_add(1);
         epoch.1=avatar;
-        self.update(|s| s.worn_kit=None);
+        self.update(|s| { s.worn_kit=None; s.worn_marks=None; });
     }
 
-    fn apply_kit_observation(&self, observed: &(u64,Option<String>), kit: Option<bool>) -> bool {
+    fn apply_kit_observation(&self, observed: &(u64,Option<String>), kit: Option<bool>, marks: Option<bool>) -> bool {
+        self.apply_kit_observation_kept(observed, kit, marks, false)
+    }
+
+    /// [`Controller::apply_kit_observation`]; with `kept`, a tree that says nothing of the marks (VRChat's OSCQuery slow or out for a moment)
+    /// keeps what was known of this avatar's: only another avatar ([`Controller::invalidate_kit`]) or a VRChat gone forgets it.
+    fn apply_kit_observation_kept(&self, observed: &(u64,Option<String>), kit: Option<bool>, marks: Option<bool>, kept: bool) -> bool {
         let epoch=self.kit_epoch.locked();
         if *epoch != *observed { return false; }
         if let Some(expected)=&epoch.1 {
             if !self.osc_values.locked().latest.get(AVATAR_CHANGE).is_some_and(|(v,_)| matches!(v.first(),Some(OscValue::Text(id)) if id==expected)) { return false; }
         }
+        let mut marks_came = false;
         self.update_if(|s| {
-            let changed=s.worn_kit!=kit;
+            let marks = if kept { marks.or(s.worn_marks) } else { marks };
+            let changed=s.worn_kit!=kit || s.worn_marks!=marks;
+            if s.worn_kit != kit {
+                log_info!("worn avatar {avatar}: N4N0 kit {kit:?} (from VRChat's OSCQuery tree)", avatar = epoch.1.as_deref().unwrap_or("?"), kit = kit); // i18n: not shown (a log's line)
+            }
+            marks_came = marks == Some(true) && s.worn_marks != marks;
             s.worn_kit=kit;
+            s.worn_marks=marks;
             changed
         });
         // Worn with the kit: remembered, the world notice's switch offers the last one worn (batch 1129 D).
         if let (Some(true), Some(avatar)) = (kit, epoch.1.as_deref()) { notice_switch::remember_worn(avatar); }
+        // Another avatar starts with the marks off: still wanted, they are asked for again.
+        if marks_came && self.camera_marks.load(Ordering::Acquire) { self.send_camera_marks(true); }
         true
     }
 
@@ -1970,6 +2417,7 @@ impl Controller {
             changed
         });
         if !connected {
+            self.want_camera_marks(false);
             self.set_headset(None);
         }
     }
@@ -2029,24 +2477,77 @@ impl Controller {
     /// VRChat's `/avatar` tree alone, and where its OSCQuery answers (`None` outside: no OSC; `Some(None)`: not found).
     /// The kit probe asks only this: the camera's tree beside it was a second request every 2 s for nothing (CTL-10).
     pub(super) fn vrchat_avatar_values(&self) -> (Option<Option<std::net::SocketAddr>>, Vec<(String, OscValue)>) {
-        self.read_vrchat_avatar_values(|addr| orbiters_core::osc::vrchat_values(addr, Duration::from_secs(1)))
+        let (query, tree) = self.vrchat_avatar_tree();
+        (query, tree.unwrap_or_default())
     }
 
+    /// [`Controller::vrchat_avatar_values`], with a miss told apart: `None` when VRChat was asked and did not answer (it
+    /// loads a world, it quits), where what was known of the avatar is to be kept.
+    pub(super) fn vrchat_avatar_tree(&self) -> (Option<Option<std::net::SocketAddr>>, Option<Vec<(String, OscValue)>>) {
+        self.read_vrchat_avatar_tree(Instant::now(), |addr| orbiters_core::osc::vrchat_values(addr, Duration::from_secs(1)))
+    }
+
+    #[cfg(test)]
     fn read_vrchat_avatar_values(
         &self,
         fetch: impl FnOnce(std::net::SocketAddr) -> anyhow::Result<Vec<(String, OscValue)>>,
     ) -> (Option<Option<std::net::SocketAddr>>, Vec<(String, OscValue)>) {
+        let (query, tree) = self.read_vrchat_avatar_tree(Instant::now(), fetch);
+        (query, tree.unwrap_or_default())
+    }
+
+    fn read_vrchat_avatar_tree(
+        &self,
+        now: Instant,
+        fetch: impl FnOnce(std::net::SocketAddr) -> anyhow::Result<Vec<(String, OscValue)>>,
+    ) -> (Option<Option<std::net::SocketAddr>>, Option<Vec<(String, OscValue)>>) {
         let query = self.with_osc(|o| o.vrchat_query());
         let result = match query {
-            None => return (None, Vec::new()),
-            Some(None) => Err(anyhow::anyhow!("VRChat's OSCQuery service was not found")), // i18n: not shown (logged as "current OSC values")
+            // Not found (yet): VRChat announces its OSCQuery service some 20 s after it starts, and a VRChat with OSC off never
+            // does. A state, said by the OSC page and the events "OSCQuery service found/lost", not a failure to warn of every
+            // two seconds (production, 2026-12-02: a warning report from every start of VRChat).
+            None | Some(None) => {
+                self.osc_reads_ended(now, false);
+                return (query, Some(Vec::new()));
+            }
             Some(Some(addr)) => fetch(addr),
         };
-        let values = result.unwrap_or_else(|e| {
-            log_warn!("current OSC values: {e:#}", e = e);
-            Vec::new()
-        });
-        (query, values)
+        match result {
+            Ok(values) => {
+                self.osc_reads_ended(now, true);
+                (query, Some(values))
+            }
+            // VRChat answered that it has no avatar tree (just started): it answers, and what was known stays.
+            Err(e) if orbiters_core::osc::no_avatar_tree(&e) => {
+                self.osc_reads_ended(now, true);
+                (query, None)
+            }
+            Err(e) => {
+                self.osc_read_failed(now, &e);
+                (query, None)
+            }
+        }
+    }
+
+    /// A read of VRChat's tree that failed. VRChat does not answer while it loads a world or quits (production, batch 1209:
+    /// "current OSC values: TimedOut" was the most common report, 27 from 9 people): a miss is a state, and only misses
+    /// that went on for [`OSC_MISSES_SAID_AFTER`] are worth a warning, once per streak.
+    fn osc_read_failed(&self, now: Instant, e: &anyhow::Error) {
+        let say = self.osc_misses.locked().failed(now);
+        if let streak::Say::Lasted { count, lasted } = say {
+            log_warn!("current OSC values: VRChat has not answered for {lasted:?} ({count} reads in a row), the last: {e:#}", lasted = lasted, count = count, e = e);
+        }
+    }
+
+    /// The end of a streak of misses: VRChat answered (`answered`), or it is no longer asked (its OSCQuery gone).
+    fn osc_reads_ended(&self, now: Instant, answered: bool) {
+        let say = self.osc_misses.locked().ended(now);
+        if let streak::Say::Recovered { count, lasted } = say {
+            match answered {
+                true => log_info!("current OSC values: VRChat answers again, after {count} reads without an answer over {lasted:?}", count = count, lasted = lasted),
+                false => log_info!("current OSC values: VRChat's OSCQuery went away after {count} reads without an answer over {lasted:?}", count = count, lasted = lasted),
+            }
+        }
     }
 
     /// Sends the waiting OSC samples to the worker. Callers hold the values lock, which keeps batches in order.
@@ -2089,7 +2590,7 @@ impl Controller {
         let mut locomotion: Vec<(String, f32)> = Vec::new();
         let translating = self.view().settings.translate.enabled
             || self.world_motion.load(Ordering::Relaxed)
-            || (cfg!(debug_assertions) && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some()));
+            || ((cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some()) && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some()));
         for event in events.drain(..) {
             if translating {
                 match &event {
@@ -2120,6 +2621,16 @@ impl Controller {
                         Some(OscValue::Float(v)) => locomotion.push((address.clone(), *v)),
                         _ => {}
                     },
+                    _ => {}
+                }
+            }
+            // The flight recorder (batch 1207): VRChat's camera, tracking, motion and N4N0's anchor, as they came.
+            if crate::flight::in_vr() {
+                let number = |v: &OscValue| match v { OscValue::Float(f) => Some(*f), OscValue::Int(i) => Some(*i as f32), OscValue::Bool(b) => Some(f32::from(u8::from(*b))), _ => None };
+                match &event {
+                    OscEvent::Parameter { name, value } => crate::flight::parameter(at_ns, name, number(value)),
+                    OscEvent::Values { address, values } => crate::flight::osc(at_ns, false, address, values.iter().map(number)),
+                    OscEvent::AvatarChanged { .. } => crate::flight::osc(at_ns, false, AVATAR_CHANGE, std::iter::empty()),
                     _ => {}
                 }
             }
@@ -2154,7 +2665,7 @@ impl Controller {
                     messages.push((AVATAR_CHANGE.to_string(), vec![OscValue::Text(id)]));
                 }
                 OscEvent::Values { address, values } => {
-                    if cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some()
+                    if crate::steamvr_start::sandbox_test_app()
                         // Not /tracking/vrsystem/*: VRChat sends those every frame, and they grew the sandbox's app-err.log by 2.7 MB a minute (227 MB in one session).
                         && (address=="/usercamera/Pose" || address=="/usercamera/Flying") {
                         log_info!("sandbox camera OSC {at_ns} {address} {values:?}", at_ns = at_ns, address = address, values = values); // i18n: not shown (developer diagnostics)
@@ -2169,6 +2680,9 @@ impl Controller {
                                 let level = match (said(AUTO_LEVEL[0]), said(AUTO_LEVEL[1])) { (Some(a), Some(b)) => Some(a || b), (Some(true), _) | (_, Some(true)) => Some(true), _ => None };
                                 (said(burst::SMOOTH), level)
                             };
+                            if smooth.is_none() || level.is_none() {
+                                self.ask_camera_switches();
+                            }
                             let now = orbiters_core::clock::now_ns();
                             self.update_if(|s| camera_pose_said(s, pose, smooth, level, now));
                         }
@@ -2184,6 +2698,8 @@ impl Controller {
                     }
                     if address == orbiters_n4n0_core::states::EYE_HEIGHT {
                         if let Some(OscValue::Float(height)) = values.first() {
+                            let h = *height;
+                            self.update_if(|s| { let changed = s.vrchat_eye_height != Some(h); s.vrchat_eye_height = Some(h); changed });
                             self.n4n0.on_eye_height(*height);
                         }
                     }
@@ -2206,13 +2722,13 @@ impl Controller {
 
     /// Keeps what VRChat said (and passes it to a session recording it). An avatar change forgets the last avatar's
     /// parameters: a session started now lists the avatar worn, not every avatar worn before.
-    fn on_osc(&self, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64) {
+    fn on_osc(self: &Shared, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64) {
         self.on_osc_after(messages, at_ns, None);
     }
 
     /// [`Controller::on_osc`], for a batch whose events already invalidated the kit for the avatar `invalidated`
     /// ([`Controller::on_osc_events`]): one invalidation (an epoch, a publish) per avatar change, not two (CTL-11 c).
-    fn on_osc_after(&self, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64, invalidated: Option<String>) {
+    fn on_osc_after(self: &Shared, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64, invalidated: Option<String>) {
         let avatar_changed = messages.iter().any(|(p,_)| p == AVATAR_CHANGE);
         if avatar_changed {
             let avatar=messages.iter().rev().find(|(p,_)| p==AVATAR_CHANGE).and_then(|(_,v)| match v.first() { Some(OscValue::Text(id))=>Some(id.clone()), _=>None });
@@ -2242,7 +2758,19 @@ impl Controller {
             osc.camera_received=Some(independent);
             if independent { osc.camera_closed_at=None; }
         }
+        let mut interrupted = None;
         for (address, values) in messages {
+            if address == CAMERA_MODE && matches!(values.first(), Some(OscValue::Int(m)) if *m != STREAM_MODE) {
+                osc.camera_choice_epoch = osc.camera_choice_epoch.wrapping_add(1);
+                if matches!(values.first(), Some(OscValue::Int(0))) { osc.camera_read_since = at_ns; }
+                let snap = self.view();
+                let video = &snap.video_rec;
+                // A first-person video does not read VRChat's camera: its modes are the person's.
+                if !video.window_mode && !video.first_person && (video.state == state::VideoRecState::Recording ||
+                    (video.state == state::VideoRecState::Starting && (video.switched_stream || matches!(values.first(), Some(OscValue::Int(0)))))) {
+                    interrupted = Some(video.session);
+                }
+            }
             if osc.forwarding {
                 let samples: Vec<OscSample> = osc_samples(&address, &values, at_ns, false).collect();
                 osc.pending.extend(samples);
@@ -2253,6 +2781,9 @@ impl Controller {
             self.flush_osc(&mut osc);
         }
         drop(osc);
+        if let Some(session) = interrupted {
+            self.video_indicator(session, 0);
+        }
         if let Some(open) = camera {
             log_info!("camera Mode received at {at_ns}, publishing open={open}", at_ns = at_ns, open = open); // i18n: not shown (diagnostics)
             self.update_if(|s| {
@@ -2265,7 +2796,26 @@ impl Controller {
                 }
                 changed
             });
-            if !open { self.camera_scan.locked().take(); self.release_camera_stream(1); }
+            if !open {
+                self.camera_scan.locked().take();
+                self.release_camera_stream(STREAM_OWNER_QR);
+                // Not on the OSC receiving thread: putting the camera back may wait for a press's question to VRChat (half a second).
+                if !self.osc_action(|c| c.camera_translate_ends(false)) {
+                    self.camera_translate_ends(false);
+                }
+            }
+        }
+    }
+
+    /// VRChat's camera closed, VRChat did, or the app starts: the camera's Translate tile goes off and Translation is put back as it was
+    /// when the tile was pressed ([`camera_translate::CameraTranslate::settle`]).
+    fn camera_translate_ends(self: &Shared, at_start: bool) {
+        if self.with_settings(|s| s.translate.camera) {
+            log_info!("camera translation ends with VRChat's camera (or VRChat, or this run; at the start {})", at_start); // i18n: not shown (diagnostics)
+            // Translation goes back as it was in the same change ([`camera_translate::CameraTranslate::settle`]); at the start nothing
+            // remembers how it was, and the tile had turned it on.
+            let patch = if at_start { serde_json::json!({ "translate": { "camera": false, "enabled": false } }) } else { serde_json::json!({ "translate": { "camera": false } }) };
+            self.patch_settings(&patch);
         }
     }
 
@@ -2326,6 +2876,7 @@ impl Controller {
             return Ok(());
         }
         anyhow::ensure!(purpose != CapturePurpose::Avatar, "{}", tr("Open VRChat's camera first"));
+        self.person_takes_camera();
         let (name, dolly) = self.with_settings(|s| (s.spout_sender.clone(), s.dolly_streams));
         // The camera dolly's other streams (experimental): VRChat's own camera is then VRCSender1, whatever else sends.
         let (name, extra) = if dolly {
@@ -2360,7 +2911,7 @@ impl Controller {
         let received = self.osc_values.locked().camera_received == Some(true);
         let now = clock::now_ns();
         let seen = self.view().orbit.camera_panel_seen_ns.is_some_and(|at| at > 0 && at <= now && now-at < 2_000_000_000);
-        anyhow::ensure!(open && self.view().camera_open_said == Some(true) && (received || seen), "{}", tr("Open VRChat's camera first"));
+        anyhow::ensure!(open && self.view().camera_open_said == Some(true) && (received || seen), camera_loan::CameraNotOpen(tr("Open VRChat's camera first")));
         Ok(())
     }
 
@@ -2383,7 +2934,7 @@ impl Controller {
     }
 
     /// Stops a recording. A stop must say which: the person's own Stop (the button, the tray, the avatar's record toggle)
-    /// stops what records now and calls off a start waiting; anything automatic (a picture's flight, the bridge's
+    /// stops what records now and calls off a start waiting; anything automatic (a picture's flight, the add-on's
     /// clean-up, the storage limit) names the recording it is about, and a recording begun since is left alone
     /// (verify2-controller: no caller can stop "whatever is recording").
     pub fn stop_capture(self: &Shared, of: StopOf) -> anyhow::Result<()> {
@@ -2475,6 +3026,8 @@ impl Controller {
             // A copy: whole or not at all, should `f` panic halfway.
             let mut next = previous.clone();
             f(&mut next);
+            // The camera's Translate tile and the page's Translation switch: one truth, in this same change (batch 1207).
+            let camera_step = self.camera_translate.locked().settle(&previous.translate, &mut next.translate);
             if next == previous {
                 return;
             }
@@ -2495,7 +3048,7 @@ impl Controller {
             if previous.development != s.settings.development {
                 use_environment(s.settings.development);
             }
-            self.settings_changes.locked().waiting.push_back(SettingsChange { previous, settings: s.settings.clone(), echo });
+            self.settings_changes.locked().waiting.push_back(SettingsChange { previous, settings: s.settings.clone(), echo, camera_step });
             (revision, s.settings.clone())
         };
         self.publish();
@@ -2534,7 +3087,42 @@ impl Controller {
     }
 
     /// What a change of the settings does to what runs.
-    fn settings_changed(self: &Shared, SettingsChange { previous, settings, echo }: SettingsChange) {
+    fn settings_changed(self: &Shared, SettingsChange { previous, settings, echo, camera_step }: SettingsChange) {
+        // The camera's Translate tile pressed or stopped (batch 1206): VRChat's camera switched to Stream by Orbiters, and back.
+        if camera_step.is_some() {
+            log_info!("camera translation: tile {} -> {}, Translation {} -> {}, camera {:?}", previous.translate.camera, settings.translate.camera, previous.translate.enabled, settings.translate.enabled, camera_step); // i18n: not shown (diagnostics)
+        }
+        match camera_step {
+            Some(camera_translate::Step::Acquire) => {
+                let ctl = self.clone();
+                std::thread::Builder::new()
+                    .name("camera-translate".into()) // i18n: not shown (a thread's name)
+                    .spawn(move || {
+                        let switched = {
+                            let _turn = ctl.camera_translate_turn.locked();
+                            let values = ctl.camera_values();
+                            // Stopped while VRChat was asked: nothing to switch (the Stop found nothing to put back).
+                            if !ctl.with_settings(|s| s.translate.camera) {
+                                log_info!("camera translation: stopped before VRChat's camera was switched"); // i18n: not shown (diagnostics)
+                                return;
+                            }
+                            let switched = ctl.acquire_camera_stream(camera_translate::STREAM_OWNER, &values);
+                            log_info!("camera translation: VRChat's camera {} (it was {:?})", if switched { "switched to Stream with Spout Stream on" } else { "said closed: not switched" }, values.iter().filter(|(p, _)| p == CAMERA_MODE || p == CAMERA_STREAMING).collect::<Vec<_>>()); // i18n: not shown (diagnostics)
+                            switched
+                        };
+                        // Refused (VRChat says its camera is closed): the tile goes off rather than stay on with nothing to read (finding D).
+                        if !switched {
+                            ctl.patch_settings(&serde_json::json!({ "translate": { "camera": false } }));
+                        }
+                    })
+                    .or_log("a thread could not be started");
+            }
+            Some(camera_translate::Step::Release) => {
+                let _turn = self.camera_translate_turn.locked();
+                self.release_camera_stream(camera_translate::STREAM_OWNER);
+            }
+            None => {}
+        }
         if echo && previous.walk_boost.strength != settings.walk_boost.strength {
             self.n4n0.send_parameter(orbiters_contracts::n4n0::params::WALK_BOOST, rosc::OscType::Float(settings.walk_boost.strength));
         }
@@ -2555,7 +3143,17 @@ impl Controller {
             self.account_environment_changed();
             // What was read of worlds' feedback is the other environment's.
             self.world_feedback_environment_changed();
+            // A download from the other environment's feed may not be installed any more: dropped at once (review CH-02).
+            self.revalidate_ready(settings.update_channel.as_deref(), settings.development);
             self.update(|s| s.update.state = crate::state::UpdateState::Idle);
+            self.update_action(crate::ipc::UpdateAction::Check);
+        } else if previous.update_channel != settings.update_channel {
+            // Another channel: a download that is not of it is dropped at once (a restart now would not install it either),
+            // then its releases are asked.
+            self.revalidate_ready(settings.update_channel.as_deref(), settings.development);
+            self.update_action(crate::ipc::UpdateAction::Check);
+        } else if previous.every_nightly != settings.every_nightly {
+            // Every nightly, or the one offered to everyone: asked now. A build already downloaded stays good (newer).
             self.update_action(crate::ipc::UpdateAction::Check);
         }
         let (osc_changed, sessions_changed) = (previous.osc != settings.osc, previous.sessions_dir != settings.sessions_dir);
@@ -2744,7 +3342,7 @@ impl Controller {
         let generation=self.osc_generation.fetch_add(1,Ordering::AcqRel)+1;
         self.camera_route_changed();
         self.camera_scan.locked().take();
-        self.release_camera_stream(1);
+        self.release_camera_stream(STREAM_OWNER_QR);
         self.invalidate_kit(None);
         self.update(|s| { s.camera_tools.qr_generation+=1; s.camera_tools.qr=camera_tools::Qr::Off; s.camera_open_said = None; s.orbit.camera_panel_seen_ns = None; });
         { let mut osc=self.osc_values.locked(); osc.camera_received=None; osc.camera_closed_at=None; osc.camera_command=None; osc.camera_commanded.clear(); }
@@ -2758,7 +3356,7 @@ impl Controller {
         });
         match result {
             Ok(service) => {
-                service.set_datagram_filter(Some(crate::bridge::sessions::datagram_filter(self.sides.clone())));
+                service.set_datagram_filter(Some(crate::roster::datagram_filter(self.sides.clone())));
                 if let Some(lent) = self.sides.lent() {
                     service.lend(lent.query.map(|q| (std::net::SocketAddr::from(([127, 0, 0, 1], lent.osc_in)), q)));
                 }
@@ -2805,10 +3403,12 @@ impl Controller {
         self.stop_bridge();
         self.pending_start.locked().take();
         self.change_queue(VecDeque::clear);
+        self.stop_video_recording_now();
         if let Err(e) = self.stop_capture_now() {
             log_warn!("stopping the capture: {e:#}", e = e);
         }
         self.quitting.store(true, Ordering::Relaxed);
+        self.vrchat_login.locked().qr_bell.ring();
         self.rests.wake_all();
         // The world feedback's local address waits for a connection: it ends, and the port is let go.
         self.wake_feedback_listener();
@@ -2819,6 +3419,8 @@ impl Controller {
         self.calls_stop();
         self.stop_avatar_gun();
         self.stop_devices();
+        // The camera's Translate tile never outlives a run: VRChat's camera back as it was and Translation too, saved so (finding 5).
+        self.camera_translate_ends(false);
         self.put_vrchat_back();
         // Stopped outside the lock: stopping waits for the receiving thread.
         let osc = self.osc.locked().take();
@@ -2885,7 +3487,7 @@ impl Controller {
     /// Reconstructions wait for VRChat to close (settings' `reconstruct_while_playing`), or for a break: the headset off
     /// for a minute.
     fn held_for_vrchat(&self) -> bool {
-        if self.bridge_holds_reconstructions.load(Ordering::Relaxed) {
+        if self.reconstructions_held_until.locked().is_some_and(|until| until > Instant::now()) {
             return true;
         }
         // The FPS booster's step 2. Headset off for a minute is a break here too: nothing has to wait through it.
@@ -3458,20 +4060,9 @@ pub fn list_raw_captures(root: &Path) -> Vec<RawCaptureSummary> {
     out
 }
 
-/// To the recycle bin or the Trash. On the Mac through the file manager API and not the `trash` crate's default, which
-/// scripts the Finder (a permission prompt for an app's first file, and the Finder's sound).
-fn move_to_bin(dir: &Path) -> Result<(), trash::Error> {
-    #[cfg(target_os = "macos")]
-    {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        let mut bin = trash::TrashContext::default();
-        bin.set_delete_method(DeleteMethod::NsFileManager);
-        bin.delete(dir)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        trash::delete(dir)
-    }
+/// To the recycle bin or the Trash, never deleted for good where there is none ([`video_rec::recycle`]).
+fn move_to_bin(dir: &Path) -> anyhow::Result<()> {
+    video_rec::recycle(dir)
 }
 
 /// Opens a folder in the platform's file manager.
@@ -3658,7 +4249,7 @@ fn spawn_watchers(ctl: Shared) {
     std::thread::Builder::new()
         .name("watchers".into())
         .spawn(move || {
-            // The bridge's side sessions' logs are theirs: the app follows its target's log only.
+            // The marked VRChats' logs are theirs: the app follows its target's log only (`crate::roster`).
             let mut log = vrchats::TargetLog::new(None, ctl.sides.clone());
             // Every VRChat running, and which the app follows (controller/vrchats.rs).
             let mut roster = vrchats::Roster::seeing(ctl.launcher_machine_now().vrchats_seen().unwrap_or_default());
@@ -3698,10 +4289,10 @@ fn spawn_watchers(ctl: Shared) {
                     #[cfg(any(windows, target_os = "linux"))]
                     let steamvr_pid = system.iter().find(|p| p.name.eq_ignore_ascii_case("vrserver.exe") || p.name.eq_ignore_ascii_case("vrserver")).map(|p| p.pid);
                     #[cfg(any(windows, target_os = "linux"))]
-                    let started = bridge_side::vrchat_births(&system);
+                    let started = vrchats::vrchat_births(&system);
                     // Home follows its own engine's records on a Mac.
                     #[cfg(not(any(windows, target_os = "linux")))]
-                    let (steamvr_pid, started) = (None::<u32>, Vec::<(u32, u64)>::new());
+                    let (steamvr_pid, started) = (None::<u32>, Vec::<(u32, orbiters_booster::vrchat::BornNs)>::new());
                     // A game that starts during a private harness run belongs to the person.
                     // Still measure the inventory, while keeping its results out of the harness.
                     let (steamvr_pid, started) = if private { (None, Vec::new()) } else { (steamvr_pid, started) };
@@ -3715,11 +4306,12 @@ fn spawn_watchers(ctl: Shared) {
                             })
                         });
                         ctl.sides.set_roster(runs);
+                        ctl.end_lapsed_loan();
                         ctl.follow_target();
                         ctl.publish_runs();
                     }
                     let pid = ctl.sides.app_pid(&vrchats);
-                    // The developer VR sandbox's SteamVR (a bridge VR session's emulated headset) is not the person's VR: no
+                    // The developer VR sandbox's SteamVR (an emulated headset) is not the person's VR: no
                     // overlay, sound devices or start choice for it (steamvr_start::sandbox_runs).
                     let steamvr_pid = steamvr_pid.filter(|_| !crate::steamvr_start::sandbox_runs() || crate::steamvr_start::sandbox_test_app());
                     let steamvr = steamvr_pid.is_some();
@@ -3752,6 +4344,8 @@ fn spawn_watchers(ctl: Shared) {
                         s.vrchat.pid = pid;
                         s.steamvr.running = steamvr;
                         s.steamvr.pid = steamvr_pid;
+                        // The flight recorder keeps VRChat's camera and tracking messages while SteamVR runs (batch 1207).
+                        crate::flight::set_in_vr(steamvr);
                         c
                     });
                     if let Some(pid) = started {
@@ -3761,6 +4355,7 @@ fn spawn_watchers(ctl: Shared) {
                         orbiters_core::diagnostics::event(if running { "VRChat: started" } else { "VRChat: closed" }, &[]); // i18n: not shown (a diagnostics event)
                         ctl.vrchat_changed(running);
                         if !running {
+                            ctl.camera_translate_ends(false);
                             history_flush = true;
                             videos.flush();
                         }
@@ -3771,7 +4366,7 @@ fn spawn_watchers(ctl: Shared) {
                     }
                     // Microphones come and go (headsets): ask the worker again now and then.
                     if !private && tick.is_multiple_of(15) && tick > 0 {
-                        ctl.send(&WorkerCommand::ListSources).or_log("what a worker was asked did not reach it");
+                        ctl.send_in_background(Some(&WorkerCommand::ListSources));
                     }
                 }
 
@@ -3784,6 +4379,7 @@ fn spawn_watchers(ctl: Shared) {
                 // after VRChat closes; only a running VRChat is in a world. Until the log is read to its end, the world
                 // it names may be one left long ago: it is neither shown nor given to a session.
                 let events = log.poll();
+                ctl.world_anchor_log(&events);
                 if let Some((name, from, to)) = log.last_read() {
                     history_changed |= history.follow(name, from, to, &events);
                 }
@@ -3819,7 +4415,11 @@ fn spawn_watchers(ctl: Shared) {
                 };
                 let paused = state == CaptureState::Paused;
                 if split.take(state == CaptureState::Recording || paused, Instant::now()) {
-                    if split_session {
+                    let number = ctl.recording_number();
+                    if !ctl.recording_may_go_on(number) {
+                        // The add-on's picture does not follow its game out of its own private instance.
+                        let _ = ctl.stop_capture(StopOf::Recording(number));
+                    } else if split_session {
                         let source = ctl.last_source.locked().clone();
                         if let Some(source) = source {
                             let from_osc = ctl.snapshot.locked().capture.from_osc;
@@ -3836,7 +4436,7 @@ fn spawn_watchers(ctl: Shared) {
                             }
                         }
                     } else {
-                        ctl.send(&WorkerCommand::SetWorld { world: ctl.current_world() }).or_log("what a worker was asked did not reach it");
+                        ctl.send_in_background(Some(&WorkerCommand::SetWorld { world: ctl.current_world() }));
                     }
                 }
                 ctl.check_stopping();
@@ -3997,6 +4597,21 @@ fn write_settings_in_order(rx: mpsc::Receiver<(u64, Settings)>, quiet: Duration,
 
 #[cfg(test)]
 mod tests {
+    /// Round 5 (batch 1201 G): VRChat's tree gives the camera's switches never sent; one VRChat did send is never overwritten.
+    #[test]
+    fn the_camera_s_switches_are_read_when_never_said() {
+        use super::{burst, camera_switches_found, AUTO_LEVEL};
+        use orbiters_core::osc::OscValue;
+        let found = vec![
+            ("/usercamera/Mode".to_string(), OscValue::Int(1)),
+            (burst::SMOOTH.to_string(), OscValue::Bool(true)),
+            (AUTO_LEVEL[0].to_string(), OscValue::Bool(false)),
+            (AUTO_LEVEL[1].to_string(), OscValue::Bool(false)),
+        ];
+        let kept = camera_switches_found(&found, |path| path == burst::SMOOTH);
+        assert_eq!(kept.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), AUTO_LEVEL.to_vec());
+        assert!(camera_switches_found(&[], |_| false).is_empty());
+    }
     /// CTL-1 / audit F10: two threads that applied A then B (B holding both changes) can queue B then A. The file
     /// must get B, whether A arrives in the same burst or after B was already written.
     #[test]
@@ -4440,6 +5055,29 @@ mod tests {
         ctl.update(|s|s.capture.state=CaptureState::Idle); ctl.shutdown();
     }
     #[test]
+    fn capture_reserves_an_active_video_stream_and_respects_the_final_camera_query() {
+        let (ctl, socket) = review_controller();
+        ctl.update(|s| s.settings.osc.drive_camera = false);
+        let photo = [(CAMERA_MODE.into(), OscValue::Int(1)), (CAMERA_STREAMING.into(), OscValue::Bool(false))];
+        assert!(ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &photo).switched);
+        ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(2)])], clock::now_ns());
+        ctl.start_with(SourceSpec::Spout { name: "VRCSender1".into(), extra: vec![] }, false, false).unwrap();
+        assert!(ctl.camera_stream_owners.locked()[STREAM_OWNER_CAPTURE]);
+        let started = received(&socket, Duration::from_millis(650));
+        assert!(started.contains(&(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))));
+        ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+        assert!(received(&socket, Duration::from_millis(60)).is_empty());
+        // The last received Mode is still the app's Stream echo. The game now answers Photo
+        // on its live query. Stop must respect the newer choice, including the streaming flag.
+        ctl.stop_capture(StopOf::Person).unwrap();
+        ctl.on_worker_event(WorkerEvent::Stopped { session_dir: PathBuf::new(), manifest: Box::default(), reason: "stopped".into() });
+        assert!(!ctl.camera_stream_owners.locked()[STREAM_OWNER_CAPTURE]);
+        assert!(!received(&socket, Duration::from_millis(120)).iter().any(|(p, _)| p == CAMERA_MODE || p == CAMERA_STREAMING));
+        assert_eq!(ctl.view().capture.state, CaptureState::Idle);
+        ctl.shutdown();
+    }
+
+    #[test]
     fn review_photo_qr_stream_is_shared_and_restored() {
         let (ctl,socket)=review_controller();
         ctl.camera_qr(true);
@@ -4564,10 +5202,10 @@ mod tests {
         ctl.shutdown();
     }
     /// A VRChat of the roster, as the watcher reads it from its log.
-    fn vrchat_run(pid: u32, profile: u32, osc_in: u16, driver: crate::bridge::sessions::Driver, account: &str, world: &str) -> crate::bridge::sessions::VrchatRun {
-        crate::bridge::sessions::VrchatRun {
+    fn vrchat_run(pid: u32, profile: u32, osc_in: u16, driver: crate::roster::Driver, account: &str, world: &str) -> crate::roster::VrchatRun {
+        crate::roster::VrchatRun {
             pid,
-            started_ns: u64::from(pid),
+            started_ns: orbiters_booster::vrchat::BornNs::of_ns(u64::from(pid)),
             profile,
             profile_known: true,
             log: None,
@@ -4579,6 +5217,7 @@ mod tests {
             signed_out: false,
             one_profile: true,
             world: Some(world.to_string()),
+            travels: Default::default(),
             desktop: Some(true),
             camera: None,
             driver,
@@ -4591,18 +5230,18 @@ mod tests {
     }
 
     /// Enzo's case, 2026-11-15 13:48 (logs7/two-vrchats.png): his own VRChat (desktop, FRONTLINE KIZUNA) beside the world
-    /// tour's (profile 1, held by no session after the update, its camera closed). A picture in his worked at 13:48:10 and
+    /// agent's (profile 1, held by no session after the update, its camera closed). A picture in his worked at 13:48:10 and
     /// put his camera back in Stream mode (the app wrote Mode 2); at 13:48:56 VRChat's menu closed the camera and he opened
-    /// it again in Stream mode; the next picture said "Open VRChat's camera first". Now: his VRChat is the target, the tour's
+    /// it again in Stream mode; the next picture said "Open VRChat's camera first". Now: his VRChat is the target, the agent's
     /// datagrams never reach the app, and his camera opened again is the proof a picture needs.
     #[test]
-    fn his_camera_opened_again_after_a_picture_is_proof_beside_a_closed_bridge_vrchat() {
-        use crate::bridge::sessions::{takes_datagram, Driver};
+    fn his_camera_opened_again_after_a_picture_is_proof_beside_an_agent_s_closed_one() {
+        use crate::roster::{takes_datagram, Driver};
         let (ctl, _socket) = review_controller();
-        ctl.sides.set_roster(vec![vrchat_run(8244, 1, 9010, Driver::Bridge, "Orbiters", "Audience Anarchy"), vrchat_run(37076, 0, 9000, Driver::Person, "blackorbit", "FRONTLINE KIZUNA")]);
+        ctl.sides.set_roster(vec![vrchat_run(8244, 1, 9010, Driver::Left, "Orbiters", "Audience Anarchy"), vrchat_run(37076, 0, 9000, Driver::Person, "blackorbit", "FRONTLINE KIZUNA")]);
         ctl.follow_target();
         ctl.publish_runs();
-        assert_eq!(ctl.sides.target().map(|t| t.pid), Some(37076), "his own, never the one the bridge left");
+        assert_eq!(ctl.sides.target().map(|t| t.pid), Some(37076), "his own, never the one the add-on left");
         assert_eq!(ctl.sides.app_pid(&[8244, 37076]), Some(37076));
         let shown = ctl.view().vrchat.runs.clone();
         assert_eq!(shown.len(), 2);
@@ -4616,7 +5255,7 @@ mod tests {
         ctl.camera_mode_command(2);
         let written = clock::now_ns();
         ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(2)])], written + 1_000_000);
-        // The tour's VRChat says its camera is closed: dropped, kept as its own.
+        // The agent's VRChat says its camera is closed: dropped, kept as its own.
         assert!(!takes_datagram(&ctl.sides, Some(8244), Some(37076), &mode_datagram(0)));
         assert_eq!(ctl.sides.camera_heard(8244).map(|h| h.0), Some(false));
         assert!(takes_datagram(&ctl.sides, Some(37076), Some(37076), &mode_datagram(0)), "his own is heard");
@@ -4634,11 +5273,11 @@ mod tests {
         ctl.shutdown();
     }
 
-    /// The reverse: the person chose a bridge session's VRChat (its camera open) while their own has its camera closed. The
+    /// The reverse: the person chose an agent's VRChat (its camera open) while their own has its camera closed. The
     /// target's camera is what counts, their own VRChat's datagrams are dropped, and the notice names the VRChat.
     #[test]
-    fn a_chosen_bridge_vrchat_is_followed_and_the_persons_closed_camera_does_not_count() {
-        use crate::bridge::sessions::{takes_datagram, Driver};
+    fn a_chosen_agent_s_vrchat_is_followed_and_the_persons_closed_camera_does_not_count() {
+        use crate::roster::{takes_datagram, Driver};
         let (ctl, _socket) = review_controller();
         let session = "p1-3f2a9c0d1e2f".to_string();
         ctl.sides.set_roster(vec![vrchat_run(8244, 1, 9010, Driver::Session(session.clone()), "Orbiters", "Audience Anarchy"), vrchat_run(37076, 0, 9000, Driver::Person, "blackorbit", "FRONTLINE KIZUNA")]);
@@ -4677,7 +5316,7 @@ mod tests {
     /// One VRChat: nothing new is shown, every datagram is taken as before, and the notice is the one of before.
     #[test]
     fn with_one_vrchat_nothing_changes() {
-        use crate::bridge::sessions::Driver;
+        use crate::roster::Driver;
         let (ctl, _socket) = review_controller();
         ctl.sides.set_roster(vec![vrchat_run(37076, 0, 9000, Driver::Person, "blackorbit", "FRONTLINE KIZUNA")]);
         ctl.follow_target();
@@ -4685,7 +5324,7 @@ mod tests {
         assert_eq!(ctl.view().vrchat.runs.len(), 1);
         assert!(ctl.view().vrchat.several_target().is_none(), "nothing to choose, nothing said");
         orbiters_i18n::in_language(orbiters_i18n::Language::En, || assert_eq!(ctl.camera_first(), "Open VRChat's camera first"));
-        let filter = crate::bridge::sessions::datagram_filter(ctl.sides.clone());
+        let filter = crate::roster::datagram_filter(ctl.sides.clone());
         assert!(filter(std::net::SocketAddr::from(([127, 0, 0, 1], 50000)), &mode_datagram(0)), "every datagram, as before");
         assert_eq!(ctl.sides.app_pid(&[37076]), Some(37076));
         ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(2)])], clock::now_ns());
@@ -4736,24 +5375,106 @@ mod tests {
     }
 
     #[test]
+    fn a_miss_of_vrchats_tree_keeps_the_kit_known_and_says_nothing_until_it_lasts() {
+        let ctl=Controller::new(Settings::default());
+        ctl.on_osc(vec![(AVATAR_CHANGE.into(),vec![OscValue::Text("avtr_kit".into())])],clock::now_ns());
+        let with_kit = vec![(format!("{PARAMETERS_PREFIX}{}", orbiters_core::osc::RECORD_PARAMETER), OscValue::Bool(false))];
+        ctl.observe_worn_kit(true, || Some(with_kit.clone()));
+        assert_eq!(ctl.view().worn_kit, Some(true));
+        // VRChat loads a world: no answer. The kit stays known; the camera's tools do not go grey.
+        ctl.observe_worn_kit(true, || None);
+        assert_eq!(ctl.view().worn_kit, Some(true));
+        // "No kit" is kept as well: a miss never offers or takes away the demo avatar.
+        let without = vec![(format!("{PARAMETERS_PREFIX}Other"), OscValue::Bool(false))];
+        ctl.observe_worn_kit(true, || Some(without));
+        assert_eq!(ctl.view().worn_kit, Some(false));
+        ctl.observe_worn_kit(true, || None);
+        assert_eq!(ctl.view().worn_kit, Some(false));
+        // VRChat gone: nothing is known.
+        ctl.observe_worn_kit(false, || panic!("not asked"));
+        assert_eq!(ctl.view().worn_kit, None);
+        ctl.shutdown();
+    }
+
+    #[test]
+    fn misses_of_vrchats_tree_are_one_streak_said_once() {
+        let stand_in = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut settings = Settings::default();
+        settings.osc.vrchat_port = stand_in.local_addr().unwrap().port();
+        let ctl = Controller::new(settings);
+        ctl.start_osc_with(false);
+        let addr = stand_in.local_addr().unwrap();
+        ctl.with_osc(|o| o.set_vrchat_query(Some(addr))).unwrap();
+        let start = Instant::now();
+        let miss = |s: u64| ctl.read_vrchat_avatar_tree(start + Duration::from_secs(s), |_| Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()));
+        // A world load: 20 s of misses, each a miss (None), none said; then an answer ends it quietly.
+        for s in (0..20).step_by(2) {
+            assert_eq!(miss(s), (Some(Some(addr)), None));
+        }
+        assert_eq!(ctl.osc_misses.locked().count(), 10);
+        let (_, tree) = ctl.read_vrchat_avatar_tree(start + Duration::from_secs(20), |_| Ok(Vec::new()));
+        assert_eq!(tree, Some(Vec::new()));
+        assert_eq!(ctl.osc_misses.locked().count(), 0);
+        // A stuck VRChat: the streak lasts past the minute, and is said once (the streak test checks the timing).
+        for s in (100..200).step_by(2) {
+            miss(s);
+        }
+        assert_eq!(ctl.osc_misses.locked().count(), 50);
+        // VRChat answers 404 for its avatar tree (batch 1214, production 489): an answer, the streak ends, nothing is
+        // said; what was known of the avatar stays (None, as for a miss).
+        let no_tree = || Err(orbiters_core::app_log::fault(orbiters_core::osc::NO_AVATAR_TREE, Some(404), "HTTP status 404"));
+        assert_eq!(ctl.read_vrchat_avatar_tree(start + Duration::from_secs(201), |_| no_tree()), (Some(Some(addr)), None));
+        assert_eq!(ctl.osc_misses.locked().count(), 0);
+        for s in (202..300).step_by(2) {
+            ctl.read_vrchat_avatar_tree(start + Duration::from_secs(s), |_| no_tree());
+        }
+        assert_eq!(ctl.osc_misses.locked().count(), 0, "a minute of 404 is no streak");
+        miss(300);
+        assert_eq!(ctl.osc_misses.locked().count(), 1);
+        // Its OSCQuery gone: the streak is over.
+        ctl.with_osc(|o| o.set_vrchat_query(None)).unwrap();
+        assert_eq!(ctl.read_vrchat_avatar_tree(start + Duration::from_secs(400), |_| panic!("nothing to ask")), (Some(None), Some(Vec::new())));
+        assert_eq!(ctl.osc_misses.locked().count(), 0);
+        ctl.shutdown();
+    }
+
+    #[test]
     fn a_kit_lookup_cannot_cross_an_avatar_change() {
         let ctl=Controller::new(Settings::default());
         let old=ctl.kit_epoch.lock().unwrap().clone();
         ctl.on_osc(vec![(AVATAR_CHANGE.into(),vec![OscValue::Text("avtr_first".into())])],clock::now_ns());
-        assert!(!ctl.apply_kit_observation(&old,Some(true)));
+        assert!(!ctl.apply_kit_observation(&old,Some(true),None));
         assert_eq!(ctl.view().worn_kit,None);
         let first=ctl.kit_epoch.lock().unwrap().clone();
-        assert!(ctl.apply_kit_observation(&first,Some(false)));
+        assert!(ctl.apply_kit_observation(&first,Some(false),None));
         assert_eq!(ctl.view().worn_kit,Some(false));
         ctl.invalidate_kit(Some("avtr_second".into()));
         let second=ctl.kit_epoch.lock().unwrap().clone();
-        assert!(!ctl.apply_kit_observation(&first,Some(true)));
-        assert!(!ctl.apply_kit_observation(&second,Some(true)), "new avatar payload has not arrived yet");
+        assert!(!ctl.apply_kit_observation(&first,Some(true),None));
+        assert!(!ctl.apply_kit_observation(&second,Some(true),None), "new avatar payload has not arrived yet");
         assert_eq!(ctl.view().worn_kit,None);
         ctl.on_osc(vec![(AVATAR_CHANGE.into(),vec![OscValue::Text("avtr_second".into())])],clock::now_ns());
         let second=ctl.kit_epoch.lock().unwrap().clone();
-        assert!(ctl.apply_kit_observation(&second,Some(true)));
+        assert!(ctl.apply_kit_observation(&second,Some(true),None));
         assert_eq!(ctl.view().worn_kit,Some(true));
+    }
+
+    #[test]
+    fn the_marks_known_of_an_avatar_outlive_a_tree_that_says_nothing_but_not_another_avatar() {
+        let ctl=Controller::new(Settings::default());
+        ctl.on_osc(vec![(AVATAR_CHANGE.into(),vec![OscValue::Text("avtr_marks".into())])],clock::now_ns());
+        let first=ctl.kit_epoch.lock().unwrap().clone();
+        assert!(ctl.apply_kit_observation_kept(&first,Some(true),Some(true),true));
+        assert_eq!(ctl.view().worn_marks,Some(true));
+        // OSCQuery timed out: the tree says nothing, the marks stay known.
+        ctl.apply_kit_observation_kept(&first,None,None,true);
+        assert_eq!(ctl.view().worn_marks,Some(true));
+        // VRChat gone: forgotten.
+        ctl.apply_kit_observation_kept(&first,None,None,false);
+        assert_eq!(ctl.view().worn_marks,None);
+        ctl.apply_kit_observation_kept(&first,Some(true),Some(true),true);
+        ctl.on_osc(vec![(AVATAR_CHANGE.into(),vec![OscValue::Text("avtr_other".into())])],clock::now_ns());
+        assert_eq!(ctl.view().worn_marks,None, "another avatar starts unknown");
     }
 
     #[test]
@@ -4984,6 +5705,10 @@ mod tests {
         });
         assert_eq!(query, Some(Some(addr)));
         assert_eq!(values, [("/avatar/parameters/Test".into(), OscValue::Bool(true))]);
+        // Not found yet (VRChat starting): nothing is asked, nothing is wrong.
+        ctl.with_osc(|o| o.set_vrchat_query(None)).unwrap();
+        let (query, values) = ctl.read_vrchat_avatar_values(|_| panic!("nothing to ask"));
+        assert_eq!((query, values), (Some(None), Vec::new()));
         ctl.shutdown();
     }
 

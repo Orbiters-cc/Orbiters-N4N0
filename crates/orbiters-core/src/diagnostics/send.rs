@@ -163,7 +163,7 @@ impl Sender {
         let waited = answer.retry_after.map(Duration::from_secs);
         match result {
             Outcome::Taken | Outcome::Refused => {
-                self.change(&report.id, |_| None);
+                self.change(consent.generation, &report.id, |_| None);
                 if result == Outcome::Taken {
                     self.sent += 1;
                     self.signatures.insert(digest(&signature_key(report.severity, report.kind, &report.message)), now);
@@ -173,7 +173,7 @@ impl Sender {
                     }
                     // Only while reporting is still on (under the lock a turn off takes): turned off meanwhile, nothing of it is kept.
                     if let (Ok(bytes), Some(_held)) = (serde_json::to_vec(&self.signatures), spool::hold(&self.dir, Duration::from_secs(1))) {
-                        if spool::state(&self.dir).on {
+                        if holds(&self.dir, consent.generation) {
                             let _ = crate::write_atomic(&self.dir.join(spool::SENT), &bytes);
                         }
                     }
@@ -184,7 +184,7 @@ impl Sender {
             Outcome::Failed => {
                 let attempts = report.attempts + 1;
                 let retry = backoff(attempts).max(waited.unwrap_or_default()).as_secs() as i64;
-                self.change(&report.id, |w| (attempts < ATTEMPTS).then(|| Waiting { attempts, next_at: now + retry, ..w.clone() }));
+                self.change(consent.generation, &report.id, |w| (attempts < ATTEMPTS).then(|| Waiting { attempts, next_at: now + retry, ..w.clone() }));
                 self.next = Some(clock + SPACING.max(waited.unwrap_or_default()));
             }
             Outcome::Unreachable => {
@@ -195,7 +195,8 @@ impl Sender {
         Turn::Sent(result)
     }
 
-    /// The crash records of panicking threads, masked and queued (those of another generation, or from while it was off, dropped).
+    /// The crash records of panicking threads, masked and queued: only those of `consent` itself (the consent their hook took
+    /// when the panic began), and only if it still holds under the lock (second look D); the others are dropped.
     fn take_crashes(&mut self, consent: spool::State) {
         let records = spool::crash_records(&self.dir);
         if records.is_empty() {
@@ -203,15 +204,17 @@ impl Sender {
         }
         let masker = self.masker.clone().unwrap_or_else(|| Arc::new(Masker::new(&super::identity())));
         let Some(_held) = spool::hold(&self.dir, Duration::from_secs(1)) else { return };
+        if !holds(&self.dir, consent.generation) {
+            return;
+        }
         let mut all = spool::read(&self.dir);
         for path in records {
             let crash: Option<Crash> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
-            if let Some(crash) = crash.filter(|c| consent.keeps(c.at_ms)) {
+            if let Some(crash) = crash.filter(|c| c.generation == consent.generation) {
                 let trail: Vec<TrailLine> = crash
                     .trail
                     .iter()
-                    .filter(|t| consent.keeps(t.3))
-                    .map(|(at, level, text, at_ms)| TrailLine { at: at.clone(), level: *level, text: text.clone(), at_ms: *at_ms })
+                    .map(|(at, level, text, at_ms)| TrailLine { at: at.clone(), level: *level, text: text.clone(), offset_ms: None, at_ms: *at_ms })
                     .collect();
                 let mut raw = super::raw(
                     Severity::Error,
@@ -241,6 +244,9 @@ impl Sender {
     /// past this run's budget, are dropped on the way; those waiting after a 5xx are passed over.
     fn next_report(&mut self, consent: spool::State, now: i64) -> Option<Waiting> {
         let _held = spool::hold(&self.dir, Duration::from_secs(1))?;
+        if !holds(&self.dir, consent.generation) {
+            return None;
+        }
         let all = spool::read(&self.dir);
         let before = all.len();
         let mut found = None;
@@ -248,7 +254,12 @@ impl Sender {
         for report in all {
             let key = digest(&signature_key(report.severity, report.kind, &report.message));
             let folded = self.signatures.get(&key).is_some_and(|at| now - *at < REPEAT_SECONDS);
-            if report.generation != consent.generation || !self.serves(&report.env) || folded || !within_budget(self.sent, report.severity) {
+            if report.severity == Severity::Info
+                || report.generation != consent.generation
+                || !self.serves(&report.env)
+                || folded
+                || !within_budget(self.sent, report.severity)
+            {
                 continue;
             }
             if found.is_none() && report.next_at <= now {
@@ -262,15 +273,25 @@ impl Sender {
         found
     }
 
-    /// The report `id` as `f` makes it again, or gone.
-    fn change(&self, id: &str, f: impl Fn(&Waiting) -> Option<Waiting>) {
+    /// The report `id` as `f` makes it again, or gone, if consent `generation` still holds under the lock.
+    fn change(&self, generation: u128, id: &str, f: impl Fn(&Waiting) -> Option<Waiting>) {
         let Some(_held) = spool::hold(&self.dir, Duration::from_secs(1)) else { return };
+        if !holds(&self.dir, generation) {
+            return;
+        }
         let all = spool::read(&self.dir);
         let changed: Vec<Waiting> = all.iter().filter_map(|w| if w.id == id { f(w) } else { Some(w.clone()) }).collect();
         if changed != all {
             let _ = spool::write(&self.dir, &changed);
         }
     }
+}
+
+/// Whether consent `generation` holds now in `dir` (on, and that very one): read again under the lock before each rewrite of
+/// the queue (a turn off meanwhile, here or on disk, leaves it to the turn off's purge).
+fn holds(dir: &std::path::Path, generation: u128) -> bool {
+    let now = spool::state(dir);
+    now.on && generation != 0 && now.generation == generation
 }
 
 /// A fixed-size digest of a problem's signature: what `reports-sent.json` keeps of it.
@@ -293,9 +314,12 @@ pub fn backoff(failures: u32) -> Duration {
     (FIRST_BACKOFF * factor).min(LONGEST_BACKOFF)
 }
 
-/// `dev` for a development build (`0.3.13-dev.36`), `stable` otherwise.
+/// `nightly` for a nightly build (`0.3.13-nightly.68`), `dev` for a development build of before (`0.3.13-dev.36`),
+/// `stable` otherwise (the server keeps it as text: `issueReportContext.js`).
 pub fn channel(version: &str) -> &'static str {
-    if version.contains("-dev") {
+    if version.contains("-nightly.") {
+        "nightly"
+    } else if version.contains("-dev") {
         "dev"
     } else {
         "stable"
@@ -390,32 +414,38 @@ pub fn outcome(status: Option<u16>) -> Outcome {
     }
 }
 
+/// Native Windows version, including the build where process audio loopback became available.
+#[cfg(windows)]
+pub fn windows_version() -> Option<(u32, u32, u32)> {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+    }
+    let mut info = OsVersionInfoW { size: std::mem::size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
+    // SAFETY: a structure of ours with its size set, as RtlGetVersion asks.
+    (unsafe { RtlGetVersion(&mut info) } == 0).then_some((info.major, info.minor, info.build))
+}
+
 /// The system's name and version: `Windows 11 (10.0.22631)`, `macOS 15.1`, `Linux (Ubuntu 24.04 LTS)`.
 pub fn os_description() -> String {
     #[cfg(windows)]
     {
-        #[repr(C)]
-        struct OsVersionInfoW {
-            size: u32,
-            major: u32,
-            minor: u32,
-            build: u32,
-            platform: u32,
-            service_pack: [u16; 128],
-        }
-        #[link(name = "ntdll")]
-        extern "system" {
-            fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
-        }
-        let mut info = OsVersionInfoW { size: std::mem::size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
-        // SAFETY: a structure of ours with its size set, as RtlGetVersion asks.
-        if unsafe { RtlGetVersion(&mut info) } == 0 {
-            let name = match (info.major, info.build) {
+        if let Some((major, minor, build)) = windows_version() {
+            let name = match (major, build) {
                 (10, b) if b >= 22000 => "Windows 11".to_string(),
                 (10, _) => "Windows 10".to_string(),
                 (major, _) => format!("Windows {major}"),
             };
-            return format!("{name} ({}.{}.{})", info.major, info.minor, info.build);
+            return format!("{name} ({major}.{minor}.{build})");
         }
         "Windows".into()
     }

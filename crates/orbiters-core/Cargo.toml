@@ -9,6 +9,7 @@ publish.workspace = true
 test-support = []
 
 [dependencies]
+unicode-segmentation = "1"
 orbiters-version = { workspace = true }
 orbiters-i18n = { workspace = true }
 orbiters-booster = { workspace = true }
@@ -16,7 +17,7 @@ orbiters-contracts = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
-dirs = { workspace = true }
+orbiters-home = { workspace = true }
 uuid = { workspace = true }
 time = { workspace = true }
 rosc = { workspace = true }
@@ -37,12 +38,19 @@ log = "0.4"
 ring = "0.17"
 zeroize = "1"
 
+# The local time zone where `time` refuses it in a process with several threads (macOS, Linux): the presence heatmap's
+# weekday and hour of each minute (`presence_history::local_utc_offset_secs`).
+[target.'cfg(not(windows))'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 
 # The session store's key in the login keychain, and its AES-GCM (`dpapi`; ring is already built for the releases' signatures).
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+# A process's parent and birth (`mac_process`).
+libc = "0.2"
 # CFData for an add-only keychain item (`dpapi`), the version security-framework 3 uses.
 core-foundation = "0.10"
 ring = "0.17"

@@ -65,7 +65,7 @@ impl Mapping {
             }
             // SAFETY: right after the call that set it.
             let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-            Self::map(handle, !existed)
+            Self::map(handle, !existed, FILE_MAP_READ | FILE_MAP_WRITE)
         }
         #[cfg(not(windows))]
         {
@@ -88,7 +88,7 @@ impl Mapping {
             if handle == 0 {
                 return Err(io::Error::last_os_error());
             }
-            Self::map(handle, false)
+            Self::map(handle, false, FILE_MAP_READ | FILE_MAP_WRITE)
         }
         #[cfg(not(windows))]
         {
@@ -97,7 +97,7 @@ impl Mapping {
     }
 
     #[cfg(windows)]
-    fn map(handle: crate::win::HANDLE, created: bool) -> io::Result<Mapping> {
+    fn map(handle: crate::win::HANDLE, created: bool, access: u32) -> io::Result<Mapping> {
         use crate::win::*;
         let close = |e: io::Error| {
             // SAFETY: the handle opened by the caller, closed once here on failure.
@@ -105,7 +105,7 @@ impl Mapping {
             e
         };
         // SAFETY: a valid mapping handle; the whole mapping is mapped.
-        let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0) };
+        let view = unsafe { MapViewOfFile(handle, access, 0, 0, 0) };
         if view.is_null() {
             return Err(close(io::Error::last_os_error()));
         }
@@ -144,6 +144,19 @@ impl Drop for Mapping {
     }
 }
 
+#[cfg(windows)]
+fn previous_driver(block: &ControlBlock, pid: u32, now: u64) -> bool {
+    let tick = block.driver_tick_ms.load(Ordering::Acquire);
+    block.magic.load(Ordering::Acquire) == MAGIC
+        && block.version.load(Ordering::Relaxed) == 1
+        && block.size.load(Ordering::Relaxed) == 448
+        && pid != 0
+        && block.driver_pid.load(Ordering::Relaxed) == pid
+        && block.driver_heartbeat.load(Ordering::Relaxed) != 0
+        && tick > 0
+        && now.checked_sub(tick).is_some_and(|age| age <= crate::HEARTBEAT_TIMEOUT_MS)
+}
+
 /// The app's side of the control block: what smoothing does, and whether the driver runs.
 ///
 /// The driver smooths only while the process that last opened the block runs; hold the `Control` in the process
@@ -154,7 +167,7 @@ pub struct Control {
 }
 
 impl Control {
-    /// Creates `Local\OrbitersSmoothTracking` (smoothing off, every strength 0), or opens it when another of the
+    /// Creates [`CONTROL_NAME`] (smoothing off, every strength 0), or opens it when another of the
     /// app's processes made it (keeping its settings), and makes this process its owner.
     pub fn open_or_create() -> io::Result<Control> {
         Self::open_or_create_named(CONTROL_NAME)
@@ -246,6 +259,18 @@ impl Control {
         Settings { enabled: block.enabled.load(Ordering::Relaxed) != 0, strengths }
     }
 
+    /// Identify the previously shipped driver in the current vrserver. Only its
+    /// unchanged header and heartbeat fields are read, never its settings or walk.
+    #[cfg(windows)]
+    pub fn previous_driver_running(pid: u32) -> bool {
+        use crate::win::*;
+        let name = wide(r"Local\OrbitersSmoothTracking");
+        // SAFETY: NUL-terminated name, read access only.
+        let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr()) };
+        handle != 0 && Mapping::map(handle, false, FILE_MAP_READ)
+            .is_ok_and(|view| previous_driver(view.block(), pid, tick_ms()))
+    }
+
     /// The driver, while it runs: its heartbeat moved in the last [`crate::HEARTBEAT_TIMEOUT_MS`]. `None` when SteamVR
     /// is not running, did not load the driver (not installed, installed after SteamVR started, or turned off by
     /// Safe Mode), or the driver is of a version that does not know this block.
@@ -269,11 +294,12 @@ impl Control {
 /// The SteamVR overlay's side of the block: Fast walk's offset. The tray service owns the block and its settings; this
 /// writes only the walk's fields, so that the two processes never meet.
 pub struct WalkLink {
+    session: u32,
     mapping: Mapping,
 }
 
 impl WalkLink {
-    /// Opens the block the service made, with nothing carried, this process its writer. An error until the service made
+    /// Opens the block the service made, preserving the session's carry, this process its writer. An error until the service made
     /// it (or everywhere but Windows, where the walk stays with the play space).
     pub fn open() -> io::Result<WalkLink> {
         Self::open_named(CONTROL_NAME)
@@ -287,8 +313,7 @@ impl WalkLink {
             if !mapping.block().is_valid() {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "the control block is not set up yet")); // i18n: not shown
             }
-            let link = WalkLink { mapping };
-            link.send(&WalkNow::default());
+            let link = WalkLink { session: mapping.block().walk_session(), mapping };
             link.mapping.block().walk_pid.store(crate::win::current_pid(), Ordering::Release);
             Ok(link)
         }
@@ -316,19 +341,27 @@ impl WalkLink {
         }
     }
 
+    /// Bind subsequent writes to the driver observed on this overlay frame.
+    pub fn sync_session(&mut self) -> u32 {
+        self.session = self.mapping.block().walk_session();
+        self.session
+    }
+
+    /// The translation a pose sees now, including the final bounded coast of a writer that quit.
+    pub fn current(&self) -> WalkNow {
+        #[cfg(windows)]
+        if let Some((walk, at)) = self.mapping.block().walk(self.session) {
+            return walk.after(crate::win::micros().saturating_sub(at));
+        }
+        WalkNow::default()
+    }
+
     /// Where the walk is now, and how fast it goes on.
     pub fn send(&self, walk: &WalkNow) {
         #[cfg(windows)]
-        self.mapping.block().write_walk(walk, crate::win::micros());
+        self.mapping.block().write_walk(self.session, walk, crate::win::micros());
         #[cfg(not(windows))]
         let _ = walk;
-    }
-}
-
-impl Drop for WalkLink {
-    /// Carried nowhere any more. A process killed outside does not get here: the driver sees it gone.
-    fn drop(&mut self) {
-        self.send(&WalkNow::default());
     }
 }
 
@@ -339,6 +372,23 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU32};
     use std::sync::Arc;
 
+    #[test]
+    fn only_a_fresh_previous_layout_heartbeat_from_this_vrserver_means_restart() {
+        // SAFETY: zero is a valid initial value for each shared atomic field.
+        let block: ControlBlock = unsafe { std::mem::zeroed() };
+        block.magic.store(MAGIC, Ordering::Release);
+        block.version.store(1, Ordering::Relaxed);
+        block.size.store(448, Ordering::Relaxed);
+        block.driver_pid.store(81, Ordering::Relaxed);
+        block.driver_heartbeat.store(1, Ordering::Relaxed);
+        block.driver_tick_ms.store(1000, Ordering::Release);
+        assert!(previous_driver(&block, 81, 1100));
+        assert!(!previous_driver(&block, 82, 1100));
+        assert!(!previous_driver(&block, 81, 1001 + crate::HEARTBEAT_TIMEOUT_MS));
+        block.version.store(VERSION, Ordering::Relaxed);
+        assert!(!previous_driver(&block, 81, 1100));
+    }
+
     /// VRR-47: one translated text in what the driver is made of put the app's whole catalogue, and a JSON reader, inside SteamVR. Only [`words`], which the driver never calls, has any.
     #[test]
     fn the_driver_s_side_has_no_translations() {
@@ -346,7 +396,7 @@ mod tests {
         let code = control.split("#[cfg(all(test, windows))]").next().unwrap();
         assert_eq!(code.matches("orbiters_i18n").count(), 1, "in `words` alone");
         assert!(!lib.contains("orbiters_i18n") && !win.contains("orbiters_i18n"));
-        assert_eq!(words(&io::Error::other(Refused::OtherVersion(7))), "the tracking smoothing control is in use by another version of Orbiters - N4N0 (layout 7, this one 1)");
+        assert_eq!(words(&io::Error::other(Refused::OtherVersion(7))), "the tracking smoothing control is in use by another version of Orbiters - N4N0 (layout 7, this one 2)");
         assert_eq!(words(&io::Error::other("what Windows said")), "what Windows said");
     }
 
@@ -492,16 +542,18 @@ mod tests {
         assert!(WalkLink::open_named(&name).is_err(), "before the service made the block");
         let control = Control::open_or_create_named(&name).unwrap();
         control.set_enabled(true);
+        control.block().begin_walk_session();
         let link = WalkLink::open_named(&name).unwrap();
         assert_eq!(control.block().walk_pid.load(Ordering::Relaxed), std::process::id());
         link.set_wanted(true);
         assert_eq!(control.block().walk_on.load(Ordering::Relaxed), 1);
         let walk = WalkNow { offset: [1.0, 0.0, 2.0], velocity: [3.0, 0.0, 0.0] };
         link.send(&walk);
-        assert_eq!(control.block().walk().unwrap().0, walk);
+        assert_eq!(control.block().walk(control.block().walk_session()).unwrap().0, walk);
         assert!(control.settings().enabled, "the service's own stays");
-        // Gone: nothing carried.
+        // Closing and reconnecting both preserve the last publication.
         drop(link);
-        assert!(control.block().walk().unwrap().0.is_zero());
+        let replacement = WalkLink::open_named(&name).unwrap();
+        assert_eq!(control.block().walk(replacement.session).unwrap().0, walk);
     }
 }

@@ -9,8 +9,14 @@
 #[macro_use(log_error, log_info, log_warn)]
 extern crate orbiters_core;
 
+mod addon;
+mod addon_ask;
 mod app;
 mod appearance;
+mod flight;
+mod footprint_view;
+mod status_view;
+mod states_view;
 mod wallpaper_picture;
 mod chat_bar;
 mod children;
@@ -19,19 +25,22 @@ mod backend;
 mod background_bench;
 mod booster;
 mod bench;
-mod bridge;
 mod camera_fits;
 mod capture_picture;
 mod controller;
 mod coverage_window;
 mod device;
 mod devices;
+mod developer_run;
+mod dev_input;
+mod translate_words;
 mod device_link;
 mod device_pictures;
 mod device_link_view;
 mod drag_out;
 mod drop_link;
 mod gpu;
+mod ground_helper;
 mod harness;
 mod idle_frames;
 mod idle_service;
@@ -61,8 +70,14 @@ mod overlay_soak;
 mod overlay;
 mod perf;
 mod pages;
+mod presence_heatmap_ui;
+mod play_intent_ui;
 mod qr;
 mod reconstruct;
+mod roster;
+mod relaunch;
+mod remove_data;
+mod restart_ask;
 mod screenshot;
 mod service;
 mod single;
@@ -74,6 +89,7 @@ mod streams;
 mod tracking;
 mod system_notice;
 mod tray;
+mod uninstall_cleanup;
 mod upload_prep;
 mod usage;
 mod views;
@@ -81,14 +97,17 @@ mod shared_view_ui;
 mod avatar_gun_picker;
 mod parts;
 mod public_avatars;
+mod studio_player;
 mod shared_marks;
 mod avatar_gun_ui;
 mod wake_offer;
 mod world_notice;
 mod friend_watch_ui;
+mod social_notice_ui;
 mod invite_me;
 mod world_favorites;
 mod window_rest;
+mod win_cover;
 mod worlds;
 mod window;
 mod words;
@@ -98,7 +117,14 @@ mod layers;
 #[cfg(test)]
 mod quit_tests;
 #[cfg(test)]
+mod sandbox_reach;
+#[cfg(test)]
 mod unseen;
+#[cfg(all(windows, feature = "ram-study", not(test)))]
+pub(crate) mod ram_alloc;
+#[cfg(all(windows, feature = "ram-study", not(test)))]
+#[global_allocator]
+static RAM_ALLOC: ram_alloc::RamAlloc = ram_alloc::RamAlloc;
 #[cfg(test)]
 mod test_alloc;
 #[cfg(all(test, windows))]
@@ -106,9 +132,10 @@ mod test_crash;
 
 /// A development build reads switches from `<its name>.env` beside it, `ORBITERS_…=value` a line: the VR sandbox's
 /// shared session starts every agent's program with the session controller's own environment, so a test build cannot
-/// be given its switches (`ORBITERS_TRANSLATE_ON`, …) any other way. Release builds never read it.
+/// be given its switches (`ORBITERS_TRANSLATE_ON`, …) any other way. A release build reads it only when the sandbox
+/// started it (`ORBITERS_VR_SANDBOX_ROOT`, batch 1206: the release-profile proofs); otherwise never.
 fn sandbox_switches() {
-    if !cfg!(debug_assertions) {
+    if !cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_none() {
         return;
     }
     let Some(file) = std::env::current_exe().ok().map(|e| e.with_extension("env")) else { return };
@@ -155,8 +182,12 @@ fn main() -> anyhow::Result<()> {
         ipc::SAY_STATE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     orbiters_core::panic_log::install();
+    // The window's background painted for the menus beside VRChat, and nothing else: no log of its own, no reports.
+    if args.first().map(String::as_str) == Some(ground_helper::ARGUMENT) {
+        return ground_helper::serve();
+    }
     // Which process of the app this is, in its log (`orbiters_core::app_log`).
-    let role = args.first().and_then(|a| a.strip_prefix("--")).filter(|a| *a != "hidden").unwrap_or("service");
+    let role = args.first().and_then(|a| a.strip_prefix("--")).filter(|a| *a != "hidden" && *a != "page").unwrap_or("service");
     orbiters_core::app_log::open(&orbiters_core::paths::logs_dir(), role);
     // Its warnings, errors and panics reported to Orbiters (the app's own processes, in a release build), masked; sent by the
     // service once the person was told (`orbiters_core::diagnostics`, docs/diagnostics.md).
@@ -194,6 +225,10 @@ fn main() -> anyhow::Result<()> {
         Some("--orbit-bench") => overlay::orbit::desktop::bench(&args[1..]),
         #[cfg(windows)]
         Some("--orbit-paint-bench") => overlay::orbit::paint_bench::run(&args[1..]),
+        #[cfg(all(windows, feature = "scroll-bench"))]
+        Some("--orbit-scroll-bench") => overlay::orbit::scroll_bench::run(&args[1..], screenshot::idle_snapshot, std::sync::Arc::new(screenshot::Still)),
+        #[cfg(all(windows, feature = "ram-study"))]
+        Some("--ram-study") => overlay::orbit::ram_study::run(&args[1..], screenshot::idle_snapshot, std::sync::Arc::new(screenshot::Still)),
         Some("--n4n0-menu") => overlay::menu_pages::run(&args[1..]),
         Some("--world-view") => overlay::worlds::shots::run(&args[1..]),
         Some("--world-timing") => overlay::worlds::timing_lab::run(&args[1..]),
@@ -206,25 +241,50 @@ fn main() -> anyhow::Result<()> {
         Some("--overlay-soak") => overlay_soak::run(&args[1..]),
         #[cfg(target_os = "macos")]
         Some("--apply-update") => mac_update::run(&args[1..]),
-        // The VRChat bridge's helpers: a window's picture, what releases input if this app dies, and its lab.
-        Some("--bridge-shot") => bridge::capture::run(&args[1..]),
-        Some("--bridge-guard") => bridge::guard::run(),
-        Some("--bridge-lab") => bridge::lab::run(&args[1..]),
+        // "Restart N4N0": waits for the app to have quit, then starts it again (relaunch.rs).
+        Some(relaunch::ARGUMENT) => relaunch::run(&args[1..]),
+        // Run by the uninstaller once the app has closed: what only the app knows how to undo (uninstall_cleanup.rs).
+        Some(uninstall_cleanup::ARGUMENT) => uninstall_cleanup::run(&args[1..]),
+        // A Mac's "Remove its data and quit" (Settings, About): once the app has quit (remove_data.rs).
+        Some(remove_data::ARGUMENT) => remove_data::run(&args[1..]),
         Some("--quit") => {
             single::signal(single::Request::Quit);
             Ok(())
         }
+        // (What was the add-on's own in this program once: nothing is started in its place.)
+        Some(other) if other.starts_with("--bridge-") => Err(anyhow::anyhow!("{other}: that is not in this program any more")), // i18n: not shown (a command line's answer)
         // As a second launch does: the running app's window (a sandboxed service's, with `--sandbox`).
         Some("--show") => {
             single::signal(single::Request::Show);
             Ok(())
         }
-        _ => service::run(args.iter().any(|a| a == "--hidden")),
+        _ => {
+            let start = relaunch::Relaunch::parse(&args);
+            service::run(start.hidden, start.page)
+        }
     };
     if let Err(e) = &result {
         log_error!("the process ends: {e:#}", e = e);
+        // The service's run ends on it: the next start reports that error, not an end of unknown cause.
+        orbiters_core::diagnostics::ended_on_error(e);
     }
     orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
     if let Some(private_roots) = private_roots { private_roots.cleanup()?; }
     result
+}
+
+#[cfg(all(test, windows))]
+mod main_stack {
+    /// The SizeOfStackReserve of the executable's PE header (the main thread's stack). The unit tests link with the same
+    /// `/STACK` as the program (build.rs): a debug build's SteamVR overlay overflowed the default 1 MB (2026-12-12).
+    #[test]
+    fn main_stack_is_reserved() {
+        let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let pe = u32::from_le_bytes(exe[0x3C..0x40].try_into().unwrap()) as usize;
+        assert_eq!(&exe[pe..pe + 4], b"PE\0\0");
+        let optional = pe + 24;
+        assert_eq!(u16::from_le_bytes(exe[optional..optional + 2].try_into().unwrap()), 0x20B, "a PE32+ (64-bit) header");
+        let reserve = u64::from_le_bytes(exe[optional + 72..optional + 80].try_into().unwrap());
+        assert!(reserve >= 8 << 20, "the main thread's stack is {reserve} bytes; the overlay needs 8 MB in a debug build");
+    }
 }

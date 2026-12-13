@@ -1,0 +1,4 @@
+# Orbiters messages in Social (batch 1204, contracts Docs/n4n0-messages.md): the service's worker and its sealing, the
+# composer's Orbiters way, the conversation's Orbiters bubbles, mute, unread and the VR sheet's lines.
+crates/orbiters-desktop/src/controller/social_messages.rs
+crates/orbiters-desktop/src/controller/social_seal.rs

@@ -4,7 +4,7 @@
 use crate::backend::Ctl;
 use crate::controller::{Notice, NoticeKind};
 use crate::ipc::UpdateAction;
-use crate::pages::{self, Page};
+use crate::pages::{self, Page, TITLE_H};
 use crate::state::{AccountState, CaptureState, Snapshot, UpdateState};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, ResizeDirection, Sense, Ui, Vec2, ViewportCommand};
 use orbiters_i18n::{mark, tr, tr_n};
@@ -14,7 +14,6 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, n4n0_logo, toast, widgets};
 use std::sync::Arc;
 
-pub(crate) const TITLE_H: f32 = 40.0;
 const SIDEBAR_W: f32 = 232.0;
 /// The splash shows for this long, then fades out over [`SPLASH_FADE`].
 const SPLASH: f64 = 1.9;
@@ -22,9 +21,15 @@ const SPLASH_FADE: f64 = 0.55;
 
 pub struct App {
     ctl: Ctl,
+    /// The window's own handle on Windows (0 offscreen), and whether it is kept out of screen captures now: while a first-person
+    /// video with N4N0's panels records the game's part of the screen, this window is not one of those panels (batch 1214).
+    hwnd: isize,
+    out_of_captures: bool,
     /// False offscreen (screenshots): no window commands.
     windowed: bool,
     gpu: Option<crate::gpu::Handles>,
+    /// Whether the window's GPU device was lost (batch 1209): the window then starts again on its page.
+    gpu_loss: Option<crate::gpu::Loss>,
     page: Page,
     page_since: f64,
     /// Since when the 3D view of Photos & captures is open while another page shows ([`App::let_go_of_unseen`]).
@@ -68,6 +73,13 @@ pub struct App {
     rest_clock: std::time::Instant,
     #[cfg(windows)]
     rest_card: crate::window_rest::card::Card,
+    /// "Restart N4N0?" while it would interrupt something (`crate::restart_ask`).
+    restart_ask: Option<crate::restart_ask::Ask>,
+    /// The service asked this window to close (quit, an update): it closes whatever is open (ST04's question is the
+    /// person's closes only).
+    closing_by_service: bool,
+    /// Measures the window's own frame work time only while Settings › N4N0 companion's Live graph is visible.
+    live_meter: crate::perf::live::LiveMeter,
 }
 
 /// How long a heavy part of a page (the 3D view) stays while the window shows other pages ([`App::let_go_of_unseen`]): a
@@ -92,17 +104,28 @@ impl App {
         pages::wake_when_work_ends(&cc.egui_ctx);
         #[cfg(windows)]
         round_corners(cc);
+        #[cfg(windows)]
+        crisp_window_icons(cc);
+        if let Some(gate) = ctl.window_gate() {
+            gate.attach(win32_hwnd(cc), &cc.egui_ctx);
+        }
         #[cfg(target_os = "macos")]
         crate::mac::install_window_menu(ctl.clone());
         #[cfg(target_os = "macos")]
         crate::mac_cover::watch(&cc.egui_ctx);
         let mut app = Self::offline(ctl);
         app.windowed = true;
+        app.hwnd = win32_hwnd(cc);
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
+        app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
         app.show_splash = splash;
         // Closed to the tray to save memory: back on the page it was on.
         if let Some(name) = crate::window_rest::resume::take() {
             app.go_named(&name, 0.0);
+        }
+        // A developer's timing of the thumbnail studio (pages/projects/photoshoot/dev_click.rs): its page first.
+        if std::env::var_os("ORBITERS_STUDIO_CLICK").is_some() {
+            app.go_named("Projects", 0.0); // i18n: not shown (a page's name inside the program)
         }
         app
     }
@@ -111,8 +134,11 @@ impl App {
     pub fn offline(ctl: Ctl) -> Self {
         Self {
             ctl,
+            hwnd: 0,
+            out_of_captures: false,
             windowed: false,
             gpu: None,
+            gpu_loss: None,
             page: Page::Home,
             page_since: 0.0,
             view_unseen_since: None,
@@ -146,6 +172,9 @@ impl App {
             rest_clock: std::time::Instant::now(),
             #[cfg(windows)]
             rest_card: Default::default(),
+            restart_ask: None,
+            closing_by_service: false,
+            live_meter: crate::perf::live::LiveMeter::new(std::time::Instant::now()),
         }
     }
 
@@ -387,6 +416,16 @@ impl App {
                         );
                     }
                 }
+                Notice::VideoSaved { path, duration_s, interrupted } => {
+                    let msg = if interrupted {
+                        tr!("Recording ended early. Saved {seconds} s of video.", seconds = duration_s)
+                    } else {
+                        tr!("Video saved ({seconds} s).", seconds = duration_s)
+                    };
+                    self.toasts.push_action(ctx, toast::Kind::Success, msg, tr("Open folder"), move || {
+                        let _ = crate::pages::editor::files::reveal(&path);
+                    });
+                }
             }
         }
     }
@@ -473,6 +512,10 @@ impl App {
                     self.ctl.patch_settings(serde_json::json!({ "diagnostics": { "told": true, "enabled": enabled } }));
                 }
             }
+            // The VRChat account played here, once per account (b1203): after the notices, never over them.
+            if told && diagnostics_told {
+                pages::vrchat_link_card::popup(ui, &self.ctl, &snap.vrchat_link, page_rect);
+            }
         }
         let strip = self.title_bar(ui, &snap, title);
         // N4N0's bar in the strip, on every page, and the chat it grows into over the page (REQUEST21 3).
@@ -480,6 +523,20 @@ impl App {
             self.chat.show(ui, &self.ctl, &snap, strip, self.gpu.as_ref());
             if let Some(handoff) = self.chat.take_handoff() {
                 self.chat_handoff(&ctx, handoff, now);
+            }
+            // Title bar Free space shortcut's anchored popup, reusing Home's Quick clean content on any page.
+            pages::vrchat_cache_card::title_bar_popup(&ctx, &self.ctl, &snap);
+            // A message's report dialog (Social's bubbles, N4N0's chat): over everything while it is up.
+            pages::message_actions::show(&ctx, &self.ctl, &snap);
+        }
+        // "Restart N4N0?", when the restart would interrupt something.
+        if let Some(ask) = self.restart_ask.as_mut() {
+            let (up, now) = ask.show(&ctx);
+            if now {
+                self.ctl.restart(self.restart_page());
+            }
+            if !up {
+                self.restart_ask = None;
             }
         }
         self.toasts.show(&ctx);
@@ -491,6 +548,13 @@ impl App {
         // "No 3D picture of this world yet" (REQUEST13), over both when they are up, each card 12 above the one under it.
         let shared_up = snap.shared_view.offer.as_ref().is_some_and(|o| o.until_ms > crate::wake_offer::now_ms());
         let lift = if talk_up { crate::wake_offer::HEIGHT + 12.0 } else { 0.0 } + if shared_up { crate::shared_view_ui::HEIGHT + 12.0 } else { 0.0 };
+        let lift = {
+            let (height, look) = crate::addon_ask::window(&ctx, &self.ctl, &snap.addon_consent, lift);
+            if look {
+                self.open_settings("vrchat.bridge", anim::time(&ctx));
+            }
+            lift + height
+        };
         crate::world_notice::window(&ctx, &self.ctl, snap.explorer.notice.as_ref(), lift);
         // The avatar gun's question or notice (`crate::avatar_gun_ui`), over all of them.
         let notice_up = snap.explorer.notice.as_ref().filter(|n| n.up(crate::controller::explorer::now_ms()));
@@ -502,6 +566,27 @@ impl App {
             pictures.get(&ctx, &crate::worlds::Picture::Avatar { scope, avatar_id: c.avatar_id.clone(), url: c.thumbnail.clone() }).map(|t| t.id())
         });
         crate::avatar_gun_ui::window(&ctx, &self.ctl, gun_card, lift, picture);
+        let lift = lift + gun_card.map_or(0.0, |c| crate::avatar_gun_ui::size(c).y * 1.1 + 12.0);
+        // Group photo announcement & "Want to play with you" cards (batch 1211), plus author auto-invite status bar.
+        let now_ms = crate::controller::unix_ms();
+        let gp_card = snap.social_notice.group_photo.as_ref().filter(|c| c.up(now_ms));
+        let wtp_card = snap.social_notice.want_to_play.as_ref().filter(|c| c.up(now_ms));
+        let auto_inv = snap.social_notice.auto_invite.as_ref().filter(|a| a.active(now_ms));
+        let gp_pic = gp_card.filter(|c| !c.group_icon.is_empty()).and_then(|c| {
+            let scope = crate::controller::vrchat_data::Scope::of(&snap);
+            let pictures = self.gun_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.ctl.clone())));
+            pictures.get(&ctx, &crate::worlds::Picture::Profile { scope, url: c.group_icon.clone(), user: None }).map(|t| t.id())
+        });
+        let wtp_pic = wtp_card.filter(|c| !c.from_icon.is_empty()).and_then(|c| {
+            let scope = crate::controller::vrchat_data::Scope::of(&snap);
+            let pictures = self.gun_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.ctl.clone())));
+            pictures.get(&ctx, &crate::worlds::Picture::Profile { scope, url: c.from_icon.clone(), user: Some(c.from_id.clone()) }).map(|t| t.id())
+        });
+        let (_, open_social) = crate::social_notice_ui::window(&ctx, &self.ctl, gp_card, gp_pic, wtp_card, wtp_pic, auto_inv, lift);
+        if let Some(user_id) = open_social {
+            self.set_page(Page::Social, anim::time(&ctx));
+            self.social.pick(pages::social::Conv::Person(user_id));
+        }
         if splash_on {
             splash(&ctx, full, splash_t);
         }
@@ -568,7 +653,14 @@ impl App {
         let stop_at = Rect::from_min_size(pos2(rect.right() - if cfg!(target_os = "macos") { 12.0 } else { 4.0 + 44.0 * 3.0 + 12.0 } - stop_w, rect.top() + 6.0), vec2(stop_w, 28.0));
         // N4N0's bar takes the middle of what is left between the name and the buttons.
         let buttons_start = if cfg!(target_os = "macos") { rect.right() - 12.0 } else { rect.right() - 4.0 - 44.0 * 3.0 };
-        let strip = crate::chat_bar::layout::Strip::new(Rect::from_min_max(rect.min, pos2(rect.right(), ui.max_rect().bottom())), TITLE_H, r.right(), if live { stop_at.left() } else { buttons_start });
+        let right_edge = if live { stop_at.left() } else { buttons_start };
+        let window_rect = Rect::from_min_max(rect.min, pos2(rect.right(), ui.max_rect().bottom()));
+        let base_strip = crate::chat_bar::layout::Strip::new(window_rect, TITLE_H, r.right(), right_edge);
+        let free_space_at = pages::vrchat_cache_card::title_bar_shortcut(ui, &self.ctl, snap, rect, &base_strip, right_edge);
+        let strip = match free_space_at {
+            Some(fs) => crate::chat_bar::layout::Strip::new(window_rect, TITLE_H, r.right(), fs.left()),
+            None => base_strip,
+        };
         let subtitle = match snap.capture.state {
             CaptureState::Recording => Some(tr("Recording").to_string()),
             CaptureState::Importing => Some(tr("Importing").to_string()),
@@ -635,26 +727,77 @@ impl App {
     }
 
     /// The close button's right-click menu (batch 1129 A): hide the window, as its click does (the app goes on in the tray, or
-    /// the menu bar), or end every process of the app, as the tray's Quit does. Where closing already quits (Linux, no tray
+    /// the menu bar), restart the whole app on this page (batch 1203 B), or end every process of the app, as the tray's Quit does. Where closing already quits (Linux, no tray
     /// yet) the click is all there is.
     fn close_menu(&mut self, ui: &Ui, close: &egui::Response) {
         #[derive(Clone, Copy)]
         enum Act {
             Hide,
+            Restart,
             Exit,
         }
         if cfg!(target_os = "linux") {
             return;
         }
-        let rows = || vec![(tr("Hide window"), icons::EYE_SLASH, Act::Hide), (tr("Exit all N4N0 processes"), icons::POWER, Act::Exit)];
+        let rows = || {
+            vec![
+                (tr("Hide window"), icons::EYE_SLASH, Act::Hide),
+                (tr("Restart N4N0"), icons::ARROW_CLOCKWISE, Act::Restart),
+                (tr("Exit all N4N0 processes"), icons::POWER, Act::Exit),
+            ]
+        };
         // Not drawn as a danger: quitting loses nothing (the recording under way is saved), as the tray's Quit.
         let picked = orbiters_ui::popup::context_menu(ui, close, "close", rows, |(label, glyph, _)| orbiters_ui::popup::Item::new(label).icon(glyph));
         match picked.map(|(_, _, act)| act) {
             Some(Act::Hide) if self.windowed => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+            // Batch 1203 B: the whole app closes and starts again on this page; asked first when it would interrupt something.
+            // An unsaved thumbnail studio keeps the window first (ST04).
+            Some(Act::Restart) if !self.studio_keeps_window(ui.ctx()) => self.restart_or_ask(ui.ctx(), close.rect),
             // The service closes this window first, then ends everything else (`Service::quit`).
-            Some(Act::Exit) => self.ctl.quit(),
+            Some(Act::Exit) if !self.studio_keeps_window(ui.ctx()) => self.ctl.quit(),
             _ => {}
         }
+    }
+
+    /// The thumbnail studio refuses to be left (`photoshoot::Photoshoot::refuse_leave`): its page is shown and the window
+    /// brought forward. Returns whether it refused.
+    fn studio_keeps_window(&mut self, ctx: &egui::Context) -> bool {
+        if !self.projects.studio_refuses_leave(ctx) {
+            return false;
+        }
+        self.set_page(Page::Projects, ctx.input(|i| i.time));
+        bring_to_front(ctx);
+        true
+    }
+
+    /// "Restart N4N0": at once when nothing would be cut short, otherwise asked in a dialog that grows from `origin`.
+    pub(crate) fn restart_or_ask(&mut self, ctx: &egui::Context, origin: Rect) {
+        match crate::restart_ask::decide(&self.ctl.view()) {
+            crate::restart_ask::Decision::Now => self.ctl.restart(self.restart_page()),
+            crate::restart_ask::Decision::Ask(work) => {
+                if self.restart_ask.is_none() {
+                    self.restart_ask = Some(crate::restart_ask::Ask::new(work, origin));
+                }
+                bring_to_front(ctx);
+            }
+        }
+    }
+
+    /// The window's GPU device was lost (`why`): nothing more is drawn with it. eframe cannot make the window's device,
+    /// surface and renderer again in this process, so the window starts again on this page, as when it closes to the tray
+    /// to save memory: the page is kept for the next window ([`crate::window_rest::resume`]), the service is asked to open
+    /// it once this one is gone, and this process ends at once, before another frame meets the dead device.
+    fn start_again_after_gpu_loss(&self, why: &'static str) -> ! {
+        log_warn!("the window's GPU device is gone ({why}): the window starts again on its page", why = orbiters_core::app_log::Word(why));
+        crate::window_rest::resume::save(&format!("{:?}", self.page));
+        self.ctl.reopen_window();
+        orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
+        std::process::exit(0)
+    }
+
+    /// The page the app comes back on after a restart (`relaunch.rs`): this one.
+    fn restart_page(&self) -> Option<String> {
+        Some(format!("{:?}", self.page))
     }
 
     /// A Mac's window buttons, where and as every Mac window has them: close, minimize and full screen as red, yellow
@@ -770,7 +913,7 @@ impl App {
             } else {
                 widgets::icon(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
             }
-            widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.0).weight(weight::MEDIUM).color(fg));
+            let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.0).weight(weight::MEDIUM).color(fg));
             // Photos & captures: how many captures it holds, and on its icon the dot of one under way (the Capture tab's,
             // which it took in).
             if page == Page::Sessions && capturing {
@@ -779,12 +922,31 @@ impl App {
                 p.circle_filled(at, 5.5, theme::ink_950());
                 widgets::status_dot(&p, at, tone, true);
             }
+            // Social: the Orbiters messages not seen yet (batch 1204), in the accent, while Orbiters carries them.
+            let unread: usize = if page == Page::Social && snap.social.orbiters.open { snap.social.unread.values().sum() } else { 0 };
+            if unread > 0 {
+                let t = Txt::new(if unread > 99 { "99+".to_string() } else { unread.to_string() }, 11.0).weight(weight::SEMIBOLD).color(theme::on_accent());
+                let s = widgets::text_size(ui, &t);
+                match nav_badge(label_rect.right(), r, s.x.max(8.0) + 12.0) {
+                    NavBadge::End(badge) => {
+                        p.rect_filled(badge, theme::radius(10.0), theme::accent());
+                        widgets::text(&p, badge.center(), Align2::CENTER_CENTER, &t);
+                    }
+                    NavBadge::OnIcon => icon_count(ui, &p, pos2(x + 9.0, r.center().y), &Txt { size: 9.5, ..t.clone() }, theme::accent()),
+                }
+            }
             if page == Page::Sessions && snap.storage.sessions > 0 {
                 let t = Txt::new(snap.storage.sessions.to_string(), 11.0).color(theme::fg_3());
                 let s = widgets::text_size(ui, &t);
-                let badge = Rect::from_min_size(pos2(r.right() - 12.0 - s.x - 16.0, r.center().y - 10.0), vec2(s.x + 16.0, 20.0));
-                p.rect_filled(badge, theme::radius(10.0), theme::white(0.07));
-                widgets::text(&p, badge.center(), Align2::CENTER_CENTER, &t);
+                match nav_badge(label_rect.right(), r, s.x + 16.0) {
+                    NavBadge::End(badge) => {
+                        p.rect_filled(badge, theme::radius(10.0), theme::white(0.07));
+                        widgets::text(&p, badge.center(), Align2::CENTER_CENTER, &t);
+                    }
+                    // The dot of a capture under way already sits on the icon's corner: it says more than the count then.
+                    NavBadge::OnIcon if !capturing => icon_count(ui, &p, pos2(x + 9.0, r.center().y), &Txt { size: 9.5, ..t.clone() }.color(theme::fg_2()), theme::ink_800()),
+                    NavBadge::OnIcon => {}
+                }
             }
         }
 
@@ -868,14 +1030,22 @@ impl App {
             if resp.hovered() {
                 ui.painter().rect_filled(service_row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04));
             }
+            // Round 4: a fold, folded by default, its state kept between starts; unfolded, all the status page gives beside the side.
+            let open = snap.settings.status_details_open;
             if widgets::pressed(&resp) {
-                let _ = crate::controller::open_url(crate::controller::vrchat_service::PAGE);
+                self.ctl.patch_settings(serde_json::json!({ "status_details_open": !open }));
             }
             let text = match service.incidents.first() {
                 Some(first) if service.health.troubled() => format!("{} · {first}", service.health.says()),
                 _ => service.health.says().to_string(),
             };
-            side_status(ui, service_row.min, tr("VRChat servers"), &text, crate::appearance::service_tone(service.health), inner.width());
+            side_status(ui, service_row.min, tr("VRChat servers"), &text, crate::appearance::service_tone(service.health), inner.width() - 22.0);
+            widgets::icon(ui.painter(), pos2(service_row.right() - 12.0, service_row.center().y), if open { icons::CARET_LEFT } else { icons::CARET_RIGHT }, 13.0, theme::fg_3());
+            if open {
+                if pages::vrchat_status::details(ui, snap, &self.ctl, service_row) {
+                    self.ctl.patch_settings(serde_json::json!({ "status_details_open": false }));
+                }
+            }
         }
     }
 
@@ -893,7 +1063,7 @@ impl App {
                 let work = tr(snap.busy_with().unwrap_or(mark("the running work")));
                 (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work), None, false)
             }
-            UpdateState::Ready { version, notes } => {
+            UpdateState::Ready { version, notes, .. } => {
                 let first = notes.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
                 let tip = match snap.busy_with() {
                     Some(work) => tr!("Version {version} is ready: it installs once {work} ends{first}", version = version, work = tr(work), first = first),
@@ -983,6 +1153,7 @@ impl App {
         // Enter: slide in from the right and fade up with a soft spring.
         let v = anim::spring_from(&ctx, Id::unique(("orbiters-page", self.visit)), [0.0], [1.0], Spring::SOFT)[0];
         let shifted = rect.translate(vec2(24.0 * (1.0 - v), 0.0));
+        pages::set_page_motion(&ctx, pages::PageMotion { shift: vec2(24.0 * (1.0 - v), 0.0), opacity: v.clamp(0.0, 1.0), base: ui.opacity() });
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(shifted).id_salt(("page", self.visit)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         child.multiply_opacity(v.clamp(0.0, 1.0));
@@ -1062,7 +1233,7 @@ fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: wid
     let p = ui.painter();
     let row = Rect::from_min_size(top_left, vec2(width, 40.0));
     widgets::status_dot(p, pos2(row.left() + 15.0, row.center().y), tone, tone == widgets::Tone::Ok);
-    widgets::text(p, pos2(row.left() + 30.0, row.center().y - 8.0), Align2::LEFT_CENTER, &Txt::caps(label));
+    widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y - 8.0), Align2::LEFT_CENTER, &Txt::new(label, 12.0).weight(weight::MEDIUM).color(theme::fg_3()), width - 40.0);
     widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y + 8.0), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2()), width - 40.0);
 }
 
@@ -1133,6 +1304,113 @@ fn resize_handles(ui: &mut Ui, full: Rect) {
     }
 }
 
+impl App {
+    /// While a first-person video with N4N0's panels records the game's part of the screen on the desktop, this window keeps out
+    /// of it (`WDA_EXCLUDEFROMCAPTURE`): it is where the recording was started, not part of what the player sees in the game.
+    fn keep_out_of_screen_videos(&mut self) {
+        let want = self.hwnd != 0 && keeps_out_of_screen_videos(&self.ctl.view().video_rec);
+        if want == self.out_of_captures {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+            let hwnd = windows::Win32::Foundation::HWND(self.hwnd as *mut _);
+            // SAFETY: this process's own live window.
+            let _ = unsafe { SetWindowDisplayAffinity(hwnd, if want { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
+        }
+        self.out_of_captures = want;
+    }
+}
+
+/// Whether the window keeps out of captures for `video`: a first-person video with N4N0's panels, on the desktop, under way.
+pub(crate) fn keeps_out_of_screen_videos(video: &crate::state::VideoRecStatus) -> bool {
+    video.first_person
+        && video.with_menus
+        && !video.from_vr
+        && matches!(video.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording | crate::state::VideoRecState::Stopping)
+}
+
+/// Where a sidebar row's count goes (`row`, the label ending at `label_right`, the count's pill `wide`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum NavBadge {
+    /// At the row's right end, clear of the label.
+    End(Rect),
+    /// The label leaves no room: small, on the icon's top-right corner, the way apps count on an icon.
+    OnIcon,
+}
+
+/// At the row's right end, as before, when it clears the label; drawn over the label it was (Photos & captures' "105",
+/// batch 1214), so it moves in against the row's edge and, where even that would touch the label, onto the icon's corner:
+/// the page's name stays whole and the count still shows.
+pub(crate) fn nav_badge(label_right: f32, row: Rect, wide: f32) -> NavBadge {
+    // At the end as before; in against the edge; then a tighter pill (4 px less padding each side) a little closer.
+    [(12.0, wide, 6.0), (4.0, wide, 6.0), (4.0, (wide - 8.0).max(18.0), 4.0)]
+        .into_iter()
+        .find_map(|(inset, wide, gap)| {
+            let badge = Rect::from_min_size(pos2(row.right() - inset - wide, row.center().y - 10.0), vec2(wide, 20.0));
+            (badge.left() >= label_right + gap).then_some(NavBadge::End(badge))
+        })
+        .unwrap_or(NavBadge::OnIcon)
+}
+
+/// A count on a sidebar icon's top-right corner (`icon`, the 18 px glyph's centre), ringed in the sidebar's ground so it
+/// reads apart from the glyph.
+fn icon_count(ui: &Ui, p: &egui::Painter, icon: egui::Pos2, t: &Txt, fill: egui::Color32) {
+    let s = widgets::text_size(ui, t);
+    let wide = (s.x + 8.0).max(15.0);
+    // Its right end on the icon's (the label starts 12 px further on), so the pill never reaches the words.
+    let badge = Rect::from_min_size(pos2(icon.x + 9.0 - wide, icon.y - 17.0), vec2(wide, 15.0));
+    p.rect_filled(badge.expand(1.5), theme::radius(9.0), theme::ink_950());
+    p.rect_filled(badge, theme::radius(7.5), fill);
+    widgets::text(p, badge.center(), Align2::CENTER_CENTER, t);
+}
+
+#[cfg(test)]
+mod nav_badge_tests {
+    use super::*;
+
+    /// Batch 1214 item 16: the count beside "Photos & captures" was painted over the label's end (img 01, "105" over "captures").
+    /// The count never touches its label: at the row's end when there is room, in against the edge when that is enough, else on the icon.
+    #[test]
+    fn the_sidebar_count_never_lies_over_its_label() {
+        let row = Rect::from_min_size(pos2(16.0, 300.0), vec2(200.0, 44.0));
+        let NavBadge::End(roomy) = nav_badge(16.0 + 44.0 + 50.0, row, 36.0) else { panic!("a short label keeps its count at the end") };
+        assert_eq!(roomy.right(), row.right() - 12.0, "as before, where there was room");
+        // English "Photos & captures" ends about 162 px into the row: the old place (152..188) lay over it.
+        let label_right = 16.0 + 162.0;
+        if let NavBadge::End(b) = nav_badge(label_right, row, 36.0) {
+            assert!(b.left() >= label_right + 4.0 && b.right() <= row.right(), "{b:?}");
+        }
+        // As rendered: the label ends at 178 of a 16..215 row and "105" is 35 wide: the tighter pill fits after it.
+        let rendered = Rect::from_min_max(pos2(16.0, 300.0), pos2(215.0, 344.0));
+        let NavBadge::End(b) = nav_badge(178.0, rendered, 35.0) else { panic!("the tighter pill fits the English label") };
+        assert!(b.left() >= 182.0 && b.right() <= 211.0, "{b:?}");
+        assert_eq!(nav_badge(16.0 + 190.0, row, 36.0), NavBadge::OnIcon, "no room: on the icon rather than over the words");
+        for label_end in (40..200).step_by(3) {
+            if let NavBadge::End(b) = nav_badge(16.0 + label_end as f32, row, 30.0) {
+                assert!(b.left() >= 16.0 + label_end as f32 + 4.0, "{label_end}: {b:?}");
+            }
+        }
+    }
+}
+
+/// Native Win32 HWND for the desktop window (`0` on non-Windows or if unavailable).
+fn win32_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = cc.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                return h.hwnd.get();
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = cc;
+    0
+}
+
 /// Windows 11 rounds the corners of a frameless window only when asked.
 #[cfg(windows)]
 fn round_corners(cc: &eframe::CreationContext<'_>) {
@@ -1145,6 +1423,34 @@ fn round_corners(cc: &eframe::CreationContext<'_>) {
         let pref = DWMWCP_ROUND;
         unsafe {
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as *const _, std::mem::size_of_val(&pref) as u32);
+        }
+    }
+}
+
+/// The window's icons from the program's own (`assets/icon.ico`, resource 1), at the sizes Windows draws them: the one picture
+/// given at the window's creation is 256 pixels, which Windows shrinks to the taskbar's and Alt+Tab's sizes with its soft shadow
+/// and a blurred glyph; the ICO has each small size drawn for legibility (batch 1213).
+#[cfg(windows)]
+fn crisp_window_icons(cc: &eframe::CreationContext<'_>) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, WM_SETICON,
+    };
+    let hwnd = win32_hwnd(cc);
+    if hwnd == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd as *mut _);
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let side = GetSystemMetrics(metric);
+            // Resource 1: the application icon winresource embeds (`crates/build_resources.rs`).
+            if let Ok(icon) = LoadImageW(Some(module.into()), PCWSTR(1 as *const u16), IMAGE_ICON, side, side, LR_DEFAULTCOLOR) {
+                let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+            }
         }
     }
 }
@@ -1167,6 +1473,9 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
+        if let Some(why) = self.gpu_loss.as_ref().and_then(crate::gpu::Loss::lost) {
+            self.start_again_after_gpu_loss(why);
+        }
         self.let_go_of_unseen(ctx, std::time::Instant::now());
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         // A Mac's window that macOS called covered is not drawn (eframe skips it), and macOS does not always say when
@@ -1186,10 +1495,22 @@ impl eframe::App for App {
                 bring_to_front(ctx);
             } else if page == "projects" {
                 self.set_page(Page::Projects, anim::time(ctx));
+            } else if let Some(worn) = crate::backend::add_n4n0_asked(&page) {
+                // The camera's "Add N4N0 to my avatar" (batch 1209): Unity projects, its dialog that adds N4N0 open on the avatar worn.
+                self.set_page(Page::Projects, anim::time(ctx));
+                self.projects.ask_add_n4n0(ctx, worn);
+                bring_to_front(ctx);
             } else if page == "vrchat-account" {
                 // Previous instances' Connect VRChat in the menus around VRChat (REQUEST20 4): where Home's Sign in to VRChat leads.
                 self.open_settings("account.vrchat", anim::time(ctx));
                 bring_to_front(ctx);
+            } else if page == "restart" {
+                // The tray's Restart: here, where what it would interrupt can be asked.
+                let middle = ctx.content_rect().center();
+                self.restart_or_ask(ctx, Rect::from_center_size(middle, vec2(300.0, 200.0)));
+            } else if let Some(name) = page.strip_prefix("window:") {
+                // The page a restart comes back on (relaunch.rs).
+                self.go_named(name, anim::time(ctx));
             } else if let Some(target) = page.strip_prefix("settings:") {
                 // A setting of the window's Settings, by its registry id or its sub-tab's (REQUEST21 2).
                 self.open_settings(target, anim::time(ctx));
@@ -1202,11 +1523,22 @@ impl eframe::App for App {
                     self.sessions.gallery_mut().open_share_to(ctx, entry);
                     bring_to_front(ctx);
                 }
+            } else if let Some(user_id) = page.strip_prefix("social-user:") {
+                // "Open in Social" from a "Want to play with you" card: open the Social tab on that friend.
+                self.set_page(Page::Social, anim::time(ctx));
+                self.social.pick(pages::social::Conv::Person(user_id.to_string()));
+                bring_to_front(ctx);
             } else if let Some(name) = crate::controller::assistant::window_page(&page) {
                 // N4N0's assistant opened one of the window's pages (REQUEST20 6).
                 if self.go_named(name, anim::time(ctx)) {
                     bring_to_front(ctx);
                 }
+            } else if let Some(file) = page.strip_prefix("media:") {
+                // A video pressed in the overlay's Media page (batch 1213): it plays in Photos & captures' own player.
+                let now = anim::time(ctx);
+                self.set_page(Page::Sessions, now);
+                self.sessions.gallery_mut().ask_picture(std::path::Path::new(file), crate::pages::gallery::PictureAsk::Open, now);
+                bring_to_front(ctx);
             } else if let Some(dir) = page.strip_prefix("session:") {
                 // Asked from a capture turning on a sheet: it opens here, in the app's own 3D viewer.
                 self.set_page(Page::Sessions, anim::time(ctx));
@@ -1215,29 +1547,61 @@ impl eframe::App for App {
             }
         }
         self.ctl.set_background(!focused && (game_in_front || self.ctl.view().vrchat.runs_here()));
-        // Minimized, no frame is drawn and only this runs: what the pages watch on their threads stops until the window
+        if let Some(gate) = self.ctl.window_gate() {
+            gate.set_shows_resources(self.page == Page::Settings && self.settings.shows_resources());
+        }
+        // Minimized or occluded, no frame is drawn and only this runs: what the pages watch on their threads stops until the window
         // shows again (the microphones Settings listens to, Unity's editors, the folders).
         #[cfg(target_os = "macos")]
         let shown = self.cover.visible().filter(|_| self.windowed);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let shown = self.windowed.then(|| {
+            let unoccluded = self.ctl.window_gate().is_none_or(|g| g.visibility() == crate::win_cover::Visibility::Visible);
+            unoccluded && ctx.input(|i| i.viewport().visible()) != Some(false)
+        });
+        #[cfg(not(any(windows, target_os = "macos")))]
         let shown = None;
+        let window_shown = shown.unwrap_or_else(|| ctx.input(|i| i.viewport().visible()) != Some(false));
+        crate::win_cover::set_shown(ctx, window_shown);
+        // The instant studio's player costs nothing while VRChat is played or the window is away (studio_player.rs).
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        crate::studio_player::conditions(crate::studio_player::Conditions {
+            window_shown: window_shown && !minimized,
+            vrchat_busy: self.ctl.view().vrchat.runs_here() && !focused,
+        });
         pages::watch::follow_window_as(ctx, shown);
         self.follow_rest(ctx);
         if self.ctl.should_close() {
+            self.closing_by_service = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        // A close the person asked for (the title bar's X, Alt+F4, the taskbar) waits while the thumbnail studio has
+        // something unsaved or being saved: the studio is shown, pointing at its Save and Discard (ST04).
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing_by_service && self.studio_keeps_window(ctx) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         self.drain_notices(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let start = std::time::Instant::now();
+        self.keep_out_of_screen_videos();
         self.draw(ui);
         orbiters_ui::autoscroll::paint(ui.ctx());
+        let now = std::time::Instant::now();
+        self.live_meter.turn(now.saturating_duration_since(start));
+        let ctl = &self.ctl;
+        if let Some(turns) = self.live_meter.take("window", now, || ctl.view().footprint.live) {
+            ctl.perf_live(turns);
+        }
     }
 
     /// A drag out of the window asked for in the last frame (Photos & captures' cards) runs here, once that frame is on
     /// screen: Windows' drag loop is modal (`drag_out`).
     /// Then the mouse wheel's button scrolls what is under it, as in browsers (`orbiters_ui::autoscroll`).
+    /// A developer's input feed, when set, joins the frame's input first (`dev_input`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::dev_input::raw_input(ctx, raw_input);
         crate::drag_out::run_pending(ctx, raw_input);
         orbiters_ui::autoscroll::raw_input(ctx, raw_input);
     }

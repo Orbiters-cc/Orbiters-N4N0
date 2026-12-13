@@ -49,7 +49,7 @@ pub fn source_of(entry: &crate::controller::shares::Entry, development: bool) ->
     use crate::controller::shares::Local;
     match &entry.local {
         Some(Local::Picture(path)) => Some(Source::with_layers(path.clone(), entry.layers().iter().map(|l| (l.name.clone(), l.path.clone())))),
-        Some(Local::Session(_)) => None,
+        Some(Local::Session(_) | Local::Video { .. }) => None,
         None => {
             if is_capture(entry) {
                 return None;
@@ -85,7 +85,7 @@ pub fn can_edit(entry: &crate::controller::shares::Entry, development: bool) -> 
     use crate::controller::shares::Local;
     match &entry.local {
         Some(Local::Picture(_)) => true,
-        Some(Local::Session(_)) => false,
+        Some(Local::Session(_) | Local::Video { .. }) => false,
         None => !is_capture(entry) && super::gallery_select::remote(entry, development).is_some(),
     }
 }

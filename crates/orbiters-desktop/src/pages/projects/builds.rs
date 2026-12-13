@@ -274,7 +274,9 @@ fn build(project: &Path, scene: &SceneInfo, cancel: &Arc<AtomicBool>) -> Result<
     let result = scene::build_scene(project, scene, &limits);
     match &result {
         Ok(e) => log_info!("project preview built: {} in {:.1} s ({:.1} MB)", scene.rel, start.elapsed().as_secs_f64(), e.size as f64 / 1e6),
-        Err(why) => log_warn!("project preview of {} not built in {:.1} s: {why}", scene.rel, start.elapsed().as_secs_f64(), why = why),
+        // A scene of the person's own project that has no preview is said on its card; the log keeps nothing of why (its
+        // words name the project's files), so a warning report of it tells nobody anything (production, 2026-12-02).
+        Err(why) => log_info!("project preview of {} not built in {:.1} s: {why}", scene.rel, start.elapsed().as_secs_f64(), why = why),
     }
     result
 }

@@ -60,11 +60,21 @@ mod worlds_overlay;
 mod quiet_prompt;
 mod chat_bar;
 mod settings_r21;
-mod appearance;
+pub(crate) mod appearance;
 mod avatar_gun;
+mod usage_live;
 mod public_avatars;
 mod social;
 mod photos_capture;
+mod ui_window;
+mod overlay_look;
+mod b1213_window;
+mod b1214_db;
+mod b1214_fpv;
+mod b1214_events;
+mod b1214_clean;
+mod b1214_studio;
+mod b1214_updates;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -225,7 +235,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 orbiters_ui::fonts::prefer_language(language.tag());
             }
             // Any scene in a look of Settings, Appearance.
-            "--appearance" => settings.appearance = it.next().and_then(|l| appearance::parse(l)).context("--appearance <palette>[:<font>[:<background>]]")?,
+            "--appearance" => settings.appearance = it.next().and_then(|l| crate::appearance::parse(l)).context("--appearance <palette>[:<font>[:<background>[:<its colours>]]]")?,
             "--text-report" => {
                 text_report = Some(TextReport(PathBuf::from(it.next().context("--text-report <file>")?)));
                 orbiters_ui::text_audit::turn_on();
@@ -235,7 +245,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     let _text_report = text_report;
     settings.consent_acknowledged = true;
-    crate::appearance::follow(&settings, || {});
+    // A scene's picture never depends on when a thread finished: a sheet's ground is made before it is painted on.
+    crate::overlay::orbit::ground::make_at_once(true);
+    crate::overlay::orbit::ground::follow_settings(&settings);
     crate::overlay::orbit::panels::set_style(&crate::appearance::orbit(&settings));
     std::fs::create_dir_all(&out)?;
     if only.as_deref() == Some("e2e") {
@@ -315,8 +327,20 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("orbit-r15") {
         return orbit::r15_shots(&out);
     }
+    if only.as_deref() == Some("orbit-camera-b1206") {
+        return orbit::b1206_camera_shots(&out);
+    }
     if only.as_deref() == Some("orbit-camera") {
         return orbit::camera_shots(&out);
+    }
+    if only.as_deref() == Some("orbit-camera-b1209") {
+        return orbit::b1209_kit_shots(&out);
+    }
+    if only.as_deref() == Some("b1213-social-media") {
+        return orbit::b1213_social_media_shots(&out);
+    }
+    if only.as_deref() == Some("b1211-social") {
+        return orbit::b1211_social_shots(&out);
     }
     if only.as_deref() == Some("r18-share") {
         return orbit::r18_share_shots(&out);
@@ -324,6 +348,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Request20: the world notice made discreet, before and after.
     if only.as_deref() == Some("quiet-prompt") {
         return quiet_prompt::shots(&out);
+    }
+    // Batch 1203: the corner cards over desktop VRChat with a menu open, and their keys' caps.
+    #[cfg(windows)]
+    if only.as_deref() == Some("notice-desk") {
+        return quiet_prompt::notice_desk_shots(&out);
     }
     if only.as_deref() == Some("explorer") {
         return orbit::explorer_shots(&out);
@@ -359,8 +388,64 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1201-c") {
         return orbit::b1201c_shots(&out);
     }
+    if only.as_deref() == Some("b1201-c5") {
+        return orbit::b1201c5_shots(&out);
+    }
+    if only.as_deref() == Some("b1214-clean") {
+        return orbit::b1214_clean_shots(&out);
+    }
+    if only.as_deref() == Some("b1213-translate") {
+        return orbit::b1213_footprint_shots(&out);
+    }
+    // Batch 1202: All tools, the fused Social screen, the quick menu's row, Settings' FPS booster (made-up people only).
+    if only.as_deref() == Some("b1202-overlay") {
+        return orbit::b1202_overlay_shots(&out);
+    }
+    // Batch 1202 round 5: Social's search over the friends, the window's sections, the whole list scrolling (made-up people only).
+    if only.as_deref() == Some("b1202-r5") {
+        return orbit::b1202_r5_shots(&out);
+    }
+    // Batch 1202 round 3: the standalone menu in front of the person, at three page sizes.
+    if only.as_deref() == Some("b1202-r3") {
+        return orbit::b1202_r3_shots(&out);
+    }
+    // Batch 1205: All tools' pills floating over the page in a headset, in every language and at 100 % and 60 % (made-up people only).
+    if only.as_deref() == Some("b1205") {
+        return orbit::b1205_shots(&out);
+    }
+    // Batch 1206: the favorite lists' chooser on Instances, the status and usage pills over every page (made-up worlds and people).
+    if only.as_deref() == Some("b1206-nav") {
+        return orbit::b1206_nav_shots(&out);
+    }
+    // Batch 1210: quick video recording tiles, framing guide picker, and every guide over VRChat's camera viewfinder.
+    if only.as_deref() == Some("b1210-video") {
+        return orbit::b1210_video_shots(&out);
+    }
     if only.as_deref() == Some("worlds-overlay") {
         return worlds_overlay::shots(&out);
+    }
+    if only.as_deref() == Some("b1210-overlay-input") {
+        return orbit::b1210_overlay_input_shots(&out);
+    }
+    if only.as_deref() == Some("b1210-avatar-state") {
+        return orbit::b1210_avatar_state_shots(&out);
+    }
+    if only.as_deref() == Some("b1210-window-review") {
+        return orbit::b1210_window_review_shots(&out);
+    }
+    if only.as_deref() == Some("b1212-ui-overlay") {
+        return orbit::b1212_ui_overlay_shots(&out);
+    }
+    // Batch 1213: the overlay's Settings in two columns, and its looks.
+    if only.as_deref() == Some("overlay-look") {
+        return overlay_look::shots(&out);
+    }
+    if only.as_deref() == Some("b1214-fpv-overlay") {
+        return orbit::b1214_fpv_overlay_shots(&out);
+    }
+    // Batch 1213: the wheel's Show along its top, the wheel's and the Quick Menu's Hide on their own, tiles' own colours whatever the accent.
+    if only.as_deref() == Some("b1213-tools") {
+        return orbit::b1213_tools_shots(&out);
     }
 
     let sessions = controller::list_sessions(&settings.sessions_dir);
@@ -415,7 +500,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     toolkit_project.n4n0.avatar_id = Some("avtr_00000000-0000-4000-8000-000000000001".into());
     let mut toolkit_elsewhere = idle_after.clone();
     toolkit_elsewhere.n4n0.avatar_id = Some("avtr_4f3b5bc4-0000-4000-8000-000000000000".into());
-    // Several VRChats on this computer (controller/vrchats.rs): one; his own beside the world tour's; the tour's chosen; his
+    // Several VRChats on this computer (controller/vrchats.rs): one; his own beside an agent's; the agent's chosen; his
     // chosen with its camera closed.
     let vrchats = |target: u32, chosen: bool, own_camera: bool, tour: crate::state::VrchatDriverShown| {
         use crate::state::{VrchatDriverShown, VrchatRunShown};
@@ -597,11 +682,126 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         s
     };
 
+    // b1203: the VRChat account played here, not linked yet (made-up names and ids).
+    let vrchat_link = |session: bool, popup: bool, accounts: Vec<crate::parts::vrchat_link::Linked>| {
+        let mut s = home.clone();
+        s.vrchat_link = crate::parts::vrchat_link::Status {
+            read: true,
+            open: true,
+            max: 5,
+            accounts,
+            offer: Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a2".into(), display_name: "Nova Alt".into(), session, popup }),
+            session_offer: None,
+            session: session.then(|| "usr_00000000-0000-4000-8000-0000000000a2".into()),
+            busy: None,
+            said: None,
+            about: None,
+            unread: None,
+        };
+        s
+    };
+    let linked = |id: &str, name: &str, how: &str, primary: bool| crate::parts::vrchat_link::Linked { vrchat_id: id.into(), display_name: name.into(), how: how.into(), proven: how != "claimed", primary, ..Default::default() };
+    let mut links_settings = with_account(&idle, crate::state::AccountState::SignedIn { username: "Desktop Tester".into() }, None);
+    links_settings.vrchat_link = crate::parts::vrchat_link::Status {
+        read: true,
+        open: true,
+        max: 5,
+        accounts: vec![linked("usr_00000000-0000-4000-8000-0000000000a1", "Nova", "session", true), linked("usr_00000000-0000-4000-8000-0000000000a2", "Nova Alt", "claimed", false), linked("usr_00000000-0000-4000-8000-0000000000a3", "Nova Quest", "code", false)],
+        offer: None,
+        session_offer: None,
+        session: Some("usr_00000000-0000-4000-8000-0000000000a2".into()),
+        busy: None,
+        said: Some(crate::parts::vrchat_link::Said::Linked { name: "Nova Alt".into(), proven: false }),
+        about: None,
+        unread: None,
+    };
+    // b1203 r3: after Yes, the account was linked to another Orbiters account: "Report a problem with this link" on Home.
+    let mut link_elsewhere = vrchat_link(false, false, vec![]);
+    link_elsewhere.vrchat_link.offer = None;
+    link_elsewhere.vrchat_link.said = Some(crate::parts::vrchat_link::Said::Elsewhere { name: "Nova Alt".into() });
+    link_elsewhere.vrchat_link.about = Some("usr_00000000-0000-4000-8000-0000000000a2".into());
+    // The app's VRChat session is an account not linked, and not the one played: Settings' explicit Link (review L10).
+    let mut links_session = links_settings.clone();
+    links_session.vrchat_link.accounts.truncate(1);
+    links_session.vrchat_link.said = None;
+    links_session.vrchat_link.session = Some("usr_00000000-0000-4000-8000-0000000000a4".into());
+    links_session.vrchat_link.session_offer = Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a4".into(), display_name: "Nova Studio".into(), session: true, popup: false });
     let mut scenarios = vec![
         Scenario {
             name: "home",
             page: Page::Home,
             snapshot: home.clone(),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        // b1203 (after the first scene: later scenes start from `scenarios[0]`'s snapshot, which must stay the plain Home).
+        Scenario {
+            name: "home-vrchat-link",
+            page: Page::Home,
+            snapshot: vrchat_link(false, true, vec![]),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "home-vrchat-link-section",
+            page: Page::Home,
+            snapshot: vrchat_link(true, false, vec![linked("usr_00000000-0000-4000-8000-0000000000a1", "Nova", "session", true)]),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-vrchat-links",
+            page: Page::Settings,
+            snapshot: links_settings.clone(),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "home-vrchat-link-report",
+            page: Page::Home,
+            snapshot: link_elsewhere,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-vrchat-links-session",
+            page: Page::Settings,
+            snapshot: links_session,
             frames: 90,
             splash: false,
             open_detail: false,
@@ -905,7 +1105,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 let mut s = home.clone();
                 s.settings.development = true;
                 s.update.enabled = true;
-                s.update.state = crate::state::UpdateState::Ready { version: "0.3.2-dev.2".into(), notes: "Development build 0.3.2-dev.2".into() };
+                s.update.state = crate::state::UpdateState::Ready { version: "0.3.2-dev.2".into(), notes: "Development build 0.3.2-dev.2".into(), older: false };
                 s
             },
             frames: 90,
@@ -1323,6 +1523,41 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: None,
         },
+        // Batch 1201 C round 8: the notification sounds' card (the boop's switch off, the volume lowered).
+        Scenario {
+            name: "settings-sounds-c8",
+            page: Page::Settings,
+            snapshot: {
+                let mut s = n4n0_busy.clone();
+                s.settings.sounds.boop = false;
+                s.settings.sounds.volume = 0.6;
+                s
+            },
+            frames: 120,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        // Batch 1201 C round 5: the Footprint card with the graphics card and the whole computer (made-up figures; the voice worker holding its models).
+        Scenario {
+            name: "n4n0-footprint-c5",
+            page: Page::Settings,
+            snapshot: footprint_c5(&n4n0_busy),
+            frames: 120,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
         // N4N0's menu settings: its keyboard and look.
         Scenario {
             name: "n4n0-menu-settings",
@@ -1723,6 +1958,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                     waited_s: None,
                     // The advice a too small model gets.
                     small_model: Some("qwen3.5-2b".into()),
+                    // Which way translations follow the world (batch 1130 M round 11).
+                    world: crate::state::WorldFollow::Eyes,
+                    recording_s: None,
+                    ..Default::default()
                 });
                 s
             },
@@ -1731,7 +1970,74 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 760.0,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-translate-loading",
+            page: Page::Settings,
+            // Batch 1203: the built-in translator's model loading, the screen read meanwhile. Sample figures.
+            snapshot: {
+                let mut s = idle.clone();
+                s.steamvr.running = true;
+                s.settings.translate.enabled = true;
+                s.translate.set(crate::state::TranslateStatus { state: crate::state::TranslateState::LoadingTranslator, state_s: 2, looks: 1, model: Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: crate::state::ModelHeld::Loading }), ..Default::default() });
+                *s.n4n0.resources = vec![crate::state::ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: 690.0, cpu_percent: 160.0, part: true, gpu_percent: Some(3.0), ..Default::default() }];
+                s
+            },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-translate-model",
+            page: Page::Settings,
+            // Batch 1203: on and translating with the built-in model, its memory and shares measured. Sample figures.
+            snapshot: {
+                let mut s = idle.clone();
+                s.steamvr.running = true;
+                s.settings.translate.enabled = true;
+                s.translate.set(crate::state::TranslateStatus { state: crate::state::TranslateState::Translating(2), shown: 3, lines: 5, looks: 12, first_line: Some("Bienvenue au club".into()), model: Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: crate::state::ModelHeld::InMemory }), ..Default::default() });
+                *s.n4n0.resources = vec![crate::state::ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: 1174.0, cpu_percent: 96.0, part: true, gpu_percent: Some(3.0), ..Default::default() }];
+                s
+            },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-translate-stopped",
+            page: Page::Settings,
+            // Batch 1203: turned off, the model let go and its memory back to the system. Sample figures.
+            snapshot: {
+                let mut s = idle.clone();
+                s.steamvr.running = true;
+                s.settings.translate.enabled = true;
+                s.settings.translate.enabled = false;
+                s.translate.set(crate::state::TranslateStatus { model: Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: crate::state::ModelHeld::Released }), ..Default::default() });
+                *s.n4n0.resources = vec![crate::state::ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: 224.0, cpu_percent: 1.0, part: true, gpu_percent: Some(3.0), ..Default::default() }];
+                s
+            },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
             world: None,
             home: None,
             library: None,
@@ -1781,7 +2087,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 760.0,
+            scroll: 0.0,
             world: None,
             home: None,
             library: None,
@@ -2116,6 +2422,21 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: None,
         },
+        // Batch 1202 round 2: VRC Search's part of a world's page, with worlds like it (invented answers).
+        Scenario {
+            name: "world-vrc-search",
+            page: Page::Worlds,
+            snapshot: signed_in.clone(),
+            frames: 170,
+            splash: false,
+            open_detail: true,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: Some(WorldShot { maps: Some(maps.clone()), ..Default::default() }),
+            home: None,
+            library: None,
+        },
         Scenario {
             name: "world-waiting",
             page: Page::Worlds,
@@ -2369,6 +2690,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-asset-update",
         "projects-asset-update-old",
         "projects-asset-updating",
+        "projects-asset-updating-lost",
+        "projects-asset-updating-working",
+        "projects-asset-updating-reached",
+        "projects-n4n0-on",
         "projects-packages-check",
         "projects-busy",
         "projects-search",
@@ -2416,6 +2741,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-avatars-mid",
         "projects-avatars-open",
         "projects-choice",
+        "projects-add-n4n0-worn",
+        "projects-add-n4n0-pick",
         "projects-ready",
         "projects-capture",
         "projects-crossfade",
@@ -2645,6 +2972,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         // Batch 1202: VRChat's calendar and VRC Search beside Orbiters' events.
         ("events-sources", 140),
         ("events-sources-cards", 140),
+        ("events-cover-light", 140),
+        ("events-cover-light-open", 150),
         ("events-sources-down", 140),
         ("events-signed-out", 140),
         ("events-open-vrchat", 150),
@@ -2695,6 +3024,31 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     avatar_gun::append(&mut scenarios);
     public_avatars::append(&mut scenarios);
     social::append(&mut scenarios);
+    // b1203: the linked accounts' card without a list: the first read under way, then why (a server without them, a
+    // refused credential, Orbiters' refusal, no answer: Try again).
+    let links_base = scenarios.iter().find(|s| s.name == "settings-vrchat-links").map(|s| s.snapshot.clone()).expect("settings-vrchat-links");
+    for (name, unread) in [
+        ("settings-vrchat-links-reading", None),
+        ("settings-vrchat-links-not-offered", Some(crate::parts::vrchat_link::Unread::NotOffered)),
+        ("settings-vrchat-links-refused", Some(crate::parts::vrchat_link::Unread::Refused { message: "Made-up refusal from the server.".into() })),
+        ("settings-vrchat-links-unreachable", Some(crate::parts::vrchat_link::Unread::Unreachable)),
+    ] {
+        let mut snapshot = links_base.clone();
+        snapshot.vrchat_link = crate::parts::vrchat_link::Status { read: false, open: true, unread, ..Default::default() };
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
+    // b1203: Settings › VRChat account when its form cannot be offered (it always shows now): not signed in to Orbiters,
+    // Orbiters said no, its answer not known yet. Home's card in the same states: launcher-vrchat-sign-in-* (launcher.rs).
+    let signed_in = scenarios.iter().find(|s| s.name == "settings").map(|s| s.snapshot.clone()).expect("settings");
+    for (name, account, refused) in [
+        ("settings-vrchat-orbiters-first", crate::state::AccountState::SignedOut, false),
+        ("settings-vrchat-not-open", signed_in.account.state.clone(), true),
+        ("settings-vrchat-checking", signed_in.account.state.clone(), false),
+    ] {
+        let mut snapshot = with_account(&signed_in, account, None);
+        (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
     // REQUEST20 4: Previous instances' Invite me answered: sent from the person's own VRChat account, the instance closed,
     // full, VRChat's pace, its session expired (Connect VRChat), and Orbiters' account unable without one (Connect VRChat).
     for name in INVITE_SHOTS {
@@ -2732,8 +3086,301 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         home: None,
         library: None,
     });
+    // "Restart N4N0" while a recording runs (batch 1203 B): what it would interrupt, asked.
+    scenarios.push(Scenario {
+        name: "restart-ask",
+        page: Page::Home,
+        snapshot: {
+            let mut s = scenarios[0].snapshot.clone();
+            s.capture.state = CaptureState::Recording;
+            s
+        },
+        frames: 120,
+        splash: false,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
+    // Settings, About: "Uninstall Orbiters - N4N0…" and its dialog (batch 1203 A).
+    for name in ["settings-uninstall", "settings-uninstall-dialog", "settings-uninstall-dialog-signed-in"] {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        if name.ends_with("signed-in") {
+            // Signed in to VRChat and one of My devices: both sign-outs are offered.
+            snapshot.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_00000000-0000-4000-8000-000000000000".into(), display_name: "Sample Me".into(), ..Default::default() });
+            snapshot.devices.state = crate::devices::State::Member;
+        }
+        scenarios.push(Scenario {
+            name,
+            page: Page::Settings,
+            snapshot,
+            frames: 170,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+    // Batch 1212: Settings, About, "Get every nightly" on an installed app of the nightly channel, off and on.
+    for (name, on) in [("settings-every-nightly", false), ("settings-every-nightly-on", true)] {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        snapshot.update.enabled = true;
+        snapshot.update.channel = orbiters_update::channels::NIGHTLY.into();
+        snapshot.update.chosen = true;
+        snapshot.settings.every_nightly = on;
+        scenarios.push(Scenario {
+            name,
+            page: Page::Settings,
+            snapshot,
+            frames: 170,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+    // Batch 1208: the Footprint card's switches and the Live card's graphs.
+    usage_live::append(&mut scenarios);
+    // Batch 1210: Avatar state renamed section, detected locomotion system, and "Keep my pose when I change avatar".
+    {
+        let mut with_loco = home.clone();
+        with_loco.settings.n4n0.set_keep_pose(true);
+        scenarios.push(Scenario {
+            name: "avatar-state-locomotion",
+            page: Page::Home,
+            snapshot: with_loco,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::States, samples: true }),
+            library: None,
+        });
+        let mut without_loco = home.clone();
+        without_loco.n4n0.states.locomotion = None;
+        without_loco.settings.n4n0.set_keep_pose(false);
+        scenarios.push(Scenario {
+            name: "avatar-state-no-locomotion",
+            page: Page::Home,
+            snapshot: without_loco,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::States, samples: true }),
+            library: None,
+        });
+    }
+    // Batch 1210: Video recording settings card under Capture & storage (showing Source FPS choice).
+    scenarios.push(Scenario {
+        name: "settings-video",
+        page: Page::Settings,
+        snapshot: {
+            let mut s = scenarios[0].snapshot.clone();
+            s.settings.video.fps = orbiters_core::video::VideoFps::Source;
+            s.settings.video.framing = orbiters_core::video::FramingGuide::Ratio9x16;
+            s.settings.video.crop_to_guide = true;
+            s
+        },
+        frames: 120,
+        splash: false,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
+    // Batch 1210: In-app video viewer and Trim & crop editor over Photos & captures.
+    for name in ["gallery-video-viewer", "gallery-video-viewer-edit"] {
+        scenarios.push(Scenario {
+            name,
+            page: Page::Sessions,
+            snapshot: scenarios[0].snapshot.clone(),
+            frames: 95,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+    // Batch 1210: Avatar state desktop empty state and saved states with "Keep sitting / laying state across avatar switch".
+    {
+        let mut empty = home.clone();
+        empty.settings.n4n0.set_keep_pose(true);
+        empty.n4n0.states.states.clear();
+        empty.n4n0.states.avatars = vec![crate::state::AvatarView {
+            id: "avtr_sample_fox".into(),
+            name: Some("FoxGirl".into()),
+            worn: true,
+            states: vec![],
+        }];
+        empty.n4n0.states.avatar_id = Some("avtr_sample_fox".into());
+        empty.n4n0.states.avatar_name = Some("FoxGirl".into());
+        empty.n4n0.states.locomotion = Some(crate::state::LocomotionView {
+            system_id: "gogoloco_1_8_6".into(),
+            system_name: "GoGo Loco 1.8.6".into(),
+            unwritable: vec![],
+            has_float: true,
+            secondary_systems: vec![],
+        });
+        scenarios.push(Scenario {
+            name: "avatar-state-empty",
+            page: Page::Home,
+            snapshot: empty,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::States, samples: false }),
+            library: None,
+        });
+        let mut saved = home.clone();
+        saved.settings.n4n0.set_keep_pose(true);
+        saved.n4n0.states.locomotion = Some(crate::state::LocomotionView {
+            system_id: "gogoloco_1_8_6".into(),
+            system_name: "GoGo Loco 1.8.6".into(),
+            unwritable: vec![],
+            has_float: true,
+            secondary_systems: vec![],
+        });
+        let saved_for_settings = saved.clone();
+        scenarios.push(Scenario {
+            name: "avatar-state-saved",
+            page: Page::Home,
+            snapshot: saved,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::States, samples: true }),
+            library: None,
+        });
+        // Batch 1211: Settings' "Pose across avatars" card, the same switch and line as the Avatar state sheet.
+        let mut settings_pose = saved_for_settings.clone();
+        settings_pose.settings.n4n0.set_keep_pose(true);
+        scenarios.push(Scenario {
+            name: "settings-pose-carry",
+            page: Page::Settings,
+            snapshot: settings_pose,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+    // Batch 1210: Settings › Overlay & VR › Around VRChat's menus with per-hand ring switches.
+    {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        snapshot.settings.orbit.wheel = true;
+        snapshot.settings.orbit.wheel_left = true;
+        snapshot.settings.orbit.wheel_right = true;
+        scenarios.push(Scenario {
+            name: "settings-vr-rings",
+            page: Page::Settings,
+            snapshot,
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+    // Batch 1211: Settings' Translation card on the desktop, with its Follow mouse turns switch (off, as it starts).
+    {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        snapshot.settings.translate.enabled = true;
+        snapshot.settings.translate.window_on = true;
+        snapshot.translate.set(crate::state::TranslateStatus { state: crate::state::TranslateState::Looking, shown: 3, lines: 5, look_ms: Some(214), ..Default::default() });
+        scenarios.push(Scenario {
+            name: "settings-follow-mouse",
+            page: Page::Settings,
+            snapshot,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
+    // Batch 1212: title bar Free space shortcut & popup, narrow title bar, video tiles/modal, Instance popup with pictures.
+    ui_window::append(&mut scenarios);
+    // Batch 1213: the quieter Free space shortcut, the project cards' Update, the studio's Save / Discard.
+    b1213_window::append(&mut scenarios);
+    b1214_db::append(&mut scenarios);
+    b1214_fpv::append(&mut scenarios);
+    // Batch 1214 items 18-19: Create event from Events and from a group's page.
+    b1214_events::append(&mut scenarios);
+    // Batch 1214: Quick clean's live amount while VRChat runs, its progress bar.
+    b1214_clean::append(&mut scenarios);
+    // Batch 1214: the thumbnail studio kept open after a save that kept part of it.
+    b1214_studio::append(&mut scenarios);
+    // Batch 1214, review UP-13: Settings' Updates row after an incomplete look, and after a complete one.
+    b1214_updates::append(&mut scenarios);
+    // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
+    if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
+        for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
+            let mut snapshot = base.clone();
+            snapshot.n4n0.synced_bits = Some(bits);
+            scenarios.push(Scenario {
+                name,
+                page: Page::Settings,
+                snapshot,
+                frames: 90,
+                splash: false,
+                open_detail: false,
+                toasts: vec![],
+                pointer: None,
+                scroll: 0.0,
+                world: None,
+                home: None,
+                library: None,
+            });
+        }
+    }
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -2785,6 +3432,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         }
         vrchat_kept::prepare(&mut sc);
         let mut size = vec2(width, height);
+        if sc.name == "title-free-space-narrow" {
+            size.x = 760.0;
+        }
         if layers.is_some() {
             // The narrow windows' scenes, in one.
             match sc.name {
@@ -2820,7 +3470,7 @@ fn stage_events(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         }
         let open_at = match sc.name {
             "events-open-mid" => Some(sc.frames - 6),
-            n if n.starts_with("events-open")
+            n if n.starts_with("events-open") || n == "events-cover-light-open"
                 || n.starts_with("events-invite")
                 || n == "events-loading"
                 || n == "events-close-mid"
@@ -2851,6 +3501,7 @@ fn stage_events(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
             };
             let n = match sc.name {
                 "events-open-card" | "events-open-merged" => 1,
+                "events-cover-light-open" => 0,
                 "events-open-vrchat" => app.events_mut().index_of("vrchat-cal_s4").unwrap_or(0),
                 _ => 0,
             };
@@ -2960,12 +3611,50 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         if f == 0 {
             app.set_page(sc.page, t);
+            // Round 5: the Footprint card, in Settings' N4N0 group.
+            if sc.name == "n4n0-footprint-c5" {
+                app.open_settings("n4n0.footprint", t);
+            }
+            // Translation's card, in Settings' Language & translation (its On button and memory line, batch 1203).
+            if sc.name.starts_with("settings-translate") {
+                app.open_settings("translate.on", t);
+            }
+            // Batch 1201 C round 8: Settings' Sounds card.
+            if sc.name == "settings-sounds-c8" {
+                app.open_settings("voice.sounds", t);
+            }
+            // Batch 1211: the Translation card's Follow mouse turns switch.
+            if sc.name == "settings-follow-mouse" {
+                app.open_settings("translate.mouse", t);
+            }
+            // Batch 1214: Settings' N4N0 card, its synced parameter bits line under Show N4N0.
+            if sc.name.starts_with("n4n0-synced-bits") {
+                app.open_settings("n4n0.show-bot", t);
+            }
+            // Batch 1211: Settings' "Pose across avatars" card.
+            if sc.name == "settings-pose-carry" {
+                app.open_settings("n4n0.keep-pose", t);
+            }
+            // Batch 1210: Settings' Video recording card.
+            if sc.name == "settings-video" {
+                app.open_settings("capture.video-folder", t);
+            }
+            // Batch 1214: the Video recording card's 1st person switches.
+            if sc.name == "settings-fpv" {
+                app.open_settings("capture.video-overlay-record", t);
+            }
+            if sc.name == "settings-vr-rings" {
+                app.open_settings("vr.wheel-left", t);
+            }
             // The Capture tab's scenes: Photos & captures, its capture element open where the tab showed it (REQUEST21 5).
             if let Some(part) = capture_part(sc.name) {
                 app.open_capture(part, t);
             }
             if sc.page == Page::Settings {
                 staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t);
+            }
+            if sc.name.starts_with("usage-live") {
+                usage_live::stage(&ctx, &mut app, sc.name);
             }
             if sc.name.starts_with("avatar-gun") {
                 avatar_gun::stage(&ctx, &mut app, sc.name);
@@ -2984,8 +3673,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
-        social::stage(&mut app, sc.name, f);
+        social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        b1214_events::stage(&mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.
@@ -3038,6 +3728,34 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             release = Some(p);
             release_button = egui::PointerButton::Secondary;
         }
+        // Restart asked while something runs: the dialog grows from the close button.
+        if sc.name == "restart-ask" && f == 60 {
+            let close = Rect::from_min_size(pos2(size.x - 4.0 - 44.0, 4.0), vec2(44.0, 32.0));
+            app.restart_or_ask(&ctx, close);
+        }
+        // Settings opened on About's Uninstall row (batch 1203 A); in the second, its button pressed where it was drawn.
+        if sc.name.starts_with("settings-uninstall") && f == 10 {
+            app.open_settings("app.uninstall", t);
+        }
+        if sc.name.starts_with("b1214-updates-") && f == 10 {
+            app.open_settings("app.updates", t);
+        }
+        if sc.name.starts_with("settings-every-nightly") && f == 10 {
+            app.open_settings("app.every_nightly", t);
+        }
+        if sc.name.starts_with("settings-uninstall-dialog") {
+            if f == 0 {
+                widgets::watch_controls();
+            }
+            if f == 120 {
+                if let Some((r, _)) = widgets::control(&ctx, "Uninstall…") {
+                    let p = r.center();
+                    input.events.push(Event::PointerMoved(p));
+                    input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+                    release = Some(p);
+                }
+            }
+        }
         // A Visited worlds card's right-click menu.
         if sc.name == "world-card-menu" && f == 70 {
             if let Some(r) = app.worlds_mut().first_card() {
@@ -3055,6 +3773,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if sc.page == Page::Sessions && (f == 0 || f == 45) {
             app.sessions_mut().stage_gallery(&ctx, sc.name);
         }
+        ui_window::stage_app(&ctx, sc.name, f);
+        b1214_clean::stage_app(&ctx, sc.name, f);
         // A card growing into its window (a twelfth of a second in, or settled), the window landing back on its card,
         // the requests window growing out of its button.
         if sc.page == Page::Sessions {
@@ -3081,6 +3801,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 "gallery-window-menu" | "gallery-window-copied" if f == 70 => gallery.open_card(&ctx, 0),
                 "gallery-window-menu" if f == 110 => gallery.stage_window_menu(&ctx),
                 "gallery-window-copied" if f == 110 => gallery.stage_window_copied(&ctx),
+                "gallery-video-viewer" if f == 70 => gallery.stage_video_viewer(&ctx, false, orbiters_core::video::FramingGuide::None),
+                "gallery-video-viewer-edit" if f == 70 => gallery.stage_video_viewer(&ctx, true, orbiters_core::video::FramingGuide::Ratio9x16),
                 _ => {}
             }
             // The layouts and a multi-layer picture, on made-up pictures.
@@ -3097,6 +3819,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             gallery_assets::stage(&ctx, gallery, sc.name, f, &sc.snapshot.settings.sessions_dir);
             gallery_talk::stage(&ctx, gallery, sc.name, f);
+            ui_window::stage_gallery(&ctx, gallery, sc.name, f);
         }
         // The photo editor over a picture window, its preview made before each frame.
         if sc.name.starts_with("editor-") {
@@ -3209,6 +3932,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                     app.worlds_mut().open_world(&ctx, &w.id, Rect::from_min_size(pos2(264.0, 152.0), vec2(300.0, 169.0)));
                 }
             }
+            if sc.name == "world-vrc-search" && f == 60 {
+                app.worlds_mut().stage_vrc_search(&ctx);
+            }
             if f == 110 {
                 if ws.select > 0 {
                     // After the two counted as shared.
@@ -3252,6 +3978,17 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         missing.extend(orbiters_ui::front::missing(&ctx).into_iter().map(|layer| format!("{} (frame {f}): {}", sc.name, layer.short_debug_format()))); // i18n: not shown
         if f + 1 == sc.frames {
             println!("scene {}: the foreground is held: {}", sc.name, orbiters_ui::front::held(&ctx)); // i18n: not shown
+            // Batch 1201 D round 4 (owner: a modal "scrolls the elements behind instead"): with a layer holding the
+            // foreground, the wheel anywhere in the window goes to it or to what floats over it, never to the page.
+            if let Some(holder) = orbiters_ui::front::holder(&ctx) {
+                let screen = ctx.content_rect();
+                let grid = (0..16).flat_map(|i| (0..10).map(move |j| egui::pos2(screen.left() + (i as f32 + 0.5) * screen.width() / 16.0, screen.top() + (j as f32 + 0.5) * screen.height() / 10.0)));
+                let leaks: Vec<egui::Pos2> = grid.filter(|p| ctx.layer_id_at(*p).is_none_or(|l| l.order < holder.order)).collect();
+                match leaks.first() {
+                    Some(p) => println!("scene {}: the wheel at {p:?} goes under {} to the page", sc.name, holder.short_debug_format()), // i18n: not shown
+                    None => println!("scene {}: the wheel stays over {}", sc.name, holder.short_debug_format()), // i18n: not shown
+                }
+            }
         }
         if let Some(image) = image {
             if f + run.sequence >= total {
@@ -3874,6 +4611,25 @@ impl StandInVrchat {
 }
 
 /// N4N0 on an avatar with its prop and menu, a conversation under way, saved videos and the speech models installed.
+/// Round 5's footprint: Orbiters' processes with the graphics card, the voice worker holding its speech models, the whole computer.
+fn footprint_c5(base: &Snapshot) -> Snapshot {
+    use orbiters_n4n0::status::ProcessUsage;
+    let mut s = base.clone();
+    let row = |name: &str, role: &str, part: bool, memory: f32, cpu: f32, gpu: f32, vram: f32| ProcessUsage { name: name.into(), cpu_percent: cpu, memory_mb: memory, part, role: role.into(), gpu_percent: Some(gpu), gpu_mb: Some(vram), gpu_shared_mb: Some(vram / 4.0) };
+    *s.n4n0.resources = vec![
+        row("Orbiters - N4N0", "orbiters", false, 2140.0, 6.4, 4.0, 310.0),
+        row(orbiters_i18n::tr("Window"), "window", true, 182.0, 2.1, 2.0, 120.0),
+        row(orbiters_i18n::tr("Background service"), "", true, 64.0, 0.8, 0.0, 0.0),
+        row(orbiters_i18n::tr("SteamVR overlay"), "overlay", true, 1210.0, 3.0, 2.0, 180.0),
+        row(orbiters_i18n::tr("N4N0's ears"), "voice worker", true, 1650.0, 0.5, 0.0, 10.0),
+        row("VRChat", "vrchat", false, 6840.0, 187.0, 55.0, 5100.0),
+    ];
+    s.n4n0.voice.running = true;
+    s.settings.translate.enabled = true;
+    s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), memory_total_mb: Some(32_768.0), memory_used_mb: Some(18_432.0), gpu_percent: Some(61.0), vram_used_mb: Some(9000.0), watched: true, gpu_unavailable: false, ..Default::default() };
+    s
+}
+
 fn n4n0_snapshot(base: &Snapshot) -> Snapshot {
     use crate::state::{N4n0Confirmation, N4n0Face, N4n0Line, N4n0Who, ProcessUsage};
     let mut s = base.clone();
@@ -3923,13 +4679,13 @@ fn n4n0_snapshot(base: &Snapshot) -> Snapshot {
         },
     ];
     *o.resources = vec![
-        ProcessUsage { name: "Orbiters - N4N0".into(), cpu_percent: 1.6, memory_mb: 179.0, part: false },
-        ProcessUsage { name: orbiters_i18n::tr("Window").into(), cpu_percent: 0.8, memory_mb: 96.0, part: true },
-        ProcessUsage { name: orbiters_i18n::tr("Background service").into(), cpu_percent: 0.4, memory_mb: 31.0, part: true },
-        ProcessUsage { name: orbiters_i18n::tr("SteamVR overlay").into(), cpu_percent: 0.4, memory_mb: 48.0, part: true },
-        ProcessUsage { name: orbiters_i18n::tr("Capture worker").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true },
-        ProcessUsage { name: orbiters_i18n::tr("Helpers").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true },
-        ProcessUsage { name: "VRChat".into(), cpu_percent: 187.0, memory_mb: 6840.0, part: false },
+        ProcessUsage { name: "Orbiters - N4N0".into(), cpu_percent: 1.6, memory_mb: 179.0, part: false, ..Default::default() },
+        ProcessUsage { name: orbiters_i18n::tr("Window").into(), cpu_percent: 0.8, memory_mb: 96.0, part: true, ..Default::default() },
+        ProcessUsage { name: orbiters_i18n::tr("Background service").into(), cpu_percent: 0.4, memory_mb: 31.0, part: true, ..Default::default() },
+        ProcessUsage { name: orbiters_i18n::tr("SteamVR overlay").into(), cpu_percent: 0.4, memory_mb: 48.0, part: true, ..Default::default() },
+        ProcessUsage { name: orbiters_i18n::tr("Capture worker").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true, ..Default::default() },
+        ProcessUsage { name: orbiters_i18n::tr("Helpers").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true, ..Default::default() },
+        ProcessUsage { name: "VRChat".into(), cpu_percent: 187.0, memory_mb: 6840.0, part: false, ..Default::default() },
     ];
     s
 }
@@ -3975,7 +4731,14 @@ fn sample_states(avatar: Option<String>) -> crate::state::StatesView {
     if let Some(id) = &avatar {
         avatars.insert(0, crate::state::AvatarView { id: id.clone(), name: Some("Rexouium".into()), worn: true, states: states.clone() });
     }
-    StatesView { avatar_id: avatar, avatar_name: Some("Rexouium".into()), states, note: None, saving: false, avatars }
+    let locomotion = avatar.as_ref().map(|_| crate::state::LocomotionView {
+        system_id: "gogoloco_1_8_6".into(),
+        system_name: "GoGo Loco 1.8.6".into(),
+        unwritable: vec!["desktop_posture_upright".into()],
+        has_float: true,
+        secondary_systems: Vec::new(),
+    });
+    StatesView { avatar_id: avatar, avatar_name: Some("Rexouium".into()), states, note: None, saving: false, avatars, locomotion }
 }
 
 fn with_account(base: &Snapshot, state: crate::state::AccountState, error: Option<&str>) -> Snapshot {
@@ -4076,6 +4839,10 @@ fn spiral() -> Vec<[f32; 3]> {
 /// A backend that does nothing: the overlay shots press buttons (Calibrate) without touching the app's files.
 pub(crate) struct Still;
 
+/// What the settings' presses asked [`Still`] to save, in order, in tests: a live test reads it back as the service would apply it.
+#[cfg(test)]
+pub(crate) static STILL_PATCHES: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+
 impl crate::backend::Backend for Still {
     fn n4n0(&self, _command: crate::ipc::N4n0Command) {}
 
@@ -4094,7 +4861,10 @@ impl crate::backend::Backend for Still {
     fn pause_capture(&self, _paused: bool) {}
     fn start_test_capture(&self) {}
     fn import_raw_capture(&self, _dir: PathBuf) {}
-    fn patch_settings(&self, _patch: serde_json::Value) {}
+    fn patch_settings(&self, _patch: serde_json::Value) {
+        #[cfg(test)]
+        STILL_PATCHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(_patch);
+    }
     fn trash_session(&self, _dir: PathBuf) {}
     fn clean_up(&self, _trim: Vec<PathBuf>, _delete: Vec<PathBuf>) {}
     fn reconstruct(&self, _dir: PathBuf) {}
@@ -4373,6 +5143,12 @@ mod dashboard_tests {
             }
         }).collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+        // Round 4 of batch 1201 D: in every scene with a modal, popup, list or sheet up, the wheel never reaches the page
+        // under it (the Previous instances list and the friend's profile did); at least the scenes of the table above.
+        let leaks: Vec<&str> = said.lines().filter(|l| l.contains(" to the page")).collect();
+        assert!(leaks.is_empty(), "{leaks:#?}");
+        let covered = said.lines().filter(|l| l.contains(": the wheel stays over ")).count();
+        assert!(covered >= held.len(), "{covered} scenes with a layer holding the foreground probed");
     }
 
     /// The walk of [`every_layer_over_the_page_says_it_is_shown`], alone in its process.

@@ -32,7 +32,7 @@ pub enum Source {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DatabaseApp { Vrcx, VrcNext }
+pub enum DatabaseApp { Vrcx, Vrcx0, VrcNext }
 
 /// What the page can offer right now. Everything that reaches VRChat needs [`Source::SignedIn`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,13 +176,16 @@ pub enum GroupKind {
     InGame,
     Website,
     Offline,
+    /// The VRChat accounts of organisations and bots ([`crate::service_accounts`]), whatever their presence: last, under
+    /// Offline, and in no other section (batch 1205).
+    Service,
 }
 
 /// One section of the list, in the order to draw: the account's favourite groups first (in VRChat's order), then in
-/// game, on the website, offline. A favourite friend appears in their favourite group and in their presence section.
+/// game, on the website, offline, and the service accounts last. A favourite friend appears in their favourite group and in their presence section.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FriendGroup {
-    /// VRChat's group name (`group_0`…) for favourites; `in-game` / `website` / `offline` for the others.
+    /// VRChat's group name (`group_0`…) for favourites; `in-game` / `website` / `offline` / `service` for the others.
     pub id: String,
     /// Shown name ("noice bois"); empty for the presence sections (the page names them in its language).
     pub name: String,
@@ -221,6 +224,23 @@ pub struct Profile {
     pub loading: bool,
 }
 
+/// A VRChat `group.announcement` notification (`NotificationV2` or v1 fallback).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroupAnnouncement {
+    pub id: String,
+    pub group_id: String,
+    pub group_name: String,
+    pub group_icon: String,
+    pub title: String,
+    /// Announcement message; when [`Self::group_photo`] is true, the trailing `[Group photo]` marker is stripped.
+    pub message: String,
+    pub author_id: String,
+    pub author_name: String,
+    pub received_at: i64,
+    #[serde(default)]
+    pub group_photo: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InviteKind {
     /// They invite the account to their instance: "accept and play".
@@ -241,6 +261,10 @@ pub struct Invite {
     pub place: Option<Place>,
     pub message: String,
     pub received_at: i64,
+    /// The picture VRChat carried with it (a VRChat Plus photo invite, `details.imageUrl`): an address on VRChat's own
+    /// servers ([`crate::launcher_feed::vrchat_picture`]), someone else's picture, shown small and never opened on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -315,7 +339,7 @@ pub struct GameProfile {
     pub running: Option<LaunchMode>,
     /// Started from here a moment ago and not yet seen running.
     pub starting: Option<LaunchMode>,
-    /// The VRChat on it is the assistant's (the VRChat bridge's), not the person's.
+    /// The VRChat on it is the assistant's (the add-on's), not the person's.
     pub assistant: bool,
 }
 
@@ -394,6 +418,9 @@ pub enum Saving {
 /// The account's own profile as Home's card edits it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MyProfile {
+    /// The account's recent status texts, newest first, as VRChat keeps them (`statusHistory`), when it said them.
+    #[serde(default)]
+    pub recent_texts: Vec<String>,
     /// Read from VRChat (`launcher_mine`): until then the card holds a placeholder (made by a list or a change) whose
     /// empty bio is not the account's, and no bio can be saved from it.
     #[serde(default)]
@@ -451,6 +478,11 @@ pub enum Action {
     AcceptInviteOn { invite: String, mode: LaunchMode, profile: u32 },
     /// Hide an invite / request / boop here (and mark it seen at VRChat when signed in).
     Dismiss { id: String },
+    /// Home's "Dismiss all" over the boops received (batch 1203): each of these boops put away here, as its own cross would (nothing
+    /// is sent to VRChat for a boop). Invite requests are not among them: theirs is hidden at VRChat, which no Undo takes back.
+    DismissBoops { ids: Vec<String> },
+    /// Its Undo, for a few seconds after: those boops back on the list, no longer put away.
+    UndoDismiss { ids: Vec<String> },
     RequestInvite { to: String },
     /// Boop; `emoji` from [`LauncherState::boop_emojis`], `None` for a plain boop.
     Boop { to: String, emoji: Option<String> },
@@ -460,6 +492,10 @@ pub enum Action {
     Invite { to: String, message: Option<String> },
     /// An invite request carrying `message`, in one of VRChat's saved request messages as for [`Action::Invite`].
     RequestInviteSaying { to: String, message: String },
+    /// An invite (`invite`) or an invite request with a picture (VRChat Plus): the file at `picture`, on this computer, is
+    /// read, made a PNG of at most VRChat's size without its metadata (the file itself untouched), and sent to VRChat with
+    /// the request on this press only (Social, batch 1201 D round 3). `message` as for [`Action::Invite`].
+    InviteWithPicture { to: String, invite: bool, message: Option<String>, picture: std::path::PathBuf },
     /// Try again to go to the place that was not delivered ([`Joining`]).
     JoinAgain,
     /// Give that place up.
@@ -532,6 +568,9 @@ pub struct LauncherState {
     pub invites: Vec<Invite>,
     /// Newest first.
     pub boops: Vec<Boop>,
+    /// Recent VRChat group announcement notifications, newest first.
+    #[serde(default)]
+    pub group_announcements: Vec<GroupAnnouncement>,
     pub boop_emojis: Vec<BoopEmoji>,
     pub profile: Option<Profile>,
     pub game: Game,
@@ -634,6 +673,15 @@ pub enum JoinStep {
     Starting,
     /// VRChat is up: until its log says who is signed in.
     SigningIn,
+    /// VRChat is entering its first world: it takes no place before it is in one.
+    Entering,
+    /// Handed to VRChat: until its log shows it there.
+    Arriving,
+    /// Handed to a VRChat that runs: it opened the world's page and waits for the person's Join (owner's rule 2, measured
+    /// 2026-12-03 for private instances).
+    PressJoin,
+    /// An invite to oneself was sent to the game that runs: until the person accepts it in VRChat (owner's decision, 2026-12-03).
+    AcceptInvite,
     /// It was not delivered. The place is kept: [`Action::JoinAgain`].
     Failed(JoinFailure),
 }
@@ -653,6 +701,16 @@ pub enum JoinFailure {
     Elsewhere,
     /// It did not go, in the person's words.
     NotSent(String),
+    /// VRChat went to another world instead (its name, else its id), its log giving no reason.
+    WentElsewhere(String),
+    /// VRChat ignored it twice, being in no world at those moments.
+    Ignored,
+    /// VRChat could not open the instance, in its own words.
+    Refused(String),
+    /// VRChat's log did not show it there in time.
+    NotArrived,
+    /// The invite to oneself was not accepted in time: Send it again.
+    InviteNotAccepted,
 }
 
 impl JoinFailure {
@@ -707,8 +765,8 @@ impl LauncherState {
 
     /// The friends by section exactly as Home lists them (batch 1201 A: the assistant said "only offline friends" while Home
     /// showed some in the game): the sections' own members ([`GroupKind::InGame`], [`GroupKind::Website`],
-    /// [`GroupKind::Offline`]) in their order, each friend once; a friend no section holds (a list whose sections were not
-    /// made) goes by their presence. Whoever tells the owner who is online reads this, never a count of their own.
+    /// [`GroupKind::Offline`], [`GroupKind::Service`]) in their order, each friend once; a friend no section holds (a list
+    /// whose sections were not made) goes by their presence, a service account among the service accounts. Whoever tells the owner who is online reads this, never a count of their own.
     pub fn sections(&self) -> Sections<'_> {
         let mut out = Sections::default();
         let by_id: std::collections::HashMap<&str, &Friend> = self.friends.iter().map(|f| (f.id.as_str(), f)).collect();
@@ -718,6 +776,7 @@ impl LauncherState {
                 GroupKind::InGame => &mut out.in_game,
                 GroupKind::Website => &mut out.website,
                 GroupKind::Offline => &mut out.offline,
+                GroupKind::Service => &mut out.service,
                 GroupKind::Favourite => continue,
             };
             for id in &group.members {
@@ -730,6 +789,10 @@ impl LauncherState {
         }
         for f in &self.friends {
             if seen.insert(f.id.as_str()) {
+                if crate::service_accounts::is_service(&f.id) {
+                    out.service.push(f);
+                    continue;
+                }
                 match f.presence {
                     Presence::InGame => out.in_game.push(f),
                     Presence::Website => out.website.push(f),
@@ -743,9 +806,9 @@ impl LauncherState {
     /// How many are in the game and on the website by [`LauncherState::sections`]' rule, without gathering them (Home's
     /// header asks every frame).
     pub fn online_counts(&self) -> (usize, usize) {
-        let made = self.groups.iter().any(|g| matches!(g.kind, GroupKind::InGame | GroupKind::Website | GroupKind::Offline));
+        let made = self.groups.iter().any(|g| matches!(g.kind, GroupKind::InGame | GroupKind::Website | GroupKind::Offline | GroupKind::Service));
         if !made {
-            let n = |p: Presence| self.friends.iter().filter(|f| f.presence == p).count();
+            let n = |p: Presence| self.friends.iter().filter(|f| f.presence == p && !crate::service_accounts::is_service(&f.id)).count();
             return (n(Presence::InGame), n(Presence::Website));
         }
         let n = |k: GroupKind| self.groups.iter().filter(|g| g.kind == k).map(|g| g.members.len()).sum();
@@ -753,12 +816,14 @@ impl LauncherState {
     }
 }
 
-/// [`LauncherState::sections`]: who is in the game, on the website, offline, as Home's list has them.
+/// [`LauncherState::sections`]: who is in the game, on the website, offline, as Home's list has them, and the service
+/// accounts (never online, whatever VRChat says of them).
 #[derive(Clone, Debug, Default)]
 pub struct Sections<'a> {
     pub in_game: Vec<&'a Friend>,
     pub website: Vec<&'a Friend>,
     pub offline: Vec<&'a Friend>,
+    pub service: Vec<&'a Friend>,
 }
 
 /// Made-up people for drawing the page with no account (and for pictures in release notes). Nobody real.
@@ -830,6 +895,7 @@ pub fn sample() -> LauncherState {
             place: Some(cafe),
             message: "come to the café!".into(),
             received_at: NOW - 30,
+            photo: None,
         },
         Invite {
             id: "not_00000000-0000-4000-8000-000000000002".into(),
@@ -840,6 +906,7 @@ pub fn sample() -> LauncherState {
             place: None,
             message: String::new(),
             received_at: NOW - 300,
+            photo: None,
         },
     ];
     let boops = vec![Boop {
@@ -878,6 +945,7 @@ pub fn sample() -> LauncherState {
         groups,
         invites,
         boops,
+        group_announcements: Vec::new(),
         boop_emojis,
         profile: Some(profile),
         game: Game::NotRunning,

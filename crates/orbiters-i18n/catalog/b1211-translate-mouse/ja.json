@@ -1,0 +1,5 @@
+{
+  "Follow mouse turns": "マウスでの視点移動に追従",
+  "mouse turn follow desktop": "マウス 視点 追従 デスクトップ",
+  "In VRChat on the desktop, translations also follow your mouse turns between reads. Experimental: early in a session, they can hide more often while you turn.": "デスクトップ版VRChatで、読み取りの合間もマウスでの視点移動に翻訳を追従させます。試験的な機能：セッションの始めは、視点を動かすあいだ翻訳が隠れやすくなることがあります。"
+}

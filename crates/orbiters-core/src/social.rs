@@ -38,12 +38,26 @@ pub enum Way {
 pub enum Kind {
     /// A boop, with VRChat's emoji id when it had one.
     Boop { emoji: Option<String> },
-    /// An invite to a place (its world's name, its location text `wrld_…:…`), with its message.
-    Invite { world: String, location: String, message: String },
-    /// An invite request, with its message.
-    Request { message: String },
+    /// An invite to a place (its world's name, its location text `wrld_…:…`), with its message, and its picture when it
+    /// carried one: VRChat's address of it (received), or the copy sent, kept on this computer (sent).
+    Invite {
+        world: String,
+        location: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        photo: Option<String>,
+    },
+    /// An invite request, with its message and its picture as for [`Kind::Invite`].
+    Request {
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        photo: Option<String>,
+    },
     /// A friend alert that fired (its words, as the alert said them).
     Alert { text: String },
+    /// An Orbiters message (batch 1204, contracts `Docs/n4n0-messages.md`): text carried by Orbiters between two people who
+    /// both run Orbiters - N4N0, end to end encrypted; its id is `orb-<op>` (the sender's id for it, the same on both sides).
+    Message { text: String },
 }
 
 /// One thing in a conversation.
@@ -83,6 +97,8 @@ pub enum Seen {
     Met,
     /// VRCX's logs.
     Vrcx,
+    /// VRCX-0's logs.
+    Vrcx0,
     /// VRCNext's logs.
     VrcNext,
 }
@@ -115,6 +131,12 @@ pub struct Log {
     /// Each person's videos seen together, oldest first.
     #[serde(default)]
     pub videos: BTreeMap<String, Vec<SeenVideo>>,
+    /// The people whose Orbiters messages are muted on this computer (batch 1204): nothing of theirs is kept or notified.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub muted: std::collections::BTreeSet<String>,
+    /// Each conversation's newest entry the person saw (Unix seconds): what came in after it is unread.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub read: BTreeMap<String, i64>,
 }
 
 impl Log {
@@ -181,6 +203,28 @@ impl Log {
         true
     }
 
+    /// The Orbiters messages from each person newer than what the person saw of that conversation.
+    pub fn unread(&self) -> BTreeMap<String, usize> {
+        self.entries
+            .iter()
+            .filter_map(|(p, list)| {
+                let seen = self.read.get(p).copied().unwrap_or(i64::MIN);
+                let n = list.iter().filter(|e| e.way == Way::In && e.at > seen && matches!(e.kind, Kind::Message { .. })).count();
+                (n > 0).then(|| (p.clone(), n))
+            })
+            .collect()
+    }
+
+    /// Marks `person`'s conversation as seen up to its newest entry: false when nothing changed.
+    pub fn mark_read(&mut self, person: &str) -> bool {
+        let Some(newest) = self.entries.get(person).and_then(|l| l.last()).map(|e| e.at) else { return false };
+        if self.read.get(person).is_some_and(|&at| at >= newest) {
+            return false;
+        }
+        self.read.insert(person.to_string(), newest);
+        true
+    }
+
     /// The people of the log by the time of their newest entry, newest first.
     pub fn recent(&self) -> Vec<(&str, i64)> {
         let mut out: Vec<(&str, i64)> = self.entries.iter().filter_map(|(p, e)| Some((p.as_str(), e.last()?.at))).collect();
@@ -211,6 +255,7 @@ impl Log {
             self.places.remove(&p);
             self.names.remove(&p);
             self.videos.remove(&p);
+            self.read.remove(&p);
         }
     }
 }
@@ -227,9 +272,9 @@ pub fn received(state: &LauncherState) -> Vec<(String, Entry)> {
         let kind = match i.kind {
             InviteKind::Invite => {
                 let (world, location) = i.place.as_ref().map_or_else(Default::default, |p| (p.world_name.clone(), format!("{}:{}", p.world_id, p.instance_id)));
-                Kind::Invite { world, location, message: i.message.clone() }
+                Kind::Invite { world, location, message: i.message.clone(), photo: i.photo.clone() }
             }
-            InviteKind::Request => Kind::Request { message: i.message.clone() },
+            InviteKind::Request => Kind::Request { message: i.message.clone(), photo: i.photo.clone() },
         };
         out.push((i.from_id.clone(), Entry { id: i.id.clone(), at: i.received_at, way: Way::In, kind }));
     }
@@ -291,18 +336,32 @@ fn visit_of(at: &str, location: &str, world: &str, together: bool, seen: Seen) -
 /// What VRCX's logs say of `person` for the account whose tables start with `prefix`: the places its friends feed saw them
 /// go to, and the instances they joined while the person was there (`gamelog_join_leave`), the newest `most` of each.
 pub fn vrcx_history(db: &rusqlite::Connection, prefix: &str, person: &str, most: usize) -> Vec<Visit> {
+    vrcx_history_for(db, None, prefix, person, most, Seen::Vrcx)
+}
+
+/// [`vrcx_history`] for VRCX or VRCX-0 (`seen`), scoping `gamelog_join_leave` by `owner_id` when VRCX-0's `owners` table
+/// and `owner_id` column exist.
+pub fn vrcx_history_for(db: &rusqlite::Connection, account: Option<&str>, prefix: &str, person: &str, most: usize, seen: Seen) -> Vec<Visit> {
     let mut out = Vec::new();
     let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
     let gps = format!("SELECT created_at, location, world_name FROM \"{prefix}_feed_gps\" WHERE user_id = ?1 ORDER BY id DESC LIMIT ?2"); // i18n: not shown (SQL)
     if let Ok(mut q) = db.prepare(&gps) {
         if let Ok(rows) = q.query_map(rusqlite::params![person, most as i64], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
-            out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, false, Seen::Vrcx)));
+            out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, false, seen)));
         }
     }
-    let joins = "SELECT j.created_at, j.location, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = j.location ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_join_leave j WHERE j.user_id = ?1 AND j.type = 'OnPlayerJoined' ORDER BY j.id DESC LIMIT ?2"; // i18n: not shown (SQL)
-    if let Ok(mut q) = db.prepare(joins) {
+    let owner_filter = if let Some(acct) = account.filter(|_| crate::vrchat_accounts::table_has_column(db, "gamelog_join_leave", "owner_id")) {
+        match crate::vrchat_accounts::vrcx_owner_row_id(db, acct) {
+            Some(id) => format!(" AND j.owner_id IN (0, {id})"), // i18n: not shown (SQL)
+            None => " AND j.owner_id = 0".to_string(), // i18n: not shown (SQL)
+        }
+    } else {
+        String::new()
+    };
+    let joins = format!("SELECT j.created_at, j.location, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = j.location ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_join_leave j WHERE j.user_id = ?1 AND j.type = 'OnPlayerJoined'{owner_filter} ORDER BY j.id DESC LIMIT ?2"); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&joins) {
         if let Ok(rows) = q.query_map(rusqlite::params![person, most as i64], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
-            out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, true, Seen::Vrcx)));
+            out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, true, seen)));
         }
     }
     out
@@ -315,6 +374,58 @@ pub fn vrcnext_history(db: &rusqlite::Connection, person: &str, most: usize) -> 
     let Ok(mut q) = db.prepare(sql) else { return Vec::new() };
     let Ok(rows) = q.query_map(rusqlite::params![person, most as i64], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) else { return Vec::new() };
     rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, false, Seen::VrcNext)).collect()
+}
+
+/// Every person's places in VRCX's or VRCX-0's logs for the account whose tables start with `prefix` (Home's import,
+/// batch 1214): [`vrcx_history_for`] for everyone at once, with no limit.
+pub fn vrcx_places_all(db: &rusqlite::Connection, account: Option<&str>, prefix: &str, seen: Seen) -> Vec<(String, Visit)> {
+    let mut out = Vec::new();
+    if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return out;
+    }
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
+    let gps = format!("SELECT user_id, created_at, location, world_name FROM \"{prefix}_feed_gps\""); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&gps) {
+        if let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, text(r, 3)?))) {
+            out.extend(rows.flatten().filter_map(|(who, at, location, world)| Some((who, visit_of(&at, &location, &world, false, seen)?))));
+        }
+    }
+    // A world's name by instance: the newest the location log has (the per-person read asks it row by row).
+    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if let Ok(mut q) = db.prepare("SELECT location, world_name FROM gamelog_location ORDER BY id") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?))) {
+            names.extend(rows.flatten());
+        }
+    }
+    let owner_filter = if let Some(acct) = account.filter(|_| crate::vrchat_accounts::table_has_column(db, "gamelog_join_leave", "owner_id")) {
+        match crate::vrchat_accounts::vrcx_owner_row_id(db, acct) {
+            Some(id) => format!(" AND owner_id IN (0, {id})"), // i18n: not shown (SQL)
+            None => " AND owner_id = 0".to_string(),           // i18n: not shown (SQL)
+        }
+    } else {
+        String::new()
+    };
+    let joins = format!("SELECT user_id, created_at, location FROM gamelog_join_leave WHERE type = 'OnPlayerJoined'{owner_filter}"); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&joins) {
+        if let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
+            for (who, at, location) in rows.flatten() {
+                let world = names.get(&location).map_or("", String::as_str);
+                if let Some(v) = visit_of(&at, &location, world, true, seen) {
+                    out.push((who, v));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every person's places in VRCNext's log (Home's import): [`vrcnext_history`] for everyone at once.
+pub fn vrcnext_places_all(db: &rusqlite::Connection) -> Vec<(String, Visit)> {
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
+    let sql = "SELECT friend_id, timestamp, location, world_name FROM friend_events WHERE type = 'friend_gps'"; // i18n: not shown (SQL)
+    let Ok(mut q) = db.prepare(sql) else { return Vec::new() };
+    let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, text(r, 3)?))) else { return Vec::new() };
+    rows.flatten().filter_map(|(who, at, location, world)| Some((who, visit_of(&at, &location, &world, false, Seen::VrcNext)?))).collect()
 }
 
 /// The videos seen together with someone: what the app saw in the room, and the video history's plays in a world and at a
@@ -339,30 +450,50 @@ pub fn videos_together(kept: &[SeenVideo], together: &[Visit], played: &[crate::
     out
 }
 
-/// Which of VRCX and VRCNext a history was read from.
+/// Which of VRCX, VRCX-0 and VRCNext a history was read from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Read {
     pub vrcx: bool,
+    #[serde(default)]
+    pub vrcx0: bool,
     pub vrcnext: bool,
 }
 
-/// What VRCX and VRCNext on this computer say of `person` for `account` (VRCX's tables of that account; VRCNext's log
-/// when VRCNext names that account or none). Read only; nothing when neither is there.
+/// What VRCX-0, VRCX and VRCNext on this computer say of `person` for `account` (VRCX/VRCX-0's tables of that account;
+/// VRCNext's log when VRCNext names that account or none). Read only; nothing when none is there.
 pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
     let mut out = Vec::new();
     let mut read = Read::default();
-    if let Some(db) = crate::vrchat_accounts::vrcx_db().and_then(|p| crate::vrchat_accounts::open(&p)) {
-        let _ = db.busy_timeout(std::time::Duration::from_millis(500));
-        let prefix = crate::vrchat_accounts::vrcx_table_prefix(account);
-        let found = vrcx_history(&db, &prefix, person, HISTORY_MOST);
-        read.vrcx = true;
-        out.extend(found);
+    use crate::history_store::Source as Stored;
+    let prefix = crate::vrchat_accounts::vrcx_table_prefix(account);
+    // A recorder imported into the account's own history (batch 1214) is read from there, never from its database again.
+    let store = crate::history_import::reader(account);
+    let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
+    for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
+        let (seen, stored) = match variant {
+            crate::vrchat_accounts::VrcxVariant::Vrcx0 => (Seen::Vrcx0, Stored::Vrcx0),
+            crate::vrchat_accounts::VrcxVariant::Vrcx => (Seen::Vrcx, Stored::Vrcx),
+        };
+        let visits = if let Some(conn) = imported(stored) {
+            crate::history_import::places(conn, stored, person, HISTORY_MOST)
+        } else if let Some(db) = crate::vrchat_accounts::open(&path) {
+            vrcx_history_for(&db, Some(account), &prefix, person, HISTORY_MOST, seen)
+        } else {
+            continue;
+        };
+        match seen {
+            Seen::Vrcx0 => read.vrcx0 = true,
+            _ => read.vrcx = true,
+        }
+        out.extend(visits);
     }
     if let Some(dir) = crate::vrchat_accounts::vrcnext_dir() {
         let theirs = crate::vrchat_accounts::vrcnext_account(&dir);
         if theirs.as_deref().is_none_or(|a| a == account) {
-            if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
-                let _ = db.busy_timeout(std::time::Duration::from_millis(500));
+            if let Some(conn) = imported(Stored::Vrcnext) {
+                out.extend(crate::history_import::places(conn, Stored::Vrcnext, person, HISTORY_MOST));
+                read.vrcnext = true;
+            } else if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
                 out.extend(vrcnext_history(&db, person, HISTORY_MOST));
                 read.vrcnext = true;
             }
@@ -382,11 +513,20 @@ pub fn file_in(dir: &Path, account: &str) -> PathBuf {
 
 /// The account's log as kept (a new one when none is, or it cannot be read).
 pub fn load(path: &Path, account: &str) -> Log {
-    std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Log>(&b).ok())
-        .filter(|l| l.account == account)
-        .unwrap_or_else(|| Log::new(account))
+    let Ok(bytes) = std::fs::read(path) else { return Log::new(account) };
+    match serde_json::from_slice::<Log>(&bytes) {
+        Ok(log) if log.account == account => log,
+        Ok(_) => Log::new(account),
+        Err(_) => {
+            // Written by a newer build (or damaged): set aside whole, never written over by the next save (review 1204 #6).
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let aside = path.with_extension(format!("unreadable-{stamp}.json"));
+            if let Err(e) = std::fs::rename(path, &aside) {
+                crate::log_warn!("social: {path} could not be set aside ({e})", path = path.display(), e = e); // i18n: not shown (the log)
+            }
+            Log::new(account)
+        }
+    }
 }
 
 /// Keeps the log, whole or not at all (a temporary file put in its place).
@@ -404,10 +544,80 @@ pub fn message(text: &str) -> String {
     text.trim().chars().take(MESSAGE_MAX).collect::<String>().trim_end().to_string()
 }
 
+/// Duration (seconds) a "Want to play with you" state stays at full brightness (7 days).
+pub const PLAY_INTENT_FULL_SECS: i64 = 7 * 86_400;
+/// Duration (seconds) it fades linearly from full brightness to 0 after the first week (30 days).
+pub const PLAY_INTENT_FADE_SECS: i64 = 30 * 86_400;
+/// Total lifetime (seconds) before a "Want to play with you" state completely disappears (37 days).
+pub const PLAY_INTENT_TOTAL_SECS: i64 = PLAY_INTENT_FULL_SECS + PLAY_INTENT_FADE_SECS;
+
+/// Visual stage of a "Want to play with you" intent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayIntentStage {
+    /// Not active or completely expired (37+ days since last click).
+    Off,
+    /// Full brightness & glowing activation (0..=7 days since last click).
+    Full,
+    /// Linearly fading away (7..37 days since last click).
+    Fading,
+}
+
+/// Brightness in `0.0..=1.0` for a "Want to play with you" intent set at `set_at` (Unix seconds) viewed at `now`:
+/// - `1.0` for the first 7 days (`elapsed <= 7d`, including clock skew where `set_at > now`);
+/// - linear fade from `1.0` down to `0.0` across the next 30 days (`7d < elapsed < 37d`);
+/// - `0.0` once 37 days have elapsed (`elapsed >= 37d`).
+pub fn play_intent_brightness(set_at: i64, now: i64) -> f32 {
+    let elapsed = now.saturating_sub(set_at);
+    if elapsed <= PLAY_INTENT_FULL_SECS {
+        return 1.0;
+    }
+    let fade_elapsed = elapsed - PLAY_INTENT_FULL_SECS;
+    if fade_elapsed >= PLAY_INTENT_FADE_SECS {
+        return 0.0;
+    }
+    (1.0 - (fade_elapsed as f64 / PLAY_INTENT_FADE_SECS as f64)).clamp(0.0, 1.0) as f32
+}
+
+/// Stage corresponding to `set_at` at `now`.
+pub fn play_intent_stage(set_at: Option<i64>, now: i64) -> (PlayIntentStage, f32) {
+    let Some(at) = set_at else {
+        return (PlayIntentStage::Off, 0.0);
+    };
+    let b = play_intent_brightness(at, now);
+    if b <= 0.0 {
+        (PlayIntentStage::Off, 0.0)
+    } else if now.saturating_sub(at) <= PLAY_INTENT_FULL_SECS {
+        (PlayIntentStage::Full, 1.0)
+    } else {
+        (PlayIntentStage::Fading, b)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::launcher::{Boop, Friend, Invite};
+
+    #[test]
+    fn orbiters_messages_newer_than_what_was_seen_are_unread() {
+        let mut log = Log::new(ME);
+        let msg = |id: &str, at: i64, way: Way| Entry { id: id.into(), at, way, kind: Kind::Message { text: "hi".into() } };
+        assert!(log.add(A, msg("orb-1", 10, Way::In)));
+        assert!(log.add(A, msg("orb-2", 20, Way::In)));
+        assert!(log.add(A, msg("orb-3", 25, Way::Out)));
+        assert!(log.add(A, Entry { id: "not_1".into(), at: 30, way: Way::In, kind: Kind::Boop { emoji: None } }));
+        assert_eq!(log.unread().get(A), Some(&2), "only messages in, not boops or the person's own");
+        assert!(log.mark_read(A));
+        assert!(!log.mark_read(A), "nothing new");
+        assert!(log.unread().is_empty());
+        assert!(log.add(A, msg("orb-4", 40, Way::In)));
+        assert_eq!(log.unread().get(A), Some(&1));
+        // Kept as written, read back the same (an older file without these fields reads as none).
+        let back: Log = serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        assert_eq!(back, log);
+        let old: Log = serde_json::from_str(&format!("{{\"account\":\"{ME}\"}}")).unwrap();
+        assert!(old.muted.is_empty() && old.read.is_empty());
+    }
 
     const A: &str = "usr_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     const B: &str = "usr_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
@@ -457,14 +667,14 @@ mod tests {
     #[test]
     fn the_list_s_invites_and_boops_become_their_senders_entries() {
         let mut state = LauncherState::default();
-        state.invites.push(Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place(LOC, "Lounge")), message: "come!".into(), received_at: 5 });
-        state.invites.push(Invite { id: "not_2".into(), kind: InviteKind::Request, from_id: B.into(), from_name: "Kite".into(), from_icon: String::new(), place: None, message: "can I?".into(), received_at: 6 });
+        state.invites.push(Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place(LOC, "Lounge")), message: "come!".into(), received_at: 5, photo: None });
+        state.invites.push(Invite { id: "not_2".into(), kind: InviteKind::Request, from_id: B.into(), from_name: "Kite".into(), from_icon: String::new(), place: None, message: "can I?".into(), received_at: 6, photo: None });
         state.boops.push(Boop { id: "not_3".into(), from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), emoji: Some("default_wave".into()), received_at: 7 });
         let got = received(&state);
         assert_eq!(got.len(), 3);
-        assert!(matches!(&got[0].1.kind, Kind::Invite { world, message, location } if world == "Lounge" && message == "come!" && location.starts_with("wrld_1")));
+        assert!(matches!(&got[0].1.kind, Kind::Invite { world, message, location, .. } if world == "Lounge" && message == "come!" && location.starts_with("wrld_1")));
         assert_eq!(got[1].0, B);
-        assert!(matches!(&got[1].1.kind, Kind::Request { message } if message == "can I?"));
+        assert!(matches!(&got[1].1.kind, Kind::Request { message, photo: None } if message == "can I?"));
         assert!(matches!(&got[2].1.kind, Kind::Boop { emoji: Some(e) } if e == "default_wave"));
         state.friends.push(Friend { id: A.into(), whereabouts: Whereabouts::World(place(LOC, "Lounge")), ..Default::default() });
         state.friends.push(Friend { id: B.into(), whereabouts: Whereabouts::Private, ..Default::default() });
@@ -525,6 +735,23 @@ mod tests {
         // An app without those tables (another version): nothing, no error.
         let empty = rusqlite::Connection::open_in_memory().unwrap();
         assert!(vrcx_history(&empty, &p, A, 10).is_empty());
+
+        // VRCX-0 owner-scoped gamelog_join_leave excludes another account's rows and tags Seen::Vrcx0.
+        let v0 = rusqlite::Connection::open_in_memory().unwrap();
+        v0.execute_batch(&format!(
+            "CREATE TABLE owners (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL UNIQUE);
+             INSERT INTO owners (id, user_id) VALUES (1, '{ME}'), (2, '{B}');
+             CREATE TABLE gamelog_join_leave (id INTEGER PRIMARY KEY, created_at TEXT, type TEXT, display_name TEXT, location TEXT, user_id TEXT, time INTEGER, owner_id INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE gamelog_location (id INTEGER PRIMARY KEY, created_at TEXT, location TEXT, world_id TEXT, world_name TEXT, time INTEGER, group_name TEXT, owner_id INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO gamelog_location (created_at, location, world_name, owner_id) VALUES ('2026-12-01T09:00:00Z', '{LOC}', 'Lounge', 1);
+             INSERT INTO gamelog_join_leave (created_at, type, location, user_id, owner_id) VALUES
+               ('2026-12-01T09:05:00Z', 'OnPlayerJoined', '{LOC}', '{A}', 1),
+               ('2026-12-01T10:05:00Z', 'OnPlayerJoined', '{LOC2}', '{A}', 2);"
+        ))
+        .unwrap();
+        let got0 = vrcx_history_for(&v0, Some(ME), &p, A, 10, Seen::Vrcx0);
+        assert_eq!(got0.len(), 1);
+        assert_eq!((got0[0].seen, got0[0].together, got0[0].place.world_name.as_str()), (Seen::Vrcx0, true, "Lounge"));
     }
 
     #[test]
@@ -575,5 +802,56 @@ mod tests {
     fn messages_are_cut_to_vrchat_s_length() {
         assert_eq!(message("  hi  "), "hi");
         assert_eq!(message(&"é".repeat(100)).chars().count(), MESSAGE_MAX);
+    }
+
+    /// Review 1204 #6: a file this build cannot read (a newer build's kind of entry) is set aside whole, never written over.
+    #[test]
+    fn a_file_this_build_cannot_read_is_set_aside_never_written_over() {
+        let dir = std::env::temp_dir().join(format!("orbiters-social-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = file_in(&dir, ME);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let newer = format!(r#"{{"account":"{ME}","entries":{{"{A}":[{{"id":"x","at":1,"way":"In","kind":{{"Postcard":{{"text":"hi"}}}}}}]}}}}"#);
+        std::fs::write(&path, &newer).unwrap();
+        let log = load(&path, ME);
+        assert!(log.entries.is_empty(), "nothing of it is read");
+        save(&path, &log).unwrap();
+        let aside: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".unreadable-")).collect();
+        assert_eq!(aside.len(), 1, "set aside");
+        assert_eq!(std::fs::read_to_string(aside[0].path()).unwrap(), newer, "whole, as it was");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn play_intent_fade_curve_stays_full_for_one_week_then_fades_linearly_over_thirty_days() {
+        let t0 = 1_700_000_000i64;
+        // Clock skew / immediate / end of week 1: full brightness.
+        assert_eq!(play_intent_stage(None, t0), (PlayIntentStage::Off, 0.0));
+        assert_eq!(play_intent_stage(Some(t0 + 60), t0), (PlayIntentStage::Full, 1.0));
+        assert_eq!(play_intent_stage(Some(t0), t0), (PlayIntentStage::Full, 1.0));
+        assert_eq!(play_intent_stage(Some(t0), t0 + 3 * 86_400), (PlayIntentStage::Full, 1.0));
+        assert_eq!(play_intent_stage(Some(t0), t0 + PLAY_INTENT_FULL_SECS), (PlayIntentStage::Full, 1.0));
+
+        // Midpoint of the 30-day fade (day 22 = 7 + 15): 0.5 brightness.
+        let (stage, mid) = play_intent_stage(Some(t0), t0 + PLAY_INTENT_FULL_SECS + 15 * 86_400);
+        assert_eq!(stage, PlayIntentStage::Fading);
+        assert!((mid - 0.5).abs() < 1e-6, "mid={mid}");
+
+        // Quarter remaining (day 29.5 = 7 + 22.5): 0.25 brightness.
+        let (stage, q) = play_intent_stage(Some(t0), t0 + PLAY_INTENT_FULL_SECS + 22 * 86_400 + 43_200);
+        assert_eq!(stage, PlayIntentStage::Fading);
+        assert!((q - 0.25).abs() < 1e-6, "q={q}");
+
+        // Monotonic decrease across the fade window.
+        let mut prev = 1.0f32;
+        for day in 8..37 {
+            let b = play_intent_brightness(t0, t0 + day * 86_400);
+            assert!(b < prev && b > 0.0, "day {day}: {b} vs {prev}");
+            prev = b;
+        }
+
+        // Exact expiry at 37 days and beyond: completely off.
+        assert_eq!(play_intent_stage(Some(t0), t0 + PLAY_INTENT_TOTAL_SECS), (PlayIntentStage::Off, 0.0));
+        assert_eq!(play_intent_stage(Some(t0), t0 + PLAY_INTENT_TOTAL_SECS + 86_400), (PlayIntentStage::Off, 0.0));
     }
 }

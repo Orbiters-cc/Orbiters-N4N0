@@ -2883,7 +2883,8 @@ mod tests {
         }
         assert_eq!(hit_pointable(&l, &menu, 300.0, 150.0), None);
         assert_eq!(text(&menu, Content::PhotoStatus), "Starting in 3… hold still");
-        assert_eq!(menu.press(Target::TakeOf(PhotoMode::World)), Vec::new());
+        // Pressed where it can be (the camera's tiles, Home, the wheel), it is called off.
+        assert_eq!(menu.press(Target::TakeOf(PhotoMode::World)), vec![crate::menu::Effect::PhotoCancel]);
     }
 
     /// The line under Take is what chooses the picture on a screen whose page has one Take, and it fits both pages' slots.

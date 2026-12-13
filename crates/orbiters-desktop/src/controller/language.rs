@@ -85,6 +85,10 @@ impl Controller {
             return;
         };
         let mut note = |e: anyhow::Error| {
+            // A refused credential is the account's one path (batch 1209), not this feature's warning.
+            if self.orbiters_refused(&e, &credential) {
+                return;
+            }
             if !std::mem::replace(told, true) {
                 log_warn!("language with the account: {e:#}", e = e);
             }

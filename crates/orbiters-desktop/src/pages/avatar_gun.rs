@@ -181,7 +181,7 @@ pub fn detail(ctx: &Context, cx: &mut Cx, state: &mut State) {
         morph::land(ctx, origin, travel.landing);
     }
     let window = ctx.content_rect();
-    let page = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+    let page = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
     let target = Rect::from_center_size(page.center(), vec2((page.width() - 64.0).min(1040.0), (page.height() - 48.0).min(760.0)));
     let lerp = |a: f32, b: f32| a + (b - a) * t;
     let rect = Rect::from_min_max(pos2(lerp(origin.left(), target.left()), lerp(origin.top(), target.top())), pos2(lerp(origin.right(), target.right()), lerp(origin.bottom(), target.bottom())));

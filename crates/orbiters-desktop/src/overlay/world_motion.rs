@@ -26,6 +26,9 @@ use std::time::{Duration, Instant};
 pub struct Turn<'a> {
     /// A 3D capture shows that follows the world.
     pub following: bool,
+    /// Live translation reads the headset's view: its translations follow the world too, so N4N0's world anchor is held for
+    /// them as for a capture (batch 1130 M round 11: it was held only for a capture, and translation alone never had it).
+    pub translating: bool,
     /// The head in the standing space, when tracked.
     pub head: Option<M34>,
     /// Both hands' sticks (x right, y forward), a stick taken from VRChat at rest; and which hand walks in VRChat.
@@ -50,6 +53,21 @@ fn record_to() -> Option<PathBuf> {
     logs.join("world-motion.on").is_file().then(|| logs.join("world-motion.jsonl"))
 }
 
+/// A build the VR sandbox started, with `anchor-batch-1205.on` in its logs folder: batch 1205's estimate of the world (each anchor
+/// reading against the one before, no VRChat scale) instead of the fused one, so one release build shows both, before and after
+/// (batch 1206). Never outside the sandbox.
+pub(super) fn sandbox_tuning() -> Option<orbiters_translate::motion::Tuning> {
+    std::env::var_os("ORBITERS_VR_SANDBOX_ROOT")?;
+    let logs = PathBuf::from(std::env::var_os("ORBITERS_SANDBOX_LOGS")?);
+    logs.join("anchor-batch-1205.on").is_file().then(orbiters_translate::motion::Tuning::batch_1205)
+}
+
+/// Whether the service is asked for VRChat's values and N4N0's world anchor is held: while a capture follows the world, while live
+/// translation reads the headset's view, and while a development build records.
+fn anchor_wanted(following: bool, translating: bool, recording: bool) -> bool {
+    following || translating || recording
+}
+
 struct Recorder {
     file: std::io::BufWriter<std::fs::File>,
     marks: PathBuf,
@@ -59,6 +77,8 @@ struct Recorder {
 pub struct WorldMotion {
     clock: Instant,
     motion: Locomotion,
+    /// VRChat's tracking scale as last said (batch 1206), for a fresh estimate.
+    tracking_scale: Option<f32>,
     /// Following since the last time it was not.
     following: bool,
     steps: bool,
@@ -75,13 +95,15 @@ impl Default for WorldMotion {
 
 impl WorldMotion {
     pub fn new() -> Self {
-        let recorder = if cfg!(debug_assertions) { record_to() } else { None }.and_then(|path| {
+        // A development build, or any build the VR sandbox started (batch 1206: the owner's release builds are proven there).
+        let recordable = cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some();
+        let recorder = if recordable { record_to() } else { None }.and_then(|path| {
             let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| super::vr_log::line(&format!("the world motion recording could not be opened: {e}"))).ok()?; // i18n: not shown (a log's line)
             let mut marks = path.clone().into_os_string();
             marks.push(".mark");
             Some(Recorder { file: std::io::BufWriter::new(file), marks: PathBuf::from(marks), marks_read: None })
         });
-        let mut this = Self { clock: Instant::now(), motion: Locomotion::default(), following: false, steps: false, told: None, recorder };
+        let mut this = Self { clock: Instant::now(), motion: Locomotion::default(), following: false, steps: false, told: None, recorder, tracking_scale: None };
         if this.recorder.is_some() {
             this.begin();
             let start = Record::Start { t: 0.0, player_height: this.motion.player_height, steps: this.steps, desktop: false };
@@ -97,6 +119,12 @@ impl WorldMotion {
 
     fn begin(&mut self) {
         self.motion = Locomotion::default();
+        if let Some(tuning) = sandbox_tuning() {
+            self.motion.tuning = tuning;
+        }
+        if let Some(s) = self.tracking_scale {
+            self.motion.osc_value(0.0, orbiters_translate::motion::TRACKING_SCALE, s);
+        }
         self.motion.read_player_height(super::translate::vrchat_player_height());
         self.steps = super::worlds::view::vrchat_turns_in_steps().unwrap_or(false);
     }
@@ -115,7 +143,7 @@ impl WorldMotion {
 
     /// One turn: how the world moved through the play space since the last (tracking space), while a capture follows it.
     pub fn turn(&mut self, backend: &Ctl, turn: Turn) -> Option<M34> {
-        let wanted = turn.following || self.recorder.is_some();
+        let wanted = anchor_wanted(turn.following, turn.translating, self.recorder.is_some());
         if self.told != Some(wanted) {
             backend.world_motion(wanted);
             self.told = Some(wanted);
@@ -132,6 +160,9 @@ impl WorldMotion {
                 self.write(&Record::Osc { t: at, n: name.clone(), v: *value });
             }
             self.motion.osc_value(at, name, *value);
+            if name == orbiters_translate::motion::TRACKING_SCALE {
+                self.tracking_scale = Some(*value);
+            }
         }
         if let Some(r) = self.recorder.as_mut() {
             if r.marks_read.is_none_or(|t| t.elapsed() >= Duration::from_millis(50)) {
@@ -153,6 +184,22 @@ impl WorldMotion {
             self.write(&Record::Turn { t: now, head, walk: input.walk, turn: input.turn, menu: input.menu_up, grip: input.grip });
         }
         let moved = self.motion.step(&input);
+        if self.recorder.is_some() {
+            // What this estimate shows (batch 1206: a live run's own, to set against replays of it).
+            self.write(&Record::Mapped { t: now, to_tracking: self.motion.to_tracking, follow: "world-motion".into() });
+        }
         (turn.following && moved != IDENTITY).then_some(moved)
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    /// Batch 1130 M round 11: the owner translated in his headset with an avatar carrying both anchors, and they were never held:
+    /// only a capture following the world asked for them, so translation ran on the sticks alone. Translation alone holds them now.
+    #[test]
+    fn translation_alone_holds_the_world_anchor() {
+        assert!(super::anchor_wanted(false, true, false));
+        assert!(super::anchor_wanted(true, false, false));
+        assert!(!super::anchor_wanted(false, false, false), "nothing that follows the world: the avatar's anchor follows the head");
     }
 }

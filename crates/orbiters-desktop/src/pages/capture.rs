@@ -695,7 +695,7 @@ fn finished_card(ui: &mut Ui, cx: &mut Cx, finished: Option<&Finished>, name_of:
     let ow = open.desired_width(ui);
     let open_r = Rect::from_min_size(pos2(away_r.left() - 10.0 - ow, rect.center().y - 16.0), vec2(ow, 32.0));
     let room = open_r.left() - x - 16.0;
-    widgets::text_truncated(&p, pos2(x, rect.top() + 26.0), Align2::LEFT_CENTER, &Txt::caps(what), room);
+    widgets::text_truncated(&p, pos2(x, rect.top() + 26.0), Align2::LEFT_CENTER, &Txt::new(what, 12.5).weight(weight::MEDIUM).color(theme::fg_3()), room);
     widgets::text_truncated(&p, pos2(x, rect.top() + 50.0), Align2::LEFT_CENTER, &Txt::new(name, 16.0).weight(weight::SEMIBOLD).tracking(-0.01), room);
     let review = widgets::activated(&open.show_at(ui, open_r));
     let dismiss = widgets::activated(&away.show_at(ui, away_r));
@@ -703,7 +703,7 @@ fn finished_card(ui: &mut Ui, cx: &mut Cx, finished: Option<&Finished>, name_of:
 }
 
 /// The height of the three big actions, and of the card that takes their place while something is under way.
-const ACTION_H: f32 = 176.0;
+const ACTION_H: f32 = 188.0;
 
 fn rec_state(s: CaptureState) -> RecState {
     match s {
@@ -742,7 +742,8 @@ fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>
     let vrchat = snap.vrchat.running;
     let w = ui.available_width();
     let gap = 16.0;
-    let card_w = (w - 2.0 * gap) / 3.0;
+    // Four: the three 3D ones and a first-person video (batch 1214), in one row.
+    let card_w = (w - 3.0 * gap) / 4.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w, ACTION_H), Sense::hover());
     let (rect, alpha) = entering(ui, cx, 1, rect);
     let mut row = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("capture-actions"));
@@ -755,8 +756,8 @@ fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>
     let people_note = tr("Goes around the people here");
     let place_title = tr("3D picture of the world");
     // A recording starts beside VRChat's camera in VR alone, the picture it records (Enzo, F15): here it says how, and is its Stop while it runs.
-    let record_title = tr("Record a 3D scene");
-    let record_note = tr("In VR, open VRChat's camera: Record is beside it.");
+    let record_title = tr("Manual 3D pic");
+    let record_note = tr("In VR, open VRChat's camera: Manual 3D pic is beside it.");
     let people = BigAction {
         glyph: icons::USERS,
         tint: theme::VIOLET,
@@ -792,11 +793,84 @@ fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>
         cx.ctl.n4n0(crate::ipc::N4n0Command::Photo3DOf { mode });
     }
     record.show(&mut row, cell(2), record::LABEL);
+    view_video_card(&mut row, cx, cell(3), vrchat);
     // What the last capture could not do is the status card's, above, when it shows.
     if !why_above {
         why_last(ui, cx, toolkit_asked, projects);
     }
     quiet_row(ui, cx);
+}
+
+/// What the fourth card says and does (batch 1214): "Record 1st person video", or, while a video records, its time and Stop.
+pub(crate) struct ViewCard {
+    pub title: String,
+    pub note: String,
+    pub recording: bool,
+    pub enabled: bool,
+}
+
+pub(crate) fn view_card(snap: &crate::state::Snapshot, vrchat: bool) -> ViewCard {
+    use crate::state::VideoRecState;
+    let video = &snap.video_rec;
+    let supported = orbiters_video::is_supported();
+    match video.state {
+        VideoRecState::Starting | VideoRecState::Recording | VideoRecState::Stopping => ViewCard {
+            title: tr("Stop recording").into(),
+            note: match video.state {
+                VideoRecState::Starting => tr("Starting…").into(),
+                VideoRecState::Stopping => tr("Saving the video…").into(),
+                _ => tr!("Recording · {time}", time = format::duration(video.seconds as f64)),
+            },
+            recording: true,
+            enabled: video.state != VideoRecState::Stopping,
+        },
+        VideoRecState::Idle => ViewCard {
+            title: tr("Record 1st person video").into(),
+            note: if !supported {
+                tr("Video recording is not available on this computer yet.").into()
+            } else if !vrchat {
+                tr("Start VRChat first: you record what you see in it").into()
+            } else if snap.settings.video.first_person_menus {
+                tr("What you see in VRChat, with N4N0's menus").into()
+            } else {
+                tr("What you see in VRChat, without N4N0's menus").into()
+            },
+            recording: false,
+            enabled: supported && vrchat,
+        },
+    }
+}
+
+/// The fourth big action: one press records what the player sees, one press stops; its switch keeps N4N0's menus in the video
+/// or out of it, for the next recording (not while one records).
+fn view_video_card(ui: &mut Ui, cx: &mut Cx, rect: Rect, vrchat: bool) {
+    let card = view_card(cx.snap, vrchat);
+    let action = BigAction {
+        glyph: if card.recording { icons::SQUARE } else { icons::VIDEO_CAMERA },
+        tint: theme::REC,
+        title: &card.title,
+        note: &card.note,
+        warn: false,
+        enabled: card.enabled,
+        why_not: &card.note,
+    };
+    if action.show(ui, rect, "capture-view-video") {
+        cx.ctl.view_video(false);
+    }
+    // "N4N0 menus" and its switch, at the card's top right, level with its icon; on top of the card, so a press on it is its own.
+    let label = Txt::new(tr("N4N0 menus"), 12.5).weight(weight::MEDIUM).color(theme::fg_2());
+    let label_w = widgets::text_size(ui, &label).x;
+    let switch = Rect::from_min_size(pos2(rect.right() - 18.0 - 48.0, rect.top() + 22.0 + 8.0), vec2(48.0, 28.0));
+    let mut on = cx.snap.settings.video.first_person_menus;
+    let mut cu = ui.new_child(UiBuilder::new().max_rect(switch).id_salt("capture-view-menus"));
+    if card.recording || !orbiters_video::is_supported() {
+        cu.disable();
+    }
+    if widgets::toggle(&mut cu, "first-person-menus", &mut on) {
+        cx.ctl.patch_settings(serde_json::json!({ "video": { "first_person_menus": on } }));
+    }
+    let room = switch.left() - 8.0 - (rect.left() + 22.0 + 48.0 + 10.0);
+    widgets::text_truncated(ui.painter(), pos2(switch.left() - 8.0, switch.center().y), Align2::RIGHT_CENTER, &label, room.min(label_w + 1.0));
 }
 
 /// In place of the three big actions where VRChat does not run: they all fly or read its camera. The test pattern stays, and
@@ -859,6 +933,23 @@ impl BigAction<'_> {
             p.multiply_opacity(0.5);
         }
         widgets::frame(&p, r, theme::CARD_RADIUS, theme::mix(theme::surface(), self.tint, 0.10 + 0.08 * hover));
+        let note = if self.enabled { self.note } else { self.why_not };
+        let (color, line) = if self.warn && self.enabled { (theme::WARN, 18.0) } else { (theme::fg_2(), 18.0) };
+        // Four in a row (batch 1214) leaves a card too narrow for a title on one line in every language: there the icon is a
+        // little smaller and the title may take two lines, laid up from the note at the card's foot.
+        if r.width() < 300.0 {
+            let chip = Rect::from_min_size(r.min + vec2(20.0, 20.0), vec2(48.0, 48.0));
+            p.rect_filled(chip, theme::radius(15.0), theme::alpha(self.tint, 0.18));
+            widgets::icon(&p, chip.center(), self.glyph, 24.0, self.tint);
+            let wide = r.width() - 40.0;
+            let note_g = p.layout_job(Txt::new(note, 13.0).color(color).line_height(17.0).job(wide));
+            let title_g = p.layout_job(Txt::new(self.title, 18.0).weight(weight::SEMIBOLD).line_height(22.0).job(wide));
+            let note_top = r.bottom() - 18.0 - note_g.size().y;
+            let title_top = (note_top - 6.0 - title_g.size().y).max(chip.bottom() + 8.0);
+            p.galley(pos2(r.left() + 20.0, title_top), title_g, theme::fg());
+            p.galley(pos2(r.left() + 20.0, note_top), note_g, color);
+            return clicked;
+        }
         let chip = Rect::from_min_size(r.min + vec2(22.0, 22.0), vec2(56.0, 56.0));
         p.rect_filled(chip, theme::radius(17.0), theme::alpha(self.tint, 0.18));
         widgets::icon(&p, chip.center(), self.glyph, 28.0, self.tint);
@@ -869,8 +960,6 @@ impl BigAction<'_> {
             &Txt::new(self.title, 20.0).weight(weight::SEMIBOLD),
             r.width() - 44.0,
         );
-        let note = if self.enabled { self.note } else { self.why_not };
-        let (color, line) = if self.warn && self.enabled { (theme::WARN, 18.0) } else { (theme::fg_2(), 18.0) };
         let galley = p.layout_job(Txt::new(note, 13.5).color(color).line_height(line).job(r.width() - 44.0));
         p.galley(pos2(r.left() + 22.0, r.bottom() - 46.0), galley, color);
         clicked
@@ -1108,7 +1197,7 @@ fn vrchat_picker(ui: &mut Ui, cx: &mut Cx) {
     }
     let target = runs.iter().find(|r| r.target);
     let note = target.and_then(|t| match &t.driver {
-        VrchatDriverShown::Agent { .. } => Some(tr("An agent drives this VRChat through the bridge. While you take a picture here, it waits, and its own pictures wait for you.")),
+        VrchatDriverShown::Agent { .. } => Some(tr("An agent drives this VRChat. While you take a picture here, it waits, and its own pictures wait for you.")),
         VrchatDriverShown::Left => Some(tr("An agent started this VRChat and is gone: nobody drives it.")),
         VrchatDriverShown::Person => None,
     });

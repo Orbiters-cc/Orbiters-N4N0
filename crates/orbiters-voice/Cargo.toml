@@ -28,3 +28,7 @@ bzip2 = "0.4"
 # The prebuilt shared libraries (sherpa-onnx's C API and ONNX Runtime) sit next to the worker: built with the MSVC
 # runtime the Rust target uses, unlike the static ones.
 sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shared"] }
+
+# Its version resource and manifest (`../build_resources.rs`, batch 1203).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

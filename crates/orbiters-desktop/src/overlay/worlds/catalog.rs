@@ -79,6 +79,8 @@ pub struct Entry {
     pub visited: Option<(u64, usize)>,
     /// The search (lower case) that found it: it stays a result of that search whatever its name.
     pub found_by: Option<String>,
+    /// What VRC Search adds (its themes, languages, numbers), through Orbiters, when it was had (batch 1202 round 2).
+    pub vrc_search: Option<orbiters_core::vrc_search::WorldData>,
     /// Lower-case text a search looks in: the world, its author and the sharer.
     search: String,
     /// A capture on this computer: its session, read from there and not downloaded.
@@ -116,7 +118,9 @@ impl Entry {
     /// Orbiters says of it for everyone (`feedback`).
     pub fn world(found: &orbiters_core::maps::FoundWorld, found_by: Option<&str>, feedback: Aggregate) -> Self {
         let w = &found.world;
-        let search = format!("{}\n{}", w.name, w.author_name.as_deref().unwrap_or("")).to_lowercase();
+        // VRC Search's themes are looked in too: "rain" finds a world of rain among those listed.
+        let themes = found.vrc_search.as_ref().map(|v| v.themes.join(" ")).unwrap_or_default();
+        let search = format!("{}\n{}\n{}", w.name, w.author_name.as_deref().unwrap_or(""), themes).to_lowercase();
         Self {
             capture: false,
             slot: None,
@@ -145,6 +149,7 @@ impl Entry {
             preview: found.preview,
             visited: None,
             found_by: found_by.map(|q| q.trim().to_lowercase()),
+            vrc_search: found.vrc_search.clone(),
             search,
             local: None,
         }
@@ -183,6 +188,7 @@ impl Entry {
             preview: false,
             visited: None,
             found_by: None,
+            vrc_search: None,
             local: Some(dir),
         }
     }
@@ -342,6 +348,7 @@ pub fn parse(json: &str) -> anyhow::Result<Vec<Entry>> {
                 preview: true,
                 visited: None,
                 found_by: None,
+                vrc_search: None,
                 search,
                 local: None,
             })
@@ -404,7 +411,9 @@ impl Source {
         let response = self.api.agent().get(&self.api.url("maps/vrchat/previews")).call()?;
         let status = response.status().as_u16();
         let text = response.into_body().with_config().limit(16 << 20).read_to_string()?;
-        anyhow::ensure!((200..300).contains(&status), Answered { url: None, status });
+        if !(200..300).contains(&status) {
+            return Err(answered(Answered { url: None, status }));
+        }
         parse(&text)
     }
 
@@ -413,7 +422,9 @@ impl Source {
         let response = self.api.agent().get(&self.api.url("maps/vrchat/feedback")).call()?;
         let status = response.status().as_u16();
         let text = response.into_body().with_config().limit(8 << 20).read_to_string()?;
-        anyhow::ensure!((200..300).contains(&status), Answered { url: None, status });
+        if !(200..300).contains(&status) {
+            return Err(answered(Answered { url: None, status }));
+        }
         parse_feedback(&text)
     }
 
@@ -519,7 +530,9 @@ impl Source {
         if status == 304 && kept.is_some() {
             return Ok((None, kept.cloned().unwrap_or_default()));
         }
-        anyhow::ensure!((200..300).contains(&status), Answered { url: Some(url.to_string()), status });
+        if !(200..300).contains(&status) {
+            return Err(answered(Answered { url: Some(url.to_string()), status }));
+        }
         let header = |k: &str| response.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
         let validators = Validators { url: url.to_string(), etag: header("etag"), last_modified: header("last-modified") };
         let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
@@ -555,15 +568,25 @@ pub struct Progress {
 
 pub const STAGE_PREPARING: u64 = 1;
 
+/// What a reading stopped by [`Progress::check`] fails with: its reader left, no failure.
+const NO_LONGER_WANTED: &str = "no longer wanted"; // i18n: not shown (a stopped load's reason, never drawn)
+
+/// Whether `e` is a reading stopped because nobody waits for it any more ([`Progress::check`]).
+pub fn no_longer_wanted(e: &anyhow::Error) -> bool {
+    orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == NO_LONGER_WANTED)
+}
+
 impl Progress {
     /// Another count told to stop with this one: a capture's sky, read beside its splats (verify2-r15 S4).
     pub fn linked(&self) -> Progress {
         Progress { stop: self.stop.clone(), ..Default::default() }
     }
 
-    /// Not wanted any more: an error, at once, for the reading to end with.
+    /// Not wanted any more: an error, at once, for the reading to end with ([`no_longer_wanted`]).
     pub fn check(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.stop.load(Ordering::Relaxed), "no longer wanted"); // i18n: not shown (a stopped load's reason, never drawn)
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(orbiters_core::app_log::fault(NO_LONGER_WANTED, None, NO_LONGER_WANTED)); // i18n: not shown (a stopped load's reason, never drawn)
+        }
         Ok(())
     }
 
@@ -595,6 +618,11 @@ impl std::fmt::Display for Answered {
 }
 
 impl std::error::Error for Answered {}
+
+/// [`Answered`] as an error that still downcasts to it, and says its status to the log (batch 1209).
+fn answered(a: Answered) -> anyhow::Error {
+    orbiters_core::app_log::fault("HTTP status", Some(a.status as i64), a) // i18n: not shown (the log)
+}
 
 /// A capture's file was replaced at its slot since the list was read.
 #[derive(Debug)]

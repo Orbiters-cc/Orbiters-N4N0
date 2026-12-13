@@ -71,6 +71,12 @@ pub enum Face {
     Gun { ask: bool, tall: bool },
     /// A friend alert (`crate::friend_watch_ui`, batch 1130 K): the world notice's card and place.
     Watch,
+    /// A 3D picture just taken, with its shares (`crate::overlay::offer_card`, batch 1201 B round 2): the world notice's place.
+    Capture,
+    /// A larger group photo announcement card (`crate::social_notice_ui`, batch 1211): bottom center.
+    GroupPhoto,
+    /// A "Want to play with you" card (`crate::social_notice_ui`, batch 1211): bottom center.
+    WantToPlay,
 }
 
 impl Face {
@@ -81,6 +87,9 @@ impl Face {
             Face::World { tall: true, .. } => (crate::world_notice::VR_TALL_PX, crate::world_notice::VR_WIDTH_M),
             Face::Gun { tall: false, .. } => (crate::avatar_gun_ui::VR_PX, crate::avatar_gun_ui::VR_WIDTH_M),
             Face::Gun { tall: true, .. } => (crate::avatar_gun_ui::VR_TALL_PX, crate::avatar_gun_ui::VR_WIDTH_M),
+            Face::Capture => (crate::overlay::offer_card::VR_PX, crate::overlay::offer_card::VR_WIDTH_M),
+            Face::GroupPhoto => (crate::social_notice_ui::GROUP_VR_PX, crate::social_notice_ui::GROUP_VR_WIDTH_M),
+            Face::WantToPlay => (crate::social_notice_ui::PLAY_VR_PX, crate::social_notice_ui::PLAY_VR_WIDTH_M),
             _ => (VR_PX, VR_WIDTH_M),
         }
     }
@@ -89,10 +98,12 @@ impl Face {
     /// head faces, in metres. The world notice low and to the right, out of the way (Request20); the rest straight ahead.
     pub fn spot(self) -> (f32, f32, f32) {
         match self {
-            Face::World { .. } | Face::Gun { ask: false, .. } | Face::Watch => {
+            Face::World { .. } | Face::Gun { ask: false, .. } | Face::Watch | Face::Capture => {
                 let s = crate::world_notice::VR_SPOT;
                 (s.distance, s.below, s.right)
             }
+            Face::GroupPhoto => crate::social_notice_ui::GROUP_VR_SPOT,
+            Face::WantToPlay => crate::social_notice_ui::PLAY_VR_SPOT,
             _ => (DISTANCE_M, BELOW_M, 0.0),
         }
     }
@@ -100,7 +111,7 @@ impl Face {
 
 impl Prompt {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let handle = crate::overlay::slots::create(overlay, &format!("{key}.wakeoffer"), "Orbiters talk with N4N0").map_err(|c| anyhow::anyhow!("talk with N4N0: SteamVR overlay error {c}"))?; // i18n: not shown (a name for SteamVR)
+        let handle = crate::overlay::slots::create(overlay, &format!("{key}.wakeoffer"), "Orbiters talk with N4N0").map_err(|c| crate::overlay::slots::failed("talk with N4N0: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
         let _ = overlay.set_width_in_meters(handle, VR_WIDTH_M);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, SORT_ORDER);
@@ -215,7 +226,7 @@ impl Prompt {
                 Face::KeepOpen { seconds } => crate::window_rest::paint_band(p, hover, left, seconds),
                 Face::World { earns_one, on, .. } => crate::world_notice::paint_vr(p, earns_one, on),
                 // Painted with their cards ([`Prompt::paint_with`]).
-                Face::Gun { .. } | Face::Watch => {}
+                Face::Gun { .. } | Face::Watch | Face::Capture | Face::GroupPhoto | Face::WantToPlay => {}
             });
         }
         let px = self.px;
@@ -265,6 +276,16 @@ pub fn look_of(parts: impl std::hash::Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     parts.hash(&mut h);
     h.finish()
+}
+
+/// A digest of what a group photo announcement shows ([`crate::social_notice_ui`]) besides its part under the pointer and the language.
+pub fn group_look(card: &crate::parts::social_notice::GroupPhotoCard) -> u64 {
+    look_of((card.id, &card.group_name, &card.title, &card.message, &card.author_name, crate::social_notice_ui::art_version(&card.group_icon), format!("{:?}", card.action)))
+}
+
+/// A digest of what a friend's "want to play" card shows ([`crate::social_notice_ui`]) besides its part under the pointer and the language.
+pub fn play_look(card: &crate::parts::social_notice::WantToPlayCard) -> u64 {
+    look_of((card.id, &card.from_name, &card.subtitle, card.can_invite, crate::social_notice_ui::art_version(&card.from_icon), format!("{:?}", card.action)))
 }
 
 #[cfg(test)]

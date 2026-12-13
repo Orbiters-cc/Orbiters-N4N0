@@ -348,5 +348,8 @@
   "Other": "Autre",
   "VRChat refused this change of the member's roles: nothing changed.": "VRChat a refusé ce changement des rôles du membre : rien n’a changé.",
   "VRChat's answer: “{words}” (error {status})": "Réponse de VRChat : « {words} » (erreur {status})",
-  "VRChat refused it without saying why (error {status}).": "VRChat l’a refusé sans dire pourquoi (erreur {status})."
+  "VRChat refused it without saying why (error {status}).": "VRChat l’a refusé sans dire pourquoi (erreur {status}).",
+  "Reading your groups from VRChat…": "Lecture de tes groupes sur VRChat…",
+  "Trying again in {seconds} s.": "Nouvel essai dans {seconds} s.",
+  "VRChat did not answer in time.": "VRChat n’a pas répondu à temps."
 }

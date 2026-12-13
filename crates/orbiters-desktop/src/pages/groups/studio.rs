@@ -508,9 +508,9 @@ fn body(ui: &mut Ui, cx: &Cx, studio: &mut Studio, thumbs: &HashMap<String, egui
     if widgets::Button::new(tr("Back")).icon(icons::ARROW_LEFT).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("studio-back").show_at(ui, Rect::from_min_size(row.min, vec2(96.0, 32.0))).clicked() {
         acts.push(Act::Back);
     }
-    let (head, _) = ui.allocate_exact_size(vec2(w, 66.0), Sense::hover());
+    let (head, _) = ui.allocate_exact_size(vec2(w, super::super::HEADING_H), Sense::hover());
     let name = if studio.card.name.is_empty() { tr("Your group").to_string() } else { studio.card.name.clone() };
-    super::super::heading_in(ui, head, tr("Banner studio"), tr("Make the group's banners"), Some(&orbiters_i18n::tr!("{group}: one picture for the group banner and both nameplate banners", group = name)), w);
+    super::super::heading_in(ui, head, tr("Make the group's banners"), Some(&orbiters_i18n::tr!("{group}: one picture for the group banner and both nameplate banners", group = name)), w);
     // The three targets.
     let options = Target::ALL.map(|t| widgets::SegOption::new(t, label(t)));
     let mut target = studio.target;

@@ -183,7 +183,13 @@ struct Backdrop {
     coming: Option<mpsc::Receiver<anyhow::Result<crate::appearance::Still>>>,
     /// The brightest Home's words lie on over the picture shown (`None`: the glow, or none yet).
     ground: Option<egui::Color32>,
+    /// The last picture could not be made, at this time: asked again once [`RETRY`] has gone by (review of nightly.64, R4: a helper that crashed
+    /// left the tab without its background until the look changed).
+    failed_at: Option<Instant>,
 }
+
+/// How long a background that could not be made is not asked for again.
+const RETRY: Duration = Duration::from_secs(5);
 
 impl Backdrop {
     /// Starts the picture for `snap`'s look when it changed and settled.
@@ -194,18 +200,18 @@ impl Backdrop {
             _ => self.seen = Some((look.clone(), now)),
         }
         let settled = self.seen.as_ref().is_some_and(|(_, since)| now.duration_since(*since) >= SETTLE) || self.made.is_none();
-        if self.coming.is_some() || !settled || self.made.as_ref() == Some(&look) {
+        if self.coming.is_some() || !settled || self.made.as_ref() == Some(&look) || self.failed_at.is_some_and(|at| now.saturating_duration_since(at) < RETRY) {
             return;
         }
         let (to, from) = mpsc::channel();
         let (appearance, mood) = look.clone();
         let made = std::thread::Builder::new().name("dashboard background".into()).spawn(move || { // i18n: not shown (a thread's name)
-            let _ = to.send(crate::appearance::still(&appearance, mood, PX, PPP));
+            let _ = to.send(crate::ground_helper::still(&appearance, mood, PX, PPP));
         });
         if made.is_ok() {
             self.coming = Some(from);
         }
-        // Not tried again for this look, whatever comes of it.
+        // Not tried again for this look while it is being made, nor once it is; again a while after it failed ([`Backdrop::take`]).
         self.made = Some(look);
     }
 
@@ -215,7 +221,7 @@ impl Backdrop {
         match got {
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.coming = None;
+                (self.coming, self.made, self.failed_at) = (None, None, Some(Instant::now()));
                 None
             }
             Ok(made) => {
@@ -227,6 +233,7 @@ impl Backdrop {
                     }
                     Err(e) => {
                         super::vr_log::line(&format!("dashboard: its background could not be made, it shows the page's ink: {e:#}")); // i18n: not shown (a log's line)
+                        (self.made, self.failed_at) = (None, Some(Instant::now()));
                         None
                     }
                 }
@@ -353,6 +360,9 @@ impl Tab {
                 }
                 Notice::Retract { messages } => self.toasts.retract(ctx, &messages),
                 Notice::SessionSaved { .. } => {}
+                Notice::VideoSaved { duration_s, .. } => {
+                    self.toasts.push(ctx, toast::Kind::Success, orbiters_i18n::tr!("Video saved ({seconds} s).", seconds = duration_s));
+                }
             }
         }
     }

@@ -144,6 +144,13 @@ fn topics(group: ToolGroup) -> &'static [&'static str] {
             "sesion", "esta noche", "hace un rato", "ultima vez", "hoy", "estuve", "estaba", "fui",
             "sessao", "hoje a noite", "agora ha pouco", "hoje", "estive", "estava", "eu fui",
             "セッション", "今夜", "さっき", "前回", "今日", "にいた", "行った",
+            // The owner's history (batch 1201 A3): favourite worlds, time played, who they spend time with.
+            "favorite", "favourite", "favorites", "favourites", "most time", "spend", "spent", "played", "how long", "hours", "history", "visited", "most visited",
+            "map", "maps", "world", "worlds", "avatar i wear", "avatars i wear", "watch", "watched",
+            "prefere", "preferee", "prefere", "carte", "map prefere", "temps", "joue", "historique", "combien de temps", "passe le plus",
+            "favorito", "favorita", "mapa", "tiempo", "jugado", "historial", "cuanto tiempo",
+            "favorito", "mapa", "tempo", "jogado", "historico", "quanto tempo",
+            "お気に入り", "マップ", "ワールド", "プレイ時間", "履歴", "どれくらい",
         ],
         ToolGroup::Friends => &[
             "friend", "friends", "online", "boop", "who is", "invite", "profile", "ami", "amis", "en ligne", "invitation", "profil", "amigo", "amigos", "conectado",

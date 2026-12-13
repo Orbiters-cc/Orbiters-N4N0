@@ -284,11 +284,103 @@ impl Plain for rusqlite::Error {
     }
 }
 
+/// Orbiters' refusal: its status and the contract's code (`not_linked`, said "not linked"), never its message, which is words for the person.
+impl Plain for crate::account::ApiError {
+    fn plain(&self) -> String {
+        let code = self.code.as_deref().filter(|c| !c.is_empty() && c.len() <= 40 && c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+        match code {
+            // Its words apart (`not_linked` as "not linked"): `not_` begins a VRChat notification's id, which the line hides.
+            Some(code) => format!("HTTP {} {}", self.status, code.replace('_', " ")),
+            None => format!("HTTP {}", self.status),
+        }
+    }
+}
+
+// Orbiters' other refusals (batch 1209: these said "an error of words alone"): their kind and status, never their message.
+impl Plain for crate::shares::RateLimited {
+    fn plain(&self) -> String {
+        format!("HTTP 429 rate limited, again in {} s", self.retry_after_s) // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::shares::ExplorerDailyLimit {
+    fn plain(&self) -> String {
+        "HTTP 429 explorer daily limit".into() // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::shares::RevisionConflict {
+    fn plain(&self) -> String {
+        format!("HTTP 409 revision conflict at {}", self.revision) // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::shares::ExplicitAcknowledgement {
+    fn plain(&self) -> String {
+        "HTTP 409 explicit acknowledgement".into() // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::community::Refused {
+    fn plain(&self) -> String {
+        crate::account::ApiError { status: self.status, message: String::new(), code: self.code.clone() }.plain()
+    }
+}
+
+impl Plain for crate::keystore::StoreError {
+    fn plain(&self) -> String {
+        use crate::keystore::StoreError::*;
+        match self {
+            Unavailable(_) => "key store: unavailable", // i18n: not shown (the log)
+            Locked(_) => "key store: locked", // i18n: not shown (the log)
+            Refused(_) => "key store: refused", // i18n: not shown (the log)
+            Damaged(_) => "key store: damaged", // i18n: not shown (the log)
+        } // i18n: not shown (the log)
+        .into()
+    }
+}
+
 #[cfg(windows)]
 impl Plain for windows::core::Error {
     fn plain(&self) -> String {
         format!("{:#010X}", self.code().0)
     }
+}
+
+/// A failure the log may say: what went wrong in the source's own words (never words made while running) and a number
+/// that goes with it (an HTTP status, a size). Where an error was only `anyhow!("words")`, the log said "an error of
+/// words alone"; [`fault`] keeps the shown words and gives the log this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fault {
+    pub what: &'static str,
+    pub code: Option<i64>,
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.code {
+            Some(code) => write!(f, "{} {code}", self.what),
+            None => f.write_str(self.what),
+        }
+    }
+}
+
+impl std::error::Error for Fault {}
+
+impl Plain for Fault {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
+/// An error that shows `shown` (the words a person may read, as before) and says [`Fault`] `what` and `code` to the log.
+pub fn fault(what: &'static str, code: Option<i64>, shown: impl fmt::Display + Send + Sync + 'static) -> anyhow::Error {
+    anyhow::Error::new(Fault { what, code }).context(shown)
+}
+
+/// The [`Fault`] in an error's causes, if one is.
+pub fn fault_of(e: &anyhow::Error) -> Option<Fault> {
+    e.chain().find_map(|c| c.downcast_ref::<Fault>().copied())
 }
 
 /// The kinds and codes of what caused it, from the outside in: never its words.
@@ -314,7 +406,9 @@ fn of_error(e: &(dyn std::error::Error + 'static)) -> Option<String> {
         ($($t:ty),* $(,)?) => { $(if let Some(e) = e.downcast_ref::<$t>() { return Some(e.plain()); })* };
     }
     any_of!(std::io::Error, serde_json::Error, ureq::Error, rusqlite::Error, std::num::ParseIntError, std::num::ParseFloatError, std::str::Utf8Error, std::string::FromUtf8Error);
-    any_of!(std::sync::mpsc::RecvTimeoutError, std::sync::mpsc::RecvError);
+    any_of!(std::sync::mpsc::RecvTimeoutError, std::sync::mpsc::RecvError, crate::account::ApiError, Fault);
+    any_of!(crate::shares::RateLimited, crate::shares::ExplorerDailyLimit, crate::shares::RevisionConflict, crate::shares::ExplicitAcknowledgement);
+    any_of!(crate::community::Refused, crate::keystore::StoreError);
     #[cfg(windows)]
     any_of!(windows::core::Error);
     None
@@ -352,7 +446,7 @@ impl Plain for Path {
                 _ => format!("<{name}>/…{kind}"),
             };
         }
-        let of_the_person = dirs::home_dir().is_some_and(|home| self.starts_with(home));
+        let of_the_person = orbiters_home::home_dir().is_some_and(|home| self.starts_with(home));
         format!("{}/…{kind}", if of_the_person { "~" } else { "" })
     }
 }
@@ -472,10 +566,11 @@ pub fn line(site: &'static Site, level: Level, whole: fmt::Arguments<'_>, values
     let Some(sink) = SINK.get() else { return };
     let hour = time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64 / 3600;
     if let Some(count) = site.often(hour) {
-        let said = format!("{}{count}", site.said(&values()));
-        // A warning or an error is a diagnostics report too (the lines before it its trail, `Sink::send`).
+        let said = site.said(&values());
+        // A warning or an error is a diagnostics report too (the lines before it its trail, `Sink::send`), without the count
+        // the log adds (it may span consents, second look H).
         crate::diagnostics::logged(level, site.module, site.file, site.line, &said);
-        sink.send(level, &site.placed(&said));
+        sink.send(level, &site.placed(&format!("{said}{count}")));
     }
 }
 
@@ -493,7 +588,7 @@ fn failed(place: &'static std::panic::Location<'static>, what: &'static str, e: 
     let Some(count) = counted(n) else { return };
     let said = redacted(&format!("{} {what}: {reason}{count}", place.plain()));
     let _ = writeln!(std::io::stderr(), "{said}");
-    crate::diagnostics::or_logged(place.file(), place.line(), &redacted(&format!("{what}: {reason}{count}")));
+    crate::diagnostics::or_logged(place.file(), place.line(), &redacted(&format!("{what}: {reason}")));
     if let Some(sink) = SINK.get() {
         sink.send(Level::Warn, &said);
     }
@@ -556,12 +651,35 @@ pub fn folder(logs: &Path) -> PathBuf {
 }
 
 /// A milestone ([`crate::diagnostics::event`]) as a line of the log: `event: ` and its words, looked over once more.
+/// Never uploaded on its own; stays in the local log and the bounded recent-history ring carried on warnings/errors.
 pub fn event_line(text: &str) {
     let said = redacted(text).replace(['\r', '\n'], " ");
     let _ = writeln!(std::io::stderr(), "event: {said}"); // i18n: not shown (the log)
+    let line = format!("event: {said}"); // i18n: not shown (the log)
     if let Some(sink) = SINK.get() {
-        sink.send(Level::Info, &format!("event: {said}")); // i18n: not shown (the log)
+        sink.send(Level::Info, &line);
+    } else {
+        crate::diagnostics::trail(Level::Info, &line);
     }
+}
+
+/// A line of the log for itself, never a diagnostic's trail: written in this process's order, after all it said before
+/// ([`crate::diagnostics`]' markers of consent and run).
+pub(crate) fn marker(text: &str) {
+    if let Some(sink) = SINK.get() {
+        sink.write(Level::Info, text);
+    }
+}
+
+/// Every line of the log in `logs`, the oldest first, in the order of the files.
+pub fn all_lines(logs: &Path) -> Vec<String> {
+    let dir = folder(logs);
+    let mut out = Vec::new();
+    for n in (0..FILES).rev() {
+        let text = std::fs::read(file(&dir, n)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        out.extend(text.lines().map(str::to_string));
+    }
+    out
 }
 
 /// Waits until what was said is written, for `most` at the most: before the process ends.
@@ -587,6 +705,10 @@ impl Sink {
 
     fn send(&self, level: Level, said: &str) {
         crate::diagnostics::trail(level, said);
+        self.write(level, said);
+    }
+
+    fn write(&self, level: Level, said: &str) {
         let line = |level: Level, said: &str| Msg::Line(format!("{} {} {} {said}\n", crate::now_utc_iso(), level.name(), self.role));
         let sent = self.start().is_some_and(|tx| {
             let lost = self.lost.swap(0, Ordering::Relaxed);
@@ -708,26 +830,6 @@ fn write(dir: &Path, lines: &str, now: time::OffsetDateTime) -> std::io::Result<
     std::fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(lines.as_bytes())
 }
 
-/// The newest `most` lines of the log in `logs` written from `since` to before `until`, the oldest of them first (a run's last
-/// lines).
-pub fn last_lines(logs: &Path, most: usize, since: time::OffsetDateTime, until: time::OffsetDateTime) -> Vec<String> {
-    let dir = folder(logs);
-    let mut out: Vec<String> = Vec::new();
-    for n in 0..FILES {
-        let text = std::fs::read(file(&dir, n)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let after = |l: &&str| {
-            let at = l.split(' ').next().unwrap_or_default();
-            time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).is_ok_and(|at| at >= since && at < until)
-        };
-        out.extend(text.lines().rev().filter(after).take(most - out.len()).map(str::to_string));
-        if out.len() >= most {
-            break;
-        }
-    }
-    out.reverse();
-    out
-}
-
 /// The newest `most` errors and warnings of the log in `logs`, the oldest of them first.
 pub fn last_errors(logs: &Path, most: usize) -> Vec<String> {
     last_errors_at(logs, most, time::OffsetDateTime::now_utc())
@@ -795,7 +897,7 @@ pub fn redacted(text: &str) -> String {
 /// A person's own folder as `~`: this one's, and anyone's (another account's, another computer's text).
 fn without_folders(text: &str) -> String {
     let mut text = text.to_string();
-    if let Some(home) = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).filter(|h| h.len() > 3) {
+    if let Some(home) = orbiters_home::home_dir().map(|h| h.to_string_lossy().into_owned()).filter(|h| h.len() > 3) {
         let back = home.replace('/', "\\");
         for home in [home.replace('\\', "/"), back.replace('\\', "\\\\"), back] {
             let mut from = 0;

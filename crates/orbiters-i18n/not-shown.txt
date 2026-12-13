@@ -40,21 +40,17 @@ crates/orbiters-n4n0/src/tests_fix5.rs
 crates/orbiters-n4n0/src/tests_identity.rs
 # The tests of N4N0's bar and chat (REQUEST21 3).
 crates/orbiters-desktop/src/chat_bar/tests.rs
-crates/orbiters-desktop/src/bridge/tools.rs
-crates/orbiters-desktop/src/bridge/caps.rs
-crates/orbiters-desktop/src/bridge/flow_tests.rs
 crates/orbiters-projects/src/no_write_tests.rs
-crates/orbiters-desktop/src/bridge/projects.rs
-crates/orbiters-desktop/src/bridge/sandbox.rs
-crates/orbiters-desktop/src/bridge/vr.rs
-crates/orbiters-desktop/src/bridge/sessions.rs
-crates/orbiters-desktop/src/controller/bridge_side.rs
-crates/orbiters-desktop/src/bridge/tour.rs
-crates/orbiters-desktop/src/bridge/journal.rs
-crates/orbiters-desktop/src/bridge/map.rs
-crates/orbiters-desktop/src/bridge/map_tool.rs
-crates/orbiters-desktop/src/bridge/map_tests.rs
-crates/orbiters-desktop/src/controller/bridge_publish.rs
+crates/orbiters-desktop/src/controller/paced_publish.rs
+# Camera Reposition's tests (batch 1206): real eye pictures with marks drawn in.
+crates/orbiters-desktop/src/overlay/orbit/camera_reposition/tests.rs
+# A made-up app, and the add-on's tests.
+crates/orbiters-addon/src/wire/tests.rs
+crates/orbiters-addon/src/package/tests.rs
+crates/orbiters-desktop/src/addon/manager_tests.rs
+crates/orbiters-addon/src/host/fake.rs
+crates/orbiters-desktop/src/controller/addon_host/tests.rs
+crates/orbiters-desktop/src/controller/addon_host/tests_permit.rs
 # This crate, and the keyed menu texts it holds beside (crates/orbiters-n4n0-core/menu-strings are their translations).
 crates/orbiters-i18n
 crates/orbiters-n4n0-core/src/menu/strings.rs
@@ -73,6 +69,9 @@ crates/orbiters-desktop/src/harness.rs
 # The test binary's own crash report.
 crates/orbiters-desktop/src/test_crash.rs
 crates/orbiters-desktop/src/overlay/orbit/paint_bench.rs
+crates/orbiters-desktop/src/overlay/orbit/scroll_bench.rs
+crates/orbiters-desktop/src/overlay/orbit/gpu_sheet.rs
+crates/orbiters-desktop/src/overlay/orbit/dcomp.rs
 crates/orbiters-desktop/src/overlay_soak.rs
 
 # CPU paint worker: thread names and developer assertions only.
@@ -124,6 +123,7 @@ crates/orbiters-projects/src/copies/tests.rs
 # VRChat groups' service tests (made-up groups and replies).
 crates/orbiters-desktop/src/controller/avatar_gun_tests.rs
 crates/orbiters-desktop/src/controller/groups_tests.rs
+crates/orbiters-desktop/src/controller/social_messages_tests.rs
 crates/orbiters-desktop/src/controller/groups_world.rs
 crates/orbiters-desktop/src/pages/groups/window_tests.rs
 # Installing the Unity editor: its tests (made-up programs and their words).
@@ -144,3 +144,36 @@ crates/orbiters-projects/src/starting/fake.rs
 crates/orbiters-projects/tests/listing_refresh.rs
 # Diagnostics reports (2026-12-02): what goes to the Issues page for the Orbiters team, never shown in the app.
 crates/orbiters-core/src/diagnostics
+crates/orbiters-core/src/my_history.rs
+crates/orbiters-desktop/src/controller/assistant_history.rs
+crates/orbiters-projects/src/setup/progress_tests.rs
+crates/orbiters-setup/src/uninstall_tests.rs
+# b1203: the VRChat link's flow tests (fakes' names and ids).
+crates/orbiters-desktop/src/controller/vrchat_link_tests.rs
+# What the build writes into each program's file properties (batch 1203 trust).
+crates/build_resources.rs
+# The account folders and their sandbox stand-ins (folder and variable names, never shown).
+crates/orbiters-home
+# A test of where a sandbox reaches.
+crates/orbiters-desktop/src/sandbox_reach.rs
+# The flight recorder (batch 1207): JSON lines of poses and decisions for diagnosis; nothing in it is shown to a person.
+crates/orbiters-desktop/src/flight.rs
+# Locomotion OSC detection, sequenced carry driver and JSONL trace (batch 1210): OSC parameter names and trace codes only; UI wording lives in orbiters-desktop and orbiters-n4n0.
+crates/orbiters-n4n0-core/src/locomotion
+# Avatar thumbnail photoshoot screenshot fixtures (batch 1211): sample names and synthetic images for renders.
+crates/orbiters-desktop/src/pages/projects/photoshoot/fixtures.rs
+# The sheets over a real desktop VRChat (batch 1211, ignored live test): event names and file names of a developer's harness.
+crates/orbiters-desktop/src/overlay/orbit/desktop/live.rs
+# The sheets as SteamVR overlays in the VR sandbox (batch 1211, ignored live test): event and file names of a developer's harness.
+crates/orbiters-desktop/src/overlay/orbit/vr/live.rs
+# A developer's walk through a studio session in a real window (batch 1211 verification): log lines only.
+crates/orbiters-desktop/src/pages/projects/photoshoot/dev_script.rs
+# Overlay RAM study harness and counting allocator (batch 1213, behind feature `ram-study`): synthetic fixtures and CLI diagnostics only.
+crates/orbiters-desktop/src/overlay/orbit/ram_study.rs
+crates/orbiters-desktop/src/overlay/orbit/gpu_sheet_dxbc.rs
+crates/orbiters-desktop/src/ram_alloc.rs
+# The account history store's tests and timing bench (batch 1214): made-up people, numbers in the console.
+crates/orbiters-core/src/history_store/tests.rs
+crates/orbiters-core/examples/history_bench.rs
+crates/orbiters-core/src/history_import/tests.rs
+crates/orbiters-desktop/src/pages/projects/photoshoot/save_tests.rs

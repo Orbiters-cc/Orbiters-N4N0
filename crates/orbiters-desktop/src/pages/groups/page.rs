@@ -10,6 +10,7 @@ use crate::pages::Cx;
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Ui};
 use orbiters_core::groups::{self as g, Action, Actor, ArtSlot, Authority, Catalogue, FileTag, GroupCard, InventoryFile, Member, Missing, Post, PostDraft, Role, RoleChange, RoleDraft, RoleEdit, Visibility};
 use orbiters_core::vrchat_api::GROUP_PAGE as PAGE;
+use orbiters_core::vrchat_api::GroupFailure;
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -197,6 +198,9 @@ pub(crate) struct Open {
     /// The page shown is from a read before ([`Open::as_kept`]): its lists are read once it is read again.
     kept: bool,
     failed: Option<Failure>,
+    /// When the page's read failed, and how many times it was asked again by itself since it was opened ([`super::retry_in`]).
+    failed_at: Option<std::time::Instant>,
+    tries: u8,
     asked: bool,
     pub tab: Tab,
     pub members: MemberList,
@@ -232,6 +236,8 @@ impl Open {
             page: None,
             kept: false,
             failed: None,
+            failed_at: None,
+            tries: 0,
             asked: false,
             tab: if composer.is_some() { Tab::Posts } else { Tab::Look },
             members: MemberList::default(),
@@ -271,6 +277,23 @@ impl Open {
     pub(super) fn kept(&self) -> bool {
         self.kept
     }
+    /// What was kept from a read before goes: the page, its members and posts.
+    fn forget_kept(&mut self) {
+        self.page = None;
+        self.kept = false;
+        self.members = MemberList::default();
+        self.posts = PostList::default();
+        self.events = Default::default();
+    }
+    /// Why the page shown is from a read before: its read again failed (Astra 1214 SOC-05), with when it is tried again.
+    pub(crate) fn stale_text(&self) -> Option<String> {
+        let f = self.failed.filter(|_| self.page.is_some())?;
+        let mut line = format!("{} {}", tr("Showing what was last read."), failure_text(f));
+        if let Some(due) = self.retry_due() {
+            line = format!("{line} {}", orbiters_i18n::tr!("Trying again in {seconds} s.", seconds = due.ceil().max(1.0) as u64));
+        }
+        Some(line)
+    }
     pub(super) fn group_name(&self) -> String {
         self.page.as_ref().map_or_else(|| self.card.name.clone(), |p| p.group.name.clone())
     }
@@ -300,6 +323,12 @@ impl Open {
         self.members.items.iter().find(|m| m.user_id == user).and_then(Member::membership)
     }
 
+    /// Seconds until the failed read of the page is asked again by itself, if it is ([`super::retry_in`]).
+    pub(crate) fn retry_due(&self) -> Option<f64> {
+        let (f, at) = (self.failed?, self.failed_at?);
+        super::retry_in(f, self.tries).map(|after| after - at.elapsed().as_secs_f64())
+    }
+
     /// Everything read again (after a check, or a refusal that says the page is out of date).
     pub fn reload(&mut self) {
         self.asked = false;
@@ -311,6 +340,8 @@ impl Open {
                 self.page = Some(*p);
                 self.kept = false;
                 self.failed = None;
+                self.failed_at = None;
+                self.tries = 0;
                 // What was listed may have changed: read again, what is there shown until then.
                 if self.members.asked.is_empty() {
                     self.members.read_again();
@@ -320,7 +351,15 @@ impl Open {
                 self.posts.read_again();
                 self.events.again();
             }
-            (Kind::Open(id), Reply::Failed(f)) if id == self.id => self.failed = Some(f),
+            (Kind::Open(id), Reply::Failed(f)) if id == self.id => {
+                self.failed = Some(f);
+                self.failed_at = Some(std::time::Instant::now());
+                // The account lost this group (its role, or the group itself): what was kept of it is not shown any more,
+                // its failure is (Astra 1214 SOC-05).
+                if self.kept && matches!(f, Failure::Api(GroupFailure::Forbidden | GroupFailure::NotFound)) {
+                    self.forget_kept();
+                }
+            }
             (Kind::Members { group, query, offset }, reply) if group == self.id && query == self.members.asked && offset == self.members.offset => {
                 self.members.loading = false;
                 match reply {
@@ -571,12 +610,23 @@ pub(crate) fn confirm_body(ui: &mut Ui, sealed: &Sealed, art: Option<&egui::Text
         }
         Write::CreatePost { draft, .. } => {
             line(ui, tr("Title"), &draft.title);
-            line(ui, tr("Text"), &draft.text);
+            line(ui, tr("Text"), &draft.wire_text());
             line(ui, tr("Who sees it"), if draft.visibility == Visibility::Public { tr("Anyone, on VRChat's website too") } else { tr("Members of the group") });
             if draft.visibility == Visibility::Group && !draft.role_ids.is_empty() {
                 line(ui, tr("Restricted to"), &draft.role_ids.iter().map(|r| role_label(sealed, r)).collect::<Vec<_>>().join(", "));
             }
             line(ui, tr("Notification"), if draft.send_notification { tr("Yes: members who follow the group's announcements are notified") } else { tr("No") });
+            if draft.group_photo {
+                line(
+                    ui,
+                    tr("Group photo"),
+                    if draft.auto_invite {
+                        tr("Yes — auto-inviting members who ask for 15 min")
+                    } else {
+                        tr("Yes")
+                    },
+                );
+            }
             note(ui, tr("Another moderator, or another computer, can post the same meanwhile: Orbiters only sees what goes from this one."), theme::fg_3());
         }
         Write::DeletePost { post, .. } => {
@@ -656,11 +706,23 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if let Some(open) = state.open.as_mut() {
         open.me_id = scope.vrchat_user().unwrap_or_default().to_string();
         open.me_name = cx.snap.vrchat_login.user.as_ref().map(|u| u.display_name.clone()).unwrap_or_default();
+        // A read that failed for what passes (the slots busy with Home's reads, no answer in time) is asked again by itself.
+        if let Some(due) = open.retry_due() {
+            if due <= 0.0 {
+                open.tries += 1;
+                open.asked = false;
+                open.failed = None;
+                open.failed_at = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
         if !open.asked && !staged && !state.held {
             open.asked = true;
             state.jobs.ask(&ctx, cx.ctl, &scope, Kind::Open(open.id.clone()), Request::Open { group: open.id.clone() });
         }
     }
+    state.create_access.see(&ctx, server_of(cx));
     let full = ui.max_rect();
     let from = orbiters_ui::blur::next_shape(ui);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(full).id_salt("group-page"));
@@ -679,7 +741,10 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             if open.page.is_none() {
                 match open.failed {
                     Some(f) => {
-                        note(ui, &failure_text(f), theme::WARN);
+                        match open.retry_due() {
+                            Some(due) => note(ui, &format!("{} {}", failure_text(f), orbiters_i18n::tr!("Trying again in {seconds} s.", seconds = due.ceil().max(1.0) as u64)), theme::WARN),
+                            None => note(ui, &failure_text(f), theme::WARN),
+                        }
                         if widgets::Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).id_salt("group-page-retry").show(ui).clicked() {
                             acts.push(Act::Reload);
                         }
@@ -690,6 +755,12 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     }
                 }
                 return;
+            }
+            if let Some(line) = open.stale_text() {
+                note(ui, &line, theme::WARN);
+                if open.retry_due().is_some() {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                }
             }
             picker(ui, cx, state, &scope, &mut acts);
             match tab {
@@ -704,6 +775,18 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     super::super::under_top(ui, cx, "group-page", from, full.top() + cx.top + 8.0);
     for act in acts {
         do_act(&ctx, cx, state, &scope, act);
+    }
+    if state.creator.as_mut().is_some_and(|c| c.show(&ctx, cx)) {
+        state.creator = None;
+    }
+}
+
+/// The Orbiters environment the window follows (its Development switch).
+fn server_of(cx: &Cx) -> orbiters_core::account::Server {
+    if cx.snap.settings.development {
+        orbiters_core::account::Server::Development
+    } else {
+        orbiters_core::account::Server::Production
     }
 }
 
@@ -728,6 +811,8 @@ pub(crate) enum Act {
     UploadIcon,
     /// Apply a picture uploaded earlier, shown with it (Blocker 5).
     ApplyUploaded(ArtSlot, String, Rect),
+    /// Create an Orbiters event for this group, the form grown out of the button (batch 1214).
+    CreateEvent(Rect),
 }
 
 fn do_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, scope: &crate::controller::vrchat_data::Scope, act: Act) {
@@ -743,6 +828,8 @@ fn do_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, scope: &crate::co
             if let Some(o) = state.open.as_mut() {
                 o.asked = false;
                 o.failed = None;
+                o.failed_at = None;
+                o.tries = 0;
             }
         }
         Act::Studio(target) => {
@@ -759,6 +846,12 @@ fn do_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, scope: &crate::co
             if let Some(url) = state.open.as_ref().and_then(|o| g::web_page(&o.id)) {
                 let r = crate::controller::open_url(&url);
                 cx.run(ctx, r);
+            }
+        }
+        Act::CreateEvent(origin) => {
+            let group = state.open.as_ref().map(|o| o.id.clone());
+            if let (true, Some(group), Some(c)) = (crate::pages::event_create::may_open(&state.creator), group, state.create_access.communities()) {
+                state.creator = Some(crate::pages::event_create::Creator::new(origin, server_of(cx), c.clone(), Some(&group)));
             }
         }
         Act::EventsAgain => state.events_again(),
@@ -911,8 +1004,21 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
         }
     }
     let tx = icon.right() + 18.0;
+    // Create event, at the end of the name's row, where the member may create Orbiters events for this group (as on the
+    // website: a Discord server and this VRChat group connected) (batch 1214).
+    let creates = state.open.as_ref().is_some_and(|o| state.create_access.offers(Some(&o.id)));
+    let mut text_w = w - tx + hero.left();
+    if creates {
+        let b = widgets::Button::new(tr("Create event")).icon(icons::PLUS).variant(widgets::Variant::Primary).enabled(crate::pages::event_create::may_open(&state.creator)).id_salt("group-create-event");
+        let bw = b.desired_width(ui);
+        let at = Rect::from_min_size(pos2(hero.right() - bw, banner.bottom() + 14.0), vec2(bw, 40.0));
+        text_w = (at.left() - 16.0 - tx).max(80.0);
+        if b.width(bw).show_at(ui, at).clicked() || std::mem::take(&mut state.stage_create) {
+            acts.push(Act::CreateEvent(at));
+        }
+    }
     let name = group.as_ref().map(|g| g.name.clone()).unwrap_or(card.name.clone());
-    widgets::text_truncated(&p, pos2(tx, banner.bottom() + 20.0), Align2::LEFT_CENTER, &Txt::new(&name, 26.0).weight(weight::SEMIBOLD).tracking(-0.01), w - tx + hero.left());
+    widgets::text_truncated(&p, pos2(tx, banner.bottom() + 20.0), Align2::LEFT_CENTER, &Txt::new(&name, 26.0).weight(weight::SEMIBOLD).tracking(-0.01), text_w);
     let code = short_code(&card.short_code, &card.discriminator);
     let members = match group.as_ref().and_then(|g| g.member_count).or(card.member_count) {
         Some(n) => orbiters_i18n::tr!("{n} members", n = n),
@@ -926,7 +1032,7 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
         sub.insert(0, code);
     }
     sub.push(abilities_line(&card));
-    widgets::text_truncated(&p, pos2(tx, banner.bottom() + 48.0), Align2::LEFT_CENTER, &Txt::new(sub.join(" · "), 13.0).color(theme::fg_3()), w - tx + hero.left());
+    widgets::text_truncated(&p, pos2(tx, banner.bottom() + 48.0), Align2::LEFT_CENTER, &Txt::new(sub.join(" · "), 13.0).color(theme::fg_3()), text_w);
     // The tabs are always there (reading is a member's); what each offers follows the rights.
     let options = [
         widgets::SegOption::new(Tab::Look, tr("Look")),
@@ -1606,6 +1712,9 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
     }
     let kept = !state.drafts.failed;
     let Some(o) = state.open.as_mut() else { return };
+    if let Some(status) = cx.snap.social_notice.auto_invite.as_ref().filter(|s| s.group_id == o.id && s.active(crate::controller::unix_ms())) {
+        crate::social_notice_ui::auto_invite_banner(ui, cx.ctl, status);
+    }
     let can_post = o.can(Action::Post);
     if o.composer.is_none() {
         let b = widgets::Button::new(tr("New post")).icon(icons::PLUS).variant(widgets::Variant::Primary).enabled(can_post.allowed() && !busy).id_salt("post-new");
@@ -1707,7 +1816,37 @@ fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Ac
         }
         widgets::text_field(ui, "post-title", &mut c.draft.title, tr("Title"), ui.available_width(), false);
         c.draft.title = c.draft.title.chars().take(g::POST_TITLE_MAX).collect();
-        multiline(ui, "post-text", &mut c.draft.text, tr("What do you want to tell the group?"), g::POST_TEXT_MAX, 5);
+        let body_chars = c.draft.text.chars().count();
+        let body_cap = if c.draft.group_photo { g::max_post_body_len(true).max(body_chars) } else { g::POST_TEXT_MAX };
+        multiline(ui, "post-text", &mut c.draft.text, tr("What do you want to tell the group?"), body_cap, 5);
+        let wire_chars = if c.draft.text.trim().is_empty() {
+            if c.draft.group_photo { g::GROUP_PHOTO_MARKER_COST } else { 0 }
+        } else {
+            c.draft.wire_text().chars().count()
+        };
+        let over_limit = wire_chars > g::POST_TEXT_MAX;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let counter = if c.draft.group_photo {
+                    orbiters_i18n::tr!(
+                        "{used} / {max} (+{cost} for [Group photo])",
+                        used = wire_chars,
+                        max = g::POST_TEXT_MAX,
+                        cost = g::GROUP_PHOTO_MARKER_COST
+                    )
+                } else {
+                    format!("{body_chars} / {}", g::POST_TEXT_MAX)
+                };
+                let color = if over_limit {
+                    theme::DANGER
+                } else if wire_chars + 100 >= g::POST_TEXT_MAX {
+                    theme::WARN
+                } else {
+                    theme::fg_3()
+                };
+                ui.label(egui::RichText::new(counter).color(color).size(11.5));
+            });
+        });
         ui.label(egui::RichText::new(tr("Who sees it")).color(theme::fg_3()).size(12.5));
         ui.horizontal(|ui| {
             widgets::segmented(ui, "post-visibility", &mut c.draft.visibility, &[widgets::SegOption::new(Visibility::Group, tr("Members of the group")), widgets::SegOption::new(Visibility::Public, tr("Public"))], true);
@@ -1735,11 +1874,34 @@ fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Ac
         if c.draft.visibility == Visibility::Public {
             note(ui, tr("A public post can be read by anyone on VRChat's website, members or not."), theme::WARN);
         }
+        let was_photo = c.draft.group_photo;
+        toggle_row(
+            ui,
+            tr("Group photo announcement"),
+            tr("Adds [Group photo] at the end so members with Orbiters - N4N0 get a larger alert, a special sound, and an Invite me button."),
+            &mut c.draft.group_photo,
+        );
+        if c.draft.group_photo && !was_photo {
+            c.draft.send_notification = true;
+        }
+        if c.draft.group_photo {
+            ui.indent("group-photo-auto-invite", |ui| {
+                toggle_row(
+                    ui,
+                    tr("Auto-invite group members who ask (15 min)"),
+                    tr("Automatically answers invite requests from members of this group for 15 minutes after posting. You can stop it at any time."),
+                    &mut c.draft.auto_invite,
+                );
+            });
+        }
         toggle_row(ui, tr("Send a notification"), tr("Members who follow the group's announcements get one. Off unless you turn it on."), &mut c.draft.send_notification);
+        if c.draft.group_photo && !c.draft.send_notification {
+            note(ui, tr("Turn on Send a notification so members receive the group photo alert."), theme::WARN);
+        }
         if !kept {
             note(ui, tr("What you write could not be kept on this computer: it goes if you leave this page."), theme::WARN);
         }
-        let ready = !c.draft.title.trim().is_empty() && !c.draft.text.trim().is_empty();
+        let ready = !c.draft.title.trim().is_empty() && !c.draft.text.trim().is_empty() && !over_limit;
         button_row(ui, |ui| {
             let resp = widgets::Button::new(tr("Review the post")).icon(icons::CHECK).variant(widgets::Variant::Primary).enabled(ready && !busy).id_salt("post-review").show(ui);
             if widgets::activated_fresh(&resp) {
@@ -1765,6 +1927,24 @@ fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Ac
 mod tests {
     use super::*;
     use crate::controller::groups::Page;
+
+    /// Batch 1214 groups-load: a group's page refused because Home's reads held every slot ("Already busy") is read
+    /// again by itself, soon, three times at most; a role refused waits for the person's press; a read that works ends it.
+    #[test]
+    fn a_busy_page_read_is_asked_again_by_itself() {
+        let mut o = Open::new(GroupCard { id: "grp_1".into(), name: "Made-up".into(), ..Default::default() }, &Drafts::default());
+        o.asked = true;
+        o.answer(Kind::Open("grp_1".into()), Reply::Failed(Failure::Busy));
+        let due = o.retry_due().expect("busy passes");
+        assert!(due > 2.0 && due <= 3.0, "{due}");
+        o.tries = 3;
+        assert_eq!(o.retry_due(), None, "three tries at most");
+        o.tries = 0;
+        o.answer(Kind::Open("grp_1".into()), Reply::Failed(Failure::Api(orbiters_core::vrchat_api::GroupFailure::Forbidden)));
+        assert_eq!(o.retry_due(), None, "a role refused is not tried again by itself");
+        o.answer(Kind::Open("grp_1".into()), Reply::Opened(Box::new(Page { group: Default::default(), catalogue: Some(vec![]) })));
+        assert_eq!((o.retry_due(), o.tries), (None, 0));
+    }
 
     fn open_as(rights: &[&str], my_roles: &[&str]) -> Open {
         let mut o = Open::new(GroupCard { id: "grp_1".into(), name: "Made-up".into(), ..Default::default() }, &Drafts::default());

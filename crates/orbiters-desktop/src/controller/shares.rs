@@ -1,4 +1,6 @@
 //! Background jobs for the gallery and its sharing dialogs. No disk or HTTP work in the painting code.
+use super::picture_source::Picture;
+use super::through::{Leave, Through};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use orbiters_core::{
@@ -72,11 +74,19 @@ pub(crate) fn ago(since: std::time::Duration) -> Instant {
 pub enum Local {
     Session(PathBuf),
     Picture(PathBuf),
+    Video {
+        path: PathBuf,
+        duration_s: f64,
+        #[serde(default)]
+        notes: String,
+        #[serde(default)]
+        favorite: bool,
+    },
 }
 impl Local {
     pub fn path(&self) -> &Path {
         match self {
-            Self::Session(p) | Self::Picture(p) => p,
+            Self::Session(p) | Self::Picture(p) | Self::Video { path: p, .. } => p,
         }
     }
 }
@@ -109,7 +119,7 @@ pub struct Entry {
     #[serde(default)]
     pub result: Option<String>,
     #[serde(skip)]
-    pub picture: Option<crate::worlds::Picture>,
+    pub picture: Option<Picture>,
     /// The picture's size in pixels when the listing knows it (a screenshot's header, a capture's frame, what Orbiters
     /// says): its card has its shape before its thumbnail is decoded.
     #[serde(default)]
@@ -227,7 +237,7 @@ pub struct Whose {
 
 impl Whose {
     /// The member of `epoch`, while they are the one signed in on `server`.
-    fn of(ctl: &super::Controller, epoch: u64, server: Server) -> anyhow::Result<Self> {
+    pub(super) fn of(ctl: &super::Controller, epoch: u64, server: Server) -> anyhow::Result<Self> {
         let (on, account) = ctl.member_of(epoch).ok_or_else(signed_out)?;
         anyhow::ensure!(on == server, "{}", tr("Sign in to Orbiters in Settings first."));
         Ok(Self::with(server, account))
@@ -240,6 +250,11 @@ impl Whose {
 
     fn with(server: Server, account: account::Account) -> Self {
         Self { server, api: Api::new(server), token: account.token, user: account.user }
+    }
+
+    /// Orbiters as them, with `leave` taken before each thing it changes.
+    fn through(&self, leave: Leave) -> Through {
+        Through::new(self.api.clone(), self.token.clone(), leave)
     }
 
     /// Their API and credential.
@@ -264,10 +279,10 @@ pub(super) fn signed_out() -> anyhow::Error {
 
 fn run_request(request: Request, whose: &Whose, report: Report) -> anyhow::Result<Outcome> {
     match request.operation {
-        Operation::Share(r) if request.extra.is_empty() => share_as(whose, request.entry, r, report).map(Outcome::Shared),
+        Operation::Share(r) if request.extra.is_empty() => share_as(whose, Leave::Person, request.entry, r, report).map(Outcome::Shared),
         Operation::Share(r) => {
             let entries = std::iter::once(request.entry).chain(request.extra).collect();
-            share_all(entries, report, |entry| share_as(whose, entry, r.clone(), &|_| {})).map(Outcome::Shared)
+            share_all(entries, report, |entry| share_as(whose, Leave::Person, entry, r.clone(), &|_| {})).map(Outcome::Shared)
         }
         Operation::Unshare(r) => unshare(whose, request.entry, r).map(Outcome::Unshared),
         Operation::Answer { id, approve, acknowledge_explicit } => {
@@ -448,6 +463,29 @@ impl Entry {
             || self.local.is_none() && self.remote.is_none() && self.key.starts_with("device:") && !self.key.ends_with(":3d")
     }
 
+    /// A quick MP4 video recorded on this computer.
+    pub fn is_video(&self) -> bool {
+        matches!(self.local, Some(Local::Video { .. }))
+    }
+
+    pub fn video_duration_s(&self) -> Option<f64> {
+        match self.local {
+            Some(Local::Video { duration_s, .. }) => Some(duration_s),
+            _ => None,
+        }
+    }
+
+    pub fn video_notes(&self) -> &str {
+        match &self.local {
+            Some(Local::Video { notes, .. }) => notes.as_str(),
+            _ => "",
+        }
+    }
+
+    pub fn video_favorite(&self) -> bool {
+        matches!(self.local, Some(Local::Video { favorite: true, .. }))
+    }
+
     /// A VRChat multi-layer picture's layers ([`Layer`]: each file, VRChat's name for it, its size), back to front, the
     /// order to stack them in: empty for a plain picture and for captures. The entry's own file ([`Entry::local`]) is
     /// the picture VRChat saved with them, all layers in one; when that file is gone, it is the bottom layer, then the
@@ -546,7 +584,9 @@ pub struct LocalRevision {
 impl LocalRevision {
     /// The revision now, for the captures under `root` and the account of `server`.
     pub fn look(&mut self, root: &Path, server: Server) -> u64 {
-        self.look_at(root, &visited::history_file(), records_path(server).ok().as_deref())
+        let base = self.look_at(root, &visited::history_file(), records_path(server).ok().as_deref());
+        let videos = super::video_rec::folder_revision(&orbiters_core::settings::Settings::load().video.dir);
+        base ^ videos.rotate_left(17)
     }
 
     /// How many captures a look counts under `root` (the folders with a manifest).
@@ -603,13 +643,68 @@ impl LocalRevision {
 }
 
 pub fn local_entries(root: &Path, server: Server) -> Vec<Entry> {
-    local_entries_with_folders(root, server, &orbiters_core::settings::Settings::load().picture_folders)
+    let settings = orbiters_core::settings::Settings::load();
+    local_entries_with_folders_and_videos(root, server, &settings.picture_folders, &settings.video.dir)
 }
 pub fn local_entries_with_folders(root: &Path, server: Server, folders: &[PathBuf]) -> Vec<Entry> {
+    let video_dir = orbiters_core::settings::Settings::load().video.dir;
+    local_entries_with_folders_and_videos(root, server, folders, &video_dir)
+}
+pub fn local_entries_with_folders_and_videos(root: &Path, server: Server, folders: &[PathBuf], videos_dir: &Path) -> Vec<Entry> {
     let worlds = crate::worlds::load_gallery(root, folders);
     let history = visited::History::load(&visited::history_file());
     let records = records_path(server).ok().map(|p| read_records(&p)).unwrap_or_default();
-    entries_of(worlds, &history, &records)
+    let mut entries = entries_of(worlds, &history, &records);
+    entries.extend(video_entries(videos_dir, &history));
+    entries.sort_by_key(|e| std::cmp::Reverse(e.taken));
+    entries
+}
+
+/// Scans recorded `.mp4` videos in `videos_dir` into gallery entries.
+pub fn video_entries(videos_dir: &Path, history: &visited::History) -> Vec<Entry> {
+    super::video_rec::scan_videos(videos_dir)
+        .into_iter()
+        .map(|v| {
+            let picture = v.thumbnail.as_ref().and_then(|thumb| {
+                let len = std::fs::metadata(thumb).ok().map(|m| m.len()).unwrap_or(0);
+                (len > 0).then(|| Picture::Shot { path: thumb.clone(), size: len, width: 560 })
+            });
+            let world_name = if v.world_name.trim().is_empty() {
+                v.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            } else {
+                v.world_name.clone()
+            };
+            let instance = v.instance.or_else(|| (!v.world_id.is_empty()).then(|| instance_at(history, &v.world_id, v.taken)).flatten());
+            Entry {
+                key: v.path.to_string_lossy().into(),
+                world_id: v.world_id,
+                world_name,
+                taken: v.taken,
+                instance,
+                source_key: None,
+                people: v.people,
+                local: Some(Local::Video {
+                    path: v.path,
+                    duration_s: v.duration_s,
+                    notes: v.notes,
+                    favorite: v.favorite,
+                }),
+                remote: None,
+                content: Content::default(),
+                ready: true,
+                no_keyframes: false,
+                picture_mode: None,
+                no_depth: false,
+                trimmed: false,
+                result: None,
+                picture,
+                size: (v.width > 0 && v.height > 0).then_some([v.width, v.height]),
+                layers: Vec::new(),
+                edits: None,
+                uploaded_edits: None,
+            }
+        })
+        .collect()
 }
 
 /// [`local_entries_with_folders`] from what is handed over, not read from where the app keeps it: the captures under
@@ -654,7 +749,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
                 no_depth: s.manifest.stats.depth_frames == 0,
                 trimmed: s.trimmed,
                 result: s.reconstruction.as_ref().map(|r| r.created_utc.clone()),
-                picture: Some(crate::worlds::Picture::Session(s.dir.clone())),
+                picture: Some(Picture::Session(s.dir.clone())),
                 size: session_picture_size(s.manifest.capture.width, s.manifest.capture.height),
                 layers: Vec::new(),
                 edits,
@@ -678,7 +773,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
             let face = layers.iter().find(|l| l.path == shot.path);
             let picture = match face {
                 Some(l) if l.transparent() => l.picture(560),
-                _ => crate::worlds::Picture::Shot { path: shot.path.clone(), size: shot.size, width: 560 },
+                _ => Picture::Shot { path: shot.path.clone(), size: shot.size, width: 560 },
             };
             entries.push(Entry {
                 key: shot.path.to_string_lossy().into(),
@@ -709,8 +804,8 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
     entries.sort_by_key(|e| std::cmp::Reverse(e.taken));
     entries
 }
-/// The entry of one session folder of this computer, as Photos & captures lists it ([`entries_of`]), for the bridge's
-/// publishing of the 3D pictures it took (controller/bridge_publish.rs); `None` for a folder without a readable manifest.
+/// The entry of one session folder of this computer, as Photos & captures lists it ([`entries_of`]), for the add-on's
+/// publishing of the 3D pictures it took (paced_publish.rs); `None` for a folder without a readable manifest.
 pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
     let manifest = orbiters_core::bundle::read_manifest(dir).ok()?;
     let world = manifest.world.clone().unwrap_or_default();
@@ -735,7 +830,7 @@ pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
         no_depth: manifest.stats.depth_frames == 0,
         trimmed: orbiters_core::cleanup::trimmed(dir),
         result: None,
-        picture: Some(crate::worlds::Picture::Session(dir.to_path_buf())),
+        picture: Some(Picture::Session(dir.to_path_buf())),
         size: session_picture_size(manifest.capture.width, manifest.capture.height),
         layers: Vec::new(),
         edits: reconstructed.then(|| orbiters_reconstruct::edit::generation(&orbiters_core::reconstruction::result_dir(dir)).map_err(|e| e.to_string())),
@@ -767,7 +862,7 @@ pub fn shared_world_name(world: &shares::World, known: impl FnOnce(&str) -> Opti
 
 pub fn remote_entry(item: Item) -> Entry {
     let picture = item.picture.as_ref().and_then(|p| {
-        p.thumbnail_url.starts_with("https://").then(|| crate::worlds::Picture::Remote {
+        p.thumbnail_url.starts_with("https://").then(|| Picture::Remote {
             world_id: format!("capture-{}-{}", item.kind.path(), item.id),
             url: p.thumbnail_url.clone(),
             large: false,
@@ -801,12 +896,12 @@ pub fn remote_entry(item: Item) -> Entry {
 /// What the card of an item on Orbiters shows when nothing on this computer does (its capture's folder deleted, or
 /// never here), in the environment `development` names: a picture's own picture, a 3D capture's picture (its 3D view as
 /// uploaded with it, `capture.pictureUrl`); `large` for a window. None when Orbiters has none.
-pub fn remote_picture(item: &Item, development: bool, large: bool) -> Option<crate::worlds::Picture> {
+pub fn remote_picture(item: &Item, development: bool, large: bool) -> Option<Picture> {
     match item.kind {
-        Kind::Picture => item.picture.is_some().then_some(crate::worlds::Picture::Capture { development, id: item.id, large }),
+        Kind::Picture => item.picture.is_some().then_some(Picture::Capture { development, id: item.id, large }),
         Kind::Capture => {
             let url = item.capture.as_ref()?.picture_url.as_ref().filter(|u| shares::capture_picture_address(u))?;
-            Some(crate::worlds::Picture::CaptureView { development, id: item.id, url: url.clone(), large })
+            Some(Picture::CaptureView { development, id: item.id, url: url.clone(), large })
         }
     }
 }
@@ -999,7 +1094,7 @@ fn read_records(path: &Path) -> Vec<Record> {
 
 /// The library moved (another sessions folder, another drive): a capture's upload record names the folder where it was.
 /// A record whose folder is gone is pointed at the folder of the same name in `sessions_dir`, when there is one, so that
-/// every path reading the records (N4N0's menu share, My World, the bridge's publish) still knows it uploaded and does
+/// every path reading the records (N4N0's menu share, My World, the add-on's publish) still knows it uploaded and does
 /// not send it again (CTL2-11 k). Pictures, and folders of that name that are not there, are left as they are.
 /// How many records moved.
 pub(crate) fn follow_moved_sessions(records_file: &Path, sessions_dir: &Path) -> usize {
@@ -1061,7 +1156,7 @@ fn save_record_edits(records: anyhow::Result<&Path>, entry: &Entry, item: &Item,
     }
     Ok(())
 }
-/// Before a capture's folder is deleted (the library's Delete, the bridge's `free_picture_files everything`): its uploads
+/// Before a capture's folder is deleted (the library's Delete, the add-on's): its uploads
 /// on Orbiters (this computer's records, each environment signed in) have their picture there, given now from the folder
 /// when one had none, so that its card in every gallery still shows it once the folder is gone. What could not be done,
 /// in words for a log; nothing asked of Orbiters when the records say the picture is there.
@@ -1083,6 +1178,14 @@ pub fn keep_pictures_on_orbiters(dir: &Path) -> Vec<String> {
         }
     }
     problems
+}
+/// Whether the capture in `dir` was uploaded by an account of this computer whose record of it has no picture on Orbiters: its
+/// gallery card would be left without one. Read here only, from the records: nothing is asked of Orbiters, nor changed.
+pub fn card_needs_folder(dir: &Path) -> bool {
+    [Server::Production, Server::Development].into_iter().any(|server| Whose::saved(server).and_then(|w| w.records()).is_ok_and(|file| card_needs_folder_in(&file, dir)))
+}
+fn card_needs_folder_in(records: &Path, dir: &Path) -> bool {
+    read_records(records).into_iter().any(|r| r.path == dir && r.uploaded.kind == Kind::Capture && !r.item.as_ref().and_then(|i| i.capture.as_ref()).is_some_and(|c| c.picture_url.is_some()))
 }
 /// [`keep_pictures_on_orbiters`] for one account's `records`: the capture's id when its picture was given now.
 pub(crate) fn keep_picture_with(api: &Api, token: &str, records: &Path, dir: &Path) -> anyhow::Result<Option<u64>> {
@@ -1150,10 +1253,11 @@ impl Drop for Changing {
 /// uploaded (as the gallery or its record says) is shared with one request, never sent or fetched again, unless it is a
 /// capture whose splats were edited since: its files on Orbiters are replaced first ([`update_with`]), so what is shared
 /// is what its 3D view shows. How long each step took goes to `%LOCALAPPDATA%/Orbiters/logs/shares.log`.
-pub(super) fn share_as(whose: &Whose, entry: Entry, request: shares::Share, report: Report) -> anyhow::Result<shares::Shared> {
+/// Shares as `whose`, for as long as `leave` is had.
+pub(super) fn share_as(whose: &Whose, leave: Leave, entry: Entry, request: shares::Share, report: Report) -> anyhow::Result<shares::Shared> {
     let started = Instant::now();
     let mut steps = Vec::new();
-    let result = share_with(&whose.api, &whose.token, whose.records(), &entry, &request, report, &mut steps, &super::maps::web_preview);
+    let result = share_with(&whose.through(leave), whose.records(), &entry, &request, report, &mut steps, &super::maps::web_preview);
     let whom = match (request.public, request.recipients.len()) {
         (true, 0) => "publicly".to_string(),
         (public, n) => format!("{}with {n} friend{}", if public { "publicly and " } else { "" }, if n == 1 { "" } else { "s" }), // i18n: not shown
@@ -1186,8 +1290,7 @@ fn removed_on_orbiters(e: &anyhow::Error) -> bool {
 /// asked to share it. It stayed unshareable for good before: every share asked the dead id again (CTL2-4).
 #[allow(clippy::too_many_arguments)]
 fn share_with(
-    api: &Api,
-    token: &str,
+    to: &Through,
     records: anyhow::Result<PathBuf>,
     entry: &Entry,
     request: &shares::Share,
@@ -1198,7 +1301,7 @@ fn share_with(
     let records = records.map_err(|e| e.to_string());
     let again = || records.clone().map_err(anyhow::Error::msg);
     let recorded = entry.local.as_ref().and_then(|l| records.as_ref().ok().and_then(|p| read_records(p).into_iter().find(|r| r.path == l.path())));
-    let result = share_with_once(api, token, again(), entry, request, report, steps, prepare);
+    let result = share_with_once(to, again(), entry, request, report, steps, prepare);
     let (Err(e), Some(record), Ok(file)) = (&result, recorded, records.as_ref()) else { return result };
     // Only the id this computer's record named, and only when the entry had no other (a listed item is Orbiters' word).
     let named = entry.remote.as_ref().is_none_or(|i| (i.kind, i.id) == (record.uploaded.kind, record.uploaded.id));
@@ -1210,14 +1313,13 @@ fn share_with(
     forget_record_of(file, &record.path, record.uploaded.kind, record.uploaded.id);
     let mut fresh = entry.clone();
     fresh.remote = None;
-    share_with_once(api, token, again(), &fresh, request, report, steps, prepare)
+    share_with_once(to, again(), &fresh, request, report, steps, prepare)
 }
 
 /// One try of [`share_with`].
 #[allow(clippy::too_many_arguments)]
 fn share_with_once(
-    api: &Api,
-    token: &str,
+    to: &Through,
     records: anyhow::Result<PathBuf>,
     entry: &Entry,
     request: &shares::Share,
@@ -1246,7 +1348,7 @@ fn share_with_once(
         if let Some(now) = edits_now(entry)? {
             if now != uploaded_edits && known.0 == Kind::Capture {
                 let records = records.as_ref().map(|p| *p).map_err(|e| anyhow::anyhow!("{e}"));
-                let (_, made_with) = update_with(api, token, records, entry, report, steps, prepare).map_err(|e| anyhow::anyhow!("{}", not_updated(&e)))?;
+                let (_, made_with) = update_with(to, records, entry, report, steps, prepare).map_err(|e| anyhow::anyhow!("{}", not_updated(&e)))?;
                 at = Instant::now();
                 uploaded_edits = made_with;
             }
@@ -1264,6 +1366,7 @@ fn share_with_once(
                 .clone()
                 .or_else(|| crate::worlds::hashes(vec![p.clone()]).remove(p))
                 .ok_or_else(|| anyhow::anyhow!("{}", tr("Could not fingerprint this picture")))?,
+            Local::Video { .. } => anyhow::bail!("{}", tr("Videos stay on this computer and cannot be shared to Orbiters yet.")),
         };
         anyhow::ensure!(source_key.chars().count() <= 128, "{}", tr("The capture folder name is longer than the server's 128-character source key limit."));
         let mut metadata = serde_json::json!({"visibility":if request.public{"public"}else{"private"},"explicit":entry.content.explicit,"explicitReasons":entry.content.explicit_reasons,"acknowledgeExplicit":request.acknowledge_explicit,"takenAt":iso(entry.taken)});
@@ -1288,7 +1391,7 @@ fn share_with_once(
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::scope(|scope| {
                     let sending = scope.spawn(|| {
-                        api.add_preview(token, &entry.world_id, files, sky.as_deref(), picture, &metadata, move |sent, total| {
+                        to.add_preview(&entry.world_id, files, sky.as_deref(), picture, &metadata, move |sent, total| {
                             let _ = tx.send((sent, total));
                         })
                     });
@@ -1309,18 +1412,19 @@ fn share_with_once(
                 let part = Part::file("pictures", name.as_ref(), "image/png", &clean.path)?;
                 metadata["takenAt"] = serde_json::json!([iso(entry.taken)]);
                 report(Stage::Sending { sent: 0, total: length });
-                let result = api.add_shared_pictures(token, &entry.world_id, vec![part], &metadata)?;
+                let result = to.add_shared_pictures(&entry.world_id, vec![part], &metadata)?;
                 step(steps, "sent and stored", &mut at); // i18n: not shown
                 match result.added.into_iter().next() {
                     Some(uploaded) => uploaded,
                     None => {
-                        let item = api.capture_by_source_key(token, &entry.world_id, Kind::Picture, &source_key)?.ok_or_else(|| {
+                        let item = to.capture_by_source_key(&entry.world_id, Kind::Picture, &source_key)?.ok_or_else(|| {
                             anyhow::anyhow!("{}", tr("The server skipped this picture, but its source identity is not available yet. Refresh the gallery and retry."))
                         })?;
                         Uploaded { kind: item.kind, id: item.id, visibility: if item.public { "public" } else { "private" }.into(), explorer: None }
                     }
                 }
             }
+            Local::Video { .. } => anyhow::bail!("{}", tr("Videos stay on this computer and cannot be shared to Orbiters yet.")),
         };
         {
             let _records = RECORDS.locked();
@@ -1338,8 +1442,8 @@ fn share_with_once(
     if let (Some(sent), Ok(now)) = (&sent_edits, edits_now(entry)) {
         if now.as_deref() != Some(sent.as_str()) {
             if request.public {
-                let withdraw = shares::Unshare { public: true, recipients: Vec::new(), all: false };
-                if let Err(e) = api.unshare_capture(token, kind, id, &withdraw) {
+                // What this very work put there: the item it uploaded, as it uploaded it.
+                if let Err(e) = to.take_back(kind, id, (kind == Kind::Capture).then_some(1)) {
                     step(steps, &format!("could not take it back from the public ({e})"), &mut at); // i18n: not shown
                 }
             }
@@ -1352,22 +1456,22 @@ fn share_with_once(
         anyhow::ensure!(now == made_with, "{}", tr(EDITED_MEANWHILE));
     }
     // Kept on the account and listed nowhere: the upload already is that (sent with visibility private). Asking Orbiters to
-    // share it with nobody is refused ("Choose someone to share with.", the world tour's first publish, 2026-11-15), so a
+    // share it with nobody is refused ("Choose someone to share with.", an agent's first publish, 2026-11-15), so a
     // private share with no recipient asks nothing more than the item, to remember it.
     if !request.public && request.recipients.is_empty() {
-        let mut item = api.capture_item(token, kind, id)?;
+        let mut item = to.capture_item(kind, id)?;
         step(steps, "kept private", &mut at); // i18n: not shown
-        give_picture(api, token, entry, &mut item, steps, &mut at);
+        give_picture(to, entry, &mut item, steps, &mut at);
         save_record(records, entry, &item)?;
         return Ok(shares::Shared::Item { item, explorer: None });
     }
     report(Stage::Sharing);
-    let shared = api.share_capture(token, kind, id, request);
+    let shared = to.share_capture(kind, id, request);
     step(steps, "shared", &mut at);
     match shared {
         Ok(mut result) => {
             if let shares::Shared::Item { item, explorer } = &mut result {
-                give_picture(api, token, entry, item, steps, &mut at);
+                give_picture(to, entry, item, steps, &mut at);
                 save_record(records, entry, item)?;
                 *explorer = match (upload_explorer, explorer.take()) {
                     (Some(up), Some(shared)) => Some(up.then(shared)),
@@ -1379,7 +1483,7 @@ fn share_with_once(
         Err(e) => {
             // Uploaded but not shared: its item is remembered whole all the same, so the gallery shows it uploaded.
             if uploaded_now {
-                if let Ok(item) = api.capture_item(token, kind, id) {
+                if let Ok(item) = to.capture_item(kind, id) {
                     let _ = save_record(records, entry, &item);
                 }
             }
@@ -1391,12 +1495,12 @@ fn share_with_once(
 /// A capture of this account uploaded without its picture (one uploaded before captures had them, or while its picture
 /// could not leave the app) gets it now, public or private alike: every gallery's card of it shows that picture once its
 /// folder here is gone, and its public page's link previews show it. A failure is noted and changes nothing else.
-fn give_picture(api: &Api, token: &str, entry: &Entry, item: &mut Item, steps: &mut Vec<String>, at: &mut Instant) {
+fn give_picture(to: &Through, entry: &Entry, item: &mut Item, steps: &mut Vec<String>, at: &mut Instant) {
     let Some(Local::Session(dir)) = entry.local.as_ref() else { return };
     if item.kind != Kind::Capture || !item.mine || item.capture.as_ref().is_none_or(|c| c.picture_url.is_some()) {
         return;
     }
-    match crate::capture_picture::jpeg(dir).map(|jpeg| api.set_capture_picture(token, item.id, jpeg)) {
+    match crate::capture_picture::jpeg(dir).map(|jpeg| to.set_capture_picture(item.id, jpeg)) {
         Some(Ok(with_picture)) => {
             *item = with_picture;
             step(steps, "gave it its picture", at); // i18n: not shown
@@ -1416,7 +1520,7 @@ fn update(whose: &Whose, entry: Entry, report: Report) -> anyhow::Result<(Item, 
     let result = {
         let _one = Changing::of(&entry, report);
         let records = whose.records();
-        update_with(&whose.api, &whose.token, records.as_deref().map_err(|e| anyhow::anyhow!("{e}")), &entry, report, &mut steps, &super::maps::web_preview)
+        update_with(&whose.through(Leave::Person), records.as_deref().map_err(|e| anyhow::anyhow!("{e}")), &entry, report, &mut steps, &super::maps::web_preview)
     };
     let end = match &result {
         Ok((item, _)) => format!(", revision {}", item.capture.as_ref().map_or(1, shares::Capture::revision)), // i18n: not shown
@@ -1439,14 +1543,15 @@ fn not_updated(e: &anyhow::Error) -> String {
 /// for its edits now by `prepare`, sent to replace those of that revision; the record then keeps the edits they were made
 /// with.
 fn update_with(
-    api: &Api,
-    token: &str,
+    to: &Through,
     records: anyhow::Result<&Path>,
     entry: &Entry,
     report: Report,
     steps: &mut Vec<String>,
     prepare: Prepare,
 ) -> anyhow::Result<(Item, String)> {
+    // Nothing is prepared that could not be sent.
+    to.worth_it()?;
     let mut at = Instant::now();
     let Some(Local::Session(dir)) = entry.local.as_ref() else { anyhow::bail!("{}", tr("Only a 3D capture of this computer can be updated.")) };
     let record = records.as_ref().ok().and_then(|p| read_records(p).into_iter().find(|r| r.path == *dir));
@@ -1459,7 +1564,7 @@ fn update_with(
         .ok_or_else(|| anyhow::anyhow!("{}", tr("It is not uploaded yet: share it to upload it.")))?;
     // Damaged edits stop it before anything is asked of Orbiters.
     edits_now(entry)?;
-    let current = match api.capture_item(token, Kind::Capture, id) {
+    let current = match to.capture_item(Kind::Capture, id) {
         Ok(item) => item,
         Err(e) if e.downcast_ref::<orbiters_core::account::ApiError>().is_some_and(|a| a.status == 404) => {
             if let Ok(path) = records.as_ref() {
@@ -1489,7 +1594,7 @@ fn update_with(
     let (tx, rx) = std::sync::mpsc::channel();
     let sent = std::thread::scope(|scope| {
         let sending = scope.spawn(|| {
-            api.replace_capture_files(token, id, revision, files, sky.as_deref(), picture, &metadata, move |sent, total| {
+            to.replace_capture_files(id, revision, files, sky.as_deref(), picture, &metadata, move |sent, total| {
                 let _ = tx.send((sent, total));
             })
         });
@@ -1520,7 +1625,7 @@ fn update_with(
             let switched = if refused {
                 None
             } else {
-                api.capture_item(token, Kind::Capture, id).ok().filter(|now| now.capture.as_ref().map_or(1, shares::Capture::revision) == revision + 1)
+                to.capture_item(Kind::Capture, id).ok().filter(|now| now.capture.as_ref().map_or(1, shares::Capture::revision) == revision + 1)
             };
             match switched {
                 Some(now) => {
@@ -1557,7 +1662,7 @@ pub(crate) type SharedPrepare = std::sync::Arc<dyn Fn(&Path) -> anyhow::Result<s
 pub(crate) fn update_against(api: Api, records: PathBuf, prepare: SharedPrepare) -> TestWork {
     std::sync::Arc::new(move |request: Request, report: Report| {
         let _one = Changing::of(&request.entry, report);
-        update_with(&api, "token", Ok(records.as_path()), &request.entry, report, &mut Vec::new(), &*prepare)
+        update_with(&Through::new(api.clone(), "token".into(), Leave::Person), Ok(records.as_path()), &request.entry, report, &mut Vec::new(), &*prepare)
             .map(|(item, edits)| Outcome::Updated { item, edits })
             .map_err(|e| anyhow::anyhow!("{}", not_updated(&e)))
     })
@@ -1607,6 +1712,16 @@ fn download(whose: &Whose, item: Item) -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    // As the person, through a stand-in Orbiters.
+    #[allow(clippy::too_many_arguments)]
+    fn share_with(api: &Api, token: &str, records: anyhow::Result<PathBuf>, entry: &Entry, request: &shares::Share, report: Report, steps: &mut Vec<String>, prepare: Prepare) -> anyhow::Result<shares::Shared> {
+        super::share_with(&Through::new(api.clone(), token.into(), Leave::Person), records, entry, request, report, steps, prepare)
+    }
+
+    fn update_with(api: &Api, token: &str, records: anyhow::Result<&Path>, entry: &Entry, report: Report, steps: &mut Vec<String>, prepare: Prepare) -> anyhow::Result<(Item, String)> {
+        super::update_with(&Through::new(api.clone(), token.into(), Leave::Person), records, entry, report, steps, prepare)
+    }
     #[test]
     fn grouping_never_assigns_another_world_or_a_future_join() {
         let mut h = visited::History::default();
@@ -1709,48 +1824,61 @@ pub(crate) mod tests {
         let api = Api::at(&format!("http://{}/", listener.local_addr().unwrap()));
         let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
+        let answers = std::sync::Arc::new(Mutex::new(answers));
         std::thread::spawn(move || {
-            let mut answers = answers;
             for mut stream in listener.incoming().flatten() {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let (mut line, mut length) = (String::new(), 0);
-                if reader.read_line(&mut line).is_err() {
-                    continue;
-                }
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header).unwrap();
-                    if header.trim().is_empty() {
-                        break;
+                let (answers, log) = (answers.clone(), log.clone());
+                // Each on its own: whoever else finds this port (a test's client looking for its server of before) and says
+                // nothing keeps nobody waiting.
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut line, mut length) = (String::new(), 0);
+                    if reader.read_line(&mut line).is_err() {
+                        return;
                     }
-                    if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = v.trim().parse().unwrap();
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).is_err() {
+                            return;
+                        }
+                        if header.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = v.trim().parse().unwrap();
+                        }
                     }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let request = line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-                log.lock().unwrap().push((request.clone(), body));
-                let matching: Vec<usize> = answers.iter().enumerate().filter(|(_, (start, ..))| request.starts_with(start)).map(|(i, _)| i).collect();
-                let (status, answer) = match matching.as_slice() {
-                    [] => (200, "{}".to_string()),
-                    [only] => (answers[*only].1, answers[*only].2.clone()),
-                    [first, ..] => {
-                        let (_, status, answer) = answers.remove(*first);
-                        (status, answer)
+                    let mut body = vec![0; length];
+                    if reader.read_exact(&mut body).is_err() {
+                        // Called off as it was to go.
+                        return;
                     }
-                };
-                if status == 0 {
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                    continue;
-                }
-                // As Orbiters' limiter: a refusal for coming too often says when to come back.
-                let wait = if status == 429 { "Retry-After: 1200\r\n" } else { "" };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\n{wait}Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
-                    answer.len()
-                );
+                    let request = line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+                    let (status, answer) = {
+                        let mut answers = answers.lock().unwrap();
+                        log.lock().unwrap().push((request.clone(), body));
+                        let matching: Vec<usize> = answers.iter().enumerate().filter(|(_, (start, ..))| request.starts_with(start)).map(|(i, _)| i).collect();
+                        match matching.as_slice() {
+                            [] => (200, "{}".to_string()),
+                            [only] => (answers[*only].1, answers[*only].2.clone()),
+                            [first, ..] => {
+                                let (_, status, answer) = answers.remove(*first);
+                                (status, answer)
+                            }
+                        }
+                    };
+                    if status == 0 {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        return;
+                    }
+                    // As Orbiters' limiter: a refusal for coming too often says when to come back.
+                    let wait = if status == 429 { "Retry-After: 1200\r\n" } else { "" };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\n{wait}Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                });
             }
         });
         (api, seen)
@@ -2033,6 +2161,55 @@ pub(crate) mod tests {
         let refused = update_with(&api, "token", Ok(records.as_path()), &entry, &|_| {}, &mut Vec::new(), &prepared).unwrap_err().to_string();
         assert!(refused.contains("only partly saved"), "{refused}");
         assert_eq!(requests(&seen), ["GET /captures/capture/3"], "nothing sent");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// verify2-r24 B9: a replacement being prepared is not sent once leave for it is refused: leave is taken right before the
+    /// first byte, on whatever thread sends it, and not before the preparation only. Nor is a share, its picture or a new
+    /// upload.
+    #[test]
+    fn a_prepared_change_is_not_sent_once_leave_is_refused() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let over = std::sync::Arc::new(AtomicBool::new(false));
+        let leave = || {
+            let over = over.clone();
+            Leave::Asked { send: std::sync::Arc::new(move || if over.load(Ordering::SeqCst) { anyhow::bail!("over") } else { Leave::Person.now() }), undo: std::sync::Arc::new(|| Leave::Person.now()), wire: None }
+        };
+        let revokes = |s: &Path| {
+            let made = prepared(s);
+            over.store(true, Ordering::SeqCst);
+            made
+        };
+        let (dir, session, records, mut entry) = uploaded_session("leave", None);
+        entry.edits = Some(Ok(delete_splat(&session, 2)));
+        let answers = || vec![("GET /captures/capture/3", 200, capture_at(3, 1)), ("PUT /captures/capture/3/files", 200, capture_at(3, 2)), ("POST /captures/capture/3/share", 200, capture_at(3, 2))];
+        let (api, seen) = stand_in(answers());
+        let to = Through::new(api, "token".into(), leave());
+        assert!(super::update_with(&to, Ok(records.as_path()), &entry, &|_| {}, &mut Vec::new(), &revokes).is_err());
+        let sent = |seen: &Mutex<Vec<(String, Vec<u8>)>>| requests(seen).into_iter().filter(|r| !r.starts_with("GET ")).collect::<Vec<_>>();
+        assert!(sent(&seen).is_empty(), "the files are not replaced: {:?}", requests(&seen));
+        // From the start: not even prepared.
+        let (api, seen) = stand_in(answers());
+        let to = Through::new(api, "token".into(), leave());
+        assert!(super::update_with(&to, Ok(records.as_path()), &entry, &|_| {}, &mut Vec::new(), &|_| panic!("prepared for nothing")).is_err());
+        assert!(requests(&seen).is_empty());
+        // A share that updates first, then shares: neither.
+        over.store(false, Ordering::SeqCst);
+        let (api, seen) = stand_in(answers());
+        let to = Through::new(api, "token".into(), leave());
+        let request = shares::Share { public: true, ..Default::default() };
+        assert!(super::share_with(&to, Ok(records.clone()), &entry, &request, &|_| {}, &mut Vec::new(), &revokes).is_err());
+        assert!(sent(&seen).is_empty(), "nor is it shared: {:?}", requests(&seen));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// verify2-r24 B5: whether a deletion would leave a gallery card without its picture is read from the records here, and
+    /// nothing is asked of Orbiters for it.
+    #[test]
+    fn whether_a_card_needs_its_folder_is_read_here_only() {
+        let (dir, session, records, _) = uploaded_session("card", None);
+        assert!(card_needs_folder_in(&records, &session), "uploaded, its record names no picture");
+        assert!(!card_needs_folder_in(&records, &dir.join("another")) && !card_needs_folder_in(&dir.join("none.json"), &session));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2365,7 +2542,7 @@ pub(crate) mod tests {
     }
 
     /// Private is an upload kept on the account and listed nowhere: no share with nobody is asked (Orbiters refuses it with
-    /// "Choose someone to share with.", the tour's first publish on 2026-11-15). A 429 is said with its Retry-After, and a
+    /// "Choose someone to share with.", the agent's first publish on 2026-11-15). A 429 is said with its Retry-After, and a
     /// publish stopped after its upload was accepted goes on with the share alone: nothing is sent twice.
     #[test]
     fn a_private_publish_is_kept_on_the_account_and_a_wait_is_said_and_resumed_without_sending_again() {
@@ -2618,7 +2795,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
         ctl.osc_values.lock().unwrap().latest.record("/avatar/parameters/NSFW/Toggle".into(), vec![orbiters_core::osc::OscValue::Bool(false)], 0);
-        ctl.on_worker_event(orbiters_core::protocol::WorkerEvent::Started { session_dir: dir.clone(), source: "fixture".into() });
+        ctl.on_worker_event(orbiters_core::protocol::WorkerEvent::Started { session_dir: dir.clone(), source: "fixture".into(), segment: 0 });
         let content = Content::read(&dir);
         assert!(content.explicit);
         assert_eq!(content.explicit_reasons, ["osc-parameter:NSFW/Toggle"]);
@@ -2739,7 +2916,7 @@ pub(crate) mod tests {
         Item { kind: Kind::Capture, id, mine: true, can_share: true, public, capture: Some(capture), ..Default::default() }
     }
 
-    /// L-no-thumbnails (2026-11-15): the world tour's captures, published and then deleted from this computer, showed
+    /// L-no-thumbnails (2026-11-15): an agent's captures, published and then deleted from this computer, showed
     /// grey cards in Photos & captures. Orbiters had every one's picture (`capture.pictureUrl`, private and public alike);
     /// the card of a capture on Orbiters only was given none (only a picture's own picture was asked for). Now it is
     /// that picture, read with the account and kept on this computer: shown again with Orbiters out of reach.
@@ -2753,7 +2930,7 @@ pub(crate) mod tests {
             let entry = remote_entry(item.clone());
             assert!(entry.local.is_none());
             let picture = remote_picture(&item, false, false).expect("a card picture for a capture on Orbiters only");
-            let crate::worlds::Picture::CaptureView { development: false, id: got, url, large: false } = &picture else { panic!("{picture:?}") };
+            let Picture::CaptureView { development: false, id: got, url, large: false } = &picture else { panic!("{picture:?}") };
             assert_eq!((*got, url.as_str()), (id, format!("/captures/capture/{id}/file?part=picture").as_str()));
             let file = cache.join(format!("{id}.img"));
             let image = crate::worlds::capture_view(&api, Some("token"), url, false, Some(&file)).expect("its picture");
@@ -2770,13 +2947,13 @@ pub(crate) mod tests {
         );
         // The window's large picture is the whole one; no picture on Orbiters, no card picture; a picture's own as before.
         let item = capture_item(66, true, true);
-        assert!(matches!(remote_picture(&item, true, true), Some(crate::worlds::Picture::CaptureView { development: true, large: true, .. })));
+        assert!(matches!(remote_picture(&item, true, true), Some(Picture::CaptureView { development: true, large: true, .. })));
         assert!(remote_picture(&capture_item(67, false, false), false, false).is_none());
         let mut elsewhere = capture_item(68, true, true);
         elsewhere.capture.as_mut().unwrap().picture_url = Some("https://elsewhere.example/captures/capture/68/file?part=picture".into());
         assert!(remote_picture(&elsewhere, false, false).is_none(), "the credential never goes to another host");
         let picture = Item { kind: Kind::Picture, id: 9, picture: Some(shares::Picture::default()), ..Default::default() };
-        assert_eq!(remote_picture(&picture, false, false), Some(crate::worlds::Picture::Capture { development: false, id: 9, large: false }));
+        assert_eq!(remote_picture(&picture, false, false), Some(Picture::Capture { development: false, id: 9, large: false }));
         std::fs::remove_dir_all(cache).ok();
     }
 
@@ -2802,12 +2979,12 @@ pub(crate) mod tests {
         Some(body[start..end].to_vec())
     }
 
-    /// The bridge's `publish_3d_picture` (its entry: `session_entry`) uploads exactly the picture Photos & captures' own
+    /// The add-on's publishing (its entry: `session_entry`) uploads exactly the picture Photos & captures' own
     /// share (its entry: the library's) uploads with a capture, private and public alike.
     #[test]
-    fn the_bridges_publish_sends_the_picture_a_persons_share_sends() {
-        let (root, session) = pictured_session("bridge");
-        let bridge = session_entry(&session, Server::Development).unwrap();
+    fn the_add_on_s_publish_sends_the_picture_a_persons_share_sends() {
+        let (root, session) = pictured_session("add-on");
+        let addon = session_entry(&session, Server::Development).unwrap();
         let person = local_entries_at(&root, Default::default(), &root.join("no-history.json"), None)
             .into_iter()
             .find(|e| e.local.as_ref().is_some_and(|l| l.path() == session))
@@ -2819,7 +2996,7 @@ pub(crate) mod tests {
         for public in [false, true] {
             let request = shares::Share { public, ..Default::default() };
             let mut pictures = Vec::new();
-            for (who, entry) in [("bridge", &bridge), ("person", &person)] {
+            for (who, entry) in [("add-on", &addon), ("person", &person)] {
                 let records = root.join(format!("records-{who}-{public}.json"));
                 let (api, seen) = stand_in(vec![("POST /maps/worlds/", 200, added.clone()), ("GET /captures/capture/5", 200, item(public)), ("POST /captures/capture/5/share", 200, shared(public))]);
                 share_with(&api, "token", Ok(records), entry, &request, &|_| {}, &mut Vec::new(), &prepared).unwrap();
@@ -2827,7 +3004,7 @@ pub(crate) mod tests {
                 let (_, body) = seen.iter().find(|(r, _)| r.ends_with("/previews")).expect("uploaded");
                 pictures.push(part(body, "picture").unwrap_or_else(|| panic!("{who} sent no picture (public {public})")));
             }
-            assert_eq!(pictures[0], expected, "the bridge's picture (public {public})");
+            assert_eq!(pictures[0], expected, "the add-on's picture (public {public})");
             assert_eq!(pictures[0], pictures[1], "the same as a person's share (public {public})");
         }
         std::fs::remove_dir_all(root).ok();
@@ -2868,7 +3045,7 @@ pub(crate) mod tests {
         assert_eq!(keep_picture_with(&api, "token", &records, &session).unwrap(), Some(5));
         assert_eq!(requests(&seen), ["GET /captures/capture/5", "POST /captures/capture/5/picture"]);
         assert!(record_of(&records).unwrap().item.unwrap().capture.unwrap().picture_url.is_some());
-        // Nothing to make it from: said, so the bridge keeps the folder.
+        // Nothing to make it from: said, so the add-on keeps the folder.
         std::fs::remove_file(session.join(orbiters_core::bundle::PICTURE_THUMBNAIL_FILE)).unwrap();
         let mut kept = read_records(&records);
         kept[0].item = Some(capture_item(5, false, false));

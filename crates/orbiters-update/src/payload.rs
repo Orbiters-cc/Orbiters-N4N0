@@ -54,6 +54,10 @@ pub fn pack(version: &str, files: &[(String, PathBuf)], out: &Path) -> anyhow::R
     let file = std::fs::File::create(out).with_context(|| format!("{}", out.display()))?;
     let mut encoder = zstd::Encoder::new(BufWriter::with_capacity(1 << 20, file), LEVEL)?;
     encoder.include_checksum(true)?;
+    // A release packed 250 MB on one core at level 19 for about 80 s; zstd's workers make the same kind of frame (one
+    // frame, its checksum, the same level) in a fraction of that, and the setup reads it as it read the other.
+    #[cfg(feature = "payload-mt")]
+    encoder.multithread(workers())?;
     let mut tar = tar::Builder::new(encoder);
     let json = serde_json::to_vec_pretty(&index)?;
     tar.append_data(&mut header(json.len() as u64), INDEX, json.as_slice())?;
@@ -65,6 +69,12 @@ pub fn pack(version: &str, files: &[(String, PathBuf)], out: &Path) -> anyhow::R
     let writer = tar.into_inner()?.finish()?;
     writer.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     Ok(index)
+}
+
+/// How many of zstd's workers pack a payload: the computer's cores, at most eight (each holds level 19's tables, ~100 MB).
+#[cfg(feature = "payload-mt")]
+fn workers() -> u32 {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8) as u32
 }
 
 /// A tar header of a plain file without the packing computer's details (owner, time).
@@ -169,6 +179,34 @@ mod tests {
         assert_eq!(last, (index.total(), index.total()));
         assert_eq!(std::fs::read(into.join("orbiters-desktop.exe")).unwrap(), std::fs::read(&files[0].1).unwrap());
         assert_eq!(std::fs::read(into.join("licenses/notes.md")).unwrap(), b"hello");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Packed by zstd's workers (xtask's `payload-mt`), a payload of several of their jobs is still one frame the setup
+    /// reads as it reads any other, checksum included.
+    #[cfg(feature = "payload-mt")]
+    #[test]
+    fn a_payload_packed_by_several_workers_unpacks_as_any_other() {
+        let dir = scratch("workers");
+        // Level 19's jobs are 32 MB: two of them, of data that does not shrink to nothing.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let big: Vec<u8> = (0..40 << 20)
+            .map(|i: u32| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                if i % 3 == 0 { (state >> 56) as u8 } else { (i >> 10) as u8 }
+            })
+            .collect();
+        std::fs::write(dir.join("big.exe"), &big).unwrap();
+        let files = vec![("orbiters-desktop.exe".to_string(), dir.join("big.exe"))];
+        let out = dir.join("payload.tar.zst");
+        let index = pack("1.2.3", &files, &out).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(bytes.len() < big.len(), "packed");
+        let unpacked = unpack(&bytes, &dir.join("unpacked"), |_, _, _| {}).unwrap();
+        assert_eq!(unpacked, index);
+        assert!(std::fs::read(dir.join("unpacked").join("orbiters-desktop.exe")).unwrap() == big);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

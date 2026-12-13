@@ -53,6 +53,16 @@ pub fn append(file: &'static str, rotate_at: Option<u64>, text: String) {
     write_batch(&orbiters_core::paths::logs_dir(), &[item]);
 }
 
+/// Waits, `most` at the most, until what this process queued before is written: from any thread, before it ends itself
+/// (`orbit::block::Stuck`, batch 1205: its line was lost to `process::exit`). Never waits on another thread's lock.
+pub fn flush_queued(most: Duration) {
+    let Some(sender) = WRITER.try_locked().and_then(|w| w.clone()) else { return };
+    let (done, wait) = std::sync::mpsc::sync_channel(1);
+    if sender.try_send(Msg::Flush(done)).is_ok() {
+        let _ = wait.recv_timeout(most);
+    }
+}
+
 /// The overlay's writer, while it runs.
 static WRITER: Mutex<Option<SyncSender<Msg>>> = Mutex::new(None);
 /// Lines not queued because the queue was full, since the last said: by file (with its limit), how many.

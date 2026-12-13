@@ -564,18 +564,28 @@ fn scanlines(p: &Painter, origin: Pos2) {
 
 /// The whole page as the overlay shows it, in the retro look.
 pub fn draw(p: &Painter, origin: Pos2, view: &View) {
+    draw_for(p, origin, view, false);
+}
+
+/// [`draw`], hiding the on-screen keyboard on desktop (`hide_keyboard`).
+pub fn draw_for(p: &Painter, origin: Pos2, view: &View, hide_keyboard: bool) {
     let (menu, skin) = (view.menu, view.skin);
     let pal = &skin.retro;
     let page = ScreenPage::of(menu);
     let layout = layout::cached(page);
+    let hiding_keys = hide_keyboard && menu.shows_keyboard();
     frame(p, origin, Some(layout), skin);
     furniture(p, origin, layout, skin, menu.mismatch_buttons.is_some());
+    let mut field_rect: Option<Rect> = None;
     for (i, e) in layout.elements.iter().enumerate() {
         let state = layout::state(menu, e);
-        if state.hidden {
+        if state.hidden || (hiding_keys && e.rect.y >= 300) {
             continue;
         }
         let r = rect(e.rect, origin);
+        if e.look == Look::Field {
+            field_rect = Some(r);
+        }
         let down = view.pressed == Some(i);
         // Home's microphone, the assistant's switch: struck through while off, bracketed while on (as every switch here).
         if e.target == orbiters_n4n0_core::menu::Target::Assistant {
@@ -612,6 +622,45 @@ pub fn draw(p: &Painter, origin: Pos2, view: &View) {
         }
     }
     for s in &layout.slots {
+        if s.content == layout::Content::Query {
+            let r = rect(s.rect(), origin);
+            let center_y = field_rect.map_or(r.center().y, |fr| fr.center().y);
+            let room = field_rect.map_or(r.width(), |fr| (fr.max.x - r.min.x - 16.0).max(40.0));
+            let font = egui::FontId::monospace(s.size as f32 * 0.82);
+            crate::overlay::orbit::panels::draw_field_text(
+                p,
+                r.min.x,
+                center_y,
+                room,
+                &menu.query,
+                "",
+                menu.query_cursor,
+                font,
+                pal.text,
+                pal.text2,
+                pal.hot,
+                true,
+            );
+            continue;
+        }
+        if let layout::Content::TypeLine(_) = s.content {
+            let raw = layout::slot_text_with(menu, s, false, layout::Glyphs::Fonts);
+            let has_caret = raw.ends_with('|');
+            let body = raw.strip_suffix('|').unwrap_or(&raw);
+            let r = rect(s.rect(), origin);
+            let font = egui::FontId::monospace(s.size as f32 * 0.82);
+            let center_y = r.center().y;
+            let text_w = if body.is_empty() { 0.0 } else { p.layout_no_wrap(body.to_string(), font.clone(), pal.text).size().x };
+            if !body.is_empty() {
+                p.text(pos2(r.min.x, center_y), Align2::LEFT_CENTER, body, font.clone(), pal.text);
+            }
+            if has_caret {
+                let half = (font.size * 0.58).max(10.0);
+                let cx = r.min.x + if body.is_empty() { 0.0 } else { text_w + 1.5 };
+                p.rect_filled(Rect::from_min_max(pos2(cx, center_y - half), pos2(cx + 2.0, center_y + half)), 0.0, pal.hot);
+            }
+            continue;
+        }
         slot(p, s, &layout::slot_text_with(menu, s, false, layout::Glyphs::Fonts), origin, pal);
     }
     for pic in &layout.pictures {

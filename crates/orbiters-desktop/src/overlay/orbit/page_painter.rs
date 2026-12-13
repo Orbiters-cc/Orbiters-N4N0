@@ -13,6 +13,8 @@ pub(super) type Pixels = Arc<PixelBuffer>;
 impl PixelBuffer {
     fn new(bytes: Vec<u8>, shared: std::sync::Weak<Shared>) -> Pixels { Arc::new(Self { bytes, owner: std::thread::current().id(), shared }) }
     pub fn as_slice(&self) -> &[u8] { &self.bytes }
+    /// Tests: a picture no worker made.
+    #[cfg(test)] pub fn of(bytes: Vec<u8>) -> Pixels { Self::new(bytes, std::sync::Weak::new()) }
 }
 impl std::ops::Deref for PixelBuffer { type Target = [u8]; fn deref(&self) -> &[u8] { &self.bytes } }
 impl std::fmt::Debug for PixelBuffer { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Pixels").field("len", &self.bytes.len()).finish() } }
@@ -36,7 +38,7 @@ impl Drop for PixelBuffer {
 #[derive(Clone)]
 pub(super) enum Scene {
     Native,
-    Menu { menu: Arc<orbiters_n4n0_core::menu::Menu>, skin: super::Skin, retro: bool, cover: bool, pictures: HashMap<String, egui::TextureId> },
+    Menu { menu: Arc<orbiters_n4n0_core::menu::Menu>, skin: super::Skin, retro: bool, hide_keyboard: bool, field_focused: bool, pictures: HashMap<String, egui::TextureId> },
     Worlds(super::super::worlds::PaintSnapshot),
 }
 impl Scene {
@@ -133,6 +135,14 @@ pub(super) struct Request {
     pub time: f64, pub language: orbiters_i18n::Language,
     pub scene: Scene, pub header: Option<PartSpec>, pub top: Option<u32>, pub pointer: Option<egui::Pos2>,
 }
+/// `request` takes the place of one that waits and was never painted: what that one had to paint of the page is still owed, so a step of the tab's pill
+/// that came after it is not painted alone ([`panels::TabSlide::alone`]).
+fn still_owes_the_page(waiting: Option<&Request>, request: &mut Request) {
+    let alone = |r: &Request| r.facts.tab_slide.is_some_and(|slide| slide.alone);
+    if waiting.is_some_and(|waiting| !alone(waiting)) {
+        if let Some(slide) = request.facts.tab_slide.as_mut() { slide.alone = false; }
+    }
+}
 #[derive(Clone)]
 pub(super) struct Frame {
     /// `pixels`: the page's picture, where it is not in the sheet's (`composed`), which is all that is kept of a page then: page and head beside it held the same sheet
@@ -200,7 +210,9 @@ fn contained<T>(what: &str, panics: &mut VecDeque<Instant>, fatal: &mut bool, jo
         }
     }
 }
-pub(super) struct Painter { shared: Arc<(Mutex<Mailbox>, Condvar)>, pub ctx: egui::Context }
+/// Its thread and its page's canvas are made at the first thing asked of it: the desktop paints its pages on its own loop and never asks (batch 1213,
+/// the overlay's memory: an idle thread and a page-sized canvas it never painted).
+pub(super) struct Painter { shared: Arc<(Mutex<Mailbox>, Condvar)>, pub ctx: egui::Context, px: [u32; 2], started: std::sync::OnceLock<()> }
 /// What a canvas's pictures go through before they are handed on, and what that gave last: only what a paint changed goes through it again.
 #[derive(Default)]
 struct Finished {
@@ -209,6 +221,8 @@ struct Finished {
     style: Option<(orbiters_core::settings::OrbitSettings, Vec<egui::Rect>)>,
     /// What changed since a sheet was last made of it.
     since_sheet: Option<[u32; 4]>,
+    /// The page it is the picture of, where it is a sheet's page: the sheet's opening, which sheet, and what it shows pointed at and pressed.
+    of: Option<(u64, Sheet, Option<usize>, Option<usize>)>,
 }
 impl Finished {
     /// The canvas's last paint finished, `cut` to its shape where it changed. Returns the part that was (nothing: an empty one).
@@ -239,9 +253,20 @@ impl Sheets {
     const MOST: usize = 3;
     fn new() -> Self { Self { of: None, buffers: Vec::new(), last: Change::NONE } }
 }
-struct Engine { page: Canvas, page_finished: Finished, sheets: Sheets, parts: HashMap<Zone, PartCanvas>, parallel: bool, shared: std::sync::Weak<Shared> }
+/// `kept`: what the parts' canvases had been sent by their interfaces, from canvases let go of after a contained panic, until a canvas is made for that
+/// interface again ([`Engine::anew`]).
+struct Engine { page: Canvas, page_finished: Finished, sheets: Sheets, parts: HashMap<Zone, PartCanvas>, parallel: bool, shared: std::sync::Weak<Shared>, kept: HashMap<u64, orbiters_ui::software::Textures> }
 impl Engine {
-    fn new(page: Canvas, parallel: bool, shared: std::sync::Weak<Shared>) -> Self { Self { page, page_finished: Finished::default(), sheets: Sheets::new(), parts: HashMap::new(), parallel, shared } }
+    fn new(page: Canvas, parallel: bool, shared: std::sync::Weak<Shared>) -> Self { Self { page, page_finished: Finished::default(), sheets: Sheets::new(), parts: HashMap::new(), parallel, shared, kept: HashMap::new() } }
+    /// After a contained panic: `page` and every part's canvas made anew (one left mid-paint is not used again), each with the textures its interface sent the
+    /// one before. egui sends a texture whole once, then only what changes in it: canvases made anew without them drew no letter and no shape (and no picture
+    /// loaded before) until a restart, their controls answering a pointer all the while (batch 1202 round 4).
+    fn anew(mut self, mut page: Canvas) -> Self {
+        page.painter.give_textures(self.page.painter.take_textures());
+        let mut kept = std::mem::take(&mut self.kept);
+        kept.extend(self.parts.drain().map(|(_, mut slot)| (slot.id, slot.canvas.painter.take_textures())));
+        Self { kept, ..Self::new(page, self.parallel, self.shared.clone()) }
+    }
     /// Draws a part and finishes it: its controls, what is pointed at and pressed, and the part of its picture that changed.
     fn draw_part(&mut self, spec: &PartSpec, facts: &Facts, time: f64) -> (Vec<Item>, Option<usize>, Option<usize>, [u32; 4]) {
         let slot = self.parts.entry(spec.zone).or_insert_with(|| PartCanvas { id: 0, canvas: Canvas::new(1, 1), mask: None, finished: Finished::default(), published: None, change: Change::NONE });
@@ -249,6 +274,7 @@ impl Engine {
             let mut canvas = Canvas::zoomed(spec.px[0], spec.px[1], spec.px[0] as f32 / spec.logical.x).in_orbit_look();
             canvas.textures = crate::overlay::PaintTextures::of(&spec.ctx); canvas.ctx = spec.ctx.clone();
             canvas.painter.set_parallel(self.parallel);
+            if let Some(textures) = self.kept.remove(&spec.canvas_id) { canvas.painter.give_textures(textures); }
             *slot = PartCanvas { id: spec.canvas_id, canvas, mask: spec.zone.ring().map(|ring| Arc::new(panels::cell_mask(ring, spec.px, spec.px[0] as f32 / spec.logical.x))), finished: Finished::default(), published: None, change: Change::NONE };
         }
         let items = panels::items(spec.zone, spec.logical, facts);
@@ -280,6 +306,7 @@ impl Engine {
     /// held here. A canvas that still is keeps all it has: its interface sent its textures once.
     fn keep(&mut self, canvases: &[u64]) {
         self.parts.retain(|_, part| canvases.contains(&part.id));
+        self.kept.retain(|id, _| canvases.contains(id));
         if !self.parts.contains_key(&Zone::SheetBack) { self.sheets = Sheets::new(); }
         if self.parts.is_empty() {
             let [w, h] = self.page.pixel_size();
@@ -324,9 +351,9 @@ impl Engine {
 
     fn page(&mut self, mut request: Request) -> Frame {
         if self.page.pixel_size() != request.px {
-            let ctx = self.page.ctx().clone();
-            self.page = Canvas::zoomed(request.px[0], request.px[1], request.px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
-            self.page.textures = crate::overlay::PaintTextures::of(&ctx); self.page.ctx = ctx; self.page.painter.set_parallel(self.parallel);
+            // Of another size (Settings' "Size of All tools", a window resized): the same canvas, with every texture its interface sent. One made anew here had
+            // none, and egui sends its fonts' atlas whole only once: every page then showed its pictures and no letter or shape (batch 1202 round 4).
+            self.page.resize(request.px[0], request.px[1], request.px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32);
         }
         let px = self.page.pixel_size();
         crate::overlay::paint_phases(true);
@@ -335,28 +362,47 @@ impl Engine {
         super::super::record_phase(4, at.elapsed());
         let hover = match &mut request.scene {
             Scene::Native => request.pointer.and_then(|p| panels::hit(&items, p)).or(request.hover),
-            Scene::Menu { menu, .. } => request.pointer.and_then(|p| {
-                let page = orbiters_n4n0_core::menu::layout::cached(orbiters_n4n0_core::menu::layout::ScreenPage::of(menu));
-                panels::history_sheet::menu_hit(menu, p).or_else(|| orbiters_n4n0_core::menu::layout::hit_pointable(page, menu, p.x, p.y).map(|(n, _)| n))
+            Scene::Menu { menu, hide_keyboard, .. } => request.pointer.and_then(|p| {
+                if panels::states_sheet::on_states(menu) {
+                    return panels::states_sheet::menu_hit(menu, p);
+                }
+                panels::history_sheet::menu_hit(menu, *hide_keyboard, request.facts.history.rows.len(), p).or_else(|| {
+                    if *hide_keyboard && menu.shows_keyboard() && p.y >= super::KEYS_TOP {
+                        return None;
+                    }
+                    let page = orbiters_n4n0_core::menu::layout::cached(orbiters_n4n0_core::menu::layout::ScreenPage::of(menu));
+                    orbiters_n4n0_core::menu::layout::hit_pointable(page, menu, p.x, p.y).map(|(n, _)| n)
+                })
             }).or(request.hover),
             Scene::Worlds(scene) => { scene.point(request.pointer); None }
         };
-        self.page.set_restyle_off(matches!(request.scene, Scene::Menu { .. }));
-        self.page.paint(request.time, |p| match &request.scene {
-            Scene::Native => panels::paint_sheet(p, request.sheet, &request.facts, hover, request.pressed),
-            Scene::Menu { menu, skin, retro, cover, pictures } => {
-                let picture = |id: &str| pictures.get(id).copied();
-                let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
-                if *retro { super::menu_retro::draw(p, egui::Pos2::ZERO, &view); }
-                else { super::menu_ui::draw(p, egui::Pos2::ZERO, &view); }
-                panels::history_sheet::draw_on_menu(p, menu, hover, request.pressed);
-                if *cover { let title = menu.world_video.as_ref().map(|v| v.title.as_deref().map_or_else(|| v.url.clone(), panels::clean_title)); super::type_hint(p, title.as_deref()); }
-            }
-            Scene::Worlds(scene) => scene.draw(p),
-        });
-        let at = Instant::now();
-        self.page_finished.take(&self.page, px, px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32, request.facts.orbit, |pixels, changed| panels::cut_page_corners(pixels, px, changed));
-        super::super::record_phase(3, at.elapsed());
+        // A step of the lit tab's pill with nothing else of the sheet to paint ([`panels::TabSlide::alone`]): the page's picture is the one made here for this
+        // very page, and stays; the head alone is painted. Anything else, another page, another size, another thing pointed at or pressed (a frame never
+        // says its picture shows what it does not): the page as always.
+        let of = Some((request.epoch, request.sheet, hover, request.pressed));
+        let kept = request.facts.tab_slide.is_some_and(|slide| slide.alone) && self.page_finished.of == of && self.page_finished.pixels.len() == px[0] as usize * px[1] as usize * 4;
+        if !kept {
+            self.page.set_restyle_off(matches!(&request.scene, Scene::Menu { menu, .. } if !panels::states_sheet::on_states(menu)));
+            self.page.paint(request.time, |p| match &request.scene {
+                Scene::Native => panels::paint_sheet(p, request.sheet, &request.facts, hover, request.pressed),
+                Scene::Menu { menu, skin, retro, hide_keyboard, field_focused, pictures } => {
+                    if panels::states_sheet::on_states(menu) {
+                        panels::states_sheet::draw(p, menu, request.facts.states_locomotion.as_ref(), request.facts.keep_pose, hover, request.pressed);
+                    } else {
+                        let picture = |id: &str| pictures.get(id).copied();
+                        let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
+                        if *retro { super::menu_retro::draw_for(p, egui::Pos2::ZERO, &view, *hide_keyboard); }
+                        else { panels::menu_page_for(p, &view, *hide_keyboard, *field_focused); }
+                        panels::history_sheet::draw_on_menu(p, menu, *hide_keyboard, &request.facts.history.rows, request.facts.history.copied, hover, request.pressed);
+                    }
+                }
+                Scene::Worlds(scene) => scene.draw(p),
+            });
+            let at = Instant::now();
+            self.page_finished.take(&self.page, px, px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32, request.facts.orbit, |pixels, changed| panels::cut_page_corners(pixels, px, changed));
+            super::super::record_phase(3, at.elapsed());
+            self.page_finished.of = of;
+        }
         let mut header = request.header.as_ref().map(|spec| {
             let (items, hover, pressed, changed) = self.draw_part(spec, &request.facts, request.time);
             Head { items, hover, pressed, changed: changed[0] < changed[2] && changed[1] < changed[3], pixels: None }
@@ -391,7 +437,7 @@ impl Audit {
 }
 impl Engine {
     fn mode(&mut self, parallel: bool) {
-        self.parallel = parallel; self.page.painter.set_parallel(parallel); self.page.painter.invalidate();
+        self.parallel = parallel; self.page.painter.set_parallel(parallel); self.page.painter.invalidate(); self.page_finished.of = None;
         for slot in self.parts.values_mut() { slot.canvas.painter.set_parallel(parallel); slot.canvas.painter.invalidate(); }
     }
 }
@@ -403,18 +449,34 @@ impl Painter {
     }
     pub fn new(px: [u32; 2]) -> Self { Self::with_context(px, Canvas::new(1, 1).ctx().clone()) }
     pub fn with_context(px: [u32; 2], ctx: egui::Context) -> Self {
+        let shared = Arc::new((Mutex::new(Mailbox { garbage: Vec::with_capacity(1024), ..Default::default() }), Condvar::new()));
+        let painter = Self { shared, ctx, px, started: std::sync::OnceLock::new() };
+        // As before batch 1213 (a developer's switch, to measure what this saves): made at once.
+        if crate::overlay::ram_before() {
+            painter.start();
+        }
+        painter
+    }
+    /// Whether its thread runs (something was asked of it).
+    #[cfg(test)]
+    pub(super) fn started(&self) -> bool { self.started.get().is_some() }
+    /// Its thread, made once, at the first thing asked of it.
+    fn start(&self) {
+        self.started.get_or_init(|| self.spawn());
+    }
+    fn spawn(&self) {
+        let (px, ctx) = (self.px, self.ctx.clone());
         let mut page = Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
         page.textures = crate::overlay::PaintTextures::of(&ctx); page.ctx = ctx.clone(); page.painter.set_parallel(true);
-        let shared = Arc::new((Mutex::new(Mailbox { garbage: Vec::with_capacity(1024), ..Default::default() }), Condvar::new()));
-        let thread = shared.clone();
+        let thread = self.shared.clone();
         let fresh_ctx = ctx.clone();
         std::thread::Builder::new().name("orbit-page-paint".into()).spawn(move || {
             let mut engine = Engine::new(page, true, Arc::downgrade(&thread));
-            // After a contained panic: canvases made as at the start (one left mid-paint is not used again).
-            let fresh = |thread: &Arc<(Mutex<Mailbox>, Condvar)>| {
+            // After a contained panic: canvases made as at the start (one left mid-paint is not used again), with what their interfaces sent ([`Engine::anew`]).
+            let fresh = |old: Engine| {
                 let mut page = Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
                 page.textures = crate::overlay::PaintTextures::of(&fresh_ctx); page.ctx = fresh_ctx.clone(); page.painter.set_parallel(true);
-                Engine::new(page, true, Arc::downgrade(thread))
+                old.anew(page)
             };
             let mut panics = VecDeque::new();
             let mut cleanup = std::time::Duration::ZERO;
@@ -460,7 +522,7 @@ impl Painter {
                             orbiters_i18n::in_language(language, || panels::with_render_style(style, || engine.page(request)))
                         });
                         let Some(mut frame) = painted else {
-                            engine = fresh(&thread);
+                            engine = fresh(engine);
                             let mut state = thread.0.locked();
                             state.failed_page = true;
                             state.fatal |= fatal;
@@ -493,7 +555,7 @@ impl Painter {
                             drop(retired);
                         }
                         None => {
-                            engine = fresh(&thread);
+                            engine = fresh(engine);
                             let mut state = thread.0.locked();
                             state.failed_parts.push(zone);
                             state.fatal |= fatal;
@@ -515,7 +577,7 @@ impl Painter {
                             let _ = reply.send(result);
                         }
                         None => {
-                            engine = fresh(&thread);
+                            engine = fresh(engine);
                             thread.0.locked().fatal |= fatal;
                         }
                     }
@@ -523,18 +585,20 @@ impl Painter {
                 thread.0.locked().working = false;
             }
         }).expect("CPU page painter thread");
-        Self { shared, ctx }
     }
-    pub fn submit(&self, request: Request) {
+    pub fn submit(&self, mut request: Request) {
+        self.start();
         let retired = {
             let mut s = self.shared.0.locked();
             if s.epoch.is_none() { s.epoch = Some(request.epoch); }
             if s.epoch != Some(request.epoch) { return; }
+            still_owes_the_page(s.request.as_ref(), &mut request);
             s.request.replace(request)
         };
         self.shared.1.notify_one(); drop(retired);
     }
     pub fn submit_part(&self, request: PartRequest) {
+        self.start();
         let retired = {
             let mut s = self.shared.0.locked();
             if !s.parts.contains_key(&request.spec.zone) { s.order.push_back(request.spec.zone); }
@@ -568,6 +632,7 @@ impl Painter {
     }
     /// Outside measured turns only: replay frozen inputs with the same font and texture history.
     pub fn audit(&self, frame: Frame) -> std::sync::mpsc::Receiver<Audit> {
+        self.start();
         let (reply, rx) = std::sync::mpsc::channel();
         let retired = self.shared.0.locked().audit.replace((frame, reply));
         self.shared.1.notify_one(); drop(retired); rx
@@ -581,7 +646,25 @@ impl Painter {
     pub fn fatal(&self) -> bool { self.shared.0.locked().fatal }
     pub fn take(&self) -> Option<Frame> { self.shared.0.locked().frame.take() }
     pub fn take_parts(&self) -> Vec<PartPicture> { self.shared.0.locked().part_frames.drain().map(|(_, f)| f).collect() }
+    /// A simulated frame can advance once the worker has produced the preceding frame's updates.
+    #[cfg(test)]
+    pub(super) fn paint_pending(&self) -> bool {
+        let state = self.shared.0.locked();
+        state.working || state.request.is_some() || !state.parts.is_empty()
+    }
     pub fn busy(&self) -> bool { let s = self.shared.0.locked(); s.working || s.audit.is_some() || s.request.is_some() || s.frame.is_some() || !s.parts.is_empty() || !s.part_frames.is_empty() || !s.garbage.is_empty() }
+}
+#[cfg(test)]
+impl Painter {
+    /// Tests: the next page painted waits once finished, before it is handed over: `ready` is told, then it waits for `go` (None: no longer).
+    pub(super) fn gate_publish(&self, gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>) {
+        self.shared.0.lock().unwrap().publish_gate = gate;
+    }
+    /// Tests: whether the worker paints something now or has something to paint.
+    pub(super) fn painting(&self) -> bool {
+        let s = self.shared.0.lock().unwrap();
+        s.working || s.request.is_some()
+    }
 }
 impl Drop for Painter {
     fn drop(&mut self) { self.shared.0.locked().stop = true; self.shared.1.notify_one(); }
@@ -753,6 +836,111 @@ mod tests {
         assert_eq!(frame.pixels.unwrap().len(), 512 * 288 * 4);
     }
 
+    fn frame_of(painter: &Painter) -> Frame {
+        let began = Instant::now();
+        loop {
+            if let Some(frame) = painter.take() { break frame; }
+            assert!(began.elapsed() < Duration::from_secs(20), "the page never came");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The page as a canvas made at `px` paints it, finished as the worker finishes it.
+    fn serial_page(px: [u32; 2], sheet: Sheet, facts: &Facts) -> Vec<u8> {
+        let zoom = px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32;
+        let mut serial = Canvas::zoomed(px[0], px[1], zoom).in_orbit_look();
+        serial.paint(1.0, |p| panels::paint_sheet(p, sheet, facts, None, None));
+        let mut pixels = serial.pixels().to_vec();
+        panels::finish_picture(&mut pixels, serial.pixels(), px, zoom, [0, 0, px[0], px[1]]);
+        panels::cut_page_corners(&mut pixels, px, [0, 0, px[0], px[1]]);
+        pixels
+    }
+
+    /// Pixels more than a few levels apart (where a letter lies in the atlas moves its edges a level or two).
+    fn unlike(a: &[u8], b: &[u8]) -> usize {
+        a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| (0..4).any(|c| a[c].abs_diff(b[c]) > 40)).count() + a.len().abs_diff(b.len()) / 4
+    }
+
+    /// Batch 1202 round 4 ("every time I change the scale, it makes the UI half crash"): a page asked for at another size is painted by the same canvas, with every
+    /// texture its interface sent (the fonts' atlas, which holds the texel every filled shape is drawn from, and pictures); one made anew had none of them.
+    #[test]
+    fn a_page_of_another_size_keeps_what_its_interface_sent() {
+        let _one = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        panels::set_style(&orbiters_core::settings::OrbitSettings::default());
+        let ctx = Canvas::new(1, 1).ctx().clone();
+        let px = [512, 288];
+        let mut page = Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
+        page.textures = crate::overlay::PaintTextures::of(&ctx); page.ctx = ctx.clone();
+        let picture = crate::overlay::PaintTextures::of(&ctx).load_texture("a picture", egui::ColorImage::filled([40, 40], egui::Color32::RED), egui::TextureOptions::LINEAR);
+        let mut engine = Engine::new(page, false, std::sync::Weak::new());
+        orbiters_i18n::in_language(orbiters_i18n::Language::En, || panels::with_render_style(Facts::default().orbit, || {
+            for (n, px) in [[512, 288], [589, 331], [666, 374], [512, 288], [666, 374]].into_iter().enumerate() {
+                let frame = engine.page(Request { px, ..request(1, Sheet::Settings) });
+                assert!(engine.page.painter.has_texture(egui::TextureId::default()), "change {n} to {px:?}: the fonts' atlas is kept");
+                assert!(engine.page.painter.has_texture(picture.id()), "change {n} to {px:?}: a picture is kept");
+                let expected = serial_page(px, Sheet::Settings, &frame.facts);
+                let pixels = frame.pixels.as_ref().unwrap().as_slice();
+                assert_eq!(pixels.len(), expected.len());
+                assert!(unlike(pixels, &expected) * 500 < pixels.len() / 4, "change {n} to {px:?}: {} of {} pixels unlike a page made at that size", unlike(pixels, &expected), pixels.len() / 4);
+            }
+        }));
+    }
+
+    /// Batch 1202 round 4: after a contained panic the worker's canvases are made anew for the same interfaces, which do not send their fonts' atlas again: the
+    /// next page is still painted whole, every control on it (it was drawn with no letter and no shape, its controls answering a pointer, until a restart).
+    #[test]
+    fn a_page_after_a_contained_panic_is_painted_whole() {
+        let _one = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        panels::set_style(&orbiters_core::settings::OrbitSettings::default());
+        let painter = Painter::new([512, 288]);
+        painter.submit(request(1, Sheet::Settings));
+        let before = frame_of(&painter);
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        painter.shared.0.lock().unwrap().panic_next = true;
+        painter.submit(request(1, Sheet::Settings));
+        let began = Instant::now();
+        while !painter.take_failed().1 {
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::panic::set_hook(hook);
+        painter.submit(request(1, Sheet::Tracking));
+        let _ = frame_of(&painter);
+        painter.submit(request(1, Sheet::Settings));
+        let after = frame_of(&painter);
+        let (a, b) = (before.pixels.as_ref().unwrap().as_slice(), after.pixels.as_ref().unwrap().as_slice());
+        assert!(unlike(a, b) * 500 < a.len() / 4, "{} of {} pixels unlike the page before the panic", unlike(a, b), a.len() / 4);
+    }
+
+    /// Batch 1202 round 4, what was reproduced (run alone, `--ignored`): how long the page stayed without its letters and shapes after a change of size, as pages were
+    /// painted at the new size one after another (before the fix: never within 60 pages; see OVERLAY.md).
+    #[test]
+    #[ignore]
+    fn how_long_a_size_change_left_pages_unpainted() {
+        let _one = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        panels::set_style(&orbiters_core::settings::OrbitSettings::default());
+        let painter = Painter::new([512, 288]);
+        painter.submit(request(1, Sheet::Settings));
+        let first = frame_of(&painter);
+        println!("at 512x288: {} pixels unlike a page made at that size", unlike(first.pixels.as_ref().unwrap(), &serial_page([512, 288], Sheet::Settings, &first.facts)));
+        let sheets = [Sheet::Settings, Sheet::Tracking, Sheet::All, Sheet::Pictures, Sheet::Social, Sheet::Instances];
+        for (change, px) in [[589, 331], [666, 374], [512, 288]].into_iter().enumerate() {
+            let began = Instant::now();
+            let mut whole = None;
+            for n in 0..60 {
+                let sheet = sheets[n % sheets.len()];
+                painter.submit(Request { px, ..request(1, sheet) });
+                let frame = frame_of(&painter);
+                let pixels = frame.pixels.as_ref().unwrap();
+                let wrong = unlike(pixels, &serial_page(px, sheet, &frame.facts));
+                println!("change {change} to {px:?}, page {n} ({sheet:?}): {wrong} of {} pixels unlike, {:?} after the change", pixels.len() / 4, began.elapsed());
+                if wrong * 500 < pixels.len() / 4 { whole = Some(n); break; }
+            }
+            println!("change {change} to {px:?}: whole again after {whole:?} pages");
+        }
+    }
+
     #[test]
     fn a_closed_page_does_not_stay_busy_for_an_unused_result() {
         let mut panels = super::super::Panels::new(Arc::new(crate::screenshot::Still), 2.0, true).with_page_worker();
@@ -832,6 +1020,53 @@ mod review_stage_lifetime {
 #[cfg(test)]
 mod let_go {
     use super::*;
+
+    /// From tab to tab only the head is painted: a step of the lit tab's pill said to be alone keeps the page's picture, whatever else the request knows; one
+    /// not alone, one with another thing pointed at, or one of another opening of the sheet paints the page; and a step that takes the place of a request
+    /// never painted is not alone.
+    #[test]
+    fn a_step_of_the_tabs_pill_alone_keeps_the_pages_picture() {
+        let head = super::super::Panels::paint_spec(&super::super::Panel::new(super::super::zones::in_units(Zone::SheetBack), 2.0, 0, false));
+        let px = [head.px[0], 792 * head.px[0] / 1408];
+        let mut engine = Engine::new(Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look(), false, std::sync::Weak::new());
+        let facts = Facts { sheet: Some(Sheet::All), ..Default::default() };
+        let top = head.px[1] - px[1];
+        let request = |facts: &Facts, epoch: u64, hover: Option<usize>| Request { px, epoch, sheet: Sheet::All, facts: facts.clone(), hover, pressed: None, time: 1.0, language: orbiters_i18n::Language::En, scene: Scene::Native, header: Some(head.clone()), top: Some(top), pointer: None };
+        let slide = |at: f32, alone: bool| panels::TabSlide { from: egui::Rect::from_min_size(egui::pos2(60.0, 4.0), egui::vec2(90.0, 36.0)), to: egui::Rect::from_min_size(egui::pos2(300.0, 4.0), egui::vec2(90.0, 36.0)), hues: [egui::Color32::from_rgb(80, 200, 255), egui::Color32::from_rgb(255, 120, 160)], at, alone };
+        panels::with_render_style(facts.orbit, || {
+            let (page, head_at_rest) = engine.page(request(&facts, 1, None)).apart.expect("the page and the head");
+            // The pill half way and, what the menus never send with a step alone, a fact its page would show otherwise: the page is not painted.
+            // (More tiles for All tools: a page that would be another picture.)
+            let more = Facts { can_light: true, can_states: true, ..facts.clone() };
+            let step = engine.page(request(&Facts { tab_slide: Some(slide(0.5, true)), ..more.clone() }, 1, None)).apart.expect("the page and the head");
+            assert!(step.0 == page, "the page's picture is kept");
+            assert!(step.1 != head_at_rest, "the head has the pill on its way");
+            // Not alone: the page is painted, with what it has to show now.
+            let whole = engine.page(request(&Facts { tab_slide: Some(slide(0.6, false)), ..more.clone() }, 1, None)).apart.expect("the page and the head");
+            assert!(whole.0 != page, "the page is painted when the step is not alone");
+            // Alone, and a tile pointed at meanwhile: painted, since the frame says what its picture shows.
+            let frame = engine.page(request(&Facts { tab_slide: Some(slide(0.7, true)), ..more.clone() }, 1, Some(0)));
+            assert_eq!(frame.hover, Some(0));
+            let pointed = frame.apart.expect("the page and the head");
+            assert!(pointed.0 != whole.0, "the tile pointed at is painted so");
+            // Another opening of the sheet: its page was never painted here, alone or not.
+            let other = engine.page(request(&Facts { tab_slide: Some(slide(0.8, true)), ..facts.clone() }, 2, None)).apart.expect("the page and the head");
+            assert!(other.0 == page && other.0 != pointed.0, "painted anew");
+        });
+        // A step that takes the place of a request never painted still owes that one's page.
+        let alone_of = |r: &Request| r.facts.tab_slide.map(|s| s.alone);
+        let full = request(&facts, 1, None);
+        let stepping = request(&Facts { tab_slide: Some(slide(0.5, true)), ..facts.clone() }, 1, None);
+        let mut next = stepping.clone();
+        still_owes_the_page(Some(&full), &mut next);
+        assert_eq!(alone_of(&next), Some(false));
+        let mut next = stepping.clone();
+        still_owes_the_page(Some(&stepping), &mut next);
+        assert_eq!(alone_of(&next), Some(true), "after a step alone, a step alone");
+        let mut next = stepping.clone();
+        still_owes_the_page(None, &mut next);
+        assert_eq!(alone_of(&next), Some(true), "nothing waits: as it was asked");
+    }
 
     /// DOV-1: a part the menus let go of gives back what the paint worker kept for it, and the last of them the page's and the sheet's buffers. One that is still there keeps its canvas.
     #[test]

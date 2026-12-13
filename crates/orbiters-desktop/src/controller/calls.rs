@@ -29,6 +29,11 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Its failures said only when they last (batch 1209).
+static CALLS_EVENTS: super::streak::Quiet = super::streak::Quiet::new("calls events"); // i18n: not shown (the log)
+/// Its failures said only when they last (batch 1209).
+static CALLS_PRESENCE: super::streak::Quiet = super::streak::Quiet::new("calls presence"); // i18n: not shown (the log)
+
 const PRESENCE_EVERY: Duration = Duration::from_secs(60);
 const CONTACTS_EVERY: Duration = Duration::from_secs(30);
 /// VRCX and VRCNext are read again after this.
@@ -295,6 +300,8 @@ pub struct CallsRuntime {
     link: CallLink,
     contacts: Vec<CallContact>,
     contacts_read: Option<Instant>,
+    /// Orbiters said who can be called, for this identity and link (`contacts` is its answer, not a list not read yet).
+    contacts_known: bool,
     presence_sent: Option<Instant>,
     available_sent: Option<bool>,
     call: Option<Call>,
@@ -678,7 +685,7 @@ fn friends_digest(hashes: &[String]) -> u64 {
 /// Orbiters refused: this VRChat account is not the member's verified link (403 `{"code": "not_linked"}` on calls; a
 /// 403 without a code, as a server from before codes answered, counts too). Another 403 (a firewall page, a feature
 /// refused) is not "link your VRChat account".
-fn not_linked(e: &anyhow::Error) -> bool {
+pub(super) fn not_linked(e: &anyhow::Error) -> bool {
     refused_as(e, 403, "not_linked")
 }
 
@@ -863,6 +870,7 @@ impl super::Controller {
             rt.friends_digest = 0;
             rt.contacts.clear();
             rt.contacts_read = None;
+            rt.contacts_known = false;
             rt.presence_sent = None;
             rt.available_sent = None;
             rt.friends_sent = None;
@@ -980,6 +988,7 @@ impl super::Controller {
             self.calls_publish(|rt| {
                 rt.link = link.clone();
                 rt.contacts.clear();
+                rt.contacts_known = false;
             });
             return;
         };
@@ -1044,6 +1053,7 @@ impl super::Controller {
                         return;
                     }
                     rt.presence_sent = Some(Instant::now());
+                    CALLS_PRESENCE.answered();
                     rt.available_sent = Some(available);
                     if let Some((_, digest)) = friends {
                         rt.friends_sent = Some(digest);
@@ -1068,9 +1078,12 @@ impl super::Controller {
                     rt.presence_sent = Some(Instant::now());
                     if refused {
                         rt.link = CallLink::NotLinked { account: account.clone(), source: source.name().to_string() };
-                    } else {
-                        log_warn!("calls presence: {e:#}", e = e);
+                    } else if !super::account::refused_credential(&e) {
+                        // A 502 while Orbiters' server restarts is said only when it lasts (batch 1209).
+                        CALLS_PRESENCE.failed(&e);
                     }
+                    drop(rt);
+                    self.orbiters_refused(&e, &token);
                 }
             }
         }
@@ -1134,27 +1147,25 @@ impl super::Controller {
         let ctl = self.clone();
         let (api, token) = (api.clone(), token.to_string());
         std::thread::Builder::new().name("calls-events".into()).spawn(move || {
+            let opened = Instant::now();
             let result = ctl.calls_events(&api, &token, number);
             let mut rt = ctl.calls.locked();
             if rt.streaming.as_ref().is_some_and(|(n, _)| *n == number) {
                 rt.streaming = None;
             }
-            match result {
-                // It ran: opened again in a moment.
-                Ok(true) => {
-                    rt.stream_failures = 0;
-                    rt.stream_retry_at = Some(Instant::now() + STREAM_RETRY);
-                }
-                Ok(false) | Err(_) => {
-                    if let Err(e) = &result {
-                        log_warn!("calls events: {e:#}", e = e);
-                    }
-                    rt.stream_failures += 1;
-                    let pause = STREAM_RETRY.saturating_mul(1 << (rt.stream_failures - 1).min(5)).min(STREAM_RETRY_MOST);
-                    rt.stream_retry_at = Some(Instant::now() + pause);
-                }
+            // The log says whether it answered; the pause goes by how long it lived (Astra 1214 #4). The stream ends at every
+            // restart of Orbiters' server: opened again quietly (batch 1209).
+            match &result {
+                Ok(true) => CALLS_EVENTS.answered(),
+                Err(e) if !super::account::refused_credential(e) => CALLS_EVENTS.failed(e),
+                _ => {}
             }
+            let pause = super::event_stream::retry_pause(&mut rt.stream_failures, opened.elapsed(), STREAM_RETRY, STREAM_RETRY_MOST);
+            rt.stream_retry_at = Some(Instant::now() + pause);
             drop(rt);
+            if let Err(e) = &result {
+                ctl.orbiters_refused(e, &token);
+            }
             // Opened again when its time comes.
             ctl.rests.wake("calls");
         });
@@ -1615,6 +1626,7 @@ impl super::Controller {
             rt.link = CallLink::ComingSoon;
             rt.contacts.clear();
             rt.contacts_read = None;
+            rt.contacts_known = false;
             rt.available_sent = None;
             rt.presence_sent = None;
             self.calls_act(rt, acts);
@@ -1638,6 +1650,7 @@ impl super::Controller {
         }
         rt.contacts = contacts;
         rt.contacts_read = Some(Instant::now());
+        rt.contacts_known = true;
         true
     }
 
@@ -1648,6 +1661,7 @@ impl super::Controller {
             crate::state::CallsStatus {
                 link: rt.link.clone(),
                 contacts: rt.contacts.clone(),
+                contacts_known: rt.contacts_known,
                 call: rt.call.as_ref().map(|c| CallView {
                     number: c.number,
                     name: c.name.clone(),
@@ -1870,6 +1884,7 @@ mod tests {
             rt.friend_hashes = vec!["a-friend".into()];
             rt.menu_open = true;
             rt.contacts = contacts(1);
+            rt.contacts_known = true;
         }
         // B signs in (with calls).
         ctl.account_runtime.lock().unwrap().account =
@@ -1888,11 +1903,14 @@ mod tests {
             assert_eq!(rt.identity.as_ref(), Some(&b));
             assert!(rt.local_read.is_none() && rt.friend_hashes.is_empty(), "this computer's VRChat friends are read again for B");
             assert!(rt.contacts.is_empty() && !rt.menu_open);
+            // Who can be called is not known for B (Call stays as it is, never greyed on A's answer: Enzo, 2026-12-04).
+            assert!(!rt.contacts_known);
         }
         // A's late refusal leaves B's state alone; B's own data is taken.
         assert!(ctl.calls_take_contacts(&b, contacts(2)));
         assert!(!ctl.calls_access_denied("orbit-test"));
         assert_eq!(ctl.calls.lock().unwrap().contacts.len(), 2);
+        assert!(ctl.calls.lock().unwrap().contacts_known, "B's answer: known");
         ring(&ctl, "k_10");
         ctl.on_call_event("incoming", ringing("k_10"), "orbit-b");
         assert!(ctl.call_ringing_in(), "B's own ring");

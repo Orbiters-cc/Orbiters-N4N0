@@ -97,7 +97,8 @@ impl Worlds {
         self.presented_paint = Some(picture);
     }
     pub(crate) fn prepare_paint(&mut self, _ctx: &egui::Context) -> PaintSnapshot {
-        self.panel.vr_coast(self.time());
+        // (the list goes on at each of the loop's turns; a canvas no turn steps takes it on here)
+        self.panel.step_list_at_paint(self.now());
         // How soon a flip of the carousel shows the next one's picture (`vr-test.log`).
         if let Some((id, at)) = self.flipped_at.take_if(|(id, _)| self.panel.selected == Some(*id)) {
             super::super::vr_log::line(&format!("carousel: {id}'s picture painted {} ms after the flip", at.elapsed().as_millis())); // i18n: not shown (a log's line)
@@ -112,13 +113,21 @@ impl Worlds {
             }
             if let Some(live) = self.panel.live.as_mut() { live.picture = self.live_texture.as_ref().map(|t| t.id()); live.plate = frame.plate; }
         }
-        self.last_paint = Some(Instant::now());
+        self.last_paint = Some(self.now());
         let entries = self.entries(); let mut status = self.status();
+        // The world first in view keeps its place when what was read in changed the results' order under it (verification of b1208, W3).
+        {
+            let picked = self.picked().cloned();
+            let d = Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &|_| None, picture: &|_, _| None, now: unix_now() };
+            self.panel.keep_place(&d);
+        }
         self.facts_pending = false;
         if let Some(fixture) = &self.paint_fixture {
             status.fetching = false; status.listing_error = None; status.list.loading = false; status.list.more = false; status.list.error = None;
-            let mut panel = self.panel.clone(); panel.moves = false;
-            return PaintSnapshot { panel, entries: entries.into(), picked: self.picked().cloned(), status, feedback: self.feedback.clone(), facts: Arc::new(self.facts.clone()), thumbs: fixture.thumbs.iter().map(|(id, tex)| (*id, tex.id())).collect(), pictures: HashMap::new(), time: 1.0, now: fixture.now, accounts: self.accounts };
+            let mut panel = self.panel.clone();
+            if !fixture.live_timing { panel.moves = false; }
+            let time = if fixture.live_timing { self.time() } else { 1.0 };
+            return PaintSnapshot { panel, entries: entries.into(), picked: self.picked().cloned(), status, feedback: self.feedback.clone(), facts: Arc::new(self.facts.clone()), thumbs: fixture.thumbs.iter().map(|(id, tex)| (*id, tex.id())).collect(), pictures: HashMap::new(), time, now: fixture.now, accounts: self.accounts };
         }
         if self.panel.sort == panel::Sort::Smooth { for e in entries.iter().filter(|e| e.capture) { self.facts_for(&e.world_id); } }
         let visible = self.visible(&entries, &status);
@@ -129,13 +138,22 @@ impl Worlds {
     }
 }
 
-pub(super) struct PaintFixture { pub(super) entries: Vec<Entry>, thumbs: HashMap<u64, egui::TextureHandle>, now: u64 }
+pub(super) struct PaintFixture { pub(super) entries: Vec<Entry>, thumbs: HashMap<u64, egui::TextureHandle>, now: u64, pub(super) live_timing: bool }
 impl Worlds {
     /// CPU replay fixture. All image sources are local and acknowledged before the first turn.
     pub(crate) fn freeze_paint_fixture(&mut self, entries: Vec<Entry>, images: Vec<egui::ColorImage>) -> bool {
         let ready = entries.len() == images.len();
         let thumbs = entries.iter().zip(images).map(|(entry, image)| (entry.id, self.ctx.load_texture(format!("fixture {}", entry.id), image, egui::TextureOptions::LINEAR))).collect(); // i18n: not shown (harness texture key)
-        self.paint_fixture = Some(PaintFixture { entries, thumbs, now: 1_800_000_000 });
+        self.paint_fixture = Some(PaintFixture { entries, thumbs, now: 1_800_000_000, live_timing: false });
+        ready
+    }
+    /// Live-timing scroll benchmark fixture: local entries and thumbnails, but real `wants_paint()` pacing and motion.
+    #[cfg(windows)]
+    pub(crate) fn freeze_scroll_fixture(&mut self, entries: Vec<Entry>, images: Vec<egui::ColorImage>) -> bool {
+        let ready = entries.len() == images.len();
+        let thumbs = entries.iter().zip(images).map(|(entry, image)| (entry.id, self.ctx.load_texture(format!("scroll-fixture {}", entry.id), image, egui::TextureOptions::LINEAR))).collect(); // i18n: not shown (harness texture key)
+        self.paint_fixture = Some(PaintFixture { entries, thumbs, now: 1_800_000_000, live_timing: true });
+        self.panel.dirty = true;
         ready
     }
     pub(crate) fn paint_fixture_ready(&self) -> bool { self.paint_fixture.as_ref().is_some_and(|f| f.entries.len() == f.thumbs.len()) }

@@ -777,6 +777,8 @@ fn row(ui: &mut Ui, state: &mut State, favorites: &Favorites, r: Rect, v: &Visit
     widgets::icon(&p, pos2(x + 6.0, r.center().y + 12.0), access_icon(access), 12.0, theme::fg_3());
     widgets::text_truncated(&p, pos2(x + 18.0, r.center().y + 12.0), Align2::LEFT_CENTER, &Txt::new(meta, 12.0).color(theme::fg_3()), room - 18.0);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    // A right press copies its invite link, the world's name or the instance's ID (batch 1205).
+    crate::pages::copy_menu::context(ui, &resp, ("where-previous", v.location()), &crate::pages::copy_menu::Target::instance(&v.world_id, &v.instance, &name));
     if took_new {
         return Some(true);
     }

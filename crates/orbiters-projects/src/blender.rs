@@ -322,7 +322,7 @@ fn steam_libraries() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        let Some(steam) = dirs::config_dir().map(|d| d.join("Steam")) else { return vec![] };
+        let Some(steam) = orbiters_home::config_dir().map(|d| d.join("Steam")) else { return vec![] };
         let mut out = vec![steam.clone()];
         if let Ok(vdf) = std::fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")) {
             out.extend(vdf_paths(&vdf));
@@ -378,7 +378,7 @@ pub fn installs() -> Vec<Blender> {
     {
         let mut apps: Vec<PathBuf> = steam_libraries().into_iter().map(|l| l.join("steamapps/common/Blender/Blender.app")).collect();
         apps.extend(apps_in(Path::new("/Applications")));
-        apps.extend(dirs::home_dir().map(|h| apps_in(&h.join("Applications"))).unwrap_or_default());
+        apps.extend(orbiters_home::home_dir().map(|h| apps_in(&h.join("Applications"))).unwrap_or_default());
         apps.extend(crate::mac::spotlight("kMDItemCFBundleIdentifier == 'org.blenderfoundation.blender'")); // i18n: not shown (a macOS query and a folder name)
         exes.extend(apps.iter().map(|app| crate::mac::bundle_program(app)));
     }
@@ -420,7 +420,7 @@ pub fn choose<'a>(installs: &'a [Blender], with_addons: &[(u32, u32)]) -> Option
 /// The Blender [`open`] uses, if one is found.
 pub fn find() -> Option<Blender> {
     let settings = if cfg!(target_os = "macos") { "Blender" } else { "Blender Foundation/Blender" }; // i18n: not shown (a macOS query and a folder name)
-    let config = dirs::config_dir().map(|d| d.join(settings)).map(|d| with_addons(&d)).unwrap_or_default();
+    let config = orbiters_home::config_dir().map(|d| d.join(settings)).map(|d| with_addons(&d)).unwrap_or_default();
     let all = installs();
     choose(&all, &config).cloned()
 }

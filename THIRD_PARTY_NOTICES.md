@@ -81,12 +81,41 @@ every crate built into the programs, and of the native libraries next to them, a
 |---|---|
 | FacesV1 (`faces-v1-int8.onnx`, next to the reconstruction worker): a YOLOv8m face detector (one class, `face`) trained with Ultralytics 8.0.211 on 2023-11-17 from `yolov8m.pt`; exported to ONNX and its convolutions quantized to int8 by Orbiters. No Ultralytics code ships or runs: ONNX Runtime runs the file. | Published on Civitai under MIT, as its uploader tagged it (reported by Enzo Dutra, 2026-11-04; no link, author or licence text known, and the checkpoint carries none). **Unconfirmed:** weights trained from Ultralytics' pretrained `yolov8m.pt` may fall under Ultralytics' AGPL-3.0 or Enterprise terms whatever the tag says. To be settled before a release outside development. |
 
-## Models downloaded when the person asks (N4N0's ears), not distributed with the app
+## Models downloaded when the person asks (N4N0's ears), not in the setup
+
+Downloaded from Orbiters' own copy (`https://orbiters.cc/downloads/desktop/models/`), byte for byte the files k2-fsa
+publishes in its sherpa-onnx releases (`asr-models`), or from k2-fsa's release itself. Orbiters changed nothing in them.
 
 | Model | License |
 |---|---|
-| Silero VAD v5 (Silero Team), from k2-fsa's sherpa-onnx releases | MIT |
-| NVIDIA Parakeet TDT 0.6B v3, int8 export by k2-fsa for sherpa-onnx | CC-BY-4.0: “parakeet-tdt-0.6b-v3” by NVIDIA, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3, converted to ONNX and quantized by k2-fsa |
+| Silero VAD v5 (`silero_vad_v5.onnx`), Silero Team, https://github.com/snakers4/silero-vad, as published by k2-fsa | MIT (text below) |
+| NVIDIA Parakeet TDT 0.6B v3, int8 export by k2-fsa for sherpa-onnx (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2`, published 2026-11-07) | CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/): “parakeet-tdt-0.6b-v3” by NVIDIA, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3, exported from the `.nemo` checkpoint to ONNX and quantized to int8 by k2-fsa (sherpa-onnx); redistributed unmodified by Orbiters |
+
+Silero VAD's license:
+
+```text
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Models downloaded when Translation is turned on (live translation in VR), not distributed with the app
 
@@ -100,6 +129,7 @@ every crate built into the programs, and of the native libraries next to them, a
 | Component | License |
 |---|---|
 | Aero Shards, Grainient, Gradient Waves, Pattern Waves and Gradient ASCII (React Bits, David Haz), the website's profile backgrounds, ported to WGSL in `crates/orbiters-ui/src/background` as part of this application | MIT + Commons Clause, see `crates/orbiters-ui/assets/licenses/react-bits.txt`: not to be sold, sublicensed or redistributed as components, ported ones included |
+| Sound Lab's sound renderer and its Reveal, Rocker, Glide, Clasp, Wink and Notch recipes (React Bits, David Haz), ported to Rust in `crates/orbiters-sound` as this application's interface and notification sounds (computed at start, not shipped as files) | MIT + Commons Clause, see `crates/orbiters-sound/NOTICE.md`: not to be sold, sublicensed or redistributed as components or as sounds on their own, ported ones included |
 | Window Light | Orbiters' own |
 
 ## Fonts

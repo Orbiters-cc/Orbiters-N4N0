@@ -1,10 +1,16 @@
 //! Camera-scoped consumers. No browser or shared QR page actions run here.
+use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::{Controller, Shared};
 use serde::{Deserialize, Serialize};
 
-/// Canonical deployment configuration; absent means no switch is offered.
-pub const DEMO_AVATAR: Option<&str> = option_env!("ORBITERS_N4N0_DEMO_AVATAR");
+/// The demo avatar the camera's tile puts on: a build may name another (`ORBITERS_N4N0_DEMO_AVATAR`); otherwise the public N4N0 demo
+/// avatar the world notice offers ([`super::notice_switch::DEMO_AVATAR_ID`]). Until batch 1209 nothing named it and the switch was never
+/// offered.
+pub const DEMO_AVATAR: Option<&str> = match option_env!("ORBITERS_N4N0_DEMO_AVATAR") {
+    Some(id) => Some(id),
+    None => Some(super::notice_switch::DEMO_AVATAR_ID),
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Qr {
@@ -135,58 +141,42 @@ impl Controller {
         if !start {
             return;
         }
+        // The world notice's way (batch 1209): VRChat's API with the person's sign-in when it is the account playing, else OSC's
+        // /avatar/change, held as done once VRChat names the avatar (`Controller::avatar_gun_wear`); its failure said as the notice says it.
         let ctl = self.clone();
-        let account = ctl.view().vrchat_login.user.as_ref().map(|u| u.id.clone());
-        std::thread::spawn(move || {
-            let requested = orbiters_core::clock::now_ns();
-            if let Err(e) = ctl.vrchat_source().select_avatar(id) {
-                ctl.update(|s| s.camera_tools.demo = Demo::Error(e.to_string()));
-                return;
-            }
-            let began = std::time::Instant::now();
-            while began.elapsed() < std::time::Duration::from_secs(30) {
-                if ctl.view().vrchat_login.user.as_ref().map(|u| u.id.clone()) != account {
-                    ctl.update(|s| s.camera_tools.demo = Demo::Error(orbiters_i18n::tr("The account changed. Please try again.").into()));
-                    return;
-                }
-                let observed = ctl
-                    .osc_values
-                    .locked()
-                    .latest
-                    .get(super::AVATAR_CHANGE)
-                    .is_some_and(|(v, at)| *at >= requested && matches!(v.first(), Some(orbiters_core::osc::OscValue::Text(a)) if a == id));
-                if observed && ctl.view().worn_kit == Some(true) {
-                    ctl.update(|s| s.camera_tools.demo = Demo::Done);
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            ctl.update(|s| s.camera_tools.demo = Demo::Error(orbiters_i18n::tr("VRChat did not confirm the capture avatar. Try again.").into()));
-        });
+        std::thread::Builder::new()
+            .name("camera-demo-avatar".into())
+            .spawn(move || {
+                let worn = ctl.avatar_gun_wear(id, || !ctl.is_capturing());
+                let signed_in = ctl.vrchat_source().direct_available();
+                ctl.update(|s| {
+                    s.camera_tools.demo = if worn { Demo::Done } else { Demo::Error(super::avatar_gun::Failure::DidNotFollow { signed_in }.says().into()) };
+                });
+            })
+            .or_log("a thread could not be started");
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Batch 1209: the demo avatar is asked of VRChat whenever VRChat runs and nothing is recorded, signed in here or not (the API then
+    /// OSC, as the world notice's switch); never twice at once.
     #[test]
-    fn demo_selection_requires_a_live_matching_session_at_the_controller() {
+    fn demo_selection_needs_vrchat_running_and_no_recording() {
         let mut state = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
-        state.camera_tools.demo_avatar = Some("avtr_mock".into());
-        state.vrchat.running = true;
-        state.vrchat.world.local_player = Some("Tester".into());
-        state.vrchat.world.players.insert("usr_test".into(), "Tester".into());
-        state.vrchat_login.allowed = true;
-        state.vrchat_login.user = Some(serde_json::from_value(serde_json::json!({"id":"usr_test","displayName":"Tester"})).unwrap());
+        assert_eq!(state.camera_tools.demo_avatar.as_deref(), Some(super::super::notice_switch::DEMO_AVATAR_ID), "the public demo avatar by default");
         state.vrchat.running = false;
-        assert!(!begin_demo(&mut state));
+        assert!(!begin_demo(&mut state), "no VRChat to ask");
         assert_eq!(state.camera_tools.demo, Demo::Idle);
         state.vrchat.running = true;
-        state.vrchat_login.user.as_mut().unwrap().id = "usr_other".into();
-        assert!(!begin_demo(&mut state));
-        state.vrchat_login.user.as_mut().unwrap().id = "usr_test".into();
+        state.capture.state = crate::state::CaptureState::Recording;
+        assert!(!begin_demo(&mut state), "not while a recording runs");
+        state.capture.state = crate::state::CaptureState::Idle;
+        // Not signed in to VRChat here: OSC asks it.
+        assert!(state.vrchat_login.user.is_none());
         assert!(begin_demo(&mut state));
         assert_eq!(state.camera_tools.demo, Demo::Busy);
-        assert!(!begin_demo(&mut state));
+        assert!(!begin_demo(&mut state), "one switch at a time");
     }
     #[test]
     fn scan_only_accepts_web_links_and_retains_found_result() {

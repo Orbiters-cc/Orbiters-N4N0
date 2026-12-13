@@ -1,0 +1,13 @@
+{
+  "Lined up": "揃えました",
+  "Kept for this avatar: the tools open here next time.": "このアバター用に保存しました。次回もここにツールが開きます。",
+  "Lined up for now": "今回だけ揃えました",
+  "VRChat did not say where its camera opened, so this stays until the camera closes.": "VRChat がカメラの開いた位置を伝えなかったため、カメラを閉じるまでこの位置のままです。",
+  "Not saved: too far": "保存されませんでした：遠すぎます",
+  "That is farther than VRChat's camera ever opens, so the tools went back. Line them up again closer to its picture.": "VRChat のカメラが開く位置よりも遠いため、ツールは元に戻りました。カメラの画面にもっと近づけて揃え直してください。",
+  "Not saved": "保存されませんでした",
+  "This place could not be read, so the tools went back. Line them up again.": "この位置を読み取れなかったため、ツールは元に戻りました。もう一度揃えてください。",
+  "Orbiters could not write it on this computer, so the tools went back. Line them up again.": "Orbiters がこのコンピューターに書き込めなかったため、ツールは元に戻りました。もう一度揃えてください。",
+  "Nothing moved": "何も動いていません",
+  "The tools are where they were. Drag them onto VRChat's picture, then press Done.": "ツールは元の位置のままです。VRChat の画面の上にドラッグしてから、完了を押してください。"
+}

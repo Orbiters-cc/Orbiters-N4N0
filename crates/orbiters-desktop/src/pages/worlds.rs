@@ -17,7 +17,7 @@ use orbiters_ui::anim::{self, ease, Spring};
 use orbiters_ui::paint::{self, Gradient};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, Size, Variant};
-use orbiters_ui::{format, icons, logo, morph, toast};
+use orbiters_ui::{format, icons, logo, morph};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,6 +49,8 @@ struct Open {
     tiles: HashMap<usize, Rect>,
     /// Reconstruct again's question, over the page ([`super::reconstruct_again`]).
     again: Option<super::reconstruct_again::Ask>,
+    /// What VRC Search knows of it, and worlds like it (batch 1202 round 2).
+    vrc: super::world_vrc_search::VrcWorld,
 }
 
 #[derive(Default)]
@@ -218,7 +220,24 @@ impl State {
             viewer_serial: 0,
             tiles: HashMap::new(),
             again: None,
+            vrc: Default::default(),
         });
+    }
+
+    /// Screenshots: VRC Search's part of the open world's page, invented; with no visited world on this computer, an
+    /// invented one opened first.
+    pub fn stage_vrc_search(&mut self, ctx: &egui::Context) {
+        if self.open.is_none() {
+            let id = "wrld_00000000-0000-4000-8000-0000000000aa".to_string();
+            let made_up = VisitedWorld { id: id.clone(), name: "Rainy Window Café".into(), last: now_secs(), visits: 4, shots: Vec::new(), layers: HashMap::new(), sessions: Vec::new() }; // i18n: not shown (screenshots' made-up world)
+            self.worlds.get_or_insert_with(Vec::new).push(Arc::new(made_up));
+            self.shown = None;
+            self.open(ctx, id, Rect::from_min_size(pos2(264.0, 152.0), vec2(300.0, 169.0)));
+        }
+        if let Some(o) = self.open.as_mut() {
+            let id = o.id.clone();
+            o.vrc.stage(&id);
+        }
     }
 }
 
@@ -359,7 +378,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 /// The grid of worlds and its heading; returns the world clicked and its card's picture.
 fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, shown: f32, interactive: bool) -> Option<(String, Rect)> {
     let ctx = ui.ctx().clone();
-    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, 72.0));
+    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, super::HEADING_H));
     let actions_y = head.bottom() - 40.0;
     let folder_r = Rect::from_min_size(pos2(head.right() - 36.0, actions_y + 2.0), vec2(36.0, 36.0));
     let search_r = Rect::from_min_size(pos2(folder_r.left() - 8.0 - 224.0, actions_y), vec2(224.0, 40.0));
@@ -500,7 +519,7 @@ fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, shown: f32, int
     {
         let mut tu = hu.new_child(UiBuilder::new().max_rect(head_r).id_salt("worlds-title"));
         tu.multiply_opacity(head_a);
-        super::heading(&tu, head_r, "VRChat", tr("Visited worlds"), Some(&sub));
+        super::heading(&tu, head_r, tr("Visited worlds"), Some(&sub));
     }
     // The search and the folder fade back in once the grid takes presses again.
     let actions = anim::toggle(&ctx, Id::unique("worlds-head-actions"), interactive, Spring::SOFT);
@@ -540,12 +559,17 @@ enum CardAct {
     OpenVrchat,
     /// VRChat's page that launches the world.
     Launch,
-    CopyId,
-    CopyLink,
+    /// Its link, name or ID (batch 1205, [`super::copy_menu`]).
+    Copy(super::copy_menu::Copy),
     /// Share to … (`false`) or Share publicly, as the card's share pill.
     Share(bool),
     /// The folder of its newest picture.
     Pictures,
+}
+
+/// What a world's link, name and ID are copied from.
+fn copy_target(world: &VisitedWorld) -> super::copy_menu::Target {
+    super::copy_menu::Target::world(&world.id, &world.name)
 }
 
 /// The right-click menu of `world`'s card; `sharable`: it has a 3D capture or pictures and no share is being prepared.
@@ -555,9 +579,8 @@ fn card_acts(world: &VisitedWorld, sharable: bool) -> Vec<(orbiters_ui::popup::I
         (Item::new(tr("Open the world's page")).icon(icons::ARROW_RIGHT), CardAct::Open),
         (Item::new(tr("Open on VRChat")).icon(icons::ARROW_SQUARE_OUT), CardAct::OpenVrchat),
         (Item::new(tr("Launch in VRChat")).icon(icons::PLAY), CardAct::Launch),
-        (Item::new(tr("Copy the world's ID")).icon(icons::COPY), CardAct::CopyId),
-        (Item::new(tr("Copy its VRChat link")).icon(icons::LINK_SIMPLE), CardAct::CopyLink),
     ];
+    acts.extend(super::copy_menu::items(&copy_target(world)).into_iter().map(|(item, what)| (item, CardAct::Copy(what))));
     if sharable {
         acts.push((Item::new(tr("Share to…")).icon(icons::PAPER_PLANE_TILT), CardAct::Share(false)));
         acts.push((Item::new(tr("Share publicly")).icon(icons::GLOBE), CardAct::Share(true)));
@@ -585,14 +608,7 @@ fn card_act(ctx: &egui::Context, cx: &mut Cx, act: CardAct, world: &VisitedWorld
             let r = controller::open_url(&format!("https://vrchat.com/home/launch?worldId={}", world.id));
             cx.run(ctx, r);
         }
-        CardAct::CopyId => {
-            ctx.copy_text(world.id.clone());
-            cx.toasts.push(ctx, toast::Kind::Success, tr("World ID copied"));
-        }
-        CardAct::CopyLink => {
-            ctx.copy_text(vrchat_url(&world.id));
-            cx.toasts.push(ctx, toast::Kind::Success, tr("Link copied"));
-        }
+        CardAct::Copy(what) => super::copy_menu::copy(ctx, &copy_target(world), what),
         CardAct::Pictures => {
             if let Some(dir) = world.shots.first().and_then(|s| s.path.parent()) {
                 let r = controller::open_path(dir);
@@ -914,6 +930,20 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                 }
                 ui.add_space(32.0);
 
+                // What VRC Search knows of it, and worlds like it: a public world only.
+                if (!matches!(info, Some(Info::Unlisted)) || o.vrc.staged()) && orbiters_core::vrc_search::is_world_id(&world.id) {
+                    let mut vu = ui.new_child(UiBuilder::new().max_rect(ui.available_rect_before_wrap().translate(vec2(0.0, dy))).id_salt("world-vrc-search"));
+                    vu.multiply_opacity(content);
+                    vu.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    if let Some(super::world_vrc_search::Act::Url(url)) = o.vrc.show(&mut vu, &world.id, server(cx), w, state.pictures.as_mut()) {
+                        let r = crate::controller::open_url(&url);
+                        cx.run(&ctx, r);
+                    }
+                    let used = vu.min_rect().height();
+                    ui.allocate_exact_size(vec2(w, used), Sense::hover());
+                    ui.add_space(32.0);
+                }
+
                 // 3D preview: the sessions recorded here.
                 let (title_r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 let preview_sub = match sharing.mine.and_then(|m| m.preview.as_ref()) {
@@ -1120,7 +1150,7 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 }
 
 /// 1 234 → "1.2K", 668 000 000 → "668M".
-fn compact(n: u64) -> String {
+pub(super) fn compact(n: u64) -> String {
     let f = n as f64;
     match n {
         0..1_000 => n.to_string(),
@@ -1180,7 +1210,8 @@ fn hero(
         Some(Info::Listed(page)) => Some(page),
         _ => None,
     };
-    let buttons_w = 2.0 * 168.0 + 8.0;
+    // View on VRChat, Map explorer, and the round "…" that copies its link, name or ID (batch 1205).
+    let buttons_w = 2.0 * 168.0 + 8.0 + 48.0;
     // Copy name right after the name (REQUEST20 1): its room comes off the name's.
     let copy_room = 32.0 + 8.0 + 72.0;
     let name_at = widgets::text_truncated(
@@ -1220,6 +1251,8 @@ fn hero(
     let y = rect.bottom() - 24.0 - 40.0 + dy;
     let map_r = Rect::from_min_size(pos2(rect.right() - 24.0 - 168.0, y), vec2(168.0, 40.0));
     let vrc_r = Rect::from_min_size(pos2(map_r.left() - 8.0 - 168.0, y), vec2(168.0, 40.0));
+    let copy_r = Rect::from_min_size(pos2(vrc_r.left() - 8.0 - 40.0, y), vec2(40.0, 40.0));
+    super::copy_menu::button(&mut hu, ("world-page-copy", &world.id), copy_r, &super::copy_menu::Target::world(&world.id, &world.name));
     if Button::new(tr("View on VRChat")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Glass).width(168.0).show_at(&mut hu, vrc_r).clicked() {
         let r = controller::open_url(&vrchat_url(&world.id));
         cx.run(&ctx, r);
@@ -1614,7 +1647,8 @@ fn action_bar(ctx: &egui::Context, o: &Open, world: &VisitedWorld, sharing: &Sha
                     .variant(Variant::Secondary)
                     .hint(tr("Connect on the Orbiters page in your browser"))
             } else {
-                Button::new(tr("Sign in to share")).icon(icons::SIGN_IN).variant(Variant::Primary)
+                // The Orbiters sign-in opens the browser: its words and mark say so (b1203).
+                Button::new(tr(crate::pages::sign_in_words::SIGN_IN_ORBITERS)).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).hint(tr(crate::pages::sign_in_words::IN_BROWSER))
             };
             let sw = sign_in.desired_width(ui);
             let sr = Rect::from_min_size(pos2(right - sw, rect.center().y - 20.0), vec2(sw, 40.0));
@@ -1658,7 +1692,7 @@ fn viewer(ctx: &egui::Context, cx: &mut Cx, state: &mut State, world: &VisitedWo
     let k = orbiters_ui::viewer::smoothstep(0.5, 0.95, t);
     let tile = o.tiles.get(&index).copied();
     let window = ctx.content_rect();
-    let area = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+    let area = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
     let pictures = state.pictures.as_mut();
     let (large, small) = match pictures {
         Some(p) => (

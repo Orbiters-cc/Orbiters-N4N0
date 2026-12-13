@@ -5,6 +5,7 @@
 //! ([`person_key`]); nothing acts on a row's place.
 
 use super::{fit, look, text, Action, Item, Look};
+use super::look::Tiles as _;
 use crate::controller::explorer::{self as ex, Done, Offer, Step};
 use egui::{pos2, vec2, Align2, Color32, Painter, Rect, Stroke};
 use orbiters_i18n::{mark, tr};
@@ -13,7 +14,7 @@ use orbiters_ui::{icons, widgets};
 
 pub const SHARE_TO: &str = mark("Share to …");
 pub const SHARE_PUBLICLY: &str = mark("Share publicly");
-pub const ASK_PUBLIC: &str = mark("Everyone on Orbiters will see it, and it cannot really be taken back.");
+pub const ASK_PUBLIC: &str = mark("Everyone on Orbiters can see it and download its files until you unshare it.");
 pub const YES_PUBLIC: &str = mark("Yes, share publicly");
 pub const CANCEL: &str = mark("Cancel");
 pub const MAKING: &str = mark("Making its 3D view…");
@@ -118,8 +119,8 @@ pub fn share_items(w: f32, _h: f32, view: &ShareView) -> Vec<Item> {
         }
         let first = tall(&view.offer.people);
         let mut out = vec![
-            Item { action: slot_action(&view.offer.people, Action::ShareTo(id)), rect: r(0.0, 0.0, w, first), look: Look::ShareSlot(false) },
-            Item { action: slot_action(&view.offer.public, Action::SharePublic(id)), rect: r(0.0, first + 8.0, w, tall(&view.offer.public)), look: Look::ShareSlot(true) },
+            Item { action: slot_action(&view.offer.people, Action::ShareTo(id), Action::ShareWaitCancel(id, false)), rect: r(0.0, 0.0, w, first), look: Look::ShareSlot(false) },
+            Item { action: slot_action(&view.offer.public, Action::SharePublic(id), Action::ShareWaitCancel(id, true)), rect: r(0.0, first + 8.0, w, tall(&view.offer.public)), look: Look::ShareSlot(true) },
         ];
         if !view.offer.busy() {
             let y = first + 8.0 + tall(&view.offer.public) + 8.0;
@@ -128,8 +129,8 @@ pub fn share_items(w: f32, _h: f32, view: &ShareView) -> Vec<Item> {
         return out;
     }
     let half = (w - PUT_AWAY_W - 16.0) / 2.0;
-    let people = slot_action(&view.offer.people, Action::ShareTo(id));
-    let public = slot_action(&view.offer.public, Action::SharePublic(id));
+    let people = slot_action(&view.offer.people, Action::ShareTo(id), Action::ShareWaitCancel(id, false));
+    let public = slot_action(&view.offer.public, Action::SharePublic(id), Action::ShareWaitCancel(id, true));
     let mut out = vec![
         Item { action: people, rect: r(0.0, 0.0, half, tall(&view.offer.people)), look: Look::ShareSlot(false) },
         Item { action: public, rect: r(half + 8.0, 0.0, half, tall(&view.offer.public)), look: Look::ShareSlot(true) },
@@ -140,12 +141,13 @@ pub fn share_items(w: f32, _h: f32, view: &ShareView) -> Vec<Item> {
     out
 }
 
-/// What a slot presses: its button while nothing runs or after a failure (it tries again), nothing otherwise.
-fn slot_action(step: &Step, press: Action) -> Action {
-    if matches!(step, Step::Idle | Step::Failed(_)) {
-        press
-    } else {
-        Action::Idle
+/// What a slot presses: its button while nothing runs or after a failure (it tries again); while its share waits for the 3D view,
+/// `cancel` (batch 1201 B round 2); nothing otherwise.
+fn slot_action(step: &Step, press: Action, cancel: Action) -> Action {
+    match step {
+        Step::Idle | Step::Failed(_) => press,
+        Step::Busy { making: true, .. } => cancel,
+        _ => Action::Idle,
     }
 }
 
@@ -206,15 +208,15 @@ fn button_back(p: &Painter, rect: Rect, hovered: bool, pressed: bool, primary: b
         (true, true, _) => theme::mix(look::accent(), Color32::BLACK, 0.2),
         (true, false, true) => theme::mix(look::accent(), Color32::WHITE, 0.12),
         (true, false, false) => look::accent(),
-        (false, true, _) => look::TILE_DOWN,
-        (false, false, true) => look::TILE_HOVER,
-        (false, false, false) => look::PANEL,
+        (false, true, _) => look::tile_down(),
+        (false, false, true) => look::tile_hover(),
+        (false, false, false) => look::panel(),
     };
-    p.rect_filled(rect, round, fill);
+    p.tile_filled(rect, round, fill);
     if hovered && !primary {
-        p.rect_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
+        p.tile_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
     } else if !primary {
-        p.rect_stroke(rect.shrink(0.5), round, Stroke::new(1.0, theme::white(0.10)), egui::StrokeKind::Middle);
+        p.tile_stroke(rect.shrink(0.5), round, Stroke::new(1.0, theme::white(0.10)), egui::StrokeKind::Middle);
     }
 }
 
@@ -256,8 +258,8 @@ fn face(p: &Painter, rect: Rect, icon: &str, label: &str, under: Option<&str>, i
 /// aligned and centred together; `line`: a thin bar along its foot (0 to 1).
 fn card(p: &Painter, rect: Rect, icon: &str, tint: Color32, first: &str, second: Option<&str>, third: Option<&str>, line: Option<f32>) {
     let round = look::radius(14.0);
-    p.rect_filled(rect, round, look::PANEL);
-    p.rect_stroke(rect.shrink(0.5), round, Stroke::new(1.0, theme::alpha(tint, 0.45)), egui::StrokeKind::Middle);
+    p.tile_filled(rect, round, look::panel());
+    p.tile_stroke(rect.shrink(0.5), round, Stroke::new(1.0, theme::alpha(tint, 0.45)), egui::StrokeKind::Middle);
     let x = rect.left() + 14.0;
     let room = rect.width() - 14.0 - 30.0 - 12.0;
     // The title smaller before it is cut ("Límite diario alcanzado" in the desktop's narrow column).
@@ -294,8 +296,8 @@ fn card(p: &Painter, rect: Rect, icon: &str, tint: Color32, first: &str, second:
     }
     if let Some(k) = line {
         let track = Rect::from_min_max(pos2(rect.left() + 14.0, rect.bottom() - 7.0), pos2(rect.right() - 14.0, rect.bottom() - 4.0));
-        p.rect_filled(track, look::radius(1.5), theme::white(0.10));
-        p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * k.clamp(0.0, 1.0), track.height())), look::radius(1.5), tint);
+        p.tile_filled(track, look::radius(1.5), theme::white(0.10));
+        p.tile_filled(Rect::from_min_size(track.min, vec2(track.width() * k.clamp(0.0, 1.0), track.height())), look::radius(1.5), tint);
     }
 }
 
@@ -314,6 +316,11 @@ fn slot(p: &Painter, rect: Rect, view: &ShareView, public: bool, hovered: bool, 
             } else {
                 face(p, rect, icons::USERS, tr(SHARE_TO), None, ink, ink);
             }
+        }
+        Step::Busy { making: true, .. } => {
+            // Pressed before its 3D view was made: it goes once that is, and this very button calls it off (batch 1201 B round 2).
+            let tint = if hovered { theme::mix(theme::INDIGO, Color32::WHITE, 0.3) } else { theme::INDIGO };
+            card(p, rect, icons::HOURGLASS_MEDIUM, tint, tr(crate::overlay::offer_card::WHEN_READY), Some(tr(CANCEL)), None, None);
         }
         Step::Busy { making, sent } => {
             let words = if *making {
@@ -342,8 +349,8 @@ fn slot(p: &Painter, rect: Rect, view: &ShareView, public: bool, hovered: bool, 
         Step::Failed(message) => {
             // Pressed again, it tries again.
             let round = look::radius(14.0);
-            p.rect_filled(rect, round, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::PANEL });
-            p.rect_stroke(rect.shrink(0.5), round, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(theme::DANGER, 0.7)), egui::StrokeKind::Middle);
+            p.tile_filled(rect, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() });
+            p.tile_stroke(rect.shrink(0.5), round, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(theme::DANGER, 0.7)), egui::StrokeKind::Middle);
             // Why, whole (up to three lines), then "Try again".
             let x = rect.left() + 14.0;
             let small = look::font(12.0, weight::SEMIBOLD);
@@ -365,18 +372,19 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
         Look::ShareSlot(public) => slot(p, rect, view, public, hovered, pressed),
         Look::ShareDismiss => {
             let round = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, round, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::PANEL });
+            p.tile_filled(rect, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() });
             widgets::icon(p, rect.center(), icons::X, 18.0, if hovered { look::label() } else { look::muted() });
         }
         Look::ShareQuestion => {
             let round = look::radius(14.0);
-            p.rect_filled(rect, round, look::PANEL);
-            widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), icons::GLOBE, 18.0, theme::WARN);
+            // A calm line beside the two buttons, small and quiet: what sharing publicly means, as on any social network (Enzo, batch 1205: no
+            // warning sign, no "cannot be taken back").
+            p.tile_filled(rect, round, look::panel());
             let words = tr(ASK_PUBLIC);
-            let font = look::font(12.5, weight::SEMIBOLD);
-            let galley = p.layout(words.to_string(), font, look::label(), rect.width() - 52.0);
-            let at = pos2(rect.left() + 40.0, rect.center().y - galley.size().y / 2.0);
-            p.galley(at, galley, look::label());
+            let font = look::font(11.0, weight::MEDIUM);
+            let galley = p.layout(words.to_string(), font, look::muted(), rect.width() - 28.0);
+            let at = pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0);
+            p.with_clip_rect(rect).galley(at, galley, look::muted());
         }
         Look::ShareCancel => {
             button_back(p, rect, hovered, pressed, false);
@@ -389,8 +397,8 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
         Look::ChooserBack => {
             let Some(c) = view.chooser.as_ref() else { return };
             let round = look::radius(look::RADIUS);
-            p.rect_filled(rect, round, look::OPAQUE);
-            p.rect_stroke(rect.shrink(0.5), round, Stroke::new(1.0, theme::white(0.12)), egui::StrokeKind::Middle);
+            p.tile_filled(rect, round, look::opaque());
+            p.tile_stroke(rect.shrink(0.5), round, Stroke::new(1.0, theme::white(0.12)), egui::StrokeKind::Middle);
             widgets::icon(p, pos2(rect.left() + 28.0, rect.top() + 32.0), icons::USERS, 20.0, look::accent());
             let head = look::font(17.0, weight::BOLD);
             p.text(pos2(rect.left() + 48.0, rect.top() + 32.0), Align2::LEFT_CENTER, fit(p, tr(CHOOSE_TITLE), &head, rect.width() - 130.0), head, look::label());
@@ -415,25 +423,25 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
             let Some(row) = view.chooser.as_ref().and_then(|c| c.rows.get(n)) else { return };
             let round = look::radius(14.0);
             let fill = if pressed {
-                look::TILE_DOWN
+                look::tile_down()
             } else if row.chosen {
-                theme::mix(look::TILE, look::accent(), if hovered { 0.34 } else { 0.24 })
+                theme::mix(look::tile(), look::accent(), if hovered { 0.34 } else { 0.24 })
             } else if hovered {
-                look::TILE_HOVER
+                look::tile_hover()
             } else {
-                look::TILE
+                look::tile()
             };
-            p.rect_filled(rect, round, fill);
+            p.tile_filled(rect, round, fill);
             if hovered || row.chosen {
-                p.rect_stroke(rect.shrink(0.75), round, Stroke::new(1.5, theme::alpha(look::accent(), if row.chosen { 0.9 } else { 0.6 })), egui::StrokeKind::Middle);
+                p.tile_stroke(rect.shrink(0.75), round, Stroke::new(1.5, theme::alpha(look::accent(), if row.chosen { 0.9 } else { 0.6 })), egui::StrokeKind::Middle);
             }
             // The check on the left, the name, "Here now" on the right for a friend in this instance.
             let check = Rect::from_center_size(pos2(rect.left() + 28.0, rect.center().y), vec2(26.0, 26.0));
             if row.chosen {
-                p.rect_filled(check, look::radius(8.0), look::accent());
+                p.tile_filled(check, look::radius(8.0), look::accent());
                 widgets::icon(p, check.center(), icons::CHECK, 16.0, look::on_accent());
             } else {
-                p.rect_stroke(check, look::radius(8.0), Stroke::new(1.5, theme::white(0.35)), egui::StrokeKind::Inside);
+                p.tile_stroke(check, look::radius(8.0), Stroke::new(1.5, theme::white(0.35)), egui::StrokeKind::Inside);
             }
             let here = row.here.then(|| tr(HERE));
             let tag_font = look::font(11.5, weight::BOLD);
@@ -442,14 +450,14 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
             p.text(pos2(rect.left() + 54.0, rect.center().y), Align2::LEFT_CENTER, fit(p, &row.name, &name_font, rect.width() - 70.0 - tag_w), name_font, look::label());
             if let Some(here) = here {
                 let tag = Rect::from_min_size(pos2(rect.right() - 12.0 - tag_w, rect.center().y - 11.0), vec2(tag_w, 22.0));
-                p.rect_filled(tag, look::radius(11.0), theme::alpha(theme::VIOLET, 0.25));
+                p.tile_filled(tag, look::radius(11.0), theme::alpha(theme::VIOLET, 0.25));
                 p.text(tag.center(), Align2::CENTER_CENTER, here, tag_font, theme::mix(theme::VIOLET, Color32::WHITE, 0.45));
             }
         }
         Look::ChooserArrow(next) => {
             let on = item.action != Action::Idle;
             let round = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, round, if !on { look::PANEL } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.tile_filled(rect, round, if !on { look::panel() } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), if next { icons::CARET_RIGHT } else { icons::CARET_LEFT }, 20.0, if on { look::label() } else { theme::fg_4() });
         }
         Look::ChooserSend => {
@@ -458,7 +466,7 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
             if on {
                 button_back(p, rect, hovered, pressed, true);
             } else {
-                p.rect_filled(rect, look::radius(14.0), look::TILE);
+                p.tile_filled(rect, look::radius(14.0), look::tile());
             }
             let words = match n {
                 0 => tr(SEND_NONE).to_string(),
@@ -477,7 +485,7 @@ mod tests {
     use super::*;
 
     fn offer() -> Offer {
-        Offer { id: 7, key: "C:/S/a".into(), world_id: "wrld_x".into(), would_earn: Some(0.5), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle }
+        Offer { id: 7, key: "C:/S/a".into(), world_id: "wrld_x".into(), would_earn: Some(0.5), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle, stage: Default::default(), fresh: false }
     }
 
     fn view() -> ShareView {
@@ -494,7 +502,9 @@ mod tests {
         let mut v = view();
         assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::SharePublic(7), Action::ShareDismiss(7)]);
         v.offer.public = Step::Busy { making: true, sent: None };
-        assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::Idle], "nothing put away while a share runs");
+        assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::ShareWaitCancel(7, true)], "nothing put away while a share runs; one waiting for its 3D view can be called off");
+        v.offer.public = Step::Busy { making: false, sent: Some(0.3) };
+        assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::Idle], "on its way: no press");
         v.offer.public = Step::Failed("No".into());
         v.offer.people = Step::Done(Done { people: 2, earned: None, nothing: None, after: None, reached: None });
         assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::Idle, Action::SharePublic(7), Action::ShareDismiss(7)]);
@@ -515,9 +525,10 @@ mod tests {
         }
     }
 
-    /// The row is up only beside the camera in a headset, and not while the demo avatar's button takes its line.
+    /// The row is up only beside the camera in a headset. Batch 1209: the demo avatar's button no longer takes its line (it is a tile beside the
+    /// 3D pictures), so the row stays up without the kit too.
     #[test]
-    fn the_row_is_away_while_the_demo_avatar_s_button_is_up() {
+    fn the_row_is_up_beside_the_camera_in_a_headset_kit_or_not() {
         use super::super::{needed, CameraNow, DemoSwitch, Facts};
         use crate::overlay::orbit::zones::Zone;
         let up = Facts { camera: CameraNow { share: Some(view()), ..Default::default() }, ..Default::default() };
@@ -525,7 +536,7 @@ mod tests {
         let desk = Facts { desktop: true, ..up.clone() };
         assert!(!needed(Zone::CameraShare, &desk) && needed(Zone::CameraShareDesk, &desk));
         let no_kit = Facts { no_kit: true, camera: CameraNow { demo: Some(DemoSwitch::Offered), ..up.camera.clone() }, ..up.clone() };
-        assert!(needed(Zone::CameraAct, &no_kit) && !needed(Zone::CameraShare, &no_kit));
+        assert!(needed(Zone::CameraShare, &no_kit) && needed(Zone::CameraKitDemo, &no_kit));
     }
 
     /// A row presses its friend, by who they are; Send is off until someone is chosen; arrows only where there is a page.

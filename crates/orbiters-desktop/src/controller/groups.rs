@@ -499,10 +499,56 @@ pub enum Failure {
     NotHere,
     /// Over the size this accepts.
     TooLarge,
+    /// VRChat (or the VRChat client, busy with another read) did not answer in the time this waits: nothing was done.
+    TimedOut,
     /// The service's answer did not arrive (the link closed or timed out): whatever was asked may have been done.
     Lost,
     /// The service could not be reached: nothing was asked of it.
     Offline,
+}
+
+/// How long a read waits for the VRChat client and VRChat's answer.
+const READ_WAIT: Duration = Duration::from_secs(60);
+/// How long Home's list of groups waits for each of its two reads: past it, it says so and tries again (batch 1214
+/// groups-load: a minute with nothing shown, then "Sign in to VRChat first" while signed in).
+pub const LIST_WAIT: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(20) };
+
+/// What a read's failure is: `outer` the VRChat client's own refusal (before or around the call), `inner` the call's,
+/// `live` whether the account it was asked for is still the one on show. Only a session not there (or another account's) is
+/// "signed out"; the client busy past the wait, or the call's own deadline while the account is the same, is "timed out".
+fn read_failure(outer: Option<&orbiters_core::vrchat_api::Error>, inner: Option<GroupFailure>, live: bool) -> Option<Failure> {
+    use orbiters_core::vrchat_api::Error;
+    Some(match (outer, inner) {
+        (None, None) => return None,
+        (None, Some(GroupFailure::Disabled)) if live => Failure::TimedOut,
+        (None, Some(e)) => Failure::Api(e),
+        (Some(Error::Disabled), _) if live => Failure::TimedOut,
+        (Some(Error::Disabled), _) => Failure::AccountChanged,
+        (Some(Error::DeadlineExceeded), _) => Failure::TimedOut,
+        (Some(Error::Unauthorized), _) => Failure::SignedOut,
+        (Some(Error::RateLimited(d)), _) => Failure::Api(GroupFailure::RateLimited(d.as_secs().max(1))),
+        (Some(Error::Unavailable), _) => Failure::Api(GroupFailure::Unavailable),
+        (Some(_), _) => Failure::Api(GroupFailure::BadAnswer),
+    })
+}
+
+/// A failure's kind for the log (no text of VRChat's, no id).
+fn failure_name(f: Failure) -> &'static str {
+    match f {
+        Failure::Api(GroupFailure::SignedOut) => "VRChat: not signed in", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::Disabled) => "VRChat: stopped", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::Forbidden) => "VRChat: refused (403)", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::NotFound) => "VRChat: not found", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::Invalid) => "VRChat: refused (4xx)", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::RateLimited(_)) => "VRChat: rate limited", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::Unavailable) => "VRChat: unreachable or 5xx", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::Unknown) => "VRChat: answer lost", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::BadAnswer) => "VRChat: answer not readable", // i18n: not shown (the log)
+        Failure::SignedOut => "the session: not signed in, or another account", // i18n: not shown (the log)
+        Failure::AccountChanged => "the account changed", // i18n: not shown (the log)
+        Failure::TimedOut => "no answer in time (VRChat, or the client busy)", // i18n: not shown (the log)
+        _ => "another failure", // i18n: not shown (the log)
+    }
 }
 
 /// Each card asked, or why it could not be read.
@@ -874,21 +920,40 @@ impl Controller {
 
     /// A read of the signed-in account, the scope checked under the client's lock before and after.
     fn groups_read<T>(&self, scope: &Scope, f: impl FnOnce(&mut Client) -> Result<T, GroupFailure>) -> Result<T, Failure> {
+        self.groups_read_within(scope, READ_WAIT, "group", f) // i18n: not shown (the log)
+    }
+
+    /// [`Self::groups_read`] waiting at most `wait` (for the VRChat client and VRChat together), its failure named for what
+    /// it is and written to the log by kind, `what` the read's name (never an id or a name of VRChat's). A list read
+    /// ([`LIST_WAIT`]) gives up sooner, so that Home is not left a minute with nothing (batch 1214 groups-load).
+    fn groups_read_within<T>(&self, scope: &Scope, wait: Duration, what: &'static str, f: impl FnOnce(&mut Client) -> Result<T, GroupFailure>) -> Result<T, Failure> {
+        self.groups_read_until(scope, Instant::now() + wait, what, f)
+    }
+
+    /// [`Self::groups_read_within`] up to an absolute `deadline`, shared by several reads of one request: the client's lock,
+    /// VRChat's answer and its body are all given up then (Astra 1214 SOC-04).
+    fn groups_read_until<T>(&self, scope: &Scope, deadline: Instant, what: &'static str, f: impl FnOnce(&mut Client) -> Result<T, GroupFailure>) -> Result<T, Failure> {
         let user = scope_user(scope)?;
         let source = self.vrchat_source();
-        let deadline = Instant::now() + Duration::from_secs(60);
-        match source.personal_until(&user, || self.groups_live(scope), deadline, |c| Ok(f(c))) {
-            Ok(Ok(v)) => Ok(v),
-            Ok(Err(e)) => Err(Failure::Api(e)),
-            Err(orbiters_core::vrchat_api::Error::Disabled) => Err(Failure::AccountChanged),
-            Err(_) => Err(Failure::SignedOut),
+        let started = Instant::now();
+        let read = source.personal_until(&user, || self.groups_live(scope), deadline, |c| Ok(f(c)));
+        let failure = read_failure(read.as_ref().err(), read.as_ref().ok().and_then(|r| r.as_ref().err()).copied(), self.groups_live(scope));
+        match (read, failure) {
+            (Ok(Ok(v)), _) => Ok(v),
+            (_, failure) => {
+                let failure = failure.unwrap_or(Failure::Api(GroupFailure::BadAnswer));
+                orbiters_core::log_warn!("VRChat groups: the {what} read gave {cause} after {ms} ms", what = what, cause = failure_name(failure), ms = started.elapsed().as_millis()); // i18n: not shown (the log)
+                Err(failure)
+            }
         }
     }
 
     fn groups_discover(&self, scope: &Scope) -> Result<Vec<GroupCard>, Failure> {
         let me = scope_user(scope)?;
-        let rights = self.groups_read(scope, |c| c.my_group_permissions())?;
-        let listed = self.groups_read(scope, |c| c.my_groups())?;
+        // One wait for the whole list (Astra 1214 SOC-04): Home hears within it, and nothing of it goes on after.
+        let deadline = Instant::now() + LIST_WAIT;
+        let rights = self.groups_read_until(scope, deadline, "rights list", |c| c.my_group_permissions())?; // i18n: not shown (the log)
+        let listed = self.groups_read_until(scope, deadline, "memberships list", |c| c.my_groups())?; // i18n: not shown (the log)
         let mut cards: Vec<GroupCard> = Vec::new();
         for (id, permissions) in &rights {
             let shown = listed.iter().find(|(card, _)| card.id == *id);
@@ -909,9 +974,12 @@ impl Controller {
         }
         // Memberships the account's list does not show (hidden ones): a few read now, the rest as their cards come into
         // view; every one is listed (Major 7).
+        // Within the list's own wait: what is left unnamed then is read as its card comes into view.
         for card in cards.iter_mut().filter(|c| !c.named).take(HYDRATE_MAX) {
-            if let Ok(group) = self.groups_read(scope, |c| c.group(&card.id)) {
-                fill_card(card, &group, &me);
+            match self.groups_read_until(scope, deadline, "group", |c| c.group(&card.id)) { // i18n: not shown (the log)
+                Ok(group) => fill_card(card, &group, &me),
+                Err(Failure::TimedOut | Failure::AccountChanged | Failure::SignedOut) => break,
+                Err(_) => {}
             }
         }
         cards.sort_by(|a, b| b.owner.cmp(&a.owner).then_with(|| b.named.cmp(&a.named)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
@@ -1618,7 +1686,12 @@ impl Controller {
                 let others = intent.before.len().saturating_sub(1);
                 if g::whole_list(&roles, others, |id| intent.before.contains(&known_id(id))) { Ok(Done::Roles(roles)) } else { Err(GroupFailure::Unknown) }
             }),
-            Write::CreatePost { group, draft, .. } => c.create_post(group, draft, leave).map(Done::Post),
+            Write::CreatePost { group, draft, .. } => c.create_post(group, draft, leave).map(|post| {
+                if draft.group_photo && draft.auto_invite {
+                    self.social_notice_start_auto_invite(group.clone(), sealed.group_name.clone(), me.to_string());
+                }
+                Done::Post(post)
+            }),
             Write::DeletePost { group, post } => c.delete_post(group, &post.id, leave).map(|_| Done::PostDeleted { post: post.id.clone() }),
             Write::ApplyArt { group, slot, file, .. } => c.set_group_art(group, *slot, file, leave).map(|mut now| {
                 if let Some(then) = &last.group {
@@ -1999,7 +2072,8 @@ fn scope_user(scope: &Scope) -> Result<String, Failure> {
 fn clean_post(draft: PostDraft) -> Result<PostDraft, Failure> {
     let title = draft.title.trim().to_string();
     let text = draft.text.trim().to_string();
-    if title.is_empty() || text.is_empty() || title.chars().count() > g::POST_TITLE_MAX || text.chars().count() > g::POST_TEXT_MAX {
+    let wire = g::format_post_text(&text, draft.group_photo);
+    if title.is_empty() || text.is_empty() || title.chars().count() > g::POST_TITLE_MAX || wire.chars().count() > g::POST_TEXT_MAX {
         return Err(Failure::Api(GroupFailure::Invalid));
     }
     if draft.role_ids.len() > 32 || draft.role_ids.iter().any(|r| !g::is_role_id(r)) {

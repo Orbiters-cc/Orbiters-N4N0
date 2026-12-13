@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// No frame presented for this long after the graphics server dropped the game: the loss is confirmed.
-pub(crate) const CONFIRM_AFTER: f64 = 10.0;
+pub(crate) const CONFIRM_AFTER: f64 = orbiters_core::obelisk::PICTURE_LOST_AFTER;
 /// A count that grew within this long: the game presents.
 pub(crate) const PRESENTING_WITHIN: f64 = 15.0;
 /// A game that says its presents this many times more slowly than [`CONFIRM_AFTER`] (a line every 60 frames) is given that

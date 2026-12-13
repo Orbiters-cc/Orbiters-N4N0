@@ -196,7 +196,7 @@ fn mac_only_skip(name: &str) -> bool {
 /// folder it guards (its Library is left out anyway, and Spotlight answers for all of them without asking anybody).
 pub(crate) fn asks_permission(path: &Path) -> bool {
     cfg!(target_os = "macos")
-        && path.parent().is_some_and(|parent| dirs::home_dir().as_deref() == Some(parent))
+        && path.parent().is_some_and(|parent| orbiters_home::home_dir().as_deref() == Some(parent))
         && path.file_name().is_some_and(|n| ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures"].iter().any(|g| n == *g)) // i18n: not shown (folder names and a macOS query the scan skips or asks for)
 }
 pub use crate::owned::is_link;
@@ -318,7 +318,7 @@ pub fn seeds(registered: &[PathBuf]) -> Vec<PathBuf> {
         return paths;
     }
     #[cfg(target_os = "macos")]
-    if let Some(prefs) = dirs::home_dir().map(|h| h.join("Library/Preferences/com.unity3d.UnityEditor5.x.plist")) {
+    if let Some(prefs) = orbiters_home::home_dir().map(|h| h.join("Library/Preferences/com.unity3d.UnityEditor5.x.plist")) {
         paths.extend(recent_projects(&prefs));
     }
     #[cfg(windows)]
@@ -673,7 +673,7 @@ pub fn editor_hints(version: &str) -> Vec<(PathBuf, crate::unity6::editors::Hint
 /// The folders under which Unity Hub puts editors by itself.
 fn default_editor_folders() -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
-        let roots = [Some(PathBuf::from("/Applications")), dirs::home_dir().map(|h| h.join("Applications"))];
+        let roots = [Some(PathBuf::from("/Applications")), orbiters_home::home_dir().map(|h| h.join("Applications"))];
         roots.into_iter().flatten().map(|r| r.join("Unity/Hub/Editor")).collect()
     } else {
         vec![PathBuf::from(r"C:\Program Files\Unity\Hub\Editor")]
@@ -918,7 +918,7 @@ mod mac_tests {
 
     #[test]
     fn folders_the_system_guards_are_not_walked_unless_refresh_was_pressed() {
-        let home = dirs::home_dir().unwrap();
+        let home = orbiters_home::home_dir().unwrap();
         assert!(asks_permission(&home.join("Documents")));
         assert!(asks_permission(&home.join("Desktop")));
         assert!(asks_permission(&home.join("Downloads")));

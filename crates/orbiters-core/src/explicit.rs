@@ -79,7 +79,7 @@ pub fn local_avatar_labels(world: &crate::vrchat_log::WorldState) -> Content {
     let Some(location) = world.world_id.as_ref().zip(world.instance.as_ref()).filter(|_| world.in_world).map(|(w, i)| format!("{w}:{i}")) else {
         return Content::default();
     };
-    let Some(path) = dirs::config_dir().map(|d| d.join("VRCNext/VRCNData.db")) else { return Content::default() };
+    let Some(path) = orbiters_home::config_dir().map(|d| d.join("VRCNext/VRCNData.db")) else { return Content::default() };
     let Ok(db) = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX) else {
         return Content::default();
     };

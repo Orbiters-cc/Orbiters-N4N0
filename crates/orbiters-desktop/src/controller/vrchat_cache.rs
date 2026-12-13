@@ -5,8 +5,8 @@
 //! Only VRChat's own cache folders, by their names, directly in VRChat's own folder, and only what is inside them (each
 //! folder stays):
 //! - `Cache-WindowsPlayer`: the worlds and avatars downloaded (Unity's asset bundle cache);
-//! - `TextureCache-WindowsPlayer`, `TextureDiskCache-WindowsPlayer`: pictures (thumbnails, world and avatar images);
-//! - `HTTPCache-WindowsPlayer`: web answers VRChat kept.
+//! (Round 1 also cleaned VRChat's picture and web caches, `TextureCache-WindowsPlayer`, `TextureDiskCache-WindowsPlayer` and
+//! `HTTPCache-WindowsPlayer`: round 4 took them out, Enzo not wanting anything of VRChat's pictures deleted from this feature.)
 //!
 //! Never its settings (`config.json`, `LocalAvatarData`, `LocalPlayerModerations`), its logs, its pictures, its `OSC`
 //! folder, its `Avatars`, `Cookies` or anything else. All of it comes back by itself: VRChat downloads again what it needs.
@@ -31,7 +31,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The folders' names, directly in VRChat's own folder, and what each holds.
 /// Whether VRChat's caches are on this computer: where VRChat runs here, and on a Mac, where it runs under the engine with its
 /// folder in the engine's prefix ([`data_dir`]). Home's card and All tools' tile show where this is true.
 pub const HERE: bool = orbiters_core::osc::VRCHAT_RUNS_HERE || cfg!(target_os = "macos");
@@ -47,7 +46,12 @@ pub fn data_dir() -> Option<PathBuf> {
     orbiters_core::paths::vrchat_log_dir()
 }
 
-const FOLDERS: [(&str, Kind); 4] = [
+/// The folders' names, directly in VRChat's own folder, and what each holds. Round 4 (Enzo: "I don't want it to be possible to
+/// delete vrchat pictures from this feature"): only the worlds and avatars; VRChat's picture and web caches are never cleaned here.
+const FOLDERS: [(&str, Kind); 1] = [("Cache-WindowsPlayer", Kind::WorldsAndAvatars)];
+/// Quick clean's checklist (round 6) also offers VRChat's image and web caches, each its own row, never ticked before the person
+/// chooses. VRChat's pictures are not among them (they are in the person's Pictures folder, never cleaned from here).
+const EVERY_FOLDER: [(&str, Kind); 4] = [
     ("Cache-WindowsPlayer", Kind::WorldsAndAvatars),
     ("TextureCache-WindowsPlayer", Kind::Pictures),
     ("TextureDiskCache-WindowsPlayer", Kind::Pictures),
@@ -195,6 +199,11 @@ fn canonical(path: &Path) -> std::io::Result<PathBuf> {
 /// identity. A `cache_directory` in its `config.json` takes the worlds and avatars away from here: then they are left out,
 /// and the second value says so.
 pub fn roots(data: &Path) -> (Vec<Root>, bool) {
+    roots_in(data, &FOLDERS)
+}
+
+/// [`roots`] of `folders`.
+pub fn roots_in(data: &Path, folders: &[(&str, Kind)]) -> (Vec<Root>, bool) {
     let moved = std::fs::read_to_string(data.join("config.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -202,7 +211,7 @@ pub fn roots(data: &Path) -> (Vec<Root>, bool) {
         .unwrap_or(false);
     let Ok(base) = canonical(data) else { return (Vec::new(), moved) };
     let mut out = Vec::new();
-    for (name, kind) in FOLDERS {
+    for &(name, kind) in folders {
         if moved && kind == Kind::WorldsAndAvatars {
             continue;
         }
@@ -227,7 +236,9 @@ pub fn size(path: &Path) -> (u64, bool) {
             unread = true;
             continue;
         };
-        let Ok(meta) = entry.path().symlink_metadata() else {
+        // The listing's own record of the entry (on Windows what the directory read returned, no file opened; elsewhere the entry
+        // itself, never what a link points to): the live estimate walks these folders again and again (batch 1214).
+        let Ok(meta) = entry.metadata() else {
             unread = true;
             continue;
         };
@@ -275,6 +286,11 @@ pub struct Cleaned {
 /// each entry. `running` is asked before anything, before each root and every [`RUNNING_EVERY`] within one: VRChat running
 /// stops the clean.
 pub fn clean(plan: &Plan, running: &mut dyn FnMut() -> bool) -> Cleaned {
+    clean_reporting(plan, running, &mut |_| {})
+}
+
+/// [`clean`], telling `freed` what it freed so far (all of it, each time) after each entry it removed.
+pub fn clean_reporting(plan: &Plan, running: &mut dyn FnMut() -> bool, freed: &mut dyn FnMut(u64)) -> Cleaned {
     let mut out = Cleaned::default();
     if running() {
         out.stopped = true;
@@ -345,6 +361,7 @@ pub fn clean(plan: &Plan, running: &mut dyn FnMut() -> bool) -> Cleaned {
                     out.failed += 1;
                 }
             }
+            freed(out.freed);
         }
     }
     out
@@ -373,8 +390,87 @@ pub fn bytes_said(bytes: u64) -> String {
 }
 
 /// A measure of VRChat's folder `data`: its sizes, kept as the plan a clean may confirm.
-fn measure_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
-    let (roots, moved) = roots(data);
+pub(super) fn measure_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
+    measure_into_plan_of(data, &FOLDERS)
+}
+
+/// The same for Quick clean's checklist: every part of VRChat's it offers ([`EVERY_FOLDER`]).
+pub(super) fn measure_every_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
+    measure_into_plan_of(data, &EVERY_FOLDER)
+}
+
+/// What the live estimate knew of each folder directly in a cache root: when it last changed, and its size then.
+static KNOWN: Mutex<Option<std::collections::HashMap<PathBuf, (std::time::SystemTime, u64)>>> = Mutex::new(None);
+
+/// How long after its last change a folder is still measured again each time: VRChat writes a download's files into the folder it made
+/// for it, which changes that folder's own time, not the time of the folder above it.
+const SETTLED_AFTER: Duration = Duration::from_secs(120);
+
+/// [`size`] of a cache root `root`, walking again only what changed: a folder directly in it (one per download in VRChat's cache) is
+/// measured again when its time changed since it was last measured, or changed less than [`SETTLED_AFTER`] ago; else its last size
+/// counts. One listing of `root` and what changed, where [`size`] reads every folder of every download.
+pub fn size_known(root: &Path, now: std::time::SystemTime) -> u64 {
+    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    let mut known = KNOWN.locked();
+    let known = known.get_or_insert_with(Default::default);
+    let mut total = 0;
+    let mut seen = std::collections::HashSet::new();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if is_link(&meta) {
+            continue;
+        }
+        if !meta.is_dir() {
+            total += if meta.is_file() { meta.len() } else { 0 };
+            continue;
+        }
+        let path = entry.path();
+        seen.insert(path.clone());
+        let changed = meta.modified().unwrap_or(now);
+        let settled = now.duration_since(changed).is_ok_and(|age| age >= SETTLED_AFTER);
+        let bytes = match known.get(&path) {
+            Some((at, bytes)) if *at == changed && settled => *bytes,
+            _ => {
+                let bytes = size(&path).0;
+                known.insert(path, (changed, bytes));
+                bytes
+            }
+        };
+        total += bytes;
+    }
+    // What is no longer there is forgotten.
+    known.retain(|path, _| path.parent() != Some(root) || seen.contains(path));
+    total
+}
+
+/// Quick clean's live estimate (batch 1214): [`measure_every_into_plan`] again, keeping the plan's number while its folders are the same
+/// ones (a clean pressed meanwhile still confirms what it showed; what VRChat downloaded since goes with them, as it always did). Each
+/// root is walked again only where it changed ([`size_known`]).
+pub(super) fn remeasure_every(data: &Path) -> (Vec<(Kind, u64)>, u64) {
+    let (roots, _) = roots_in(data, &EVERY_FOLDER);
+    let now = std::time::SystemTime::now();
+    let mut sizes: Vec<(Kind, u64)> = Vec::new();
+    for root in &roots {
+        let bytes = size_known(&root.path, now);
+        match sizes.iter_mut().find(|s| s.0 == root.kind) {
+            Some(s) => s.1 += bytes,
+            None => sizes.push((root.kind, bytes)),
+        }
+    }
+    let mut plan = PLAN.locked();
+    let id = match plan.as_ref() {
+        Some(p) if p.roots == roots => p.id,
+        _ => {
+            let id = NEXT_PLAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            *plan = Some(Plan { id, roots });
+            id
+        }
+    };
+    (sizes, id)
+}
+
+fn measure_into_plan_of(data: &Path, folders: &[(&str, Kind)]) -> (Vec<(Kind, u64)>, u64, bool) {
+    let (roots, moved) = roots_in(data, folders);
     let sizes = measure(&roots);
     let id = NEXT_PLAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     *PLAN.locked() = Some(Plan { id, roots });
@@ -382,6 +478,11 @@ fn measure_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
 }
 
 impl Controller {
+    /// The plan of the measure `plan`, when it is still the last one.
+    pub(super) fn vrchat_cache_plan(plan: u64) -> Option<Plan> {
+        PLAN.locked().clone().filter(|p| p.id == plan)
+    }
+
     /// Home's or All tools' button: measures VRChat's caches, or (the person's second press, naming the measure it confirms)
     /// cleans exactly what that measure found, while VRChat is closed.
     pub fn vrchat_cache(self: &Shared, ask: Ask) {
@@ -500,14 +601,15 @@ mod tests {
         let (_dir, data) = stand_in();
         let plan = plan_of(&data);
         let names: Vec<_> = plan.roots.iter().map(|r| r.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["Cache-WindowsPlayer", "TextureCache-WindowsPlayer", "HTTPCache-WindowsPlayer"]);
-        assert_eq!(measure(&plan.roots), vec![(Kind::WorldsAndAvatars, 4100), (Kind::Pictures, 500), (Kind::Web, 50)]);
-        assert_eq!(clean(&plan, &mut never()), Cleaned { freed: 4650, ..Default::default() });
+        assert_eq!(names, ["Cache-WindowsPlayer"], "round 4: VRChat's picture and web caches are never cleaned here");
+        assert_eq!(measure(&plan.roots), vec![(Kind::WorldsAndAvatars, 4100)]);
+        assert_eq!(clean(&plan, &mut never()), Cleaned { freed: 4100, ..Default::default() });
+        assert!(data.join("TextureCache-WindowsPlayer/t1").is_file() && data.join("HTTPCache-WindowsPlayer/h1").is_file(), "pictures and web kept");
         assert_eq!(measure(&plan.roots).iter().map(|s| s.1).sum::<u64>(), 0);
         for kept in ["config.json", "LocalAvatarData/usr_x/avtr_y", "OSC/usr_x/Avatars/avtr_y.json", "output_log_2026-12-01.txt", "Avatars/kept"] {
             assert!(data.join(kept).is_file(), "{kept} kept");
         }
-        for folder in ["Cache-WindowsPlayer", "TextureCache-WindowsPlayer", "HTTPCache-WindowsPlayer"] {
+        for folder in ["Cache-WindowsPlayer"] {
             assert!(data.join(folder).is_dir(), "{folder} itself stays");
         }
     }
@@ -544,7 +646,7 @@ mod tests {
         clean(&plan, &mut never());
         assert!(elsewhere.join("Cache-WindowsPlayer/x/__data").is_file(), "the moved cache is VRChat's to clean");
         assert!(data.join("Cache-WindowsPlayer/abc/1/__data").is_file(), "nor the old one beside its config");
-        assert!(!data.join("TextureCache-WindowsPlayer/t1").exists(), "the pictures in VRChat's own folder are cleaned");
+        assert!(data.join("TextureCache-WindowsPlayer/t1").exists(), "VRChat's picture cache is never cleaned (round 4)");
     }
 
     /// Review 2, C02: VRChat running before the clean: nothing goes; VRChat appearing during it: it stops there.
@@ -555,15 +657,15 @@ mod tests {
         let result = clean(&plan, &mut || true);
         assert!(result.stopped && result.freed == 0, "{result:?}");
         assert!(data.join("Cache-WindowsPlayer/abc/1/__data").is_file());
-        // Appearing once the worlds and avatars are cleaned: asked again before the next folder, and the clean stops there.
+        // Appearing after the first look: asked again before the folder, and the clean stops there.
         let mut looks = 0;
         let mut running = || {
             looks += 1;
-            looks > 2
+            looks > 1
         };
         let result = clean(&plan, &mut running);
-        assert!(result.stopped && result.freed == 4100, "{result:?}");
-        assert!(data.join("TextureCache-WindowsPlayer/t1").is_file() && data.join("HTTPCache-WindowsPlayer/h1").is_file(), "the rest stays");
+        assert!(result.stopped && result.freed == 0, "{result:?}");
+        assert!(data.join("Cache-WindowsPlayer/abc/1/__data").is_file(), "the rest stays");
     }
 
     #[test]
@@ -571,5 +673,19 @@ mod tests {
         assert_eq!(bytes_said(3 * 1024 * 1024 * 1024 + 300 * 1024 * 1024), "3.3 GB");
         assert_eq!(bytes_said(45 * 1024 * 1024), "45 MB");
         assert_eq!(bytes_said(2048), "2 KB");
+    }
+
+    /// Round 6: Quick clean's checklist reads VRChat's image and web caches as parts of their own, each cleaned alone; VRChat's
+    /// own feature still reads only its downloads.
+    #[test]
+    fn the_checklist_reads_each_part_of_vrchat_s_folder() {
+        let (_s, data) = stand_in();
+        let (every, _) = roots_in(&data, &EVERY_FOLDER);
+        let kinds: Vec<Kind> = every.iter().map(|r| r.kind).collect();
+        assert!(kinds.contains(&Kind::WorldsAndAvatars) && kinds.contains(&Kind::Pictures) && kinds.contains(&Kind::Web), "{kinds:?}");
+        assert_eq!(roots(&data).0.iter().map(|r| r.kind).collect::<Vec<_>>(), [Kind::WorldsAndAvatars]);
+        let web = Plan { id: 9, roots: every.into_iter().filter(|r| r.kind == Kind::Web).collect() };
+        assert_eq!(clean(&web, &mut never()).freed, 50);
+        assert!(!data.join("HTTPCache-WindowsPlayer/h1").exists() && data.join("TextureCache-WindowsPlayer/t1").is_file() && data.join("Cache-WindowsPlayer").is_dir());
     }
 }

@@ -166,11 +166,61 @@ pub(super) fn load_in(dir: &Path) -> Vec<Cached> {
     })
 }
 
-/// Starts reading the pictures kept, on a worker (at the window's start: they are there by the page's first visit).
-pub(super) fn preload() -> std::sync::mpsc::Receiver<Vec<Cached>> {
+/// The blueprint-id -> author-id map kept beside the pictures (`authors.json`), read back on preload so project
+/// cards put the person's own avatars and worlds first without waiting for a network round trip.
+pub(super) fn authors_in(dir: &Path) -> std::collections::HashMap<String, String> {
+    if orbiters_projects::may_write(dir).is_err() {
+        return std::collections::HashMap::new();
+    }
+    let Ok(bytes) = std::fs::read(dir.join("authors.json")) else {
+        return std::collections::HashMap::new();
+    };
+    serde_json::from_slice::<std::collections::HashMap<String, String>>(&bytes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(k, v)| safe(k) && safe(v))
+        .collect()
+}
+
+/// Merges `additions` into `authors.json` in `dir`, written atomically.
+pub(super) fn save_authors_in(dir: &Path, additions: &std::collections::HashMap<String, String>) -> std::io::Result<()> {
+    if additions.is_empty() {
+        return Ok(());
+    }
+    orbiters_projects::may_write(dir)?;
+    std::fs::create_dir_all(dir)?;
+    let mut all = authors_in(dir);
+    let mut changed = false;
+    for (id, author) in additions {
+        if safe(id) && safe(author) && all.get(id) != Some(author) {
+            all.insert(id.clone(), author.clone());
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    if all.len() > MAX_FILES * 2 {
+        let keep: std::collections::HashMap<String, String> = all.into_iter().take(MAX_FILES * 2).collect();
+        all = keep;
+    }
+    let bytes = serde_json::to_vec(&all).map_err(std::io::Error::other)?;
+    let tmp = dir.join("authors.json.tmp");
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, dir.join("authors.json"))?;
+    Ok(())
+}
+
+pub(super) fn save_authors(additions: &std::collections::HashMap<String, String>) {
+    let _ = save_authors_in(&dir(), additions);
+}
+
+/// Starts reading the pictures and known authors kept, on a worker (at the window's start: they are there by the page's first visit).
+pub(super) fn preload() -> std::sync::mpsc::Receiver<(Vec<Cached>, std::collections::HashMap<String, String>)> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new().name("project-pictures".into()).spawn(move || {
-        let _ = tx.send(load_in(&dir()));
+        let d = dir();
+        let _ = tx.send((load_in(&d), authors_in(&d)));
     }).or_log("a thread could not be started");
     rx
 }
@@ -290,6 +340,16 @@ mod tests {
         touch_in(&dir, id, sum(&b));
         assert!(load_in(&dir)[0].fresh, "the same picture again: fresh again");
         assert!(!dir.join("avtr_x.0123456789abcdef.jpg").exists(), "a broken file is removed");
+        assert!(touch_in_check(&dir, id, &a));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn touch_in_check(dir: &Path, id: &str, _image: &ColorImage) -> bool {
+        let mut authors = std::collections::HashMap::new();
+        authors.insert(id.to_string(), "usr_00000000-0000-4000-8000-000000000001".to_string());
+        authors.insert("../bad".to_string(), "usr_bad".to_string());
+        save_authors_in(dir, &authors).unwrap();
+        let read = authors_in(dir);
+        read.len() == 1 && read.get(id).map(String::as_str) == Some("usr_00000000-0000-4000-8000-000000000001")
     }
 }

@@ -5,6 +5,22 @@
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
+/// Orbiters pings every 20 s: a connection that lived two pings was a healthy one.
+pub(super) const HEALTHY: Duration = Duration::from_secs(40);
+
+/// The pause before a stream is opened again, once one that lived `lived` ended, however it ended (Astra 1214 #4): whether it
+/// delivered (a comment, a line, an event, a clean end) says nothing of its health, and only says how it is logged. Ends in a
+/// row of connections shorter than [`HEALTHY`] (`short`, counted here) double the pause from `first` up to `most`; one that
+/// lived [`HEALTHY`] starts over at `first`. What a connection delivers is handed on at once all the same.
+pub(super) fn retry_pause(short: &mut u32, lived: Duration, first: Duration, most: Duration) -> Duration {
+    if lived >= HEALTHY {
+        *short = 0;
+        return first;
+    }
+    *short = short.saturating_add(1);
+    first.saturating_mul(1 << (*short - 1).min(10)).min(most)
+}
+
 /// Server-sent events, a line at a time.
 pub(super) struct Sse {
     event: String,
@@ -131,7 +147,9 @@ pub(super) fn idle_agent(connect: Duration, idle: Duration) -> ureq::Agent {
 /// or `still` says it is no longer wanted (asked once the server answered, then at every line, pings included); each
 /// whole event goes to `each`
 /// (its name and data), which says whether to go on. A line or an event's data longer than `most` is dropped. True
-/// when it delivered something.
+/// when it delivered something, also when it then broke: a stream that ran for an hour and was cut (`UnexpectedEof`,
+/// a reset, silence past `idle`) worked, and is opened again as one that ended (batch 1214, production 504, 507, 515:
+/// an 80-minute stream was counted as "failing for 4825 s").
 pub(super) fn follow(url: &str, token: &str, idle: Duration, most: usize, still: impl FnMut() -> bool, each: impl FnMut(&str, &str) -> bool) -> anyhow::Result<bool> {
     follow_with(url, token, &[], idle, most, still, each)
 }
@@ -153,7 +171,14 @@ pub(super) fn follow_with(url: &str, token: &str, headers: &[(&str, &str)], idle
     let mut sse = Sse::new(most);
     let mut line = Vec::new();
     let mut delivered = false;
-    while let Some(whole) = read_line(&mut reader, &mut line, most)? {
+    loop {
+        let whole = match read_line(&mut reader, &mut line, most) {
+            Ok(Some(whole)) => whole,
+            Ok(None) => break,
+            // Cut after it ran: it ended, it did not fail.
+            Err(_) if delivered => break,
+            Err(e) => return Err(e.into()),
+        };
         delivered = true;
         if !still() {
             break;
@@ -177,6 +202,24 @@ mod tests {
     use std::time::Instant;
 
     const MOST: usize = 256 * 1024;
+
+    /// Astra 1214 #4: a proxy that cuts each connection after a comment, a blank line or one event does not bring the
+    /// reconnects back to the shortest pause; a connection that lived two pings does, and one cut after a long healthy life
+    /// is opened again soon.
+    #[test]
+    fn short_connections_back_off_whatever_they_delivered() {
+        let (first, most) = (Duration::from_secs(2), Duration::from_secs(60));
+        let mut short = 0;
+        // Comment-only cuts, one-event resets: each lived a second.
+        let pauses: Vec<u64> = (0..8).map(|_| retry_pause(&mut short, Duration::from_secs(1), first, most).as_secs()).collect();
+        assert_eq!(pauses, [2, 4, 8, 16, 32, 60, 60, 60]);
+        // A long healthy stream, then a cut: soon again, and the count starts over.
+        assert_eq!(retry_pause(&mut short, Duration::from_secs(3600), first, most), first);
+        assert_eq!(short, 0);
+        assert_eq!(retry_pause(&mut short, Duration::from_secs(39), first, most), first);
+        assert_eq!(retry_pause(&mut short, Duration::from_secs(39), first, most), first * 2);
+        assert_eq!(retry_pause(&mut short, HEALTHY, first, most), first);
+    }
 
     #[test]
     fn server_sent_events_are_read_line_by_line() {
@@ -271,5 +314,51 @@ mod tests {
         server.join().unwrap();
         assert!(delivered);
         assert_eq!(seen, [("landed".to_string(), "{\"shot\":\"a\"}".to_string()), ("crossed".to_string(), "{}".to_string())]);
+    }
+    /// Production (batch 1214, reports 504, 507, 515, 566): a stream that ran and was then cut by the server or a proxy
+    /// was an error, so it counted as a failure streak ("failing for 4825 s") and its retry pause kept doubling.
+    #[test]
+    fn a_stream_cut_after_it_ran_ended_and_did_not_fail() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = socket.read(&mut request).unwrap();
+            // A chunked stream cut in the middle of a chunk: the reader sees the end it was not told of.
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+            let events = b"event: wake\ndata: {}\n\n";
+            socket.write_all(format!("{:x}\r\n", events.len()).as_bytes()).unwrap();
+            socket.write_all(events).unwrap();
+            socket.write_all(b"\r\n40\r\n: pi").unwrap();
+            socket.flush().unwrap();
+        });
+        let mut seen = Vec::new();
+        let result = follow(&format!("http://127.0.0.1:{port}/n4n0/messages/events"), "orbit-test", Duration::from_secs(5), MOST, || true, |event, _| {
+            seen.push(event.to_string());
+            true
+        });
+        server.join().unwrap();
+        assert_eq!(seen, ["wake"]);
+        assert_eq!(result.ok(), Some(true), "a stream that delivered and was cut ended well");
+    }
+
+    /// One that breaks before anything came is still a failure (the reconnect's streak counts it).
+    #[test]
+    fn a_stream_cut_before_anything_came_failed() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = socket.read(&mut request).unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n: pi").unwrap();
+            socket.flush().unwrap();
+        });
+        let result = follow(&format!("http://127.0.0.1:{port}/n4n0/messages/events"), "orbit-test", Duration::from_secs(5), MOST, || true, |_, _| true);
+        server.join().unwrap();
+        assert!(result.is_err(), "{result:?}");
     }
 }

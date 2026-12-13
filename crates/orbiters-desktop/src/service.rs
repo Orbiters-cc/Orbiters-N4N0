@@ -49,6 +49,8 @@ pub struct Service {
     window: Mutex<Option<(Child, Instant)>>,
     /// A page asked for while no window was there: the window starting now gets it once it is linked.
     page_for_window: Mutex<Option<String>>,
+    /// When a window that lost its GPU device was last opened again ([`Service::reopen_window_after_loss`]).
+    reopened: Mutex<Option<Instant>>,
     /// The overlay process we started, when, and for which SteamVR (PID and creation time), consecutive failures, and
     /// consecutive starts that ended with an error soon after starting ([`short_errors`], OVERLAY-17).
     overlay: Mutex<Option<(Child, Instant, Option<crate::steamvr_start::Session>, u32, u32)>>,
@@ -101,6 +103,7 @@ impl Service {
             unauthenticated: AtomicUsize::new(0),
             window: Mutex::new(None),
             page_for_window: Mutex::new(None),
+            reopened: Mutex::new(None),
             overlay: Mutex::new(None),
             overlay_after_quit: Mutex::new(AfterQuit::default()),
             overlay_lived: Mutex::new(None),
@@ -213,6 +216,25 @@ impl Service {
         }));
     }
 
+    /// The window `link` lost its GPU device and ends (batch 1209): a new window opens once its link is gone, on the page it
+    /// kept. Not twice within [`REOPEN_APART`]: a device lost again at once (a GPU that keeps failing) leaves the app in the
+    /// tray, from where the person opens it.
+    fn reopen_window_after_loss(self: &Arc<Self>, link: u64) {
+        if !reopen_allowed(&mut self.reopened.locked(), Instant::now()) {
+            log_warn!("the window lost its GPU device again within {apart:?}: it stays closed until it is opened", apart = REOPEN_APART);
+            return;
+        }
+        log_info!("the window lost its GPU device: a new window opens once it is gone");
+        let svc = self.clone();
+        std::thread::Builder::new().name("window-reopen".into()).spawn(move || {
+            let started = Instant::now();
+            while svc.links.locked().iter().any(|l| l.id == link) && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            svc.show_window(false);
+        }).or_log("a thread could not be started");
+    }
+
     /// Brings the window to the front, starting a window process when there is none.
     pub fn show_window(&self, splash: bool) {
         if self.quitting.load(Ordering::Relaxed) {
@@ -299,7 +321,16 @@ impl Service {
             steamvr_pid: snap.steamvr.pid,
             overlay: snap.steamvr.overlay,
         };
-        let note = self.smoothing.locked().keep(&world);
+        let mut smoothing = self.smoothing.locked();
+        let was_previous = smoothing.previous_loaded;
+        let note = smoothing.keep(&world);
+        if was_previous != smoothing.previous_loaded {
+            use crate::state::{WalkPath, WhyPlaySpace};
+            if matches!(self.ctl.view().steamvr.walk_path, Some(WalkPath::PlaySpace(WhyPlaySpace::OldDriver | WhyPlaySpace::NotRunning))) {
+                self.ctl.set_walk_path(crate::tracking::walk_path_said(WalkPath::PlaySpace(WhyPlaySpace::NotRunning), smoothing.previous_loaded));
+            }
+        }
+        drop(smoothing);
         self.ctl.set_tracking_note(note);
     }
 
@@ -438,8 +469,6 @@ impl Service {
         if self.quitting.swap(true, Ordering::Relaxed) {
             return;
         }
-        // A run that quits on purpose is no run that "ended without quitting" at the next start.
-        orbiters_core::diagnostics::closing();
         let the_app = self.the_app.load(Ordering::Relaxed);
         if the_app {
             // No keeper, sibling, worker's end or timer starts a program of the app from now on.
@@ -448,6 +477,9 @@ impl Service {
             post_to_tray(self.main_thread, TRAY_GOES);
             leave_anyway_after(quit_limit());
         }
+        // A run that quits on purpose is no run that "ended without quitting" at the next start (after the quit's deadline
+        // runs: a slow disk under the run's mark never holds a quit).
+        orbiters_core::diagnostics::closing();
         for link in self.links.locked().iter() {
             link.mailbox.post(ToClient::Close);
         }
@@ -472,7 +504,7 @@ impl Service {
             // The windows and the overlay were told to close first, the workers were asked to leave: what is still there
             // now (one that hangs) is ended, by its own handle.
             for (pid, what) in crate::children::end_all(LEAVE_WITHIN) {
-                log_warn!("quitting: {what} (process {pid}) had not left; ended", what = what, pid = pid); // i18n: not shown (a log's line)
+                log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
         }
         #[cfg(windows)]
@@ -503,6 +535,40 @@ impl Service {
         match controller::update::start_setup(setup, dir, !window_open) {
             Ok(()) => self.quit(),
             Err(e) => self.ctl.notify(NoticeKind::Error, tr!("The update could not start: {error}", error = e)),
+        }
+    }
+
+    /// "Restart N4N0" (batch 1203 B): the relauncher starts first, outside the app (`relaunch.rs`), then the app quits as
+    /// its Quit does; it comes back on `page` with its window when one was open, else in the tray. A sandboxed service does
+    /// not restart itself (its relauncher would need the sandbox's arguments): it says so. What the restart would cut short
+    /// was asked about by the window before this (`App::restart_or_ask`).
+    pub fn restart(&self, page: Option<String>) {
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        if crate::children::sandboxed_service().is_some() {
+            self.ctl.notify(NoticeKind::Warning, tr("A test service does not restart itself."));
+            return;
+        }
+        let window_open = self.links.locked().iter().any(|l| l.role == Role::Window);
+        let plan = crate::relaunch::Relaunch { hidden: !window_open, page };
+        match crate::relaunch::start_detached(&self.exe, &plan.relauncher_args()) {
+            Ok(()) => {
+                log_info!("restarting: the app quits and starts again");
+                self.quit();
+            }
+            Err(e) => self.ctl.notify(NoticeKind::Error, tr!("Orbiters - N4N0 could not restart: {error}", error = e)),
+        }
+    }
+
+    /// The tray's (or the menu bar's) Restart: through the window when one is open (it comes back on its page) or when the
+    /// restart would interrupt something (the window opens and asks); otherwise at once, back in the tray.
+    pub fn restart_from_tray(&self) {
+        let window_open = self.links.locked().iter().any(|l| l.role == Role::Window);
+        if tray_restart_goes_through_window(window_open, self.ctl.view().busy_with()) {
+            self.show_page("restart".into());
+        } else {
+            self.restart(None);
         }
     }
 
@@ -542,6 +608,10 @@ impl Service {
         match msg {
             ToService::Hello { .. } => {}
             ToService::StartCapture { origin } => ctl.request_capture_from(origin),
+            ToService::StartVideo { from_vr, from_tools } => ctl.start_video_recording(from_vr, from_tools),
+            ToService::VideoIndicator { session, shown_ns } => ctl.video_indicator(session, shown_ns),
+            ToService::StopVideo => ctl.stop_video_recording(),
+            ToService::ViewVideo { from_vr } => ctl.toggle_view_video(from_vr),
             ToService::CameraQr { active } => ctl.camera_qr(active),
             ToService::WindowRest { offer } => ctl.window_rest(offer),
             ToService::WindowRestShown { id } => ctl.window_rest_shown(id),
@@ -669,7 +739,7 @@ impl Service {
             // Asked by this process, the app macOS names: the panels' own is its child, and has what it has.
             #[cfg(target_os = "macos")]
             ToService::OrbitAllow { needs } => match needs {
-                crate::state::OrbitNeeds::ScreenRecording => crate::bridge::mac::ask_screen_recording(),
+                crate::state::OrbitNeeds::ScreenRecording => orbiters_core::mac_windows::ask_screen_recording(),
                 crate::state::OrbitNeeds::InputMonitoring => crate::overlay::orbit::desktop_mac::keyboard::ask_listening(),
             },
             #[cfg(not(target_os = "macos"))]
@@ -690,7 +760,7 @@ impl Service {
                     });
                 }
             }
-            ToService::VrchatPicture { scope, id, path } if role == Role::Window => ctl.vrchat_picture(scope, id, path),
+            ToService::VrchatPicture { scope, id, path, request } if role == Role::Window => ctl.vrchat_picture(scope, id, path, request),
             ToService::VrchatPicture { .. } => {}
             ToService::StopReconstruction => {
                 ctl.stop_reconstruction();
@@ -716,9 +786,10 @@ impl Service {
             ToService::WalkBoost { strength } => ctl.set_walk_boost(strength, false),
             ToService::BoosterReport { report } => ctl.booster_report(*report),
             ToService::PerfTurns { turns } => crate::perf::keeper().locked().turns(*turns),
+            ToService::PerfLive { turns } => ctl.live_turns(turns),
             ToService::PerfReport { command } => ctl.perf(command),
             ToService::Booster { command } => ctl.booster_command(command),
-            ToService::WalkPath { path } => ctl.set_walk_path(crate::tracking::walk_path_said(path)),
+            ToService::WalkPath { path } => ctl.set_walk_path(crate::tracking::walk_path_said(path, self.smoothing.locked().previous_loaded)),
             // Which Talk button is held matters: the service lets it go when that window or overlay goes away.
             ToService::N4n0 { command: N4n0Command::Talk { down, stamp, press } } => {
                 if role == Role::Overlay {
@@ -746,15 +817,29 @@ impl Service {
             ToService::AvatarGun { command } => ctl.avatar_gun_command(command),
             ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
+            ToService::SocialNotice { command } => ctl.social_notice_command(command),
             ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
+            ToService::VrchatStatus { force } => ctl.vrchat_status_refresh(force),
+            ToService::WatchFootprint => ctl.watch_footprint(),
+            ToService::WatchTranslation => ctl.watch_translation(),
+            ToService::WatchLive => ctl.watch_live(),
+            ToService::QuickClean { ask } => ctl.quick_clean(ask),
+            ToService::DbImport { ask } => ctl.db_import(ask),
+            ToService::VrchatLink { ask } => ctl.vrchat_link(ask),
+            ToService::MovePictures { destination } => ctl.move_pictures(destination),
             ToService::QuitEverything => ctl.quit_everything(),
+            ToService::CancelQuit => ctl.cancel_quit(),
             ToService::Social { command } => ctl.social_command(command),
+            ToService::SocialLooking { person } => ctl.social_looking(person),
             ToService::Devices { command } => ctl.devices_command(command),
             ToService::OscReconnect => ctl.osc_rediscover(),
             ToService::Updates { action } => ctl.update_action(action),
             // Quickly, on this thread: Stop is the person taking control back.
             ToService::Bridge { command } => ctl.bridge_command(command),
             ToService::Quit => self.quit(),
+            ToService::Restart { page } => self.restart(page),
+            // Only a window's own link reopens it (`serve`): from anything else, nothing.
+            ToService::ReopenWindow => {}
         }
         self.settle_edit(link, edit);
     }
@@ -877,6 +962,13 @@ impl Service {
                         let svc = self.clone();
                         std::thread::spawn(move || svc.quit());
                     }
+                    // A window whose GPU device was lost ends: a new one opens once it is gone.
+                    ToService::ReopenWindow if role == Role::Window => self.reopen_window_after_loss(id),
+                    // The same for a restart: its quit waits too.
+                    ToService::Restart { page } => {
+                        let svc = self.clone();
+                        std::thread::spawn(move || svc.restart(page));
+                    }
                     msg => self.handle(id, role, msg),
                 }
             }
@@ -932,6 +1024,18 @@ impl Service {
     }
 }
 
+/// How long after a window was opened again for a lost GPU device another loss leaves it closed (batch 1209).
+const REOPEN_APART: Duration = Duration::from_secs(60);
+
+/// Whether a window that lost its GPU device opens again at `now` (`last`: when one last did, set when it does).
+fn reopen_allowed(last: &mut Option<Instant>, now: Instant) -> bool {
+    if last.is_some_and(|at| now.saturating_duration_since(at) < REOPEN_APART) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 /// Removes from `dir` the temporary files of [`orbiters_core::write_atomic`] (`<file>.<pid>-<n>.tmp`) older than
 /// `age`: a process killed between writing one and its rename leaves it for good. Nothing else is touched.
 fn remove_stale_temporaries(dir: &std::path::Path, age: Duration) {
@@ -965,6 +1069,34 @@ const QUIT_LIMIT: Duration = Duration::from_secs(75);
 /// How long a program of the app has to leave once the service is done, before it is ended.
 const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 
+/// A development build's test of the report a crashed run leaves (batch 1214): `ORBITERS_TEST_CRASH_AFTER_S=<s>` raises an
+/// exception nobody handles that many seconds after the start, as a driver's access violation would. A release build never reads it.
+fn crash_for_a_test() {
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(after) = std::env::var("ORBITERS_TEST_CRASH_AFTER_S").ok().and_then(|s| s.parse::<u64>().ok()) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn RaiseException(code: u32, flags: u32, count: u32, arguments: *const usize);
+            fn SetErrorMode(mode: u32) -> u32;
+        }
+        // No Windows Error Reporting dialog on the screen for a test's crash.
+        // SAFETY: this process's own error mode.
+        unsafe { SetErrorMode(0x0001 | 0x0002) };
+        let _ = std::thread::Builder::new().name("test-crash".into()).spawn(move || {
+            std::thread::sleep(Duration::from_secs(after));
+            log_info!("a test's crash, as asked"); // i18n: not shown (a log's line)
+            orbiters_core::app_log::flush(Duration::from_secs(1));
+            if std::env::var("ORBITERS_TEST_CRASH_NULL").as_deref() == Ok("1") {
+                // An access violation in the app's own code (the report names orbiters-desktop.exe).
+                // SAFETY: the test asked for this process to end of it.
+                unsafe { std::ptr::write_volatile(std::hint::black_box(std::ptr::null_mut::<u8>()), 1) };
+            }
+            // SAFETY: the test asked for this process to end of it.
+            unsafe { RaiseException(0xC000_0005, 1, 0, std::ptr::null()) };
+        });
+    }
+}
+
 /// [`QUIT_LIMIT`]; a development build's test may shorten it (`ORBITERS_TEST_QUIT_LIMIT_S`, quit.rs).
 fn quit_limit() -> Duration {
     let asked = cfg!(debug_assertions).then(|| std::env::var("ORBITERS_TEST_QUIT_LIMIT_S").ok()?.parse::<u64>().ok()).flatten();
@@ -980,7 +1112,7 @@ fn leave_anyway_after(limit: Duration) {
             std::thread::sleep(limit);
             log_warn!("quitting took more than {} s: what of the app still runs is ended, and the app with it", limit.as_secs()); // i18n: not shown (a log's line)
             for (pid, what) in crate::children::end_all(Duration::ZERO) {
-                log_warn!("quitting: {what} (process {pid}) ended", what = what, pid = pid); // i18n: not shown (a log's line)
+                log_warn!("quitting: {what} (process {pid}) ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
             orbiters_core::app_log::flush(Duration::from_secs(1));
             #[cfg(windows)]
@@ -1237,7 +1369,8 @@ fn allow_foreground(pid: u32) {
 /// programs started over the same folder, and nothing of what reaches beyond it: no tray icon, keyboard hook, network
 /// listening, FPS booster, SteamVR overlay or panels around VRChat's menus, sound devices or SteamVR start. It refuses to
 /// start beside VRChat or SteamVR.
-pub fn run(hidden: bool) -> anyhow::Result<()> {
+/// `page`: the window's page to open first (a restart's, `relaunch.rs`).
+pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     if crate::children::sandboxed_service().is_some() {
         crate::children::require_idle_host()?;
         std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
@@ -1256,6 +1389,10 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         single::Instance::First(guard) => guard,
         single::Instance::Other => return Ok(()),
     };
+    // The flight recorder (batch 1207): VRChat's camera and tracking messages, kept while SteamVR runs. Started by the one service
+    // only: a second launch that only shows the window or quits never writes or prunes the recorder's folder.
+    crate::flight::start("service", String::new());
+    let _ = orbiters_core::osc::SENT.set(crate::flight::osc_sent);
 
     // An update that was ready when the app last quit installs now, before anything runs; its setup starts the app
     // again once done.
@@ -1272,7 +1409,10 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         crate::startup::mac::follow_this_program();
     }
 
-    let settings = Settings::load();
+    let mut settings = Settings::load();
+    // Diagnostics turned off and the app ended before the settings were saved: off still (the turn off is kept on disk at
+    // once, orbiters_core::diagnostics::spool::veto), until the person turns them on.
+    settings.diagnostics.enabled = orbiters_core::diagnostics::enabled_at_start(&orbiters_core::paths::logs_dir(), settings.diagnostics.enabled);
     std::fs::create_dir_all(&settings.sessions_dir).or_log("a folder could not be made");
     std::fs::create_dir_all(&settings.raw_captures_dir).or_log("a folder could not be made");
     let ctl = Controller::new(settings);
@@ -1326,6 +1466,7 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     let consent = service.ctl.view().settings.diagnostics;
     orbiters_core::diagnostics::setting_applied(consent.enabled, consent.told);
     orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir());
+    crash_for_a_test();
     orbiters_core::diagnostics::send::run(orbiters_core::diagnostics::spool_dir(&orbiters_core::paths::logs_dir()));
     // The people this app knows by name now (the VRChat account, its friends): masked by name in this process's reports.
     if orbiters_core::diagnostics::reporting_build() {
@@ -1342,6 +1483,10 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     service.accept(listener)?;
 
     if !hidden {
+        // A restart comes back on the page the window showed: the window opens on it once linked.
+        if let Some(page) = page {
+            *service.page_for_window.locked() = Some(format!("window:{page}"));
+        }
         service.show_window(true);
     }
 
@@ -1428,9 +1573,32 @@ fn tray_loop(service: &Arc<Service>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether the tray's Restart is left to the window: to come back on its page, or to ask about what it would interrupt.
+fn tray_restart_goes_through_window(window_open: bool, busy_with: Option<&str>) -> bool {
+    window_open || busy_with.is_some()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Batch 1209: a window whose GPU device was lost opens again, but not in a loop on a GPU that keeps failing.
+    #[test]
+    fn a_window_that_lost_its_gpu_opens_again_but_not_in_a_loop() {
+        let (mut last, now) = (None, Instant::now());
+        assert!(reopen_allowed(&mut last, now));
+        assert!(!reopen_allowed(&mut last, now + Duration::from_secs(5)), "lost again at once: it stays closed");
+        assert!(reopen_allowed(&mut last, now + REOPEN_APART), "a loss a minute later is a new one");
+    }
+
+    /// Batch 1203 B: the tray's Restart restarts at once only with no window and nothing running; otherwise the window
+    /// keeps its page or asks first.
+    #[test]
+    fn the_tray_s_restart_asks_through_the_window_when_it_must() {
+        assert!(!tray_restart_goes_through_window(false, None));
+        assert!(tray_restart_goes_through_window(true, None), "the page comes back");
+        assert!(tray_restart_goes_through_window(false, Some("the recording")), "the window opens and asks");
+    }
 
     #[test]
     fn transient_unready_and_quit_retry_on_the_same_server_forever() {

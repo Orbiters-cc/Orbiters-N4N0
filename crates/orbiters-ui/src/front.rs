@@ -4,6 +4,12 @@
 //! chat, verify-r21 major 7 and verify2-r21 M5) asks [`held`] rather than a list of owners that a new one is missing from.
 //! [`missing`] finds the layers that did not say: the screenshots' scenes are walked with it, and the sources are read
 //! for an `Area` made elsewhere.
+//!
+//! A layer that holds is also egui's modal layer for the pass (owner, 2026-12-03, of a friend's profile: "it scrolls the
+//! elements behind instead"): egui sends the wheel and the pointer only to layers it finds under the pointer, and a layer
+//! drawn without an `Area` is none it knows, so the page behind took the wheel while the modal's own list did not. As the
+//! modal layer, everything under the top holding layer gets neither the wheel nor a press, wherever the pointer is, and the
+//! holding layer gets them wherever it has a widget; what floats over it (a list it opened, a tooltip) still does.
 
 use egui::{Area, Context, Id, LayerId, Order};
 
@@ -28,6 +34,10 @@ fn note(ctx: &Context, layer: LayerId, holds: bool) {
         all.retain(|s| s.pass + 1 >= pass && !(s.layer == layer && s.pass == pass));
         all.push(Shown { layer, holds, pass });
     });
+    // A sheet of the page's own layer ([`hold`]) is the page: never a modal layer over itself.
+    if holds && layer.order != Order::Background {
+        ctx.memory_mut(|m| m.set_modal_layer(layer));
+    }
 }
 
 /// An area over the page (the only way one is made). `holds`: the keyboard and the pointer are its own while it shows (a
@@ -48,6 +58,14 @@ pub fn layer(ctx: &Context, layer: LayerId, holds: bool) -> LayerId {
 /// place).
 pub fn hold(ctx: &Context, id: Id) {
     note(ctx, LayerId::new(Order::Background, id), true);
+}
+
+/// The top layer over the page that holds the foreground now (said in this pass or the last one), a sheet of the page's own
+/// layer aside: what egui gives the wheel and the pointer to, and nothing under it.
+pub fn holder(ctx: &Context) -> Option<LayerId> {
+    let pass = ctx.cumulative_pass_nr();
+    let held: Vec<LayerId> = ctx.data(|d| d.get_temp::<Vec<Shown>>(key())).unwrap_or_default().iter().filter(|s| s.holds && s.pass + 1 >= pass && s.layer.order != Order::Background).map(|s| s.layer).collect();
+    held.into_iter().max_by_key(|l| l.order)
 }
 
 /// Whether anything holds the foreground now (said in this pass or the last one).
@@ -108,5 +126,64 @@ mod tests {
         // A sheet of the page's own layer.
         frame(&ctx, |ui| hold(ui.ctx(), Id::unique("panel")));
         assert!(held(&ctx));
+    }
+
+    /// Owner, 2026-12-03: the wheel over a modal scrolled the page behind it. egui gives the wheel (and the pointer) to the
+    /// layer it finds under the pointer. A page, and over it a holding layer drawn without an `Area` (as the friend's
+    /// profile, the Previous instances list) or with one (as a dialog): with the layer up, the layer egui finds anywhere in
+    /// the window is the holding layer (over its list, over its dimmed backdrop), never the page; once it is gone, the page
+    /// again; a list opened over it (a dropdown) is found over its own rect.
+    #[test]
+    fn a_holding_layer_takes_the_wheel_everywhere_and_the_page_never_does() {
+        use egui::UiBuilder;
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
+        let list = Rect::from_min_max(pos2(100.0, 60.0), pos2(300.0, 240.0));
+        let menu = Rect::from_min_size(pos2(120.0, 80.0), vec2(80.0, 40.0));
+        let page_layer = LayerId::new(Order::Background, Id::unique("page"));
+        for bare in [true, false] {
+            let ctx = Context::default();
+            let modal = LayerId::new(Order::Foreground, Id::unique(("modal", bare)));
+            let dropdown = LayerId::new(Order::Tooltip, Id::unique(("dropdown", bare)));
+            let pass = |up: bool, dropdown_open: bool| {
+                frame(&ctx, |ui| {
+                    Area::new(page_layer.id).order(Order::Background).fixed_pos(screen.min).show(ui.ctx(), |ui| drop(ui.allocate_rect(screen, Sense::click())));
+                    if !up {
+                        return;
+                    }
+                    let inside = |ui: &mut egui::Ui| {
+                        ui.interact(screen, modal.id.with("scrim"), Sense::click());
+                        ui.interact(list, modal.id.with("list"), Sense::click());
+                    };
+                    if bare {
+                        let l = layer(ui.ctx(), modal, true);
+                        inside(&mut ui.new_child(UiBuilder::new().max_rect(screen).layer_id(l)));
+                    } else {
+                        area(ui.ctx(), modal.id, Order::Foreground, true).fixed_pos(screen.min).show(ui.ctx(), inside);
+                    }
+                    if dropdown_open {
+                        area(ui.ctx(), dropdown.id, Order::Tooltip, true).fixed_pos(menu.min).show(ui.ctx(), |ui| drop(ui.allocate_rect(menu, Sense::click())));
+                    }
+                });
+            };
+            for _ in 0..2 {
+                pass(false, false);
+            }
+            assert_eq!(ctx.layer_id_at(list.center()), Some(page_layer), "the page alone: it takes the wheel");
+            for _ in 0..2 {
+                pass(true, false);
+            }
+            for p in [list.center(), pos2(20.0, 20.0), pos2(390.0, 290.0)] {
+                assert_eq!(ctx.layer_id_at(p), Some(modal), "bare layer {bare}: at {p:?} the modal takes the wheel, never the page");
+            }
+            for _ in 0..2 {
+                pass(true, true);
+            }
+            assert_eq!(ctx.layer_id_at(menu.center()), Some(dropdown), "bare layer {bare}: a list opened over it, over its own rect");
+            assert_eq!(ctx.layer_id_at(pos2(20.0, 20.0)), Some(dropdown), "bare layer {bare}: with the list open, nothing under it either");
+            for _ in 0..3 {
+                pass(false, false);
+            }
+            assert_eq!(ctx.layer_id_at(list.center()), Some(page_layer), "bare layer {bare}: gone, the page again");
+        }
     }
 }

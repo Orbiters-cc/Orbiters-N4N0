@@ -134,6 +134,9 @@ pub fn install_files(files: &[ModelFile], stop: &AtomicBool, progress: &mut dyn 
     Ok(())
 }
 
+/// How long a download waits for the server's answer (its head) before it gives up.
+const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+
 /// One file into `to`, through `to.part`, resumed from what that holds; checked before it takes its name.
 pub fn download(agent: &ureq::Agent, file: &ModelFile, to: &Path, stop: &AtomicBool, progress: &mut dyn FnMut(u64)) -> anyhow::Result<()> {
     let part = to.with_extension("part");
@@ -143,7 +146,12 @@ pub fn download(agent: &ureq::Agent, file: &ModelFile, to: &Path, stop: &AtomicB
         have = 0;
     }
     if have < file.size {
-        let mut request = agent.get(file.url);
+        // Turned off before it started: the partial file is not touched (Astra 1214 SOC-09).
+        if stop.load(Ordering::Relaxed) {
+            anyhow::bail!("stopped"); // i18n: not shown (log detail)
+        }
+        // A server that takes the connection and sends no answer is given up after this, not waited on for ever.
+        let mut request = agent.get(file.url).config().timeout_recv_response(Some(ANSWER_WAIT)).build();
         if have > 0 {
             request = request.header("Range", &format!("bytes={have}-"));
         }
@@ -154,6 +162,10 @@ pub fn download(agent: &ureq::Agent, file: &ModelFile, to: &Path, stop: &AtomicB
             have = 0;
         } else if status != 200 && status != 206 {
             anyhow::bail!("HTTP {status} for {}", file.url); // i18n: not shown (log detail)
+        }
+        // Turned off while the server answered: the partial file is not opened.
+        if stop.load(Ordering::Relaxed) {
+            anyhow::bail!("stopped"); // i18n: not shown (log detail)
         }
         let mut out = std::fs::OpenOptions::new().create(true).append(have > 0).write(true).truncate(have == 0).open(&part)?;
         let mut body = response.body_mut().with_config().limit(file.size + 1).reader();
@@ -211,5 +223,32 @@ mod tests {
         }
         let names: std::collections::HashSet<_> = all().iter().map(|f| f.name).collect();
         assert_eq!(names.len(), all().len());
+    }
+
+    /// Astra 1214 SOC-09: a server that takes the connection and never answers is given up (not waited on for ever), and
+    /// a download stopped before it starts leaves the partial file as it was.
+    #[test]
+    fn a_silent_server_is_given_up_and_a_stopped_download_touches_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url: &'static str = Box::leak(format!("http://{}/model.bin", listener.local_addr().unwrap()).into_boxed_str());
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for s in listener.incoming() {
+                held.push(s);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("orbiters-model-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("model.bin");
+        let file = ModelFile { name: "model.bin", url, size: 10, sha256: "0000000000000000000000000000000000000000000000000000000000000000" };
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
+        let started = std::time::Instant::now();
+        assert!(download(&agent, &file, &to, &AtomicBool::new(false), &mut |_| {}).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(!to.with_extension("part").exists(), "nothing opened for an answer that never came");
+        std::fs::write(to.with_extension("part"), b"12345").unwrap();
+        assert!(download(&agent, &file, &to, &AtomicBool::new(true), &mut |_| {}).is_err());
+        assert_eq!(std::fs::read(to.with_extension("part")).unwrap(), b"12345", "stopped: the partial file as it was");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

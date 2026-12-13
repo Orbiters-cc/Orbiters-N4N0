@@ -244,8 +244,12 @@ pub fn observe(watches: &mut Vec<Watch>, account: &str, friends: &[Friend], mine
         if w.account != account || !w.on {
             return true;
         }
-        // Not on the list (no longer a friend, or the list is only part-read): nothing is said of them.
+        // Not on the list (no longer a friend, or the list is only part-read): nothing is said of them. A service account
+        // (Orbiters', Furality's: batch 1205) raises no alert: kept, and it fires again only once it is a friend again.
         let Some(f) = friends.iter().find(|f| f.id == w.friend) else { return true };
+        if orbiters_core::service_accounts::is_service(&f.id) {
+            return true;
+        }
         let holds = w.holds(f, mine);
         if !holds {
             changed |= !w.armed;
@@ -293,6 +297,16 @@ mod tests {
         // Another account's list says nothing of it.
         let mut watches = vec![watch(When::JoinMe, false)];
         assert!(observe(&mut watches, "usr_other", &[blue], None).1.is_empty());
+    }
+
+    /// Batch 1205: an alert on a service account (Orbiters' own, built in) never fires and is kept as it was.
+    #[test]
+    fn a_service_account_raises_no_alert() {
+        let orbiters = orbiters_core::service_accounts::BUILT_IN[0].0;
+        let bot = Friend { id: orbiters.into(), ..friend(Status::JoinMe, Presence::InGame, Whereabouts::Private) };
+        let mut watches = vec![Watch { friend: orbiters.into(), ..watch(When::JoinMe, false) }];
+        assert_eq!(observe(&mut watches, "usr_me", std::slice::from_ref(&bot), None), (false, vec![]));
+        assert_eq!((watches.len(), watches[0].armed, watches[0].fired), (1, true, 0));
     }
 
     /// Round 3: the status text's words, alone or with a state (both must hold), ignoring case and spaces; a watch switched off

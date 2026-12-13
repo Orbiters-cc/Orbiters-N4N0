@@ -11,7 +11,7 @@
 //! driver's lines must reach its `Log`, as calling anything else crashes `vrserver.exe` (it did, up to 0.3.2-dev.5).
 //!
 //! Fast walk the same way: the overlay's side of the block asks, the host is hooked with smoothing off, a pose reaches the
-//! host's original moved by the walk, and nothing is added once the walk is zero or its writer has gone.
+//! host's original moved by the walk, and a disconnected writer leaves its last position in the session.
 //!
 //! Runs on Windows only; the driver is Windows-only (it patches a vtable with `VirtualProtect`).
 #![cfg(target_os = "windows")]
@@ -22,6 +22,7 @@ use orbiters_smooth::{Control, MAX_DEVICES};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::AtomicPtr;
 
 // ---- A fake IVRServerDriverHost: only TrackedDeviceAdded (slot 0) and TrackedDevicePoseUpdated (slot 1) matter ----
 
@@ -52,7 +53,8 @@ fn replace_host_pose(value: usize) {
 #[repr(C)]
 struct HostVtable {
     tracked_device_added: extern "system" fn(*mut c_void, *const c_char, i32, *mut c_void) -> bool,
-    pose_updated: PoseUpdatedFn,
+    // The test host allows this callback to be replaced during its lifetime.
+    pose_updated: AtomicPtr<c_void>,
     // The real interface has more methods; the driver only reaches slot 1, so stubs beyond it are unneeded.
 }
 
@@ -66,7 +68,7 @@ extern "system" fn host_pose_updated(_this: *mut c_void, device: u32, pose: *con
     *LAST_POSE.lock().unwrap() = Some((device, pose));
 }
 
-static HOST_VTABLE: HostVtable = HostVtable { tracked_device_added: host_tracked_device_added, pose_updated: host_pose_updated };
+static HOST_VTABLE: HostVtable = HostVtable { tracked_device_added: host_tracked_device_added, pose_updated: AtomicPtr::new(host_pose_updated as *mut c_void) };
 
 // ---- A fake IVRDriverLog: Log (slot 0) ----
 
@@ -135,11 +137,7 @@ struct ProviderVtable {
 
 /// The host's current `TrackedDevicePoseUpdated` entry (to tell hooked from restored).
 fn host_pose_entry() -> usize {
-    // SAFETY: the host object's first word is its table; slot 1 is the pose update.
-    unsafe {
-        let vtable = *(&HOST_OBJECT as *const _ as *const *const usize);
-        *vtable.add(HOST_POSE_UPDATED_SLOT)
-    }
+    HOST_VTABLE.pose_updated.load(Ordering::Acquire) as usize
 }
 
 #[test]
@@ -296,8 +294,7 @@ fn factory_init_hook_filter_and_cleanup() {
 fn send_pose(device: u32, pose: DriverPose) {
     // SAFETY: slot 1 of the live host table, called with the host as `this` and a real pose.
     unsafe {
-        let vtable = *(&HOST_OBJECT as *const _ as *const *const usize);
-        let entry = *vtable.add(HOST_POSE_UPDATED_SLOT);
+        let entry = host_pose_entry();
         let call: PoseUpdatedFn = std::mem::transmute::<usize, PoseUpdatedFn>(entry);
         call(&HOST_OBJECT as *const _ as *mut c_void, device, &pose, std::mem::size_of::<DriverPose>() as u32);
     }

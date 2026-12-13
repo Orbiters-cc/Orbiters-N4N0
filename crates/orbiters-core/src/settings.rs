@@ -14,6 +14,37 @@ pub struct BoosterSettings {
     pub avatars_told: bool,
 }
 
+/// What Home's Quick clean cleans (batch 1201 C round 6): the rows ticked (by their ids), and of the 3D captures' recordings only
+/// The notification sounds (batch 1201 C round 8): a master switch, their volume (0 … 1) and a switch for each — a request or
+/// invite sent, a message received, a boop received, any other notification received.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundSettings {
+    pub on: bool,
+    pub volume: f32,
+    pub sent: bool,
+    pub message: bool,
+    pub boop: bool,
+    pub other: bool,
+    pub group_photo: bool,
+    pub want_to_play: bool,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self { on: true, volume: 0.8, sent: true, message: true, boop: true, other: true, group_photo: true, want_to_play: true }
+    }
+}
+
+/// those of captures older than `age_days` (0: any age).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickCleanChoice {
+    #[serde(default)]
+    pub ticked: Vec<String>,
+    #[serde(default)]
+    pub age_days: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -68,6 +99,12 @@ pub struct Settings {
     /// Orbiters' development environment instead of orbiters.cc: the server a developer runs on this computer, its
     /// account and its update feed (development builds of Orbiters - N4N0).
     pub development: bool,
+    /// The update channel the person chose in Settings › About (`nightly` or `stable`); `None`: the setup's choice, else
+    /// the channel the feed names for installs that chose none (`orbiters_update::channels`).
+    pub update_channel: Option<String>,
+    /// On the nightly channel: every nightly as soon as it is published (`?newest=1` of the feed), also while the
+    /// website holds other installs on an older one (Admin → N4N0, "Nightly offered to users"). Pre-release testing.
+    pub every_nightly: bool,
     /// SteamVR's tracking smoothed by Orbiters - N4N0's driver (its Tracking page).
     pub tracking: TrackingSettings,
     /// While recording, N4N0's camera rig (contracts' `Docs/rig-frames.md`) turns on for a moment this often, wherever
@@ -98,6 +135,15 @@ pub struct Settings {
     pub photos_layout: GalleryLayout,
     /// Additional picture folders, including archives on removable drives.
     pub picture_folders: Vec<PathBuf>,
+    /// The window's side shows VRChat's status unfolded, with all the status page gives (batch 1201 C round 4): kept between starts.
+    #[serde(default)]
+    pub status_details_open: bool,
+    /// The notification sounds (batch 1201 C round 8).
+    #[serde(default)]
+    pub sounds: SoundSettings,
+    /// What Quick clean ticks (batch 1201 C round 6): none until the person chooses (then its rows ticked by default).
+    #[serde(default)]
+    pub quick_clean_choice: Option<QuickCleanChoice>,
     /// Windows' default sound output and input while SteamVR runs (`docs/vr-audio-devices.md`).
     pub vr_audio: VrAudioSettings,
     /// What this person turned on among the experimental features. A feature here only ever narrows what the server
@@ -120,6 +166,9 @@ pub struct Settings {
     pub devices: DevicesSettings,
     /// The Events tab: the sources switched off (batch 1202).
     pub events: EventsSettings,
+    /// Quick video recording and camera framing guides (batch 1210).
+    #[serde(default)]
+    pub video: crate::video::VideoSettings,
 }
 
 /// The Events tab (batch 1202).
@@ -262,12 +311,43 @@ pub struct TranslateSettings {
     /// Translation reads VRChat's window on the desktop: turned on there, on the desktop's own Translation page, not by `enabled` alone, which VR or an
     /// older version may have turned on. Off, nothing of VRChat's window is read or sent anywhere, whoever translates (verify2-r15 S3).
     pub window_on: bool,
+    /// Where translations show in VR: over their text in the world, or only through a frame held in a hand (batch 1130 M round 10).
+    pub show: TranslateShow,
+    /// The Translate control by VRChat's camera: what its viewfinder shows is read, and the translations lie on it.
+    pub camera: bool,
+    /// On the desktop, translations also follow VRChat's view from the mouse's raw movement between the frames read (experimental, off unless chosen).
+    /// Off, the frames alone: the mouse is not listened to at all, and nothing about it is learnt or saved.
+    pub follow_mouse: bool,
 }
 
 impl Default for TranslateSettings {
     fn default() -> Self {
-        Self { enabled: false, target: None, provider: TranslateProvider::default(), server: String::new(), model: String::new(), keep_english: true, orbiters_agreed: false, orbiters_agreed_window: false, window_on: false }
+        Self {
+            enabled: false,
+            target: None,
+            provider: TranslateProvider::default(),
+            server: String::new(),
+            model: String::new(),
+            keep_english: true,
+            orbiters_agreed: false,
+            orbiters_agreed_window: false,
+            window_on: false,
+            show: TranslateShow::default(),
+            camera: false,
+            follow_mouse: false,
+        }
     }
+}
+
+/// Where translations show in VR.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslateShow {
+    /// Over every text in view, in the world, as a phone's camera translator lays them (what it always did).
+    #[default]
+    World,
+    /// Only through a frame held in the hand that does not walk: aimed at a sign, that sign is read and translated, nothing else.
+    Hand,
 }
 
 /// Who translates. Nothing leaves this computer (or its network) unless Orbiters is chosen.
@@ -287,12 +367,12 @@ pub enum TranslateProvider {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExperimentalSettings {
-    /// The MCP bridge to VRChat, for an agent to start and control the game (`docs/vrchat-bridge.md`).
+    /// The app's add-on (`crate::addon` in the desktop), for an agent to start and control the game.
     pub vrchat_bridge: bool,
-    /// How many VRChats the bridge may run at once (its sessions, `docs/vrchat-bridge.md`); 0: the default, 2.
+    /// How many VRChats the add-on may run at once (its sessions); 0: the default, 2.
     pub vrchat_bridge_sessions: u8,
-    /// The developer VR sandbox's folder (`tools/vr-sandbox` of a checkout of this repository, with Python and psutil), for the
-    /// bridge's VR sessions (`open_session` with `vr`, docs/vrchat-bridge.md): empty, none. Not shown in Settings.
+    /// The developer VR sandbox's folder (with Python and psutil), for the
+    /// bridge's VR sessions: empty, none. Not shown in Settings.
     pub vrchat_bridge_vr_sandbox: String,
     /// The direct link between this member's own devices (crate `orbiters-link`, its `LINK.md`): off, and not shown in
     /// Settings, until the device list and its approval (sync stream F) are wired to it. Until then it admits nobody.
@@ -384,6 +464,28 @@ pub enum VrMotion {
     Matched,
 }
 
+/// Where the camera's tools float in a headset (batch 1206, Enzo's draft): above VRChat's camera panel, or above one hand, whichever hand
+/// the camera is in (`overlay::orbit::vr`). Chosen with the tools' own Left hand / Right hand buttons, and Center back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraToolsOn {
+    #[default]
+    Camera,
+    LeftHand,
+    RightHand,
+}
+
+impl CameraToolsOn {
+    /// The hand they float above (0 left, 1 right), if any.
+    pub fn hand(self) -> Option<usize> {
+        match self {
+            Self::Camera => None,
+            Self::LeftHand => Some(0),
+            Self::RightHand => Some(1),
+        }
+    }
+}
+
 /// What opens the tool lit around VRChat's wheel on a Mac, where the mouse is pushed to it with no key held and a click is VRChat's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -423,6 +525,10 @@ pub struct OrbitSettings {
     pub display: MenuDisplay,
     /// Panels around the Action Menu's wheel.
     pub wheel: bool,
+    /// In VR: show the ring around the left hand's Action Menu wheel (on by default).
+    pub wheel_left: bool,
+    /// In VR: show the ring around the right hand's Action Menu wheel (on by default).
+    pub wheel_right: bool,
     /// Panels around the Quick Menu.
     pub quick_menu: bool,
     /// Tiles around VRChat's camera panel, in a headset: found on VRChat's window while its camera is open.
@@ -431,13 +537,29 @@ pub struct OrbitSettings {
     /// with no picture read: where the panel opens by the left hand, the hand that grabs it, its X pressed (Enzo, 2026-11-13: the looking
     /// "seems to work pretty shit", make it an option, off by default).
     pub camera_pattern: bool,
+    /// Reposition on grab (b1209): a grip that picks VRChat's camera up re-aligns the tools on it, once VRChat's own camera poses or the
+    /// avatar's marks show the camera going with that hand; any other grip moves nothing. A new name: rel5's test opt-in
+    /// (`camera_auto_reposition`) is not read back. On by default since batch 1213 (the owner: "enables the reposition when grabbing and
+    /// for a few seconds after dropping the camera by default ... when the user have N4N0 on their avatar"); it acts only on an avatar
+    /// with N4N0's camera marks.
+    pub camera_grab_reposition: bool,
+    /// The default of [`OrbitSettings::camera_grab_reposition`] when these were saved: a file from while it was off by default (no such
+    /// field) takes today's, on, once (`migrate_fields`); turned off after that, it stays off.
+    pub camera_grab_reposition_default: bool,
     /// What shows around the person, or small in the room, stays in VRChat's world as the player walks, turns, jumps or is moved
     /// there (`overlay::world_motion`; before batch 2026-11-30 only the turning stick turned it). The name is the setting's from then.
     pub immersive_turn: bool,
     /// How large the panels are in VR against where they are measured to be, one of [`OrbitSettings::VR_SIZES`]: VRChat
     /// scales its menus with things only the headset shows.
     pub vr_size: f32,
+    /// How large All tools and the other pages (sheets) are, against the rest of these menus (Enzo, 2026-12-03: "Make the all tools
+    /// menu scalable with a setting in the settings page"): in a headset, one of [`OrbitSettings::PAGE_SIZES_VR`] (on top of
+    /// [`OrbitSettings::vr_size`]), and around VRChat's window, one of [`OrbitSettings::PAGE_SIZES_DESKTOP`].
+    pub page_size_vr: f32,
+    pub page_size_desktop: f32,
     pub vr_motion: VrMotion,
+    /// Where the camera's tools float in a headset ([`CameraToolsOn`]).
+    pub camera_tools_on: CameraToolsOn,
     /// How smoothly what is rigid follows the hand on the Quick Menu, and on the wheel: the time constants of their filters, in milliseconds. Enzo, in the headset: VRChat's own are about 35 ms and 20 ms. VRChat's menu moves as if smoothed, which no delay matched (Enzo: "even at 1.5 frames ahead").
     pub vr_smoothing_quick_menu_ms: f32,
     pub vr_smoothing_wheel_ms: f32,
@@ -467,6 +589,15 @@ pub struct OrbitSettings {
     /// On a Mac: Home starts VRChat asking its engine for the mouse where VRChat lets it go and for its stream camera's frames
     /// ([`crate::obelisk::host_options`]). Off, a start is as it was before any engine had them.
     pub mac_mouse_and_camera: bool,
+    /// When true, the tiles around VRChat's Quick Menu stay in hidden mode across menu openings and restarts
+    /// (drawing only the "Show Orbiters" pill) until "Show Orbiters" is pressed or a page is explicitly requested.
+    pub hidden: bool,
+    /// How the pages beside VRChat's menus are drawn: Optimized (the default) or Best look (batch 1213).
+    pub rendering: MenuRendering,
+    /// The same for the ring around VRChat's wheel (Action Menu), on its own (batch 1213): hiding one leaves the other as it is.
+    pub hidden_wheel: bool,
+    /// Social's friends list shows only the friends who run Orbiters - N4N0 with their VRChat account linked (batch 1213): those every N4N0 feature works with.
+    pub friends_with_n4n0: bool,
 }
 
 impl OrbitSettings {
@@ -478,6 +609,31 @@ impl OrbitSettings {
     }
 
     pub const VR_SIZES: [f32; 3] = [0.8, 1.0, 1.25];
+    /// The page's sizes in a headset: from 60 % (Enzo, batch 1205: "I could get the scaling of the quick menu to go above 100% but not
+    /// under it. Make sure we can go down to 60%") to as large as stays in view. Under today's 100 % the smallest targets go under the
+    /// 2 degrees a laser is comfortable with (down to about 1.2 at 60 %): the person's choice, today's size is still the default.
+    pub const PAGE_SIZES_VR: [f32; 7] = [0.6, 0.7, 0.8, 0.9, 1.0, 1.15, 1.3];
+    /// Around VRChat's window: no larger than today's, as the page stands between VRChat's Quick Menu's side tiles, which stay (an owner
+    /// decision); smaller lets more of the game show.
+    pub const PAGE_SIZES_DESKTOP: [f32; 3] = [0.8, 0.9, 1.0];
+
+    /// The page's size where it shows, kept within its steps' bounds.
+    pub fn page_size(&self, desktop: bool) -> f32 {
+        let (v, steps): (f32, &[f32]) = if desktop { (self.page_size_desktop, &Self::PAGE_SIZES_DESKTOP) } else { (self.page_size_vr, &Self::PAGE_SIZES_VR) };
+        if v.is_finite() { v.clamp(steps[0], steps[steps.len() - 1]) } else { 1.0 }
+    }
+
+    /// The next step of the page's size, larger (`up`) or smaller, where it shows.
+    pub fn page_size_step(&self, desktop: bool, up: bool) -> f32 {
+        let steps: &[f32] = if desktop { &Self::PAGE_SIZES_DESKTOP } else { &Self::PAGE_SIZES_VR };
+        let now = self.page_size(desktop);
+        // The next step past the size now, either way (a size between two steps goes to the nearer one that way); at an end, that end.
+        if up {
+            steps.iter().copied().find(|s| *s > now + 0.001).unwrap_or(steps[steps.len() - 1])
+        } else {
+            steps.iter().rev().copied().find(|s| *s < now - 0.001).unwrap_or(steps[0])
+        }
+    }
 
     /// What [`OrbitSettings::vr_wheel_hold_ms`] may be: shorter than the slowest tap, longer than the quickest hold.
     pub const VR_WHEEL_HOLD_MS: std::ops::RangeInclusive<u32> = 150..=900;
@@ -496,6 +652,21 @@ impl OrbitSettings {
     /// The wheel's panels are wanted.
     pub fn around_wheel(&self) -> bool {
         self.wheel
+    }
+
+    /// Which hands' VR rings around VRChat's Action Menu wheel are enabled `[left, right]`.
+    pub fn wheel_hands(&self) -> [bool; 2] {
+        [self.wheel && self.wheel_left, self.wheel && self.wheel_right]
+    }
+
+    /// Whether the VR ring around VRChat's Action Menu wheel is wanted on `hand` (`0` = left, `1` = right).
+    pub fn wheel_on_hand(&self, hand: usize) -> bool {
+        self.wheel_hands().get(hand).copied().unwrap_or(false)
+    }
+
+    /// Whether the VR ring around VRChat's Action Menu wheel is wanted on at least one hand.
+    pub fn around_wheel_in_vr(&self) -> bool {
+        self.wheel && (self.wheel_left || self.wheel_right)
     }
 
     /// The Quick Menu's panels are wanted.
@@ -538,7 +709,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, vr_motion: VrMotion::Springy, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
+        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Optimized, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false }
     }
 }
 
@@ -751,15 +922,23 @@ pub struct WalkBoostSettings {
     /// Through Orbiters - N4N0's SteamVR driver, which moves every device's pose, when it runs: other applications that move
     /// the play space then add up with the walk. Off, or without the driver, the play space itself moves, as it used to.
     pub through_driver: bool,
+    /// Stays on when N4N0 connects to SteamVR again (a SteamVR start, the app's start): off by default, so that it is never
+    /// found on by surprise in a new session (batch 1203: a friend found it "stuck on").
+    pub keep_on: bool,
 }
 
 impl WalkBoostSettings {
     pub const MAX_EXTRA: f32 = 2.0;
+
+    /// Whether it is turned off as N4N0 connects to SteamVR: on, and not kept on.
+    pub fn off_at_start(&self) -> bool {
+        self.enabled && !self.keep_on
+    }
 }
 
 impl Default for WalkBoostSettings {
     fn default() -> Self {
-        Self { enabled: false, strength: 0.5, hand: Hand::Left, follow: Follow::Head, through_driver: true }
+        Self { enabled: false, strength: 0.5, hand: Hand::Left, follow: Follow::Head, through_driver: true, keep_on: false }
     }
 }
 
@@ -803,6 +982,8 @@ pub struct N4n0Settings {
     pub afk_message: String,
     /// Parameters whose values follow you to your next avatar (GoGoLoco's pose and height by default).
     pub carry_parameters: Vec<String>,
+    /// An explicit choice leaves the configured carry list intact. Older files use their GoGo preset.
+    pub carry_pose: Option<bool>,
     /// Parameters held at a value: put back whenever something else changes them.
     pub pins: Vec<Pin>,
     /// Calls with VRChat friends who have Orbiters and N4N0 too (contracts `Docs/n4n0-calls.md`): presence and the
@@ -816,6 +997,19 @@ pub struct N4n0Settings {
     /// The controllers' touchpads and sticks go to the avatar's N4N0 input parameters (contracts `Docs/n4n0-input.md`),
     /// when it has them.
     pub controller_input: bool,
+}
+
+impl N4n0Settings {
+    /// Whether carrying the avatar's locomotion pose across avatar switches is enabled.
+    /// An existing GoGo preset enables the feature until the user explicitly changes the toggle.
+    pub fn keep_pose(&self) -> bool {
+        self.carry_pose.unwrap_or_else(|| GOGOLOCO_PARAMETERS.iter().all(|p| self.carry_parameters.iter().any(|name| name == p)))
+    }
+
+    /// Enables or disables carrying the avatar's locomotion pose across avatar switches.
+    pub fn set_keep_pose(&mut self, on: bool) {
+        self.carry_pose = Some(on);
+    }
 }
 
 /// What opens N4N0's menu: in the SteamVR overlay, or on the avatar's projected screen when the N4N0 prop has one (the
@@ -865,6 +1059,17 @@ impl ScreenSize {
             ScreenSize::Larger => 1.6,
         }
     }
+}
+
+/// How the pages beside VRChat's menus are drawn (batch 1213, Enzo: "a new appearance setting to chose between 'optimized' and 'best
+/// look'"). Optimized: as they always were, at the least memory. Best look: the window's background plays its opening each time the menu
+/// or a page opens, and All tools and every page's head lie on a dark frosted glass of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuRendering {
+    #[default]
+    Optimized,
+    BestLook,
 }
 
 /// How N4N0's menu looks: Orbiters' own, or a green phosphor terminal (`orbiters_n4n0_core::menu::retro`).
@@ -942,6 +1147,7 @@ impl Default for N4n0Settings {
             text_step_ms: 300,
             afk_message_enabled: false,
             afk_message: "Away for a moment, back soon!".into(), // i18n: not shown (a saved text the person edits, sent to VRChat in the chatbox: it stays what was typed)
+            carry_pose: None,
             carry_parameters: GOGOLOCO_PARAMETERS.iter().map(|s| s.to_string()).collect(),
             pins: Vec::new(),
             calls: false,
@@ -1044,6 +1250,8 @@ impl Default for Settings {
             view_gpu: ViewGpu::default(),
             startup: StartupSettings::default(),
             development: false,
+            update_channel: None,
+            every_nightly: false,
             tracking: TrackingSettings::default(),
             rig_views: RigViews::default(),
             coverage_overlay: CoverageOverlay::default(),
@@ -1055,6 +1263,9 @@ impl Default for Settings {
             dolly_streams: false,
             photos_layout: GalleryLayout::default(),
             picture_folders: Vec::new(),
+            status_details_open: false,
+            sounds: SoundSettings::default(),
+            quick_clean_choice: None,
             vr_audio: VrAudioSettings::default(),
             experimental: ExperimentalSettings::default(),
             translate: TranslateSettings::default(),
@@ -1065,6 +1276,7 @@ impl Default for Settings {
             avatar_gun: AvatarGunSettings::default(),
             devices: DevicesSettings::default(),
             events: EventsSettings::default(),
+            video: crate::video::VideoSettings::default(),
         }
     }
 }
@@ -1348,7 +1560,55 @@ fn migrate_fields(value: &mut serde_json::Value) -> bool {
     }
     let rendered = cfg!(target_os = "macos") && saved_on_a_mac(fields) && fields.get_mut("launch").is_some_and(earlier_render_default);
     let held = fields.get_mut("orbit").is_some_and(earlier_wheel_hold);
-    moved || rendered || held
+    let grab = fields.get_mut("orbit").is_some_and(earlier_grab_reposition);
+    let look = fields.get_mut("appearance").is_some_and(earlier_appearance);
+    moved || rendered || held || grab || look
+}
+
+/// Reposition on grab saved while it was off by default (before batch 1213, no `camera_grab_reposition_default`): today's default, on, once,
+/// whatever was saved then (every file wrote the default's off, chosen or not). From then on the file says the default it was saved under,
+/// and what is turned off stays off.
+fn earlier_grab_reposition(orbit: &mut serde_json::Value) -> bool {
+    let Some(orbit) = orbit.as_object_mut() else { return false };
+    if orbit.contains_key("camera_grab_reposition_default") {
+        return false;
+    }
+    orbit.insert("camera_grab_reposition".into(), true.into());
+    orbit.insert("camera_grab_reposition_default".into(), true.into());
+    true
+}
+
+/// Appearance saved before its version 2 (2026-12-08): every file wrote the whole look, chosen or not. One still at that version's
+/// own look (Orbiters' own face, no background, every colour Orbiters') was never changed, and takes today's (Nunito over Pattern
+/// waves in the accent: Enzo, "make the Nunito font, with the 'Pattern waves' background with green background colors be the
+/// default theme of orbiters N4N0"), once; any other look was chosen and stays. Either way it is version 2 from then on, so a look
+/// chosen later, the earlier one included, is never taken again. A file with no appearance at all reads today's defaults.
+fn earlier_appearance(appearance: &mut serde_json::Value) -> bool {
+    use crate::appearance::{self, AppearanceSettings, Background, BackgroundColors, InterfaceSize, Tint};
+    let Some(fields) = appearance.as_object_mut() else { return false };
+    let version = fields.get("version").and_then(serde_json::Value::as_u64).unwrap_or(1);
+    if version >= 2 {
+        return false;
+    }
+    // A field it did not write was at its default then (serde's default of that version).
+    let is = |name: &str, then: serde_json::Value| fields.get(name).is_none_or(|v| *v == then);
+    fn json<T: Serialize>(v: &T) -> serde_json::Value {
+        serde_json::to_value(v).unwrap_or_default()
+    }
+    let untouched = is("tint", json(&Tint::Zinc))
+        && is("accent", json(&appearance::ACCENT))
+        && is("font", serde_json::json!(""))
+        && is("size", json(&InterfaceSize::Default))
+        && is("background", json(&Background::None))
+        && is("background_colors", json(&BackgroundColors::Own));
+    if untouched {
+        let today = AppearanceSettings::default();
+        fields.insert("font".into(), today.font.into());
+        fields.insert("background".into(), json(&today.background));
+        fields.insert("background_colors".into(), json(&today.background_colors));
+    }
+    fields.insert("version".into(), appearance::VERSION.into());
+    true
 }
 
 /// VR's hold for VRChat's wheel saved while its default was a guess (0.40 s, batch 1129 C): every file said it, chosen or not, and it is
@@ -1381,9 +1641,80 @@ fn earlier_render_default(launch: &mut serde_json::Value) -> bool {
     earlier
 }
 
+/// Settings whose saved value a migration changes on purpose ([`migrate_fields`]), left out of the comparison of
+/// `the_settings_of_every_earlier_version_are_read_whole`.
+#[cfg(test)]
+const MIGRATED: &[&str] = &[
+    // Batch 1130 L: the earlier default hold (400 ms, a guess) becomes VRChat's measured 240 ms once.
+    "orbit.vr_wheel_hold_ms",
+    // 2026-12-08: appearance at version 1's own look becomes Nunito over Pattern waves in the accent, once, and every file version 2.
+    "appearance.version",
+    "appearance.font",
+    "appearance.background",
+    "appearance.background_colors",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_pose_preserves_existing_carry_choices() {
+        let mut custom: N4n0Settings = serde_json::from_value(serde_json::json!({"carry_parameters": ["Tail", "Go/Horizon"]})).unwrap();
+        assert!(!custom.keep_pose());
+        assert!(N4n0Settings::default().keep_pose());
+        let (patched, skipped) = Settings::default().patched(&serde_json::json!({"n4n0": {"carry_pose": false}}));
+        assert!(skipped.is_empty());
+        assert!(!patched.n4n0.keep_pose());
+        assert!(!serde_json::from_value::<N4n0Settings>(serde_json::json!({"carry_parameters": []})).unwrap().keep_pose());
+        for on in [true, false] {
+            custom.set_keep_pose(on);
+            let restored: N4n0Settings = serde_json::from_value(serde_json::to_value(&custom).unwrap()).unwrap();
+            assert_eq!(restored.keep_pose(), on);
+            assert_eq!(restored.carry_parameters, ["Tail", "Go/Horizon"]);
+        }
+    }
+
+    /// The owner, 2026-12-03: every installed version reaches the new builds with its settings. `tests/old-settings/<version>.json`
+    /// is the file each family writes, made by that version's own code (its tag's `Settings`, serialized as its save does):
+    /// all of it is read, nothing left at its default, and every value it wrote is still there once saved again, but for what
+    /// a migration changes on purpose.
+    #[test]
+    fn the_settings_of_every_earlier_version_are_read_whole() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("old-settings");
+        let mut read = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let version = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (settings, dropped, _) = Settings::parse(&text);
+            assert!(dropped.is_empty(), "{version}: {dropped:?} left at their default");
+            let wrote: serde_json::Value = serde_json::from_str(&text).unwrap();
+            // As the app writes it (an f32 is written as its own shortest text, as it was then).
+            let now: serde_json::Value = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            // Every value it wrote, at any depth, is the same now; a setting the app no longer has is not compared.
+            fn kept(wrote: &serde_json::Value, now: &serde_json::Value, at: &str, changed: &mut Vec<String>) {
+                match (wrote, now) {
+                    (serde_json::Value::Object(wrote), serde_json::Value::Object(now)) => {
+                        for (name, value) in wrote {
+                            let at = if at.is_empty() { name.clone() } else { format!("{at}.{name}") };
+                            if let Some(v) = now.get(name).filter(|_| !MIGRATED.contains(&at.as_str())) {
+                                kept(value, v, &at, changed);
+                            }
+                        }
+                    }
+                    (wrote, now) if wrote != now => changed.push(format!("{at}: {wrote} -> {now}")),
+                    _ => {}
+                }
+            }
+            let mut changed = Vec::new();
+            kept(&wrote, &now, "", &mut changed);
+            assert!(changed.is_empty(), "{version}: {changed:#?}");
+            read.push(version);
+        }
+        read.sort();
+        assert_eq!(read.len(), 10, "{read:?}");
+    }
 
     /// Batch 1130 L: the VR hold for VRChat's wheel saved at its earlier default (0.40 s, a guess) becomes VRChat's measured 0.24 s once; a hold
     /// chosen otherwise, or 0.40 s chosen after that, stays.
@@ -1399,6 +1730,53 @@ mod tests {
             assert_eq!(loaded.orbit.vr_wheel_hold_default, OrbitSettings::DEFAULT_WHEEL_HOLD_MS, "{saved}");
         }
         assert_eq!(OrbitSettings::default().wheel_hold(), std::time::Duration::from_millis(240));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Enzo, 2026-12-08: "make the Nunito font, with the 'Pattern waves' background with green background colors be the default theme of orbiters N4N0." A new
+    /// install has it; settings saved at the earlier look, never changed, take it once; a look chosen (a font, a background, its colours, the accent, the tint,
+    /// the size), before or after, stays, the earlier look itself chosen again included. The earlier versions' own files (`tests/old-settings`) take it.
+    #[test]
+    fn the_earlier_default_look_becomes_nunito_over_pattern_waves_once() {
+        use crate::appearance::{AppearanceSettings, Background, BackgroundColors, Tint, DEFAULT_BACKGROUND, DEFAULT_BACKGROUND_COLORS, DEFAULT_FONT};
+        let today = |a: &AppearanceSettings| (a.font.as_str(), a.background, a.background_colors) == (DEFAULT_FONT, DEFAULT_BACKGROUND, DEFAULT_BACKGROUND_COLORS);
+        assert_eq!((DEFAULT_FONT, DEFAULT_BACKGROUND, DEFAULT_BACKGROUND_COLORS), ("nunito", Background::PatternWaves, BackgroundColors::Accent));
+        assert_eq!(AppearanceSettings::default().accent, crate::appearance::ACCENT, "the background's colours are Orbiters green");
+        // A new install, and settings from before Appearance existed.
+        assert!(today(&Settings::default().appearance) && today(&Settings::parse("{}").0.appearance));
+        // Version 1's own look, as 0.3.13 wrote it: today's, once.
+        let earlier = r#"{"appearance": {"version": 1, "tint": "zinc", "accent": [0, 218, 109], "font": "", "size": "default", "background": "none", "background_colors": "own", "animate": false, "animate_while_playing": false, "picture": ""}}"#;
+        let (read, dropped, migrated) = Settings::parse(earlier);
+        assert!(dropped.is_empty() && migrated);
+        assert!(today(&read.appearance) && read.appearance.is_orbiters(), "{:?}", read.appearance);
+        assert!(!read.appearance.animate, "what was not part of the look stays");
+        // Saved again, it is version 2: Orbiters' own face and no background, chosen now, stay.
+        let mut chosen = read.clone();
+        (chosen.appearance.font, chosen.appearance.background, chosen.appearance.background_colors) = (String::new(), Background::None, BackgroundColors::Own);
+        let (again, _, migrated) = Settings::parse(&serde_json::to_string(&chosen).unwrap());
+        assert!(!migrated);
+        assert_eq!(again.appearance, chosen.appearance);
+        // Anything chosen in version 1 stays, with what was not chosen.
+        for (field, value) in [("font", serde_json::json!("montserrat")), ("background", serde_json::json!("leaf-shadow")), ("background_colors", serde_json::json!("ember")), ("tint", serde_json::json!("plum")), ("accent", serde_json::json!([1, 2, 3])), ("size", serde_json::json!("large"))] {
+            let mut text: serde_json::Value = serde_json::from_str(earlier).unwrap();
+            text["appearance"][field] = value;
+            let (read, dropped, migrated) = Settings::parse(&text.to_string());
+            assert!(dropped.is_empty(), "{field}: {dropped:?}");
+            assert!(migrated, "{field}: made version 2");
+            assert!(!today(&read.appearance), "{field}: {:?}", read.appearance);
+            assert_eq!(read.appearance.version, crate::appearance::VERSION);
+        }
+        let (plum, _, _) = Settings::parse(&earlier.replace(r#""tint": "zinc""#, r#""tint": "plum""#));
+        assert_eq!((plum.appearance.tint, plum.appearance.font.as_str(), plum.appearance.background), (Tint::Plum, "", Background::None));
+        // Through a load: written back at once as version 2, and read again unchanged.
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-look-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, earlier).unwrap();
+        assert!(today(&Settings::load_from(&path).appearance));
+        let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["appearance"]["version"], 2);
+        assert!(!Settings::parse(&std::fs::read_to_string(&path).unwrap()).2, "nothing left to move");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1444,6 +1822,71 @@ mod tests {
         assert!(saved.orbit.camera_tiles && !saved.orbit.camera_pattern);
         let on: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_pattern": true } })).unwrap();
         assert!(on.orbit.camera_pattern);
+        let enabled: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_auto_reposition": true } })).unwrap();
+        assert!(serde_json::to_value(enabled.orbit).unwrap().get("camera_auto_reposition").is_none());
+        // Reposition on grab: on by default since batch 1213.
+        assert!(OrbitSettings::default().camera_grab_reposition && OrbitSettings::default().camera_grab_reposition_default);
+        let grab: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_grab_reposition": true } })).unwrap();
+        assert!(grab.orbit.camera_grab_reposition);
+    }
+
+    /// Batch 1213, item 3: Reposition on grab is on by default, and a file saved while it was off by default (every file then wrote
+    /// `"camera_grab_reposition": false`, chosen or not: the owner's own did) takes the new default once; turned off afterwards, it stays off.
+    #[test]
+    fn reposition_on_grab_is_on_by_default_and_an_old_off_takes_it_once() {
+        let migrated = |saved: serde_json::Value| {
+            let mut value = serde_json::json!({ "orbit": saved });
+            let changed = migrate_fields(&mut value);
+            (changed, serde_json::from_value::<Settings>(value).unwrap().orbit)
+        };
+        // The owner's file from nightly.48.
+        let (changed, orbit) = migrated(serde_json::json!({ "camera_grab_reposition": false, "camera_tiles": true }));
+        assert!(changed && orbit.camera_grab_reposition && orbit.camera_grab_reposition_default);
+        // Nothing saved of it at all.
+        let (_, orbit) = migrated(serde_json::json!({}));
+        assert!(orbit.camera_grab_reposition);
+        // Turned off after the new default: kept off, and the file is not changed again.
+        let (changed, orbit) = migrated(serde_json::json!({ "camera_grab_reposition": false, "camera_grab_reposition_default": true }));
+        assert!(!changed && !orbit.camera_grab_reposition);
+        // What today's default writes reads back the same.
+        let today = serde_json::to_value(OrbitSettings::default()).unwrap();
+        let (changed, orbit) = migrated(today);
+        assert!(!changed && orbit == OrbitSettings::default());
+    }
+
+    #[test]
+    fn vr_hand_rings_default_on_and_decide_each_hand() {
+        let d = OrbitSettings::default();
+        assert!(d.wheel_left && d.wheel_right);
+        assert_eq!(d.wheel_hands(), [true, true]);
+        assert!(d.wheel_on_hand(0) && d.wheel_on_hand(1) && !d.wheel_on_hand(2));
+        assert!(d.around_wheel_in_vr());
+
+        // Saved settings from before the per-hand switches existed keep both hands on.
+        let saved: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "wheel": true } })).unwrap();
+        assert_eq!(saved.orbit.wheel_hands(), [true, true]);
+
+        // Left off, right on.
+        let right_only = OrbitSettings { wheel_left: false, ..d };
+        assert_eq!(right_only.wheel_hands(), [false, true]);
+        assert!(!right_only.wheel_on_hand(0) && right_only.wheel_on_hand(1));
+        assert!(right_only.around_wheel_in_vr());
+
+        // Right off, left on.
+        let left_only = OrbitSettings { wheel_right: false, ..d };
+        assert_eq!(left_only.wheel_hands(), [true, false]);
+        assert!(left_only.wheel_on_hand(0) && !left_only.wheel_on_hand(1));
+        assert!(left_only.around_wheel_in_vr());
+
+        // Both hands off is allowed; with Quick Menu off too, nothing is wanted in VR.
+        let both_off = OrbitSettings { wheel_left: false, wheel_right: false, quick_menu: false, ..d };
+        assert_eq!(both_off.wheel_hands(), [false, false]);
+        assert!(!both_off.around_wheel_in_vr());
+
+        // Master wheel switch off disables both hands even if their switches are on.
+        let master_off = OrbitSettings { wheel: false, wheel_left: true, wheel_right: true, quick_menu: false, ..d };
+        assert_eq!(master_off.wheel_hands(), [false, false]);
+        assert!(!master_off.around_wheel_in_vr());
     }
 
     /// Enzo's saved settings: `levels` became milliseconds, and each smooths exactly as it did (strength × 120 ms).
@@ -1808,5 +2251,45 @@ mod tests {
         let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("settings.json.bad-"));
         assert!(kept, "the file that needed repair is kept beside");
         std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod page_size_tests {
+    use super::OrbitSettings;
+
+    /// The page's size: its steps in each place, kept within its bounds whatever a file says, a step at each end going nowhere.
+    #[test]
+    fn the_page_size_keeps_to_its_steps() {
+        let mut o = OrbitSettings::default();
+        assert_eq!((o.page_size(true), o.page_size(false)), (1.0, 1.0));
+        o.page_size_vr = 9.0;
+        o.page_size_desktop = 0.1;
+        assert_eq!(o.page_size(false), *OrbitSettings::PAGE_SIZES_VR.last().unwrap());
+        assert_eq!(o.page_size(true), OrbitSettings::PAGE_SIZES_DESKTOP[0]);
+        assert_eq!(o.page_size_step(false, true), *OrbitSettings::PAGE_SIZES_VR.last().unwrap(), "the largest stays the largest");
+        assert_eq!(o.page_size_step(true, false), OrbitSettings::PAGE_SIZES_DESKTOP[0]);
+        o.page_size_vr = 1.0;
+        assert_eq!(o.page_size_step(false, true), 1.15);
+        assert_eq!(o.page_size_step(false, false), 0.9, "smaller than today's (batch 1205)");
+        // Down to 60 % in a headset, step by step from today's, and kept there (batch 1205: it stopped at 100 %).
+        let mut steps = vec![o.page_size(false)];
+        while steps.len() < 10 {
+            o.page_size_vr = o.page_size_step(false, false);
+            steps.push(o.page_size(false));
+        }
+        assert_eq!(steps[..6], [1.0, 0.9, 0.8, 0.7, 0.6, 0.6]);
+        o.page_size_vr = 0.6;
+        assert_eq!(o.page_size(false), 0.6, "a saved 60 % is kept, not taken back to 100 %");
+        o.page_size_vr = 0.65;
+        assert_eq!(o.page_size(false), 0.65, "a size between the steps is kept as it is");
+        assert_eq!((o.page_size_step(false, false), o.page_size_step(false, true)), (0.6, 0.7));
+        o.page_size_vr = 0.2;
+        assert_eq!(o.page_size(false), 0.6, "never under 60 %");
+        o.page_size_vr = f32::NAN;
+        assert_eq!(o.page_size(false), 1.0);
+        // An older file without them: today's size.
+        let old: OrbitSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!((old.page_size_vr, old.page_size_desktop), (1.0, 1.0));
     }
 }

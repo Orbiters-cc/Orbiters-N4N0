@@ -17,6 +17,7 @@
 pub mod input;
 pub mod laser;
 pub mod prompt;
+pub mod stop;
 pub mod space;
 pub mod strip;
 pub mod watch;
@@ -50,6 +51,9 @@ pub struct Cx<'a, 'o> {
     pub menu: &'a [Pointable],
     /// N4N0's menu is open (in the play space or on the avatar's screen): the watch's ring is lit.
     pub menu_open: bool,
+    /// Live translation reads the view and nothing covers it (no menu of N4N0's, VRChat's or SteamVR's up, as of the last
+    /// turn): "Stop translating" shows at the top of the view ([`stop`]).
+    pub translating: bool,
 }
 
 /// An overlay of N4N0's menu that the lasers use as SteamVR's laser mouse would: where it is, and its mouse scale
@@ -62,7 +66,7 @@ pub struct Pointable {
 }
 
 /// What a turn did beyond its pictures.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Turn {
     /// A press happened (for the click sound).
     pub clicked: bool,
@@ -73,6 +77,13 @@ pub struct Turn {
     pub menu_released: bool,
     /// A row of the menu mismatch strip was pressed: what it says is to be reported ([`crate::mismatch`]).
     pub mismatch: Option<crate::mismatch::Kind>,
+    /// "Share with friends…" on the card of a 3D picture just taken (`crate::overlay::offer_card`): N4N0's menu opens on its friends to
+    /// choose, for the picture of this folder.
+    pub share_friends: Option<String>,
+    /// "Open in Social" pressed on a "Want to play with you" notification: pre-select this friend in the Social sheet.
+    pub open_social: Option<String>,
+    /// "Stop translating" was pressed: live translation is to be turned off.
+    pub stop_translating: bool,
 }
 
 /// The mouse events the lasers make for N4N0's menu's overlays (surfaces [`MENU`] onwards): moves, the button down and
@@ -154,6 +165,16 @@ const NOTICE_BIT: u64 = 1 << 60;
 const GUN_BIT: u64 = 1 << 59;
 /// And the friend alerts (`crate::friend_watch_ui`, batch 1130 K), after the world notice.
 const WATCH_BIT: u64 = 1 << 58;
+/// And the card of a 3D picture just taken (`crate::overlay::offer_card`, batch 1201 B round 2): its picture's id, cut under the bits.
+const CAPTURE_BIT: u64 = 1 << 57;
+/// Group photo announcement & "Want to play with you" notifications (batch 1211).
+const GROUP_PHOTO_BIT: u64 = 1 << 56;
+const WANT_TO_PLAY_BIT: u64 = 1 << 55;
+
+/// The band's id for the card of the picture `offer` ([`crate::controller::explorer::Offer::id`], a hash: cut under the kinds' bits).
+fn capture_band_id(offer: u64) -> u64 {
+    (offer & (CAPTURE_BIT - 1)) | CAPTURE_BIT
+}
 
 /// What has the band, one at a time, in this order when several are up: "Talk with N4N0?", a friend's offer to look at a
 /// 3D picture together, the share chip's friend picker, Keep open (the window's countdown), then the world notice.
@@ -166,6 +187,8 @@ enum BandOffer {
     Notice(u64),
     Gun(u64),
     Watch(u64),
+    GroupPhoto(u64),
+    WantToPlay(u64),
 }
 
 impl BandOffer {
@@ -184,6 +207,8 @@ impl BandOffer {
             Self::Notice(id) => id | NOTICE_BIT,
             Self::Gun(id) => id | GUN_BIT,
             Self::Watch(id) => id | WATCH_BIT,
+            Self::GroupPhoto(id) => id | GROUP_PHOTO_BIT,
+            Self::WantToPlay(id) => id | WANT_TO_PLAY_BIT,
         }
     }
 }
@@ -203,16 +228,34 @@ pub struct Floating {
     strip: Option<strip::Strip>,
     /// "Talk with N4N0?", or the window's "will minimize to save memory" (none when SteamVR would not make its overlay).
     prompt: Option<prompt::Prompt>,
+    /// "Stop translating" (none when SteamVR would not make its overlay).
+    stop: Option<stop::Stop>,
+    /// When it was pressed: it stays away while translation stops (a second or two), unless that does not come.
+    stopped: Option<Instant>,
+    /// The first-person video its capsule last said shows, and when ([`REC_BEAT`]).
+    rec_beat: Option<(u64, Instant)>,
     /// The window's offer to close the band last told the service it shows (`None`: it said it shows none).
     rest_said: Option<u64>,
     /// When the world notice was last said to be held back behind a menu (once a second at most).
     notice_held: Option<Instant>,
     /// When the service last heard that a laser is on the world notice (batch 1201 B: its time starts again).
     notice_pointed: Option<Instant>,
+    /// The card of a 3D picture just taken: the picture whose first time's question is up on it; when the service last heard
+    /// that a laser is on it (batch 1201 B round 2).
+    capture_asking: Option<u64>,
+    capture_pointed: Option<Instant>,
+    /// The picture whose card was up last turn: a card comes up only for a picture whose sharing is undecided, and once up it stays
+    /// while a share pressed on it goes ([`crate::overlay::offer_card::wanted`]).
+    capture_up: Option<u64>,
     /// The world notice whose "Take a 3D picture" a trigger pulled: it acts when let go on it ([`notice_release`]).
     notice_down: Option<u64>,
     /// When the friend alert was last said to be held back behind a menu (once a second at most).
     watch_held: Option<Instant>,
+    /// Held/pointed tracking for group photo and want-to-play cards (batch 1211).
+    group_photo_held: Option<Instant>,
+    group_photo_pointed: Option<Instant>,
+    want_to_play_held: Option<Instant>,
+    want_to_play_pointed: Option<Instant>,
     lasers: laser::Lasers,
     input: Interaction,
     mouse: MouseSurfaces,
@@ -231,11 +274,21 @@ impl Floating {
             watch: Watch::new(overlay, key)?,
             strip: strip::Strip::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
             prompt: prompt::Prompt::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
+            stop: stop::Stop::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
+            stopped: None,
+            rec_beat: None,
             rest_said: None,
             notice_held: None,
             notice_pointed: None,
+            capture_asking: None,
+            capture_pointed: None,
+            capture_up: None,
             notice_down: None,
             watch_held: None,
+            group_photo_held: None,
+            group_photo_pointed: None,
+            want_to_play_held: None,
+            want_to_play_pointed: None,
             lasers: laser::Lasers::new(overlay, key)?,
             input: Interaction::default(),
             mouse: MouseSurfaces::default(),
@@ -253,6 +306,9 @@ impl Floating {
         }
         if let Some(prompt) = &self.prompt {
             prompt.destroy(overlay);
+        }
+        if let Some(stop) = &self.stop {
+            stop.destroy(overlay);
         }
         self.lasers.destroy(overlay);
     }
@@ -297,10 +353,38 @@ impl Floating {
         let rest = cx.snap.window_rest.offer.filter(|o| offer.is_none() && share_offer.is_none() && pick.is_none() && gun.is_none() && self.prompt.is_some() && cx.snap.window_rest.kept != Some(o.id));
         // The band's ids: a wake offer's, a share offer's, a picker's, the gun's card, or a rest offer's, each kind with its top bit (all count from 1).
         let band = BandOffer::first(offer.map(|o| o.id), share_offer.as_ref().map(|o| o.id), pick.map(|p| p.id), rest.map(|o| o.id), None).or(gun.as_ref().map(|c| BandOffer::Gun(crate::avatar_gun_ui::shown_id(c)))).map(BandOffer::id);
+        let in_the_way = cx.menu_open || !cx.menu.is_empty() || cx.dashboard;
+        // Or, the band free, the card of a 3D picture just taken, with its shares (batch 1201 B round 2), where VRChat's camera
+        // does not have them: never over a menu, our panel or SteamVR's dashboard (it waits: its time is minutes).
+        let capture = crate::overlay::offer_card::wanted(cx.snap, self.capture_asking, self.capture_up).filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
+        if capture.is_none() {
+            self.capture_asking = None;
+        }
+        self.capture_up = capture.as_ref().map(|c| c.offer.id);
+        let band = band.or(capture.as_ref().map(|c| capture_band_id(c.offer.id)));
+        // Or, the band free, a group photo announcement (batch 1211): larger card at bottom center; held behind a menu.
+        let group_photo = cx.snap.social_notice.group_photo.clone().filter(|c| c.up(crate::controller::unix_ms()) && band.is_none() && self.prompt.is_some());
+        if let Some(c) = group_photo.as_ref().filter(|_| in_the_way) {
+            if self.group_photo_held.is_none_or(|at| now.duration_since(at).as_secs_f32() >= 1.0) {
+                self.group_photo_held = Some(now);
+                cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::HeldGroupPhoto { id: c.id });
+            }
+        }
+        let group_photo = group_photo.filter(|_| !in_the_way);
+        let band = band.or(group_photo.as_ref().map(|c| BandOffer::GroupPhoto(c.id).id()));
+        // Or, the band free, a "Want to play with you" card (batch 1211): bottom center of view; held behind a menu.
+        let want_to_play = cx.snap.social_notice.want_to_play.clone().filter(|c| c.up(crate::controller::unix_ms()) && band.is_none() && self.prompt.is_some());
+        if let Some(c) = want_to_play.as_ref().filter(|_| in_the_way) {
+            if self.want_to_play_held.is_none_or(|at| now.duration_since(at).as_secs_f32() >= 1.0) {
+                self.want_to_play_held = Some(now);
+                cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::HeldWantToPlay { id: c.id });
+            }
+        }
+        let want_to_play = want_to_play.filter(|_| !in_the_way);
+        let band = band.or(want_to_play.as_ref().map(|c| BandOffer::WantToPlay(c.id).id()));
         // Or, the band still free, "No 3D picture of this world yet" (REQUEST13), never over a menu, our panel or SteamVR's
         // dashboard: held back while one is up (its time waits, a little).
         let notice = cx.snap.explorer.notice.clone().filter(|n| n.up(crate::controller::explorer::now_ms()) && band.is_none() && self.prompt.is_some());
-        let in_the_way = cx.menu_open || !cx.menu.is_empty() || cx.dashboard;
         if let Some(n) = notice.as_ref().filter(|_| in_the_way) {
             if self.notice_held.is_none_or(|at| now.duration_since(at).as_secs_f32() >= 1.0) {
                 self.notice_held = Some(now);
@@ -320,7 +404,13 @@ impl Floating {
         let alert = alert.filter(|_| !in_the_way);
         let band = band.or(alert.as_ref().map(|a| BandOffer::Watch(a.id).id()));
         // The band at the size of what it shows: the world notice is taller; every other face is "Talk with N4N0?"'s size.
-        if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
+        if let (Some(p), Some(_)) = (self.prompt.as_mut(), capture.as_ref()) {
+            p.fit(cx.overlay, prompt::Face::Capture);
+        } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), group_photo.as_ref()) {
+            p.fit(cx.overlay, prompt::Face::GroupPhoto);
+        } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), want_to_play.as_ref()) {
+            p.fit(cx.overlay, prompt::Face::WantToPlay);
+        } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             p.fit(cx.overlay, prompt::Face::World { earns_one: n.earns == Some(1.0), on: None, tall: n.switch.is_some() });
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), gun.as_ref()) {
             p.fit(cx.overlay, prompt::Face::Gun { ask: c.kind == crate::controller::avatar_gun::CardKind::Ask, tall: c.hinted() });
@@ -329,7 +419,18 @@ impl Floating {
         } else if let Some(p) = self.prompt.as_mut().filter(|_| band.is_some()) {
             p.fit(cx.overlay, prompt::Face::Talk);
         }
-        if !settings.watch && !strip_on && band.is_none() && cx.menu.is_empty() {
+        // "Stop translating": while translation reads an uncovered view and is not already being stopped by it.
+        if !cx.translating || self.stopped.is_some_and(|at| now.duration_since(at) > STOPPING) {
+            self.stopped = None;
+        }
+        // A first-person video recording in the headset (batch 1214) is said by the same capsule, its time and Stop, whatever
+        // is up (a recording nothing shows does not go on): translation's Stop waits until it ends.
+        let recording = recording_shown(&cx.snap.video_rec);
+        let stop_on = (recording.is_some() || stop_shown(cx.translating, cx.menu_open, cx.dashboard, !cx.menu.is_empty(), self.stopped.is_some())) && self.stop.is_some();
+        if let Some(s) = self.stop.as_mut() {
+            s.set_face(recording.map_or(stop::Face::Translating, |(_, seconds)| stop::Face::Recording { seconds }));
+        }
+        if !settings.watch && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on {
             if !self.resting {
                 self.rest(cx.overlay, cx.presenter, cx.backend);
             }
@@ -362,6 +463,7 @@ impl Floating {
         let strip = self.strip.as_mut().and_then(|s| s.place(cx.overlay, strip_at, head.as_ref()));
         // Before the eyes, unless SteamVR's dashboard has the controllers.
         let prompt = self.prompt.as_mut().and_then(|p| p.place(cx.overlay, band.filter(|_| !cx.dashboard), head.as_ref()));
+        let stop = self.stop.as_mut().and_then(|s| s.place(cx.overlay, stop_on, head.as_ref(), dt, live));
         // The window counts down only while the band is before the eyes showing its offer: said each time that changes,
         // both ways (hidden by SteamVR's dashboard, replaced by "Talk with N4N0?", gone), never once for good (SWEEP-7).
         let showing = rest.filter(|o| self.prompt.as_ref().is_some_and(|p| p.showing(BandOffer::Rest(o.id).id()))).map(|o| o.id);
@@ -370,8 +472,8 @@ impl Floating {
         }
 
         // Who points at what.
-        self.reachable = watch.is_some() || strip.is_some() || prompt.is_some() || self.input.holding().is_some();
-        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || strip.is_some() || prompt.is_some() || !cx.menu.is_empty());
+        self.reachable = watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || self.input.holding().is_some();
+        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || !cx.menu.is_empty());
         let outcome = match head.filter(|_| pointing) {
             Some(head) => {
                 let lasers = cx.actions.lasers(cx.steamvr, seconds);
@@ -391,6 +493,7 @@ impl Floating {
                     watch: watch.map(|q| (watch_hand, q)),
                     strip: strip.map(|q| (watch_hand, q)),
                     prompt,
+                    stop,
                 };
                 let mut outcome = self.input.step(&head, hands, &targets);
                 withhold(&mut outcome, Current {
@@ -399,6 +502,7 @@ impl Floating {
                     watch: self.watch.current(),
                     strip: self.strip.as_ref().is_none_or(|s| s.current()),
                     prompt: self.prompt.as_ref().is_none_or(|p| p.current()),
+                    stop: self.stop.as_ref().is_none_or(|s| s.current()),
                 });
                 self.lasers_for(cx.overlay, cx.presenter, &outcome, &hands, &devices, &head, &targets);
                 outcome
@@ -421,6 +525,20 @@ impl Floating {
         if outcome.watch_press {
             clicked = true;
             turn.toggle_menu = true;
+        }
+        // The recording's Stop: the video ends and is saved.
+        if outcome.stop_press && recording.is_some() {
+            clicked = true;
+            cx.backend.stop_video();
+        }
+        // "Stop translating": translation off; it goes at once.
+        if outcome.stop_press && recording.is_none() {
+            clicked = true;
+            turn.stop_translating = true;
+            self.stopped = Some(now);
+            if let Some(s) = self.stop.as_mut() {
+                s.place(cx.overlay, false, None, 0.0, live);
+            }
         }
         // The mismatch strip: a report, nothing else.
         if let Some(kind) = outcome.strip_press.and_then(|uv| strip::row_at(uv[1])) {
@@ -488,6 +606,86 @@ impl Floating {
             }
         }
         clicked |= outcome.prompt_press && shown.is_some();
+        // The card of a 3D picture just taken: its shares, its question, its cross, on the release on them; a laser on it keeps it.
+        if let Some(c) = capture.as_ref() {
+            let on = outcome.prompt_hover && self.prompt.as_ref().is_some_and(|p| p.showing(capture_band_id(c.offer.id)));
+            if crate::world_notice::pointed_due(&mut self.capture_pointed, on, now) {
+                cx.backend.explorer(crate::controller::explorer::Command::OfferPointed { offer: c.offer.id });
+            }
+            if let Some(part) = outcome.prompt_release.and_then(|uv| crate::overlay::offer_card::part_at_uv(c, uv)) {
+                clicked = true;
+                match crate::overlay::offer_card::press(c, part) {
+                    Some(crate::overlay::offer_card::Press::Explorer(command)) => {
+                        if matches!(command, crate::controller::explorer::Command::OfferDismiss { .. }) {
+                            if let Some(p) = self.prompt.as_mut() {
+                                p.pressed(cx.overlay, capture_band_id(c.offer.id));
+                            }
+                        }
+                        self.capture_asking = None;
+                        cx.backend.explorer(command);
+                    }
+                    Some(crate::overlay::offer_card::Press::Ask(on)) => self.capture_asking = on.then_some(c.offer.id),
+                    Some(crate::overlay::offer_card::Press::Friends(key)) => turn.share_friends = Some(key),
+                    None => {}
+                }
+            }
+        } else {
+            self.capture_pointed = None;
+        }
+        // Group photo announcement card: "Invite me" or dismiss on trigger release; pointed keeps it open.
+        if let Some(c) = group_photo.as_ref() {
+            let on = outcome.prompt_hover && self.prompt.as_ref().is_some_and(|p| p.showing(BandOffer::GroupPhoto(c.id).id()));
+            if crate::world_notice::pointed_due(&mut self.group_photo_pointed, on, now) {
+                cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::PointedGroupPhoto { id: c.id });
+            }
+            if let Some(part) = outcome.prompt_release.and_then(|uv| crate::social_notice_ui::group_part_at_uv(c, uv)) {
+                clicked = true;
+                match part {
+                    crate::social_notice_ui::Part::Primary => {
+                        cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::GroupPhotoInviteMe { id: c.id });
+                    }
+                    crate::social_notice_ui::Part::Close => {
+                        cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::DismissGroupPhoto { id: c.id });
+                        if let Some(p) = self.prompt.as_mut() {
+                            p.pressed(cx.overlay, BandOffer::GroupPhoto(c.id).id());
+                        }
+                    }
+                }
+            }
+        } else {
+            self.group_photo_pointed = None;
+        }
+        // "Want to play with you" card: Invite (in-world) or Open in Social, or dismiss on trigger release.
+        if let Some(c) = want_to_play.as_ref() {
+            let on = outcome.prompt_hover && self.prompt.as_ref().is_some_and(|p| p.showing(BandOffer::WantToPlay(c.id).id()));
+            if crate::world_notice::pointed_due(&mut self.want_to_play_pointed, on, now) {
+                cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::PointedWantToPlay { id: c.id });
+            }
+            if let Some(part) = outcome.prompt_release.and_then(|uv| crate::social_notice_ui::play_part_at_uv(c, uv)) {
+                clicked = true;
+                match part {
+                    crate::social_notice_ui::Part::Primary => {
+                        if c.can_invite {
+                            cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::WantToPlayAct { id: c.id });
+                        } else {
+                            turn.open_social = Some(c.from_id.clone());
+                            cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::DismissWantToPlay { id: c.id });
+                            if let Some(p) = self.prompt.as_mut() {
+                                p.pressed(cx.overlay, BandOffer::WantToPlay(c.id).id());
+                            }
+                        }
+                    }
+                    crate::social_notice_ui::Part::Close => {
+                        cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::DismissWantToPlay { id: c.id });
+                        if let Some(p) = self.prompt.as_mut() {
+                            p.pressed(cx.overlay, BandOffer::WantToPlay(c.id).id());
+                        }
+                    }
+                }
+            }
+        } else {
+            self.want_to_play_pointed = None;
+        }
         // A friend alert: its cross, on the release.
         if let (Some(a), Some(uv)) = (alert.as_ref(), outcome.prompt_release) {
             if let Some(command) = crate::friend_watch_ui::command(a, uv) {
@@ -507,6 +705,16 @@ impl Floating {
             }
         }
         self.watch.paint(cx.overlay, cx.presenter, outcome.watch_hover, cx.menu_open);
+        if let Some(s) = self.stop.as_mut() {
+            s.paint(cx.overlay, cx.presenter, outcome.stop_hover);
+        }
+        // The recording goes on while its capsule shows: said to the service a few times a second (`video_indicator`).
+        if let Some((session, _)) = recording.filter(|_| self.stop.as_ref().is_some_and(|s| s.showing() && s.current())) {
+            if self.rec_beat.is_none_or(|(at_session, at)| at_session != session || now.duration_since(at) >= REC_BEAT) {
+                self.rec_beat = Some((session, now));
+                cx.backend.video_indicator(session, orbiters_core::clock::now_ns());
+            }
+        }
         if let Some(s) = self.strip.as_mut() {
             s.paint(cx.overlay, cx.presenter, outcome.strip_hover.and_then(|uv| strip::row_at(uv[1])), now);
         }
@@ -530,6 +738,23 @@ impl Floating {
             p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::avatar_gun_ui::paint_vr(painter, c, hover, left));
         } else if let (Some(p), Some(o)) = (self.prompt.as_mut(), rest) {
             p.paint(cx.overlay, cx.presenter, prompt::Face::KeepOpen { seconds: o.seconds(now_ms) }, outcome.prompt_hover, o.left(now_ms));
+        } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), capture.as_ref()) {
+            let hover = outcome.prompt_at.and_then(|uv| crate::overlay::offer_card::part_at_uv(c, uv));
+            let look = prompt::look_of((crate::overlay::offer_card::look(c), hover, orbiters_i18n::language()));
+            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::overlay::offer_card::paint(painter, egui::Pos2::ZERO, crate::overlay::offer_card::VR_S, crate::world_notice::GROUND, c, hover));
+            p.fade(cx.overlay, 1.0);
+        } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), group_photo.as_ref()) {
+            crate::social_notice_ui::prime_art(&c.group_icon, None, cx.backend, cx.snap);
+            let hover = outcome.prompt_at.and_then(|uv| crate::social_notice_ui::group_part_at_uv(c, uv));
+            let look = prompt::look_of((prompt::group_look(c), hover, orbiters_i18n::language()));
+            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::social_notice_ui::paint_group_photo_vr(painter, c, hover));
+            p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
+        } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), want_to_play.as_ref()) {
+            crate::social_notice_ui::prime_art(&c.from_icon, Some(&c.from_id), cx.backend, cx.snap);
+            let hover = outcome.prompt_at.and_then(|uv| crate::social_notice_ui::play_part_at_uv(c, uv));
+            let look = prompt::look_of((prompt::play_look(c), hover, orbiters_i18n::language()));
+            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::social_notice_ui::paint_want_to_play_vr(painter, c, hover));
+            p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             // No line of time on it: its picture changes only with the laser; it fades out at SteamVR's alpha.
             let tall = n.switch.is_some();
@@ -564,6 +789,7 @@ impl Floating {
                     Target::Watch => targets.watch?.1.transform,
                     Target::Strip => targets.strip?.1.transform,
                     Target::Prompt => targets.prompt?.transform,
+                    Target::Stop => targets.stop?.transform,
                 };
                 Some(laser::Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(head), end: hit.point, surface, pressed: h.trigger })
             });
@@ -585,6 +811,9 @@ impl Floating {
         }
         if let Some(p) = self.prompt.as_mut() {
             p.place(overlay, None, None);
+        }
+        if let Some(s) = self.stop.as_mut() {
+            s.place(overlay, false, None, 0.0, false);
         }
         for hand in 0..2 {
             self.lasers.update(overlay, presenter, hand, None);
@@ -628,6 +857,7 @@ struct Current {
     watch: bool,
     strip: bool,
     prompt: bool,
+    stop: bool,
 }
 
 /// Takes out of a turn's outcome the pointing and pressing on a piece whose picture SteamVR has not taken yet (verify2: its
@@ -651,6 +881,30 @@ fn withhold(outcome: &mut Outcome, current: Current) {
         outcome.prompt_at = None;
         outcome.prompt_release = None;
     }
+    if !current.stop {
+        outcome.stop_hover = false;
+        outcome.stop_press = false;
+    }
+}
+
+/// How long "Stop translating" stays away after its press while translation is still said to run (its reader ends within a
+/// second or two); past it, if translation still runs (the switch was turned on again at once), it shows again.
+const STOPPING: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether "Stop translating" shows: translation reads an uncovered view (`translating`), N4N0's menu is not open (in the
+/// play space or on the avatar's screen), SteamVR's dashboard is not up, no menu of N4N0's hangs in the play space, and it
+/// was not just pressed.
+/// How often the service hears that a first-person video's capsule shows: well inside its 1.5 s (`RecordingControl::visible`).
+const REC_BEAT: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// A first-person video recording in the headset, to say at the top of the view: its session and seconds (batch 1214).
+pub fn recording_shown(video: &crate::state::VideoRecStatus) -> Option<(u64, u64)> {
+    (video.first_person && video.from_vr && matches!(video.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording))
+        .then_some((video.session, video.seconds))
+}
+
+pub fn stop_shown(translating: bool, menu_open: bool, dashboard: bool, menu_shown: bool, just_pressed: bool) -> bool {
+    translating && !menu_open && !dashboard && !menu_shown && !just_pressed
 }
 
 #[cfg(test)]
@@ -672,9 +926,11 @@ mod tests {
             prompt_press: true,
             prompt_at: Some([0.5, 0.5]),
             prompt_release: Some([0.5, 0.5]),
+            stop_hover: true,
+            stop_press: true,
             ..Default::default()
         };
-        let every = Current { bar: true, watch: true, strip: true, prompt: true };
+        let every = Current { bar: true, watch: true, strip: true, prompt: true, stop: true };
         let mut kept = all;
         withhold(&mut kept, every);
         assert_eq!(kept, all, "all current: nothing withheld");
@@ -690,6 +946,46 @@ mod tests {
         let mut o = all;
         withhold(&mut o, Current { prompt: false, ..every });
         assert!(!o.prompt_hover && !o.prompt_press && o.prompt_at.is_none() && o.prompt_release.is_none() && o.strip_press.is_some());
+        let mut o = all;
+        withhold(&mut o, Current { stop: false, ..every });
+        assert!(!o.stop_hover && !o.stop_press && o.prompt_press);
+    }
+
+    /// Batch 1213: "Stop translating" shows only while translation reads an uncovered view, never with a menu of N4N0's
+    /// open or hanging in the play space, SteamVR's dashboard up, or just after its own press.
+    /// Batch 1214: a first-person video recording in the headset is said at the top of the view (its time and Stop) while it starts
+    /// and records, whatever menu is up; not a video of VRChat's camera (its tile says that), not one shown on the desktop.
+    #[test]
+    fn a_first_person_video_in_the_headset_is_said_by_the_capsule() {
+        use crate::state::{VideoRecState, VideoRecStatus};
+        let fpv = |state| VideoRecStatus { session: 9, seconds: 4, first_person: true, from_vr: true, state, ..Default::default() };
+        assert_eq!(recording_shown(&fpv(VideoRecState::Starting)), Some((9, 4)));
+        assert_eq!(recording_shown(&fpv(VideoRecState::Recording)), Some((9, 4)));
+        assert_eq!(recording_shown(&fpv(VideoRecState::Stopping)), None, "saving: nothing more to stop");
+        assert_eq!(recording_shown(&fpv(VideoRecState::Idle)), None);
+        assert_eq!(recording_shown(&VideoRecStatus { first_person: false, ..fpv(VideoRecState::Recording) }), None, "VRChat's camera's video: its tile");
+        assert_eq!(recording_shown(&VideoRecStatus { from_vr: false, ..fpv(VideoRecState::Recording) }), None, "on a screen: the badge");
+        // Its face paints in every language without a panic (the words fitted to the capsule).
+        for lang in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(lang, || {
+                let ctx = egui::Context::default();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let p = ui.painter();
+                    stop::paint_face(p, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(440.0, 96.0)), false, stop::Face::Recording { seconds: 3725 });
+                });
+                out.textures_delta.clear();
+            });
+        }
+    }
+
+    #[test]
+    fn stop_translating_shows_only_while_translating_with_no_menu_up() {
+        assert!(stop_shown(true, false, false, false, false));
+        assert!(!stop_shown(false, false, false, false, false), "translation off");
+        assert!(!stop_shown(true, true, false, false, false), "N4N0's menu open");
+        assert!(!stop_shown(true, false, true, false, false), "SteamVR's dashboard");
+        assert!(!stop_shown(true, false, false, true, false), "a menu of N4N0's in the play space");
+        assert!(!stop_shown(true, false, false, false, true), "just pressed");
     }
 
     /// Every kind of offer on the band in turn (night4/window and explorer-app together): one at a time in the band's

@@ -67,6 +67,8 @@ pub struct Here {
     /// On a Mac only a build signed by its team has it ([`crate::keystore::devices_here`] asks): an ad-hoc build is never given
     /// a key in a plain file (DESIGN-V2 §7).
     pub devices: bool,
+    /// Quick video recording to `.mp4` (Windows Media Foundation hardware H.264/AAC).
+    pub video_recording: bool,
 }
 
 impl Here {
@@ -97,6 +99,7 @@ impl Here {
         bridge: true,
         system_notifications: true,
         devices: true,
+        video_recording: true,
     };
 
     pub const MAC: Self = Self {
@@ -127,6 +130,7 @@ impl Here {
         system_notifications: true, // Notification Center (batch 1201 C)
         // The login keychain, for a build signed by its team only (keystore::devices_here).
         devices: true,
+        video_recording: false,
     };
 
     /// VRChat runs here, under Proton ([`crate::proton`]); what talks with it over OSC and reads its log and files works.
@@ -158,6 +162,7 @@ impl Here {
         bridge: false,           // after its move
         system_notifications: true, // notify-send where installed, else the window's (batch 1201 C)
         devices: true,               // the Secret Service, or a 0600 key file (keystore)
+        video_recording: false,
     };
 
     /// Whether panels can show around VRChat's menus: in the headset, or over its window.

@@ -122,6 +122,8 @@ pub struct World<'a> {
 
 #[derive(Default)]
 pub struct Smoothing {
+    /// An installed update is waiting for the current vrserver to release the earlier driver.
+    pub previous_loaded: bool,
     #[cfg(windows)]
     control: Option<orbiters_smooth::Control>,
     /// The driver registered for SteamVR in this run (or why it could not be), and when that was tried.
@@ -160,8 +162,11 @@ fn strengths(kinds: &[DeviceKind], ms: [u16; 3]) -> [f32; MAX_DEVICES] {
 
 /// What the overlay says of Fast walk, with what the service can tell of why SteamVR did not load the driver: whether a
 /// restart would be enough, or the add-on must be turned on first.
-pub fn walk_path_said(path: crate::state::WalkPath) -> crate::state::WalkPath {
+pub fn walk_path_said(path: crate::state::WalkPath, previous_loaded: bool) -> crate::state::WalkPath {
     use crate::state::{WalkPath, WhyPlaySpace};
+    if previous_loaded && path == WalkPath::PlaySpace(WhyPlaySpace::NotRunning) {
+        return WalkPath::PlaySpace(WhyPlaySpace::OldDriver);
+    }
     #[cfg(windows)]
     if path == WalkPath::PlaySpace(WhyPlaySpace::NotRunning) {
         match orbiters_smooth::Installation::for_user().map(|i| i.add_on_state()) {
@@ -267,10 +272,16 @@ impl Smoothing {
         if current.enabled != enabled {
             control.set_enabled(enabled);
         }
+        let heartbeat = control.driver_heartbeat();
+        self.previous_loaded = heartbeat.is_none() && w.steamvr
+            && self.installed.as_ref().is_some_and(|(r, _)| r.is_ok())
+            && w.steamvr_pid.is_some_and(orbiters_smooth::Control::previous_driver_running);
+        if self.previous_loaded {
+            return tr("The updated tracking driver is installed. Restart SteamVR to use it.").into();
+        }
         if !enabled {
             return tr("Off: SteamVR tracks every device as it is").into();
         }
-        let heartbeat = control.driver_heartbeat();
         if let (Some((Err(e), _)), None) = (&self.installed, &heartbeat) {
             return tr!("The driver could not be installed: {error}", error = e);
         }

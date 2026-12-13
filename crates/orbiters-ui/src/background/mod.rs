@@ -112,7 +112,10 @@ impl Backdrop {
             // Its contrast pushes the brighter colours up.
             Scene::Grainient => brightest(&[lit(a, 0.15), lit(b, 0.15), lit(c, 0.15)]),
             Scene::WindowLight => lit(b, 0.2),
-            Scene::GradientWaves | Scene::PatternWaves => brightest(&[a, b, c]),
+            Scene::GradientWaves => brightest(&[a, b, c]),
+            // Its dots' cores come out a shade over their colour where they overlap at a crest: measured in the app's Home at Orbiters N4N0's look (green, batch
+            // 1208), (7, 55, 31) behind the small grey captions near the window's top, which read 4.48:1 lightened for the colour alone (4.66:1 now).
+            Scene::PatternWaves => lit(brightest(&[a, b, c]), 0.1),
         }
     }
 

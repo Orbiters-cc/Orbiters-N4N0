@@ -6,15 +6,19 @@ mod beta_feedback;
 mod booster_card;
 mod launch_card;
 mod translate_card;
+mod live_chart;
 pub mod capture;
 pub mod community;
 pub mod community_talk;
 pub mod editor;
 pub mod event_sources;
+pub mod event_create;
+pub mod event_preview;
 pub mod events;
 pub mod experimental;
 pub mod form;
 pub mod friend_alerts;
+pub mod copy_menu;
 pub mod friend_menu;
 pub mod groups;
 pub mod header;
@@ -26,6 +30,8 @@ pub mod mic;
 pub mod mic_grid;
 pub mod n4n0;
 pub mod social;
+pub mod social_composer;
+pub mod message_actions;
 mod perf_card;
 pub mod network;
 pub mod projects;
@@ -39,6 +45,7 @@ pub mod sharing;
 pub mod requests;
 pub mod settings;
 mod settings_n4n0;
+pub mod settings_sounds;
 mod settings_devices;
 mod settings_device_pictures;
 pub mod settings_registry;
@@ -47,21 +54,26 @@ pub mod splat_worker;
 pub mod splats;
 pub mod states;
 pub mod storage;
+pub mod uninstall_offer;
 pub mod usage_notice;
 pub mod diagnostics_notice;
+pub mod video_viewer;
 pub mod videos;
 pub mod vrchat_cache_card;
+pub mod db_import_card;
+pub mod vrchat_link_card;
+pub mod sign_in_words;
+pub mod vrchat_status;
 pub mod vr_audio;
 pub mod watch;
+pub mod world_vrc_search;
 pub mod worlds;
 
-use orbiters_core::locks::*;
 pub use watch::Watch;
 
 use crate::backend::Ctl;
 use crate::state::Snapshot;
 use egui::{pos2, vec2, Align2, Id, Layout, Rect, Sense, Shape, Ui, UiBuilder};
-use orbiters_i18n::{tr, tr_ctx};
 use orbiters_ui::blur;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{toast, widgets};
@@ -81,6 +93,36 @@ pub enum Page {
     /// The videos the worlds played, and the bookmark lists.
     Videos,
     Settings,
+}
+
+/// How the page shows this frame: it comes in from the right and fades up (`crate::app`'s page transition). What stays put
+/// across a switch (the friends column between Home and Social, [`launcher::steady_column`]) takes it back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageMotion {
+    pub shift: egui::Vec2,
+    pub opacity: f32,
+    /// The opacity of what the page is drawn in, before its own fade (what stays put is drawn at it).
+    pub base: f32,
+}
+
+impl Default for PageMotion {
+    fn default() -> Self {
+        PageMotion { shift: egui::Vec2::ZERO, opacity: 1.0, base: 1.0 }
+    }
+}
+
+fn page_motion_id() -> egui::Id {
+    egui::Id::unique("orbiters-page-motion")
+}
+
+/// The window says how the page shows this frame.
+pub fn set_page_motion(ctx: &egui::Context, motion: PageMotion) {
+    ctx.data_mut(|d| d.insert_temp(page_motion_id(), motion));
+}
+
+/// How the page shows this frame (at rest when nothing said).
+pub fn page_motion(ctx: &egui::Context) -> PageMotion {
+    ctx.data(|d| d.get_temp(page_motion_id())).unwrap_or_default()
 }
 
 /// What a page gets each frame.
@@ -442,18 +484,26 @@ pub fn entering(ui: &Ui, cx: &Cx, index: usize, rect: Rect) -> (Rect, f32) {
     (rect.translate(vec2(0.0, dy)), alpha)
 }
 
-/// Page heading: caption, title, and a sub line; returns the space to its right for actions.
-pub fn heading(ui: &Ui, rect: Rect, caption: &str, title: &str, sub: Option<&str>) {
-    heading_in(ui, rect, caption, title, sub, rect.width() * 0.6);
+/// Height of the window's title bar, above every page (what a page's modal leaves uncovered).
+pub(crate) const TITLE_H: f32 = 40.0;
+
+/// Height of a page heading with a title and subtitle ([`heading`]).
+pub const HEADING_H: f32 = 56.0;
+/// Height of a page heading with a title alone.
+pub const HEADING_SOLO_H: f32 = 44.0;
+
+/// Page heading: title and an optional sub line; returns the space to its right for actions.
+pub fn heading(ui: &Ui, rect: Rect, title: &str, sub: Option<&str>) {
+    heading_in(ui, rect, title, sub, rect.width() * 0.6);
 }
 
 /// [`heading`] whose line under the title stops at `room` points (what stands on the head's right leaves it).
-pub fn heading_in(ui: &Ui, rect: Rect, caption: &str, title: &str, sub: Option<&str>, room: f32) {
+pub fn heading_in(ui: &Ui, rect: Rect, title: &str, sub: Option<&str>, room: f32) {
     let p = ui.painter();
-    widgets::text(p, pos2(rect.left(), rect.top() + 7.0), Align2::LEFT_CENTER, &Txt::caps(caption));
-    widgets::text(p, pos2(rect.left(), rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
+    let title_y = if sub.is_some() { rect.top() + 18.0 } else { rect.center().y };
+    widgets::text(p, pos2(rect.left(), title_y), Align2::LEFT_CENTER, &Txt::new(title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
     if let Some(sub) = sub {
-        widgets::text_truncated(p, pos2(rect.left(), rect.top() + 62.0), Align2::LEFT_CENTER, &Txt::new(sub, 13.0).color(theme::fg_3()), room);
+        widgets::text_truncated(p, pos2(rect.left(), rect.top() + 46.0), Align2::LEFT_CENTER, &Txt::new(sub, 13.0).color(theme::fg_3()), room);
     }
 }
 
@@ -570,83 +620,11 @@ pub fn section_up_to(ui: &mut Ui, cx: &Cx, max_width: f32, index: usize, glyph: 
 /// Inner margins of every page.
 pub const PAD_X: f32 = 32.0;
 
-/// An ISO 8601 UTC time ("2026-10-20T01:55:12Z") in local time: "20 Oct 2026, 01:55". Each language puts the day, month and year in its
-/// own order, but the date and the time always stay apart by ", " (the pages of the gallery and community split them there to show the time alone).
-pub fn local_time(iso: &str) -> String {
-    use time::format_description::well_known::Rfc3339;
-    let Ok(t) = time::OffsetDateTime::parse(iso, &Rfc3339) else { return iso.to_string() };
-    date_time(localized(t))
-}
+pub use crate::words::{local_clock, local_span, local_time, local_time_unix, offset};
 
-fn date_time(t: time::OffsetDateTime) -> String {
-    // The whole date is one text, so each language puts day, month and year in its own order (Japanese: 2026年10月20日, 01:55).
-    let month = match t.month() as u8 {
-        1 => tr_ctx("month", "Jan"),
-        2 => tr_ctx("month", "Feb"),
-        3 => tr_ctx("month", "Mar"),
-        4 => tr_ctx("month", "Apr"),
-        5 => tr_ctx("month", "May"),
-        6 => tr_ctx("month", "Jun"),
-        7 => tr_ctx("month", "Jul"),
-        8 => tr_ctx("month", "Aug"),
-        9 => tr_ctx("month", "Sep"),
-        10 => tr_ctx("month", "Oct"),
-        11 => tr_ctx("month", "Nov"),
-        _ => tr_ctx("month", "Dec"),
-    };
-    tr!("{day} {month} {year}, {time}", day = t.day(), month = month, year = t.year(), time = clock_text(t))
-}
-
-fn clock_text(t: time::OffsetDateTime) -> String {
-    format!("{:02}:{:02}", t.hour(), t.minute())
-}
-
-/// This computer's offset from UTC (asked again once a minute: summer time).
-pub(crate) fn offset() -> time::UtcOffset {
-    local_offset().unwrap_or(time::UtcOffset::UTC)
-}
-
-fn localized(t: time::OffsetDateTime) -> time::OffsetDateTime {
-    local_offset().map_or(t, |offset| t.to_offset(offset))
-}
-
-fn local_offset() -> Option<time::UtcOffset> {
-    static KEPT: std::sync::Mutex<Option<(std::time::Instant, Option<time::UtcOffset>)>> = std::sync::Mutex::new(None);
-    let mut kept = KEPT.locked();
-    match *kept {
-        Some((at, offset)) if at.elapsed().as_secs() < 60 => offset,
-        _ => {
-            let offset = time::UtcOffset::current_local_offset().ok();
-            *kept = Some((std::time::Instant::now(), offset));
-            offset
-        }
-    }
-}
-
-fn unix_date(secs: u64) -> Option<time::OffsetDateTime> {
-    let t = time::OffsetDateTime::from_unix_timestamp(secs as i64).ok()?;
-    // Keep the range previously accepted by the RFC 3339 formatter.
-    (0..=9999).contains(&t.year()).then_some(t)
-}
-
-/// The time of day alone of Unix seconds, in local time: "21:30", as [`local_time`] ends.
-pub fn local_clock(secs: u64) -> String {
-    unix_date(secs).map(localized).map(clock_text).unwrap_or_default()
-}
-
-/// From one moment to a later one (Unix seconds), in local time: "28 Oct 2026, 21:30 – 22:30" on one day, both dates
-/// otherwise, one moment alone as [`local_time`].
-pub fn local_span(from: u64, to: u64) -> String {
-    if from == to {
-        return local_time_unix(from);
-    }
-    let start = unix_date(from).map(localized);
-    let end = unix_date(to).map(localized);
-    let end_text = match (start, end) {
-        (Some(start), Some(end)) if start.date() == end.date() => clock_text(end),
-        _ => end.map(date_time).unwrap_or_default(),
-    };
-    format!("{} – {end_text}", start.map(date_time).unwrap_or_default())
+/// `t` on this computer's clocks with its own date's offset (summer or winter time as it is that day, not today's).
+pub fn zoned(t: time::OffsetDateTime) -> time::OffsetDateTime {
+    orbiters_core::event_form::local(&orbiters_core::event_form::SystemZone, t)
 }
 
 /// "5 min ago" for the moment `epoch` at `now` (Unix seconds; `orbiters_ui::format::relative_time`), and a frame asked
@@ -714,11 +692,6 @@ fn local_day_in(now: u64, offset_at: &dyn Fn(i64) -> i64) -> (i64, u64) {
         changed
     };
     (local.div_euclid(86_400), (until - now).max(1) as u64)
-}
-
-/// Unix seconds in local time, as [`local_time`].
-pub fn local_time_unix(secs: u64) -> String {
-    unix_date(secs).map(localized).map(date_time).unwrap_or_default()
 }
 
 /// What a page costs while nothing happens, for the pages' tests.
@@ -1057,5 +1030,67 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// Collects every painted text string and its top Y from an egui frame's shapes.
+    fn painted_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, f32)> {
+        let mut out = Vec::new();
+        fn visit(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.pos.y)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| visit(s, out)),
+                _ => {}
+            }
+        }
+        for cs in shapes {
+            visit(&cs.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn page_headings_draw_no_all_caps_eyebrow_and_close_the_top_gap() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 400.0))), time: Some(1.0), ..Default::default() };
+        let rect = Rect::from_min_size(pos2(32.0, 20.0), vec2(800.0, HEADING_H));
+        let mut out = ctx.run_ui(input.clone(), |ui| {
+            heading(ui, rect, "Photos & captures", Some("12 pictures"));
+        });
+        out.textures_delta.clear();
+        let texts = painted_texts(&out.shapes);
+        let names: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(names, vec!["Photos & captures", "12 pictures"], "only title and subtitle are drawn");
+        assert!(texts[0].1 < rect.top() + 20.0, "title sits near top of heading rect with no eyebrow gap: {:?}", texts[0]);
+
+        let solo = Rect::from_min_size(pos2(32.0, 20.0), vec2(800.0, HEADING_SOLO_H));
+        let mut out = ctx.run_ui(input.clone(), |ui| {
+            heading(ui, solo, "Settings", None);
+        });
+        out.textures_delta.clear();
+        let texts = painted_texts(&out.shapes);
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].0, "Settings");
+
+        let ctl: Ctl = std::sync::Arc::new(crate::screenshot::Still);
+        let snap = ctl.view();
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, top: 40.0, entered: 0.0, visit: 1, windowed: false, gpu: None, go: None };
+        let header = header::Header { title: "Unity projects", sub: "3 projects", busy: false, search: None, actions: vec![] };
+        let mut texts = Vec::new();
+        for frame in 0..20 {
+            let mut frame_in = input.clone();
+            frame_in.time = Some(1.0 + frame as f64 / 60.0);
+            let mut out = ctx.run_ui(frame_in, |ui| {
+                let page = ui.max_rect();
+                let placed = header.place(ui, page, &cx);
+                assert_eq!(placed.head.height(), HEADING_H);
+                header.show(ui, &cx, &placed, None);
+            });
+            out.textures_delta.clear();
+            texts = painted_texts(&out.shapes);
+        }
+        let names: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(names, vec!["Unity projects", "3 projects"], "Header draws no eyebrow");
     }
 }

@@ -105,6 +105,8 @@ impl Filter {
 /// The instance popover of a group: what it was, who was there, and joining it again while it is open.
 struct Instance {
     entry: Entry,
+    /// People in the instance as `(user_id, display_name)` so profile pictures load by id or name.
+    roster: Vec<(Option<String>, String)>,
     /// The group's Instance button (the popover grows out of it).
     anchor: Rect,
     serial: u64,
@@ -154,10 +156,16 @@ pub struct State {
     query_changed: f64,
     error: Option<String>,
     pictures: Option<crate::worlds::Pictures>,
+    infos: Option<crate::worlds::Infos>,
+    kept_faces: HashMap<String, Option<TextureHandle>>,
+    kept_faces_scope: Option<crate::controller::vrchat_data::Scope>,
+    instance_fixture_world: Option<TextureHandle>,
+    instance_fixture_people: HashMap<String, TextureHandle>,
     pub dialog: Option<Dialog>,
+    pub video_viewer: Option<super::video_viewer::VideoViewer>,
     instance: Option<Instance>,
     fixture: bool,
-    roster_job: Job<Vec<String>>,
+    roster_job: Job<Vec<(Option<String>, String)>>,
     instance_job: Job<Result<Option<bool>, String>>,
     instance_scope: Option<crate::controller::vrchat_data::Scope>,
     instance_checked: bool,
@@ -239,8 +247,19 @@ pub struct State {
     /// detail in Capture files (for the page around: [`State::take_review`]).
     review: Option<String>,
     review_elsewhere: Option<std::path::PathBuf>,
+    /// Two-step fresh-press confirmation when deleting a video from a card's context menu.
+    delete_video_confirm: Option<PendingVideoDelete>,
+    #[cfg(test)]
+    video_deleter: Option<std::sync::Arc<dyn Fn(&std::path::Path) -> anyhow::Result<()> + Send + Sync>>,
 }
-/// Screenshots: the world tour's captures of 2026-11-15 as Orbiters lists them once their folders here were deleted
+
+struct PendingVideoDelete {
+    path: std::path::PathBuf,
+    title: String,
+    cancel_rect: Option<Rect>,
+    confirm_rect: Option<Rect>,
+}
+/// Screenshots: an agent's captures of 2026-11-15 as Orbiters lists them once their folders here were deleted
 /// (L-no-thumbnails): two worlds, private uploads and one public per world, each with its picture on Orbiters.
 fn server_only_feed(template: &orbiters_core::shares::Item) -> Vec<orbiters_core::shares::Item> {
     use orbiters_core::shares;
@@ -566,9 +585,54 @@ impl State {
     /// Opens the window of the `n`th card as if it was clicked (screenshots).
     pub fn open_card(&mut self, ctx: &egui::Context, n: usize) {
         let Some(e) = self.shown.get(n).cloned() else { return };
+        if e.is_video() {
+            self.dialog = None;
+            self.video_viewer = Some(if self.fixture {
+                super::video_viewer::VideoViewer::staged(ctx, e, false, orbiters_core::video::FramingGuide::None)
+            } else {
+                super::video_viewer::VideoViewer::open(ctx, e, false)
+            });
+            self.from_card = false;
+            return;
+        }
         let origin = self.cards.get(&e.key).copied().unwrap_or(Rect::from_min_size(pos2(264.0, 260.0), vec2(317.0, 178.0)));
         self.dialog = Some(Dialog::new(ctx, e, false).from(origin, picture_radius(self.layout)));
         self.from_card = true;
+    }
+
+    /// Opens a staged in-app video viewer over Photos & captures (screenshots).
+    pub fn stage_video_viewer(&mut self, ctx: &egui::Context, edit_open: bool, guide: orbiters_core::video::FramingGuide) {
+        self.fixture = true;
+        self.dialog = None;
+        let entry = Entry {
+            key: "fixture-video.mp4".into(),
+            world_id: "wrld_00000000-0000-4000-8000-000000000001".into(),
+            world_name: "Twilight Observatory".into(), // i18n: not shown (invented world name of a screenshot fixture)
+            taken: 1_765_300_000,
+            instance: Some("12345".into()),
+            source_key: None,
+            people: vec!["Robin".into(), "Kim".into(), "Sam".into()], // i18n: not shown (invented names of a screenshot fixture)
+            local: Some(controller::Local::Video {
+                path: std::path::PathBuf::from("2026-12-09 Twilight Observatory.mp4"),
+                duration_s: 24.0,
+                notes: "Sunset view from the balcony".into(), // i18n: not shown (sample note in a screenshot fixture)
+                favorite: true,
+            }),
+            remote: None,
+            content: Default::default(),
+            ready: true,
+            no_keyframes: false,
+            picture_mode: None,
+            no_depth: false,
+            trimmed: false,
+            result: None,
+            picture: None,
+            size: Some([1920, 1080]),
+            layers: Vec::new(),
+            edits: None,
+            uploaded_edits: None,
+        };
+        self.video_viewer = Some(super::video_viewer::VideoViewer::staged(ctx, entry, edit_open, guide));
     }
 
     /// Opens the window of the card with this key, as if it was clicked (screenshots).
@@ -665,6 +729,12 @@ impl State {
         self.requests.open = true;
     }
 
+    /// Provides deterministic world and profile textures for the Instance popover (screenshots).
+    pub fn stage_instance_pictures(&mut self, world: TextureHandle, people: Vec<(String, TextureHandle)>) {
+        self.instance_fixture_world = Some(world);
+        self.instance_fixture_people = people.into_iter().collect();
+    }
+
     /// Closes the instance popover back into its button (screenshots).
     pub fn close_instance(&mut self) {
         self.stage_instance = false;
@@ -737,7 +807,7 @@ impl State {
         let owner = self.account.owner().cloned().unwrap_or_default();
         let member = crate::member::reading(server);
         self.feed_job = super::job_for(ctx, &owner, move || {
-            let (api, token) = member.ok_or_else(|| anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first.")))?.api();
+            let (api, token) = member.ok_or_else(|| orbiters_core::app_log::fault("not signed in", None, tr("Sign in to Orbiters in Settings first.")))?.api(); // i18n: not shown (the log)
             let page = api.captures(&token, &q)?;
             let item = match announced {
                 None => Announced::None,
@@ -816,6 +886,7 @@ fn follow_locals(state: &mut State, ui: &Ui, cx: &Cx, server: Server) {
         state.observe_context(key);
         let dir = cx.snap.settings.sessions_dir.clone();
         let folders = cx.snap.settings.picture_folders.clone();
+        let videos_dir = cx.snap.settings.video.dir.clone();
         #[cfg(not(test))]
         let sources: Option<(std::path::PathBuf, Option<std::path::PathBuf>)> = None;
         #[cfg(test)]
@@ -831,7 +902,15 @@ fn follow_locals(state: &mut State, ui: &Ui, cx: &Cx, server: Server) {
                     let revision = revision.look_at(&dir, &history, records.as_deref());
                     (made, revision, controller::local_entries_at(&dir, Default::default(), &history, records.as_deref()))
                 }
-                None => (made, revision.look(&dir, server), controller::local_entries_with_folders(&dir, server, &folders)),
+                None => {
+                    let base = revision.look(&dir, server);
+                    let rev = if orbiters_core::here::HERE.video_recording {
+                        base ^ crate::controller::video_rec::folder_revision(&videos_dir).rotate_left(13)
+                    } else {
+                        base
+                    };
+                    (made, rev, controller::local_entries_with_folders_and_videos(&dir, server, &folders, &videos_dir))
+                }
             }
         });
         if changed_account {
@@ -1029,7 +1108,13 @@ fn asked_picture(state: &mut State, ctx: &egui::Context, now: f64) {
         Some(entry) => {
             state.n4n0_asked = None;
             match ask {
+                PictureAsk::Open if entry.is_video() => {
+                    state.dialog = None;
+                    state.video_viewer = Some(super::video_viewer::VideoViewer::open(ctx, entry, false));
+                    state.from_card = false;
+                }
                 PictureAsk::Open => {
+                    state.video_viewer = None;
                     state.dialog = Some(Dialog::new(ctx, entry, false));
                     state.from_card = false;
                 }
@@ -1062,7 +1147,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     let tiles = arrangement::tiles(layout);
     follow_locals(state, ui, cx, server);
     if state.pictures.is_none() {
-        state.pictures = Some(crate::worlds::Pictures::new(&ctx));
+        state.pictures = Some(crate::worlds::Pictures::with_backend(&ctx, Some(cx.ctl.clone())));
     }
     follow_lists(state, &ctx, cx, server);
     if state.devices.poll(&ctx, cx) {
@@ -1096,7 +1181,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     if state.filter.own() && state.asked.as_ref().is_some_and(|(_, q)| *q != state.sent_query()) {
         super::frame_in(&ctx, 0.3 - (now - state.query_changed));
     }
-    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, 72.0));
+    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, super::HEADING_H));
     let narrow = head.width() < 690.0;
     // The filters on one line, the layout, Requests and the search on the right; narrower, the layout and the search
     // go under them.
@@ -1164,7 +1249,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             }
         }
         let find = orbiters_core::search::Query::new(&q);
-        entries.retain(|e| find.matches(&e.world_name));
+        entries.retain(|e| {
+            find.matches(&e.world_name)
+                || (!e.video_notes().is_empty() && find.matches(e.video_notes()))
+                || e.people.iter().any(|p| find.matches(p))
+                || (e.is_video()
+                    && e.local
+                        .as_ref()
+                        .and_then(|l| l.path().file_stem())
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| find.matches(s)))
+        });
         // The member's other devices' pictures: theirs as much as this computer's (All and Mine).
         if state.filter.own() && state.filter != Filter::Shared && !state.fixture_server_only {
             entries.extend(state.devices.entries(&find));
@@ -1201,7 +1296,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     let mut asset_clicked: Option<(String, Rect)> = None;
     // (By key: an entry held in the grid's frame costs the main thread's stack.)
     let mut menu_picked: Option<(String, Rect, Menu)> = None;
-    let modal = state.dialog.is_some() || state.instance.is_some() || state.community.is_open();
+    let modal = state.dialog.is_some()
+        || state.video_viewer.is_some()
+        || state.delete_video_confirm.is_some()
+        || state.instance.is_some()
+        || state.community.is_open();
     state.select.begin(development);
     let mut background = None;
     let selecting = state.select.any();
@@ -1348,12 +1447,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                         if let (None, Some(t)) = (e.size, tex.as_ref()) {
                             state.aspects.learn(&ctx, e, t);
                         }
+                        let person_scope = crate::controller::vrchat_data::Scope::of(cx.snap);
                         let from_tex = e.remote.as_ref().and_then(|i| i.from.as_ref()).and_then(|from| {
-                            if state.fixture {
-                                return None;
-                            }
-                            let url = from.avatar_url.clone()?;
-                            state.pictures.as_mut()?.get(&ctx, &crate::worlds::Picture::Remote { world_id: format!("person-{}", from.id), url, large: false })
+                            load_person_texture(&ctx, state, &person_scope, cx.snap, e, None, from.shown_name())
                         });
                         let shown = if open_key.as_ref() == Some(&e.key) { 0.0 } else { state.community.card_shown(&e.key) };
                         let about = if assets::owns(&e.key) { state.assets.labels(e) } else { None };
@@ -1550,7 +1646,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             }
             parts.join(" · ")
         };
-        super::heading_in(&hu, head_r, tr("Library"), tr("Photos & captures"), Some(&sub), sub_room);
+        super::heading_in(&hu, head_r, tr("Photos & captures"), Some(&sub), sub_room);
     }
     let mut manage = false;
     let b = Rect::from_min_size(pos2(head.right() - mw, head.bottom() - 40.0), vec2(mw, 40.0));
@@ -1645,15 +1741,22 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         (e, thumb)
     }));
     if let Some((e, thumb)) = clicked {
-        let mut e = e;
-        if let Some(item) = e.remote.as_ref() {
-            if !state.fixture && e.picture.is_none() {
-                e.picture = controller::remote_picture(item, development, false);
+        if e.is_video() {
+            state.dialog = None;
+            state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, e, false));
+        } else {
+            state.video_viewer = None;
+            let mut e = e;
+            if let Some(item) = e.remote.as_ref() {
+                if !state.fixture && e.picture.is_none() {
+                    e.picture = controller::remote_picture(item, development, false);
+                }
             }
+            state.dialog = Some(Dialog::new(&ctx, e, share_to).from(thumb, picture_radius(layout)));
+            state.from_card = true;
         }
-        state.dialog = Some(Dialog::new(&ctx, e, share_to).from(thumb, picture_radius(layout)));
-        state.from_card = true;
     }
+    let mut step_to_video: Option<Entry> = None;
     if let Some(d) = state.dialog.as_mut() {
         // The items before and after it in the gallery: arrows and ←/→ go through them (not through the communities' and
         // the assets' pictures, which have a window of their own).
@@ -1680,7 +1783,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         let step = d.step.take().or((key != 0 && !typing && d.can_navigate()).then_some(key));
         if let Some(step) = step {
             if let Some(next) = if step < 0 { before } else { after } {
-                d.navigate(next.clone(), step as f32);
+                if next.is_video() {
+                    step_to_video = Some(next.clone());
+                } else {
+                    d.navigate(next.clone(), step as f32);
+                }
             }
         }
         // Its card where the grid drew it this frame (it follows a scroll, another item's card); off screen, it closes
@@ -1726,10 +1833,91 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             state.dialog = None;
         }
     }
+    if let Some(next_video) = step_to_video {
+        state.dialog = None;
+        state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, next_video, false));
+    }
+    if let Some(mut v) = state.video_viewer.take() {
+        let own = |e: &&Entry| !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
+        let pos = entries.iter().position(|e| e.key == v.entry.key && own(&e));
+        let before = pos.and_then(|i| entries[..i].iter().rev().find(own)).cloned();
+        let after = pos.and_then(|i| entries[i + 1..].iter().find(own)).cloned();
+        if !state.fixture {
+            v.neighbours = (before.is_some(), after.is_some());
+        }
+        let viewer_scope = crate::controller::vrchat_data::Scope::of(cx.snap);
+        let viewer_entry = v.entry.clone();
+        let out = v.show(ui, cx, &mut |uid, name| {
+            load_person_texture(&ctx, state, &viewer_scope, cx.snap, &viewer_entry, uid, name)
+        });
+        state.video_viewer = Some(v);
+        if let Some(copy_p) = out.copy_file {
+            state.select.copy_paths(&ctx, &[copy_p]);
+        }
+        if out.changed {
+            state.local_dirty = true;
+            state.shown_key = None;
+            state.listed = None;
+        }
+        if let Some(copy_path) = out.open_edited {
+            let meta = crate::controller::video_rec::meta_for(&copy_path).unwrap_or_default();
+            let world_name = if meta.world_name.trim().is_empty() {
+                copy_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            } else {
+                meta.world_name
+            };
+            let edited_entry = Entry {
+                key: copy_path.to_string_lossy().into(),
+                world_id: meta.world_id,
+                world_name,
+                taken: meta.taken,
+                instance: meta.instance,
+                source_key: None,
+                people: meta.people,
+                local: Some(controller::Local::Video {
+                    path: copy_path,
+                    duration_s: meta.duration_s,
+                    notes: meta.notes,
+                    favorite: meta.favorite,
+                }),
+                remote: None,
+                content: Default::default(),
+                ready: true,
+                no_keyframes: false,
+                picture_mode: None,
+                no_depth: false,
+                trimmed: false,
+                result: None,
+                picture: None,
+                size: (meta.width > 0 && meta.height > 0).then_some([meta.width, meta.height]),
+                layers: Vec::new(),
+                edits: None,
+                uploaded_edits: None,
+            };
+            state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, edited_entry, false));
+        } else if let Some(step) = out.step {
+            let next = if step < 0 { before } else { after };
+            if let Some(next) = next {
+                if next.is_video() {
+                    state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, next, false));
+                } else {
+                    state.video_viewer = None;
+                    let thumb = state.cards.get(&next.key).copied().unwrap_or(Rect::from_center_size(page.center(), vec2(80.0, 80.0)));
+                    state.dialog = Some(Dialog::new(&ctx, next, false).from(thumb, picture_radius(layout)));
+                    state.from_card = true;
+                }
+            }
+        } else if out.closed {
+            state.video_viewer = None;
+        }
+    }
+    if state.delete_video_confirm.is_some() {
+        show_delete_video_confirm(&ctx, cx, state);
+    }
     // The photo editor on a picture from Orbiters, over the whole window under its title bar.
     if let Some(e) = state.editor.as_mut() {
         let window = ctx.content_rect();
-        let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+        let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
         let mut open = true;
         orbiters_ui::front::area(&ctx, egui::Id::unique("gallery-remote-editor"), egui::Order::Foreground, true).fixed_pos(rect.min).show(&ctx, |ui| {
             ui.set_min_size(rect.size());
@@ -1773,20 +1961,43 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     }
     if let Some((e, anchor)) = instance_clicked {
         state.serial += 1;
-        state.instance = Some(Instance { entry: e.clone(), anchor, serial: state.serial, closing: false });
+        let initial_roster: Vec<(Option<String>, String)> = e.people.iter().map(|n| (None, n.clone())).collect();
+        state.instance = Some(Instance { entry: e.clone(), roster: initial_roster, anchor, serial: state.serial, closing: false });
         state.instance_checked = false;
         state.instance_alive = None;
         state.instance_error = None;
         state.instance_job = Job::default();
         let location = e.instance.as_ref().map(|i| format!("{}:{i}", e.world_id));
+        let world_id = e.world_id.clone();
+        let inst_id = e.instance.clone();
+        let shot_path = match &e.local {
+            Some(controller::Local::Picture(p)) => Some(p.clone()),
+            _ => None,
+        };
         let taken = e.taken;
         // Another device's picture: who was there as that device recorded it (its index), else as this one did.
         let recorded = if devices::owns(&e.key) { e.people.clone() } else { Vec::new() };
+        let fixture = state.fixture;
         state.roster_job = Job::spawn(&ctx, move || {
             if !recorded.is_empty() {
-                return recorded;
+                return recorded.into_iter().map(|n| (None, n)).collect();
             }
-            location.map(|l| orbiters_core::vrchat_accounts::instance_people(&l, taken)).unwrap_or_default()
+            if fixture || cfg!(test) {
+                return Vec::new();
+            }
+            let from_vrcx = location.map(|l| orbiters_core::vrchat_accounts::instance_roster(&l, taken)).unwrap_or_default();
+            let logs = orbiters_core::paths::vrchat_log_dir();
+            let from_local: Vec<(Option<String>, String)> = orbiters_core::visited::who_was_there(
+                shot_path.as_deref(),
+                &world_id,
+                inst_id.as_deref(),
+                taken,
+                logs.as_deref(),
+            )
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect();
+            merge_instance_roster(from_vrcx, from_local)
         });
     }
     if state.stage_instance && state.instance.is_none() {
@@ -1795,13 +2006,20 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                 let mut entry = first;
                 entry.instance = Some("12345~friends(usr_11111111-1111-1111-1111-111111111111)~region(eu)".into());
                 entry.people = vec!["Alex".into(), "Mika".into(), "Robin".into()];
+                let roster = entry.people.iter().map(|n| (None, n.clone())).collect();
                 state.serial += 1;
-                state.instance = Some(Instance { entry, anchor, serial: state.serial, closing: false });
+                state.instance = Some(Instance { entry, roster, anchor, serial: state.serial, closing: false });
             }
         }
     }
     instance_popover(&ctx, cx, state);
-    let modal = state.dialog.is_some() || state.instance.is_some() || state.community.is_open() || state.export.is_some() || state.again.is_some();
+    let modal = state.dialog.is_some()
+        || state.video_viewer.is_some()
+        || state.delete_video_confirm.is_some()
+        || state.instance.is_some()
+        || state.community.is_open()
+        || state.export.is_some()
+        || state.again.is_some();
     state.select.bar(ui, page, &entries, &mut state.pictures, modal);
     state.shown = entries;
     if let Some(key) = state.review.take() {
@@ -1833,6 +2051,7 @@ enum Menu {
     World,
     Select,
     Export,
+    Delete,
     /// A picture of another device: keep the copy here ("Keep on this device"; fetched first when it is not here).
     KeepHere,
     /// Stop fetching it from the other device.
@@ -1916,6 +2135,13 @@ fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_
         }
     };
     match &e.local {
+        Some(controller::Local::Video { .. }) => {
+            acts[0] = (Menu::Open, tr("Play video").into(), icons::PLAY);
+            acts.push((Menu::Edit, tr("Edit").into(), icons::SLIDERS_HORIZONTAL));
+            acts.push((Menu::Copy, copy(mark("Copy")), icons::COPY));
+            acts.push((Menu::Folder, tr("Show in folder").into(), icons::FOLDER_OPEN));
+            acts.push((Menu::Delete, tr("Delete").into(), icons::TRASH));
+        }
         Some(controller::Local::Picture(_)) => {
             acts.push((Menu::Edit, tr("Edit").into(), icons::SLIDERS_HORIZONTAL));
             mine_shares(&mut acts);
@@ -2011,6 +2237,104 @@ struct Opened<'a> {
     instance: &'a mut Option<(Entry, Rect)>,
 }
 
+fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
+    let Some(pending) = state.delete_video_confirm.as_mut() else {
+        return;
+    };
+    let viewport = ctx.content_rect();
+    let mut cancelled = false;
+    let mut confirmed = false;
+
+    orbiters_ui::front::area(ctx, Id::unique("gallery-video-delete-confirm"), Order::Foreground, true)
+        .fixed_pos(viewport.min)
+        .show(ctx, |ui| {
+            ui.set_min_size(viewport.size());
+            let scrim = ui.interact(viewport, Id::unique("gallery-video-delete-scrim"), Sense::click());
+            ui.painter().rect_filled(viewport, 0.0, Color32::from_black_alpha(180));
+
+            let panel_w = 400.0_f32.min(viewport.width() - 32.0).max(260.0);
+            let panel_h = 166.0;
+            let panel = Rect::from_center_size(viewport.center(), vec2(panel_w, panel_h));
+
+            if (scrim.clicked() && ctx.pointer_interact_pos().is_some_and(|p| !panel.contains(p)))
+                || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                cancelled = true;
+            }
+
+            widgets::panel(ui.painter(), panel, 18.0);
+            let mut inner = ui.new_child(UiBuilder::new().max_rect(panel.shrink(20.0)).id_salt("gallery-video-delete-inner"));
+            let ui = &mut inner;
+            let w = ui.available_width();
+            let (tr_rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+            widgets::text_truncated(
+                ui.painter(),
+                pos2(tr_rect.left(), tr_rect.center().y),
+                Align2::LEFT_CENTER,
+                &Txt::new(tr("Delete this video?"), 16.0).weight(weight::SEMIBOLD).color(theme::fg()),
+                w,
+            );
+            ui.add_space(6.0);
+            let body = tr!("Moves \"{name}\" to the Recycle Bin.", name = pending.title);
+            let job = Txt::new(body, 13.0).color(theme::fg_2()).line_height(19.0).job(w);
+            let galley = ui.painter().layout_job(job);
+            let (br, _) = ui.allocate_exact_size(vec2(w, galley.size().y.max(20.0)), Sense::hover());
+            ui.painter().galley(br.min, galley, theme::fg_2());
+
+            let btn_row = Rect::from_min_max(pos2(panel.left() + 20.0, panel.bottom() - 56.0), pos2(panel.right() - 20.0, panel.bottom() - 20.0));
+            let mut bu = ui.new_child(UiBuilder::new().max_rect(btn_row).id_salt("gallery-video-delete-buttons"));
+            bu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let del_btn = Button::new(tr("Delete")).variant(Variant::Danger).size(Size::Sm).id_salt("gallery-video-delete-yes");
+                let del_w = del_btn.desired_width(ui);
+                let (del_r, _) = ui.allocate_exact_size(vec2(del_w, 34.0), Sense::hover());
+                pending.confirm_rect = Some(del_r);
+                if del_btn.confirm_at(ui, del_r) {
+                    confirmed = true;
+                }
+                ui.add_space(8.0);
+                let cancel_btn = Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt("gallery-video-delete-no");
+                let cancel_w = cancel_btn.desired_width(ui);
+                let (cancel_r, _) = ui.allocate_exact_size(vec2(cancel_w, 34.0), Sense::hover());
+                pending.cancel_rect = Some(cancel_r);
+                if cancel_btn.show_at(ui, cancel_r).clicked() {
+                    cancelled = true;
+                }
+            });
+        });
+
+    if cancelled {
+        state.delete_video_confirm = None;
+        return;
+    }
+    if confirmed {
+        if let Some(pending) = state.delete_video_confirm.take() {
+            if state.video_viewer.as_ref().is_some_and(|v| v.path == pending.path) {
+                state.video_viewer = None;
+            }
+            let res = {
+                #[cfg(test)]
+                {
+                    if let Some(deleter) = state.video_deleter.as_ref() {
+                        deleter(&pending.path)
+                    } else {
+                        crate::controller::video_rec::delete_video(&pending.path)
+                    }
+                }
+                #[cfg(not(test))]
+                {
+                    crate::controller::video_rec::delete_video(&pending.path)
+                }
+            };
+            if res.is_ok() {
+                state.local_dirty = true;
+                state.shown_key = None;
+                state.listed = None;
+            }
+            cx.run(ctx, res);
+        }
+    }
+}
+
 /// Does what a card's menu picked (`thumb`: its picture, where windows grow out of).
 #[allow(clippy::too_many_arguments)]
 fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entry], e: Entry, thumb: Rect, m: Menu, opened: &mut Opened<'_>) {
@@ -2025,6 +2349,26 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
             state.devices.share(cx, &e);
         }
         Menu::StopFetch => state.devices.stop(cx, &e.key),
+        Menu::Edit if e.is_video() => {
+            state.dialog = None;
+            state.video_viewer = Some(super::video_viewer::VideoViewer::open(ctx, e, true));
+        }
+        Menu::Delete => {
+            if let Some(controller::Local::Video { path, .. }) = &e.local {
+                let title = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&e.world_name)
+                    .to_string();
+                state.delete_video_confirm = Some(PendingVideoDelete {
+                    path: path.clone(),
+                    title,
+                    cancel_rect: None,
+                    confirm_rect: None,
+                });
+            }
+        }
         // A picture from Orbiters: the editor at once (what was already fetched for a drag or a copy is not fetched again).
         Menu::Edit if e.local.is_none() => {
             if let Some(source) = super::editor::source_of(&e, cx.snap.settings.development) {
@@ -2075,7 +2419,7 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
         }
         Menu::Folder => {
             let result = match &e.local {
-                Some(controller::Local::Picture(p)) => super::editor::files::reveal(p),
+                Some(controller::Local::Picture(p) | controller::Local::Video { path: p, .. }) => super::editor::files::reveal(p),
                 Some(controller::Local::Session(d)) => crate::controller::open_path(d),
                 None => Ok(()),
             };
@@ -2387,13 +2731,27 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
         _ => None,
     };
     let queued = matches!(&e.local, Some(controller::Local::Session(d)) if cx.snap.reconstruct_queue.contains(d));
-    let (kind_label, kind_color) = if e.is_picture() {
+    let video_badge;
+    let (kind_label, kind_color) = if let Some(dur) = e.video_duration_s() {
+        let secs = dur.round() as u64;
+        video_badge = if secs > 0 {
+            format!("{} · {}:{:02}", tr("Video"), secs / 60, secs % 60)
+        } else {
+            tr("Video").to_string()
+        };
+        (video_badge.as_str(), theme::REC)
+    } else if e.is_picture() {
         (tr("Picture"), theme::fg_2())
     } else if e.no_keyframes {
         (tr("No 3D"), theme::DANGER)
     } else {
         ("3D", theme::accent())
     };
+    if e.is_video() {
+        // Centered play badge over video cards so they stand out from still photos at a glance.
+        let play_r = if tile { 18.0 } else { 22.0 };
+        paint_play_badge(&p, thumb, play_r, hover);
+    }
     // The check on its corner; the badges step aside for it.
     let card_radius = if tile { TILE_RADIUS } else { theme::CARD_RADIUS };
     let check =
@@ -2402,6 +2760,12 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     // A tile says what it is when it is not a picture (most are).
     if !tile || !e.is_picture() {
         x += super::sessions::badge(&p, ui, pos2(x, thumb.top() + 12.0), kind_label, theme::black(0.55), kind_color, false) + 6.0;
+    }
+    if e.video_favorite() {
+        let star_r = Rect::from_min_size(pos2(x, thumb.top() + 12.0), vec2(22.0, 22.0));
+        p.circle_filled(star_r.center(), 11.0, theme::black(0.55));
+        widgets::icon(&p, star_r.center(), icons::STAR, 12.5, theme::WARN);
+        x += 28.0;
     }
     if let Some(layers) = super::gallery_layers::label(e) {
         x += super::gallery_layers::badge(&p, ui, pos2(x, thumb.top() + 12.0), icons::STACK, &layers, false) + 6.0;
@@ -2448,6 +2812,8 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     let bx = r.left() + 16.0;
     let title = if let Some((kind, _)) = &look.about {
         kind.as_str()
+    } else if e.is_video() {
+        tr("Video")
     } else if e.is_picture() {
         tr("VRChat picture")
     } else if e.picture_mode == Some(orbiters_core::settings::PictureMode::World) {
@@ -2504,13 +2870,53 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
             Some(_) => (icons::LOCK_SIMPLE, tr("Only you").to_string(), theme::fg_3()),
             None if look.about.is_some() => (icons::TAG, look.about.as_ref().map(|a| a.1.clone()).unwrap_or_default(), theme::accent()),
             None if e.no_keyframes => (icons::WARNING, tr("Recorded without the capture strip: nothing to make 3D from").to_string(), theme::DANGER),
-            None if !e.ready && !e.is_picture() => (icons::MAGIC_WAND, tr("Reconstruct it to share it").to_string(), theme::fg_3()),
+            None if !e.ready && !e.is_picture() && !e.is_video() => (icons::MAGIC_WAND, tr("Reconstruct it to share it").to_string(), theme::fg_3()),
             None => (icons::HARD_DRIVE, tr("On this computer").to_string(), theme::fg_3()),
         };
         widgets::icon(&p, pos2(bx + 7.0, line_y), glyph, 13.0, color);
         widgets::text_truncated(&p, pos2(bx + 20.0, line_y), Align2::LEFT_CENTER, &Txt::new(label, 12.0).color(color), r.width() - 52.0);
     }
     (thumb, resp.filter(|_| look.interactive))
+}
+
+/// Computed geometry for the centered play badge over a video picture rect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlayBadge {
+    /// Bounding rect of the circular badge (exact center == visible picture rect's center).
+    pub rect: Rect,
+    /// Circle radius.
+    pub radius: f32,
+    /// Right-pointing play triangle vertices `[top_left, bottom_left, tip]`, optically centered inside `rect`.
+    pub triangle: [egui::Pos2; 3],
+}
+
+/// Computes the circular play badge and optically centered play triangle for `thumb`.
+///
+/// The circle sits at the exact center of `thumb` regardless of tile size or aspect, clamped so it never
+/// overflows narrow or short tiles. Inside the circle, the triangle is optically centered with exact
+/// vertical symmetry (shifted slightly right of geometric center to balance its vertical left edge).
+pub(crate) fn video_play_badge(thumb: Rect, preferred_radius: f32) -> PlayBadge {
+    let min_side = thumb.width().min(thumb.height()).max(1.0);
+    let radius = preferred_radius.min(min_side * 0.28).max((min_side * 0.16).min(preferred_radius));
+    let c = thumb.center();
+    let rect = Rect::from_center_size(c, vec2(radius * 2.0, radius * 2.0));
+    let h = radius * 0.84;
+    let w = h * 0.866_025_4;
+    let x_left = c.x - 0.42 * w;
+    let x_right = c.x + 0.58 * w;
+    let half_h = h * 0.5;
+    let triangle = [pos2(x_left, c.y - half_h), pos2(x_left, c.y + half_h), pos2(x_right, c.y)];
+    PlayBadge { rect, radius, triangle }
+}
+
+/// Paints the circular play badge and optically centered play triangle over `thumb`.
+pub(crate) fn paint_play_badge(painter: &egui::Painter, thumb: Rect, preferred_radius: f32, hover: f32) -> PlayBadge {
+    let badge = video_play_badge(thumb, preferred_radius);
+    let c = badge.rect.center();
+    painter.circle_filled(c, badge.radius, theme::black(0.52 + 0.18 * hover));
+    painter.circle_stroke(c, badge.radius, egui::Stroke::new(1.25, theme::white(0.32 + 0.25 * hover)));
+    painter.add(egui::epaint::PathShape::convex_polygon(badge.triangle.to_vec(), Color32::WHITE, egui::Stroke::NONE));
+    badge
 }
 
 /// Over a tile's bottom: who shared it with you (always), its kind and time (on hover).
@@ -2622,11 +3028,234 @@ fn empty_state(ui: &mut Ui, cx: &Cx, filter: Filter, searching: bool, height: f3
     p.galley(pos2(rect.center().x, rect.center().y + 34.0), g, theme::fg_3());
 }
 
+/// Merges two `(user_id, display_name)` rosters, deduplicating by `user_id` or display name and keeping any known id.
+pub(super) fn merge_instance_roster(
+    primary: Vec<(Option<String>, String)>,
+    secondary: Vec<(Option<String>, String)>,
+) -> Vec<(Option<String>, String)> {
+    let mut out = primary;
+    for (id, name) in secondary {
+        if name.is_empty() {
+            continue;
+        }
+        let same = |o: &(Option<String>, String)| match (&o.0, &id) {
+            (Some(a), Some(b)) => a == b,
+            _ => o.1.eq_ignore_ascii_case(&name),
+        };
+        match out.iter_mut().find(|o| same(o)) {
+            Some(existing) if existing.0.is_none() => existing.0 = id,
+            Some(_) => {}
+            None => out.push((id, name)),
+        }
+    }
+    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.1.cmp(&b.1)));
+    out
+}
+
+/// Resolved source for a person's profile picture from already-known app state (zero extra VRChat requests).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PersonPicture {
+    /// A VRChat profile picture URL loaded through the shared `Picture::Profile` cache/loader.
+    Vrchat { user: Option<String>, url: String },
+    /// An Orbiters remote avatar URL loaded through `Picture::Remote`.
+    Remote { key: String, url: String },
+    /// Only a VRChat user id is known (used for local `profile_pictures::kept_of` cache lookup).
+    UserOnly(String),
+}
+
+/// Resolves what the app already knows about a person's picture without making new VRChat requests.
+/// Uses the signed-in user, Home's friends list, recent invites, shared-capture author, or known user id.
+pub(super) fn resolve_person_picture(
+    snap: &crate::state::Snapshot,
+    entry: &Entry,
+    id: Option<&str>,
+    name: &str,
+) -> Option<PersonPicture> {
+    let matches_person = |cand_id: &str, cand_name: &str| {
+        id.is_some_and(|want| !cand_id.is_empty() && want == cand_id)
+            || (!cand_name.is_empty() && cand_name.eq_ignore_ascii_case(name))
+    };
+    let mut found_uid: Option<String> = id
+        .filter(|u| orbiters_core::vrchat_accounts::is_user_id(u))
+        .map(str::to_owned);
+    // 1. The signed-in / local VRChat user themselves.
+    if let Some(me) = snap.launcher.me.as_ref().filter(|m| matches_person(&m.id, &m.name)) {
+        let url = (!me.look.icon.is_empty()).then(|| me.look.icon.clone()).or_else(|| {
+            snap.vrchat_login
+                .user
+                .as_ref()
+                .or(snap.vrchat_login.known.as_ref())
+                .filter(|u| u.id == me.id && !u.picture().is_empty())
+                .map(|u| u.picture().to_owned())
+        });
+        if let Some(url) = url {
+            return Some(PersonPicture::Vrchat { user: Some(me.id.clone()), url });
+        }
+        if orbiters_core::vrchat_accounts::is_user_id(&me.id) {
+            found_uid.get_or_insert_with(|| me.id.clone());
+        }
+    }
+    if let Some(u) = snap.vrchat_login.user.as_ref().or(snap.vrchat_login.known.as_ref()).filter(|u| matches_person(&u.id, &u.display_name)) {
+        if !u.picture().is_empty() {
+            return Some(PersonPicture::Vrchat { user: Some(u.id.clone()), url: u.picture().to_owned() });
+        }
+        if orbiters_core::vrchat_accounts::is_user_id(&u.id) {
+            found_uid.get_or_insert_with(|| u.id.clone());
+        }
+    }
+    // 2. Friends list (same data Home's friends list and friend modal use).
+    if let Some(f) = snap.launcher.friends.iter().find(|f| matches_person(&f.id, &f.name)) {
+        if !f.look.icon.is_empty() {
+            return Some(PersonPicture::Vrchat { user: Some(f.id.clone()), url: f.look.icon.clone() });
+        }
+        if orbiters_core::vrchat_accounts::is_user_id(&f.id) {
+            found_uid.get_or_insert_with(|| f.id.clone());
+        }
+    }
+    // 3. Recent invites (may include icon even while friends list is still syncing).
+    if let Some(inv) = snap.launcher.invites.iter().find(|i| matches_person(&i.from_id, &i.from_name)) {
+        let uid = orbiters_core::vrchat_accounts::is_user_id(&inv.from_id)
+            .then(|| inv.from_id.clone())
+            .or_else(|| found_uid.clone());
+        if !inv.from_icon.is_empty() {
+            return Some(PersonPicture::Vrchat { user: uid, url: inv.from_icon.clone() });
+        }
+        if found_uid.is_none() {
+            found_uid = uid;
+        }
+    }
+    // 4. Shared capture's author, if this entry came from Orbiters.
+    if let Some(from) = entry.remote.as_ref().and_then(|i| i.from.as_ref()).filter(|f| f.shown_name().eq_ignore_ascii_case(name)) {
+        if let Some(url) = from.avatar_url.as_ref().filter(|u| !u.is_empty()) {
+            return Some(PersonPicture::Remote { key: format!("person-{}", from.id), url: url.clone() });
+        }
+    }
+    found_uid.map(PersonPicture::UserOnly)
+}
+
+/// Loads a person's profile picture texture through the gallery's shared picture cache and local disk cache.
+fn load_person_texture(
+    ctx: &egui::Context,
+    state: &mut State,
+    scope: &crate::controller::vrchat_data::Scope,
+    snap: &crate::state::Snapshot,
+    entry: &Entry,
+    id: Option<&str>,
+    name: &str,
+) -> Option<TextureHandle> {
+    if let Some(t) = state.instance_fixture_people.get(name) {
+        return Some(t.clone());
+    }
+    if state.fixture {
+        return None;
+    }
+    match resolve_person_picture(snap, entry, id, name)? {
+        PersonPicture::Vrchat { user, url } => {
+            let live = url
+                .starts_with("https://")
+                .then(|| {
+                    state.pictures.as_mut()?.get(
+                        ctx,
+                        &crate::worlds::Picture::Profile {
+                            scope: scope.clone(),
+                            url,
+                            user: user.clone(),
+                        },
+                    )
+                })
+                .flatten();
+            live.or_else(|| user.as_deref().and_then(|u| kept_face(ctx, state, scope, snap, u)))
+        }
+        PersonPicture::Remote { key, url } => url
+            .starts_with("https://")
+            .then(|| state.pictures.as_mut()?.get(ctx, &crate::worlds::Picture::Remote { world_id: key, url, large: false }))
+            .flatten(),
+        PersonPicture::UserOnly(user) => kept_face(ctx, state, scope, snap, &user),
+    }
+}
+
+/// Resolves the world's thumbnail picture for `entry`, matching Visited worlds and Home's launcher.
+fn resolve_world_picture(
+    snap: &crate::state::Snapshot,
+    scope: &crate::controller::vrchat_data::Scope,
+    entry: &Entry,
+    infos: Option<&mut crate::worlds::Infos>,
+    fixture: bool,
+) -> Option<crate::worlds::Picture> {
+    use crate::worlds::{Info, Picture};
+    if let Some(url) = entry.remote.as_ref().and_then(|i| i.world.thumbnail_url.as_ref()).filter(|u| u.starts_with("https://")) {
+        return Some(Picture::Remote { world_id: entry.world_id.clone(), url: url.clone(), large: false });
+    }
+    if entry.world_id.starts_with("wrld_") {
+        // Known from Home's launcher (a friend currently there, or an invite to that world).
+        let from_launcher = snap
+            .launcher
+            .friends
+            .iter()
+            .filter_map(|f| match &f.whereabouts {
+                orbiters_core::launcher::Whereabouts::World(p) if p.world_id == entry.world_id && !p.world_picture.is_empty() => Some(p.world_picture.clone()),
+                _ => None,
+            })
+            .chain(
+                snap.launcher
+                    .invites
+                    .iter()
+                    .filter_map(|i| i.place.as_ref().filter(|p| p.world_id == entry.world_id && !p.world_picture.is_empty()).map(|p| p.world_picture.clone())),
+            )
+            .next();
+        if let Some(url) = from_launcher.filter(|u| u.starts_with("https://")) {
+            return Some(Picture::World { scope: scope.clone(), world_id: entry.world_id.clone(), url });
+        }
+        // Visited worlds' Map Explorer thumbnail (cached on disk for 3 days).
+        if !fixture {
+            if let Some(infos) = infos {
+                if let Some(Info::Listed(page)) = infos.get(&entry.world_id) {
+                    if let Some(url) = page.world.thumbnail_url.clone().or_else(|| page.world.image_url.clone()).filter(|u| u.starts_with("https://")) {
+                        return Some(Picture::Remote { world_id: entry.world_id.clone(), url, large: false });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Cached disk fallback for a person's previously loaded profile picture (zero network requests).
+fn kept_face(
+    ctx: &egui::Context,
+    state: &mut State,
+    scope: &crate::controller::vrchat_data::Scope,
+    snap: &crate::state::Snapshot,
+    user: &str,
+) -> Option<TextureHandle> {
+    if !orbiters_core::vrchat_accounts::is_user_id(user) {
+        return None;
+    }
+    if state.kept_faces_scope.as_ref() != Some(scope) {
+        state.kept_faces.clear();
+        state.kept_faces_scope = Some(scope.clone());
+    }
+    if let Some(cached) = state.kept_faces.get(user) {
+        return cached.clone();
+    }
+    let copy = match &snap.launcher.source {
+        orbiters_core::launcher::Source::Database { account, .. } => Some(account.as_str()),
+        _ => None,
+    };
+    let tex = crate::worlds::profile_pictures::kept_of(scope.account(), copy, user)
+        .map(|img| ctx.load_texture(format!("instance-kept-face:{user}"), img, egui::TextureOptions::LINEAR));
+    state.kept_faces.insert(user.to_string(), tex.clone());
+    tex
+}
+
 /// The instance a group was taken in, in a popover that grows out of its button.
 fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
-    if let Some(people) = state.roster_job.take() {
+    if let Some(roster) = state.roster_job.take() {
         if let Some(i) = state.instance.as_mut() {
-            i.entry.people = people;
+            if !roster.is_empty() {
+                i.entry.people = roster.iter().map(|(_, n)| n.clone()).collect();
+                i.roster = roster;
+            }
         }
     }
     let Some(inst) = state.instance.as_ref() else { return };
@@ -2644,9 +3273,10 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
         if let Some(instance) = e.instance.clone() {
             let backend = cx.ctl.clone();
             let world = e.world_id.clone();
+            let req_scope = scope.clone();
             state.instance_job = Job::spawn(ctx, move || {
                 use crate::controller::vrchat_data::{Request, Response};
-                match backend.vrchat_data(scope, Request::Instance { world, instance })? {
+                match backend.vrchat_data(req_scope, Request::Instance { world, instance })? {
                     Response::Instance(alive) => Ok(alive),
                     _ => Err(tr("Unexpected instance response.").into()),
                 }
@@ -2663,15 +3293,44 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
     let id = Id::unique(("instance-popover", inst.serial));
     let (anchor, closing) = (inst.anchor, inst.closing);
     let current = cx.snap.vrchat.running && is_current(&cx.snap.vrchat.world, &e);
-    let people = if current { cx.snap.vrchat.world.players.values().cloned().collect::<Vec<_>>() } else { e.people.clone() };
+    let people: Vec<(Option<String>, String)> = if current {
+        cx.snap
+            .vrchat
+            .world
+            .players
+            .iter()
+            .map(|(k, name)| (orbiters_core::vrchat_accounts::is_user_id(k).then(|| k.clone()), name.clone()))
+            .collect()
+    } else if !inst.roster.is_empty() {
+        inst.roster.clone()
+    } else {
+        e.people.iter().map(|n| (None, n.clone())).collect()
+    };
+    // Resolve world thumbnail and per-person profile textures using the app's shared caches and loaders.
+    let world_tex: Option<TextureHandle> = if let Some(t) = state.instance_fixture_world.clone() {
+        Some(t)
+    } else {
+        if !state.fixture && state.infos.is_none() && e.world_id.starts_with("wrld_") {
+            state.infos = Some(crate::worlds::Infos::new(ctx));
+        }
+        let pic = resolve_world_picture(cx.snap, &scope, &e, state.infos.as_mut(), state.fixture);
+        pic.and_then(|p| state.pictures.as_mut()?.get(ctx, &p))
+    };
+    let people_tex: Vec<Option<TextureHandle>> = people
+        .iter()
+        .map(|(uid, name)| load_person_texture(ctx, state, &scope, cx.snap, &e, uid.as_deref(), name))
+        .collect();
     let width = 380.0;
     let painter = ctx.layer_painter(egui::LayerId::new(Order::Foreground, id));
-    let widths: Vec<f32> = people.iter().map(|n| 34.0 + painter.layout_job(person_txt(n).job(f32::INFINITY)).size().x + 14.0).collect();
+    let widths: Vec<f32> = people.iter().map(|(_, n)| 34.0 + painter.layout_job(person_txt(n).job(f32::INFINITY)).size().x + 14.0).collect();
     let inner = width - 40.0;
     let (at, people_h) = widgets::flow(&widths, inner, widgets::CHIP_H, 8.0);
     let join = join_available(current, state.instance_alive) && e.instance.is_some();
     let h = 20.0 + 44.0 + 16.0 + 14.0 + 10.0 + people_h.max(20.0) + 18.0 + 22.0 + 16.0 + 40.0 + 20.0 + if state.instance_error.is_some() { 40.0 } else { 0.0 };
-    let base = Rect::from_min_size(pos2(anchor.right() - width, anchor.bottom() + 8.0), vec2(width, h));
+    let screen = ctx.content_rect();
+    let base_x = (anchor.right() - width).clamp(screen.left() + 16.0, (screen.right() - width - 16.0).max(screen.left() + 16.0));
+    let base_y = (anchor.bottom() + 8.0).clamp(screen.top() + 16.0, (screen.bottom() - h - 16.0).max(screen.top() + 16.0));
+    let base = Rect::from_min_size(pos2(base_x, base_y), vec2(width, h));
     // Grows from the button's corner, and back into it.
     let pop = orbiters_ui::popup::popover(ctx, id, anchor, base, !closing);
     if pop.gone {
@@ -2691,8 +3350,13 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
         let x = rect.left() + 20.0;
         let (number, kind, region) = e.instance.as_deref().map(instance_parts).unwrap_or(("", mark("Instance not recorded"), ""));
         let tile = Rect::from_min_size(pos2(x, y + 2.0), vec2(40.0, 40.0));
-        p.rect_filled(tile, theme::radius(12.0), theme::alpha(theme::accent(), 0.12));
-        widgets::icon(&p, tile.center(), instance_glyph(kind), 19.0, theme::accent());
+        if let Some(tex) = world_tex.as_ref() {
+            super::sessions::thumb_shape(&p, tile, CornerRadius::same(12), Some(tex), 1.0);
+            p.rect_stroke(tile, theme::radius(12.0), egui::Stroke::new(1.0, theme::white(0.08)), egui::StrokeKind::Inside);
+        } else {
+            p.rect_filled(tile, theme::radius(12.0), theme::alpha(theme::accent(), 0.12));
+            widgets::icon(&p, tile.center(), instance_glyph(kind), 19.0, theme::accent());
+        }
         widgets::text_truncated(
             &p,
             pos2(tile.right() + 14.0, y + 12.0),
@@ -2718,12 +3382,12 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
         widgets::text(&p, pos2(x, y + 7.0), Align2::LEFT_CENTER, &Txt::caps(if current { tr("Here now") } else { tr("Who was there") }));
         y += 14.0 + 10.0;
         if people.is_empty() {
-            widgets::text(&p, pos2(x, y + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Not recorded: VRCX keeps who was there"), 12.5).color(theme::fg_3()));
+            widgets::text(&p, pos2(x, y + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Not recorded: VRCX or VRCX-0 keeps who was there"), 12.5).color(theme::fg_3()));
         } else {
-            for (n, name) in people.iter().enumerate() {
+            for (n, (_, name)) in people.iter().enumerate() {
                 let cr = Rect::from_min_size(pos2(x, y) + at[n], vec2(widths[n].min(inner), widgets::CHIP_H));
                 p.rect_filled(cr, theme::radius(cr.height() * 0.5), theme::control());
-                widgets::avatar(&p, Rect::from_center_size(pos2(cr.left() + 16.0, cr.center().y), vec2(24.0, 24.0)), None, name);
+                widgets::avatar(&p, Rect::from_center_size(pos2(cr.left() + 16.0, cr.center().y), vec2(24.0, 24.0)), people_tex[n].as_ref(), name);
                 widgets::text_truncated(&p, pos2(cr.left() + 34.0, cr.center().y), Align2::LEFT_CENTER, &person_txt(name), cr.width() - 46.0);
             }
         }
@@ -3664,5 +4328,450 @@ mod tests {
         assert_eq!(instance_parts("12345~friends(usr_1)~region(eu)"), ("12345", "Friends", "eu"));
         assert_eq!(instance_parts("777~private(usr_1)~canRequestInvite~region(jp)"), ("777", "Invite+", "jp"));
         assert_eq!(instance_parts("42"), ("42", "Public", ""));
+    }
+
+    #[test]
+    fn card_menu_delete_requires_fresh_press_confirmation_and_supports_cancel() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(
+            crate::controller::Controller::new(orbiters_core::settings::Settings::default()),
+        ));
+        let snap = (*ctl.view()).clone();
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let calls_c = calls.clone();
+        let path = std::path::PathBuf::from("C:/temp/2026-12-09 Test Clip.mp4");
+        let entry = Entry {
+            key: path.to_string_lossy().into(),
+            world_id: "wrld_test".into(),
+            world_name: "Test World".into(),
+            taken: 1_700_000_000,
+            instance: None,
+            source_key: None,
+            people: Vec::new(),
+            local: Some(controller::Local::Video {
+                path: path.clone(),
+                duration_s: 12.0,
+                notes: String::new(),
+                favorite: false,
+            }),
+            remote: None,
+            content: Default::default(),
+            ready: true,
+            no_keyframes: false,
+            picture_mode: None,
+            no_depth: false,
+            trimmed: false,
+            result: None,
+            picture: None,
+            size: Some([1920, 1080]),
+            layers: Vec::new(),
+            edits: None,
+            uploaded_edits: None,
+        };
+
+        let mut state = State::default();
+        state.video_deleter = Some(std::sync::Arc::new(move |_| {
+            calls_c.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+
+        let mut time = 0.0;
+        let run_frame = |state: &mut State, events: Vec<Event>, t: &mut f64| {
+            *t += 1.0 / 60.0;
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                time: Some(*t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                show_delete_video_confirm(ui.ctx(), &mut cx, state);
+            });
+            out.textures_delta.clear();
+        };
+
+        // 1. Triggering Delete from the card menu opens confirmation and does NOT call recycler.
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        let (mut clicked, mut community, mut asset, mut instance) = (None, None, None, None);
+        let mut opened = Opened { clicked: &mut clicked, community: &mut community, asset: &mut asset, instance: &mut instance };
+        act_menu(&ctx, &mut cx, &mut state, std::slice::from_ref(&entry), entry.clone(), Rect::NOTHING, Menu::Delete, &mut opened);
+        assert!(state.delete_video_confirm.is_some(), "Delete from card menu must open confirmation");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "must not call recycler before confirmation");
+
+        // Render confirmation to lay out Cancel and Delete buttons.
+        run_frame(&mut state, vec![], &mut time);
+        let confirm_pos = state.delete_video_confirm.as_ref().unwrap().confirm_rect.unwrap().center();
+        let cancel_pos = state.delete_video_confirm.as_ref().unwrap().cancel_rect.unwrap().center();
+
+        // 2. Releasing an already-held pointer over Confirm (simulating the menu click release) must NOT confirm.
+        run_frame(
+            &mut state,
+            vec![
+                Event::PointerMoved(confirm_pos),
+                Event::PointerButton { pos: confirm_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "stale release must not confirm deletion");
+        assert!(state.delete_video_confirm.is_some());
+
+        // 3. Pressing Cancel dismisses confirmation with 0 recycler calls.
+        run_frame(
+            &mut state,
+            vec![
+                Event::PointerMoved(cancel_pos),
+                Event::PointerButton { pos: cancel_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        run_frame(
+            &mut state,
+            vec![
+                Event::PointerMoved(cancel_pos),
+                Event::PointerButton { pos: cancel_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        assert!(state.delete_video_confirm.is_none(), "Cancel must close confirmation");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "Cancel must never invoke recycler");
+
+        // 4. Open Delete confirmation again, then confirm on a fresh separate press + release -> 1 recycler call.
+        {
+            let mut toasts2 = orbiters_ui::toast::Toasts::default();
+            let mut cx2 = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts2, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+            let (mut c1, mut c2, mut c3, mut c4) = (None, None, None, None);
+            let mut op2 = Opened { clicked: &mut c1, community: &mut c2, asset: &mut c3, instance: &mut c4 };
+            act_menu(&ctx, &mut cx2, &mut state, std::slice::from_ref(&entry), entry.clone(), Rect::NOTHING, Menu::Delete, &mut op2);
+        }
+        run_frame(&mut state, vec![], &mut time);
+        let confirm_pos = state.delete_video_confirm.as_ref().unwrap().confirm_rect.unwrap().center();
+        run_frame(
+            &mut state,
+            vec![
+                Event::PointerMoved(confirm_pos),
+                Event::PointerButton { pos: confirm_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "press down alone must not delete yet");
+        run_frame(
+            &mut state,
+            vec![
+                Event::PointerMoved(confirm_pos),
+                Event::PointerButton { pos: confirm_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "fresh press + release on Confirm must call recycler once");
+        assert!(state.delete_video_confirm.is_none());
+        assert!(state.local_dirty);
+    }
+
+    #[test]
+    fn video_play_badge_is_exact_center_of_visible_picture_rect_at_every_size_and_aspect() {
+        let cases = [
+            // Wide landscape tile (16:9)
+            (Rect::from_min_size(pos2(47.0, 98.0), vec2(373.0, 210.0)), 18.0),
+            // Ultrawide panorama tile
+            (Rect::from_min_size(pos2(12.0, 40.0), vec2(600.0, 140.0)), 18.0),
+            // Tall portrait tile (9:16)
+            (Rect::from_min_size(pos2(120.0, 30.0), vec2(150.0, 266.0)), 18.0),
+            // Square tile
+            (Rect::from_min_size(pos2(20.0, 20.0), vec2(220.0, 220.0)), 18.0),
+            // Grid card picture area (16:9 above body)
+            (Rect::from_min_size(pos2(32.0, 120.0), vec2(270.0, 270.0 * 9.0 / 16.0)), 22.0),
+            // Small narrow tile (badge clamps cleanly inside)
+            (Rect::from_min_size(pos2(0.0, 0.0), vec2(48.0, 48.0)), 22.0),
+        ];
+        for (thumb, preferred_r) in cases {
+            let badge = video_play_badge(thumb, preferred_r);
+            assert!(
+                (badge.rect.center().x - thumb.center().x).abs() < 1e-4
+                    && (badge.rect.center().y - thumb.center().y).abs() < 1e-4,
+                "badge center {:?} must match thumb center {:?} for thumb {:?}",
+                badge.rect.center(),
+                thumb.center(),
+                thumb
+            );
+            assert!(thumb.contains_rect(badge.rect), "badge {:?} must stay within thumb {:?}", badge.rect, thumb);
+            let [tl, bl, tip] = badge.triangle;
+            // Exact vertical symmetry around the circle center.
+            assert!(((tl.y + bl.y) * 0.5 - badge.rect.center().y).abs() < 1e-4);
+            assert!((tip.y - badge.rect.center().y).abs() < 1e-4);
+            // Optically centered horizontally: right of geometric center, centroid slightly left, all vertices inside circle.
+            let geom_cx = (tl.x + tip.x) * 0.5;
+            assert!(geom_cx > badge.rect.center().x, "play triangle geometric center should sit slightly right for optical balance");
+            assert!(geom_cx - badge.rect.center().x < badge.radius * 0.12, "optical shift must stay subtle");
+            for v in badge.triangle {
+                assert!(v.distance(badge.rect.center()) < badge.radius * 0.7, "triangle vertex must sit well inside circle");
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_video_tile_opens_in_app_viewer_and_closing_keeps_scroll_position() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl: crate::backend::Ctl =
+            std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let snap = ctl.view();
+        let mut state = State::default();
+        state.stage(&ctx, "gallery-video-tiles");
+        state.layout = GalleryLayout::Rows;
+        // Enough entries so the gallery can scroll before opening a video.
+        let mut entries = Vec::new();
+        for i in 0..16 {
+            let key = format!("fixture-video-{i}.mp4");
+            entries.push(Entry {
+                key,
+                world_id: format!("wrld_00000000-0000-4000-8000-{i:012}"),
+                world_name: format!("World {i}"),
+                taken: 1_765_300_000 - i as u64 * 1000,
+                instance: Some(format!("{i}000~hidden(usr_test)~region(eu)")),
+                source_key: None,
+                people: vec![],
+                local: Some(controller::Local::Video {
+                    path: std::path::PathBuf::from(format!("nonexistent-test-{i}.mp4")),
+                    duration_s: 12.0,
+                    notes: String::new(),
+                    favorite: false,
+                }),
+                remote: None,
+                content: Default::default(),
+                ready: true,
+                no_keyframes: false,
+                picture_mode: None,
+                no_depth: false,
+                trimmed: false,
+                result: None,
+                picture: None,
+                size: Some([1920, 1080]),
+                layers: Vec::new(),
+                edits: None,
+                uploaded_edits: None,
+            });
+        }
+        state.stage_extra(entries);
+        state.stage_made_up_only();
+
+        let mut capture = super::super::capture::State::default();
+        let mut projects = super::super::projects::State::default();
+        let mut time = 0.0f64;
+        let run_frame = |state: &mut State, capture: &mut super::super::capture::State, projects: &mut super::super::projects::State, events: Vec<Event>, time: &mut f64| {
+            *time += 0.05;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 720.0))),
+                time: Some(*time),
+                events,
+                ..Default::default()
+            };
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
+                    let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: -5.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
+                    show(ui, &mut cx, state, capture, projects);
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        // Initial settle + scroll down.
+        for _ in 0..8 {
+            run_frame(&mut state, &mut capture, &mut projects, vec![], &mut time);
+        }
+        run_frame(
+            &mut state,
+            &mut capture,
+            &mut projects,
+            vec![
+                Event::PointerMoved(pos2(400.0, 400.0)),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -320.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+            &mut time,
+        );
+        for _ in 0..4 {
+            run_frame(&mut state, &mut capture, &mut projects, vec![], &mut time);
+        }
+        let scrolled = state.scroll_offset;
+        assert!(scrolled > 50.0, "gallery should have scrolled down (got {scrolled})");
+
+        // Find a visible video card rect and click it.
+        let visible_card = state
+            .cards
+            .iter()
+            .find(|(_, r)| r.top() >= 180.0 && r.bottom() <= 680.0)
+            .map(|(k, r)| (k.clone(), *r))
+            .expect("a visible video card");
+        let click_at = visible_card.1.center();
+        run_frame(
+            &mut state,
+            &mut capture,
+            &mut projects,
+            vec![
+                Event::PointerMoved(click_at),
+                Event::PointerButton { pos: click_at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        run_frame(
+            &mut state,
+            &mut capture,
+            &mut projects,
+            vec![
+                Event::PointerMoved(click_at),
+                Event::PointerButton { pos: click_at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        assert!(state.video_viewer.is_some(), "clicking a video tile must open the in-app VideoViewer");
+        assert!(state.dialog.is_none(), "clicking a video tile must not open the still-photo Dialog");
+        assert_eq!(state.video_viewer.as_ref().unwrap().entry.key, visible_card.0);
+
+        // Close with Escape and verify scroll position is preserved.
+        run_frame(
+            &mut state,
+            &mut capture,
+            &mut projects,
+            vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+            &mut time,
+        );
+        run_frame(&mut state, &mut capture, &mut projects, vec![], &mut time);
+        assert!(state.video_viewer.is_none(), "Escape must close the video viewer");
+        assert!(
+            (state.scroll_offset - scrolled).abs() < 2.0,
+            "closing the video viewer must return to the same scroll position (was {scrolled}, now {})",
+            state.scroll_offset
+        );
+    }
+
+    #[test]
+    fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        let me_id = "usr_00000000-0000-4000-8000-000000000001".to_string();
+        let friend_id = "usr_00000000-0000-4000-8000-000000000002".to_string();
+        let stranger_id = "usr_00000000-0000-4000-8000-000000000003".to_string();
+        let world_id = "wrld_00000000-0000-4000-8000-000000000099".to_string();
+        snap.launcher.set(orbiters_core::launcher::LauncherState {
+            me: Some(orbiters_core::launcher::Friend {
+                id: me_id.clone(),
+                name: "blackorbit".into(),
+                look: orbiters_core::launcher::Look { icon: "https://api.vrchat.cloud/api/1/file/file_me/1/file".into(), ..Default::default() },
+                ..Default::default()
+            }),
+            friends: vec![orbiters_core::launcher::Friend {
+                id: friend_id.clone(),
+                name: "EmberBeard".into(),
+                look: orbiters_core::launcher::Look { icon: "https://api.vrchat.cloud/api/1/file/file_friend/1/file".into(), ..Default::default() },
+                whereabouts: orbiters_core::launcher::Whereabouts::World(orbiters_core::launcher::Place {
+                    world_id: world_id.clone(),
+                    world_name: "New Kyoto".into(),
+                    world_picture: "https://api.vrchat.cloud/api/1/file/file_world/1/file".into(),
+                    instance_id: "58066~hidden(usr_test)~region(eu)".into(),
+                    access: orbiters_core::launcher::InstanceAccess::FriendsPlus,
+                    region: "eu".into(),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let entry = Entry {
+            key: "shot.png".into(),
+            world_id: world_id.clone(),
+            world_name: "New Kyoto".into(),
+            taken: 1_765_000_000,
+            instance: Some("58066~hidden(usr_test)~region(eu)".into()),
+            source_key: None,
+            people: vec![],
+            local: None,
+            remote: None,
+            content: Default::default(),
+            ready: true,
+            no_keyframes: false,
+            picture_mode: None,
+            no_depth: false,
+            trimmed: false,
+            result: None,
+            picture: None,
+            size: None,
+            layers: Vec::new(),
+            edits: None,
+            uploaded_edits: None,
+        };
+        // Resolves signed-in self by display name (even without id).
+        assert_eq!(
+            resolve_person_picture(&snap, &entry, None, "blackorbit"),
+            Some(PersonPicture::Vrchat {
+                user: Some(me_id.clone()),
+                url: "https://api.vrchat.cloud/api/1/file/file_me/1/file".into(),
+            })
+        );
+        // Resolves friend by id or case-insensitive display name.
+        assert_eq!(
+            resolve_person_picture(&snap, &entry, Some(&friend_id), "EmberBeard"),
+            Some(PersonPicture::Vrchat {
+                user: Some(friend_id.clone()),
+                url: "https://api.vrchat.cloud/api/1/file/file_friend/1/file".into(),
+            })
+        );
+        assert_eq!(
+            resolve_person_picture(&snap, &entry, None, "emberbeard"),
+            Some(PersonPicture::Vrchat {
+                user: Some(friend_id),
+                url: "https://api.vrchat.cloud/api/1/file/file_friend/1/file".into(),
+            })
+        );
+        // Non-friend keeps their user_id for local kept_face fallback, without inventing a URL.
+        assert_eq!(
+            resolve_person_picture(&snap, &entry, Some(&stranger_id), "Stranger"),
+            Some(PersonPicture::UserOnly(stranger_id))
+        );
+        // Shared capture author resolves to their Orbiters remote avatar when not in VRChat friends.
+        let mut shared_entry = entry.clone();
+        shared_entry.remote = Some(orbiters_core::shares::Item {
+            from: Some(orbiters_core::shares::Person {
+                id: 42,
+                name: "Mika".into(),
+                avatar_url: Some("https://orbiters.cc/avatars/mika.png".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            resolve_person_picture(&snap, &shared_entry, None, "Mika"),
+            Some(PersonPicture::Remote {
+                key: "person-42".into(),
+                url: "https://orbiters.cc/avatars/mika.png".into(),
+            })
+        );
+        // World thumbnail resolves from launcher's known world picture.
+        let scope = crate::controller::vrchat_data::Scope::of(&snap);
+        assert_eq!(
+            resolve_world_picture(&snap, &scope, &entry, None, true),
+            Some(crate::worlds::Picture::World {
+                scope: scope.clone(),
+                world_id: world_id.clone(),
+                url: "https://api.vrchat.cloud/api/1/file/file_world/1/file".into(),
+            })
+        );
+        // Merge roster deduplicates and keeps any known user_id.
+        let merged = merge_instance_roster(
+            vec![(None, "EmberBeard".into())],
+            vec![(Some("usr_1".into()), "EmberBeard".into()), (Some("usr_2".into()), "Alex".into())],
+        );
+        assert_eq!(merged, vec![(Some("usr_2".into()), "Alex".into()), (Some("usr_1".into()), "EmberBeard".into())]);
     }
 }

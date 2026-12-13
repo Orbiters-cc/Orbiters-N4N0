@@ -291,5 +291,10 @@
   "a PNG chunk this copy cannot keep": "このコピーに残せない PNG チャンク",
   "the key file is being written: try again": "鍵のファイルを書き込み中です。もう一度お試しください",
   "the key file could not be read: try again": "キーファイルを読めませんでした。もう一度お試しください",
-  "the frame was gone before it was read": "読み取る前にフレームがなくなりました"
+  "the frame was gone before it was read": "読み取る前にフレームがなくなりました",
+  "Nightly": "ナイトリー",
+  "Stable": "安定版",
+  "New builds as they are made: may have rough edges.": "新しいビルドをできたそばから：粗い部分があるかもしれません。",
+  "Tested releases, less often.": "テスト済みのリリース。更新は少なめです。",
+  "{version} cannot read what this build keeps (its settings and sign-ins are of a newer format): installing it would lose them. Stay on this build until the new version comes.": "{version} はこのビルドが保存しているもの（新しい形式の設定とサインイン）を読めないため、インストールするとそれらが失われます。新しいバージョンが出るまでこのビルドのままにしてください。"
 }

@@ -346,6 +346,11 @@ impl Ears for VoiceProcess {
         let path = crate::worker::sibling_exe("orbiters-voice");
         anyhow::ensure!(path.is_file(), "{}", tr!("N4N0's voice worker was not found at {path}", path = path.display()));
         let mut cmd = Command::new(&path);
+        // Orbiters' copy of the speech models: the models folder of the feed this app follows (orbiters.cc's, or the
+        // development server's), unless one was set for this run.
+        if std::env::var_os(orbiters_core::voice::MIRROR_VARIABLE).is_none() {
+            cmd.env(orbiters_core::voice::MIRROR_VARIABLE, format!("{}/{}", orbiters_update::feed(), orbiters_core::voice::MIRROR_FOLDER));
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

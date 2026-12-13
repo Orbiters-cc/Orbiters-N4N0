@@ -10,6 +10,8 @@
 use crate::models::ModelFile;
 use crate::provider::{Batch, Failure, Translator};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 macro_rules! xenova {
     ($file:literal) => {
@@ -26,8 +28,20 @@ pub const FILES: [ModelFile; 4] = [
 
 /// M2M100's languages, in the order their tokens follow the vocabulary.
 const LANGUAGES: &[&str] = &[
-    "af", "am", "ar", "ast", "az", "ba", "be", "bg", "bn", "br", "bs", "ca", "ceb", "cs", "cy", "da", "de", "el", "en", "es", "et", "fa", "ff", "fi", "fr", "fy", "ga", "gd", "gl", "gu", "ha", "he", "hi", "hr", "ht", "hu", "hy", "id", "ig", "ilo", "is", "it", "ja", "jv", "ka", "kk", "km", "kn", "ko", "lb", "lg", "ln", "lo", "lt", "lv", "mg", "mk", "ml", "mn", "mr", "ms", "my", "ne", "nl", "no", "ns", "oc", "or", "pa", "pl", "ps", "pt", "ro", "ru", "sd", "si", "sk", "sl", "sq", "sr", "ss", "su", "sv", "sw", "ta", "th", "tl", "tn", "tr", "uk", "ur", "uz", "vi", "wo", "xh", "yi", "yo", "zh", "zu",
+    "af", "am", "ar", "ast", "az", "ba", "be", "bg", "bn", "br", "bs", "ca", "ceb", "cs", "cy", "da", "de", "el", "en", "es", "et", "fa", "ff", "fi", "fr", "fy", "ga", "gd", "gl", "gu", "ha", "he", "hi", "hr", "ht", "hu", "hy", "id", "ig", "ilo", "is", "it", "ja", "jv", "ka", "kk", "km", "kn", "ko", "lb", "lg", "ln", "lo", "lt", "lv", "mg", "mk", "ml", "mn", "mr", "ms", "my", "ne", "nl", "no", "ns", "oc", "or", "pa", "pl", "ps", "pt", "ro", "ru", "sd", "si", "sk", "sl", "so", "sq", "sr", "ss", "su", "sv", "sw", "ta", "th", "tl", "tn", "tr", "uk", "ur", "uz", "vi", "wo", "xh", "yi", "yo", "zh", "zu",
 ];
+/// Earlier cache files used a table that omitted Somali: source and target
+/// IDs from that slot through the last language were selected incorrectly.
+pub(crate) fn formerly_misrouted(tag: &str) -> bool {
+    let code = crate::language::primary(tag);
+    LANGUAGES.iter().rev().take_while(|&&lang| lang != "sl").any(|&lang| lang == code)
+}
+
+fn language_token(vocabulary_len: usize, tag: &str) -> Option<i64> {
+    let primary = crate::language::primary(tag);
+    LANGUAGES.iter().position(|code| *code == primary).map(|i| (vocabulary_len + i) as i64)
+}
+
 const EOS: i64 = 2;
 const UNK: i64 = 3;
 const PAD: i64 = 1;
@@ -146,6 +160,8 @@ pub struct Builtin {
     head_size: usize,
     /// The decoder's steps of the last [`Builtin::lines`].
     pub steps: usize,
+    /// Set when nobody waits for its translations any more ([`Translator::stop_when`]): a batch ends at the next step.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl Builtin {
@@ -167,12 +183,7 @@ impl Builtin {
         let ids: HashMap<String, i64> = serde_json::from_str(&std::fs::read_to_string(path(&FILES[3]))?)?;
         let words = ids.iter().map(|(k, v)| (*v, k.clone())).collect();
         let past: Vec<String> = decoder.inputs.iter().map(|i| i.name.clone()).filter(|n| n.starts_with("past_key_values")).collect();
-        Ok(Self { encoder, decoder, pieces, ids, words, past, heads: 16, head_size: 64, steps: 0 })
-    }
-
-    fn language(&self, tag: &str) -> Option<i64> {
-        let primary = crate::language::primary(tag);
-        LANGUAGES.iter().position(|l| *l == primary).map(|i| self.ids.len() as i64 + i as i64)
+        Ok(Self { encoder, decoder, pieces, ids, words, past, heads: 16, head_size: 64, steps: 0, stop: None })
     }
 
     /// One line, greedy.
@@ -188,17 +199,65 @@ impl Builtin {
     /// longest of them alone (`tests/still.rs`, `the_built_in_translator_translates_lines_together`). A source language
     /// the model does not know is read as English.
     pub fn lines(&mut self, items: &[(&str, &str)], target: &str, done: &mut dyn FnMut(usize, String)) -> anyhow::Result<()> {
+        self.decode(items, target, done)
+    }
+
+    /// Nothing more to translate for now ([`Translator::rest`]): the runs' scratch memory goes back to the system.
+    pub fn rest(&mut self) {
+        if let Err(e) = self.give_back() {
+            eprintln!("translator: the scratch memory could not be given back: {e:#}"); // i18n: not shown (log detail)
+        }
+    }
+
+    /// The runs' scratch memory back to the system once the translator is quiet (batch 1202 footprint). A step of the decoder needs
+    /// about 520 MB of scratch whatever the batch (the output projection over M2M100's 128 112 tokens, made in 32-bit floats
+    /// from the int8 weights at each run), a batch of eight lines about 1 GB; ONNX Runtime keeps it in its arena for the next
+    /// run, so a translator that had translated once held 2 GB for as long as translation was on, 1 GB of it for nothing
+    /// between batches. One tiny run of each session (a single token) with arena shrinkage gives it back; it is done once the
+    /// translator has had nothing to do for [`crate::core::QUIET`], so that batches that follow each other keep their arena and
+    /// their speed (a give-back after every batch cost each about 140 ms, `examples/translate_memory.rs`).
+    fn give_back(&mut self) -> anyhow::Result<()> {
         use ort::value::Tensor;
         let e = |e: ort::Error| anyhow::anyhow!("{e}");
-        let Some(tgt) = self.language(target) else { anyhow::bail!("language not known to the model") }; // i18n: not shown (log detail)
+        let run = crate::ocr::lean_run()?;
+        let mask = Tensor::from_array(([1usize, 1usize], vec![1i64])).map_err(e)?.into_dyn();
+        let hidden = {
+            let ids = Tensor::from_array(([1usize, 1usize], vec![EOS])).map_err(e)?.into_dyn();
+            let outputs = self.encoder.run_with_options(ort::inputs!["input_ids" => &ids, "attention_mask" => &mask], &run).map_err(e)?;
+            let (shape, values) = outputs[0].try_extract_tensor::<f32>().map_err(e)?;
+            let shape: Vec<usize> = shape.iter().map(|d| *d as usize).collect();
+            Tensor::from_array((shape, values.to_vec())).map_err(e)?.into_dyn()
+        };
+        let mut zeros = Vec::with_capacity(self.past.len());
+        for _ in &self.past {
+            zeros.push(Tensor::<f32>::from_array(([1, self.heads, 1, self.head_size], vec![0f32; self.heads * self.head_size])).map_err(e)?.into_dyn());
+        }
+        let mut inputs: Vec<(String, ort::session::SessionInputValue)> = vec![
+            ("input_ids".into(), Tensor::from_array(([1usize, 1usize], vec![EOS])).map_err(e)?.into()),
+            ("encoder_attention_mask".into(), (&mask).into()),
+            ("encoder_hidden_states".into(), (&hidden).into()),
+            ("use_cache_branch".into(), Tensor::from_array(([1usize], vec![false])).map_err(e)?.into()),
+        ];
+        for (name, zero) in self.past.iter().zip(&zeros) {
+            inputs.push((name.clone(), zero.into()));
+        }
+        drop(self.decoder.run_with_options(inputs, &run).map_err(e)?);
+        Ok(())
+    }
+
+    /// [`Builtin::lines`]' decoding.
+    fn decode(&mut self, items: &[(&str, &str)], target: &str, done: &mut dyn FnMut(usize, String)) -> anyhow::Result<()> {
+        use ort::value::Tensor;
+        let e = |e: ort::Error| anyhow::anyhow!("{e}");
+        let Some(tgt) = language_token(self.ids.len(), target) else { anyhow::bail!("language not known to the model") }; // i18n: not shown (log detail)
         if items.is_empty() {
             return Ok(());
         }
-        let english = self.language("en").unwrap_or(tgt);
+        let english = language_token(self.ids.len(), "en").unwrap_or(tgt);
         let inputs: Vec<Vec<i64>> = items
             .iter()
             .map(|(text, source)| {
-                let mut v = vec![self.language(source).unwrap_or(english)];
+                let mut v = vec![language_token(self.ids.len(), source).unwrap_or(english)];
                 v.extend(self.pieces.encode(text).iter().map(|p| *self.ids.get(p).unwrap_or(&UNK)));
                 v.truncate(MOST_TOKENS);
                 v.push(EOS);
@@ -220,6 +279,13 @@ impl Builtin {
             let shape: Vec<usize> = shape.iter().map(|d| *d as usize).collect();
             Tensor::from_array((shape, values.to_vec())).map_err(e)?.into_dyn()
         };
+        let shrink = if crate::ocr::SHRINK.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut o = ort::session::RunOptions::new().map_err(e)?;
+            o.add_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0").map_err(e)?;
+            Some(o)
+        } else {
+            None
+        };
         let mut past: HashMap<String, ort::value::DynValue> = HashMap::new();
         // The first step reads no cache (use_cache_branch false), but its inputs need a shape: ONNX Runtime takes no
         // zero-length tensor from data, so one step of zeros stands in.
@@ -235,6 +301,9 @@ impl Builtin {
         let mut width = 2;
         let text_of = |out: &[i64], words: &HashMap<i64, String>| out.iter().filter_map(|i| words.get(i)).cloned().collect::<String>().replace('▁', " ").trim().to_string();
         for step in 0..MOST_TOKENS {
+            if self.stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
+                anyhow::bail!("stopped: translation turned off"); // i18n: not shown (log detail)
+            }
             let mut inputs: Vec<(String, ort::session::SessionInputValue)> = vec![
                 ("input_ids".into(), Tensor::from_array(([b, width], std::mem::take(&mut feed))).map_err(e)?.into()),
                 ("encoder_attention_mask".into(), (&mask).into()),
@@ -245,7 +314,11 @@ impl Builtin {
             for name in &self.past {
                 inputs.push((name.clone(), (&past[name]).into()));
             }
-            let mut outputs = self.decoder.run(inputs).map_err(e)?;
+            let mut outputs = match &shrink {
+                Some(o) => self.decoder.run_with_options(inputs, o),
+                None => self.decoder.run(inputs),
+            }
+            .map_err(e)?;
             self.steps = step + 1;
             let next: Vec<i64> = {
                 let (shape, logits) = outputs[0].try_extract_tensor::<f32>().map_err(e)?;
@@ -297,6 +370,14 @@ impl Translator for Builtin {
         let _ = self.line("OK", "en", "fr");
     }
 
+    fn stop_when(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = Some(stop);
+    }
+
+    fn rest(&mut self) {
+        Builtin::rest(self);
+    }
+
     fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
         let mut out = vec![String::new(); batch.lines.len()];
         self.translate_each(batch, &mut |i, t| out[i] = t)?;
@@ -310,9 +391,140 @@ impl Translator for Builtin {
     }
 }
 
+/// Where the built-in translator's model is, for the page that shows it (batch 1203, Enzo: "show the memory usage when the
+/// local translation model is running [...] see it go to 0 MB when he turns the translation off").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Held {
+    /// Not asked for yet.
+    #[default]
+    None,
+    /// Being read into memory (2-4 s for its 632 MB of files, about 960 MB once in memory).
+    Loading,
+    InMemory,
+    /// Let go: translation turned off or another translator chosen.
+    Released,
+    /// It could not be loaded: why (a technical detail).
+    Failed(String),
+}
+
+/// [`Held`] shared between the translator's thread, which loads the model and lets it go, and whoever shows it.
+#[derive(Clone, Debug, Default)]
+pub struct ModelWatch(Arc<Mutex<Held>>);
+
+impl ModelWatch {
+    pub fn now(&self) -> Held {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// As [`Self::now`], but `None` rather than a wait while another thread has it: for a loop that must never wait on the
+    /// translator's threads (the overlay's turn, batch 1205: a wait there with a trigger taken from VRChat ends the overlay).
+    pub fn try_now(&self) -> Option<Held> {
+        match self.0.try_lock() {
+            Ok(held) => Some(held.clone()),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner().clone()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn set(&self, held: Held) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = held;
+    }
+}
+
+/// The built-in translator, its model read into memory on the translator's own thread ([`Translator::warm_up`]) rather than
+/// before reading starts (batch 1203): the text reader reads the screen meanwhile and the lines it finds wait for the model,
+/// instead of nothing being read for the 2-4 s the model takes to load. Dropped (translation off), the model goes with it.
+pub struct Lazy {
+    threads: usize,
+    model: Option<Builtin>,
+    watch: ModelWatch,
+    stop: Option<Arc<AtomicBool>>,
+    /// Stands in for [`Builtin::load`] in tests.
+    load: fn(usize) -> anyhow::Result<Builtin>,
+}
+
+impl Lazy {
+    pub fn new(threads: usize, watch: ModelWatch) -> Self {
+        Self { threads, model: None, watch, stop: None, load: Builtin::load }
+    }
+
+    fn failure(&self) -> Failure {
+        match self.watch.now() {
+            Held::Failed(why) => Failure::BadAnswer(why),
+            _ => Failure::NotInstalled,
+        }
+    }
+}
+
+impl Translator for Lazy {
+    fn warm_up(&mut self) {
+        if self.stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
+            return;
+        }
+        self.watch.set(Held::Loading);
+        match (self.load)(self.threads) {
+            Ok(mut model) => {
+                if let Some(stop) = &self.stop {
+                    model.stop_when(stop.clone());
+                }
+                model.warm_up();
+                self.model = Some(model);
+                self.watch.set(Held::InMemory);
+            }
+            Err(e) => self.watch.set(Held::Failed(format!("{e:#}"))),
+        }
+    }
+
+    fn stop_when(&mut self, stop: Arc<AtomicBool>) {
+        if let Some(model) = &mut self.model {
+            model.stop_when(stop.clone());
+        }
+        self.stop = Some(stop);
+    }
+
+    fn rest(&mut self) {
+        if let Some(model) = &mut self.model {
+            model.rest();
+        }
+    }
+
+    fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+        let failure = self.failure();
+        self.model.as_mut().ok_or(failure)?.translate(batch)
+    }
+
+    fn translate_each(&mut self, batch: &Batch, each: &mut dyn FnMut(usize, String)) -> Result<(), Failure> {
+        let failure = self.failure();
+        self.model.as_mut().ok_or(failure)?.translate_each(batch, each)
+    }
+}
+
+impl Drop for Lazy {
+    fn drop(&mut self) {
+        // Never loaded (turned off before its first line, or while loading): said let go too, so a watch never stays at
+        // "loading" for a translator that is gone (batch 1208: the footprint's switch said "stopping" for good).
+        let had = self.model.take().is_some() || matches!(self.watch.now(), Held::None | Held::Loading);
+        if had {
+            self.watch.set(Held::Released);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_language_uses_the_id_in_the_models_tokenizer() {
+        // Extracted from tokenizer.json added_tokens at the same Xenova revision
+        // as FILES (SHA-256 03d9e111731c2d71f39a2c2a88499743e4c251385d07f0384b4349a23ba54363).
+        let rows = include_str!("../testdata/m2m100-language-tokens.tsv");
+        assert_eq!(LANGUAGES.len(), rows.lines().count());
+        for row in rows.lines() {
+            let (id, tag) = row.split_once('\t').unwrap();
+            assert_eq!(language_token(128004,tag),Some(id.parse().unwrap()),"{tag}");
+        }
+    }
 
     #[test]
     fn pieces_merge_best_first() {
@@ -356,5 +568,44 @@ mod tests {
         }
         // "▁h" (-1) before "lo" (-3); "▁he" and "e▁" are no pieces.
         assert_eq!(pieces.encode("he  lo"), vec!["▁h", "e", "▁", "lo"]);
+    }
+
+    /// Batch 1203: the model loads on the translator's thread; a load that fails says why on the watch and every batch
+    /// fails with it (the page shows what to do), and a translator stopped before it warmed up loads nothing.
+    #[test]
+    fn the_model_loads_on_the_translator_s_thread_and_says_where_it_is() {
+        let watch = ModelWatch::default();
+        let mut lazy = Lazy::new(2, watch.clone());
+        lazy.load = |_| anyhow::bail!("not enough memory");
+        assert_eq!(watch.now(), Held::None, "nothing loaded before the translator's thread warms it up");
+        lazy.warm_up();
+        assert_eq!(watch.now(), Held::Failed("not enough memory".into()));
+        let batch = Batch { target: "en".into(), lines: vec![crate::provider::Item { text: "Bonjour".into(), source: Some("fr".into()) }] };
+        assert_eq!(lazy.translate(&batch), Err(Failure::BadAnswer("not enough memory".into())));
+        drop(lazy);
+        assert_eq!(watch.now(), Held::Failed("not enough memory".into()), "a failure stays said after Off");
+
+        let watch = ModelWatch::default();
+        let mut lazy = Lazy::new(2, watch.clone());
+        lazy.load = |_| panic!("loaded after Off");
+        let stop = Arc::new(AtomicBool::new(true));
+        lazy.stop_when(stop);
+        lazy.warm_up();
+        assert_eq!(watch.now(), Held::None, "turned off before the model was asked for: never loaded");
+        // Gone, it says so (batch 1208): a watch left at "not asked for" read as still loading after Off, for good.
+        drop(lazy);
+        assert_eq!(watch.now(), Held::Released);
+    }
+
+    /// With the model on this computer (`ORBITERS_TRANSLATE_MODELS`): loaded, in memory, released when dropped.
+    #[test]
+    #[ignore]
+    fn the_model_is_released_when_the_translator_goes() {
+        let watch = ModelWatch::default();
+        let mut lazy = Lazy::new(2, watch.clone());
+        lazy.warm_up();
+        assert_eq!(watch.now(), Held::InMemory);
+        drop(lazy);
+        assert_eq!(watch.now(), Held::Released);
     }
 }

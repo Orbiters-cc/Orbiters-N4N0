@@ -60,7 +60,7 @@ fn this_computers(more: &[PathBuf]) -> Vec<PathBuf> {
     }
     let mut all = vec![own];
     if orbiters_core::paths::roots().is_none() {
-        let alcom = [dirs::data_local_dir(), dirs::config_dir(), dirs::data_dir()];
+        let alcom = [orbiters_home::data_local_dir(), orbiters_home::config_dir(), orbiters_home::data_dir()];
         all.extend(alcom.into_iter().flatten().map(|d| d.join("com.anatawa12.vrc-get-gui")));
     }
     static PROGRAMS: Mutex<Option<(Instant, Vec<PathBuf>)>> = Mutex::new(None);

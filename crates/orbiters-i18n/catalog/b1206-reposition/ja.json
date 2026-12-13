@@ -1,0 +1,17 @@
+{
+  "Line up by hand": "手で揃える",
+  "Move these tools onto VRChat's camera yourself. Kept for this avatar.": "これらのツールを自分でVRChatのカメラに合わせます。このアバター用に保存されます。",
+  "Reposition": "位置を補正",
+  "Look at the camera and press: a pattern flashes on it, and these tools are put exactly on VRChat's camera.": "カメラを見て押してください。カメラに一瞬パターンが表示され、ツールがVRChatのカメラにぴったり合わせられます。",
+  "Repositioning…": "補正中…",
+  "Keep looking at the camera a moment.": "少しの間カメラを見続けてください。",
+  "Repositioned": "補正しました",
+  "These tools were already on VRChat's camera.": "ツールはすでにVRChatのカメラに合っていました。",
+  "Moved {mm} mm onto VRChat's camera.": "VRChatのカメラに合わせて{mm} mm動かしました。",
+  "Look at the camera and press again": "カメラを見てもう一度押してください",
+  "All of it, and a little around it, needs to be in view.": "カメラ全体と、その周りが少し見えている必要があります。",
+  "Orbiters could not see VRChat's camera well enough. Closer, or in better light, helps.": "OrbitersがVRChatのカメラを十分に見られませんでした。近づくか、明るい場所だと見やすくなります。",
+  "Hold the camera still and press again": "カメラを動かさずにもう一度押してください",
+  "It moved too much while Orbiters looked at it.": "Orbitersが見ている間にカメラが動きすぎました。",
+  "Look at the camera": "カメラを見て"
+}

@@ -88,7 +88,7 @@ fn a_project_goes_through_everything_the_panel_does() {
     std::fs::create_dir_all(&home).unwrap();
     // SAFETY: this test is the only one of this program that runs (see the command above), before any thread of its own.
     unsafe { std::env::set_var("HOME", &home) };
-    assert_eq!(dirs::home_dir().as_deref(), Some(home.as_path()));
+    assert_eq!(orbiters_home::home_dir().as_deref(), Some(home.as_path()));
 
     // ---- Unity Hub's files, two editors, its folder of projects.
     let hub = home.join("Library/Application Support/UnityHub");

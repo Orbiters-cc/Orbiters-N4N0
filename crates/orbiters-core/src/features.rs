@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub const VRCHAT_LOGIN: &str = "n4n0-vrchat-login";
-/// The MCP bridge to VRChat (`docs/vrchat-bridge.md`). No rule names it on the server: owners pass every feature there,
+/// The app's add-on. No rule names it on the server: owners pass every feature there,
 /// everybody else has no rule and is refused, which is what "owners only, for now" means, on production and on
 /// development alike. A rule on the server would widen it without a release of the app.
 pub const VRCHAT_BRIDGE: &str = "n4n0-vrchat-bridge";

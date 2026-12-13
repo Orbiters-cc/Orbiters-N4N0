@@ -55,12 +55,17 @@ pub enum Record {
     Osc { t: f64, n: String, v: f32 },
     /// The harness's mark: a part of the run begins (`<kind> <words>`), or `end`.
     Mark { t: f64, text: String },
+    /// Live translation's own estimate (a recording of a real session, batch 1130 M round 11): the world (anchor space) to the
+    /// play space as the overlay had it this turn, and how it followed the world then (`eyes`, `head`, `none`, `waiting`).
+    Mapped { t: f64, to_tracking: M34, follow: String },
+    /// A translation placed or moved (anchor space; drawn at `to_tracking` of it): which line, its middle and axes, its width.
+    Placed { t: f64, track: u64, pose: M34, width: f32 },
 }
 
 impl Record {
     pub fn t(&self) -> f64 {
         match self {
-            Record::Start { t, .. } | Record::Turn { t, .. } | Record::Osc { t, .. } | Record::Mark { t, .. } => *t,
+            Record::Start { t, .. } | Record::Turn { t, .. } | Record::Osc { t, .. } | Record::Mark { t, .. } | Record::Mapped { t, .. } | Record::Placed { t, .. } => *t,
         }
     }
 }
@@ -118,6 +123,8 @@ pub fn camera_samples(records: &[Record]) -> Vec<CameraSample> {
 pub struct Track {
     /// At each turn: its time, the estimate, the head.
     pub turns: Vec<(f64, M34, M34)>,
+    /// How the anchor went at the end (readings used, the fused filter's references and corrections), for reports.
+    pub anchor: String,
 }
 
 impl Track {
@@ -150,6 +157,7 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
                 steps = *s;
                 if *desktop {
                     l.anchor.scale = Some(1.0);
+                    l.desktop = true;
                 }
             }
             Record::Osc { t, n, v } => {
@@ -172,10 +180,120 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
                 l.step(&Input { now: *t, head: *head, walk: *walk, turn: *turn, turn_in_steps: steps, menu_up: *menu, grip: *grip });
                 track.turns.push((*t, l.to_tracking, *head));
             }
-            Record::Mark { .. } => {}
+            Record::Mark { .. } | Record::Mapped { .. } | Record::Placed { .. } => {}
         }
     }
+    track.anchor = format!(
+        "anchor readings used {}, scale {:?} (VRChat's {:?}, the distances' {:?}, VRChat's doubted {}, last solve tried {:?} of {} taken), lead {:.0} ms; fused: {} corrections on {} references, {} movers, the largest {:.2} deg {:.0} mm",
+        l.anchor.used,
+        l.anchor.scale,
+        l.vrchat_scale,
+        l.fused.range.k.map(|k| 1.0 / k),
+        l.scale_check.doubted,
+        l.fused.range.last,
+        l.fused.range.solves,
+        1000.0 * l.anchor.lead,
+        l.fused.updates,
+        l.fused.references,
+        l.fused.movers,
+        l.fused.most_fix.0.to_degrees(),
+        1000.0 * l.fused.most_fix.1
+    );
     track
+}
+
+/// What a translation 2 m before the head did while nothing moved VRChat's world (the sticks at rest, VRChat saying the avatar
+/// stands still, no menu): it should not move at all in the room (batch 1205, the owner's "moving my head around seems to move a
+/// bit the 3D space"). How far it moved from one turn to the next (millimetres), by how fast the head turned then: slower than 10
+/// degrees a second, 10 to 40, faster; and how many seconds of such stillness there were.
+#[derive(Clone, Debug, Default)]
+pub struct IdleDrift {
+    pub slow: Vec<f32>,
+    pub mid: Vec<f32>,
+    pub fast: Vec<f32>,
+    pub seconds: f64,
+    /// Summed over the stillness (millimetres): what a translation drifted in all, and how much of it went with the head's turns.
+    pub total_mm: f32,
+}
+
+impl IdleDrift {
+    /// Millimetres a second of stillness, in all.
+    pub fn per_second(&self) -> f32 {
+        if self.seconds > 0.0 {
+            self.total_mm / self.seconds as f32
+        } else {
+            0.0
+        }
+    }
+}
+
+/// [`IdleDrift`] of a mapping of the world to the play space at each turn (time, anchor space to tracking space, the head): the
+/// overlay's own (its recording's `mapped`, [`mapped_track`]) or a replay's ([`run`]).
+pub fn idle_drift(records: &[Record], turns: &[(f64, M34, M34)]) -> IdleDrift {
+    // Which turns nothing moved the world in: the sticks at rest, VRChat's last speed about zero.
+    let mut still_at: Vec<(f64, bool)> = Vec::new();
+    let mut speed = [0.0f32; 3];
+    for r in records {
+        match r {
+            Record::Osc { n, v, .. } => match n.as_str() {
+                "VelocityX" => speed[0] = *v,
+                "VelocityY" => speed[1] = *v,
+                "VelocityZ" => speed[2] = *v,
+                _ => {}
+            },
+            Record::Turn { t, walk, turn, menu, .. } => {
+                let still = walk[0].hypot(walk[1]) < crate::motion::STICK_REST && turn.abs() < 0.2 && !*menu && norm(speed) < 0.05;
+                still_at.push((*t, still));
+            }
+            _ => {}
+        }
+    }
+    let still = |t: f64| {
+        let i = still_at.partition_point(|(at, _)| *at <= t + 1e-9);
+        i > 0 && still_at[i - 1].1
+    };
+    let mut out = IdleDrift::default();
+    for w in turns.windows(2) {
+        let ((t0, m0, h0), (t1, m1, h1)) = (&w[0], &w[1]);
+        let dt = t1 - t0;
+        if !(dt > 0.0 && dt < 0.1) || !still(*t0) || !still(*t1) {
+            continue;
+        }
+        let ahead = {
+            let z = axis(h1, 2);
+            geometry::normalized([-z[0], 0.0, -z[2]])
+        };
+        let p = add(origin(h1), scale(ahead, 2.0));
+        let moved = 1000.0 * norm(sub(apply(m1, apply(&inverse(m0), p)), p));
+        let (z0, z1) = (axis(h0, 2), axis(h1, 2));
+        let turning = geometry::dot(z0, z1).clamp(-1.0, 1.0).acos().to_degrees() / dt as f32;
+        out.seconds += dt;
+        out.total_mm += moved;
+        match turning {
+            x if x < 10.0 => out.slow.push(moved),
+            x if x <= 40.0 => out.mid.push(moved),
+            _ => out.fast.push(moved),
+        }
+    }
+    out
+}
+
+/// The overlay's own mapping as it recorded it (`mapped`), each with the head of its turn.
+pub fn mapped_track(records: &[Record]) -> Vec<(f64, M34, M34)> {
+    let mut head: Option<M34> = None;
+    let mut out = Vec::new();
+    for r in records {
+        match r {
+            Record::Turn { head: h, .. } => head = Some(*h),
+            Record::Mapped { t, to_tracking, .. } => {
+                if let Some(h) = head {
+                    out.push((*t, *to_tracking, h));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// How many of a walk's first camera samples fix the yaw (about 0.2 s, half a metre to a metre).
@@ -184,9 +302,10 @@ const YAW_FROM_SAMPLES: usize = 8;
 /// The recording with N4N0's world anchor readings added as the avatar would have sent them (SIMULATED: a measure of the fusion's
 /// mechanics on real motion, not of VRChat): the two points dropped at the head at the first camera sample, carried with the world
 /// by the camera's truth, read from the head `late` seconds before each reading comes (VRChat's frame and OSC). Room metres an
-/// N4N0 unit `unit`.
+/// N4N0 unit `unit`. Its receivers are the headset's (at the eyes, turned like the head): the second anchor's
+/// ([`crate::motion::AnchorFrame::Eyes`]).
 pub fn with_simulated_anchor(records: &[Record], truth: &Truth, late: f64, unit: f32) -> Vec<Record> {
-    use crate::motion::{ANCHOR_PREFIX, ANCHOR_SPACING, ANCHOR_BASELINE};
+    use crate::motion::{anchor_name, AnchorFrame, ANCHOR_BASELINE, ANCHOR_SPACING};
     let heads: Vec<(f64, M34)> = records.iter().filter_map(|r| if let Record::Turn { t, head, .. } = r { Some((*t, *head)) } else { None }).collect();
     let head_at = |t: f64| heads[heads.partition_point(|(at, _)| *at <= t).saturating_sub(1)].1;
     if truth.samples.is_empty() {
@@ -224,7 +343,7 @@ pub fn with_simulated_anchor(records: &[Record], truth: &Truth, late: f64, unit:
             }
         }
         for (n, v) in values.iter().enumerate() {
-            out.push(Record::Osc { t: *t, n: format!("{ANCHOR_PREFIX}{}{}", if n < 4 { "A" } else { "B" }, n % 4), v: *v });
+            out.push(Record::Osc { t: *t, n: anchor_name(AnchorFrame::Eyes, n), v: *v });
         }
         if values.iter().any(|v| *v < crate::motion::ANCHOR_EDGE) {
             // As the service does: let go, held 60 ms later where the head is then (marked when it comes: see below).
@@ -532,6 +651,54 @@ pub fn evaluate(records: &[Record], truth: &Truth, track: &Track) -> Report {
 
 #[cfg(test)]
 mod tests {
+    /// Batch 1205: his "Record two minutes" file (`ORBITERS_TRANSLATION_RECORD=<translation-record-*.jsonl>`): what his overlay
+    /// did live (its `mapped`) against this build's estimate on the same values, while nothing moved the world.
+    /// `cargo test -p orbiters-translate --lib his_translation_recording -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn his_translation_recording_is_measured() {
+        let Some(path) = std::env::var_os("ORBITERS_TRANSLATION_RECORD") else { return };
+        let records = super::parse(&std::fs::read_to_string(path).expect("the recording"));
+        let live = super::idle_drift(&records, &super::mapped_track(&records));
+        let replayed = super::run(&records, super::Tuning::default(), false);
+        let now = super::idle_drift(&records, &replayed.turns);
+        for (label, d) in [("live, as recorded", &live), ("replayed through this build", &now)] {
+            let s = |v: &[f32]| crate::anchor_sim::stats(v);
+            println!(
+                "{label:<28} {:.1} s still: {:.0} mm/s; per turn median/p95 mm: head still {:?}, turning 10-40 deg/s {:?}, faster {:?}",
+                d.seconds,
+                d.per_second(),
+                s(&d.slow),
+                s(&d.mid),
+                s(&d.fast)
+            );
+        }
+    }
+
+    /// The measure: a mapping that turns with the head while nothing moves (what a reading read with the head of the wrong moment
+    /// does) is seen, in the turns with the head turning, and a mapping that stays put is not.
+    #[test]
+    fn a_drift_with_the_head_s_turns_is_seen_and_a_still_world_is_not() {
+        use crate::geometry::IDENTITY;
+        use crate::motion::turn_about;
+        let mut records = Vec::new();
+        let (mut drifting, mut still) = (Vec::new(), Vec::new());
+        for i in 0..100 {
+            let t = i as f64 * 0.01;
+            let yaw = (0.8 * (3.0 * t).sin()) as f32;
+            let head = crate::geometry::rotation([0.0, 1.0, 0.0], yaw, [0.0, 1.6, 0.0]);
+            records.push(super::Record::Turn { t, head, walk: [0.0; 2], turn: 0.0, menu: false, grip: false });
+            drifting.push((t, turn_about([0.0, 1.6, 0.0], 0.05 * yaw), head));
+            still.push((t, IDENTITY, head));
+        }
+        let d = super::idle_drift(&records, &drifting);
+        let s = super::idle_drift(&records, &still);
+        assert!(d.seconds > 0.9 && s.seconds > 0.9);
+        assert!(s.total_mm < 1e-3, "{}", s.total_mm);
+        assert!(d.per_second() > 100.0, "{}", d.per_second());
+        assert!(!d.fast.is_empty() && crate::anchor_sim::stats(&d.fast).0 > crate::anchor_sim::stats(&d.slow).0);
+    }
+
     use super::*;
     use crate::motion::IDENTITY_TUNING;
 
@@ -643,6 +810,154 @@ mod tests {
             println!("{name}: end {:?} worst {:?} over {:.1} m and {:.0} degrees", report.end, report.worst, report.moved_m, report.turned_deg);
         }
         std::fs::write(format!("{path}.report.json"), out).unwrap();
+    }
+
+    /// Batch 1206: recordings of the VR sandbox with real VRChat and N4N0's eyes anchor (`ORBITERS_ANCHOR_RECORDINGS`, paths
+    /// separated by `;`), replayed through batch 1205's anchor (what the owner tried) and the fused one. VRChat's tracking scale
+    /// from its log (`ORBITERS_ANCHOR_TRACKING_SCALE`) is given as the service gives it. A part whose mark starts with `look`,
+    /// `lean` or `still` moved nothing but the head: the world stood still in the room, any motion of the estimate is its error. A
+    /// recording with VRChat's camera out and walks and turns marked is measured against the camera too. Every estimate turn by
+    /// turn goes to `<recording>.<estimate>.track.jsonl` (for pictures of it).
+    /// `cargo test -p orbiters-translate --lib sandbox_anchor -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs recordings"]
+    fn sandbox_anchor_recordings_are_measured() {
+        let Ok(paths) = std::env::var("ORBITERS_ANCHOR_RECORDINGS") else { return };
+        let scale = std::env::var("ORBITERS_ANCHOR_TRACKING_SCALE").ok().and_then(|s| s.parse::<f32>().ok());
+        for path in paths.split(';').filter(|p| !p.is_empty()) {
+            let mut records = parse(&std::fs::read_to_string(path).expect("the recording"));
+            let given = scale.filter(|_| !records.iter().any(|r| matches!(r, Record::Osc { n, .. } if n == crate::motion::TRACKING_SCALE)));
+            if let Some(s) = given {
+                let at = records.first().map_or(0.0, Record::t);
+                records.insert(1.min(records.len()), Record::Osc { t: at, n: crate::motion::TRACKING_SCALE.into(), v: s });
+            }
+            println!("== {path}");
+            for (name, tuning) in [("batch-1205", Tuning::batch_1205()), ("fused", Tuning::default()), ("sticks-only", Tuning { anchor: false, ..Tuning::default() })] {
+                let track = run(&records, tuning, false);
+                let mut dump = String::new();
+                for (t, m, h) in &track.turns {
+                    dump.push_str(&serde_json::to_string(&serde_json::json!({ "t": t, "to_tracking": m, "head": h })).unwrap());
+                    dump.push('\n');
+                }
+                std::fs::write(format!("{path}.{name}.track.jsonl"), dump).unwrap();
+                println!("{name:<12} {}", track.anchor);
+                for line in still_world_report(&records, &track) {
+                    println!("{name:<12} {line}");
+                }
+                if let Some(mut truth) = truth(&records) {
+                    if let Some(s) = scale {
+                        truth.fit.scale = s;
+                        truth.fit.scale_from = "VRChat's log (tracking scale)".into();
+                    }
+                    let report = evaluate(&records, &truth, &track);
+                    for p in &report.parts {
+                        println!(
+                            "{name:<12} camera {:<14} moved {:5.2} m turned {:5.1} deg | within: {:4.0} mm {:4.1} deg | since start: {:4.0} mm {:4.1} deg",
+                            p.text,
+                            p.moved_m,
+                            p.turned_deg,
+                            p.within.level_m * 1000.0,
+                            p.within.yaw_deg,
+                            p.since_start.level_m * 1000.0,
+                            p.since_start.yaw_deg
+                        );
+                    }
+                    println!("{name:<12} camera end {:.0} mm {:.1} deg, worst {:.0} mm {:.1} deg ({} samples)", report.end.level_m * 1000.0, report.end.yaw_deg, report.worst.level_m * 1000.0, report.worst.yaw_deg, report.camera_samples);
+                }
+            }
+        }
+    }
+
+    /// Batch 1206, the heading left after a stick turn: the fused filter's yaw state turn by turn, replayed from a live recording
+    /// (`ORBITERS_ANCHOR_YAW_DUMP` = recording, `ORBITERS_ANCHOR_TRACKING_SCALE`), to `<recording>.yaw.jsonl`.
+    #[test]
+    #[ignore = "needs a recording"]
+    fn sandbox_anchor_yaw_dump() {
+        let Ok(path) = std::env::var("ORBITERS_ANCHOR_YAW_DUMP") else { return };
+        let scale = std::env::var("ORBITERS_ANCHOR_TRACKING_SCALE").ok().and_then(|s| s.parse::<f32>().ok());
+        let mut records = parse(&std::fs::read_to_string(&path).expect("the recording"));
+        if let Some(s) = scale {
+            let at = records.first().map_or(0.0, Record::t);
+            records.insert(1.min(records.len()), Record::Osc { t: at, n: crate::motion::TRACKING_SCALE.into(), v: s });
+        }
+        let mut l = Locomotion::default();
+        l.tuning = Tuning::default();
+        let mut out = String::new();
+        let mut last = (0u64, 0u64);
+        // Every turn between these moments (seconds), the position's state too (batch 1206: the replay's 4.85 m jump).
+        let window = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<f64>().ok());
+        let (from, to) = (window("ORBITERS_ANCHOR_DUMP_FROM").unwrap_or(f64::MAX), window("ORBITERS_ANCHOR_DUMP_TO").unwrap_or(f64::MIN));
+        for r in &records {
+            match r {
+                Record::Start { player_height, .. } => l.read_player_height(*player_height),
+                Record::Osc { t, n, v } => l.osc_value(*t, n, *v),
+                Record::Turn { t, head, walk, turn, menu, grip } => {
+                    l.step(&Input { now: *t, head: *head, walk: *walk, turn: *turn, turn_in_steps: false, menu_up: *menu, grip: *grip });
+                    let f = &l.fused;
+                    let inside = *t >= from && *t <= to;
+                    if (f.updates, f.references) != last || *turn != 0.0 || inside {
+                        last = (f.updates, f.references);
+                        let y = &f.yaw;
+                        out.push_str(&serde_json::to_string(&serde_json::json!({
+                            "t": t, "turn": turn, "walk": walk, "drop": l.anchor.drop, "updates": f.updates, "refs": f.references,
+                            "xx": y.xx, "bb": y.bb, "xb": y.xb, "b": y.b, "strikes": y.strikes, "fix_yaw": f.last_fix.0, "fix_m": f.last_fix.1,
+                            "est_yaw": crate::fuse::heading_of(&f.est), "shown_yaw": crate::fuse::heading_of(&l.to_tracking),
+                            "pivot": l.pivot.offset, "turn_gain": l.turn_gain, "last_at": f.last_at,
+                            "line": f.line.len(), "line_from": f.line.front().map(|e| e.0), "line_q": f.line.iter().map(|e| e.2[1]).sum::<f32>(),
+                            "pos": if inside { serde_json::json!(f.pos.iter().map(|d| [d.xx, d.bb, d.xb, d.b, d.strikes as f64]).collect::<Vec<_>>()) } else { serde_json::Value::Null },
+                            "pivot_room": f.pivot_room(), "est_axes": [norm(axis(&f.est, 0)), norm(axis(&f.est, 1)), norm(axis(&f.est, 2))], "head_o": origin(head), "est_o": origin(&f.est), "shown_o": origin(&l.to_tracking), "movers": f.movers, "used": l.anchor.used,
+                        })).unwrap());
+                        out.push('\n');
+                    }
+                }
+                _ => {}
+            }
+        }
+        std::fs::write(format!("{path}.yaw.jsonl"), out).unwrap();
+    }
+
+    /// For each part that moved only the head: how far a point of the world 2 m before the eyes moved in the room (it must not),
+    /// median / p95 / largest in mm, the world's yaw (degrees, largest), and how much the world turned for each degree the head
+    /// turned (0: not at all; the owner's video showed his labels turn 0.45 more than the world).
+    fn still_world_report(records: &[Record], track: &Track) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in parts(records) {
+            if !(p.kind == "look" || p.kind == "lean" || p.kind == "still") {
+                continue;
+            }
+            let turns: Vec<&(f64, M34, M34)> = track.turns.iter().filter(|(t, _, _)| *t >= p.from && *t < p.to).collect();
+            let Some(first) = turns.first() else { continue };
+            let base = inverse(&first.1);
+            let (mut moved, mut yaws, mut pairs) = (Vec::new(), Vec::new(), Vec::new());
+            let head0 = yaw_of(&first.2);
+            for (_, m, h) in &turns {
+                let rel = compose(m, &base);
+                let z = axis(h, 2);
+                let ahead = add(origin(h), scale(geometry::normalized([-z[0], 0.0, -z[2]]), 2.0));
+                moved.push(1000.0 * norm(sub(apply(&rel, ahead), ahead)));
+                let world = wrap(yaw_of(&rel)).to_degrees();
+                yaws.push(world.abs());
+                pairs.push((wrap(yaw_of(h) - head0).to_degrees(), world));
+            }
+            let (sxx, sxy) = pairs.iter().fold((0.0f32, 0.0f32), |(a, b), (x, y)| (a + x * x, b + x * y));
+            let gain = if sxx > 1.0 { sxy / sxx } else { 0.0 };
+            let (med, p95, _) = crate::anchor_sim::stats(&moved);
+            let most = moved.iter().cloned().fold(0.0f32, f32::max);
+            let yaw_most = yaws.iter().cloned().fold(0.0f32, f32::max);
+            let drift = idle_drift(records, &track.turns.iter().filter(|(t, _, _)| *t >= p.from && *t < p.to).cloned().collect::<Vec<_>>());
+            out.push(format!(
+                "still {:<14} {:5.1} s: point 2 m ahead moved median {:4.0} p95 {:4.0} max {:4.0} mm, world yaw max {:4.1} deg, world turned {:+.3} deg per head deg, {:4.0} mm/s",
+                p.text,
+                p.to - p.from,
+                med,
+                p95,
+                most,
+                yaw_most,
+                gain,
+                drift.per_second()
+            ));
+        }
+        out
     }
 
     #[test]

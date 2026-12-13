@@ -24,6 +24,7 @@ pub mod network;
 mod no_write_tests;
 pub mod own;
 pub mod owned;
+pub mod photoshoot;
 pub mod preview;
 mod programs;
 mod repos;
@@ -51,7 +52,7 @@ pub fn data_dir() -> PathBuf {
     if let Some(roots) = orbiters_core::paths::roots() {
         return roots.local_data.clone();
     }
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters")
+    orbiters_home::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters")
 }
 
 /// Creator Companion's and ALCOM's folder (settings, project list, repositories, templates): read, and never written ([`own`],
@@ -69,7 +70,7 @@ pub fn vcc_dir() -> PathBuf {
 
 #[cfg(not(target_os = "macos"))]
 fn vcc_parent() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir)
+    orbiters_home::data_local_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 /// Where ALCOM and vrc-get keep their environment on the Mac, so that they list the same projects: vrc-get-vpm looks at
@@ -78,7 +79,7 @@ fn vcc_parent() -> PathBuf {
 fn vcc_parent() -> PathBuf {
     match std::env::var_os("XDG_DATA_HOME") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => dirs::home_dir().unwrap_or_else(std::env::temp_dir).join(".local/share"),
+        _ => orbiters_home::home_dir().unwrap_or_else(std::env::temp_dir).join(".local/share"),
     }
 }
 
@@ -89,7 +90,7 @@ pub fn hub_data_dir() -> Option<PathBuf> {
     }
     match std::env::var_os("ORBITERS_UNITY_HUB_DIR") {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
-        _ => dirs::config_dir().map(|d| d.join("UnityHub")),
+        _ => orbiters_home::config_dir().map(|d| d.join("UnityHub")),
     }
 }
 
@@ -99,11 +100,11 @@ pub fn editor_log() -> Option<PathBuf> {
         return Some(roots.local_data.join("Unity/Editor/Editor.log"));
     }
     if cfg!(target_os = "macos") {
-        dirs::home_dir().map(|p| p.join("Library/Logs/Unity/Editor.log"))
+        orbiters_home::home_dir().map(|p| p.join("Library/Logs/Unity/Editor.log"))
     } else if cfg!(windows) {
-        dirs::data_local_dir().map(|p| p.join("Unity/Editor/Editor.log"))
+        orbiters_home::data_local_dir().map(|p| p.join("Unity/Editor/Editor.log"))
     } else {
-        dirs::config_dir().map(|p| p.join("unity3d/Editor.log"))
+        orbiters_home::config_dir().map(|p| p.join("unity3d/Editor.log"))
     }
 }
 
@@ -189,7 +190,7 @@ pub fn unity_hub() -> Option<PathBuf> {
 #[cfg(target_os = "macos")]
 fn unity_hub_on_mac(configured: Option<PathBuf>) -> Option<PathBuf> {
     let configured = configured.map(|p| if p.extension().is_some_and(|e| e == "app") { mac::bundle_program(&p) } else { p });
-    let usual = [Some(PathBuf::from("/Applications")), dirs::home_dir().map(|h| h.join("Applications"))];
+    let usual = [Some(PathBuf::from("/Applications")), orbiters_home::home_dir().map(|h| h.join("Applications"))];
     let usual = usual.into_iter().flatten().map(|d| mac::bundle_program(&d.join("Unity Hub.app")));
     configured
         .into_iter()
@@ -456,7 +457,7 @@ fn preflight(project: &Path) -> Option<PathBuf> {
 
 /// The program Open uses for a project on `unity`: one that says it is exactly that version, of the build the project names,
 /// for this computer; never another one, which is named instead ([`unity_install::NotInstalled`]).
-fn choose_editor(unity: &str, revision: Option<&str>, found: unity6::editors::Found) -> anyhow::Result<unity6::editors::Candidate> {
+pub(crate) fn choose_editor(unity: &str, revision: Option<&str>, found: unity6::editors::Found) -> anyhow::Result<unity6::editors::Candidate> {
     let (found, words) = match found {
         unity6::editors::Found::Exact(c) => return Ok(c),
         unity6::editors::Found::Unverified(c) => {
@@ -706,7 +707,7 @@ mod open_tests {
         if std::env::var_os("ORBITERS_VCC_DIR").is_none() {
             let upstream = vrc_get_vpm::io::DefaultEnvironmentIo::new_default();
             assert_eq!(vcc_dir(), upstream.resolve(Path::new("")).components().collect::<PathBuf>());
-            assert!(!vcc_dir().starts_with(dirs::data_local_dir().unwrap()), "not in Application Support: ALCOM would list other projects");
+            assert!(!vcc_dir().starts_with(orbiters_home::data_local_dir().unwrap()), "not in Application Support: ALCOM would list other projects");
         }
         assert!(editor_log().unwrap().ends_with("Library/Logs/Unity/Editor.log"));
         assert!(!EDITOR_LOG.contains("LOCALAPPDATA"));

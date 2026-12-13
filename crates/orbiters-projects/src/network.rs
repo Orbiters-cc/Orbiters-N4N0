@@ -183,17 +183,42 @@ pub fn thumbnails(server: Server, ids: Vec<String>) -> anyhow::Result<HashMap<St
         return Ok(out);
     }
     let Some(account) = account::read(server) else { return Ok(out) };
+    asked_thumbnails(&api, &account.token, &cache, &missing, out, &READ_AGAIN)
+}
+
+/// The waits before each read asked again after its connection was lost: the first at once, all on a connection of their own.
+const READ_AGAIN: [std::time::Duration; 3] = [std::time::Duration::ZERO, std::time::Duration::from_millis(500), std::time::Duration::from_millis(1500)];
+
+/// `read` on `api`; when its connection was lost (a kept-alive one the server had just closed, a reset, a cut answer), asked
+/// again after each of `waits` on a fresh connection. An answer, even a refusal, is never asked again.
+pub(crate) fn read_again<T>(api: &Api, fresh: &std::sync::OnceLock<Api>, waits: &[std::time::Duration], read: impl Fn(&Api) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let mut result = read(api);
+    for wait in waits {
+        match &result {
+            Err(e) if account::connection_lost(e) => orbiters_core::log_info!("network: connection lost ({e:#}), asked again"),
+            _ => return result,
+        }
+        std::thread::sleep(*wait);
+        result = read(fresh.get_or_init(|| api.fresh()));
+    }
+    result
+}
+
+/// The pictures of `missing` as the server at `api` lists them, kept in `cache`, added to `out`.
+fn asked_thumbnails(api: &Api, token: &str, cache: &Path, missing: &[String], mut out: HashMap<String, Thumbnail>, waits: &[std::time::Duration]) -> anyhow::Result<HashMap<String, Thumbnail>> {
+    let fresh = std::sync::OnceLock::new();
     let mut failed = None;
     for chunk in missing.chunks(50) {
-        let asked = (|| -> anyhow::Result<serde_json::Value> {
-            let response = api
-                .agent()
-                .get(api.url(&format!("vrchat/avatars/thumbnails?ids={}", chunk.join(","))))
-                .header("Authorization", &format!("Bearer {}", account.token))
-                .call()?;
-            Ok(Api::json(response)?)
-        })();
-        let answer = match asked {
+        let ask = |api: &Api| -> anyhow::Result<serde_json::Value> {
+            let response = api.agent().get(api.url(&format!("vrchat/avatars/thumbnails?ids={}", chunk.join(",")))).header("Authorization", &format!("Bearer {token}")).call()?;
+            if !response.status().is_success() {
+                return Api::json(response);
+            }
+            // Read whole here: a cut answer is the connection's, asked again, not an answer that does not parse.
+            let text = response.into_body().with_config().limit(32 * 1024 * 1024).read_to_string()?;
+            Ok(serde_json::from_str(&text)?)
+        };
+        let answer = match read_again(api, &fresh, waits, ask) {
             Ok(answer) => answer,
             Err(e) => {
                 failed = Some(e);
@@ -204,11 +229,13 @@ pub fn thumbnails(server: Server, ids: Vec<String>) -> anyhow::Result<HashMap<St
         // Images are public CDN resources: never forward the Orbiters bearer token to them.
         let fetch = |url: &str| -> anyhow::Result<Vec<u8>> {
             anyhow::ensure!(url::Url::parse(url)?.scheme() == "https", "not over https"); // i18n: not shown (the picture is left out)
-            let response = api.agent().get(url).call()?;
-            anyhow::ensure!(response.status().is_success(), "{}", response.status());
-            Ok(response.into_body().with_config().limit(12 * 1024 * 1024).read_to_vec()?)
+            read_again(api, &fresh, waits, |api| {
+                let response = api.agent().get(url).call()?;
+                anyhow::ensure!(response.status().is_success(), "{}", response.status());
+                Ok(response.into_body().with_config().limit(12 * 1024 * 1024).read_to_vec()?)
+            })
         };
-        out.extend(pictures_of(&pictures, &cache, &fetch));
+        out.extend(pictures_of(&pictures, cache, &fetch));
     }
     match failed {
         // What was found stays, what could not be asked for is asked for again later.
@@ -244,6 +271,142 @@ fn pictures_of(pictures: &[(String, String)], cache: &Path, fetch: &(dyn Fn(&str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loopback server: each connection it accepts is handed to the next of `plans` (the last one for any after).
+    fn serve(plans: Vec<Box<dyn Fn(std::net::TcpStream) + Send + Sync>>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = accepted.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let plan = &plans[n.min(plans.len() - 1)];
+                plan(stream);
+            }
+        });
+        (base, accepted)
+    }
+
+    /// Reads one request's head from `stream` (false once the client closed).
+    fn request(reader: &mut std::io::BufReader<std::net::TcpStream>) -> bool {
+        use std::io::BufRead as _;
+        let mut line = String::new();
+        let mut first = true;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                return false;
+            }
+            if line == "\r\n" && !first {
+                return true;
+            }
+            first = false;
+        }
+    }
+
+    const ANSWER: &str = r#"{"avatars":{"avtr_1":{"thumbnailUrl":"http://not-fetched.invalid/1.png"}}}"#;
+
+    fn answer(stream: &mut std::net::TcpStream, body: &str, length: usize) {
+        use std::io::Write as _;
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: keep-alive\r\n\r\n{body}");
+        let _ = stream.flush();
+    }
+
+    /// Batch 1214: the Projects page's "Peer disconnected". The server lets a kept-alive connection go just as the next read
+    /// is sent on it: that read is asked again on a connection of its own, and nothing is said. Without the asking again
+    /// (no waits) it is the error the page showed.
+    #[test]
+    fn a_kept_connection_the_server_let_go_is_asked_again_on_a_fresh_one() {
+        let plans: Vec<Box<dyn Fn(std::net::TcpStream) + Send + Sync>> = vec![
+            // Kept alive: the first read answered, the next one read and the connection closed without an answer.
+            Box::new(|stream| {
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut stream = stream;
+                if request(&mut reader) {
+                    answer(&mut stream, ANSWER, ANSWER.len());
+                }
+                let _ = request(&mut reader);
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }),
+            Box::new(|stream| {
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut stream = stream;
+                while request(&mut reader) {
+                    answer(&mut stream, ANSWER, ANSWER.len());
+                }
+            }),
+        ];
+        let temp = tempfile::tempdir().unwrap();
+        let ids = vec!["avtr_1".to_string()];
+        let waits = [std::time::Duration::ZERO];
+
+        let (base, accepted) = serve(plans);
+        let pooled = Api::at(&base);
+        assert!(asked_thumbnails(&pooled, "stand-in", temp.path(), &ids, HashMap::new(), &waits).is_ok(), "the first read");
+        let again = asked_thumbnails(&pooled, "stand-in", temp.path(), &ids, HashMap::new(), &waits);
+        assert!(again.is_ok(), "asked again on a fresh connection: {:?}", again.err());
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2, "the kept one, then one of its own");
+    }
+
+    #[test]
+    fn without_asking_again_a_let_go_connection_is_the_pages_error() {
+        let plans: Vec<Box<dyn Fn(std::net::TcpStream) + Send + Sync>> = vec![Box::new(|stream| {
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut stream = stream;
+            if request(&mut reader) {
+                answer(&mut stream, ANSWER, ANSWER.len());
+            }
+            let _ = request(&mut reader);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        })];
+        let temp = tempfile::tempdir().unwrap();
+        let ids = vec!["avtr_1".to_string()];
+        let (base, _) = serve(plans);
+        let pooled = Api::at(&base);
+        assert!(asked_thumbnails(&pooled, "stand-in", temp.path(), &ids, HashMap::new(), &[]).is_ok());
+        let e = asked_thumbnails(&pooled, "stand-in", temp.path(), &ids, HashMap::new(), &[]).expect_err("the connection was let go");
+        assert!(account::connection_lost(&e), "{e:#}");
+    }
+
+    /// The answer cut halfway (the connection closed mid-body) is the connection's: asked again, never "an unexpected answer".
+    #[test]
+    fn an_answer_cut_halfway_is_asked_again() {
+        let plans: Vec<Box<dyn Fn(std::net::TcpStream) + Send + Sync>> = vec![
+            Box::new(|stream| {
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut stream = stream;
+                if request(&mut reader) {
+                    answer(&mut stream, &ANSWER[..20], ANSWER.len());
+                }
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }),
+            Box::new(|stream| {
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut stream = stream;
+                while request(&mut reader) {
+                    answer(&mut stream, ANSWER, ANSWER.len());
+                }
+            }),
+        ];
+        let temp = tempfile::tempdir().unwrap();
+        let (base, accepted) = serve(plans);
+        let got = asked_thumbnails(&Api::at(&base), "stand-in", temp.path(), &["avtr_1".to_string()], HashMap::new(), &[std::time::Duration::ZERO]);
+        assert!(got.is_ok(), "{:?}", got.err());
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // A refusal is an answer: never asked again.
+        let refused: Vec<Box<dyn Fn(std::net::TcpStream) + Send + Sync>> = vec![Box::new(|mut stream| {
+            use std::io::Write as _;
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            if request(&mut reader) {
+                let body = r#"{"error":"Too many requests"}"#;
+                let _ = write!(stream, "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            }
+        })];
+        let (base, accepted) = serve(refused);
+        assert!(asked_thumbnails(&Api::at(&base), "stand-in", temp.path(), &["avtr_1".to_string()], HashMap::new(), &[std::time::Duration::ZERO]).is_err());
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     /// PRJ-28: one picture that cannot be fetched (its address, its connection) or kept costs none of the others.
     #[test]

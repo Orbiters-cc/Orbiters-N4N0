@@ -73,6 +73,7 @@ mod b1214_db;
 mod b1214_fpv;
 mod b1214_events;
 mod b1214_clean;
+mod b1214_studio;
 mod b1214_updates;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
@@ -3354,6 +3355,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_events::append(&mut scenarios);
     // Batch 1214: Quick clean's live amount while VRChat runs, its progress bar.
     b1214_clean::append(&mut scenarios);
+    // Batch 1214: the thumbnail studio kept open after a save that kept part of it.
+    b1214_studio::append(&mut scenarios);
     // Batch 1214, review UP-13: Settings' Updates row after an incomplete look, and after a complete one.
     b1214_updates::append(&mut scenarios);
 

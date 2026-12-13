@@ -1,0 +1,1 @@
+# Batch 2026-12-14, social and groups fixes: what shows from an earlier read when the latest one failed.

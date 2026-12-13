@@ -336,6 +336,11 @@ pub fn forget(api: &Api, token: &str, device: &str) -> Result<(), Refusal> {
     delete(api, token, &format!("n4n0/messages/device?device={device}")).map(|_| ())
 }
 
+/// This app leaves "Want to play with you" (registered through its own route while messages are off on the server).
+pub fn play_forget(api: &Api, token: &str, device: &str) -> Result<(), Refusal> {
+    delete(api, token, &format!("n4n0/play-intents/device?device={device}")).map(|_| ())
+}
+
 /// Summary returned by `GET /n4n0/play-intents?vrchat_id=...`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlaySummary {
@@ -478,7 +483,8 @@ impl super::Controller {
                     due = sooner(due, Some(rt.stream_retry_at.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));
                 }
             }
-        } else if rt.open == Some(false) && rt.play_open != Some(false) {
+        } else if rt.open == Some(false) {
+            // Refused or not carried: asked again when its time comes (Astra 1214 SOC-06), never closed for good.
             due = sooner(due, Some(rt.play_report_due.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));
             if rt.play_reported.is_some() && rt.play_reported == rt.current && rt.play_streaming.is_none() {
                 due = sooner(due, Some(rt.play_stream_retry_at.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));
@@ -548,7 +554,8 @@ impl super::Controller {
         let (stamp, keys, reported) = {
             let mut rt = self.social_messages.locked();
             let stamp = rt.identity.take().or(fallback);
-            let reported = rt.reported.is_some();
+            // Registered through either route (messages, or "Want to play with you" alone: Astra 1214 SOC-06).
+            let reported = rt.reported.is_some() || rt.play_reported.is_some();
             let keys = rt.keys.clone();
             let kept_keys = rt.keys.take();
             #[cfg(test)]
@@ -571,7 +578,10 @@ impl super::Controller {
         std::thread::Builder::new()
             .name("social-messages-leave".into())
             .spawn(move || {
-                if let Err(r) = forget(&Api::at(&base), &token, &device) {
+                let api = Api::at(&base);
+                // Messages off on the server answer 404 there: the "Want to play with you" route removes it then.
+                let gone = forget(&api, &token, &device).or_else(|r| if r.status == 404 { play_forget(&api, &token, &device) } else { Err(r) });
+                if let Err(r) = gone {
                     orbiters_core::log_warn!("messages: Orbiters could not be told this app left ({status})", status = r.status); // i18n: not shown (the log)
                 }
             })
@@ -684,13 +694,14 @@ impl super::Controller {
                 }
             }
         }
-        let messages_open = self.social_messages.locked().open == Some(true);
+        let gate_said = self.social_messages.locked().open;
+        let messages_open = gate_said == Some(true);
         if !messages_open {
             let mut rt = self.social_messages.locked();
             rt.contacts.clear();
             rt.streaming = None;
             drop(rt);
-            self.messages_settle(tr("Orbiters messages are off right now."));
+            self.messages_settle(if gate_said.is_none() { tr("Orbiters couldn't be reached. Try again.") } else { tr("Orbiters messages are off right now.") });
         }
         let Ok(keys) = self.messages_keys() else {
             if messages_open {
@@ -734,8 +745,9 @@ impl super::Controller {
             self.messages_read(&api, &token, &stamp, &keys, &account, &friends);
             self.messages_send(&api, &token, &stamp, &keys, &account);
             self.play_intents_sync(&api, &token, &stamp, &account);
-        } else {
+        } else if gate_said == Some(false) {
             // Even if Orbiters direct messages are closed on the server, "Want to play with you" runs via `/n4n0/play-intents`.
+            // Only on Orbiters' word that they are closed: a gate that did not answer is not known yet (Astra 1214 SOC-01).
             self.play_intents_fallback_report(&api, &token, &stamp, &keys, &account, &friends);
             if self.social_messages.locked().play_reported.as_deref() == Some(account.as_str()) {
                 self.play_intents_fallback_stream(&api, &token, &stamp, &keys.device);
@@ -750,11 +762,13 @@ impl super::Controller {
         let digest = digest(friends);
         let (due, with_friends) = {
             let rt = self.social_messages.locked();
-            let other = rt.reported.as_deref() != Some(account);
+            // The friends' hashes go only for an account Orbiters already took as a proven link of this member (Astra 1214
+            // SOC-01): another account, or one refused, first goes alone, and its list follows at the next turn.
+            let confirmed = rt.reported.as_deref() == Some(account);
             let changed = rt.friends_sent != Some(digest);
             // Something not tried yet goes at once; the same again only when its time comes.
             let tried = rt.attempt.as_ref().is_some_and(|(a, d)| a == account && *d == digest);
-            (!tried || rt.report_due.is_none_or(|t| Instant::now() >= t), other || changed)
+            (!tried || rt.report_due.is_none_or(|t| Instant::now() >= t), confirmed && changed)
         };
         if !due {
             return;
@@ -781,7 +795,9 @@ impl super::Controller {
                     // The server lost the list: sent again at the next turn.
                     rt.friends_sent = None;
                 }
-                rt.report_due = Some(Instant::now() + if r.friends_known { REPORT_EVERY } else { TURN });
+                // The link confirmed without the list: the list follows at the next turn.
+                let follow = !r.friends_known || rt.friends_sent != Some(digest);
+                rt.report_due = Some(Instant::now() + if follow { TURN } else { REPORT_EVERY });
                 rt.contacts = r.contacts;
                 rt.problem = None;
             }
@@ -1186,16 +1202,14 @@ impl super::Controller {
 
     /// Fallback device/friend-hash registration when `N4N0_MESSAGES` is not enabled on the server.
     fn play_intents_fallback_report(self: &Shared, api: &Api, token: &str, stamp: &Stamp, keys: &Keys, account: &str, friends: &BTreeSet<String>) {
-        if self.social_messages.locked().play_open == Some(false) {
-            return;
-        }
         let digest = digest(friends);
         let (due, with_friends) = {
             let rt = self.social_messages.locked();
-            let other = rt.play_reported.as_deref() != Some(account);
+            // As for messages: hashes only once Orbiters took this account as a proven link (Astra 1214 SOC-01).
+            let confirmed = rt.play_reported.as_deref() == Some(account);
             let changed = rt.play_friends_sent != Some(digest);
             let tried = rt.play_attempt.as_ref().is_some_and(|(a, d)| a == account && *d == digest);
-            (!tried || rt.play_report_due.is_none_or(|t| Instant::now() >= t), other || changed)
+            (!tried || rt.play_report_due.is_none_or(|t| Instant::now() >= t), confirmed && changed)
         };
         if !due {
             return;
@@ -1217,16 +1231,21 @@ impl super::Controller {
                     rt.play_friends_sent = None;
                 }
                 rt.play_eligible = eligible;
-                rt.play_report_due = Some(Instant::now() + if known { REPORT_EVERY } else { TURN });
+                let follow = !known || rt.play_friends_sent != Some(digest);
+                rt.play_report_due = Some(Instant::now() + if follow { TURN } else { REPORT_EVERY });
             }
+            // Refused for this account (another account is tried at once: `play_attempt` names the account), asked again when
+            // due, so a link made later opens it (Astra 1214 SOC-06).
             Err(r) if r.status == 404 => {
                 rt.play_open = Some(false);
                 rt.play_reported = None;
+                rt.play_eligible.clear();
                 rt.play_report_due = Some(Instant::now() + GATE_EVERY);
             }
             Err(r) if r.is(403, "not_linked") => {
                 rt.play_open = Some(false);
                 rt.play_reported = None;
+                rt.play_eligible.clear();
                 rt.play_report_due = Some(Instant::now() + REPORT_EVERY);
             }
             Err(_) => {
@@ -1290,7 +1309,7 @@ impl super::Controller {
     fn play_intents_sync(self: &Shared, api: &Api, token: &str, stamp: &Stamp, account: &str) {
         let due = {
             let rt = self.social_messages.locked();
-            if rt.play_open == Some(false) && rt.play_account.as_deref() == Some(account) && rt.play_sync_at.is_some_and(|t| t.elapsed() < GATE_EVERY) {
+            if !rt.play_sync_now && rt.play_open == Some(false) && rt.play_account.as_deref() == Some(account) && rt.play_sync_at.is_some_and(|t| t.elapsed() < GATE_EVERY) {
                 return;
             }
             let live_stream = rt.streaming.is_some() || rt.play_streaming.is_some();
@@ -1459,9 +1478,23 @@ pub(super) mod tests {
         pub(in crate::controller) asked: BTreeMap<String, usize>,
         /// "Want to play with you" fake table: `(from, to)` -> `(set_at, dismissed_at)`
         play_intents: BTreeMap<(String, String), (i64, Option<i64>)>,
+        /// VRChat accounts that are no proven link of their member (both device routes answer 403 not_linked).
+        pub(in crate::controller) unlinked: BTreeSet<String>,
+        /// Messages off on this server (their routes answer 404; "Want to play with you" still runs), or its gate failing.
+        pub(in crate::controller) messages_off: bool,
+        pub(in crate::controller) gate_down: bool,
+        /// "<credential> <account>" each device route took (a 200).
+        accepted: BTreeSet<String>,
+        /// Friend hashes that came for an account before either device route had taken it: never (Astra 1214 SOC-01).
+        pub(in crate::controller) early_hashes: Vec<String>,
     }
 
     impl Fake {
+        /// How many friend hashes Orbiters holds for `account` (any of its apps).
+        pub(in crate::controller) fn hashes_of(&self, account: &str) -> usize {
+            self.devices.values().filter(|(_, a, ..)| a == account).map(|(.., f)| f.len()).sum()
+        }
+
         fn contacts(&self, device: &str) -> Value {
             let Some((token, account, _, friends)) = self.devices.get(device) else { return json!([]) };
             let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -1482,6 +1515,24 @@ pub(super) mod tests {
             }
             if self.down && route == "/n4n0/messages/device" {
                 return (503, json!({ "code": "unavailable" }));
+            }
+            if self.gate_down && route == "/n4n0/messages" {
+                return (503, json!({ "code": "unavailable" }));
+            }
+            if self.messages_off && route.starts_with("/n4n0/messages") {
+                return (404, json!({ "code": "not_found" }));
+            }
+            if method == "PUT" && route.ends_with("/device") {
+                let account = body["vrchat_id"].as_str().unwrap_or_default().to_string();
+                let taken = format!("{token} {account}");
+                if !body["friends"].is_null() && !self.accepted.contains(&taken) {
+                    self.early_hashes.push(format!("{route} {account}"));
+                }
+                if self.unlinked.contains(&account) {
+                    self.devices.remove(body["device"].as_str().unwrap_or_default());
+                    return (403, json!({ "code": "not_linked", "message": "Link this VRChat account to your Orbiters account first." }));
+                }
+                self.accepted.insert(taken);
             }
             match (method, route) {
                 ("GET", "/n4n0/messages") => (200, json!({ "open": true, "text_max": 1000 })),
@@ -1596,6 +1647,11 @@ pub(super) mod tests {
                     let to = q("to_vrchat_id");
                     let removed = self.play_intents.remove(&(from, to)).is_some();
                     (200, json!({ "removed": removed }))
+                }
+                ("DELETE", "/n4n0/play-intents/device") => {
+                    let device = q("device");
+                    self.devices.remove(&device);
+                    (200, json!({ "removed": true }))
                 }
                 ("POST", "/n4n0/play-intents/dismiss") => {
                     let to = body["to_vrchat_id"].as_str().unwrap().to_string();

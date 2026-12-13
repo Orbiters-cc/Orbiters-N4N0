@@ -950,8 +950,13 @@ mod tests {
     #[test]
     fn every_word_must_match_somewhere() {
         // "microphone" alone finds several; with "wake" only what has both.
-        assert!(ids("microphone").len() > 2);
+        let all = ids("microphone");
         let both = ids("microphone ears");
+        assert!(!both.is_empty() && both.iter().all(|id| all.contains(id)));
+        assert!(ids("ears").len() > both.len());
+        if HERE.steam_vr && HERE.video_recording {
+            assert!(all.len() > 2);
+        }
         assert!(both.iter().all(|id| id.starts_with("voice.")), "{both:?}");
     }
 

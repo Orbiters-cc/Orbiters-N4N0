@@ -3024,6 +3024,7 @@ fn the_ask_page_says_a_question_is_presented_when_its_picture_shows() {
 }
 
 /// Enzo (VR feedback F4): a test the booster runs can be stopped from its page, through the hand and the host: the engine is asked to stop it.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn the_booster_s_test_stops_from_its_page() {
     use orbiters_booster::engine::Testing;

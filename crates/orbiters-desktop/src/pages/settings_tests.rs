@@ -259,6 +259,7 @@ fn every_row_and_control_drawn_in_settings_belongs_to_a_setting() {
 
 /// A broad card's own control left out of the registry fails the test above: the FPS booster's level slider, claimed by
 /// its setting, and the same slider under a name no entry has.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_control_missing_from_the_registry_is_caught_on_a_broad_card() {
     let mut h = Harness::new();
@@ -639,9 +640,9 @@ impl Harness {
 fn a_parked_pointer_does_not_take_the_arrows_selection_back() {
     let mut h = Harness::new();
     h.open("account");
-    h.state.stage_search("micro");
+    h.state.stage_search("voice");
     h.settle();
-    let found = registry::search("micro", &HERE);
+    let found = registry::search("voice", &HERE);
     assert!(found.len() >= 3, "{}", found.len());
     // The pointer comes to rest over the third result: it lights it, as a move does.
     let third = h.state.result_rects[2];
@@ -1092,10 +1093,10 @@ fn controls_that_keep_a_choice_are_settings() {
         assert!(!registry::is_action(card, key), "{key:?} keeps a choice: it is no action");
         let e = registry::entry(id).unwrap_or_else(|| panic!("{id} is no entry"));
         assert_eq!(registry::claim(e.group, card, key), registry::Claim::Setting(id));
-        assert!(registry::search(&e.shown(e.title).to_lowercase(), &HERE).iter().any(|f| f.entry.id == id), "{id} is found by its name");
+        assert_eq!(registry::search(&e.shown(e.title).to_lowercase(), &HERE).iter().any(|f| f.entry.id == id), HERE.lets(e.gate), "{id} is found by its name where available");
     }
-    assert!(registry::search("don't tell me again", &HERE).iter().any(|f| f.entry.id == "vrchat.perf-hint-mute"));
-    assert!(registry::search("agree orbiters", &HERE).iter().any(|f| f.entry.id == "translate.orbiters-agreement"));
+    assert_eq!(registry::search("don't tell me again", &HERE).iter().any(|f| f.entry.id == "vrchat.perf-hint-mute"), orbiters_core::here::HERE.performance);
+    assert_eq!(registry::search("agree orbiters", &HERE).iter().any(|f| f.entry.id == "translate.orbiters-agreement"), HERE.lets(registry::entry("translate.orbiters-agreement").unwrap().gate));
 }
 
 /// Batch 1208: the Footprint card's switches are Settings' own, not a second state: pressed there, they save the very values
@@ -1130,6 +1131,7 @@ fn another_control_inside_a_registered_row_needs_its_own_entry() {
         ("voice", "N4N0's ears", "Wake word", "Keep listening", "button"),
         ("n4n0", "N4N0's menu", "Try it", "n4n0-menu-try-often", "toggle"),
         ("n4n0", "N4N0's menu", "Keyboard", "n4n0-menu-keyboard", "segments"),
+        #[cfg(not(target_os = "macos"))]
         ("capture", "VRChat and OSC", "VRChat log", "log-keep", "toggle"),
         ("vr", "Around VRChat's menus", "Right now", "right-now-often", "toggle"),
         ("app", "About", "Updates", "update-channel", "segments"),

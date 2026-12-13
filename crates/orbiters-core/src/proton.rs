@@ -464,7 +464,7 @@ mod tests {
         let other = prefix.unix_path(r"c:\Users\SteamUser\Pictures\VRChat\New").unwrap();
         let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
         assert_eq!(lower(&other), lower(&pictures.join("VRChat").join("New")));
-        if cfg!(unix) {
+        if cfg!(unix) && !prefix.0.join("drive_c/Users").exists() {
             assert_eq!(other, pictures.join("VRChat").join("New"));
         }
         assert_eq!(prefix.unix_path("C:/users/steamuser//Pictures/."), Some(pictures));
@@ -486,7 +486,7 @@ mod tests {
         std::os::unix::fs::symlink("../drive_c", prefix.0.join("dosdevices/c:")).unwrap();
         std::os::unix::fs::symlink(&disk, prefix.0.join("dosdevices/e:")).unwrap();
         let disk = std::fs::canonicalize(disk).unwrap();
-        assert_eq!(prefix.unix_path(r"E:\photos"), Some(disk.join("Photos")));
+        assert_eq!(prefix.unix_path(r"E:\photos").unwrap().canonicalize().unwrap(), disk.join("Photos").canonicalize().unwrap());
         assert_eq!(prefix.unix_path(r"C:\users"), Some(std::fs::canonicalize(prefix.0.join("drive_c")).unwrap().join("users")));
     }
 

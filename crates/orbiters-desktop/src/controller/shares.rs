@@ -3060,7 +3060,7 @@ pub(crate) mod tests {
 /// panic that kills the presence thread.
 #[test]
 fn a_time_before_the_boot_is_the_clocks_start() {
-    let long_ago = ago(std::time::Duration::from_secs(u64::MAX / 4));
+    let long_ago = ago(std::time::Duration::MAX);
     assert!(long_ago.elapsed() < std::time::Duration::from_secs(5));
     assert!(ago(std::time::Duration::from_millis(1)).elapsed() >= std::time::Duration::from_millis(1));
 }

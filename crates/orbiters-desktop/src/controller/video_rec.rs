@@ -192,7 +192,7 @@ fn load_index_at(path: &Path) -> Vec<VideoMeta> {
 
 /// Loads the cached video index from `cache_dir()/videos/index.json`.
 pub fn load_index() -> Vec<VideoMeta> {
-    let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = INDEX_MUTEX.locked();
     load_index_at(&index_file())
 }
 
@@ -219,7 +219,7 @@ fn index_bumps_here() -> u64 {
 
 /// Serializes read/modify/write mutations of `index` across both threads (process mutex) and processes (OS file lock).
 fn mutate_index_at<R>(index: &Path, f: impl FnOnce(&mut Vec<VideoMeta>) -> anyhow::Result<R>) -> anyhow::Result<R> {
-    let _guard = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = INDEX_MUTEX.locked();
     if let Some(dir) = index.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -309,7 +309,7 @@ fn meta_for_at(index: &Path, video_path: &Path) -> Option<VideoMeta> {
 
 /// Looks up cached metadata for `video_path` (matching by stable content identity first, then path).
 pub fn meta_for(video_path: &Path) -> Option<VideoMeta> {
-    let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = INDEX_MUTEX.locked();
     meta_for_at(&index_file(), video_path)
 }
 
@@ -765,7 +765,7 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
 
 /// Lists all `.mp4` videos in `dir`, merged with cached metadata (world, duration, dimensions, thumbnail).
 pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
-    let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = INDEX_MUTEX.locked();
     scan_videos_at(&index_file(), &cache_root().join("thumbs"), dir)
 }
 

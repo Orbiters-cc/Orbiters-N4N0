@@ -10,6 +10,7 @@
 //! `key esc|enter|tab|space|backspace`, `text <words>` (typed into the field with the focus, the rest of the line as it
 //! is), `wait <ms>`, `gone` (the pointer leaves the window).
 
+use orbiters_core::locks::*;
 use egui::{pos2, Event, Key, Modifiers, PointerButton, Pos2, RawInput};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -134,7 +135,7 @@ pub fn raw_input(ctx: &egui::Context, raw: &mut RawInput) {
             ctx.request_repaint();
         });
     });
-    let mut f = feed().lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = feed().locked();
     read_new(&mut f, path);
     let now = raw.time.unwrap_or(0.0);
     if f.wait_until.is_some_and(|t| now < t) {

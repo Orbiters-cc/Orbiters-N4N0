@@ -263,6 +263,7 @@ fn from_index_with(sessions_dir: &Path, index: visited::ShotIndex, history: &vis
 /// A thread started for the pictures (a scan, a page's watch, the overlay's lister) takes the scope of the one that
 /// started it ([`news::enter`]); news from a thread of no test's is everyone's, as in the app.
 pub(crate) mod news {
+    use orbiters_core::locks::*;
     #[cfg(test)]
     mod scope {
         use std::cell::Cell;
@@ -319,7 +320,7 @@ pub(crate) mod news {
                 self.everyone.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 return;
             }
-            let mut scoped = self.scoped.lock().unwrap_or_else(|e| e.into_inner());
+            let mut scoped = self.scoped.locked();
             match scoped.iter_mut().find(|(s, _)| *s == scope) {
                 Some((_, n)) => *n += 1,
                 None => scoped.push((scope, 1)),
@@ -327,7 +328,7 @@ pub(crate) mod news {
         }
         /// What `scope` heard: everyone's and its own.
         pub fn of(&self, scope: u64) -> u64 {
-            let own = if scope == 0 { 0 } else { self.scoped.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(s, _)| *s == scope).map_or(0, |(_, n)| *n) };
+            let own = if scope == 0 { 0 } else { self.scoped.locked().iter().find(|(s, _)| *s == scope).map_or(0, |(_, n)| *n) };
             self.everyone.load(std::sync::atomic::Ordering::Acquire) + own
         }
     }

@@ -9506,8 +9506,9 @@ mod b1213_media_tests {
         assert!(!polled.due(None, false, ms(0)), "no look out of the gallery");
         assert!(polled.due(None, true, ms(0)), "a look as the gallery shows");
         polled.looked();
-        assert!(!polled.due(None, true, ms(2000)));
-        assert!(polled.due(None, true, ms(4000)), "and every few seconds");
+        let period = if cfg!(target_os = "macos") { 1000 } else { 4000 };
+        assert!(!polled.due(None, true, ms(period - 1)));
+        assert!(polled.due(None, true, ms(period)), "when the next look is due");
     }
 
     /// A video is a tile of its own, never one place's photos with pictures of the same name; it plays in the window and goes with no invite.

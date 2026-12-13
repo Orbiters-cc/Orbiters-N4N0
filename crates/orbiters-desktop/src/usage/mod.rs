@@ -31,6 +31,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const MAX_WAITING: usize = 2_000;
 /// How often a process sends what it noted.
 const EVERY: Duration = Duration::from_secs(4);
+/// On macOS, how long the usage thread rests when no steps wait (still checks for a setting flip).
+#[cfg(all(target_os = "macos", not(test)))]
+const IDLE_EVERY: Duration = Duration::from_secs(30);
 /// The longest name kept: longer is not a name of ours.
 pub const MAX_NAME: usize = 96;
 
@@ -66,6 +69,8 @@ struct Noted {
 static ON: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static NOTED: Mutex<Noted> = Mutex::new(Noted { here: None, steps: Vec::new() });
+#[cfg(all(target_os = "macos", not(test)))]
+static WAKE: std::sync::Condvar = std::sync::Condvar::new();
 
 // Tests run side by side, each with panels of its own: each thread notes for itself there.
 #[cfg(test)]
@@ -193,6 +198,10 @@ fn push(noted: &mut Noted, step: Step) {
         noted.steps.remove(0);
     }
     noted.steps.push(step);
+    #[cfg(all(target_os = "macos", not(test)))]
+    if noted.steps.len() == 1 {
+        WAKE.notify_one();
+    }
 }
 
 /// `screen` is where the person is now: noted when it is another than before, with the one before.
@@ -256,12 +265,30 @@ pub fn forward(ctl: crate::backend::Ctl) {
     orbiters_ui::widgets::on_press(widget_pressed);
     set_enabled(ctl.view().settings.usage.enabled);
     *LINK.locked() = Some(ctl);
+    #[cfg(all(target_os = "macos", not(test)))]
+    WAKE.notify_one();
     STARTED.call_once(|| {
         let _ = std::thread::Builder::new().name("usage".into()).spawn(|| loop {
             // The catalogue that tells the app's words is read here, not under the first press.
             if enabled() {
                 let _ = orbiters_i18n::control_name("");
             }
+            #[cfg(all(target_os = "macos", not(test)))]
+            {
+                let has_steps = {
+                    let guard = NOTED.locked();
+                    if guard.steps.is_empty() {
+                        let (guard, _) = WAKE.wait_timeout_locked(guard, IDLE_EVERY);
+                        !guard.steps.is_empty()
+                    } else {
+                        true
+                    }
+                };
+                if has_steps {
+                    std::thread::sleep(EVERY);
+                }
+            }
+            #[cfg(not(all(target_os = "macos", not(test))))]
             std::thread::sleep(EVERY);
             let ctl = LINK.locked().clone();
             if let Some(ctl) = ctl {

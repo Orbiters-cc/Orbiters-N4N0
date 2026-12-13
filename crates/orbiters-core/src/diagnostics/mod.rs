@@ -231,6 +231,9 @@ enum Note {
     /// A line and when it was made (this process's steady clock).
     Line(TrailLine, Instant),
     Report(Box<Raw>),
+    /// Consent on disk may have changed (macOS FSEvents or in-process `choose`).
+    #[cfg(target_os = "macos")]
+    Consent,
 }
 
 struct Process {
@@ -287,6 +290,15 @@ pub fn start(logs: &Path, role: &str) {
     // What this process makes from now on is of the consent that holds now (until it changes).
     collector.consent();
     let trail_consent = collector.trail_consent.clone();
+    #[cfg(target_os = "macos")]
+    let consent_watched = {
+        let consent_tx = tx.clone();
+        crate::folder_watch::watch("diagnostics-consent", vec![dir.clone()], move || {
+            let _ = consent_tx.try_send(Note::Consent);
+        })
+    };
+    #[cfg(not(target_os = "macos"))]
+    let consent_watched = false;
     let process = Process { tx, dir, session, role: role.to_string(), lost: AtomicU64::new(0), trail, trail_consent };
     if PROCESS.set(process).is_err() {
         return;
@@ -296,7 +308,7 @@ pub fn start(logs: &Path, role: &str) {
     }
     let started = std::thread::Builder::new().name("diagnostics".into()).spawn(move || {
         QUIET.with(|q| q.set(true));
-        work(&rx, &mut collector);
+        work(&rx, &mut collector, consent_watched);
     });
     if started.is_err() {
         use std::io::Write as _;
@@ -385,6 +397,10 @@ fn settle(dir: &Path, run: &'static Mutex<Option<Run>>) -> bool {
         if let Some(run) = run.locked().as_mut() {
             run.follow(spool::state(dir), time::OffsetDateTime::now_utc().unix_timestamp());
         }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(p) = PROCESS.get() {
+        let _ = p.tx.try_send(Note::Consent);
     }
     true
 }
@@ -823,9 +839,19 @@ impl Collector {
 /// before it was seen is not kept.
 const CONSENT_LOOK: Duration = Duration::from_millis(200);
 
-fn work(rx: &Receiver<Note>, collector: &mut Collector) {
+fn consent_interval(watched: bool) -> Duration {
+    if watched { Duration::from_secs(10) } else { CONSENT_LOOK }
+}
+
+#[test]
+fn consent_is_rechecked_even_without_a_notice() {
+    assert_eq!(consent_interval(true), Duration::from_secs(10));
+    assert_eq!(consent_interval(false), Duration::from_millis(200));
+}
+
+fn work(rx: &Receiver<Note>, collector: &mut Collector, consent_watched: bool) {
     loop {
-        let note = match rx.recv_timeout(CONSENT_LOOK) {
+        let note = match rx.recv_timeout(consent_interval(consent_watched)) {
             Ok(note) => note,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 collector.consent();
@@ -838,6 +864,10 @@ fn work(rx: &Receiver<Note>, collector: &mut Collector) {
             Note::Report(raw) => {
                 let lost = PROCESS.get().map_or(0, |p| p.lost.swap(0, Ordering::Relaxed));
                 let _ = collector.report(*raw, lost);
+            }
+            #[cfg(target_os = "macos")]
+            Note::Consent => {
+                collector.consent();
             }
         }));
     }

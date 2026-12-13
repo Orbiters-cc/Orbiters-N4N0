@@ -16,5 +16,11 @@
   "Import database": "データベースをインポート",
   "Importing… {percent}% · {done} of {total} records": "インポート中… {percent}% · {total} 件中 {done} 件",
   "{what} and {visits}, {span}": "{what}と{visits}（{span}）",
-  "{what} and {visits}": "{what}と{visits}"
+  "{what} and {visits}": "{what}と{visits}",
+  "No friend's past presence is kept on this computer yet, so there is nothing to go on.": "フレンドの過去のオンライン記録がまだこのパソコンにないので、予測できません。",
+  "None of your friends who are offline usually comes online around this time.": "オフラインのフレンドで、いつもこの時間にオンラインになる人はいません。",
+  "{name}: {hour} % within the hour, {three} % within 3 hours (a guess: little seen of them)": "{name}：1時間以内 {hour} %、3時間以内 {three} %（記録が少ないので推測）",
+  "{name}: {hour} % within the hour, {three} % within 3 hours": "{name}：1時間以内 {hour} %、3時間以内 {three} %",
+  "Most likely to come online soon, from their past habits: {people}.": "これまでの習慣から、もうすぐオンラインになりそうなのは：{people}。",
+  "A chance, never a promise.": "あくまで確率で、約束ではありません。"
 }

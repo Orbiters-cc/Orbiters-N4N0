@@ -3024,6 +3024,7 @@ fn the_ask_page_says_a_question_is_presented_when_its_picture_shows() {
 }
 
 /// Enzo (VR feedback F4): a test the booster runs can be stopped from its page, through the hand and the host: the engine is asked to stop it.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn the_booster_s_test_stops_from_its_page() {
     use orbiters_booster::engine::Testing;
@@ -3632,7 +3633,7 @@ fn hide_persists_across_menu_openings_and_reloads_and_explicit_page_shows() {
 /// opens Sheet::FreeSpace with no head tab lit, hides in hidden mode, and never repaints on idle turns.
 #[test]
 fn free_space_chip_opens_sheet_in_vr_and_desktop_without_idle_repaints() {
-    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if !crate::controller::vrchat_cache::HERE {
         return;
     }
     use crate::parts::quick_clean::{Row, State as CleanState, Status as CleanStatus};
@@ -3740,7 +3741,7 @@ fn free_space_chip_opens_sheet_in_vr_and_desktop_without_idle_repaints() {
 /// VRChat's rows out while it ran: in a world it could only say what Orbiters' own caches held.
 #[test]
 fn the_overlay_s_free_space_amount_follows_what_vrchat_downloads() {
-    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if !crate::controller::vrchat_cache::HERE {
         return;
     }
     use crate::parts::quick_clean::{Row, State as CleanState, Status as CleanStatus};
@@ -5556,10 +5557,12 @@ fn drop_in_world_drops_at_once_and_never_says_nothing() {
     person.press(Action::VideoDrop(0));
     assert_eq!(drops(&heard), 0);
     assert_eq!(note(&person).as_deref(), Some(tr("OSC is off in Orbiters")));
-    // No N4N0 on the avatar worn: nothing asked, said why (and the way to add it opens on the computer).
+    // No N4N0 on the avatar worn: no Drop in world at all (batch 1214); Play on hand player, greyed, says why when pressed (and
+    // the way to add it opens on the computer).
     drop(person);
     let (mut person, heard) = on_results(false, true);
-    person.press(Action::VideoDrop(0));
+    assert!(person.find(Action::VideoDrop(0)).is_none(), "no Drop without N4N0");
+    person.press(Action::VideoPlay(0));
     assert_eq!(drops(&heard), 0);
     assert_eq!(person.panels.facts.note.clone().map(|(_, line)| line).as_deref(), Some(tr(crate::drop_link::NEEDS_N4N0)));
 }

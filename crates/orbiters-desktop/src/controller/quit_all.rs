@@ -13,6 +13,7 @@
 
 use super::{Controller, Shared};
 use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::Locked as _;
 use orbiters_i18n::{mark, tr};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -29,8 +30,78 @@ pub const STEAMVR_WAIT: Duration = Duration::from_secs(25);
 /// (batch 1202: the headset's view darkens meanwhile, with the way to cancel said).
 pub const GRACE: Duration = Duration::from_secs(2);
 
-/// A cancel asked for the quit under way (one runs at a time): read by its thread between its steps.
-static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The quit under way's gate (one runs at a time).
+static GATE: Switch = Switch::new();
+
+/// A step that asks a program to close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Vrchat,
+    SteamVr,
+}
+
+/// What decides, step by step, between a cancel and going on (review C10): taking a step and taking a cancel exclude each other,
+/// so a cancel the press took is never followed by a close it meant to stop, and one that came too late is refused.
+pub trait Gate {
+    /// A cancel was taken.
+    fn cancelled(&self) -> bool;
+    /// Takes `step` (its program is asked to close right after): false when a cancel came first. Once SteamVR's step is taken no
+    /// cancel is.
+    fn pass(&self, step: Step) -> bool;
+}
+
+/// Any test's flag: cancelled when it says so.
+impl<F: Fn() -> bool> Gate for F {
+    fn cancelled(&self) -> bool {
+        self()
+    }
+    fn pass(&self, _: Step) -> bool {
+        !self()
+    }
+}
+
+/// The service's gate: one lock over "cancelled" and "SteamVR's step taken".
+pub struct Switch(std::sync::Mutex<(bool, bool)>);
+
+impl Switch {
+    pub const fn new() -> Self {
+        Self(std::sync::Mutex::new((false, false)))
+    }
+    /// A new quit: nothing cancelled, nothing taken.
+    pub fn reset(&self) {
+        *self.0.locked() = (false, false);
+    }
+    /// A press asks to cancel: taken unless SteamVR's step was taken already. Whether it was taken.
+    pub fn cancel(&self) -> bool {
+        let mut g = self.0.locked();
+        if !g.1 {
+            g.0 = true;
+        }
+        g.0
+    }
+}
+
+impl Default for Switch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Gate for Switch {
+    fn cancelled(&self) -> bool {
+        self.0.locked().0
+    }
+    fn pass(&self, step: Step) -> bool {
+        let mut g = self.0.locked();
+        if g.0 {
+            return false;
+        }
+        if step == Step::SteamVr {
+            g.1 = true;
+        }
+        true
+    }
+}
 
 pub const VRCHAT_STAYED: &str = mark("VRChat did not close: SteamVR was left running. Close VRChat from its own menu, then try again.");
 pub const STEAMVR_STAYED: &str = mark("VRChat closed, but SteamVR did not: close it from its own window.");
@@ -126,7 +197,8 @@ fn wait_for(m: &dyn Machine, pids: &[Proc], within: Duration, cancelled: &dyn Fn
 
 /// [`run`] after its moment of grace ([`GRACE`], or `grace`): nothing is asked of anyone while it lasts, and a cancel then ends
 /// it with nothing closed; a cancel while VRChat closes leaves SteamVR alone. `told` hears each step.
-pub fn run_cancellable(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (Duration, Duration), grace: Duration, cancelled: &dyn Fn() -> bool) -> Outcome {
+pub fn run_cancellable(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (Duration, Duration), grace: Duration, gate: &dyn Gate) -> Outcome {
+    let cancelled = || gate.cancelled();
     let anything = t.vrchat.iter().chain(&t.monitor).chain(&t.server).any(|p| alive(m, p));
     if !anything {
         return Outcome::Nothing;
@@ -141,7 +213,7 @@ pub fn run_cancellable(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State)
     if cancelled() {
         return Outcome::Cancelled;
     }
-    run_with(m, t, told, waits, cancelled)
+    run_with(m, t, told, waits, gate)
 }
 
 /// Closes VRChat, waits for it, then SteamVR, all of them the processes of `t`; `told` hears each step.
@@ -149,19 +221,26 @@ pub fn run(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (Du
     run_with(m, t, told, waits, &|| false)
 }
 
-fn run_with(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (Duration, Duration), cancelled: &dyn Fn() -> bool) -> Outcome {
+fn run_with(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (Duration, Duration), gate: &dyn Gate) -> Outcome {
+    let cancelled = || gate.cancelled();
     let living = |list: &[Proc]| list.iter().filter(|p| alive(m, p)).cloned().collect::<Vec<_>>();
     let vrchat = living(&t.vrchat);
     let steamvr: Vec<Proc> = living(&t.monitor).into_iter().chain(living(&t.server)).collect();
     if vrchat.is_empty() && steamvr.is_empty() {
         return Outcome::Nothing;
     }
+    let mut vrchat_asked = false;
     if !vrchat.is_empty() {
+        // A cancel taken before this asks nothing.
+        if !gate.pass(Step::Vrchat) {
+            return Outcome::Cancelled;
+        }
+        vrchat_asked = true;
         told(State::ClosingVrchat);
         for p in &vrchat {
             m.ask_to_close(p);
         }
-        match wait_for(m, &vrchat, waits.0, cancelled) {
+        match wait_for(m, &vrchat, waits.0, &cancelled) {
             Some(true) => {}
             Some(false) => return Outcome::VrchatStayed,
             None => return Outcome::CancelledSteamVrStays,
@@ -176,6 +255,10 @@ fn run_with(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (D
     let server = living(&t.server);
     if monitor.is_empty() && server.is_empty() {
         return Outcome::Done;
+    }
+    // The step and a cancel under one lock (review C10): a cancel taken while the processes above were listed is seen here.
+    if !gate.pass(Step::SteamVr) {
+        return if vrchat_asked { Outcome::CancelledSteamVrStays } else { Outcome::Cancelled };
     }
     told(State::ClosingSteamVr);
     for p in &monitor {
@@ -266,7 +349,7 @@ impl Controller {
         if !started {
             return;
         }
-        CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+        GATE.reset();
         let ctl = self.clone();
         let spawned = std::thread::Builder::new().name("quit-everything".into()).spawn(move || {
             let here = Here;
@@ -275,8 +358,7 @@ impl Controller {
             let mut told = |state: State| {
                 ctl.update(|s| s.quit_all.state = state);
             };
-            let cancelled = || CANCEL.load(std::sync::atomic::Ordering::SeqCst);
-            let outcome = run_cancellable(&here, &targets, &mut told, (VRCHAT_WAIT, STEAMVR_WAIT), GRACE, &cancelled);
+            let outcome = run_cancellable(&here, &targets, &mut told, (VRCHAT_WAIT, STEAMVR_WAIT), GRACE, &GATE);
             orbiters_core::log_info!("quit everything: {:?}", outcome); // i18n: not shown (a log's line)
             ctl.update(|s| s.quit_all = Status { state: State::Over, said: Some(outcome.says().to_string()), ended: Some(outcome) });
         });
@@ -291,7 +373,8 @@ impl Controller {
     /// was asked nothing closes; while VRChat closes SteamVR is left alone. Nothing once SteamVR was asked.
     pub fn cancel_quit(&self) {
         if self.view().quit_all.state.can_cancel() {
-            CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+            // Refused once SteamVR's step was taken, whatever the state shown said.
+            GATE.cancel();
         }
     }
 }
@@ -302,7 +385,7 @@ mod tests {
     use std::cell::RefCell;
 
     fn proc(pid: u32, started: u64, exe: &str) -> Proc {
-        Proc { pid, started, exe: PathBuf::from(exe) }
+        Proc { pid, started, exe: PathBuf::from(exe.replace('\\', std::path::MAIN_SEPARATOR_STR)) }
     }
 
     fn vrchat(pid: u32) -> Proc {
@@ -326,11 +409,17 @@ mod tests {
         /// A process that ends when another closes (SteamVR's server with its window).
         takes_along: Vec<(u32, u32)>,
         asked: RefCell<Vec<Proc>>,
+        /// Called at every listing of the processes with what it lists (a press arriving meanwhile).
+        on_list: Option<Box<dyn Fn(&[Proc])>>,
     }
 
     impl Machine for Fake {
         fn processes(&self) -> Vec<Proc> {
-            self.running.borrow().clone()
+            let list = self.running.borrow().clone();
+            if let Some(f) = &self.on_list {
+                f(&list);
+            }
+            list
         }
         fn ask_to_close(&self, p: &Proc) -> bool {
             if !alive(self, p) {
@@ -457,6 +546,32 @@ mod tests {
         assert_eq!(run_cancellable(&fake, &t, &mut |s| steps.push(s), quick(), grace, &|| false), Outcome::Done);
         assert_eq!(steps, vec![State::ClosingVrchat, State::ClosingSteamVr]);
         assert_eq!(run_cancellable(&Fake::default(), &Targets::default(), &mut |_| {}, quick(), Duration::from_secs(60), &|| false), Outcome::Nothing, "nothing to wait for");
+        // Review C10: a cancel taken while the processes are listed once more before SteamVR's close is seen there: SteamVR is never
+        // asked. With VRChat closing first (the second listing without it: the first tells the wait it ended, the next looks for
+        // SteamVR's window), and with SteamVR alone (the run's first listing).
+        for vrchat_too in [true, false] {
+            let switch = std::rc::Rc::new(Switch::new());
+            let running = if vrchat_too { vec![vrchat(10), monitor(20), server(21)] } else { vec![monitor(20), server(21)] };
+            let mut fake = Fake { running: RefCell::new(running), takes_along: vec![(20, 21)], ..Default::default() };
+            let t = targets(&fake.processes());
+            let (sw, without) = (switch.clone(), std::cell::Cell::new(0));
+            let at = if vrchat_too { 2 } else { 1 };
+            fake.on_list = Some(Box::new(move |list: &[Proc]| {
+                if !list.iter().any(|p| p.pid == 10) {
+                    without.set(without.get() + 1);
+                    if without.get() == at {
+                        assert!(sw.cancel(), "the press is taken: SteamVR's step was not taken yet");
+                    }
+                }
+            }));
+            let out = run_with(&fake, &t, &mut |_| {}, quick(), &*switch);
+            assert!(!asked_pids(&fake).contains(&20), "SteamVR never asked after a cancel taken ({vrchat_too}): {:?}", fake.asked.borrow());
+            assert_eq!(out, if vrchat_too { Outcome::CancelledSteamVrStays } else { Outcome::Cancelled });
+        }
+        // Once SteamVR's step is taken, a press is refused (and said as not taken).
+        let switch = Switch::new();
+        assert!(switch.pass(Step::Vrchat) && switch.pass(Step::SteamVr));
+        assert!(!switch.cancel() && !switch.cancelled());
         // Which states a press may cancel.
         assert!(State::Starting.can_cancel() && State::ClosingVrchat.can_cancel() && !State::ClosingSteamVr.can_cancel() && !State::Over.can_cancel());
     }

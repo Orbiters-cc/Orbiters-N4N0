@@ -2019,15 +2019,18 @@ impl Controller {
         self.acquire_stream_locked(owners, owner, vrchat)
     }
 
-    fn acquire_video_stream(self: &Shared, pid: u32, control: &orbiters_video::RecordingControl, preferred: &str) -> CameraStreamLease {
+    fn acquire_video_stream(self: &Shared, game: &video_rec::VideoGame, control: &orbiters_video::RecordingControl, preferred: &str) -> CameraStreamLease {
         // Keep the previous owner from restoring between reading Stream and joining it.
         let owners = self.camera_stream_owners.locked();
         let route = self.camera_route.load(Ordering::Acquire);
+        if !game.current(self, &self.view()) {
+            return CameraStreamLease { acquired: false, switched: false };
+        }
         let choice = self.osc_values.locked().camera_choice_epoch;
         let already_live = video_rec::has_live_spout_camera(preferred);
         let values = if already_live || !self.view().settings.osc.enabled { Vec::new() } else { self.camera_values() };
         let snap = self.view();
-        if snap.vrchat.pid != Some(pid) || snap.vrchat.runs.len() > 1 || self.camera_route.load(Ordering::Acquire) != route
+        if !game.current(self, &snap) || self.camera_route.load(Ordering::Acquire) != route
             || self.osc_values.locked().camera_choice_epoch != choice || !control.visible(clock::now_ns()) {
             return CameraStreamLease { acquired: false, switched: false };
         }
@@ -2087,7 +2090,7 @@ impl Controller {
             _ => 0,
         };
         let prior_stream = value(CAMERA_STREAMING);
-        if owner == STREAM_OWNER_VIDEO && (mode == 0 || prior_stream.is_none() || self.with_osc(|_| ()).is_none()) {
+        if owner == STREAM_OWNER_VIDEO && (mode == 0 || prior_stream.is_none() || self.with_osc(|_| ()).is_none() || !video_rec::local_camera(self, &self.view())) {
             return CameraStreamLease { acquired: false, switched: false };
         }
         owners[owner] = true;
@@ -2097,7 +2100,7 @@ impl Controller {
         }
         let started = clock::now_ns();
         *before_guard = Some(CameraState {
-            mode, streaming, route: self.camera_route.load(Ordering::Acquire), pid: self.view().vrchat.pid,
+            mode, streaming, route: self.camera_route.load(Ordering::Acquire), pid: video_rec::camera_pid(&self.view()),
             choice_epoch: evidence.camera_choice_epoch, started, video: owner == STREAM_OWNER_VIDEO,
         });
         drop(before_guard);
@@ -2237,7 +2240,8 @@ impl Controller {
 
     fn same_stream_camera(&self, before: &CameraState, evidence: &OscValues) -> bool {
         let snap = self.view();
-        before.route == self.camera_route.load(Ordering::Acquire) && before.pid == snap.vrchat.pid
+        before.route == self.camera_route.load(Ordering::Acquire) && before.pid == video_rec::camera_pid(&snap)
+            && (!before.video || video_rec::local_camera(self, &snap))
             && before.choice_epoch == evidence.camera_choice_epoch && snap.camera_open_said != Some(false)
     }
 
@@ -2247,6 +2251,7 @@ impl Controller {
         if owners.iter().any(|on| *on) { return; }
         self.unquiet_other_streams();
         let Some(before) = self.camera_before.locked().take() else { return };
+        if before.video && !self.same_stream_camera(&before, &self.osc_values.locked()) { return; }
         let current = if before.video { self.camera_values() } else { Vec::new() };
         let query_mode = current.iter().find(|(p, _)| p == CAMERA_MODE).map(|(_, v)| v);
         let put_back = || {
@@ -2294,6 +2299,8 @@ impl Controller {
     /// The overlay process connected or left (with it, whether the headset is worn is unknown).
     /// What the panels around VRChat's menus say of themselves, for Settings.
     pub fn set_orbit_status(self: &Shared, status: crate::state::OrbitStatus) {
+        #[cfg(target_os = "macos")]
+        self.video_panels(&status);
         let marks = status.camera_marks;
         self.update(|s| {
             s.orbit.set(status);
@@ -2655,6 +2662,9 @@ impl Controller {
                 OscEvent::AvatarChanged { id } => {
                     // Public Avatars' "You wore": N4N0's own record of the avatars worn (batch 1201 E).
                     public_avatars::remember_worn(&id);
+                    // The account's history too, with how long it was worn: bound to the log VRChat writes now (batch 1214
+                    // step 3, Astra W2).
+                    social::worn_now(&id, orbiters_core::visited::now() as i64, self.view().vrchat.world.log_file.as_deref());
                     self.world_anchor_avatar_changed();
                     self.invalidate_kit(Some(id.clone()));
                     invalidated = Some(id.clone());
@@ -3157,6 +3167,10 @@ impl Controller {
             self.update_action(crate::ipc::UpdateAction::Check);
         }
         let (osc_changed, sessions_changed) = (previous.osc != settings.osc, previous.sessions_dir != settings.sessions_dir);
+        if sessions_changed {
+            // Quick clean's captures were the last library's (review C2).
+            self.quick_clean_library_moved();
+        }
         if osc_changed || sessions_changed {
             let ctl = self.clone();
             std::thread::spawn(move || {
@@ -3650,7 +3664,9 @@ impl Controller {
         if orbiters_core::bundle::read_manifest(&dir).is_ok_and(|m| m.stats.frames > 0 && m.stats.keyframes == 0) {
             anyhow::bail!("{}", tr("This recording has no keyframes: its frames came without the capture strip, so there is nothing to reconstruct."));
         }
-        self.ensure_frames_kept(&dir)?;
+        // Checked and registered (below, in the snapshot) under the admission lock Quick clean takes too (review C11).
+        let admitted = cleanup::admission();
+        self.ensure_frames_kept(&dir, &admitted)?;
         if self.is_capturing() {
             anyhow::bail!("{}", tr("Finish the capture first: reconstruction takes the whole GPU."));
         }
@@ -3688,6 +3704,7 @@ impl Controller {
             }
             None => s.reconstruction = Some(ReconstructionJob::new(dir.clone(), integrated)),
         });
+        drop(admitted);
         match ReconstructHandle::spawn(&dir, integrated, on_event, on_log, on_exit) {
             Ok(handle) => {
                 *guard = Some(Reconstruction { handle, dir, told: false, integrated, pausing: None, seen: None, freed: false, stopped: false });
@@ -3712,13 +3729,16 @@ impl Controller {
         if !inside(&root, &dir) || !dir.join("manifest.json").is_file() {
             anyhow::bail!("{}", tr("Only sessions inside the sessions folder can be reconstructed."));
         }
-        self.ensure_frames_kept(&dir)?;
+        // Checked and registered in the queue under the admission lock Quick clean takes too (review C11).
+        let admitted = cleanup::admission();
+        self.ensure_frames_kept(&dir, &admitted)?;
         let running = self.running_reconstruction();
         self.change_queue(|q| {
             if !q.contains(&dir) && running.as_ref() != Some(&dir) {
                 q.push_back(dir.clone());
             }
         });
+        drop(admitted);
         self.next_reconstruction();
         Ok(self.running_reconstruction().as_ref() != Some(&dir))
     }
@@ -3976,9 +3996,10 @@ impl Controller {
         self.next_reconstruction();
     }
 
-    /// A session reconstructs from its frames: not one whose capture files were deleted, nor one being cleaned up.
-    fn ensure_frames_kept(&self, dir: &Path) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.cleaning(dir), "{}", tr("Its capture files are being deleted."));
+    /// A session reconstructs from its frames: not one whose capture files were deleted, nor one being cleaned up or whose
+    /// recording Quick clean is freeing (`held`: the admission lock's list, [`cleanup::admission`]).
+    fn ensure_frames_kept(&self, dir: &Path, held: &[PathBuf]) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.cleaning(dir) && !cleanup::reserved_in(held, dir), "{}", tr("Its capture files are being deleted."));
         anyhow::ensure!(
             !(orbiters_core::cleanup::trimmed(dir) && orbiters_core::cleanup::has_view(dir)),
             "{}",
@@ -3999,7 +4020,7 @@ impl Controller {
         if !inside(root, dir) || !dir.join("manifest.json").is_file() {
             anyhow::bail!("{}", tr("Only session folders inside the sessions folder can be removed."));
         }
-        anyhow::ensure!(!self.cleaning(dir), "{}", tr("This session is being cleaned up: try again once that is done."));
+        anyhow::ensure!(!self.cleaning(dir) && !cleanup::reserved_in(&cleanup::admission(), dir), "{}", tr("This session is being cleaned up: try again once that is done."));
         // Waiting or paused, it no longer goes on.
         self.unqueue_reconstruction(dir);
         move_to_bin(dir)?;
@@ -4273,6 +4294,9 @@ fn spawn_watchers(ctl: Shared) {
             let mut osc_asked: Option<Instant> = None;
             // When VRChat was last seen running (its log's last lines come after it).
             let mut vrchat_gone: Option<Instant> = None;
+            #[cfg(target_os = "macos")]
+            let rest = ctl.rest("watchers", |s| (s.capture.state, s.launcher.desktop_game.is_some(), s.lan.link));
+            #[cfg(not(target_os = "macos"))]
             let rest = ctl.rest("watchers", |s| s.capture.state);
             let mut storage_looked: Option<Instant> = None;
             let mut step = 1;
@@ -4533,8 +4557,13 @@ fn spawn_watchers(ctl: Shared) {
                     publish_log(&line);
                 }
                 // Nobody looks, no game and no recording: what is left is whether one of them starts (the next process look).
+                // On macOS there is no process scan (Home's engine and LAN wake this loop directly), so rest in 30 s steps.
                 let resting = !looked_at && !running && !split.waits() && vrchat_gone.is_none_or(|at| at.elapsed() > SETTLED_AFTER_VRCHAT);
-                step = if resting { 3 - tick % 3 } else { 1 };
+                #[cfg(target_os = "macos")]
+                let rest_step = 30;
+                #[cfg(not(target_os = "macos"))]
+                let rest_step = 3;
+                step = if resting { rest_step - tick % rest_step } else { 1 };
                 tick += step;
                 rest.wait(Some(Duration::from_secs(step)));
             }
@@ -5057,6 +5086,8 @@ mod tests {
     #[test]
     fn capture_reserves_an_active_video_stream_and_respects_the_final_camera_query() {
         let (ctl, socket) = review_controller();
+        #[cfg(target_os = "macos")]
+        ctl.test_camera_host(std::process::id());
         ctl.update(|s| s.settings.osc.drive_camera = false);
         let photo = [(CAMERA_MODE.into(), OscValue::Int(1)), (CAMERA_STREAMING.into(), OscValue::Bool(false))];
         assert!(ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &photo).switched);

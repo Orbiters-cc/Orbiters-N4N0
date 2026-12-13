@@ -1129,8 +1129,9 @@ mod tests {
     fn why_actions_are_unavailable_is_said_in_the_log() {
         use orbiters_core::app_log::Plain as _;
         assert_eq!(Unavailable::Input(3).plain(), "SteamVR input error 3");
-        let full = Unavailable::said("writing the action manifest", std::io::Error::from_raw_os_error(112).plain(), "disk full");
-        assert_eq!(full.plain(), "writing the action manifest: StorageFull (os 112)");
+        let code = if cfg!(windows) { 112 } else { 28 };
+        let full = Unavailable::said("writing the action manifest", std::io::Error::from_raw_os_error(code).plain(), "disk full");
+        assert_eq!(full.plain(), format!("writing the action manifest: StorageFull (os {code})"));
         // And an overlay SteamVR would not make (production 512, "an error of words alone").
         assert_eq!(crate::overlay::slots::failed("the small view's pane: SteamVR overlay error", 7).plain(), "the small view's pane: SteamVR overlay error 7");
     }
@@ -1168,6 +1169,7 @@ mod tests {
 
     /// OVERLAY-3: only a file:// binding whose file is gone from a drive that is there is let go (its autosave only when the
     /// same); a Workshop item not downloaded, a missing drive, a file in use and an unknown address stay.
+    #[cfg(windows)]
     #[test]
     fn an_unreadable_saved_binding_is_let_go_only_when_its_file_is_gone() {
         use std::path::Path;

@@ -1061,9 +1061,24 @@ fn engine_log(path: &Path, birth: (u64, u32), until: std::time::SystemTime) -> O
 
 /// The session the engine runs now, by its pointer in `library`.
 #[cfg(target_os = "macos")]
-fn pointer(library: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(orbiters_core::obelisk::sessions_dir(library).join(orbiters_core::obelisk::POINTER)).ok()?;
-    serde_json::from_str::<serde_json::Value>(&text).ok()?.get("id")?.as_str().map(str::to_owned)
+fn pointer(library: &Path) -> std::io::Result<String> {
+    let text = std::fs::read_to_string(orbiters_core::obelisk::sessions_dir(library).join(orbiters_core::obelisk::POINTER))?;
+    serde_json::from_str::<serde_json::Value>(&text)?.get("id").and_then(|id| id.as_str()).map(str::to_owned).ok_or(std::io::ErrorKind::InvalidData.into())
+}
+
+#[cfg(target_os = "macos")]
+fn session(library: &Path) -> Result<Option<orbiters_core::obelisk::SessionRecord>, orbiters_core::obelisk::Unreadable> {
+    use orbiters_core::obelisk::{session_record_of, Unreadable};
+    let id = match pointer(library) {
+        Ok(id) => id,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Unreadable),
+    };
+    let record = session_record_of(library, &id)?.ok_or(Unreadable)?;
+    if !record.over() && (record.game.is_none() || record.game_birth.is_none()) {
+        return Err(Unreadable);
+    }
+    Ok(Some(record))
 }
 
 /// Follows the engine's sessions in `library` for as long as N4N0 runs (a Mac only), capturing each incident once.
@@ -1072,18 +1087,45 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
     let clock = std::time::Instant::now();
     let mut current: Option<(Followed, Detector, Lines, Lines, super::picture::Tracker)> = None;
     let mut signed_in = SignedIn::default();
+    let wake = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let wake_cb = wake.clone();
+    let watched = orbiters_core::folder_watch::watch("obelisk-incidents", vec![orbiters_core::obelisk::sessions_dir(&library)], move || {
+        let (lock, cv) = &*wake_cb;
+        *lock.locked() = true;
+        cv.notify_all();
+    });
+    let mut delay = std::time::Duration::ZERO;
     loop {
-        std::thread::sleep(EVERY);
+        if !delay.is_zero() {
+            if watched && delay != EVERY {
+                let (lock, cv) = &*wake;
+                let mut nudged = lock.locked();
+                if !*nudged {
+                    nudged = cv.wait_timeout_locked(nudged, delay).0;
+                }
+                *nudged = false;
+            } else {
+                std::thread::sleep(delay);
+            }
+        }
         // A pointer or record that cannot be read for a moment (being rewritten) keeps what is followed: only a record that
         // says its session is over, or another session, starts afresh.
-        let Some(id) = pointer(&library) else { continue };
-        let Ok(record) = orbiters_core::obelisk::session_record_of(&library, &id) else { continue };
-        let Some(record) = record.filter(|r| !r.over()) else {
+        delay = if watched { std::time::Duration::from_secs(30) } else { EVERY };
+        let record = match session(&library) {
+            Ok(Some(record)) => record,
+            Ok(None) if current.is_none() => continue,
+            _ => {
+                delay = std::time::Duration::from_secs(1);
+                continue;
+            }
+        };
+        if record.over() {
             current = None;
             super::picture::publish(None);
             *PLAYER.locked() = None;
             continue;
-        };
+        }
+        delay = EVERY;
         // Which process it is, is its number and its birth together: a record that does not say both names none.
         let (Some(launcher), Some(birth)) = (record.game, record.game_birth) else { continue };
         let alive = orbiters_core::mac_process::born(launcher) == Some(birth);
@@ -1099,7 +1141,7 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
             followed.arguments = orbiters_core::mac_process::started_with(launcher, birth).and_then(|(command, _)| game_arguments(&command));
         }
         // Held once found to be this launch's (the engine's log is a new file each start; VRChat's begins a while after).
-        followed.associate(&orbiters_core::obelisk::vrchat_log_dir(&library), &|| orbiters_core::mac_process::born(launcher) == Some(birth) && pointer(&library).as_deref() == Some(&*id));
+        followed.associate(&orbiters_core::obelisk::vrchat_log_dir(&library), &|| orbiters_core::mac_process::born(launcher) == Some(birth) && pointer(&library).ok().as_deref() == Some(&record.id));
         // Held past its game's end, for how it ended (a quit or a crash: `obelisk_cli::early_end`).
         hold_for_its_end(followed);
         // Who plays, from this launch's own log only: an account is never read from a log that is not proven to be its own.
@@ -1168,6 +1210,30 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_partial_session_is_not_an_idle_folder() {
+        let root = crate::pages::cache_root().join("incident-retry");
+        let folder = orbiters_core::obelisk::sessions_dir(&root);
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(session(&root).unwrap().is_none());
+        let path = folder.join(orbiters_core::obelisk::POINTER);
+        std::fs::write(&path, "{").unwrap();
+        assert!(session(&root).is_err());
+        let id = "12345678-1234-1234-1234-123456789abc";
+        std::fs::write(path, serde_json::json!({"id": id}).to_string()).unwrap();
+        assert!(session(&root).is_err());
+        let file = folder.join(format!("{id}.v2.json"));
+        std::fs::write(&file, "{").unwrap();
+        assert!(session(&root).is_err());
+        let mut record = serde_json::json!({"id": id, "phase": "Running", "store": {"app_id": 438100}});
+        std::fs::write(&file, record.to_string()).unwrap();
+        assert!(session(&root).is_err());
+        record["game"] = serde_json::json!({"pid": 42, "birth_seconds": 1, "birth_microseconds": 0});
+        std::fs::write(file, record.to_string()).unwrap();
+        assert_eq!(session(&root).unwrap().unwrap().game, Some(42));
+    }
 
     /// A list as `ps -axww -o pid=,ppid=,pcpu=,rss=,state=,comm=` prints it, each born when its number says.
     fn parse_ps(text: &str) -> Vec<Proc> {

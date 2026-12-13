@@ -728,6 +728,10 @@ fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>
         return under_way(ui, cx);
     }
     if !orbiters_core::here::camera_frames() {
+        if snap.video_recording() {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ACTION_H), Sense::hover());
+            return view_video_card(ui, cx, rect, true);
+        }
         return recording_elsewhere(ui, cx);
     }
     // The worn avatar's upload, read once per avatar: a picture of the world says beforehand that it would show.
@@ -742,8 +746,8 @@ fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>
     let vrchat = snap.vrchat.running;
     let w = ui.available_width();
     let gap = 16.0;
-    // Four: the three 3D ones and a first-person video (batch 1214), in one row.
-    let card_w = (w - 3.0 * gap) / 4.0;
+    let cards = if snap.video_recording() { 4.0 } else { 3.0 };
+    let card_w = (w - (cards - 1.0) * gap) / cards;
     let (rect, _) = ui.allocate_exact_size(vec2(w, ACTION_H), Sense::hover());
     let (rect, alpha) = entering(ui, cx, 1, rect);
     let mut row = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("capture-actions"));
@@ -755,9 +759,14 @@ fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>
     let people_title = tr("3D picture of people");
     let people_note = tr("Goes around the people here");
     let place_title = tr("3D picture of the world");
-    // A recording starts beside VRChat's camera in VR alone, the picture it records (Enzo, F15): here it says how, and is its Stop while it runs.
+    // A recording starts beside VRChat's camera, the picture it records (Enzo, F15): here it says how, and is its Stop while it runs. With
+    // N4N0 in the headset that is in VR; where its panels show over the game's window alone (a Mac), the camera's column there starts it.
     let record_title = tr("Manual 3D pic");
-    let record_note = tr("In VR, open VRChat's camera: Manual 3D pic is beside it.");
+    let record_note = if !orbiters_core::here::HERE.vr_overlay && orbiters_core::here::HERE.desktop_panels {
+        tr("Open VRChat's camera in the game's window: Manual 3D pic is in the tools at its left.")
+    } else {
+        tr("In VR, open VRChat's camera: Manual 3D pic is beside it.")
+    };
     let people = BigAction {
         glyph: icons::USERS,
         tint: theme::VIOLET,
@@ -793,7 +802,9 @@ fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>
         cx.ctl.n4n0(crate::ipc::N4n0Command::Photo3DOf { mode });
     }
     record.show(&mut row, cell(2), record::LABEL);
-    view_video_card(&mut row, cx, cell(3), vrchat);
+    if snap.video_recording() {
+        view_video_card(&mut row, cx, cell(3), vrchat || snap.launcher.desktop_game.is_some());
+    }
     // What the last capture could not do is the status card's, above, when it shows.
     if !why_above {
         why_last(ui, cx, toolkit_asked, projects);
@@ -812,7 +823,7 @@ pub(crate) struct ViewCard {
 pub(crate) fn view_card(snap: &crate::state::Snapshot, vrchat: bool) -> ViewCard {
     use crate::state::VideoRecState;
     let video = &snap.video_rec;
-    let supported = orbiters_video::is_supported();
+    let supported = snap.video_recording();
     match video.state {
         VideoRecState::Starting | VideoRecState::Recording | VideoRecState::Stopping => ViewCard {
             title: tr("Stop recording").into(),
@@ -868,7 +879,7 @@ fn view_video_card(ui: &mut Ui, cx: &mut Cx, rect: Rect, vrchat: bool) {
     let switch = Rect::from_min_size(pos2(rect.right() - 18.0 - 48.0, rect.top() + 22.0 + 8.0), vec2(48.0, 28.0));
     let mut on = cx.snap.settings.video.first_person_menus;
     let mut cu = ui.new_child(UiBuilder::new().max_rect(switch).id_salt("capture-view-menus"));
-    if card.recording || !orbiters_video::is_supported() {
+    if card.recording || !cx.snap.video_recording() {
         cu.disable();
     }
     if widgets::toggle(&mut cu, "first-person-menus", &mut on) {
@@ -1740,6 +1751,23 @@ pub(crate) mod tests {
     use crate::state::Snapshot;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
     use std::sync::{Arc, Mutex};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn video_window_card_for_the_home_game() {
+        let ctl: Ctl = Arc::new(Recorder::default());
+        let mut snap = Snapshot::new(Settings::default());
+        snap.launcher.desktop_game = Some(std::process::id());
+        assert!(!view_card(&snap, true).enabled);
+        snap.launcher.camera = true;
+        assert!(view_card(&snap, true).enabled);
+        let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut Default::default(), entered: 0., visit: 1, windowed: true, gpu: None, top: 0., go: None };
+        let mut canvas = crate::overlay::Canvas::zoomed(296, ACTION_H as u32, 1.);
+        let rgba = canvas.paint_ui(2., |ui| view_video_card(ui, &mut cx, Rect::from_min_size(Pos2::ZERO, vec2(296., ACTION_H)), true));
+        let cache = crate::pages::cache_root();
+        std::fs::create_dir_all(&cache).unwrap();
+        image::save_buffer(cache.join("video-window.png"), rgba, 296, ACTION_H as u32, image::ColorType::Rgba8).unwrap();
+    }
 
     /// What the capture element asked of the service, as words (nothing reaches one).
     #[derive(Default)]

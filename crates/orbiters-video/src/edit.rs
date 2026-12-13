@@ -212,7 +212,11 @@ pub fn export_edited_video(
     {
         imp::export_edited_video(source, options, on_progress)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::probe::write::export(source, options, on_progress)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (source, options, on_progress);
         anyhow::bail!("{}", orbiters_i18n::tr("Video editing is only available on Windows for now."))

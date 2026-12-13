@@ -1,20 +1,9 @@
 //! The game's window on a Mac: the engine's window server (`wsd`) of the person's own VRChat, which of its windows is the game's, and where its picture lies on the
 //! screen. Only macOS's own lists are read (processes, windows): nothing of the game's process is opened.
 
-use orbiters_core::mac_windows::{Frame, MacWindow, TITLE_BAR_POINTS};
+use crate::mac_display::{is_window_server, pick, window_server};
+use orbiters_core::mac_windows::{Frame, MacWindow};
 use egui::{pos2, vec2, Pos2, Vec2};
-
-/// The game's window among the window server `owner`'s: the largest on screen at least 320 x 200 points, in a window (layer 0, or 3 while the game asked to be topmost)
-/// or over the whole screen with the menu bar and the Dock under it (layer 25 while the game is in front). Never the engine's 400 x 225 splash. (The agents'
-/// own rule, `orbiters_core::mac_sight::game_window`, knows the agents' windows alone: layer 0.)
-pub fn pick(windows: &[MacWindow], owner: u32) -> Option<MacWindow> {
-    windows
-        .iter()
-        .filter(|w| w.owner == owner && w.on_screen && (0..=25).contains(&w.layer))
-        .filter(|w| w.width >= 320.0 && w.height >= 200.0 + TITLE_BAR_POINTS && !(w.width == 400.0 && w.height == 225.0))
-        .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))
-        .copied()
-}
 
 /// The game's window as it lies now.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,34 +82,6 @@ impl Shot {
     pub fn client(&self) -> Vec2 {
         vec2(self.width as f32, self.height.saturating_sub(self.title) as f32)
     }
-}
-
-/// The children of process `pid`.
-fn children(pid: u32) -> Vec<u32> {
-    let mut list = vec![0i32; 256];
-    // SAFETY: the buffer and its size in bytes are ours; the kernel writes at most that many.
-    let n = unsafe { libc::proc_listchildpids(pid as i32, list.as_mut_ptr().cast(), (list.len() * std::mem::size_of::<i32>()) as i32) };
-    list.truncate(n.max(0) as usize);
-    list.into_iter().filter_map(|p| u32::try_from(p).ok()).filter(|p| *p > 1).collect()
-}
-
-fn is_window_server(pid: u32) -> bool {
-    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: the buffer is ours and its size is said.
-    let n = unsafe { libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), path.len() as u32) };
-    n > 0 && path[..n as usize].ends_with(b"/wsd")
-}
-
-/// The engine's window server of the game whose process the service named (`launcher`): it, or a child of it, at most three down.
-pub fn window_server(launcher: u32) -> Option<u32> {
-    let mut level = vec![launcher];
-    for _ in 0..4 {
-        if let Some(found) = level.iter().copied().find(|p| is_window_server(*p)) {
-            return Some(found);
-        }
-        level = level.into_iter().flat_map(children).collect();
-    }
-    None
 }
 
 /// The window server followed, and its game's window: looked for at most this often while there is none (the game starting, hidden).

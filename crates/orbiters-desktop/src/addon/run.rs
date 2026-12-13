@@ -26,6 +26,9 @@ pub trait Ends: Send {
 
 /// What starts the add-on.
 pub trait Starts: Send + Sync {
+    fn signed(&self, folder: &Path, mac: Option<&Mac>) -> bool {
+        signed(folder, mac)
+    }
     fn start(&self, held: &Held) -> std::io::Result<Running>;
 }
 

@@ -10,7 +10,7 @@ use crate::mixer::{CHANNELS, SAMPLE_RATE};
 use anyhow::{anyhow, Context};
 use orbiters_core::video::CropRect;
 use std::mem::ManuallyDrop;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use windows::core::{Interface, GUID, HSTRING};
 use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
@@ -23,32 +23,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
 
-/// Encoder configuration.
-#[derive(Clone, Debug)]
-pub struct EncoderConfig {
-    pub path: PathBuf,
-    pub out_width: u32,
-    pub out_height: u32,
-    pub fps: u32,
-    pub bitrate_bps: u32,
-    pub with_audio: bool,
-    pub fragmented: bool,
-}
-
-/// Summary returned when an encoder finishes cleanly.
-#[derive(Clone, Debug)]
-pub struct EncodeStats {
-    pub path: PathBuf,
-    pub video_frames: u64,
-    pub audio_samples: u64,
-    pub out_width: u32,
-    pub out_height: u32,
-    pub hardware_encoder: bool,
-    pub fragmented: bool,
-    /// Some fragments could not be given their start time (the file is kept as Media Foundation wrote it): a jump to a point
-    /// in them may land off (REC-12).
-    pub seek_degraded: bool,
-}
+pub use crate::encoding::{EncodeStats, EncoderConfig};
 
 /// RAII guard for `MFStartup` / `MFShutdown`.
 pub(crate) struct MfGuard(std::marker::PhantomData<std::rc::Rc<()>>);

@@ -31,6 +31,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// Whether VRChat's caches are on this computer: where VRChat runs here, and on a Mac, where it runs under the engine with its
+/// folder in the engine's prefix ([`data_dir`]). Home's card and All tools' tile show where this is true.
+pub const HERE: bool = orbiters_core::osc::VRCHAT_RUNS_HERE || cfg!(target_os = "macos");
+
+/// VRChat's own folder, its caches in it: on a Mac the one in the engine's prefix (`obelisk::vrchat_log_dir`), the game Home
+/// starts; elsewhere the one `paths::vrchat_log_dir` finds. A harness or a test (the app's folders given): the one under them.
+pub fn data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if orbiters_core::paths::others_folders_in_roots().is_none() {
+        let library = orbiters_core::obelisk::library(&orbiters_core::obelisk::home());
+        return Some(orbiters_core::obelisk::vrchat_log_dir(&library)).filter(|p| p.is_dir());
+    }
+    orbiters_core::paths::vrchat_log_dir()
+}
+
 /// The folders' names, directly in VRChat's own folder, and what each holds. Round 4 (Enzo: "I don't want it to be possible to
 /// delete vrchat pictures from this feature"): only the worlds and avatars; VRChat's picture and web caches are never cleaned here.
 const FOLDERS: [(&str, Kind); 1] = [("Cache-WindowsPlayer", Kind::WorldsAndAvatars)];
@@ -88,7 +103,7 @@ static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
 static NEXT_PLAN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Whether `meta` is a link of any kind (a symbolic link, a junction, a mount point: anything Windows calls a reparse point).
-fn is_link(meta: &std::fs::Metadata) -> bool {
+pub(super) fn is_link(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -102,7 +117,7 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 
 /// An open directory, held while it is cleaned: on Windows it cannot be moved, renamed or deleted while held (no delete
 /// sharing), and its final path is asked of the handle itself.
-struct Held {
+pub(super) struct Held {
     #[cfg_attr(not(windows), allow(dead_code))]
     file: std::fs::File,
     path: PathBuf,
@@ -110,7 +125,7 @@ struct Held {
 
 impl Held {
     /// Opens `path` itself (never what a link at it points to).
-    fn open(path: &Path) -> std::io::Result<Self> {
+    pub(super) fn open(path: &Path) -> std::io::Result<Self> {
         let meta = std::fs::symlink_metadata(path)?;
         if is_link(&meta) || !meta.is_dir() {
             return Err(std::io::Error::other("not a plain directory")); // i18n: not shown (compared, never said)
@@ -133,7 +148,7 @@ impl Held {
         Ok(Self { file, path: path.to_path_buf() })
     }
 
-    fn id(&self) -> std::io::Result<FileId> {
+    pub(super) fn id(&self) -> std::io::Result<FileId> {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
@@ -155,7 +170,7 @@ impl Held {
     }
 
     /// Where the held directory is now.
-    fn final_path(&self) -> std::io::Result<PathBuf> {
+    pub(super) fn final_path(&self) -> std::io::Result<PathBuf> {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
@@ -354,10 +369,22 @@ pub fn clean_reporting(plan: &Plan, running: &mut dyn FnMut() -> bool, freed: &m
 
 /// Whether VRChat runs now, asked of the system (never the app's own view of it, which can be late).
 pub fn vrchat_runs_now() -> bool {
+    #[cfg(target_os = "macos")]
+    if orbiters_core::paths::others_folders_in_roots().is_none() {
+        let library = orbiters_core::obelisk::library(&orbiters_core::obelisk::home());
+        if super::obelisk_cli::live_session(&library).is_some() {
+            return true;
+        }
+    }
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     system.processes().values().any(|p| p.name().eq_ignore_ascii_case("VRChat.exe") || p.name().eq_ignore_ascii_case("VRChat"))
+}
+
+/// What a clean under way says of itself: what it freed so far, of what it set out to free (batch 1214).
+pub fn cleaning_words(status: &crate::parts::quick_clean::Status) -> String {
+    tr!("Cleaning… {freed} of {total}", freed = bytes_said(status.freed.min(status.to_free)), total = bytes_said(status.to_free))
 }
 
 /// A size as people read it.
@@ -384,8 +411,14 @@ pub(super) fn measure_every_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bo
     measure_into_plan_of(data, &EVERY_FOLDER)
 }
 
-/// What the live estimate knew of each folder directly in a cache root: when it last changed, and its size then.
-static KNOWN: Mutex<Option<std::collections::HashMap<PathBuf, (std::time::SystemTime, u64)>>> = Mutex::new(None);
+/// What the live estimate knew of each folder directly in a cache root: when it last changed, its size then, and when it was walked.
+static KNOWN: Mutex<Option<std::collections::HashMap<PathBuf, (std::time::SystemTime, u64, std::time::SystemTime)>>> = Mutex::new(None);
+
+/// A settled folder's size is walked again this long after its last walk (review C8: a file written late into a download's own
+/// folder does not change the time of the folder above it, so without this its first size counted for ever)…
+pub const RECHECK_AFTER: Duration = Duration::from_secs(600);
+/// …at most this many such folders a measure, the oldest walks first, so the cost is spread over the measures.
+pub const RECHECK_MOST: usize = 64;
 
 /// How long after its last change a folder is still measured again each time: VRChat writes a download's files into the folder it made
 /// for it, which changes that folder's own time, not the time of the folder above it.
@@ -400,6 +433,7 @@ pub fn size_known(root: &Path, now: std::time::SystemTime) -> u64 {
     let known = known.get_or_insert_with(Default::default);
     let mut total = 0;
     let mut seen = std::collections::HashSet::new();
+    let mut folders = Vec::new();
     for entry in entries.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         if is_link(&meta) {
@@ -411,13 +445,30 @@ pub fn size_known(root: &Path, now: std::time::SystemTime) -> u64 {
         }
         let path = entry.path();
         seen.insert(path.clone());
-        let changed = meta.modified().unwrap_or(now);
-        let settled = now.duration_since(changed).is_ok_and(|age| age >= SETTLED_AFTER);
-        let bytes = match known.get(&path) {
-            Some((at, bytes)) if *at == changed && settled => *bytes,
+        folders.push((path, meta.modified().unwrap_or(now)));
+    }
+    // The settled folders due a walk again, the longest unwalked first, at most RECHECK_MOST of them.
+    let mut due: Vec<(std::time::SystemTime, &PathBuf)> = folders
+        .iter()
+        .filter_map(|(path, changed)| match known.get(path) {
+            Some((at, _, walked)) if at == changed && now.duration_since(*walked).is_ok_and(|age| age >= RECHECK_AFTER) => Some((*walked, path)),
+            _ => None,
+        })
+        .collect();
+    due.sort();
+    let due: std::collections::HashSet<&PathBuf> = due.into_iter().take(RECHECK_MOST).map(|(_, p)| p).collect();
+    for (path, changed) in &folders {
+        let settled = now.duration_since(*changed).is_ok_and(|age| age >= SETTLED_AFTER);
+        let bytes = match known.get(path) {
+            Some((at, bytes, _)) if at == changed && settled && !due.contains(path) => *bytes,
             _ => {
-                let bytes = size(&path).0;
-                known.insert(path, (changed, bytes));
+                let (bytes, incomplete) = size(path);
+                // A walk that could not read everything is not kept: the next measure walks it again.
+                if incomplete {
+                    known.remove(path);
+                } else {
+                    known.insert(path.clone(), (*changed, bytes, now));
+                }
                 bytes
             }
         };
@@ -457,6 +508,11 @@ pub(super) fn remeasure_every(data: &Path) -> (Vec<(Kind, u64)>, u64) {
 fn measure_into_plan_of(data: &Path, folders: &[(&str, Kind)]) -> (Vec<(Kind, u64)>, u64, bool) {
     let (roots, moved) = roots_in(data, folders);
     let sizes = measure(&roots);
+    // A full measure walked every folder: what the live estimate knew is forgotten, so its next measure starts from what is there now
+    // and never puts back an older size (review C8).
+    if let Some(known) = KNOWN.locked().as_mut() {
+        known.retain(|path, _| !roots.iter().any(|r| path.parent() == Some(r.path.as_path())));
+    }
     let id = NEXT_PLAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     *PLAN.locked() = Some(Plan { id, roots });
     (sizes, id, moved)
@@ -485,7 +541,7 @@ impl Controller {
         }
         let ctl = self.clone();
         let spawned = std::thread::Builder::new().name("vrchat-cache".into()).spawn(move || {
-            let status = match orbiters_core::paths::vrchat_log_dir() {
+            let status = match data_dir() {
                 None => Status { state: State::Measured, said: Some(tr(NOT_FOUND).to_string()), ..Default::default() },
                 Some(data) => match ask {
                     Ask::Measure => {
@@ -565,6 +621,18 @@ mod tests {
 
     fn never() -> impl FnMut() -> bool {
         || false
+    }
+
+    /// Mac pass (2026-12-02): VRChat runs on a Mac under the engine, its caches in the engine's prefix, so Home's card and All tools'
+    /// tile are there too (they were hidden behind `VRCHAT_RUNS_HERE`, false on a Mac). A test or a harness (the app's folders
+    /// given) reads the VRChat folder under those folders, never the person's own nor the engine's.
+    #[test]
+    fn a_mac_offers_vrchat_s_cache_and_a_test_reads_only_its_own_folder() {
+        assert!(HERE, "Windows, Linux and a Mac all have VRChat's cache on the computer");
+        let roots = orbiters_core::paths::roots().expect("a test's own folders");
+        let own = roots.local_data.join("LocalLow").join("VRChat").join("VRChat");
+        std::fs::create_dir_all(&own).unwrap();
+        assert_eq!(data_dir(), Some(own), "the test's own VRChat folder, never the engine's prefix nor the person's");
     }
 
     /// Only the cache folders are found, and their sizes by kind; cleaning removes what is inside them, keeps each folder and

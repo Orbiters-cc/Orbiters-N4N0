@@ -1,9 +1,8 @@
-//! Off-thread video playback for "Photos & captures" using Windows Media Foundation (`IMFSourceReader`).
+//! Off-thread video playback for "Photos & captures" using Media Foundation or AVFoundation.
 //!
 //! Decodes H.264/MP4 video frames to RGBA off the UI thread (with hardware decoding enabled when available) and
 //! decodes audio to 48 kHz stereo f32 PCM fed into an [`AudioSink`] (wired to `orbiters_sound::PcmStream` in
-//! `orbiters-desktop`). Uses only built-in Windows OS components via the `windows` crate — no GPL codecs.
-//! On non-Windows platforms, compiles cleanly as a stub.
+//! `orbiters-desktop`). Uses only built-in OS codecs.
 
 /// Output sink receiving decoded interleaved stereo 48 kHz f32 audio samples from [`VideoPlayer`].
 pub trait AudioSink: Send + Sync {
@@ -124,7 +123,7 @@ pub fn extract_visible_rgba(
 }
 
 /// Raw frame returned by a [`MediaBackend`].
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) struct RawVideoFrame {
     pub(crate) pts_s: f64,
     pub(crate) duration_s: f64,
@@ -134,7 +133,7 @@ pub(crate) struct RawVideoFrame {
 }
 
 /// Raw decoded stereo 48 kHz f32 audio packet returned by a [`MediaBackend`].
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) struct RawAudioPacket {
     pub(crate) pts_s: f64,
     pub(crate) duration_s: f64,
@@ -142,7 +141,7 @@ pub(crate) struct RawAudioPacket {
 }
 
 /// Stream metadata returned by a [`MediaBackend`].
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 #[derive(Clone, Debug)]
 pub(crate) struct StreamInfo {
     pub(crate) width: u32,
@@ -155,15 +154,17 @@ pub(crate) struct StreamInfo {
 
 /// Abstract media reader backend so the player state machine can be tested deterministically with
 /// blocked readers, long-GOP VFR streams, decode failures, loop-EOF loops, and audio device changes.
-#[cfg(any(windows, test))]
-pub(crate) trait MediaBackend: Send {
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) trait MediaBackend {
     fn info(&self) -> StreamInfo;
     fn read_video(&mut self) -> anyhow::Result<Option<RawVideoFrame>>;
     fn read_audio(&mut self) -> anyhow::Result<Option<RawAudioPacket>>;
     fn seek(&mut self, seconds: f64) -> anyhow::Result<()>;
+    fn previous_time(&self, _seconds: f64, _delta: i32) -> Option<f64> { None }
+    fn reset_audio(&mut self, _seconds: f64) -> bool { false }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod engine {
     use super::{AudioSink, DecodedFrame, MediaBackend, PlayerState, RawVideoFrame};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -631,6 +632,10 @@ mod engine {
                         let gen = a.device_generation();
                         if gen != audio_st.last_dev_gen {
                             audio_st.last_dev_gen = gen;
+                            if backend.reset_audio(now_pts) {
+                                audio_st.eof = false;
+                                audio_st.max_end_s = 0.0;
+                            }
                             a.clear();
                             audio_st.anchor_pts_s = None;
                             audio_st.last_played_frames = 0;
@@ -818,6 +823,19 @@ mod engine {
             while idx < filtered.len() {
                 let c = std::mem::replace(&mut filtered[idx], Cmd::Pause);
                 idx += 1;
+                let c = match c {
+                    Cmd::Step(delta) if delta < 0 && !terminal_error => {
+                        if let Some(time) = backend.previous_time(current_pos_s, delta) {
+                            playing = false;
+                            if let Some(sink) = &audio { sink.set_paused(true); }
+                            // A step back is no seek anyone waits on: it keeps the tag of the last one carried out.
+                            Cmd::Seek(time, shared.seek_done.load(Ordering::Acquire))
+                        } else {
+                            c
+                        }
+                    }
+                    _ => c,
+                };
                 match c {
                     Cmd::Stop => return,
                     Cmd::Play => {
@@ -1188,6 +1206,10 @@ mod engine {
                                 last_frame_end_s = end;
                             }
                         }
+                        if backend.reset_audio(current_pos_s) {
+                            audio_st.eof = !info.has_audio;
+                            audio_st.max_end_s = 0.0;
+                        }
                         clock_base = Instant::now();
                         clock_pts_s = current_pos_s;
                     }
@@ -1211,21 +1233,18 @@ mod engine {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod imp {
-    use super::engine::{PlayerCore, AUDIO_RATE};
-    use super::{extract_visible_rgba, AudioSink, DecodedFrame, MediaBackend, PlayerState, RawAudioPacket, RawVideoFrame, StreamInfo, VisibleLayout};
-    use crate::encoder::MfGuard;
-    use anyhow::{anyhow, Context};
-    use std::path::{Path, PathBuf};
+    use super::engine::PlayerCore;
+    use super::{AudioSink, DecodedFrame, PlayerState};
+    #[cfg(windows)]
+    use super::mf::MfReader as Reader;
+    #[cfg(target_os = "macos")]
+    use crate::probe::Reader;
+    use std::path::PathBuf;
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::time::Duration;
-    use windows::core::{GUID, HSTRING};
-    use windows::Win32::Media::MediaFoundation::*;
-    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-
-    const AUDIO_CHANNELS: u32 = 2;
 
     pub struct VideoPlayer {
         core: PlayerCore,
@@ -1243,7 +1262,7 @@ mod imp {
                 if cancel.load(Ordering::Acquire) {
                     anyhow::bail!("cancelled"); // i18n: not shown
                 }
-                let r = MfReader::open(&path)?;
+                let r = Reader::open(&path)?;
                 Ok(Box::new(r))
             })?;
             Ok(Self { core })
@@ -1309,6 +1328,21 @@ mod imp {
         }
     }
 
+}
+
+#[cfg(windows)]
+mod mf {
+    use super::engine::AUDIO_RATE;
+    use super::{extract_visible_rgba, MediaBackend, RawAudioPacket, RawVideoFrame, StreamInfo, VisibleLayout};
+    use crate::encoder::MfGuard;
+    use anyhow::{anyhow, Context};
+    use std::path::Path;
+    use windows::core::{GUID, HSTRING};
+    use windows::Win32::Media::MediaFoundation::*;
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+
+    const AUDIO_CHANNELS: u32 = 2;
+
     fn unpack_u64(v: u64) -> (u32, u32) {
         ((v >> 32) as u32, (v & 0xFFFF_FFFF) as u32)
     }
@@ -1356,7 +1390,7 @@ mod imp {
         }
     }
 
-    struct MfReader {
+    pub(super) struct MfReader {
         reader: IMFSourceReader,
         v_stream: u32,
         a_stream: u32,
@@ -1371,11 +1405,8 @@ mod imp {
         _mf: MfGuard, // Must drop AFTER reader so MFShutdown/CoUninitialize run after COM release.
     }
 
-    // SAFETY: MfReader is created and used exclusively on the single dedicated video-player worker thread.
-    unsafe impl Send for MfReader {}
-
     impl MfReader {
-        fn open(path: &Path) -> anyhow::Result<Self> {
+        pub(super) fn open(path: &Path) -> anyhow::Result<Self> {
             let mf = MfGuard::init()?;
             unsafe {
                 let url = HSTRING::from(path.as_os_str());
@@ -1651,9 +1682,9 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub(crate) use imp::{read_aperture, read_rotation};
+pub(crate) use mf::{read_aperture, read_rotation};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::{AudioSink, DecodedFrame, PlayerState};
     use std::path::PathBuf;

@@ -119,6 +119,12 @@ enum Act {
     AddN4n0,
     /// Drop pressed while VRChat has not said which avatar is worn: said so.
     DropWaits,
+    /// Play on hand player pressed on this result.
+    PlayOnHandPlayer(usize),
+    /// Play on hand player for the video the music's page shows: its id and title.
+    PlayVideo(String, String),
+    /// The hand player closed.
+    ClosePlayer,
     /// Public Avatars opened (batch 1201 E).
     Avatars,
 }
@@ -158,6 +164,8 @@ pub struct State {
     /// Public Avatars in Home's place while open (batch 1201 E); its lists kept while the app runs.
     avatars: Option<Box<super::public_avatars::State>>,
     avatars_open: bool,
+    /// The hand player playing in the window (YouTube's page), with what it shows.
+    player: Option<Box<(crate::hand_player::Session, crate::hand_player::view::View)>>,
 }
 
 impl State {
@@ -189,6 +197,12 @@ impl State {
         self.groups.close();
         self.all_tools = false;
         self.avatars_open = false;
+        #[cfg(target_os = "macos")]
+        if let Some(avatars) = self.avatars.as_mut() {
+            avatars.release_pictures();
+        }
+        #[cfg(target_os = "macos")]
+        self.music.stop();
         if let Some(host) = self.host.as_mut() {
             self.pending.extend(go_home(host));
         }
@@ -199,6 +213,18 @@ impl State {
     pub fn choose_place(&mut self, world_id: String, instance: String, name: String, new: bool) {
         self.back_home();
         self.launcher.choose_from_n4n0(super::launcher::previous::Visit { world_id, instance, name, at: 0 }, new);
+    }
+
+    /// Plays a YouTube video on the hand player (asked from the menus around VRChat, batch 1214): Home shows it at its top,
+    /// as YouTube's and the music's pages do, until it is closed.
+    pub fn play_on_hand_player(&mut self, ctx: &egui::Context, video_id: &str, title: &str) {
+        if !crate::hand_player::SUPPORTED || !crate::hand_player::resolve::is_video_id(video_id) {
+            return;
+        }
+        self.back_home();
+        let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
+        let volume = self.player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
+        self.player = Some(Box::new((crate::hand_player::Session::start(video_id, title, 0.0, volume, repaint), Default::default())));
     }
 
     /// Home itself, its Groups section in view (N4N0's assistant: "open my groups"; REQUEST22 1).
@@ -224,6 +250,12 @@ impl State {
     pub fn left(&mut self, backend: &crate::backend::Ctl) {
         // A group's write not sent yet is over with its view (B-F).
         self.groups.end_flow();
+        #[cfg(target_os = "macos")]
+        if let Some(avatars) = self.avatars.as_mut() {
+            avatars.release_pictures();
+        }
+        #[cfg(target_os = "macos")]
+        self.music.stop();
         if let Some(host) = self.host.as_mut() {
             host.let_go(backend);
             self.pending.extend(host.menu.take_up());
@@ -294,26 +326,36 @@ fn wired<'h>(ctx: &egui::Context, cx: &Cx, host: &'h mut Option<MenuHost>, launc
     host
 }
 
+fn watch_music(page: Page, all_tools: bool) -> bool {
+    page == Page::Music || (page == Page::Home && (!cfg!(target_os = "macos") || all_tools))
+}
+
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // A group's page (or the banner studio) takes Home's place (REQUEST22).
     if state.groups.page_open() {
+        #[cfg(target_os = "macos")]
+        state.music.stop();
         return super::groups::show_page(ui, cx, &mut state.groups);
     }
     // So does Public Avatars (batch 1201 E).
     if state.avatars_open {
+        #[cfg(target_os = "macos")]
+        state.music.stop();
         let avatars = state.avatars.get_or_insert_with(Default::default);
         if let Some(super::public_avatars::Out::Home) = super::public_avatars::show(ui, cx, avatars) {
             state.avatars_open = false;
+            #[cfg(target_os = "macos")]
+            avatars.release_pictures();
         }
         return;
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player } = state;
     let host = wired(&ctx, cx, host, launcher, *holder);
-    // The music card names what plays, and the music page shows it: read while one of them shows. The watch keeps
-    // the readings coming between frames, and asks for one when what the page shows of them changed.
-    if matches!(host.menu.page, Page::Home | Page::Music) {
+    // On Mac, read only while the music card (under All tools) or the music page shows.
+    // The watch keeps the readings coming between frames, and asks for one when what the page shows of them changed.
+    if watch_music(host.menu.page, *all_tools) {
         host.follow_media();
         let positions = host.menu.page == Page::Music;
         music_watch.keep(&ctx, &positions, MUSIC_EVERY, || {
@@ -323,6 +365,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 music_shown(&media.reading().1, positions)
             }
         });
+    } else {
+        #[cfg(target_os = "macos")]
+        music_watch.stop();
     }
     let mut effects = host.poll();
     effects.append(pending);
@@ -379,6 +424,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     scroll.auto_shrink([false, false]).scroll_bar_rect(super::below_bar(&left, cx)).show(&mut left, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: margin_right, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 20.0);
+            // The hand player, playing, stays at the top of Home and of the music's page (YouTube's own page has it above its
+            // results).
+            if let Some(player) = player.as_deref_mut().filter(|_| (page == Page::Home && !*all_tools) || page == Page::Music) {
+                hand_player_section(ui, cx, player, &mut acts);
+            }
             match page {
                 // The window never shows a dropped card itself (the avatar's screen does), nor the simple Home's More (its
                 // Home has every feature).
@@ -393,7 +443,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     }
                 }
                 Page::Instances | Page::AddFriend => instances(ui, cx, menu, snap.vrchat_login.user.is_some(), &mut acts),
-                Page::Search | Page::Results => youtube(ui, cx, menu, &picture, focus, copied_id, &mut acts),
+                Page::Search | Page::Results => youtube(ui, cx, menu, &picture, focus, copied_id, player.as_deref_mut(), &mut acts),
                 Page::Call => call(ui, cx, menu, &mut acts),
                 Page::Photo => photo(ui, cx, menu, take_blocked, &mut acts),
                 Page::Music => music(ui, cx, menu, &picture, copied_id, &mut acts),
@@ -476,6 +526,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             Act::VrchatAccount => cx.go = Some(super::Go::VrchatAccount),
             Act::AddN4n0 => cx.go = Some(super::Go::Projects),
             Act::DropWaits => cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, DropWhy::NoAvatarYet.says()),
+            Act::PlayOnHandPlayer(i) => {
+                if let Some(video) = host.menu.page_results().get(i) {
+                    let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
+                    let volume = player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
+                    *player = Some(Box::new((crate::hand_player::Session::start(&video.id, &video.title, 0.0, volume, repaint), Default::default())));
+                }
+            }
+            Act::PlayVideo(id, title) => {
+                let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
+                let volume = player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
+                *player = Some(Box::new((crate::hand_player::Session::start(&id, &title, 0.0, volume, repaint), Default::default())));
+            }
+            Act::ClosePlayer => *player = None,
             Act::Avatars => *avatars_open = true,
         }
     }
@@ -601,7 +664,7 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, network: &m
         drawn = super::db_import_card::cards(ui, cx, 1 + count);
     }
     // Free space: Quick clean and Move VRC pics (batch 1201 C round 4), where VRChat runs on this computer.
-    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if crate::controller::vrchat_cache::HERE {
         ui.add_space(if compact { COMPACT_GAP } else { GAP });
         super::vrchat_cache_card::card(ui, cx, 1 + count + drawn);
     }
@@ -1015,7 +1078,16 @@ fn thumbnail(p: &Painter, r: Rect, texture: Option<TextureId>, radius: f32) {
     }
 }
 
-fn youtube(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<TextureId>, focus: &mut bool, copied: Option<&str>, acts: &mut Vec<Act>) {
+fn youtube(
+    ui: &mut Ui,
+    cx: &Cx,
+    menu: &Menu,
+    picture: &dyn Fn(&str) -> Option<TextureId>,
+    focus: &mut bool,
+    copied: Option<&str>,
+    player: Option<&mut (crate::hand_player::Session, crate::hand_player::view::View)>,
+    acts: &mut Vec<Act>,
+) {
     top(ui, cx, "YouTube", tr("Find a video, then copy its link for the world's video player"), acts);
     let w = ui.available_width().min(MAX_W);
     block(ui, cx, 1, 40.0, |ui, rect| {
@@ -1039,8 +1111,12 @@ fn youtube(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<T
     });
     // The card dropped from here, out in the world: taken back from the top of the page.
     card_out(ui, cx, 2, acts);
+    let playing = player.as_ref().map(|p| p.0.video_id.clone());
+    if let Some(player) = player {
+        hand_player_section(ui, cx, player, acts);
+    }
     match menu.page {
-        Page::Results => results(ui, cx, menu, picture, copied, acts),
+        Page::Results => results(ui, cx, menu, picture, copied, playing.as_deref(), acts),
         _ => suggestions(ui, cx, menu, acts),
     }
 }
@@ -1132,7 +1208,22 @@ fn suggestions(ui: &mut Ui, cx: &Cx, menu: &Menu, acts: &mut Vec<Act>) {
     });
 }
 
-fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<TextureId>, copied: Option<&str>, acts: &mut Vec<Act>) {
+/// The hand player playing here: the video, its title, its controls.
+fn hand_player_section(ui: &mut Ui, cx: &Cx, player: &mut (crate::hand_player::Session, crate::hand_player::view::View), acts: &mut Vec<Act>) {
+    let (session, view) = player;
+    let title = if session.title.trim().is_empty() { tr("YouTube video").to_string() } else { session.title.clone() };
+    section_up_to(ui, cx, MAX_W, 2, icons::MONITOR_PLAY, tr("Hand player"), Some(&title), |ui| {
+        ui.add_space(4.0);
+        let w = ui.available_width();
+        let h = (w * 9.0 / 16.0).min(460.0) + crate::hand_player::view::CONTROLS_H;
+        let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        if view.show(ui, rect, session).closed {
+            acts.push(Act::ClosePlayer);
+        }
+    });
+}
+
+fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<TextureId>, copied: Option<&str>, playing: Option<&str>, acts: &mut Vec<Act>) {
     let sub = layout::text(menu, Content::ResultsTitle);
     // As wide as the page: the results go side by side on wide ones.
     section_up_to(ui, cx, f32::INFINITY, 2, icons::YOUTUBE_LOGO, tr("Results"), Some(&sub), |ui| {
@@ -1155,7 +1246,8 @@ fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<T
             // After its Copy link, the row offers Drop (the avatar's screen shows the card in the world), and says it was
             // copied as long as it does.
             let drop = drop_offer(cx.snap, menu, menu.copied.as_deref() == Some(video.id.as_str()));
-            if let Some(act) = result_row(ui, i, video, picture(&video.id), drop.is_some() || copied == Some(video.id.as_str()), drop) {
+            let player = crate::hand_player::PlayerWhy::of_status(cx.snap.vrchat.running, &cx.snap.n4n0);
+            if let Some(act) = result_row(ui, i, video, picture(&video.id), drop.is_some() || copied == Some(video.id.as_str()), drop, playing == Some(video.id.as_str()), player) {
                 acts.push(act);
             }
         });
@@ -1170,13 +1262,16 @@ fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<T
 
 /// A result: its thumbnail and length, its title and channel, its Copy link button and, once copied where a card can be
 /// dropped, its Drop; the one clicked.
-fn result_row(ui: &mut Ui, i: usize, video: &Video, texture: Option<TextureId>, copied: bool, drop: Option<DropWhy>) -> Option<Act> {
+fn result_row(ui: &mut Ui, i: usize, video: &Video, texture: Option<TextureId>, copied: bool, drop: Option<DropWhy>, playing: bool, player: crate::hand_player::PlayerWhy) -> Option<Act> {
     let drop_why = drop;
     let drop = drop.is_some();
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), THUMB.y + 28.0), Sense::hover());
     let thumb = Rect::from_min_size(pos2(row.left(), row.center().y - THUMB.y / 2.0), THUMB);
-    let button_w = 124.0;
-    let drop_w = if drop { 96.0 + 8.0 } else { 0.0 };
+    // One toolbar at the row's end, in order of weight (batch 1214, Enzo: not piled up): Copy link, then round, Play on hand player and
+    // Drop (once a link is copied). Its width is kept whatever it holds, so titles end at the same place on every row.
+    let button_w = 150.0;
+    let round = 32.0;
+    let drop_w = (round + 8.0) * 2.0;
     let x = thumb.right() + 16.0;
     let text_w = (row.right() - button_w - drop_w - 20.0 - x).max(80.0);
     {
@@ -1199,12 +1294,27 @@ fn result_row(ui: &mut Ui, i: usize, video: &Video, texture: Option<TextureId>, 
     let (label, glyph) = if copied { (tr("Copied"), icons::CHECK) } else { (tr("Copy link"), icons::COPY) };
     let copy = Button::new(label).icon(glyph).size(Size::Sm).width(button_w).id_salt(("orbiters-home-copy", i));
     let mut clicked = None;
-    if copy.show_at(ui, Rect::from_min_size(pos2(row.right() - button_w, row.center().y - 16.0), vec2(button_w, 32.0))).clicked() {
+    let top = row.center().y - 16.0;
+    if copy.show_at(ui, Rect::from_min_size(pos2(row.right() - button_w, top), vec2(button_w, 32.0))).clicked() {
         clicked = Some(Act::Press(Target::Copy(i as u8)));
     }
+    let mut x = row.right() - button_w;
+    let mut next = || {
+        x -= 8.0 + round;
+        Rect::from_min_size(pos2(x, top), vec2(round, round))
+    };
+    if crate::hand_player::SUPPORTED {
+        // Greyed with a no-entry sign where the avatar is known without N4N0: its tooltip says why, a click shows how to add it.
+        let (glyph, says) = if playing { (icons::CHECK, tr("Playing on hand player")) } else { (icons::MONITOR_PLAY, player.says()) };
+        let at = next();
+        if crate::hand_player::view::round_action(ui, at, egui::Id::unique(("orbiters-home-play", i)), glyph, true, !player.greyed(), says).clicked() && !playing {
+            clicked = Some(if player.greyed() { Act::AddN4n0 } else { Act::PlayOnHandPlayer(i) });
+        }
+    }
     if let Some(why) = drop_why {
-        let at = Rect::from_min_size(pos2(row.right() - button_w - 8.0 - 96.0, row.center().y - 16.0), vec2(96.0, 32.0));
-        if drop_button(why).id_salt(("orbiters-home-drop", i)).show_at(ui, at).clicked() {
+        let at = next();
+        let says = if why.greyed() || why == DropWhy::NoAvatarYet { why.says() } else { tr("Drop it in the world as a card: whoever grabs it copies the link") };
+        if crate::hand_player::view::round_action(ui, at, egui::Id::unique(("orbiters-home-drop", i)), icons::HAND_DEPOSIT, false, !why.greyed(), says).clicked() {
             clicked = Some(drop_act(why, Target::Drop(i as u8)));
         }
     }
@@ -1220,6 +1330,8 @@ fn drop_offer(snap: &crate::state::Snapshot, menu: &Menu, copied: bool) -> Optio
     match DropWhy::of_status(menu.can_drop, &snap.n4n0) {
         DropWhy::Can => Some(DropWhy::Can),
         _ if !snap.vrchat.running => None,
+        // Without N4N0 on the avatar there is nothing to drop with: Play on hand player, greyed, says how to add it (batch 1214).
+        DropWhy::NoN4n0 => None,
         why => Some(why),
     }
 }
@@ -1483,7 +1595,9 @@ fn music(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<Tex
                 let drop_why = drop_offer(cx.snap, menu, !layout::target_state(menu, Target::DropPlaying).hidden || menu.copied.as_deref() == Some(video));
                 let drop = drop_why.is_some();
                 let was_copied = drop || copied == Some(video);
-                let width = 124.0 + if drop { 8.0 + 96.0 } else { 0.0 };
+                let play = crate::hand_player::SUPPORTED.then(|| crate::hand_player::PlayerWhy::of_status(cx.snap.vrchat.running, &cx.snap.n4n0));
+                let width = 124.0 + if drop { 8.0 + 96.0 } else { 0.0 } + if play.is_some() { 8.0 + 196.0 } else { 0.0 };
+                let title = media.map(|m| m.title.clone()).unwrap_or_default();
                 let shown = link.strip_prefix("https://www.").unwrap_or(&link);
                 widgets::field(ui, tr("On YouTube"), Some(shown), width, |ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
@@ -1491,6 +1605,14 @@ fn music(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<Tex
                     let copy = Button::new(label).icon(glyph).size(Size::Sm).width(124.0).id_salt("orbiters-home-copy-playing");
                     if copy.hint(tr("Paste it in a world's video player")).show(ui).clicked() {
                         acts.push(Act::Press(Target::CopyPlaying));
+                    }
+                    // On the hand player (batch 1214), as a search result's.
+                    if let Some(why) = play {
+                        let glyph = if why.greyed() { icons::PROHIBIT } else { icons::PLAY };
+                        let button = Button::new(tr("Play on hand player")).icon(glyph).variant(Variant::Ghost).size(Size::Sm).width(196.0).id_salt("orbiters-home-play-playing");
+                        if button.hint(why.says()).show(ui).clicked() {
+                            acts.push(if why.greyed() { Act::AddN4n0 } else { Act::PlayVideo(video.to_string(), title.clone()) });
+                        }
                     }
                     if let Some(why) = drop_why {
                         if drop_button(why).id_salt("orbiters-home-drop-playing").confirm(ui) {
@@ -1890,6 +2012,13 @@ fn swatches(ui: &mut Ui, chosen: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_mac_waits_for_all_tools_to_watch_music_on_home() {
+        assert_eq!(watch_music(Page::Home, false), !cfg!(target_os = "macos"));
+        assert!(watch_music(Page::Home, true));
+        assert!(watch_music(Page::Music, false));
+    }
     use crate::backend::{Backend, Ctl};
     use crate::ipc::N4n0Command;
     use crate::state::{N4n0Light, Snapshot};
@@ -2991,7 +3120,8 @@ mod tests {
 
     /// Batch 1129 D: Drop beside a copied link: offered where a card drops; while VRChat has not said (or not looked at) the avatar
     /// worn, as it is, its click saying what it waits for; greyed where the avatar is known without N4N0 (or without its link
-    /// card), its click opening Unity projects (Add N4N0); none before the copy, nor without VRChat.
+    /// card), its click opening Unity projects (Add N4N0); none before the copy, nor without VRChat, nor (batch 1214) on an avatar
+    /// known without N4N0.
     #[test]
     fn drop_is_greyed_only_on_an_avatar_known_without_n4n0() {
         let mut snap = Snapshot::new(Settings::default());
@@ -3004,7 +3134,7 @@ mod tests {
         assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::NoAvatarYet), "loaded, not looked at: the last avatar's N4N0 is not this one's");
         snap.n4n0.avatar_read = true;
         snap.n4n0.prop_sync = None;
-        assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::NoN4n0));
+        assert_eq!(drop_offer(&snap, &menu, true), None, "without N4N0 Drop is hidden: Play on hand player, greyed, says how to add it (batch 1214)");
         snap.n4n0.prop_sync = Some(8);
         assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::NoCard));
         menu.can_drop = true;

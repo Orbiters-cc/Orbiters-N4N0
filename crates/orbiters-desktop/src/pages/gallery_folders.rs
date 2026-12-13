@@ -211,7 +211,7 @@ impl State {
                         None => {
                             crate::worlds::rescan_pictures(&folders);
                             let base = revision.look(&root, server);
-                            if orbiters_core::here::HERE.video_recording {
+                            if orbiters_video::can_play() {
                                 base ^ crate::controller::video_rec::folder_revision(&videos_dir).rotate_left(13)
                             } else {
                                 base
@@ -241,7 +241,7 @@ impl State {
     /// The picker's folder, once chosen, saved among the settings' (once).
     fn take_picked(&mut self, cx: &Cx) {
         if let Some(Some(path)) = self.picker.take() {
-            if orbiters_core::here::HERE.video_recording && same_folder(&path, &cx.snap.settings.video.dir) {
+            if orbiters_video::can_play() && same_folder(&path, &cx.snap.settings.video.dir) {
                 return;
             }
             let mut folders = cx.snap.settings.picture_folders.clone();
@@ -286,7 +286,7 @@ impl State {
             let checked = self.status.keep(ui.ctx(), &key, STATUS_EVERY, || {
                 let (extra, vdir) = (folders.clone(), videos_dir.clone());
                 move || {
-                    let v = orbiters_core::here::HERE.video_recording.then_some(vdir.as_path());
+                    let v = orbiters_video::can_play().then_some(vdir.as_path());
                     build_folder_entries(&extra, v)
                 }
             });
@@ -304,8 +304,9 @@ impl State {
             let ui = &mut inner;
             ui.heading(tr("Picture folders"));
             ui.add_space(8.0);
+            // A Mac plays videos without recording them: its videos folder is listed (and in the list below) all the same.
             ui.label(if cfg!(target_os = "macos") {
-                tr("Pictures/VRChat is always included. Add the folders that hold your VRChat pictures to keep them in your library.")
+                tr("Pictures/VRChat and your videos folder are always included. Add the folders that hold your VRChat pictures to keep them in your library.")
             } else if orbiters_core::here::HERE.video_recording {
                 tr("VRChat's picture folder and your videos folder are always included. Add archives to keep them in your library.")
             } else {

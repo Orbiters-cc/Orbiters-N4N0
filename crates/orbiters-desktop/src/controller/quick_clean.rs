@@ -17,9 +17,11 @@
 //! person's choice is kept in the settings. After a clean, each row says what it freed, or what it left and why.
 //!
 //! A capture qualifies only when all of this holds, looked at when measured and again right before its turn: its folder is a
-//! session of the library; its reconstruction is finished and whole (its last replacement settled, its report read, its splats read
+//! session of the library the settings name now (a folder of its own right inside it, no link: review C2); its reconstruction is finished and whole (its last replacement settled, its report read, its splats read
 //! back to the end); it still has a recording to free; it is not being recorded, reconstructed or waiting to be; no share of it is
-//! under way or failed (a retry would want it as it is); and the person has not kept it.
+//! under way or failed (a retry would want it as it is); and the person has not kept it. Right before its turn it is also held for
+//! Quick clean under the admission lock a reconstruction and the library's clean-up take (review C11): neither can start on it
+//! while its recording goes. One whose recording went only in part (a file in use, a crash) still qualifies for what is left.
 
 use super::vrchat_cache::{Cleaned, Kind};
 use super::{Controller, Shared};
@@ -39,7 +41,14 @@ pub use crate::parts::quick_clean::{Ask, Capture, Choice, Outcome, Row, State, S
 
 pub const DONE: &str = mark("{size} freed.");
 pub const DONE_SOME: &str = mark("{size} freed; {count} left as they were ({why}).");
+/// Recordings removed only in part (a file in use): said as such, never as "left as they were" (review C5).
+pub const PARTLY_DONE: &str = mark("{size} freed; {count} only partly removed: a file was in use. Clean again to finish them.");
+pub const PARTLY_AND_LEFT: &str = mark("{size} freed; {count} only partly removed (a file was in use), {left} left as they were ({why}).");
 pub const CHANGED: &str = mark("they changed since they were measured");
+/// Recordings of which nothing could go (a file in use stops their first step, the keyframes folder's rename): never said to have
+/// changed (live run 2026-12-13).
+pub const HELD: &str = mark("a file of theirs was in use or protected; clean again once it is free");
+pub const CHANGED_OR_HELD: &str = mark("some changed since they were measured; in the others a file was in use or protected");
 pub const RUNNING: &str = mark("Left: VRChat is running. Close it, then clean again.");
 pub const NOTHING_CHOSEN: &str = mark("Nothing was chosen.");
 pub const NO_CAPTURE: &str = mark("No capture to free with this choice.");
@@ -75,18 +84,18 @@ static LIVE: AtomicBool = AtomicBool::new(false);
 
 /// The live estimate (batch 1214, the owner: the size showed 0 KB in a world after a clean while VRChat downloaded avatars; it was
 /// measured once, when first shown and right after a clean, and never again). VRChat's caches and Orbiters' own are measured again
-/// on their own, each time after a wait of [`LIVE_SHARE`] times what the last measure took (never more than a hundredth of one core),
-/// and at least [`LIVE_EVERY_IN_GAME`] while VRChat runs (avatars download as people arrive), [`LIVE_EVERY`] when it does not; at
-/// most [`LIVE_MOST`].
+/// on their own, one thread, each time after a wait of at least [`LIVE_SHARE`] times what the whole last measure took, and at least
+/// [`LIVE_EVERY_IN_GAME`] while VRChat runs (avatars download as people arrive), [`LIVE_EVERY`] when it does not. A measure taking `c`
+/// is followed by a wait of at least `100 c`: the thread is busy at most `c / 101 c`, under a hundredth of one core, however slow
+/// the disk (review C9: an upper bound on the wait used to break that for measures over 1.2 s).
 pub const LIVE_SHARE: u32 = 100;
 pub const LIVE_EVERY_IN_GAME: Duration = Duration::from_secs(5);
 pub const LIVE_EVERY: Duration = Duration::from_secs(30);
-pub const LIVE_MOST: Duration = Duration::from_secs(120);
 
 /// How long the live estimate waits after a measure that took `cost`.
 pub fn live_wait(cost: Duration, vrchat_runs: bool) -> Duration {
     let least = if vrchat_runs { LIVE_EVERY_IN_GAME } else { LIVE_EVERY };
-    cost.saturating_mul(LIVE_SHARE).clamp(least, LIVE_MOST)
+    cost.saturating_mul(LIVE_SHARE).max(least)
 }
 
 /// What a live re-measure changes of `shown`: VRChat's rows and Orbiters' own as measured now (`vrchat`, `parts`), the recordings
@@ -138,9 +147,52 @@ pub fn recording_bytes(dir: &Path) -> u64 {
     cleanup::capture_files(dir).iter().filter(|e| matches!(e.part, Part::Keyframes | Part::Depth | Part::Leftovers)).map(|e| e.bytes).sum()
 }
 
-/// Whether the capture `dir` qualifies (see the module's rules); `shared_pending`: a share of it is under way or failed.
+/// Whether the capture `dir` qualifies (see the module's rules); `shared_pending`: a share of it is under way or failed. One whose
+/// keyframes already went (a clean cut short by a file in use, or a crash: review C5) qualifies while something of its recording is
+/// left, so a clean finishes it; one trimmed to its 3D view has none left.
 pub fn qualifies(dir: &Path, blocked: Blocked<'_>, shared_pending: bool) -> bool {
-    !shared_pending && blocked(dir).is_none() && !cleanup::trimmed(dir) && recording_bytes(dir) > 0 && result_opens(dir)
+    !shared_pending && blocked(dir).is_none() && recording_bytes(dir) > 0 && result_opens(dir)
+}
+
+/// Why a folder is no capture of the library the settings name now (compared, never said).
+const NOT_IN_LIBRARY: &str = "not a session of the library"; // i18n: not shown (a reason compared, never said)
+
+/// `blocked`, and a folder that is not a session right inside `root` (a folder of its own, no link: review C2) is blocked too.
+pub fn in_library<'a>(root: &'a Path, blocked: Blocked<'a>) -> impl Fn(&Path) -> Option<&'static str> + 'a {
+    move |d: &Path| if super::cleanup::session_folder(root, d) { blocked(d) } else { Some(NOT_IN_LIBRARY) }
+}
+
+/// What freeing recordings came to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Recordings {
+    pub freed: u64,
+    /// Left as they were: they no longer qualified at their turn.
+    pub left: usize,
+    /// Removed only in part (a file in use): what went is in `freed`, the rest qualifies again.
+    pub partial: usize,
+    /// Left as they were though they qualified: nothing of them could go (a file in use or protected); they qualify again.
+    pub held: usize,
+}
+
+impl std::ops::AddAssign for Recordings {
+    fn add_assign(&mut self, o: Self) {
+        self.freed += o.freed;
+        self.left += o.left;
+        self.partial += o.partial;
+        self.held += o.held;
+    }
+}
+
+impl Recordings {
+    /// How many were left as they were, and why, as the result says it.
+    fn left_said(&self) -> (usize, &'static str) {
+        let why = match (self.left, self.held) {
+            (0, _) => HELD,
+            (_, 0) => CHANGED,
+            _ => CHANGED_OR_HELD,
+        };
+        (self.left + self.held, why)
+    }
 }
 
 /// The captures of `sessions` (folders of the library) that qualify, with what each frees.
@@ -152,28 +204,37 @@ pub fn captures(sessions: &[(PathBuf, String)], blocked: Blocked<'_>, shared_pen
         .collect()
 }
 
-/// Frees the recordings of `list` that still qualify and are not kept, one after the other: (freed, left alone).
-pub fn clean_captures(list: &[Capture], blocked: Blocked<'_>, shared_pending: &dyn Fn(&Path) -> bool) -> (u64, usize) {
+/// Frees the recordings of `list` that still qualify and are not kept, one after the other.
+pub fn clean_captures(list: &[Capture], blocked: Blocked<'_>, shared_pending: &dyn Fn(&Path) -> bool) -> Recordings {
     clean_captures_reporting(list, blocked, shared_pending, &mut |_| {})
 }
 
-/// [`clean_captures`], telling `freed` the bytes of each file as it goes.
-pub fn clean_captures_reporting(list: &[Capture], blocked: Blocked<'_>, shared_pending: &dyn Fn(&Path) -> bool, freed_now: &mut dyn FnMut(u64)) -> (u64, usize) {
-    let (mut freed, mut left) = (0, 0);
+/// [`clean_captures`], telling `freed` the bytes of each file as it goes. A recording that fails part way counts what went before
+/// the failure (it is gone), and as removed in part, not as left (review C5).
+pub fn clean_captures_reporting(list: &[Capture], blocked: Blocked<'_>, shared_pending: &dyn Fn(&Path) -> bool, freed_now: &mut dyn FnMut(u64)) -> Recordings {
+    let mut out = Recordings::default();
     for c in list {
         if c.kept || c.dir.join(KEEP_FILE).is_file() {
             continue;
         }
         if !qualifies(&c.dir, blocked, shared_pending(&c.dir)) {
-            left += 1;
+            out.left += 1;
             continue;
         }
-        match cleanup::drop_recording(&c.dir, freed_now) {
-            Ok(bytes) => freed += bytes,
-            Err(_) => left += 1,
+        let mut went = 0;
+        match cleanup::drop_recording(&c.dir, &mut |bytes| {
+            went += bytes;
+            freed_now(bytes);
+        }) {
+            Ok(bytes) => out.freed += bytes,
+            Err(_) if went > 0 => {
+                out.freed += went;
+                out.partial += 1;
+            }
+            Err(_) => out.held += 1,
         }
     }
-    (freed, left)
+    out
 }
 
 
@@ -206,8 +267,8 @@ pub trait Doers {
     /// Cleans VRChat's part `kind` as the measure shown planned it; none when that plan is no longer the one shown. `freed` hears
     /// what it freed so far (all of it, each time).
     fn vrchat(&mut self, kind: Kind, freed: &mut dyn FnMut(u64)) -> Option<Cleaned>;
-    /// Frees the recordings of `chosen` that still qualify: (freed, left alone). `freed` hears each file's bytes as it goes.
-    fn recordings(&mut self, chosen: &[Capture], freed: &mut dyn FnMut(u64)) -> (u64, usize);
+    /// Frees the recordings of `chosen` that still qualify. `freed` hears each file's bytes as it goes.
+    fn recordings(&mut self, chosen: &[Capture], freed: &mut dyn FnMut(u64)) -> Recordings;
     /// Empties Orbiters' part `id`: (freed, could not go); none for a part not registered. `freed` hears each entry's bytes as it
     /// goes.
     fn part(&mut self, id: &str, freed: &mut dyn FnMut(u64)) -> Option<(u64, u64)>;
@@ -224,7 +285,8 @@ pub fn clean_choice(shown: &Status, choice: &Choice, now: i64, d: &mut dyn Doers
     for row in shown.rows.iter().filter(|r| choice.ticked.contains(&r.id)) {
         let before: u64 = out.iter().map(|(_, o)| o.freed).sum();
         let outcome = if let Some((_, kind, ..)) = VRCHAT_ROWS.iter().find(|r| r.0 == row.id) {
-            if d.vrchat_runs() {
+            // Shown waiting at the press (VRChat ran), it waits, even if VRChat closed since (review C6); one that starts now stops it.
+            if shown.vrchat_running || d.vrchat_runs() {
                 Outcome { freed: 0, said: tr(RUNNING).into(), whole: false }
             } else {
                 match d.vrchat(*kind, &mut |so_far| progress(before + so_far)) {
@@ -245,16 +307,19 @@ pub fn clean_choice(shown: &Status, choice: &Choice, now: i64, d: &mut dyn Doers
                 Outcome { freed: 0, said: tr(NO_CAPTURE).into(), whole: true }
             } else {
                 let mut so_far = 0;
-                let (freed, left) = d.recordings(&chosen, &mut |bytes| {
+                let r = d.recordings(&chosen, &mut |bytes| {
                     so_far += bytes;
                     progress(before + so_far);
                 });
-                let said = if left == 0 {
-                    freed_said(freed)
-                } else {
-                    orbiters_i18n::fill(tr(DONE_SOME), &[("size", &super::vrchat_cache::bytes_said(freed)), ("count", &left), ("why", &tr(CHANGED))])
+                let size = super::vrchat_cache::bytes_said(r.freed);
+                let (left, why) = r.left_said();
+                let said = match (r.partial, left) {
+                    (0, 0) => freed_said(r.freed),
+                    (0, left) => orbiters_i18n::fill(tr(DONE_SOME), &[("size", &size), ("count", &left), ("why", &tr(why))]),
+                    (partial, 0) => orbiters_i18n::fill(tr(PARTLY_DONE), &[("size", &size), ("count", &partial)]),
+                    (partial, left) => orbiters_i18n::fill(tr(PARTLY_AND_LEFT), &[("size", &size), ("count", &partial), ("left", &left), ("why", &tr(why))]),
                 };
-                Outcome { freed, said, whole: left == 0 }
+                Outcome { freed: r.freed, said, whole: r.partial == 0 && left == 0 }
             }
         } else {
             let mut so_far = 0;
@@ -282,10 +347,11 @@ pub fn summary(outcomes: &[(String, Outcome)]) -> String {
     orbiters_i18n::fill(text, &[("size", &freed)])
 }
 
-/// The service's own [`Doers`].
+/// The service's own [`Doers`]; `root`: the library the settings name at the press.
 struct Service<'a> {
     ctl: &'a Shared,
     plan: Option<super::vrchat_cache::Plan>,
+    root: PathBuf,
 }
 
 impl Doers for Service<'_> {
@@ -299,9 +365,22 @@ impl Doers for Service<'_> {
         Some(super::vrchat_cache::clean_reporting(&part, &mut super::vrchat_cache::vrchat_runs_now, freed))
     }
 
-    fn recordings(&mut self, chosen: &[Capture], freed: &mut dyn FnMut(u64)) -> (u64, usize) {
+    fn recordings(&mut self, chosen: &[Capture], freed: &mut dyn FnMut(u64)) -> Recordings {
         let ctl = self.ctl;
-        let out = clean_captures_reporting(chosen, &|d: &Path| ctl.cleanup_blocked(d), &|d: &Path| ctl.share_pending(d), freed);
+        let blocked = |d: &Path| ctl.cleanup_blocked(d);
+        let blocked = in_library(&self.root, &blocked);
+        let mut out = Recordings::default();
+        for c in chosen {
+            if c.kept || c.dir.join(KEEP_FILE).is_file() {
+                continue;
+            }
+            // Held for its whole turn: no reconstruction or library clean-up starts on it meanwhile (review C11).
+            let Some(_held) = ctl.reserve_for_quick_clean(&c.dir) else {
+                out.left += 1;
+                continue;
+            };
+            out += clean_captures_reporting(std::slice::from_ref(c), &blocked, &|d: &Path| ctl.share_pending(d), freed);
+        }
         ctl.bump_library();
         out
     }
@@ -310,6 +389,12 @@ impl Doers for Service<'_> {
         let part = super::cleanable::PARTS.iter().find(|p| p.id() == id)?;
         Some(part.empty_reporting(self.ctl, freed))
     }
+}
+
+/// The moment a press judged the captures' ages by (review C1): what the surface showed, never later than now (a later one could
+/// only add captures).
+fn judged_at(at: i64) -> i64 {
+    at.min(time::OffsetDateTime::now_utc().unix_timestamp())
 }
 
 /// When a session was made (its manifest's `created_utc`), in Unix seconds; 0 when it does not say.
@@ -324,14 +409,34 @@ impl Controller {
             return;
         }
         let weak = std::sync::Arc::downgrade(self);
+        #[cfg(target_os = "macos")]
+        let mailbox = {
+            let m = crate::mailbox::Mailbox::watching(|s| s.launcher.desktop_game.is_some());
+            self.watch_from_now(&m);
+            m
+        };
         let spawned = std::thread::Builder::new().name("quick-clean-live".into()).spawn(move || {
             let mut wait = LIVE_EVERY_IN_GAME;
             let mut said = None::<Instant>;
             loop {
+                #[cfg(target_os = "macos")]
+                let _ = mailbox.wait(Some(wait));
+                #[cfg(not(target_os = "macos"))]
                 std::thread::sleep(wait);
                 let Some(ctl) = weak.upgrade() else { break };
-                let running = ctl.view().vrchat.running;
-                let cost = ctl.quick_clean_live_tick(orbiters_core::paths::vrchat_log_dir().as_deref(), running);
+                #[cfg(target_os = "macos")]
+                if !ctl.shown() {
+                    // No window or overlay connected: skip background disk walks until a surface links.
+                    wait = LIVE_EVERY;
+                    continue;
+                }
+                #[cfg(target_os = "macos")]
+                let running = ctl.view().launcher.desktop_game.is_some();
+                // A VRChat on this computer: one on the network leaves this computer's caches free (review C6).
+                #[cfg(not(target_os = "macos"))]
+                let running = ctl.view().vrchat.runs_here();
+                // (`data_dir` is `paths::vrchat_log_dir` everywhere but on a Mac, where it is the engine's prefix.)
+                let cost = ctl.quick_clean_live_tick(super::vrchat_cache::data_dir().as_deref(), running);
                 wait = live_wait(cost, running);
                 // What it costs, in the log now and then (the first time, then every ten minutes).
                 if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(600)) {
@@ -377,6 +482,21 @@ impl Controller {
         cost
     }
 
+    /// The captures folder changed (review C2): the captures measured in the last one are no longer offered, and Quick clean is
+    /// measured again in the new one when it was showing.
+    pub(super) fn quick_clean_library_moved(self: &Shared) {
+        let measured = self.update(|s| {
+            s.quick_clean.captures.clear();
+            if let Some(r) = s.quick_clean.rows.iter_mut().find(|r| r.id == RECORDINGS) {
+                r.bytes = 0;
+            }
+            s.quick_clean.state == State::Measured
+        });
+        if measured {
+            self.quick_clean(Ask::Measure);
+        }
+    }
+
     /// The library's sessions: their folders, names and when they were made.
     fn quick_clean_sessions(&self) -> Vec<(PathBuf, String, i64)> {
         super::list_sessions(&self.settings().sessions_dir)
@@ -399,7 +519,7 @@ impl Controller {
         if let Ask::Keep { dir, keep } = &ask {
             let marker = dir.join(KEEP_FILE);
             let root = self.settings().sessions_dir;
-            if dir.parent() == Some(root.as_path()) && dir.is_dir() {
+            if super::cleanup::session_folder(&root, dir) {
                 let _ = if *keep { std::fs::write(&marker, b"") } else { std::fs::remove_file(&marker) };
                 self.update(|s| {
                     if let Some(c) = s.quick_clean.captures.iter_mut().find(|c| &c.dir == dir) {
@@ -422,9 +542,8 @@ impl Controller {
                 for r in &mut s.quick_clean.rows {
                     r.outcome = None;
                 }
-                // What the bar goes to: what the press frees as measured.
-                let now = time::OffsetDateTime::now_utc().unix_timestamp();
-                s.quick_clean.to_free = if let Ask::Clean { choice, .. } = &ask { s.quick_clean.total(choice, now) } else { 0 };
+                // What the bar goes to: what the press frees as measured, the ages judged when shown.
+                s.quick_clean.to_free = if let Ask::Clean { choice, at, .. } = &ask { s.quick_clean.total(choice, judged_at(*at)) } else { 0 };
                 s.quick_clean.freed = 0;
             }
             busy
@@ -437,14 +556,16 @@ impl Controller {
         self.keep_live();
         let ctl = self.clone();
         let spawned = std::thread::Builder::new().name("quick-clean".into()).spawn(move || {
-            let blocked = |d: &Path| ctl.cleanup_blocked(d);
+            let root = ctl.settings().sessions_dir;
+            let busy = |d: &Path| ctl.cleanup_blocked(d);
+            let blocked = in_library(&root, &busy);
             let shared = |d: &Path| ctl.share_pending(d);
             let mut outcomes: Vec<(String, Outcome)> = Vec::new();
             let mut said = None;
-            if let Ask::Clean { plan, choice } = ask {
+            if let Ask::Clean { plan, choice, at } = ask {
                 let shown = ctl.view().quick_clean.clone();
                 let plan = (shown.cache_plan == plan).then(|| Controller::vrchat_cache_plan(plan)).flatten();
-                let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                let now = judged_at(at);
                 // At most a few times a second: the surfaces' bar springs between the steps.
                 let mut told = std::time::Instant::now();
                 let mut progress = |freed: u64| {
@@ -453,13 +574,18 @@ impl Controller {
                         ctl.update(|s| s.quick_clean.freed = freed);
                     }
                 };
-                outcomes = clean_choice(&shown, &choice, now, &mut Service { ctl: &ctl, plan }, &mut progress);
+                outcomes = clean_choice(&shown, &choice, now, &mut Service { ctl: &ctl, plan, root: root.clone() }, &mut progress);
                 let freed: u64 = outcomes.iter().map(|(_, o)| o.freed).sum();
-                ctl.update(|s| s.quick_clean.freed = freed);
+                // The clean is over: what follows is measuring again, said as such (review C5: a full bar while measuring read as
+                // still cleaning).
+                ctl.update(|s| {
+                    s.quick_clean.freed = freed;
+                    s.quick_clean.state = State::Measuring;
+                });
                 said = Some(summary(&outcomes));
             }
             // Measured (again, after a clean): VRChat's parts, the captures, Orbiters' own.
-            let (vrchat, cache_plan, running) = match orbiters_core::paths::vrchat_log_dir() {
+            let (vrchat, cache_plan, running) = match super::vrchat_cache::data_dir() {
                 Some(data) => {
                     let (sizes, plan, _) = super::vrchat_cache::measure_every_into_plan(&data);
                     (Some(sizes), plan, super::vrchat_cache::vrchat_runs_now())
@@ -562,8 +688,8 @@ mod tests {
         let names: Vec<(&str, bool)> = list.iter().map(|c| (c.title.as_str(), c.kept)).collect();
         assert_eq!(names, [("done", false), ("kept", true)], "only reconstructed, whole and idle captures; kept ones listed as kept");
         assert!(list[0].bytes >= 5000);
-        let (freed, left) = clean_captures(&list, &blocked, &shared);
-        assert!(freed >= 5000 && left == 0, "{freed} {left}");
+        let r = clean_captures(&list, &blocked, &shared);
+        assert!(r.freed >= 5000 && r.left == 0 && r.partial == 0, "{r:?}");
         assert!(!done.join(KEYFRAMES_DIR).exists(), "its recording went");
         assert!(cleanup::has_view(&done) && done.join(orbiters_core::contracts::performance::SKELETON_FILE).is_file() && done.join(MANIFEST_FILE).is_file(), "its view and its streams stay");
         for untouched in [&none, &broken, &queued, &sharing, &kept] {
@@ -581,8 +707,7 @@ mod tests {
         assert_eq!(list.len(), 2);
         std::fs::write(b.join(KEEP_FILE), b"").unwrap();
         let blocked = |d: &Path| (d == a.as_path()).then_some("it is being reconstructed");
-        let (_, left) = clean_captures(&list, &blocked, &no_share);
-        assert_eq!(left, 1);
+        assert_eq!(clean_captures(&list, &blocked, &no_share).left, 1);
         assert!(a.join(KEYFRAMES_DIR).join("000001.png").is_file() && b.join(KEYFRAMES_DIR).join("000001.png").is_file());
     }
 
@@ -619,7 +744,7 @@ mod tests {
             }
             Some(Cleaned { freed: 1_000, failed: self.vrchat_failed, ..Default::default() })
         }
-        fn recordings(&mut self, chosen: &[Capture], freed: &mut dyn FnMut(u64)) -> (u64, usize) {
+        fn recordings(&mut self, chosen: &[Capture], freed: &mut dyn FnMut(u64)) -> Recordings {
             self.asked.push(format!("recordings {}", chosen.len()));
             clean_captures_reporting(chosen, &never, &no_share, freed)
         }
@@ -858,22 +983,244 @@ mod tests {
         assert_eq!(size_known(&root, now), 157, "young: walked again");
         assert_eq!(size_known(&root, settled), 157, "settled: its last size, not walked");
         std::fs::write(root.join("a").join("v1").join("late"), vec![0u8; 9]).unwrap();
-        assert_eq!(size_known(&root, settled), 157, "settled and unchanged above: a full measure finds it");
+        assert_eq!(size_known(&root, settled), 157, "settled and unchanged above: known until its walk is due");
+        // Review C8: it is walked again once its last walk is old enough, and the late bytes count from then on.
+        let due = settled + super::super::vrchat_cache::RECHECK_AFTER;
+        assert_eq!(size_known(&root, due), 166, "walked again: the late write counts");
         // A new download changes the folder above it: walked.
         std::fs::create_dir_all(root.join("b").join("v1")).unwrap();
         std::fs::write(root.join("b").join("v1").join("__data"), vec![0u8; 1_000]).unwrap();
-        assert_eq!(size_known(&root, settled), 1_157, "the new one walked, the settled one known (157 with the loose file, 9 late bytes unseen)");
+        assert_eq!(size_known(&root, due), 1_157 + 9, "the new one walked, the settled one known (its late bytes were counted at its walk)");
         std::fs::remove_dir_all(root.join("a")).unwrap();
-        assert_eq!(size_known(&root, settled), 1_007, "one removed goes");
+        assert_eq!(size_known(&root, due), 1_007, "one removed goes");
     }
 
-    /// The live estimate's pace: a hundred times what a measure took, at least 5 s in a world and 30 s otherwise, at most 2 min.
+    /// The live estimate's pace: at least a hundred times what the whole measure took, at least 5 s in a world and 30 s otherwise.
+    /// Review C9: the wait used to be capped at 2 min, so a measure over 1.2 s (a slow disk, a huge cache) took more than a hundredth
+    /// of a core; now the share stays under it whatever the measure costs.
     #[test]
     fn the_live_estimate_costs_at_most_a_hundredth_of_a_core() {
         assert_eq!(live_wait(Duration::from_millis(3), true), LIVE_EVERY_IN_GAME);
         assert_eq!(live_wait(Duration::from_millis(3), false), LIVE_EVERY);
         assert_eq!(live_wait(Duration::from_millis(400), true), Duration::from_secs(40));
-        assert_eq!(live_wait(Duration::from_secs(10), true), LIVE_MOST);
+        for ms in [1u64, 50, 400, 1_200, 1_500, 3_000, 10_000, 60_000] {
+            for in_game in [true, false] {
+                let cost = Duration::from_millis(ms);
+                let share = cost.as_secs_f64() / (cost + live_wait(cost, in_game)).as_secs_f64();
+                assert!(share <= 0.01, "{ms} ms measured, in game {in_game}: {share}");
+            }
+        }
+    }
+
+    /// Review C1: the overlay judges ages at midnight UTC (its facts stay equal across idle turns); the press carries that moment,
+    /// so a capture shown as too recent at 18:00 (made at noon seven days before) is not cleaned with the ten-day-old one shown.
+    #[test]
+    fn a_capture_shown_too_recent_is_never_cleaned() {
+        let s = scratch();
+        let day = 86_400;
+        let midnight = 20_000 * day;
+        let evening = midnight + 18 * 3_600;
+        let old = session(&s.0, "ten-days", true, false);
+        let edge = session(&s.0, "seven-days-at-noon", true, false);
+        let mut list = captures(&[(old.clone(), "old".into()), (edge.clone(), "edge".into())], &never, &no_share);
+        list[0].made_at = evening - 10 * day;
+        list[1].made_at = midnight - 7 * day + 12 * 3_600;
+        let shown = Status { rows: rows(&list), captures: list, ..Default::default() };
+        let choice = Choice { ticked: vec![RECORDINGS.into()], age_days: 7 };
+        // What the overlay shows, judged at midnight: only the ten-day-old one.
+        let shown_now: Vec<&str> = shown.chosen_captures(&choice, midnight).map(|c| c.title.as_str()).collect();
+        assert_eq!(shown_now, ["old"]);
+        // The press carries that moment; the clean judges by it, never by its own later clock.
+        let Ask::Clean { choice, at, .. } = shown.request(&choice, midnight) else { panic!() };
+        assert_eq!(at, midnight);
+        assert!(judged_at(at) <= at && judged_at(i64::MAX) <= time::OffsetDateTime::now_utc().unix_timestamp(), "never later than now");
+        let mut fake = Fake::default();
+        let out = clean_choice(&shown, &choice, at, &mut fake, &mut |_| {});
+        assert_eq!(fake.asked, ["recordings 1"]);
+        assert!(!old.join(KEYFRAMES_DIR).exists(), "the one shown went");
+        assert!(edge.join(KEYFRAMES_DIR).join("000001.png").is_file(), "the one shown as too recent stays");
+        assert_eq!(out[0].1.freed, shown.total(&choice, at), "it freed what the button said");
+    }
+
+    /// Review C6: VRChat's rows shown waiting at the press (it ran) are not asked for, and are left even if VRChat closed before the
+    /// clean began; the request leaves everything else as chosen.
+    #[test]
+    fn vrchat_rows_shown_waiting_are_left_even_once_it_closed() {
+        let mut shown = Status { rows: rows(&[]), vrchat_running: true, cache_plan: 7, ..Default::default() };
+        let choice = Choice { ticked: vec!["vrchat-downloads".into(), "vrchat-images".into(), "old-logs".into()], age_days: 0 };
+        let Ask::Clean { plan, choice: asked, at } = shown.request(&choice, 5) else { panic!() };
+        assert_eq!((plan, at), (7, 5));
+        assert_eq!(asked.ticked, ["old-logs"], "only what the press frees now");
+        // VRChat closed between the last look and the clean: still left, as shown.
+        let mut closed = Fake::default();
+        let out = clean_choice(&shown, &choice, 0, &mut closed, &mut |_| {});
+        assert_eq!(closed.asked, ["part old-logs"], "VRChat's caches untouched");
+        assert!(out.iter().filter(|(id, _)| id.starts_with("vrchat-")).all(|(_, o)| o.freed == 0 && !o.whole));
+        // Not running when shown: the request asks for them.
+        shown.vrchat_running = false;
+        let Ask::Clean { choice: asked, .. } = shown.request(&choice, 5) else { panic!() };
+        assert_eq!(asked.ticked, choice.ticked);
+    }
+
+    /// Review C5: a recording that fails part way (a depth file in use) counts what went, says it was only partly removed (never
+    /// "left as they were"), and qualifies again so the next clean finishes it.
+    #[test]
+    fn a_recording_removed_in_part_is_said_and_finished_next_time() {
+        let s = scratch();
+        let dir = session(&s.0, "locked", true, false);
+        let depth = dir.join(orbiters_core::contracts::manifest::DEPTH_DIR);
+        std::fs::create_dir_all(&depth).unwrap();
+        std::fs::write(depth.join("000001.bin"), vec![2u8; 3_000]).unwrap();
+        let list = captures(&[(dir.clone(), "locked".into())], &never, &no_share);
+        assert_eq!(list.len(), 1);
+        // The depth frames cannot go: held open without delete sharing (Windows), or a folder that refuses removal elsewhere.
+        #[cfg(windows)]
+        let hold = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().read(true).share_mode(0x1).open(depth.join("000001.bin")).unwrap()
+        };
+        #[cfg(not(windows))]
+        let hold = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&depth, std::fs::Permissions::from_mode(0o500)).unwrap();
+        };
+        let r = clean_captures(&list, &never, &no_share);
+        assert_eq!((r.partial, r.left), (1, 0), "removed in part, not left: {r:?}");
+        assert!(r.freed >= 5_000, "the keyframes that went count: {r:?}");
+        let shown = Status { rows: rows(&list), captures: list.clone(), ..Default::default() };
+        struct Partly;
+        impl Doers for Partly {
+            fn vrchat_runs(&mut self) -> bool {
+                false
+            }
+            fn vrchat(&mut self, _: Kind, _: &mut dyn FnMut(u64)) -> Option<Cleaned> {
+                None
+            }
+            fn recordings(&mut self, _: &[Capture], _: &mut dyn FnMut(u64)) -> Recordings {
+                Recordings { freed: 5_000, partial: 1, ..Default::default() }
+            }
+            fn part(&mut self, _: &str, _: &mut dyn FnMut(u64)) -> Option<(u64, u64)> {
+                None
+            }
+        }
+        let out = clean_choice(&shown, &Choice { ticked: vec![RECORDINGS.into()], age_days: 0 }, 0, &mut Partly, &mut |_| {});
+        assert!(!out[0].1.whole && out[0].1.said.contains("only partly removed") && !out[0].1.said.contains("left as they were"), "{:?}", out[0]);
+        drop(hold);
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&depth, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // What is left qualifies again (its keyframes went already), and the next clean finishes it.
+        let again = captures(&[(dir.clone(), "locked".into())], &never, &no_share);
+        assert_eq!(again.len(), 1, "offered again for what is left");
+        let r = clean_captures(&again, &never, &no_share);
+        assert!(r.partial == 0 && r.left == 0 && r.freed >= 3_000, "{r:?}");
+        assert!(!depth.exists() && cleanup::has_view(&dir), "finished, its view kept");
+        assert!(captures(&[(dir, "locked".into())], &never, &no_share).is_empty(), "nothing left to offer");
+    }
+
+    /// Live run 2026-12-13: a keyframe held open (a viewer, an antivirus) stops the keyframes folder's rename, the first step, so
+    /// nothing of the recording goes. Said as a file in use, never as "changed since measured"; offered again, and finished once free.
+    #[cfg(windows)]
+    #[test]
+    fn a_recording_of_which_nothing_could_go_is_said_held_not_changed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let s = scratch();
+        let dir = session(&s.0, "held", true, false);
+        let list = captures(&[(dir.clone(), "held".into())], &never, &no_share);
+        assert_eq!(list.len(), 1);
+        let hold = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(dir.join(KEYFRAMES_DIR).join("000001.png")).unwrap();
+        let r = clean_captures(&list, &never, &no_share);
+        assert_eq!((r.freed, r.partial, r.left, r.held), (0, 0, 0, 1), "nothing went, and it had not changed: {r:?}");
+        assert!(dir.join(KEYFRAMES_DIR).join("000001.png").is_file());
+        let shown = Status { rows: rows(&list), captures: list.clone(), ..Default::default() };
+        struct Held(Recordings);
+        impl Doers for Held {
+            fn vrchat_runs(&mut self) -> bool {
+                false
+            }
+            fn vrchat(&mut self, _: Kind, _: &mut dyn FnMut(u64)) -> Option<Cleaned> {
+                None
+            }
+            fn recordings(&mut self, _: &[Capture], _: &mut dyn FnMut(u64)) -> Recordings {
+                self.0
+            }
+            fn part(&mut self, _: &str, _: &mut dyn FnMut(u64)) -> Option<(u64, u64)> {
+                None
+            }
+        }
+        let said = |r: Recordings| clean_choice(&shown, &Choice { ticked: vec![RECORDINGS.into()], age_days: 0 }, 0, &mut Held(r), &mut |_| {})[0].1.clone();
+        let out = said(r);
+        assert!(!out.whole && out.said.contains("in use") && !out.said.contains("changed since"), "{out:?}");
+        let both = said(Recordings { left: 1, held: 1, ..Default::default() });
+        assert!(both.said.contains("2 left") && both.said.contains("changed since") && both.said.contains("in use"), "{both:?}");
+        let changed = said(Recordings { left: 1, ..Default::default() });
+        assert!(changed.said.contains("changed since") && !changed.said.contains("in use"), "{changed:?}");
+        drop(hold);
+        let again = captures(&[(dir.clone(), "held".into())], &never, &no_share);
+        assert_eq!(again.len(), 1, "offered again");
+        let r = clean_captures(&again, &never, &no_share);
+        assert!(r.held == 0 && r.left == 0 && r.freed >= 5_000, "{r:?}");
+        assert!(!dir.join(KEYFRAMES_DIR).exists() && cleanup::has_view(&dir));
+    }
+
+    /// Review C2: a capture measured in the last library is never cleaned once the captures folder is another one, nor a session that
+    /// is a link to a folder outside the library.
+    #[test]
+    fn only_sessions_of_the_current_library_are_cleaned() {
+        let s = scratch();
+        let (a, b) = (s.0.join("A"), s.0.join("B"));
+        std::fs::create_dir_all(&b).unwrap();
+        let in_a = session(&a, "in-a", true, false);
+        let list = captures(&[(in_a.clone(), "in-a".into())], &in_library(&a, &never), &no_share);
+        assert_eq!(list.len(), 1, "measured in A");
+        // The captures folder is now B: the capture measured in A stays.
+        let r = clean_captures(&list, &in_library(&b, &never), &no_share);
+        assert_eq!((r.freed, r.left), (0, 1));
+        assert!(in_a.join(KEYFRAMES_DIR).join("000001.png").is_file());
+        // A link in the library to a reconstructed session elsewhere is not one of its sessions.
+        #[cfg(windows)]
+        {
+            let outside = session(&s.0, "outside", true, false);
+            let link = b.join("linked");
+            assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&outside).output().unwrap().status.success());
+            assert!(captures(&[(link.clone(), "linked".into())], &in_library(&b, &never), &no_share).is_empty(), "not offered");
+            let forged = Capture { dir: link.clone(), title: "linked".into(), bytes: 5_000, kept: false, made_at: 0 };
+            assert_eq!(clean_captures(&[forged], &in_library(&b, &never), &no_share).left, 1);
+            assert!(outside.join(KEYFRAMES_DIR).join("000001.png").is_file(), "what the link leads to stays");
+            std::fs::remove_dir(&link).unwrap();
+        }
+        // The library moved: the service drops what it measured in the last one.
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.update(|st| st.quick_clean = Status { state: State::Unknown, rows: rows(&list), captures: list.clone(), ..Default::default() });
+        ctl.quick_clean_library_moved();
+        let st = ctl.view().quick_clean.clone();
+        assert!(st.captures.is_empty() && st.row(RECORDINGS).is_some_and(|r| r.bytes == 0));
+    }
+
+    /// Review C11: Quick clean, a reconstruction and the library's clean-up are admitted under one lock: a session Quick clean holds
+    /// is neither reconstructed (started or queued) nor cleaned up by the library, and one waiting to be reconstructed or cleaned up is
+    /// never held by Quick clean.
+    #[test]
+    fn quick_clean_and_a_reconstruction_never_take_one_session_together() {
+        let s = scratch();
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.sessions_dir = s.0.clone();
+        let ctl = Controller::new(settings);
+        let dir = session(&s.0, "one", true, false);
+        let held = ctl.reserve_for_quick_clean(&dir).expect("nothing else has it");
+        assert!(ctl.reserve_for_quick_clean(&dir).is_none(), "held once");
+        let err = ctl.queue_reconstruction(dir.clone()).expect_err("held by Quick clean");
+        assert!(err.to_string().contains("being deleted"), "{err}");
+        assert!(ctl.view().reconstruct_queue.is_empty(), "not queued");
+        assert!(ctl.clean_up(vec![dir.clone()], vec![]).is_err(), "the library's clean-up leaves it");
+        drop(held);
+        // The other way: waiting to be reconstructed, Quick clean does not take it.
+        ctl.update(|st| st.reconstruct_queue.set(vec![dir.clone()]));
+        assert!(ctl.reserve_for_quick_clean(&dir).is_none());
+        ctl.update(|st| st.reconstruct_queue.set(vec![]));
+        assert!(ctl.reserve_for_quick_clean(&dir).is_some(), "free again");
     }
 
     #[test]

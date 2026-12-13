@@ -261,6 +261,11 @@ impl Ends for Ending {
 }
 
 impl Starts for Arc<StandIn> {
+    #[cfg(target_os = "macos")]
+    fn signed(&self, _folder: &std::path::Path, mac: Option<&orbiters_addon::package::documents::Mac>) -> bool {
+        mac.is_none()
+    }
+
     fn start(&self, held: &super::super::store::Held) -> std::io::Result<Running> {
         self.started.lock().unwrap().push(std::fs::read(&held.program)?);
         let slow = self.slow.lock().unwrap().take();

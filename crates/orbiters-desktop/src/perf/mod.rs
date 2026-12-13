@@ -467,7 +467,14 @@ pub fn memory_mb() -> Option<(f32, f32)> {
     Some((m.ullTotalPhys as f32 / 1048576.0, m.ullAvailPhys as f32 / 1048576.0))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn memory_mb() -> Option<(f32, f32)> {
+    let total = orbiters_core::mac_memory::physical_memory()?;
+    let avail = orbiters_core::mac_memory::available_memory()?;
+    Some((total as f32 / 1048576.0, avail as f32 / 1048576.0))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn memory_mb() -> Option<(f32, f32)> {
     None
 }

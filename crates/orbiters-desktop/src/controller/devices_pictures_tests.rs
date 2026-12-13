@@ -215,8 +215,12 @@ fn a_device_s_pictures_reach_the_other_directly_and_only_a_pointer_rides_the_mai
     // Renamed on b: the same picture (its id), found at its new place, and it still comes.
     let second = t[1].entry.clone();
     let source = files.iter().find(|f| orbiters_pictures::fsx::hash_file(f).unwrap() == second.id).unwrap().clone();
-    std::fs::rename(&source, b_dir.path().join("renamed.png")).unwrap();
+    let renamed = b_dir.path().join("renamed.png");
+    std::fs::rename(&source, &renamed).unwrap();
     b.actor.direct.as_ref().unwrap().pictures().unwrap().send(crate::device_pictures::Cmd::Rescan);
+    until(&mut a, &mut b, "the renamed file indexed on the sender", 30, |_, sender| {
+        sender.actor.direct.as_ref().unwrap().pictures().unwrap().indexed_path(&second.id).as_ref() == Some(&renamed)
+    });
     act(&mut a, PictureAction::Open(hex(&second.id)));
     until(&mut a, &mut b, "the renamed one here", 30, |a, _| tiles(a).iter().any(|t| t.entry.id == second.id && t.here.is_some()));
 

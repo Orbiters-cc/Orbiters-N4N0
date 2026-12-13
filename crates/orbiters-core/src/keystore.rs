@@ -1132,6 +1132,11 @@ pub fn for_devices(dir: &Path) -> Result<Arc<dyn KeyStore>, StoreError> {
 
 /// The app's store for My devices (its settings folder), found once per run; a store that is locked now is asked again.
 pub fn devices() -> Result<Arc<dyn KeyStore>, StoreError> {
+    #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+    if crate::paths::config_dir() == crate::paths::test_roots().config {
+        static TEST: std::sync::OnceLock<Arc<dyn KeyStore>> = std::sync::OnceLock::new();
+        return Ok(TEST.get_or_init(|| Arc::new(Keyed::new(MemoryHolder::default()))).clone());
+    }
     static FOUND: Mutex<Option<Arc<dyn KeyStore>>> = Mutex::new(None);
     let mut found = FOUND.locked();
     if let Some(store) = found.as_ref() {
@@ -1150,6 +1155,10 @@ pub fn devices_here() -> bool {
     }
     #[cfg(target_os = "macos")]
     {
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::paths::config_dir() == crate::paths::test_roots().config {
+            return true;
+        }
         crate::dpapi::team_signed()
     }
     #[cfg(not(target_os = "macos"))]

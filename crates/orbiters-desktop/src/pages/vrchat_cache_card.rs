@@ -8,7 +8,7 @@
 //! Photos & captures or another one; nothing of VRChat's pictures is ever deleted from here.
 
 use super::Cx;
-use crate::controller::vrchat_cache::bytes_said;
+use crate::controller::vrchat_cache::{bytes_said, cleaning_words};
 use crate::parts::move_pictures::State as MoveState;
 use crate::parts::quick_clean::{Ask, Choice, State, RECORDINGS};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, Sense, Stroke, Ui};
@@ -72,11 +72,6 @@ pub fn short_amount(snap: &crate::state::Snapshot) -> Option<String> {
     (total > 0).then(|| bytes_said(total))
 }
 
-/// What a clean under way says of itself: what it freed so far, of what it set out to free (batch 1214).
-pub fn cleaning_words(status: &crate::parts::quick_clean::Status) -> String {
-    tr!("Cleaning… {freed} of {total}", freed = bytes_said(status.freed.min(status.to_free)), total = bytes_said(status.to_free))
-}
-
 /// The clean's bar in `rect`: its track, and what it freed so far, sprung between the steps it hears (batch 1214).
 fn clean_bar(ctx: &egui::Context, p: &egui::Painter, rect: Rect, id: Id, fraction: f32) {
     let radius = theme::radius(rect.height() * 0.5);
@@ -130,7 +125,7 @@ pub fn title_bar_shortcut(
     base_strip: &crate::chat_bar::layout::Strip,
     right_edge: f32,
 ) -> Option<Rect> {
-    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if !crate::controller::vrchat_cache::HERE {
         return None;
     }
     let ctx = ui.ctx().clone();
@@ -263,7 +258,7 @@ fn clean_panel_desired_height(
 
 /// Anchored popup under the title bar's Free space button, reusing the exact same Quick clean content as Home's modal.
 pub fn title_bar_popup(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state::Snapshot) {
-    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if !crate::controller::vrchat_cache::HERE {
         return;
     }
     let open = title_popup_open(ctx);
@@ -386,7 +381,11 @@ pub fn open(ctx: &egui::Context, moving: bool) {
 }
 
 fn close(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.insert_temp(dialog_id(), Dialog::None));
+    ctx.data_mut(|d| {
+        d.insert_temp(dialog_id(), Dialog::None);
+        // The next Move looks at VRChat's folder again.
+        d.insert_temp(Id::unique("move-pictures-looked"), false);
+    });
 }
 
 /// The dialog's panel over the page, under the tile when there is room, else over it.
@@ -608,7 +607,8 @@ fn clean_panel_content(ui: &mut Ui, ctl: &crate::backend::Ctl, snap: &crate::sta
         ctl.patch_settings(serde_json::json!({ "quick_clean_choice": choice.clone() }));
     }
     if clean {
-        ctl.quick_clean(Ask::Clean { plan: status.cache_plan, choice });
+        // What the dialog showed: the rows that free now, the ages judged at the moment it drew them (review C1, C6).
+        ctl.quick_clean(status.request(&choice, now));
     }
     done
 }
@@ -633,7 +633,15 @@ fn move_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
     let ctx = ui.ctx().clone();
     let status = cx.snap.picture_move.clone();
     let folders = cx.snap.settings.picture_folders.clone();
-    let source = crate::controller::move_pictures::vrchat_pictures();
+    // VRChat's folder and its pictures, looked at once in the background as the dialog opens (review C3, C9): what is shown is what
+    // a press moves.
+    let looked_id = Id::unique("move-pictures-looked");
+    if !ctx.data(|d| d.get_temp::<bool>(looked_id)).unwrap_or(false) {
+        ctx.data_mut(|d| d.insert_temp(looked_id, true));
+        cx.ctl.look_pictures();
+    }
+    let source = status.source.clone();
+    let ready = status.ready;
     // The system's folder dialog's answer, when it came.
     let picked: Picked = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(picked_id(), || Arc::new(Mutex::new(None))).clone());
     let mut choice: Option<PathBuf> = ctx.data(|d| d.get_temp::<Option<PathBuf>>(choice_id())).flatten();
@@ -650,7 +658,11 @@ fn move_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
         let p = ui.painter().clone();
         widgets::text(&p, pos2(inner.left(), inner.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Move VRChat's pictures"), 16.0).weight(weight::SEMIBOLD));
         let mut y = inner.top() + 34.0;
-        let from = source.as_ref().map_or_else(|| tr("VRChat's picture folder was not found on this computer.").to_string(), |s| tr!("From {folder}", folder = s.display()));
+        let from = match (source.as_ref(), ready) {
+            (Some(s), _) => tr!("From {folder}", folder = s.display()),
+            (None, None) => tr("Measuring…").to_string(),
+            (None, Some(_)) => tr("VRChat's picture folder was not found on this computer.").to_string(),
+        };
         widgets::text_truncated(&p, pos2(inner.left(), y + 8.0), Align2::LEFT_CENTER, &Txt::new(from, 12.5).color(theme::fg_2()), inner.width());
         y += 26.0;
         widgets::text(&p, pos2(inner.left(), y + 8.0), Align2::LEFT_CENTER, &Txt::caps(tr("To")));
@@ -696,16 +708,27 @@ fn move_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
             widgets::text(&p, pos2(inner.left(), y + 8.0), Align2::LEFT_CENTER, &Txt::new(tr!("{done} of {total}", done = status.done, total = status.total), 12.0).color(theme::fg_2()));
         } else if let Some(said) = &status.said {
             words(&p, pos2(inner.left(), y), said, 12.5, theme::fg_2(), inner.width());
-        } else if crate::controller::move_pictures::journal_file().is_file() {
+        } else if status.unfinished {
             words(&p, pos2(inner.left(), y), tr("An earlier move stopped before it finished: Move finishes it."), 12.5, theme::WARN, inner.width());
         }
         let buttons = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 34.0), vec2(inner.width(), 34.0));
         let moving = status.state == MoveState::Moving;
-        let go = Button::new(tr("Move")).icon(icons::FOLDER_OPEN).variant(Variant::Primary).size(Size::Sm).enabled(!moving && choice.is_some() && source.is_some()).hint(tr("Choose where first")).id_salt("move-pictures-go");
+        // How many a press moves, as the look found them.
+        let go_label = match (source.as_ref(), ready) {
+            (Some(_), Some(n)) => tr_n("Move {count} picture", "Move {count} pictures", n),
+            _ => tr("Move").to_string(),
+        };
+        let go = Button::new(&go_label)
+            .icon(icons::FOLDER_OPEN)
+            .variant(Variant::Primary)
+            .size(Size::Sm)
+            .enabled(!moving && choice.is_some() && source.is_some() && ready.is_some_and(|n| n > 0))
+            .hint(tr("Choose where first"))
+            .id_salt("move-pictures-go");
         let gw = go.desired_width(ui);
         if go.show_at(ui, Rect::from_min_size(pos2(buttons.right() - gw, buttons.top()), vec2(gw, 32.0))).clicked() {
             if let Some(to) = choice.clone() {
-                cx.ctl.move_pictures(to);
+                cx.ctl.move_pictures(source.clone(), to);
             }
         }
         let cancel = Button::new(tr("Close")).variant(Variant::Ghost).size(Size::Sm).id_salt("move-pictures-close");

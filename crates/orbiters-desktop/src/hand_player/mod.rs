@@ -1,0 +1,367 @@
+//! The hand player: a YouTube video played by N4N0 itself (request rows 8-13 of batch 1214).
+//!
+//! - [`tools`]: yt-dlp and Deno, fetched pinned the first time.
+//! - [`resolve`]: a video id to a stream address, as VRChat's world players find theirs.
+//! - [`Session`]: one video playing: resolved on a worker, played by `orbiters_video::stream` (Media Foundation), opened
+//!   again at the same place when its address stops working.
+//! - [`view`]: the window's player (the picture and its controls).
+//! - [`quad5`]: finding hand player screens (their N4N0-Quad5 card) in a picture.
+
+pub mod quad5;
+pub mod resolve;
+pub mod test_page;
+pub mod tools;
+pub mod view;
+
+use orbiters_core::locks::*;
+use orbiters_i18n::tr;
+use orbiters_video::stream::{StreamCommand, StreamError, StreamFrame, StreamOptions, StreamPlayer, StreamState};
+use resolve::{ResolveError, Resolved};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// Whether this computer plays the hand player's videos.
+pub const SUPPORTED: bool = orbiters_video::stream::SUPPORTED;
+
+/// The tallest picture asked of YouTube: the hand player's screen is a fraction of the view (a 0.6 m screen at 2 m is
+/// about 220 px wide in a headset), and every picture is read back once.
+pub const MAX_HEIGHT: u32 = 720;
+
+/// The window's page asked by the menus around VRChat to play a video: `hand-player:<video id>\t<title>`.
+pub const PAGE_PREFIX: &str = "hand-player:";
+
+/// The page that asks the window to play `video_id`.
+pub fn page_asking(video_id: &str, title: &str) -> String {
+    format!("{PAGE_PREFIX}{video_id}\t{}", title.replace(['\t', '\n', '\r'], " ")) // i18n: not shown (a page's key)
+}
+
+/// Whether "Play on hand player" can be pressed, from what N4N0 knows of the avatar worn: greyed only where the avatar is
+/// known to have no N4N0 (a press then shows how to add it), as Drop in world is; while VRChat has not said which avatar
+/// is worn, or without VRChat, it plays (on the avatar's screen when its N4N0 has the hand player, else in a panel of ours).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlayerWhy {
+    #[default]
+    Can,
+    /// VRChat has not said yet which avatar is worn.
+    NoAvatarYet,
+    /// The avatar worn has no N4N0.
+    NoN4n0,
+}
+
+impl PlayerWhy {
+    pub fn of_status(vrchat_running: bool, n4n0: &orbiters_n4n0::status::N4n0Status) -> Self {
+        if !vrchat_running {
+            PlayerWhy::Can
+        } else if n4n0.avatar_id.is_none() || !n4n0.avatar_read {
+            PlayerWhy::NoAvatarYet
+        } else if n4n0.prop_sync.is_none() {
+            PlayerWhy::NoN4n0
+        } else {
+            PlayerWhy::Can
+        }
+    }
+
+    pub fn greyed(self) -> bool {
+        self == PlayerWhy::NoN4n0
+    }
+
+    /// What the button does, or why it is greyed and what to do about it.
+    pub fn says(self) -> &'static str {
+        match self {
+            PlayerWhy::Can | PlayerWhy::NoAvatarYet => tr("Plays it on your hand player, for you and everyone near with N4N0"),
+            PlayerWhy::NoN4n0 => tr(crate::drop_link::NEEDS_N4N0),
+        }
+    }
+}
+
+/// Where a session stands.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    /// Fetching the programs (the first time only): bytes read of all.
+    Readying { read: u64, total: u64 },
+    /// Asking YouTube for the stream.
+    Finding,
+    /// The stream is opening or playing: read [`Session::state`].
+    Playing,
+    /// It cannot play.
+    Failed(Failure),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Failure {
+    Video(ResolveError),
+    Stream(StreamError),
+}
+
+/// One video on the hand player.
+pub struct Session {
+    pub video_id: String,
+    pub title: String,
+    opened: Instant,
+    resolved: Arc<Mutex<Option<Result<Resolved, ResolveError>>>>,
+    stream: Option<StreamPlayer>,
+    found: Option<Resolved>,
+    failure: Option<Failure>,
+    volume: f32,
+    muted: bool,
+    /// Where to be when the stream opens (a start, or the place an expired address left).
+    start_at: f64,
+    /// Paused by the person (kept across a reopen).
+    paused: bool,
+    /// Times the stream was opened again after it stopped.
+    reopened: u8,
+    last_position: f64,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Session {
+    /// Starts finding `video_id`'s stream; it plays as soon as it is found, at `start_at` seconds.
+    pub fn start(video_id: &str, title: &str, start_at: f64, volume: f32, repaint: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let mut session = Self {
+            video_id: video_id.to_string(),
+            title: title.to_string(),
+            opened: Instant::now(),
+            resolved: Arc::new(Mutex::new(None)),
+            stream: None,
+            found: None,
+            failure: None,
+            volume: volume.clamp(0.0, 1.0),
+            muted: false,
+            start_at: start_at.max(0.0),
+            paused: false,
+            reopened: 0,
+            last_position: start_at.max(0.0),
+            repaint,
+        };
+        session.find(false);
+        session
+    }
+
+    fn find(&mut self, fresh: bool) {
+        *self.resolved.locked() = None;
+        let (slot, repaint, id) = (self.resolved.clone(), self.repaint.clone(), self.video_id.clone());
+        let _ = std::thread::Builder::new().name("hand-player-find".into()).spawn(move || {
+            let result = resolve::resolve(&id, MAX_HEIGHT, fresh);
+            *slot.locked() = Some(result);
+            repaint();
+        });
+    }
+
+    /// Advances the session: call it every frame the player shows (cheap).
+    pub fn poll(&mut self) {
+        if self.failure.is_some() {
+            return;
+        }
+        if self.stream.is_none() {
+            let answer = self.resolved.locked().take();
+            match answer {
+                Some(Ok(found)) => self.open(found),
+                Some(Err(e)) => self.failure = Some(Failure::Video(e)),
+                None => {}
+            }
+            return;
+        }
+        let state = self.stream.as_ref().map(StreamPlayer::state).unwrap_or_default();
+        if state.ready && !state.seeking {
+            self.last_position = state.position_s;
+        }
+        if let Some(e) = state.error {
+            // An address that stopped working (YouTube's last about 6 hours, a network that dropped): find it again and
+            // carry on where it was, twice at most. An address YouTube refuses before the first picture (403) reaches Media
+            // Foundation as an unsupported source: asked for again once, the format is blamed only if it fails again.
+            let refused = e == StreamError::Unsupported && state.frames == 0 && self.reopened == 0;
+            if (e == StreamError::Network || refused) && self.reopened < 2 {
+                self.reopened += 1;
+                self.stream = None;
+                self.start_at = self.last_position;
+                eprintln!("[hand player] {}: the stream stopped, opened again at {:.1} s", self.video_id, self.start_at); // i18n: not shown (log)
+                self.find(true);
+            } else {
+                self.failure = Some(Failure::Stream(e));
+            }
+        }
+    }
+
+    fn open(&mut self, found: Resolved) {
+        let options = StreamOptions {
+            autoplay: !self.paused,
+            start_at_s: if found.live { 0.0 } else { self.start_at },
+            volume: if self.muted { 0.0 } else { self.volume },
+            max_width: MAX_HEIGHT * 16 / 9,
+            max_height: MAX_HEIGHT,
+            audio_endpoint: None,
+            announced_size: (found.width > 0 && found.height > 0).then_some((found.width, found.height)),
+        };
+        if self.title.is_empty() {
+            self.title = found.title.clone();
+        }
+        eprintln!(
+            "[hand player] {}: playing format {} {}x{} {} fps{}, found {} ms after the press", // i18n: not shown (log)
+            self.video_id,
+            found.format_id,
+            found.width,
+            found.height,
+            found.fps,
+            if found.live { " live" } else { "" },
+            self.opened.elapsed().as_millis()
+        );
+        match StreamPlayer::open(found.url.clone(), options, self.repaint.clone()) {
+            Ok(stream) => self.stream = Some(stream),
+            Err(e) => self.failure = Some(Failure::Stream(StreamError::Engine(e.to_string()))),
+        }
+        self.found = Some(found);
+    }
+
+    pub fn phase(&self) -> Phase {
+        if let Some(f) = &self.failure {
+            return Phase::Failed(f.clone());
+        }
+        if self.stream.is_some() {
+            return Phase::Playing;
+        }
+        match tools::readying() {
+            // Its download, then yt-dlp's first start (`tools::warm_up`).
+            tools::Readying::Downloading { read, total } => Phase::Readying { read, total },
+            _ => Phase::Finding,
+        }
+    }
+
+    pub fn state(&self) -> StreamState {
+        let mut state = self.stream.as_ref().map(StreamPlayer::state).unwrap_or_default();
+        // Media Foundation gives no length for YouTube's HLS playlists (no end tag read yet, or none): what yt-dlp found
+        // stands in, so that the timeline and the seeks work (seen in the release build's window test, batch 1214).
+        if let Some(found) = self.found.as_ref().filter(|f| !f.live) {
+            if !(state.duration_s.is_finite() && state.duration_s > 0.0) {
+                if let Some(d) = found.duration_s.filter(|d| *d > 0.0) {
+                    state.duration_s = d;
+                    state.live = false;
+                }
+            }
+        }
+        if self.stream.is_none() {
+            state.position_s = self.last_position;
+            state.volume = self.volume;
+            if let Some(found) = &self.found {
+                state.duration_s = found.duration_s.unwrap_or(0.0);
+                state.live = found.live;
+            }
+        }
+        state
+    }
+
+    /// The stream as found (size, format, live).
+    pub fn found(&self) -> Option<&Resolved> {
+        self.found.as_ref()
+    }
+
+    pub fn frame_after(&self, seen: u64) -> Option<Arc<StreamFrame>> {
+        self.stream.as_ref()?.frame_after(seen)
+    }
+
+    pub fn play(&mut self) {
+        self.paused = false;
+        if let Some(s) = &self.stream {
+            s.send(StreamCommand::Play);
+        }
+    }
+
+    pub fn pause(&mut self) {
+        self.paused = true;
+        if let Some(s) = &self.stream {
+            s.send(StreamCommand::Pause);
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Moves to `to_s` seconds (exact: the picture there).
+    pub fn seek(&mut self, to_s: f64) {
+        self.last_position = to_s.max(0.0);
+        match &self.stream {
+            Some(s) => s.send(StreamCommand::Seek { to_s, exact: true }),
+            None => self.start_at = to_s.max(0.0),
+        }
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.volume
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.0);
+        if let Some(s) = &self.stream {
+            s.send(StreamCommand::Volume(self.volume));
+        }
+    }
+
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        if let Some(s) = &self.stream {
+            s.send(StreamCommand::Muted(muted));
+        }
+    }
+
+    /// Playback speed (sync nudges).
+    pub fn set_rate(&self, rate: f64) {
+        if let Some(s) = &self.stream {
+            s.send(StreamCommand::Rate(rate));
+        }
+    }
+}
+
+/// A slider's place (0..=1, as heard) to the engine's linear volume: loudness follows the square of the amplitude
+/// closely enough that the middle of the slider sounds like the middle.
+pub fn volume_of_slider(slider: f32) -> f32 {
+    let s = slider.clamp(0.0, 1.0);
+    s * s
+}
+
+pub fn slider_of_volume(volume: f32) -> f32 {
+    volume.clamp(0.0, 1.0).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_volume_slider_is_heard_evenly_and_goes_both_ways() {
+        assert_eq!(volume_of_slider(0.0), 0.0);
+        assert_eq!(volume_of_slider(1.0), 1.0);
+        assert!((volume_of_slider(0.5) - 0.25).abs() < 1e-6);
+        for s in [0.0f32, 0.1, 0.33, 0.5, 0.9, 1.0] {
+            assert!((slider_of_volume(volume_of_slider(s)) - s).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn play_is_greyed_only_on_an_avatar_known_to_have_no_n4n0() {
+        let mut n4n0 = orbiters_n4n0::status::N4n0Status::default();
+        assert_eq!(PlayerWhy::of_status(false, &n4n0), PlayerWhy::Can, "without VRChat it plays in a panel of ours");
+        assert_eq!(PlayerWhy::of_status(true, &n4n0), PlayerWhy::NoAvatarYet);
+        n4n0.avatar_id = Some("avtr_x".into());
+        n4n0.avatar_read = true;
+        assert_eq!(PlayerWhy::of_status(true, &n4n0), PlayerWhy::NoN4n0);
+        assert!(PlayerWhy::NoN4n0.greyed() && !PlayerWhy::NoAvatarYet.greyed());
+        n4n0.prop_sync = Some(8);
+        assert_eq!(PlayerWhy::of_status(true, &n4n0), PlayerWhy::Can);
+    }
+
+    #[test]
+    fn a_video_that_cannot_be_found_fails_without_opening_a_stream() {
+        let mut s = Session::start("not-a-video-id", "", 0.0, 0.5, Arc::new(|| {}));
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        while matches!(s.phase(), Phase::Finding | Phase::Readying { .. }) && Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            s.poll();
+        }
+        assert_eq!(s.phase(), Phase::Failed(Failure::Video(ResolveError::NotAVideo)));
+        assert!(s.frame_after(0).is_none());
+    }
+}

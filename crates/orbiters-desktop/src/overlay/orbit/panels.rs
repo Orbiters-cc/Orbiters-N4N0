@@ -3051,11 +3051,11 @@ fn video_grid() -> (usize, f32, f32, f32) {
 /// YouTube's results' two buttons, wide enough for "Déposer dans le monde".
 const RESULT_ACTION_W: f32 = 184.0;
 /// Their height and the gap between them: three fit a row (batch 1214: Play on hand player joined them).
-const RESULT_ACTION_H: f32 = 38.0;
-const RESULT_ACTION_GAP: f32 = 6.0;
+pub(crate) const RESULT_ACTION_H: f32 = 34.0;
+pub(crate) const RESULT_ACTION_GAP: f32 = 4.0;
 
 /// A result's height, and its picture's width beside its words.
-const RESULT_HIGH: f32 = 132.0;
+const RESULT_HIGH: f32 = 116.0;
 const RESULT_PICTURE: f32 = 184.0;
 
 /// Which of YouTube's results show, scrolled this far: what fetches their pictures, and the next ones.
@@ -4419,11 +4419,12 @@ pub(crate) fn draw_play_button(p: &Painter, clip: &Painter, rect: Rect, can: boo
     clip.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if can { 46 } else { 20 })), egui::StrokeKind::Middle);
     let ink = if can { look::label() } else { theme::alpha(look::label(), 0.4) };
     let (glyph, glyph_ink) = if can { (icons::PLAY, look::accent()) } else { (icons::PROHIBIT, ink) };
-    let (words, font) = fitted(p, tr("Play on hand player"), 15.0, weight::SEMIBOLD, rect.width() - 52.0, 12.5);
+    // The menu's button is narrow: the play glyph says "play", the words name where; its caption says it whole.
+    let (words, font) = fitted(p, tr("Hand player"), 15.0, weight::SEMIBOLD, rect.width() - 46.0, 12.0);
     let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
-    let left = rect.center().x - (wide + 26.0) / 2.0;
-    widgets::icon(clip, pos2(left + 9.0, rect.center().y), glyph, 18.0, glyph_ink);
-    clip.text(pos2(left + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+    let left = rect.center().x - (wide + 24.0) / 2.0;
+    widgets::icon(clip, pos2(left + 8.0, rect.center().y), glyph, 16.0, glyph_ink);
+    clip.text(pos2(left + 24.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
 }
 
 pub(crate) fn fitted(p: &Painter, s: &str, size: f32, weight: f32, width: f32, least: f32) -> (String, FontId) {

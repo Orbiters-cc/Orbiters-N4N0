@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Where the rows start, a row's height and the room between two, a picture's width (YouTube's 16:9), and the buttons'.
 pub const TOP: f32 = 60.0;
-const ROW: f32 = 132.0;
+const ROW: f32 = 116.0;
 const ROW_GAP: f32 = 12.0;
 const PICTURE: f32 = 184.0;
 const ACTION_W: f32 = 184.0;
@@ -132,7 +132,7 @@ pub fn items(facts: &Facts) -> Vec<Item> {
         if drop {
             actions.push((Action::HistoryDrop(row.index), Look::HistoryDrop(row.index)));
         }
-        let (h, gap) = (38.0, 6.0);
+        let (h, gap) = (RESULT_ACTION_H, RESULT_ACTION_GAP);
         let n = actions.len() as f32;
         let top = rect.center().y - (n * h + (n - 1.0) * gap) / 2.0;
         for (k, (action, look)) in actions.into_iter().enumerate() {

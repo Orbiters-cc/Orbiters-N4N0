@@ -1,7 +1,7 @@
 //! A YouTube video to the address of a stream Media Foundation plays, found the way VRChat's world players find theirs:
 //! with yt-dlp, asking for an MP4 picture with sound in one stream (`(mp4/best)[height<=?H]`, as VRChat's AVPro players
 //! ask). Two additions keep it working where VRChat's own copy of yt-dlp currently fails on YouTube (notes-player-tech
-//! A.1): QuickJS answers YouTube's JavaScript challenge, and the `web_embedded` client adds the H.264 + AAC HLS streams
+//! A.1): Deno answers YouTube's JavaScript challenge, and the `web_embedded` client adds the H.264 + AAC HLS streams
 //! up to 1080p (`default` keeps the 360p MP4 for videos that cannot be embedded). AV1 and VP9 are left out, so a computer
 //! without Microsoft's optional codecs still plays everything.
 //!
@@ -67,17 +67,11 @@ pub fn is_video_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// How a stream is asked for. `Quick`: YouTube's VR app's client, which needs no JavaScript challenge solved (about 4 s
-/// instead of 15-25 s with QuickJS, measured in batch 1214) but offers only its 360p stream with sound; `Full`: the web
-/// clients, up to 720p (what the player moves to once found).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Speed {
-    Quick,
-    Full,
-}
-
+/// The web clients' answer costs YouTube's JavaScript challenge: about 9 s with Deno, 15-25 s with QuickJS (batch 1214). No
+/// client answers faster with a stream this computer may fetch: YouTube's VR app's (`android_vr`, 4 s, no challenge)
+/// gives addresses that answer 403 to anyone but that app, yt-dlp included (December 2026).
 /// The arguments given to yt-dlp for `video_id`, at most `max_height` lines tall.
-pub fn arguments(video_id: &str, quickjs: &Path, max_height: u32, speed: Speed) -> Vec<String> {
+pub fn arguments(video_id: &str, deno: &Path, max_height: u32) -> Vec<String> {
     vec![
         "--ignore-config".into(),
         "--no-warnings".into(),
@@ -87,12 +81,9 @@ pub fn arguments(video_id: &str, quickjs: &Path, max_height: u32, speed: Speed) 
         "--encoding".into(),
         "utf-8".into(),
         "--js-runtimes".into(),
-        format!("quickjs:{}", quickjs.display()),
+        format!("deno:{}", deno.display()),
         "--extractor-args".into(),
-        match speed {
-            Speed::Quick => "youtube:player_client=android_vr".into(),
-            Speed::Full => "youtube:player_client=default,web_embedded".into(),
-        },
+        "youtube:player_client=default,web_embedded".into(),
         "-f".into(),
         format!("(mp4/best)[height<=?{max_height}][height>=?64][width>=?64][vcodec!^=av01][vcodec!~='(vp9|vp09)']"),
         "--print".into(),
@@ -164,7 +155,7 @@ enum Entry {
 }
 
 struct Cache {
-    entries: Mutex<HashMap<(String, u32, Speed), Entry>>,
+    entries: Mutex<HashMap<(String, u32), Entry>>,
     changed: Condvar,
 }
 
@@ -187,11 +178,11 @@ fn still_good(result: &Result<Resolved, ResolveError>, at: Instant) -> bool {
 
 /// The stream of `video_id`, at most `max_height` lines tall. Blocking (seconds): call it from a worker. `fresh` asks
 /// again even when an answer is kept (an address that stopped working).
-pub fn resolve(video_id: &str, max_height: u32, fresh: bool, speed: Speed) -> Result<Resolved, ResolveError> {
+pub fn resolve(video_id: &str, max_height: u32, fresh: bool) -> Result<Resolved, ResolveError> {
     if !is_video_id(video_id) {
         return Err(ResolveError::NotAVideo);
     }
-    let key = (video_id.to_string(), max_height, speed);
+    let key = (video_id.to_string(), max_height);
     let cache = cache();
     {
         let mut entries = cache.entries.locked();
@@ -204,7 +195,7 @@ pub fn resolve(video_id: &str, max_height: u32, fresh: bool, speed: Speed) -> Re
         }
         entries.insert(key.clone(), Entry::Running);
     }
-    let result = run(video_id, max_height, speed);
+    let result = run(video_id, max_height);
     if let Err(e) = &result {
         eprintln!("[hand player] {video_id}: no stream ({e:?})"); // i18n: not shown (log)
     }
@@ -213,12 +204,12 @@ pub fn resolve(video_id: &str, max_height: u32, fresh: bool, speed: Speed) -> Re
     result
 }
 
-fn run(video_id: &str, max_height: u32, speed: Speed) -> Result<Resolved, ResolveError> {
+fn run(video_id: &str, max_height: u32) -> Result<Resolved, ResolveError> {
     let stop = std::sync::atomic::AtomicBool::new(false);
     let tools = super::tools::ensure(&stop).map_err(ResolveError::Tools)?;
     let mut command = Command::new(&tools.yt_dlp);
     command
-        .args(arguments(video_id, &tools.quickjs, max_height, speed))
+        .args(arguments(video_id, &tools.deno, max_height))
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
         .stdin(Stdio::null())
@@ -276,17 +267,16 @@ mod tests {
         assert!(!is_video_id("aqz-KE-bpK"));
         assert!(!is_video_id("aqz KE-bpKQ"));
         assert!(!is_video_id("--exec=calc"));
-        assert_eq!(resolve("not a video", 720, false, Speed::Quick), Err(ResolveError::NotAVideo));
+        assert_eq!(resolve("not a video", 720, false), Err(ResolveError::NotAVideo));
     }
 
     #[test]
     fn the_arguments_ask_what_vrchat_s_players_ask_plus_the_challenge_runtime() {
-        assert!(arguments("aqz-KE-bpKQ", Path::new("C:/tools/qjs.exe"), 720, Speed::Quick).join(" ").contains("youtube:player_client=android_vr"));
-        let args = arguments("aqz-KE-bpKQ", Path::new("C:/tools/qjs.exe"), 720, Speed::Full);
+        let args = arguments("aqz-KE-bpKQ", Path::new("C:/tools/deno.exe"), 720);
         let joined = args.join(" ");
         assert!(joined.contains("(mp4/best)[height<=?720][height>=?64][width>=?64]"));
         assert!(joined.contains("[vcodec!^=av01]"));
-        assert!(joined.contains("quickjs:C:/tools/qjs.exe"));
+        assert!(joined.contains("deno:C:/tools/deno.exe"));
         assert!(joined.contains("youtube:player_client=default,web_embedded"));
         assert!(args.contains(&"--ignore-config".to_string()), "a user's own yt-dlp configuration never changes ours");
         // The address comes after `--`: nothing in it is ever read as an option.

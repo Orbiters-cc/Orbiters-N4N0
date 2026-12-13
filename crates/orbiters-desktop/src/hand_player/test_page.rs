@@ -22,7 +22,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let volume = value("--volume").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.7);
     let size = pair("--size").unwrap_or([1280.0, 800.0]);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Orbiters - N4N0 hand player test")
+        .with_title("Orbiters - N4N0 hand player test") // i18n: not shown (a developer's test window)
         .with_app_id("orbiters-desktop-hand-player-test")
         .with_inner_size(size)
         .with_active(false)
@@ -41,7 +41,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     };
     println!("pid {}", std::process::id());
     eframe::run_native(
-        "Orbiters - N4N0 hand player test",
+        "Orbiters - N4N0 hand player test", // i18n: not shown (a developer's test window)
         options,
         Box::new(move |cc| {
             orbiters_ui::install(&cc.egui_ctx);

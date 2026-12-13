@@ -133,7 +133,7 @@ into the app. `scripts/player_tools.py` moves the pin to the publishers' newest 
 | Program | License |
 |---|---|
 | yt-dlp (`yt-dlp_win.zip`, the unpacked Windows build, yt-dlp/yt-dlp): finds a video's stream addresses, as VRChat's own players do | Unlicense (public domain); its bundled Python runtime and libraries keep their own licences, listed in the archive's `_internal` folder |
-| QuickJS-ng (`qjs-windows-x86_64.exe`, quickjs-ng/quickjs): the JavaScript runtime yt-dlp needs for YouTube | MIT (Copyright (c) 2017-2026 Fabrice Bellard, 2017-2024 Charlie Gordon, 2023-2026 Ben Noordhuis, 2023-2026 Saúl Ibarra Corretgé) |
+| Deno (`deno-x86_64-pc-windows-msvc.zip`, denoland/deno): the JavaScript runtime yt-dlp needs for YouTube | MIT (Copyright 2018-2026 the Deno authors); its bundled V8 and other components keep their own licences, listed in Deno's repository |
 
 ## Backgrounds
 

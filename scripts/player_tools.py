@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Moves the hand player's pinned programs (crates/orbiters-desktop/player-tools.json) to their publishers' newest
-releases: yt-dlp's `yt-dlp_win.zip` (checked against the SHA2-256SUMS yt-dlp publishes with it) and QuickJS-ng's
-`qjs-windows-x86_64.exe`. Downloads each file once to measure its size and SHA-256.
+releases: yt-dlp's `yt-dlp_win.zip` (checked against the SHA2-256SUMS yt-dlp publishes with it) and Deno's
+`deno-x86_64-pc-windows-msvc.zip` (checked against the `.sha256sum` Deno publishes beside it). Downloads each file once to
+measure its size and SHA-256.
 
     python scripts/player_tools.py          # print what would change
     python scripts/player_tools.py --write  # write the new pin
@@ -47,10 +48,15 @@ def main():
         raise SystemExit("yt-dlp_win.zip does not match yt-dlp's published SHA2-256SUMS")
     new["yt_dlp"] = {"version": yt["tag_name"], "url": url, "bytes": len(data), "sha256": digest}
 
-    qjs = latest("quickjs-ng/quickjs")
-    url = asset(qjs, "qjs-windows-x86_64.exe")
+    deno = latest("denoland/deno")
+    name = "deno-x86_64-pc-windows-msvc.zip"
+    url = asset(deno, name)
     data = fetch(url)
-    new["quickjs"] = {"version": qjs["tag_name"].lstrip("v"), "url": url, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    digest = hashlib.sha256(data).hexdigest()
+    # Deno's sum file is PowerShell's Get-FileHash output: "Hash      : <UPPER HEX>".
+    if digest not in fetch(asset(deno, name + ".sha256sum")).decode("utf-8", "replace").lower():
+        raise SystemExit(f"{name} does not match the .sha256sum Deno publishes")
+    new["deno"] = {"version": deno["tag_name"].lstrip("v"), "url": url, "bytes": len(data), "sha256": digest}
 
     for key in new:
         was, now = pin.get(key, {}).get("version"), new[key]["version"]

@@ -243,14 +243,16 @@ fn threshold(small: &Luma) -> Vec<bool> {
             hi[t] = hi[t].max(v);
         }
     }
-    // Each tile takes its neighbours' range too, so an edge on a tile's border is seen from both sides.
+    // Each tile takes the range of the 5 x 5 tiles around it: an edge on a tile's border is seen from both sides, and the
+    // middle of a tag's cell still sees the cell's edge up to 80 pixels wide at a quarter size (a card 1600 pixels wide, as
+    // the avatar's own render of it).
     let mut lo3 = lo.clone();
     let mut hi3 = hi.clone();
     for ty in 0..th {
         for tx in 0..tw {
             let (mut l, mut u) = (255u8, 0u8);
-            for dy in ty.saturating_sub(1)..(ty + 2).min(th) {
-                for dx in tx.saturating_sub(1)..(tx + 2).min(tw) {
+            for dy in ty.saturating_sub(2)..(ty + 3).min(th) {
+                for dx in tx.saturating_sub(2)..(tx + 3).min(tw) {
                     l = l.min(lo[dy * tw + dx]);
                     u = u.max(hi[dy * tw + dx]);
                 }
@@ -789,7 +791,14 @@ mod tests {
         let png = image::load_from_memory(include_bytes!("fixtures/card-avatar-42.png")).expect("a picture").to_rgba8();
         let (w, h) = (png.width() as usize, png.height() as usize);
         let card = Luma::from_rgba(w, h, png.as_raw());
-        let found = find(&card, 4, 4);
+        // As rendered, with the world's mid grey around it: the render is the card edge to edge, and a mark is only
+        // looked for with its whole surroundings in the picture.
+        let pad = 80;
+        let mut framed = Luma { width: w + 2 * pad, height: h + 2 * pad, pixels: vec![118; (w + 2 * pad) * (h + 2 * pad)] };
+        for y in 0..h {
+            framed.pixels[(y + pad) * framed.width + pad..][..w].copy_from_slice(&card.pixels[y * w..][..w]);
+        }
+        let found = find(&framed, 4, 4);
         assert_eq!(found.iter().map(|f| f.id).collect::<Vec<_>>(), vec![42], "as rendered");
         assert_eq!(found[0].marks_found(), 5);
         // Small, turned, in a world.

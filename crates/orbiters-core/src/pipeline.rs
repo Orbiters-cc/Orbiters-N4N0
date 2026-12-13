@@ -465,8 +465,23 @@ fn connect(token: &str) -> Result<Connection<Tls>, Refusal> {
 }
 
 /// A socket a [`Connection`] runs over: TLS for `wss://`, plain TCP for `ws://` (a local development server only).
-pub trait Socket: Read + Write + Send {}
-impl<T: Read + Write + Send> Socket for T {}
+pub trait Socket: Read + Write + Send {
+    /// The TCP socket under it (its read wait is set there).
+    fn tcp(&self) -> &std::net::TcpStream;
+}
+
+impl Socket for std::net::TcpStream {
+    fn tcp(&self) -> &std::net::TcpStream {
+        self
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+impl Socket for Tls {
+    fn tcp(&self) -> &std::net::TcpStream {
+        self.get_ref()
+    }
+}
 
 /// Opens the websocket at `url` (`wss://host[:port]/path?query`, or `ws://` to this computer) with `headers`, reads waiting
 /// at most `read_wait` for each [`Connection::next_message`]. `Err` as [`Connection::open`]; an address that is neither is refused.
@@ -504,13 +519,13 @@ pub fn open_url(url: &str, user_agent: &str, headers: &[(&str, &str)], read_wait
     }
     let tcp = tcp.ok_or(Refusal::from(None))?;
     tcp.set_write_timeout(Some(Duration::from_secs(10))).map_err(|_| Refusal::from(None))?;
-    // The opening's answer may take a while; then every read waits `read_wait` at most.
+    // The opening's answer may take a while; then every read waits `read_wait` at most. (Set on the socket the reads use: on
+    // Windows a clone's wait never reached it, and each read waited the opening's 10 s, holding a state that long, batch 1214.)
     tcp.set_read_timeout(Some(Duration::from_secs(10))).map_err(|_| Refusal::from(None))?;
-    let reader = tcp.try_clone().map_err(|_| Refusal::from(None))?;
     let socket: Box<dyn Socket> = if secure_wanted { Box::new(secure(tcp, host).ok_or(Refusal::from(None))?) } else { Box::new(tcp) };
     let host_header = if (secure_wanted && port == 443) || (!secure_wanted && port == 80) { host.to_string() } else { format!("{host}:{port}") };
     let connection = Connection::open_with(socket, &host_header, path, user_agent, headers)?;
-    let _ = reader.set_read_timeout(Some(read_wait.max(Duration::from_millis(10))));
+    connection.stream.tcp().set_read_timeout(Some(read_wait.max(Duration::from_millis(10)))).map_err(|_| Refusal::from(None))?;
     Ok(connection)
 }
 
@@ -527,6 +542,31 @@ mod tests {
         let dial = || std::net::TcpStream::connect(("orbiters.cc", 443)).expect("the network");
         assert!(secure(dial(), "orbiters.cc").is_some());
         assert!(secure(dial(), "not-orbiters.example").is_none(), "another name's certificate");
+    }
+
+    /// A socket opened by [`open_url`] waits `read_wait` for a message, not the opening's 10 s: the hand player's owner sends its
+    /// states between two reads (batch 1214: a pause reached the viewers 10 s late).
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_quiet_socket_returns_after_its_read_wait() {
+        use std::io::{BufRead as _, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            while r.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
+            s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").unwrap();
+            // Quiet for a while, then gone.
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        let mut c = open_url(&format!("ws://127.0.0.1:{port}/live"), "test", &[], Duration::from_millis(100)).expect("opened");
+        let start = Instant::now();
+        assert!(matches!(c.next_message(), Ok(None)));
+        assert!(start.elapsed() < Duration::from_secs(1), "waited {:?}", start.elapsed());
+        drop(c);
+        let _ = server.join();
     }
 
     #[test]

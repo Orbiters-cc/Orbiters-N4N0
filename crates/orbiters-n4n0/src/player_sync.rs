@@ -233,7 +233,8 @@ pub fn live_url(api: &Api, id: &str, owner: bool, instance: Option<&str>) -> Str
 
 /// What the owner's socket thread was told.
 enum ToOwner {
-    State(PlayState),
+    /// A state, and when (this computer's ms) its position was true.
+    State(PlayState, i64),
     End,
 }
 
@@ -268,9 +269,9 @@ impl OwnerLink {
         Self { tx, now, viewers, stop }
     }
 
-    /// What plays now (sent at once, `seq` given here).
+    /// What plays now (sent at once, `seq` given here): its position is taken as true now.
     pub fn state(&self, state: PlayState) {
-        let _ = self.tx.send(ToOwner::State(state));
+        let _ = self.tx.send(ToOwner::State(state, local_ms()));
     }
 
     pub fn now(&self) -> OwnerNow {
@@ -298,7 +299,7 @@ impl Drop for OwnerLink {
 #[allow(clippy::too_many_arguments)]
 fn owner_loop(url: &str, token: &str, ua: &str, rx: &mpsc::Receiver<ToOwner>, now: &Mutex<OwnerNow>, viewers: &AtomicU32, stop: &AtomicBool, changed: &(dyn Fn() + Send + Sync)) {
     let auth = bearer(token);
-    let mut latest: Option<PlayState> = None;
+    let mut latest: Option<(PlayState, i64)> = None;
     let mut seq = 0u64;
     let mut dropped_at: Option<Instant> = None;
     let set = |f: &dyn Fn(&mut OwnerNow)| {
@@ -312,7 +313,7 @@ fn owner_loop(url: &str, token: &str, ua: &str, rx: &mpsc::Receiver<ToOwner>, no
         }
     };
     while !stop.load(Ordering::Acquire) {
-        let Ok(mut c) = orbiters_core::pipeline::open_url(url, ua, &[("Authorization", &auth)], Duration::from_millis(100)) else { // i18n: not shown (a header name)
+        let Ok(mut c) = orbiters_core::pipeline::open_url(url, ua, &[("Authorization", &auth)], Duration::from_millis(30)) else { // i18n: not shown (a header name)
             // Not reachable now: again in a moment, for the grace the service gives.
             let since = *dropped_at.get_or_insert_with(Instant::now);
             if since.elapsed() > OWNER_GRACE {
@@ -336,7 +337,7 @@ fn owner_loop(url: &str, token: &str, ua: &str, rx: &mpsc::Receiver<ToOwner>, no
             let mut end = false;
             while let Ok(m) = rx.try_recv() {
                 match m {
-                    ToOwner::State(s) => latest = Some(s),
+                    ToOwner::State(s, at) => latest = Some((s, at)),
                     ToOwner::End => end = true,
                 }
             }
@@ -359,15 +360,17 @@ fn owner_loop(url: &str, token: &str, ua: &str, rx: &mpsc::Receiver<ToOwner>, no
                     pings_sent += 1;
                     last_ping = Instant::now();
                 }
-                if let Some(mut s) = latest.take() {
+                if let Some((mut s, at)) = latest.take() {
                     seq = if first_after_connect { seq.max(1) } else { seq + 1 };
                     first_after_connect = false;
                     s.seq = seq;
-                    s.at_ms = clock.server_ms(local_ms());
+                    let (s_sent, at) = stamped(s, at, local_ms());
+                    s = s_sent;
+                    s.at_ms = clock.server_ms(at);
                     let mut v = serde_json::to_value(&s).unwrap_or_default();
                     v["type"] = "state".into();
                     if c.send_text(&v.to_string()).is_err() {
-                        latest = Some(s);
+                        latest = Some((s, at));
                         break c.closed_with();
                     }
                 }
@@ -586,6 +589,21 @@ fn viewer_loop(url: &str, token: &str, ua: &str, now: &Mutex<ViewerNow>, stop: &
     }
 }
 
+/// How old a state's moment may be when it goes out; older (it waited for a socket), its position is carried to now.
+const STAMP_KEPT_MS: i64 = 1000;
+
+/// State `s`, true at `at` (this computer's ms), as it goes out at `now`: with its own moment, or carried to now when that is
+/// older than [`STAMP_KEPT_MS`] (the service takes no moment far in the past).
+fn stamped(mut s: PlayState, at: i64, now: i64) -> (PlayState, i64) {
+    if now - at <= STAMP_KEPT_MS {
+        return (s, at);
+    }
+    if s.playing && !s.ad {
+        s.pos_s += s.rate * (now - at) as f64 / 1000.0;
+    }
+    (s, now)
+}
+
 fn pause(stop: &AtomicBool, d: Duration) {
     let until = Instant::now() + d;
     while Instant::now() < until && !stop.load(Ordering::Acquire) {
@@ -623,6 +641,10 @@ mod tests {
         };
         let tokens: Vec<String> = tokens.split(',').map(|t| t.trim().to_string()).collect();
         let (a, b) = (&tokens[0], &tokens[1]);
+        // Both credentials were issued by that server (as a sign-in there records them).
+        for t in &tokens {
+            orbiters_core::origin::issued(t, &base);
+        }
         let api = Api::at(&base);
         let instance = format!("{:016x}", local_ms()).repeat(4);
         let ua = || "Orbiters-N4N0/live-test".to_string();
@@ -695,6 +717,20 @@ mod tests {
         assert!(!now.owner_here);
         viewer_heard(&mut now, Heard::Ended(String::new()));
         assert_eq!((now.connected, now.gone.as_deref()), (false, Some("ended")));
+    }
+
+    #[test]
+    fn a_state_goes_out_with_the_moment_it_was_true() {
+        let s = PlayState { seq: 0, video: "v".into(), title: String::new(), pos_s: 10.0, rate: 1.0, playing: true, ad: false, live: false, mode: "mine".into(), size_m: None, at_ms: 0 };
+        // Out 80 ms later: its own moment, its own position.
+        let (out, at) = stamped(s.clone(), 1_000, 1_080);
+        assert_eq!((out.pos_s, at), (10.0, 1_000));
+        // Held 5 s by a dropped socket: carried to now.
+        let (out, at) = stamped(s.clone(), 1_000, 6_000);
+        assert_eq!((out.pos_s, at), (15.0, 6_000));
+        // Paused: the same picture, whenever.
+        let paused = PlayState { playing: false, ..s };
+        assert_eq!(stamped(paused, 1_000, 6_000).0.pos_s, 10.0);
     }
 
     #[test]

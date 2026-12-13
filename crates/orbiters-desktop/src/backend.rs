@@ -194,8 +194,9 @@ pub trait Backend: Send + Sync {
         Err(tr("VRChat data is unavailable.").into())
     }
     /// Uploads the picture file at `path` as the VRChat picture of `id`, an avatar or world of the signed-in VRChat
-    /// account. Its step and outcome come in the snapshot's `vrchat_login.upload`, the outcome as a notice too.
-    fn vrchat_picture(&self, _scope: controller::vrchat_data::Scope, _id: String, _path: PathBuf) {}
+    /// account. Its step and outcome come in the snapshot's `vrchat_login.upload` (under `request`, when not 0), the outcome
+    /// as a notice too.
+    fn vrchat_picture(&self, _scope: controller::vrchat_data::Scope, _id: String, _path: PathBuf, _request: u64) {}
     /// A VRChat groups request (`controller::groups`). Blocking: call on a thread of its own.
     fn groups(&self, _scope: controller::vrchat_data::Scope, _request: controller::groups::Request) -> controller::groups::Reply {
         controller::groups::Reply::Failed(controller::groups::Failure::NotHere)
@@ -374,8 +375,8 @@ impl Backend for Remote {
     fn groups(&self, scope: controller::vrchat_data::Scope, request: controller::groups::Request) -> controller::groups::Reply {
         self.0.groups(scope, request)
     }
-    fn vrchat_picture(&self, scope: controller::vrchat_data::Scope, id: String, path: PathBuf) {
-        self.0.send(&ToService::VrchatPicture { scope, id, path });
+    fn vrchat_picture(&self, scope: controller::vrchat_data::Scope, id: String, path: PathBuf, request: u64) {
+        self.0.send(&ToService::VrchatPicture { scope, id, path, request });
     }
     fn view(&self) -> Arc<Snapshot> {
         self.0.snapshot()
@@ -739,8 +740,8 @@ impl Backend for Local {
     fn groups(&self, scope: controller::vrchat_data::Scope, request: controller::groups::Request) -> controller::groups::Reply {
         self.ctl.groups(controller::groups::LOCAL_LINK, scope, request)
     }
-    fn vrchat_picture(&self, scope: controller::vrchat_data::Scope, id: String, path: PathBuf) {
-        self.ctl.vrchat_picture(scope, id, path);
+    fn vrchat_picture(&self, scope: controller::vrchat_data::Scope, id: String, path: PathBuf, request: u64) {
+        self.ctl.vrchat_picture(scope, id, path, request);
     }
     fn view(&self) -> Arc<Snapshot> {
         self.ctl.view()

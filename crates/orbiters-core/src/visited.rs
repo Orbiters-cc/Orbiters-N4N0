@@ -493,10 +493,13 @@ fn png_texts(path: &Path) -> Option<PngTexts> {
         return None;
     }
     let mut texts = PngTexts { width: 0, height: 0, xmp: None, vrcx: None };
+    // Only a whole picture (its size given, its end there) is one: a file still being written is read again at the next look
+    // (Astra 1214 SOC-10).
+    let file_len = f.metadata().ok()?.len();
     loop {
         let mut head = [0u8; 8];
         if f.read_exact(&mut head).is_err() {
-            break;
+            return None;
         }
         let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64;
         let kind = &head[4..8];
@@ -517,12 +520,14 @@ fn png_texts(path: &Path) -> Option<PngTexts> {
                 texts.vrcx = serde_json::from_str::<serde_json::Value>(&text).ok();
             }
         } else if kind == b"IEND" {
-            break;
+            return (texts.width > 0 && texts.height > 0).then_some(texts);
         } else {
             f.seek(SeekFrom::Current(len as i64 + 4)).ok()?;
         }
+        if f.stream_position().ok()? > file_len {
+            return None;
+        }
     }
-    Some(texts)
 }
 
 /// Reads a PNG's size and VRChat XMP, seeking past the image data (a 4K screenshot costs a few small reads).
@@ -1142,6 +1147,23 @@ mod tests {
 
     fn png_with_xmp(xmp: &str) -> Vec<u8> { png_with_text("XML:com.adobe.xmp", xmp) }
 
+    /// Astra 1214 SOC-10: a picture still being written (its signature alone, or cut before its end) is no picture yet; whole,
+    /// it is.
+    #[test]
+    fn a_picture_being_written_is_not_one_until_it_is_whole() {
+        let dir = std::env::temp_dir().join(format!("orbiters-png-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("VRChat_2099-01-01_12-00-00.000_3840x2160.png");
+        let whole = png_with_xmp("<x/>");
+        for cut in [8, 8 + 8, 8 + 25, whole.len() - 12] {
+            std::fs::write(&path, &whole[..cut]).unwrap();
+            assert!(read_shot(&path).is_none(), "cut at {cut}");
+        }
+        std::fs::write(&path, &whole).unwrap();
+        assert_eq!(read_shot(&path).map(|i| (i.width, i.height)), Some((3840, 2160)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn png_with_text(keyword: &str, xmp: &str) -> Vec<u8> {
         fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
             out.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -1516,7 +1538,7 @@ mod tests {
         let newest = new.join("VRChat_2026-10-26_01-14-29.026_3840x2160.png");
         let older = old.join("VRChat_2024-01-23_20-59-16.428_3840x2160.png");
         for path in [&newest, &older] {
-            std::fs::write(path, b"\x89PNG\r\n\x1a\n").unwrap();
+            std::fs::write(path, png_with_xmp("<x/>")).unwrap();
         }
         let mut index = ShotIndex::default();
         let mut first = None;

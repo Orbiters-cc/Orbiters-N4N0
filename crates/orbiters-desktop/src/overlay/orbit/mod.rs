@@ -149,7 +149,8 @@ fn usage_name(action: &Action) -> String {
 pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
     let here = orbiters_core::here::HERE;
     if cfg!(target_os = "macos") {
-        return here.desktop_panels && snap.launcher.desktop_game.is_some() && (!snap.steamvr.running || snap.n4n0.desktop_mode) && (snap.settings.orbit.any() || snap.launcher.camera && snap.settings.orbit.camera_tiles);
+        return here.desktop_panels && snap.launcher.desktop_game.is_some() && (!snap.steamvr.running || snap.n4n0.desktop_mode)
+            && (snap.settings.orbit.any() || snap.launcher.camera && snap.settings.orbit.camera_tiles || snap.video_rec.desktop_badge);
     }
     here.desktop_panels
         && snap.vrchat.running
@@ -2130,7 +2131,7 @@ impl Panels {
     }
 
     /// Heartbeat for the floating desktop recording badge while recording VRChat's desktop window (`window_mode`).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn video_badge_visibility(&mut self, snap: &Snapshot, shown: bool) {
         let status = &snap.video_rec;
         if status.from_vr || !status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
@@ -3175,6 +3176,7 @@ impl Panels {
             reposition: self.camera_reposition,
             tools_on: self.camera_tools_on(snap),
             more: self.camera_more,
+            engine_video: snap.video_recording() && orbiters_core::here::camera_frames(),
             video_session: snap.video_rec.session,
             video_state: snap.video_rec.state,
             video_seconds: snap.video_rec.seconds,
@@ -3867,7 +3869,7 @@ impl Panels {
                 quit: snap.quit_all.state,
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),
-                record: (snap.settings.video.overlay_record_button && orbiters_video::is_supported() && orbiters_core::osc::VRCHAT_RUNS_HERE).then(|| panels::RecordPill {
+                record: (snap.settings.video.overlay_record_button && snap.video_recording()).then(|| panels::RecordPill {
                     recording: snap.video_rec.state != crate::state::VideoRecState::Idle,
                     seconds: snap.video_rec.seconds,
                 }),

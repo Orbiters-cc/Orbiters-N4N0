@@ -96,6 +96,28 @@ struct Harness {
     go: Option<super::super::Go>,
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn video_settings_for_the_home_game() {
+    let mut harness = Harness::new();
+    harness.snap.launcher.camera = true;
+    assert!(!open_of(&harness.snap, None).video_recording);
+    harness.snap.launcher.desktop_game = Some(std::process::id());
+    assert!(open_of(&harness.snap, None).video_recording);
+    let mut draft = harness.snap.settings.clone();
+    draft.video.dir = crate::pages::cache_root().join("recordings");
+    let cx = Cx { ctl: &harness.ctl, snap: &harness.snap, toasts: &mut harness.toasts, entered: 0., visit: 1, windowed: true, gpu: None, top: 0., go: None };
+    let mut canvas = crate::overlay::Canvas::zoomed(840, 720, 1.);
+    let rgba = canvas.paint_ui(2., |ui| {
+        orbiters_ui::anim::set_live(ui.ctx(), false);
+        video_card(ui, &cx, 0, &ui.ctx().clone(), &mut draft, &mut harness.state);
+    });
+    assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] > 200));
+    let cache = crate::pages::cache_root();
+    std::fs::create_dir_all(&cache).unwrap();
+    image::save_buffer(cache.join("video-settings.png"), rgba, 840, 720, image::ColorType::Rgba8).unwrap();
+}
+
 impl Harness {
     /// Signed in, with every card's switches on that show more rows: the most Settings can draw here.
     fn new() -> Self {
@@ -181,7 +203,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true };
+const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.

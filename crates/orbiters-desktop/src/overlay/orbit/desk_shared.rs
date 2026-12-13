@@ -8,6 +8,53 @@ use egui::{Pos2, Vec2};
 use orbiters_i18n::mark;
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
+pub(super) const BADGE_SIZE: Vec2 = egui::vec2(264.0, 42.0);
+
+#[cfg(target_os = "macos")]
+pub(super) fn video_badge<'canvas>(canvas: &'canvas mut crate::overlay::Canvas, status: &crate::state::VideoRecStatus) -> &'canvas [u8] {
+    use crate::state::VideoRecState;
+    use egui::pos2;
+    use orbiters_ui::theme::{self, weight};
+    let secs = status.seconds as u32;
+    let label = match status.state {
+        VideoRecState::Starting => orbiters_i18n::tr("Starting…").to_string(),
+        VideoRecState::Stopping => orbiters_i18n::tr("Stopping…").to_string(),
+        VideoRecState::Recording => format!("{:02}:{:02}", secs / 60, secs % 60),
+        VideoRecState::Idle => String::new(),
+    };
+    let mic_tag = status.mic && matches!(status.state, VideoRecState::Starting | VideoRecState::Recording);
+    let stop_word = orbiters_i18n::tr_ctx("stop recording", "Stop").to_string();
+    let can_stop = matches!(status.state, VideoRecState::Starting | VideoRecState::Recording);
+    canvas.paint(0.0, |painter| {
+        let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), BADGE_SIZE).shrink(2.0);
+        let radius = rect.height() / 2.0;
+        painter.rect_filled(rect, radius, theme::mix(egui::Color32::from_rgba_unmultiplied(18, 20, 26, 236), theme::REC, 0.22));
+        painter.rect_stroke(rect, radius, egui::Stroke::new(1.5, theme::alpha(theme::REC, 0.85)), egui::StrokeKind::Inside);
+        let cy = rect.center().y;
+        painter.circle_filled(pos2(rect.left() + 18.0, cy), 5.5, theme::REC);
+        let text = if mic_tag { format!("{label} · {}", orbiters_i18n::tr("Mic on")) } else { label.clone() };
+        painter.text(
+            pos2(rect.left() + 32.0, cy),
+            egui::Align2::LEFT_CENTER,
+            text,
+            super::panels::look::font(13.5, weight::BOLD),
+            egui::Color32::WHITE,
+        );
+        if can_stop {
+            let chip = egui::Rect::from_min_max(pos2(rect.right() - 74.0, rect.top() + 5.0), pos2(rect.right() - 6.0, rect.bottom() - 5.0));
+            painter.rect_filled(chip, chip.height() / 2.0, theme::REC);
+            painter.text(
+                chip.center(),
+                egui::Align2::CENTER_CENTER,
+                stop_word.clone(),
+                super::panels::look::font(12.5, weight::BOLD),
+                egui::Color32::WHITE,
+            );
+        }
+    })
+}
+
 /// What the loop decides from VRChat's window and the keyboard's owner, each turn (REQUEST15 item 1): whether ours show at all, and whether VRChat has the keyboard.
 /// Before, ours went the moment another program had the keyboard (`in_front` = VRChat in front): now they stay as long as VRChat's window is on the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

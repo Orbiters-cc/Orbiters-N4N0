@@ -8,4 +8,5 @@ crates/orbiters-video/src/edit.rs
 crates/orbiters-video/src/encoder.rs
 crates/orbiters-video/src/player.rs
 crates/orbiters-video/src/probe.rs
+crates/orbiters-desktop/src/controller/video_rec/mac.rs
 

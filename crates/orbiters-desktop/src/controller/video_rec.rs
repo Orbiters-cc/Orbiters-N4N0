@@ -1,7 +1,7 @@
 //! Quick video recording controller (`orbiters-video`) and cached metadata/thumbnails for Photos & captures.
 
 use super::{Controller, Notice, NoticeKind, Shared, STREAM_OWNER_VIDEO};
-use crate::state::{VideoRecState, VideoRecStatus};
+use crate::state::{Snapshot, VideoRecState, VideoRecStatus};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
@@ -11,6 +11,51 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+mod mac;
+
+#[derive(Clone)]
+pub(super) struct VideoGame {
+    pid: u32,
+    owner: u32,
+    window: Option<isize>,
+    #[cfg(target_os = "macos")]
+    route: Option<u64>,
+    #[cfg(target_os = "macos")]
+    options: orbiters_video::capture::RecordingOptions,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl VideoGame {
+    fn find(_: &Controller, snap: &Snapshot, _: bool) -> Result<Self, &'static str> {
+        let pid = snap.vrchat.pid.ok_or(orbiters_i18n::mark("Start VRChat first to record a video."))?;
+        if snap.vrchat.runs.len() > 1 {
+            return Err(orbiters_i18n::mark("Video recording needs a single running VRChat game."));
+        }
+        Ok(Self { pid, owner: pid, window: None })
+    }
+
+    pub(super) fn current(&self, _: &Controller, snap: &Snapshot) -> bool {
+        snap.vrchat.pid == Some(self.pid) && snap.vrchat.runs.len() <= 1
+    }
+
+    fn record(self, ctl: Shared, config: orbiters_video::RecordConfig, control: Arc<orbiters_video::RecordingControl>, progress: impl FnMut(orbiters_video::RecordProgress<'_>)) -> anyhow::Result<orbiters_video::RecordResult> {
+        orbiters_video::record(config, control, progress, move || {
+            ctl.notify(NoticeKind::Warning, tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video."));
+        })
+    }
+}
+
+pub(super) fn camera_pid(snap: &Snapshot) -> Option<u32> {
+    if orbiters_core::here::HERE.video_recording { snap.vrchat.pid } else { snap.launcher.desktop_game.filter(|_| snap.launcher.camera) }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn local_camera(_: &Controller, _: &Snapshot) -> bool { true }
+
+#[cfg(target_os = "macos")]
+pub(super) use mac::local_camera;
 
 static INDEX_REV: AtomicU64 = AtomicU64::new(1);
 static INDEX_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -51,7 +96,7 @@ pub(super) struct ActiveVideo {
     control: Option<Arc<orbiters_video::RecordingControl>>,
     worker: Option<std::thread::JoinHandle<()>>,
     shutdown: bool,
-    pid: Option<u32>,
+    game: Option<VideoGame>,
     /// Last pre-start notice emitted (deduplicates repeated rapid presses within 3 s).
     last_refusal: Option<(String, Instant)>,
 }
@@ -63,7 +108,7 @@ impl Drop for VideoSessionGuard {
     fn drop(&mut self) {
         let mut active = self.0.video_rec.locked();
         active.control = None;
-        active.pid = None;
+        active.game = None;
         self.0.update(|s| s.video_rec = VideoRecStatus::default());
     }
 }
@@ -84,7 +129,7 @@ impl Drop for CameraStreamGuard {
 }
 
 fn cache_root() -> PathBuf {
-    orbiters_core::paths::cache_dir().join("videos")
+    crate::pages::cache_root().join("videos")
 }
 
 fn index_file() -> PathBuf {
@@ -782,12 +827,12 @@ pub fn folder_revision(dir: &Path) -> u64 {
 }
 
 pub(super) fn has_live_spout_camera(preferred: &str) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let senders = orbiters_spout::list_senders();
         orbiters_core::video::camera_sender(senders.iter().map(String::as_str), preferred).is_some()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = preferred;
         false
@@ -850,27 +895,27 @@ impl Controller {
 
     pub fn start_video_recording(self: &Shared, from_vr: bool, from_tools: bool) {
         let mut active = self.video_rec.locked();
-        if !orbiters_video::is_supported() || active.shutdown || active.control.is_some() {
+        if !orbiters_video::can_record() || active.shutdown || active.control.is_some() {
             return;
         }
         let snap = self.view();
-        let Some(pid) = snap.vrchat.pid else {
-            let msg = if from_vr { tr("Open VRChat's camera first to record a video.") } else { tr("Start VRChat first to record a video.") };
-            self.notify_video_start_issue(&mut active, NoticeKind::Info, msg);
-            return;
+        let game = match VideoGame::find(self, &snap, true) {
+            Ok(game) => game,
+            Err(reason) => {
+                let msg = if from_vr && snap.vrchat.pid.is_none() { tr("Open VRChat's camera first to record a video.") } else { tr(reason) };
+                self.notify_video_start_issue(&mut active, NoticeKind::Info, msg);
+                return;
+            }
         };
-        if snap.vrchat.runs.len() > 1 {
-            self.notify_video_start_issue(&mut active, NoticeKind::Info, tr("Video recording needs a single running VRChat game."));
-            return;
-        }
         // In VR the desktop's panels do not run (`overlay::orbit::wanted_on_desktop`), so nothing on the desktop can show a
         // recording's badge, and a recording nobody shows never starts: a press from the window is shown, and counted as
         // seen, in VR, by the camera's Video tile (with the camera closed: the notice to open it, as a press in VR gets).
-        let from_vr = from_vr || (snap.steamvr.running && !snap.n4n0.desktop_mode);
+        let from_vr = game.window.is_none() && (from_vr || (snap.steamvr.running && !snap.n4n0.desktop_mode));
         let now = orbiters_core::clock::now_ns();
         let desktop_panel_recent = snap.orbit.camera_panel_seen_ns.is_some_and(|seen| now.saturating_sub(seen) < 2_000_000_000);
-        let spout_live = has_live_spout_camera(&snap.settings.spout_sender);
-        let plan = plan_video_start(from_vr, snap.camera_open_said, spout_live, desktop_panel_recent);
+        let camera_only = game.window.is_some();
+        let spout_live = camera_only || has_live_spout_camera(&snap.settings.spout_sender);
+        let plan = plan_video_start(from_vr || camera_only, snap.camera_open_said, spout_live, desktop_panel_recent);
         let (target, window_mode) = match plan {
             VideoStartPlan::NeedCameraInVr => {
                 self.notify_video_start_issue(&mut active, NoticeKind::Info, tr("Open VRChat's camera first to record a video."));
@@ -885,11 +930,11 @@ impl Controller {
             mic: snap.settings.video.record_mic,
             guide: snap.settings.video.framing,
             window_mode,
-            desktop_badge: window_mode || (!from_vr && from_tools),
+            desktop_badge: camera_only || window_mode || (!from_vr && from_tools),
             state: VideoRecState::Starting,
             ..Default::default()
         };
-        self.launch_video(&mut active, &snap, pid, target, status);
+        self.launch_video(&mut active, &snap, game, target, status);
     }
 
     /// One press of "Record 1st person video" (Photos & captures, the overlay's record button): what the player sees, to a video,
@@ -902,25 +947,24 @@ impl Controller {
             return;
         }
         let mut active = self.video_rec.locked();
-        if !orbiters_video::is_supported() || active.shutdown || active.control.is_some() {
+        if !orbiters_video::can_record() || active.shutdown || active.control.is_some() {
             return;
         }
         let snap = self.view();
-        let Some(pid) = snap.vrchat.pid else {
-            self.notify_video_start_issue(&mut active, NoticeKind::Info, tr("Start VRChat first to record a video."));
-            return;
+        let game = match VideoGame::find(self, &snap, false) {
+            Ok(game) => game,
+            Err(reason) => {
+                self.notify_video_start_issue(&mut active, NoticeKind::Info, tr(reason));
+                return;
+            }
         };
-        if snap.vrchat.runs.len() > 1 {
-            self.notify_video_start_issue(&mut active, NoticeKind::Info, tr("Video recording needs a single running VRChat game."));
-            return;
-        }
         // In a headset the desktop's panels do not run: what shows the recording is the capsule in the headset, whichever side the
         // press came from (as for VRChat's camera's videos, `start_video_recording`).
-        let in_vr = from_vr || (snap.steamvr.running && !snap.n4n0.desktop_mode);
+        let in_vr = game.window.is_none() && (from_vr || (snap.steamvr.running && !snap.n4n0.desktop_mode));
         let with_menus = snap.settings.video.first_person_menus;
         let target = match plan_view(in_vr, with_menus) {
-            ViewPlan::GameWindow => orbiters_video::VideoTarget::DesktopWindow { hwnd: None },
-            ViewPlan::Screen => orbiters_video::VideoTarget::DesktopScreen { hwnd: None },
+            ViewPlan::GameWindow => orbiters_video::VideoTarget::DesktopWindow { hwnd: game.window },
+            ViewPlan::Screen => orbiters_video::VideoTarget::DesktopScreen { hwnd: game.window },
             ViewPlan::HeadsetEye => orbiters_video::VideoTarget::HeadsetEye,
         };
         let status = VideoRecStatus {
@@ -936,29 +980,32 @@ impl Controller {
             state: VideoRecState::Starting,
             ..Default::default()
         };
-        self.launch_video(&mut active, &snap, pid, target, status);
+        self.launch_video(&mut active, &snap, game, target, status);
     }
 
     /// Starts the recording worker for `target`, its state `status` (Starting): it records once what shows it says so.
-    fn launch_video(self: &Shared, active: &mut ActiveVideo, snap: &crate::state::Snapshot, pid: u32, target: orbiters_video::VideoTarget, status: VideoRecStatus) {
+    fn launch_video(self: &Shared, active: &mut ActiveVideo, snap: &Snapshot, game: VideoGame, target: orbiters_video::VideoTarget, status: VideoRecStatus) {
         // Note: do NOT clear `active.last_refusal` here (a retrying identical worker refusal within 3 s must stay deduplicated
         // until a recording actually starts or the refusal cause changes) and do NOT perform disk-space IO under `video_rec` mutex.
         let settings = snap.settings.video.clone();
+        #[cfg(not(target_os = "macos"))]
         let world = snap.vrchat.world.clone();
+        #[cfg(target_os = "macos")]
+        let world = self.mac_world();
         let taken = orbiters_core::visited::now();
         let session = status.session;
         let preferred_spout = snap.settings.spout_sender.clone();
         let config = orbiters_video::RecordConfig {
             world_name: world.world_name.clone().unwrap_or_default(),
             settings,
-            vrchat_pid: pid,
+            vrchat_pid: game.owner,
             spout_sender: preferred_spout.clone(),
             mic_id: Some(snap.settings.performance.mic_device.clone()).filter(|id| !id.is_empty()),
             target,
         };
         let control = Arc::new(orbiters_video::RecordingControl::default());
         active.control = Some(control.clone());
-        active.pid = Some(pid);
+        active.game = Some(game.clone());
         self.update(|s| s.video_rec = status);
         let ctl = self.clone();
         let worker = std::thread::Builder::new().name("video-record".into()).spawn(move || {
@@ -996,7 +1043,7 @@ impl Controller {
                 // switch VRChat's camera to Stream with Spout Stream on over OSC via the single shared camera stream
                 // owner, wait a bounded time for VRChat's Spout sender to appear, and restore exact prior settings on exit.
                 if target == orbiters_video::VideoTarget::SpoutCamera {
-                    let lease = ctl.acquire_video_stream(pid, &control, &preferred_spout);
+                    let lease = ctl.acquire_video_stream(&game, &control, &preferred_spout);
                     if lease.acquired {
                         stream_guard.active = true;
                         if lease.switched {
@@ -1037,14 +1084,13 @@ impl Controller {
                 if control.stopped() || !control.visible(orbiters_core::clock::now_ns()) {
                     return Ok(());
                 }
-                if ctl.view().vrchat.pid != Some(pid) || ctl.view().vrchat.runs.len() > 1 {
+                if !game.current(&ctl, &ctl.view()) {
                     return Err(anyhow::Error::new(orbiters_video::StartConditionError(
                         tr("Video recording needs a single running VRChat game.").into(),
                     )));
                 }
-                let audio_ctl = ctl.clone();
                 let mut cleared_refusal = false;
-                let result = orbiters_video::record(config, control.clone(), |p| {
+                let result = game.record(ctl.clone(), config, control.clone(), |p| {
                     if !cleared_refusal {
                         cleared_refusal = true;
                         ctl.video_rec.locked().last_refusal = None;
@@ -1058,8 +1104,6 @@ impl Controller {
                             s.video_rec.audio_system_fallback = p.audio_system_fallback;
                         }
                     });
-                }, move || {
-                    audio_ctl.notify(NoticeKind::Warning, tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video."));
                 })?;
                 // Restore VRChat's camera immediately after capture ends (before thumbnail extraction).
                 if stream_guard.active {
@@ -1121,6 +1165,7 @@ impl Controller {
             Ok(worker) => active.worker = Some(worker),
             Err(e) => {
                 active.control = None;
+                active.game = None;
                 self.update(|s| s.video_rec = VideoRecStatus::default());
                 self.notify(NoticeKind::Error, e.to_string());
             }
@@ -1132,7 +1177,7 @@ impl Controller {
         if let Some(control) = &active.control {
             let snap = self.view();
             if snap.video_rec.session == session {
-                if shown_ns == 0 || snap.vrchat.pid != active.pid || snap.vrchat.runs.len() > 1 {
+                if shown_ns == 0 || !active.game.as_ref().is_some_and(|game| game.current(self, &snap)) {
                     control.stop();
                     self.update(|s| s.video_rec.state = VideoRecState::Stopping);
                 } else {
@@ -1164,6 +1209,36 @@ impl Controller {
     }
 }
 
+#[cfg(all(test, any(windows, target_os = "macos")))]
+fn recv_osc(socket: &std::net::UdpSocket, for_time: Duration) -> Vec<(String, rosc::OscType)> {
+    let until = Instant::now() + for_time;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    while Instant::now() < until {
+        if let Ok(n) = socket.recv(&mut buf) {
+            if let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) {
+                out.push((m.addr, m.args[0].clone()));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+fn osc_controller() -> (Shared, std::net::UdpSocket) {
+    let vrchat = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    vrchat.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    let mut settings = orbiters_core::settings::Settings::default();
+    settings.osc.vrchat_port = vrchat.local_addr().unwrap().port();
+    let ctl = Controller::new(settings);
+    ctl.start_osc_with(false);
+    ctl.update(|s| {
+        s.vrchat.pid = Some(std::process::id());
+        s.camera_open_said = Some(true);
+    });
+    (ctl, vrchat)
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -1193,34 +1268,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
     use orbiters_core::osc::OscValue;
-
-    fn recv_osc(socket: &std::net::UdpSocket, for_time: Duration) -> Vec<(String, rosc::OscType)> {
-        let until = Instant::now() + for_time;
-        let mut out = Vec::new();
-        let mut buf = [0u8; 4096];
-        while Instant::now() < until {
-            if let Ok(n) = socket.recv(&mut buf) {
-                if let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) {
-                    out.push((m.addr, m.args[0].clone()));
-                }
-            }
-        }
-        out
-    }
-
-    fn osc_controller() -> (Shared, std::net::UdpSocket) {
-        let vrchat = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        vrchat.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-        let mut settings = orbiters_core::settings::Settings::default();
-        settings.osc.vrchat_port = vrchat.local_addr().unwrap().port();
-        let ctl = Controller::new(settings);
-        ctl.start_osc_with(false);
-        ctl.update(|s| {
-            s.vrchat.pid = Some(std::process::id());
-            s.camera_open_said = Some(true);
-        });
-        (ctl, vrchat)
-    }
 
     #[test]
     fn ipc_overlay_stop_and_shutdown_during_start_leave_no_worker_or_camera_loan() {

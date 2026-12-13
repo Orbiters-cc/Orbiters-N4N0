@@ -4569,6 +4569,8 @@ impl OrbitVr {
             }
         }
         let status = OrbitStatus {
+            #[cfg(target_os = "macos")]
+            recording_windows: None,
             note: (on != Some(true)).then(|| mark("SteamVR's \"Experimental overlay input overrides\" (Settings, Developer) is off: pointing at a panel still presses in VRChat too.").to_string()),
             needs: None,
             pointing: None,

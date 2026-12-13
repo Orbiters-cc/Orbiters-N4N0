@@ -100,6 +100,14 @@ fn follow(library: &Path, born: Option<SystemTime>) -> LogWatcher {
     log
 }
 
+fn camera_host(pid: u32) -> PathBuf {
+    #[cfg(not(test))]
+    let temp = orbiters_core::obelisk::user_tmp();
+    #[cfg(test)]
+    let temp = crate::pages::test_root();
+    orbiters_core::obelisk::host_folder(&temp, pid)
+}
+
 impl super::Controller {
     /// The person's own VRChat runs on this Mac, on an engine that gives its camera: with one from before nothing here is done, and everything is as it was.
     pub(crate) fn own_game(&self) -> bool {
@@ -119,7 +127,7 @@ impl super::Controller {
     /// Whose frames are read from now on, here and in the capture worker: the running game's, told at each change.
     pub(super) fn follow_camera_host(self: &Shared) {
         let game = self.own_pid();
-        let host = game.map(|pid| orbiters_core::obelisk::host_folder(&orbiters_core::obelisk::user_tmp(), pid)).filter(|h| h.is_dir());
+        let host = game.map(camera_host).filter(|h| h.is_dir());
         {
             let mut held = self.mac_game.host.locked();
             if *held == host {
@@ -129,6 +137,25 @@ impl super::Controller {
         }
         orbiters_spout::set_session(host.as_deref().map(orbiters_spout::Session::of));
         let _ = self.send_if_running(&WorkerCommand::Host { folder: host });
+    }
+
+    pub(super) fn camera_session(&self, pid: u32) -> Option<orbiters_spout::Session> {
+        let host = camera_host(pid);
+        let session = orbiters_spout::session()?;
+        (self.mac_game.host.locked().as_ref() == Some(&host) && session == orbiters_spout::Session::of(&host) && session.shared.is_dir()).then_some(session)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_camera_host(self: &Shared, pid: u32) -> std::path::PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        let shared = camera_host(pid).join("shared");
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&shared).unwrap();
+        self.update(|snap| {
+            snap.launcher.desktop_game = Some(pid);
+            snap.launcher.camera = true;
+        });
+        self.follow_camera_host();
+        shared
     }
 
     /// What a worker that just started is told first.

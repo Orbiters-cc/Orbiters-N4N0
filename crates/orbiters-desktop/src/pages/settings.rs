@@ -433,6 +433,7 @@ fn open_here(cx: &Cx) -> Open {
 /// [`open_here`] for a snapshot, and whether the window's GPU can be chosen (and is the integrated one).
 fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
     Open {
+        video_recording: snap.video_recording(),
         bridge: orbiters_core::here::HERE.bridge && snap.bridge.shown() && snap.bridge.part.installed(),
         bridge_absent: orbiters_core::here::HERE.bridge && snap.bridge.shown() && !snap.bridge.part.installed(),
         // b1203: the card always shows; when its form cannot be offered it says why in words (`vrchat_account_blocked`),
@@ -923,7 +924,7 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
         }
         Group::Capture => {
             apply |= place(&mut m, c, 1, mark("Capture"), |ui| capture_card(ui, cx, 1, base, draft, &mut state.texts));
-            if here.video_recording {
+            if snap.video_recording() {
                 apply |= place(&mut m, c, 2, mark("Video recording"), |ui| video_card(ui, cx, 2, &ctx, draft, state));
             }
             apply |= place(&mut m, c, 3, mark("VRChat and OSC"), |ui| osc_card(ui, cx, 3, draft));

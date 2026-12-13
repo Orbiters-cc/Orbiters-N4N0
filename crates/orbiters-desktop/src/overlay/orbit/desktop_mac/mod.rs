@@ -206,6 +206,7 @@ fn hung(held: u64, now: u64) -> bool {
 /// The windows of the parts, by zone, each kept while hidden as long as its size is the part's.
 #[derive(Default)]
 struct Windows {
+    badge: panel::VideoBadge,
     list: HashMap<Zone, PanelWindow>,
     scale: f64,
     /// Those showing, as they lie, bottom first.
@@ -234,6 +235,14 @@ impl Windows {
         self.order.iter().filter_map(|z| self.list.get(z)).filter(|w| w.shown()).collect()
     }
 
+    fn badge(&mut self, mtm: MainThreadMarker, panels: &mut Panels, snap: &Snapshot, game: &Game, layer: Layer) {
+        let above = self.order.last().and_then(|zone| self.list.get(zone)).map(PanelWindow::number);
+        self.badge.show(mtm, game, &snap.video_rec, layer, above);
+        if panels.video_last_shown.is_none_or(|(session, at)| session != snap.video_rec.session || at.elapsed() >= Duration::from_millis(350)) {
+            panels.video_badge_visibility(snap, self.badge.visible());
+        }
+    }
+
     /// New pictures, then every part where its spring has it, in their order, where `layer` says.
     fn show(&mut self, mtm: MainThreadMarker, panels: &mut Panels, snap: &Snapshot, game: &Game, layer: Layer, now: Instant) {
         if self.scale != game.scale {
@@ -254,14 +263,21 @@ impl Windows {
         });
         let showing: Vec<(Zone, [i32; 2], u8)> = panels.all().filter(|p| p.painted && p.shown).map(|p| desk_shared::spot(p, pos2(0.0, 0.0))).filter(|(z, _, _)| self.list.contains_key(z)).collect();
         // Never the whole of the game's window: macOS would stop showing it.
-        let rects: Vec<egui::Rect> = showing
+        let mut rects: Vec<egui::Rect> = showing
             .iter()
             .map(|(zone, spot, _)| {
                 let px = self.list[zone].px();
                 egui::Rect::from_min_size(pos2(spot[0] as f32, spot[1] as f32), vec2(px[0] as f32, px[1] as f32))
             })
             .collect();
-        let may = panel::uncovering(&rects, game.client());
+        let badge = panel::VideoBadge::rect(game, &snap.video_rec);
+        if let Some(rect) = badge {
+            rects.insert(0, rect);
+        }
+        let mut may = panel::uncovering(&rects, game.client());
+        if badge.is_some() {
+            may.remove(0);
+        }
         self.left_out = showing.iter().zip(&may).find(|(_, may)| !**may).map(|((zone, _, _), _)| *zone);
         let showing: Vec<(Zone, [i32; 2], u8)> = showing.into_iter().zip(may).filter(|(_, may)| *may).map(|(s, _)| s).collect();
         let mut came = false;
@@ -552,6 +568,12 @@ impl Desk {
         for _ in 0..256 {
             // SAFETY: AppKit's own run loop mode.
             let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&past), unsafe { NSDefaultRunLoopMode }, true) else { break };
+            if matches!(event.r#type(), NSEventType::LeftMouseDown | NSEventType::LeftMouseUp) && self.windows.badge.owns(event.windowNumber()) {
+                if event.r#type() == NSEventType::LeftMouseDown && self.windows.badge.stop_at(event.locationInWindow()) {
+                    self.backend.stop_video();
+                }
+                continue;
+            }
             match event.r#type() {
                 NSEventType::LeftMouseDown => out.push(Heard::Button(true)),
                 NSEventType::LeftMouseUp => out.push(Heard::Button(false)),
@@ -633,7 +655,12 @@ impl Desk {
         let failed = self.trouble.is_some_and(|t| now.duration_since(t) < TROUBLE_SAID);
         let note = needs.map(OrbitNeeds::words).or(failed.then_some(PICTURE_FAILED));
         let pointing = self.last.map(|_| if self.channel.state().is_some() { OrbitPointing::Free } else { OrbitPointing::LeftOption });
-        let status = OrbitStatus { note: note.map(str::to_string), needs, pointing, camera_panel_seen_ns: self.camera_seen_ns, ..OrbitStatus::default() };
+        let recording_windows = self.last.map(|game| crate::state::RecordingWindows {
+            game: game.window.id,
+            owner: std::process::id(),
+            panels: self.windows.shown().iter().filter_map(|window| u32::try_from(window.number()).ok()).collect(),
+        });
+        let status = OrbitStatus { recording_windows, note: note.map(str::to_string), needs, pointing, camera_panel_seen_ns: self.camera_seen_ns, ..OrbitStatus::default() };
         if self.said.as_ref() != Some(&status) {
             self.backend.orbit_status(status.clone());
             self.said = Some(status);
@@ -759,9 +786,11 @@ impl Desk {
                 Trouble::Failed(_) => self.trouble = Some(now),
             }
         }
-        self.say(now);
         let presence = Presence::of(found.is_some(), found.is_some(), false, front);
         let Some(game) = found.filter(|_| presence.show) else {
+            self.windows.badge.hide();
+            self.panels.video_badge_visibility(&snap, false);
+            self.say(now);
             // The parts of menus that closed are kept for a while; nothing else comes by to let them go.
             self.panels.let_go(now);
             self.looker.ask(None);
@@ -885,6 +914,7 @@ impl Desk {
         self.panels.serve_menu(&snap);
         self.panels.serve_assistant(&snap);
         self.panels.follow_note(&snap);
+        let layer = if front { Layer::Above(panel::level(&game, true)) } else { Layer::With(game.window.id) };
         if self.panels.is_empty() {
             self.pointing.turn(Turn::default());
             if holding {
@@ -893,6 +923,8 @@ impl Desk {
             self.mouse = false;
             self.follow_wheel(&game, seen, &keys, front, pointer, &moves, None, now);
             self.windows.hide_all();
+            self.windows.badge(self.mtm, &mut self.panels, &snap, &game, layer);
+            self.say(now);
             // What a 3D picture is doing, with no menu up to say it. (Its camera records its own stream, not this window.)
             let words = if front && snap.launcher.camera { self.panels.away_words(&snap) } else { None };
             self.pill.show(self.mtm, words, &game, panel::level(&game, true));
@@ -962,8 +994,9 @@ impl Desk {
         if !self.source.button() && (self.panels.all().any(|p| p.pressed.is_some()) || self.panels.button_holds_a_list()) {
             self.panels.release();
         }
-        let layer = if front { Layer::Above(panel::level(&game, true)) } else { Layer::With(game.window.id) };
         self.windows.show(self.mtm, &mut self.panels, &snap, &game, layer, now);
+        self.windows.badge(self.mtm, &mut self.panels, &snap, &game, layer);
+        self.say(now);
         if !self.source.button() {
             self.windows.catch_at((active && pushed.is_none()).then_some(at));
         }

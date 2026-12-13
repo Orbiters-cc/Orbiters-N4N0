@@ -5,7 +5,8 @@
 //! **No picture of ours ever covers the game's whole window.** macOS stops showing a window that another covers, and the engine then presents nothing: measured with a panel
 //! whose every pixel was opaque (2026-11-25), at once, whatever the panel says of itself. [`covered`] is asked before anything shows, and what would cover it is left out.
 
-use super::super::zones::Zone;
+use super::super::{desk_shared, zones::Zone};
+use crate::state::{VideoRecState, VideoRecStatus};
 use super::game::Game;
 use egui::{pos2, vec2, Pos2, Rect, Vec2};
 use objc2::rc::Retained;
@@ -530,6 +531,91 @@ impl Pill {
     }
 }
 
+#[derive(Default)]
+pub struct VideoBadge {
+    window: Option<PanelWindow>,
+    canvas: Option<crate::overlay::Canvas>,
+    scale: f64,
+    rendered: Option<(u64, VideoRecState, u64, bool)>,
+    layer: Option<(Layer, Option<isize>)>,
+}
+
+impl VideoBadge {
+    pub fn rect(game: &Game, status: &VideoRecStatus) -> Option<Rect> {
+        if !status.desktop_badge || status.state == VideoRecState::Idle {
+            return None;
+        }
+        let client = game.client();
+        let zoom = (client.y / 720.0).clamp(0.75, 1.4);
+        let size = (desk_shared::BADGE_SIZE * zoom).ceil();
+        let rect = Rect::from_min_size(pos2(((client.x - size.x) / 2.0).floor(), (14.0 * zoom).floor()), size);
+        Rect::from_min_size(Pos2::ZERO, client).contains_rect(rect).then_some(rect)
+    }
+
+    pub fn hide(&mut self) {
+        if let Some(window) = &mut self.window {
+            window.hide();
+        }
+        self.layer = None;
+    }
+
+    pub fn owns(&self, number: isize) -> bool {
+        self.window.as_ref().is_some_and(|window| window.shown && window.number() == number)
+    }
+
+    pub fn stop_at(&self, point: NSPoint) -> bool {
+        self.window.as_ref().is_some_and(|window| {
+            let size = window.panel.frame().size;
+            point.x >= size.width * 188.0 / 264.0 && point.x < size.width && (0.0..size.height).contains(&point.y)
+        })
+    }
+
+    pub fn show(&mut self, mtm: MainThreadMarker, game: &Game, status: &VideoRecStatus, layer: Layer, above: Option<isize>) {
+        let Some(rect) = Self::rect(game, status) else { return self.hide() };
+        let px = [rect.width() as u32, rect.height() as u32];
+        if self.scale != game.scale || self.window.as_ref().is_none_or(|window| window.px() != px) {
+            self.window = Some(PanelWindow::new(mtm, px, game.scale));
+            let zoom = (game.client().y / 720.0).clamp(0.75, 1.4);
+            self.canvas = Some(crate::overlay::Canvas::zoomed(px[0], px[1], zoom));
+            self.scale = game.scale;
+            self.rendered = None;
+        }
+        let (Some(window), Some(canvas)) = (&mut self.window, &mut self.canvas) else { return };
+        let key = (status.session, status.state, status.seconds, status.mic);
+        if self.rendered != Some(key) {
+            window.picture(desk_shared::video_badge(canvas, status), [0, 0, px[0], px[1]]);
+            self.rendered = Some(key);
+        }
+        let came = window.place(game, [rect.left() as i32, rect.top() as i32], 255, false);
+        window.catch_mouse(status.state != VideoRecState::Stopping);
+        if came || self.layer != Some((layer, above)) {
+            self.layer = Some((layer, above));
+            match layer {
+                Layer::Above(level) => {
+                    window.panel.setLevel(level + ARROW_RANK + 1);
+                    window.panel.orderFrontRegardless();
+                }
+                Layer::With(id) => {
+                    window.panel.setLevel(0);
+                    window.panel.orderWindow_relativeTo(NSWindowOrderingMode::Above, above.unwrap_or(id as isize));
+                }
+            }
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        let Some(window) = self.window.as_ref().filter(|window| window.shown && window.panel.isVisible() && !window.stale) else { return false };
+        let Some(list) = orbiters_core::mac_windows::on_screen() else { return false };
+        let Some(badge) = list.iter().find(|item| item.id as isize == window.number()) else { return false };
+        let middle = badge.y + badge.height / 2.0;
+        [0.25, 0.85].into_iter().all(|fraction| {
+            let point = badge.x + badge.width * fraction;
+            list.iter().find(|item| item.alpha != Some(0.0) && (item.x..item.x + item.width).contains(&point)
+                && (item.y..item.y + item.height).contains(&middle)).is_some_and(|item| item.id == badge.id)
+        })
+    }
+}
+
 /// How much of a rest on a tool has passed ([`super::gesture`]): a ring round the arrow that closes as it does.
 #[derive(Default)]
 pub struct RestRing {
@@ -603,6 +689,30 @@ pub fn part_at<'a>(parts: impl Iterator<Item = (&'a Zone, &'a PanelWindow)>, at:
 mod tests {
     use super::super::super::zones::{self, Around};
     use super::*;
+
+    #[test]
+    fn recording_badge_fits_the_game_without_a_menu() {
+        let mut game = Game {
+            window: orbiters_core::mac_windows::MacWindow {
+                id: 1, owner: 1, x: 0., y: 0., width: 1280., height: 720., layer: 0, on_screen: true, alpha: Some(1.),
+            },
+            scale: 1., title: 0.,
+        };
+        assert!(VideoBadge::rect(&game, &VideoRecStatus::default()).is_none());
+        let status = VideoRecStatus {
+            desktop_badge: true, state: VideoRecState::Recording, seconds: 42, mic: true, ..Default::default()
+        };
+        let rect = VideoBadge::rect(&game, &status).unwrap();
+        assert_eq!(rect.size(), desk_shared::BADGE_SIZE);
+        assert_eq!(rect.center().x, 640.);
+        game.window.width = 120.;
+        assert!(VideoBadge::rect(&game, &status).is_none());
+        let mut canvas = crate::overlay::Canvas::zoomed(264, 42, 1.);
+        let rgba = desk_shared::video_badge(&mut canvas, &status);
+        let cache = crate::pages::cache_root();
+        std::fs::create_dir_all(&cache).unwrap();
+        image::save_buffer(cache.join("badge.png"), rgba, 264, 42, image::ColorType::Rgba8).unwrap();
+    }
 
     /// The ring round the arrow closes from the top, clockwise.
     #[test]

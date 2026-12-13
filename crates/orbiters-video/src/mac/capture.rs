@@ -32,6 +32,7 @@ pub struct PanelWindow {
 
 #[derive(Clone, Default)]
 pub struct RecordingOptions {
+    pub camera_session: Option<orbiters_spout::Session>,
     pub panels: Arc<Mutex<Vec<PanelWindow>>>,
     pub game_audio_pid: Option<u32>,
     pub receiving_game_audio: Arc<AtomicBool>,
@@ -139,13 +140,13 @@ struct Camera {
 }
 
 impl Camera {
-    fn open(preferred: &str) -> Result<Self> {
+    fn open(preferred: &str, expected: Option<&orbiters_spout::Session>) -> Result<Self> {
         let unavailable = || {
             anyhow::Error::new(StartConditionError(
                 tr("Turn on OSC in VRChat, or set its camera to Stream with Spout Stream on, then press Video again.").into(),
             ))
         };
-        let session = orbiters_spout::session().ok_or_else(unavailable)?;
+        let session = orbiters_spout::session().filter(|current| expected.is_none_or(|wanted| wanted == current)).ok_or_else(unavailable)?;
         let names = orbiters_spout::list_senders();
         let name = camera_sender(names.iter().map(String::as_str), preferred).ok_or_else(unavailable)?.to_owned();
         let receiver = Receiver::new()?;
@@ -305,7 +306,7 @@ pub fn record_with_options(
     crate::check_disk_space(dir)?;
     let mut source = autoreleasepool(|_| -> Result<Source> {
         Ok(match config.target {
-            VideoTarget::SpoutCamera => Source::Camera(Camera::open(&config.spout_sender)?),
+            VideoTarget::SpoutCamera => Source::Camera(Camera::open(&config.spout_sender, options.camera_session.as_ref())?),
             VideoTarget::DesktopWindow { hwnd } | VideoTarget::DesktopScreen { hwnd } => {
                 let id = hwnd.and_then(|value| u32::try_from(value).ok()).ok_or_else(|| anyhow!("{}", tr("VRChat's window was not found.")))?;
                 let panels = matches!(config.target, VideoTarget::DesktopScreen { .. }).then(|| options.clone());

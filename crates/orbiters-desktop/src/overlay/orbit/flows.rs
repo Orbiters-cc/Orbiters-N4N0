@@ -3834,6 +3834,46 @@ fn every_page_has_its_sheet_s_corners() {
 }
 
 
+/// Review of nightly.64, R3: Best look's opening gives the sheets a new background every frame. Each frame cancelled the page the worker was painting
+/// and the one it had finished but not handed over: with a frame between every page finished and the turn that takes it (a worker slower than a
+/// frame), a page opened during an opening never came. Here an opening's frame comes between each page the worker finishes and its hand-over: the
+/// page is shown all the same, at once.
+#[test]
+fn a_page_opened_while_the_background_opens_is_shown_during_the_opening() {
+    let mut person = Person::new();
+    person.panels.stage.async_pages = true;
+    person.around = Some(Around::QuickMenu);
+    person.turns(4);
+    person.panels.open_sheet(Sheet::Settings, "Settings", &person.snap);
+    let mut shown_at = None;
+    for turn in 0..12 {
+        let (ready, finished) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        person.panels.stage.painter.gate_publish(Some((ready, wait)));
+        person.turn();
+        if person.panels.takeover.as_ref().is_some_and(|p| p.painted) {
+            shown_at = Some(turn);
+            person.panels.stage.painter.gate_publish(None);
+            break;
+        }
+        // Whatever the worker paints this turn: a page, once painted and before it is handed over, gets the opening's next frame first.
+        let start = Instant::now();
+        loop {
+            if finished.try_recv().is_ok() {
+                person.panels.paint_sheets_again();
+                go.send(()).unwrap();
+            }
+            if !person.panels.stage.painter.painting() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "the worker never finished its page");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        person.panels.stage.painter.gate_publish(None);
+    }
+    assert!(shown_at.is_some_and(|turn| turn <= 3), "the page came at turn {shown_at:?} of an opening's frames (none: never during the opening)");
+}
+
 #[test]
 fn worker_switches_publish_matching_page_header_and_hit_geometry() {
     let mut person = Person::new();

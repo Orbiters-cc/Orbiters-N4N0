@@ -512,7 +512,7 @@ pub(crate) mod stand_in {
     }
 
     fn picture(w: &mut PipeWriter, px: [u32; 2], grey: u8, at: At) -> std::io::Result<()> {
-        let still = Still { rgba: vec![grey; px[0] as usize * px[1] as usize * 4], px, ground: None };
+        let still = Still { rgba: [grey, grey, grey, 255].repeat(px[0] as usize * px[1] as usize), px, ground: None };
         write_picture(w, &still, at)
     }
 

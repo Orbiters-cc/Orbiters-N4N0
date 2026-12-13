@@ -42,8 +42,9 @@ pub(super) struct Pictures {
     /// The file dialog, open for an item: the item and the file picked (its worker hands that to the service).
     pick: Job<(String, Option<PathBuf>)>,
     picking: Option<String>,
-    /// Pictures sent to the service, by item: the file (shown once VRChat has it) and when it was sent.
-    sent: HashMap<String, (PathBuf, Instant)>,
+    /// Pictures sent to the service, by item: the file (shown once VRChat has it), when it was sent, and whether the
+    /// file is the studio's own render, deleted once nothing reads it any more (ST14).
+    sent: HashMap<String, (PathBuf, Instant, bool)>,
     /// The service's last outcome taken (its upload's serial); none before the first look.
     handled: Option<u64>,
     /// The new picture, read from the file picked once VRChat has it, for its thumbnail (with its sum, kept for the
@@ -70,14 +71,37 @@ pub(super) fn can_edit_avatar(is_signed_in: bool, owned: bool) -> bool {
     !is_signed_in || owned
 }
 
+/// A picture the studio hands to the service for VRChat ([`upload_file`]).
+pub(super) struct UploadSend {
+    pub(super) id: String,
+    pub(super) path: PathBuf,
+    /// The studio's number for it, found again in the service's upload (ST05).
+    pub(super) request: u64,
+    /// The file is the studio's own render made for this upload only (`Photoshoot/upload-*.png`), not a picture the
+    /// person chose or the project's copy: deleted once the upload ended and the card read it (ST14).
+    pub(super) generated: bool,
+}
+
 /// Hands a captured or picked picture file to the service for VRChat upload and tracks it so the card thumbnail
 /// refreshes and cache-busts the instant VRChat accepts it.
-pub(super) fn upload_file(cx: &Cx, state: &mut State, id: String, path: PathBuf) {
+pub(super) fn upload_file(cx: &Cx, state: &mut State, send: UploadSend) {
     if state.fixture {
         return;
     }
-    state.vrchat_pictures.sent.insert(id.clone(), (path.clone(), Instant::now()));
-    cx.ctl.vrchat_picture(Scope::of(cx.snap), id, path);
+    let UploadSend { id, path, request, generated } = send;
+    if let Some((before, _, was_generated)) = state.vrchat_pictures.sent.insert(id.clone(), (path.clone(), Instant::now(), generated)) {
+        if before != path {
+            forget_generated(&before, was_generated);
+        }
+    }
+    cx.ctl.vrchat_picture(Scope::of(cx.snap), id, path, request);
+}
+
+/// A render of the studio's made for one upload, once nothing reads it any more.
+fn forget_generated(path: &Path, generated: bool) {
+    if generated {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Once a frame while the panel shows: asks who uploaded the thumbnails drawn, follows the picture sent, and shows the
@@ -133,7 +157,7 @@ pub(super) fn poll(ctx: &egui::Context, cx: &Cx, state: &mut State) {
     if let Some((id, path)) = p.pick.take() {
         p.picking = None;
         if let Some(path) = path {
-            p.sent.insert(id, (path, Instant::now()));
+            p.sent.insert(id, (path, Instant::now(), false));
         }
     }
     let upload = cx.snap.vrchat_login.upload.as_ref();
@@ -144,15 +168,19 @@ pub(super) fn poll(ctx: &egui::Context, cx: &Cx, state: &mut State) {
         Some(h) => {
             if let Some(u) = ended.filter(|u| u.serial != h) {
                 p.handled = Some(u.serial);
-                if let Some((path, _)) = p.sent.remove(&u.id) {
-                    if u.outcome == Some(Ok(())) {
+                if let Some((path, _, generated)) = p.sent.remove(&u.id) {
+                    if u.outcome != Some(Ok(())) {
+                        forget_generated(&path, generated);
+                    } else {
                         let id = u.id.clone();
                         // Invalidate both queued results and disk writes from pre-upload requests.
                         *state.thumb_versions.locked().entry(id.clone()).or_default() += 1;
                         state.thumb_ids.insert(id.clone());
                         state.thumb_fresh.insert(id.clone());
                         p.shown = Job::spawn(ctx, move || {
-                            let image = picture(&path)?;
+                            let image = picture(&path);
+                            forget_generated(&path, generated);
+                            let image = image?;
                             let sum = super::thumb_cache::sum(&image);
                             super::thumb_cache::save(&id, sum, &image);
                             Some((id, image, sum))
@@ -163,7 +191,14 @@ pub(super) fn poll(ctx: &egui::Context, cx: &Cx, state: &mut State) {
         }
     }
     let running = upload.filter(|u| u.running()).map(|u| u.id.as_str());
-    p.sent.retain(|id, (_, at)| running == Some(id.as_str()) || at.elapsed() < SENT_GRACE);
+    p.sent.retain(|id, (path, at, generated)| {
+        let keep = running == Some(id.as_str()) || at.elapsed() < SENT_GRACE;
+        if !keep {
+            // Refused (a toast said why) or never started: nothing reads it.
+            forget_generated(path, *generated);
+        }
+        keep
+    });
     if !p.sent.is_empty() {
         ctx.request_repaint_after(Duration::from_millis(250));
     }
@@ -329,7 +364,7 @@ pub(super) fn change(ctx: &egui::Context, cx: &Cx, state: &mut State, a: &Avatar
     p.pick = Job::spawn(ctx, move || {
         let path = rfd::FileDialog::new().set_title(tr!("A new picture for {name} on VRChat", name = name)).add_filter(tr("Pictures"), &EXTENSIONS).pick_file();
         if let Some(path) = &path {
-            backend.vrchat_picture(scope, item.clone(), path.clone());
+            backend.vrchat_picture(scope, item.clone(), path.clone(), 0);
         }
         (item, path)
     });

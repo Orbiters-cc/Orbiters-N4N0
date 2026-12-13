@@ -1,0 +1,3 @@
+# Batch 1214, the thumbnail studio's saves (findings ST01-ST15): a save that took too long, a Save PNG target that changed.
+# Its texts live in pages/projects/photoshoot/mod.rs, gallery_card.rs and state.rs (the avatar pictures that did not load); kept here so that areas translated side by side never
+# edit the same file. Covers no file of its own.

@@ -1,0 +1,7 @@
+{
+  "The studio did not answer. Your changes are kept: try again.": "El estudio no respondió. Tus cambios se conservan: inténtalo de nuevo.",
+  "{path} changed while the ref sheet was rendering. It was left as it is.": "{path} cambió mientras se renderizaba la hoja de referencia. Se dejó como estaba.",
+  "Another project's update is under way. This one can start once it is done.": "Hay una actualización de otro proyecto en curso. Esta podrá empezar cuando termine.",
+  "{count} avatar picture could not load. Refresh to try again.": "{count} imagen de avatar no se pudo cargar. Actualiza para intentarlo de nuevo.",
+  "{count} avatar pictures could not load. Refresh to try again.": "{count} imágenes de avatar no se pudieron cargar. Actualiza para intentarlo de nuevo."
+}

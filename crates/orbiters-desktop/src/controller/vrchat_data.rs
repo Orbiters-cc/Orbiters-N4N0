@@ -474,6 +474,7 @@ impl Controller {
                         files.dedup();
                         let locks: Vec<_> = files.iter().map(|file| picture_lock(file)).collect();
                         let _ours: Vec<_> = locks.iter().map(|lock| lock.locked()).collect();
+                        let asked = missing.clone();
                         match orbiters_projects::network::thumbnails(server, missing) {
                             Ok(paths) => {
                                 for (id, t) in paths {
@@ -482,7 +483,8 @@ impl Controller {
                                     }
                                 }
                             }
-                            Err(e) => errors.push(e.to_string()),
+                            // Each picture it was for, so that the page counts them and asks for each again.
+                            Err(e) => errors.extend(asked.iter().map(|id| format!("{id}: {e:#}"))),
                         }
                     }
                     Response::Avatars { pictures, errors, authors }
@@ -796,7 +798,7 @@ pub fn public_instance(instance: &str) -> bool {
 }
 
 /// The largest picture file a page may pick.
-const PICTURE_FILE_LIMIT: u64 = 50 * 1024 * 1024;
+pub(crate) const PICTURE_FILE_LIMIT: u64 = 50 * 1024 * 1024;
 /// VRChat's picture size for avatars and worlds (its SDK's camera takes them at 1200 × 900).
 pub const PICTURE_SIZE: (u32, u32) = (1200, 900);
 /// The shortest side a picked picture may have.
@@ -806,7 +808,7 @@ impl Controller {
     /// Changes the picture of `id`, an avatar or a world of the signed-in VRChat account, to the picture file at `path`.
     /// Answers at once: the file is read, checked and made VRChat's size, then uploaded, on a thread of its own; its
     /// step and outcome are in [`Snapshot::vrchat_login`]'s `upload`, the outcome a notice too. One picture at a time.
-    pub fn vrchat_picture(self: &Shared, scope: Scope, id: String, path: PathBuf) {
+    pub fn vrchat_picture(self: &Shared, scope: Scope, id: String, path: PathBuf, request: u64) {
         use super::vrchat_login::PictureUpload;
         // Never repeats, even after an account change empties the snapshot's record: a page takes each outcome once.
         static SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -826,7 +828,7 @@ impl Controller {
             } else if login.upload.as_ref().is_some_and(PictureUpload::running) {
                 refused = Some(tr("A picture is already uploading to VRChat. Try again once it is done."));
             } else {
-                login.upload = Some(PictureUpload { serial, id: id.clone(), step: Some(Step::Checking), outcome: None });
+                login.upload = Some(PictureUpload { serial, id: id.clone(), request, step: Some(Step::Checking), outcome: None });
             }
         });
         if let Some(message) = refused {
@@ -1263,18 +1265,18 @@ mod tests {
     #[test]
     fn pictures_need_a_vrchat_session_and_go_one_at_a_time() {
         let c = Controller::new(orbiters_core::settings::Settings::default());
-        c.vrchat_picture(Scope::of(&c.view()), "avtr_a".into(), "picture.png".into());
+        c.vrchat_picture(Scope::of(&c.view()), "avtr_a".into(), "picture.png".into(), 0);
         assert!(c.view().vrchat_login.upload.is_none());
         assert!(c.take_notices().iter().any(|n| format!("{n:?}").contains("Sign in to VRChat")));
         c.test_vrchat(vec![]);
         c.update(|s| {
             s.vrchat_login.upload =
-                Some(super::super::vrchat_login::PictureUpload { serial: 0, id: "avtr_b".into(), step: Some(Step::Uploading), outcome: None });
+                Some(super::super::vrchat_login::PictureUpload { serial: 0, id: "avtr_b".into(), step: Some(Step::Uploading), outcome: None, ..Default::default() });
         });
-        c.vrchat_picture(Scope::of(&c.view()), "avtr_a".into(), "picture.png".into());
+        c.vrchat_picture(Scope::of(&c.view()), "avtr_a".into(), "picture.png".into(), 0);
         assert_eq!(c.view().vrchat_login.upload.as_ref().unwrap().id, "avtr_b");
         assert!(c.take_notices().iter().any(|n| format!("{n:?}").contains("already uploading")));
-        c.vrchat_picture(Scope::of(&c.view()), "usr_test".into(), "picture.png".into());
+        c.vrchat_picture(Scope::of(&c.view()), "usr_test".into(), "picture.png".into(), 0);
         assert!(c.take_notices().iter().any(|n| format!("{n:?}").contains("Only avatars")));
     }
     #[test]

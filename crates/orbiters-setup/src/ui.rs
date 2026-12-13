@@ -513,7 +513,7 @@ impl Setup {
         let (title, verb, note, warn) = self.action();
         let (visit, since) = (self.visit, self.page_since);
         let sub = note.unwrap_or_else(|| tr("N4N0 and its menu for VRChat: fast walk, YouTube, calls, 3D pictures, music and the light.").into());
-        block(ui, visit, since, 0, r, |ui| heading(ui, title, Some(&sub), if warn { theme::WARN } else { theme::fg_3() }));
+        let head = block(ui, visit, since, 0, r, |ui| heading(ui, title, Some(&sub), if warn { theme::WARN } else { theme::fg_3() }));
 
         let locked = self.existing.is_some();
         let dir_full = self.dir.display().to_string();
@@ -532,7 +532,7 @@ impl Setup {
             }
         }
         let (channel, touched) = (&mut self.channel, &mut self.channel_touched);
-        let card_area = Rect::from_min_max(pos2(r.left(), r.top() + 92.0), r.max);
+        let card_area = Rect::from_min_max(pos2(r.left(), under(r, 92.0, head)), r.max);
         let mut card_bottom = card_area.top();
         block(ui, visit, since, 1, card_area, |ui| {
             card(ui, |ui| {
@@ -615,8 +615,8 @@ impl Setup {
 
     fn licence(&mut self, ui: &mut Ui, r: Rect, now: f64) {
         let (visit, since) = (self.visit, self.page_since);
-        block(ui, visit, since, 0, r, |ui| heading(ui, tr("Licence"), Some(tr("Free to use, under these terms.")), theme::fg_3()));
-        let body = Rect::from_min_max(pos2(r.left(), r.top() + 84.0), pos2(r.right(), r.bottom() - 60.0));
+        let head = block(ui, visit, since, 0, r, |ui| heading(ui, tr("Licence"), Some(tr("Free to use, under these terms.")), theme::fg_3()));
+        let body = Rect::from_min_max(pos2(r.left(), under(r, 84.0, head)), pos2(r.right(), r.bottom() - 60.0));
         block(ui, visit, since, 1, body, |ui| {
             egui::ScrollArea::vertical().id_salt("licence").auto_shrink([false, false]).max_height(body.height()).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -652,8 +652,9 @@ impl Setup {
             ),
             _ => (tr("Installing Orbiters - N4N0").into(), tr!("Version {version}, in {folder}.", version = self.version(), folder = self.dir.display())),
         };
-        block(ui, visit, since, 0, r, |ui| heading(ui, &title, Some(&sub), theme::fg_3()));
-        let area = Rect::from_min_max(pos2(r.left(), r.top() + 104.0), r.max);
+        let head = block(ui, visit, since, 0, r, |ui| heading(ui, &title, Some(&sub), theme::fg_3()));
+        let area = Rect::from_min_max(pos2(r.left(), under(r, 104.0, head)), r.max);
+        let below = area.top() + 72.0;
         block(ui, visit, since, 1, area, |ui| {
             let w = ui.available_width();
             let (row, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
@@ -671,7 +672,7 @@ impl Setup {
             bar(ui, Id::unique(("setup-bar", visit)), status.fraction);
         });
         if status.stuck {
-            let area = Rect::from_min_max(pos2(r.left(), r.top() + 176.0), r.max);
+            let area = Rect::from_min_max(pos2(r.left(), below), r.max);
             let can_cancel = !matches!(self.job, Some(Job::Update(_)));
             let mut force = false;
             let mut cancel = false;
@@ -711,7 +712,7 @@ impl Setup {
         // SteamVR or VRChat runs: the uninstall waits for them to close, never pulling a driver or an overlay out of a live
         // session; the person may go on at once.
         if !status.waiting.is_empty() && !status.stuck {
-            let area = Rect::from_min_max(pos2(r.left(), r.top() + 176.0), r.max);
+            let area = Rect::from_min_max(pos2(r.left(), below), r.max);
             let title = match status.waiting.as_slice() {
                 [one] => tr!("Waiting for {name} to close", name = one),
                 _ => tr("Waiting for SteamVR and VRChat to close").to_string(),
@@ -777,12 +778,12 @@ impl Setup {
         };
         block(ui, visit, since, 0, r, |ui| badge(ui, icons::CHECK, theme::accent()));
         let text = Rect::from_min_max(pos2(r.left(), r.top() + 84.0), r.max);
-        block(ui, visit, since, 1, text, |ui| heading(ui, &title, Some(&sub), theme::fg_3()));
+        let head = block(ui, visit, since, 1, text, |ui| heading(ui, &title, Some(&sub), theme::fg_3()));
         if updating && self.args.relaunch {
             return;
         }
         let launch = &mut self.launch;
-        let card_area = Rect::from_min_max(pos2(r.left(), r.top() + 168.0), r.max);
+        let card_area = Rect::from_min_max(pos2(r.left(), under(r, 168.0, head)), r.max);
         block(ui, visit, since, 2, card_area, |ui| {
             card(ui, |ui| {
                 widgets::field(ui, tr("Open Orbiters - N4N0 now"), None, 48.0, |ui| {
@@ -893,8 +894,8 @@ impl Setup {
             None => tr("It is not installed any more, and some of it is still on this Windows account.").to_string(),
         };
         let title = if self.leftovers_only { tr("Remove what is left of Orbiters - N4N0?") } else { tr("Uninstall Orbiters - N4N0?") };
-        block(ui, visit, since, 0, r, |ui| heading(ui, title, Some(&sub), theme::fg_3()));
-        let body = Rect::from_min_max(pos2(r.left(), r.top() + 84.0), pos2(r.right(), r.bottom() - 56.0));
+        let head = block(ui, visit, since, 0, r, |ui| heading(ui, title, Some(&sub), theme::fg_3()));
+        let body = Rect::from_min_max(pos2(r.left(), under(r, 84.0, head)), pos2(r.right(), r.bottom() - 56.0));
         let measured = self.measured.clone();
         let size = |part: Part| match &measured {
             Some(m) => format::bytes(m.size(part) as f64),
@@ -1028,7 +1029,7 @@ impl Setup {
         } else {
             (tr("Orbiters - N4N0 is uninstalled, with a few things left"), tr("They were in use. Run the uninstall again once nothing uses them, from Windows' installed apps or by starting it again."))
         };
-        block(ui, visit, since, 0, r, |ui| {
+        let head = block(ui, visit, since, 0, r, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let (row, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
@@ -1039,7 +1040,7 @@ impl Setup {
             ui.add_space(10.0);
             heading(ui, title, Some(sub), theme::fg_3());
         });
-        let body = Rect::from_min_max(pos2(r.left(), r.top() + 136.0), pos2(r.right(), r.bottom() - 56.0));
+        let body = Rect::from_min_max(pos2(r.left(), under(r, 136.0, head)), pos2(r.right(), r.bottom() - 56.0));
         let mut open = None;
         block(ui, visit, since, 1, body, |ui| {
             egui::ScrollArea::vertical().id_salt("uninstall-summary").auto_shrink([false, false]).max_height(body.height()).show(ui, |ui| {
@@ -1244,13 +1245,20 @@ impl Setup {
     }
 }
 
-/// A part of the page that enters after the ones before it (`index`), laid out top-down in `rect`.
-fn block(ui: &mut Ui, visit: u64, since: f64, index: usize, rect: Rect, add: impl FnOnce(&mut Ui)) {
+/// A part of the page that enters after the ones before it (`index`), laid out top-down in `rect`. Where it ends once it has
+/// entered: what comes under a heading starts there, whatever lines the heading takes in a language and a font.
+fn block(ui: &mut Ui, visit: u64, since: f64, index: usize, rect: Rect, add: impl FnOnce(&mut Ui)) -> f32 {
     let (alpha, dy) = widgets::entrance(ui, Id::unique(("setup-enter", visit, index)), since, index);
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect.translate(vec2(0.0, dy))).layout(Layout::top_down(Align::Min)).id_salt(("setup-block", index)));
     child.multiply_opacity(alpha);
     child.spacing_mut().item_spacing = vec2(0.0, 0.0);
     add(&mut child);
+    child.min_rect().bottom() - dy
+}
+
+/// The top of what comes under a heading ending at `head`: `least` from the page's top, or lower when the heading takes more lines.
+fn under(r: Rect, least: f32, head: f32) -> f32 {
+    (r.top() + least).max(head + 14.0)
 }
 
 /// The buttons along the bottom of the page: `add` places them in the row it gets.
@@ -1368,7 +1376,15 @@ fn paragraph_styled(ui: &mut Ui, txt: Txt) {
 /// [`short_path`] as long as it fits on one line `width` wide in a field's description.
 fn fit_path(ui: &Ui, path: &str, width: f32) -> String {
     let fits = |text: &str| ui.painter().layout_job(Txt::new(text, 12.0).color(theme::fg_3()).job(f32::INFINITY)).size().x <= width;
-    (16..=64).rev().map(|max| short_path(path, max)).find(|t| fits(t)).unwrap_or_else(|| short_path(path, 16))
+    shortenings(path).find(|t| fits(t)).unwrap_or_else(|| short_path(path, 16))
+}
+
+/// `path` as it is, then shorter and shorter: whole folders left out in the middle first (its start and the install's own
+/// folder stay), then letters ([`short_path`]).
+fn shortenings(path: &str) -> impl Iterator<Item = String> + '_ {
+    let parts: Vec<&str> = path.split('\\').collect();
+    let by_folders: Vec<String> = (1..parts.len().saturating_sub(3)).rev().map(|k| format!("{}\\…\\{}", parts[..3].join("\\"), parts[parts.len() - k..].join("\\"))).collect();
+    std::iter::once(path.to_string()).chain(by_folders).chain((16..=64).rev().map(move |max| short_path(path, max)))
 }
 
 fn short_path(path: &str, max: usize) -> String {
@@ -1685,6 +1701,16 @@ mod tests {
         let short = short_path(&long_name, 64);
         assert_eq!(short.chars().count(), 63);
         assert!(short.starts_with(r"D:\x") && short.contains('…'));
+    }
+
+    #[test]
+    fn a_folder_is_shortened_by_whole_folders_before_letters() {
+        let default = r"C:\Users\Enzo\AppData\Local\Programs\Orbiters - N4N0";
+        let mut all = shortenings(default);
+        assert_eq!(all.next().as_deref(), Some(default));
+        let next: Vec<String> = all.take(3).collect();
+        assert_eq!(next, [r"C:\Users\Enzo\…\Local\Programs\Orbiters - N4N0", r"C:\Users\Enzo\…\Programs\Orbiters - N4N0", r"C:\Users\Enzo\…\Orbiters - N4N0"]);
+        assert_eq!(shortenings(r"D:\Orbiters").nth(1), Some(r"D:\Orbiters".to_string()), "nothing to leave out: letters next");
     }
 
     #[test]

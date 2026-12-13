@@ -450,7 +450,12 @@ pub enum ToService {
     /// VRChat's pictures moved (batch 1201 C round 4).
     MovePictures {
         destination: PathBuf,
+        /// VRChat's folder as the surface showed it (review C3): nothing moves when it is another one now.
+        #[serde(default)]
+        shown: Option<PathBuf>,
     },
+    /// VRChat's picture folder looked at in the background: a surface opened Move.
+    LookPictures,
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (batch 1201 C).
     QuitEverything,
     /// Cancels the quit under way while it can be.
@@ -1696,6 +1701,7 @@ pub(crate) mod tests {
         o.test_afk = true;
         o.bot = Some(false);
         o.bot_keeps_menu = true;
+        o.player = true;
         o.test_pictures = true;
         o.desktop_mode = true;
         o.menu_request = 4;
@@ -1759,7 +1765,7 @@ pub(crate) mod tests {
         s.quick_clean = crate::parts::quick_clean::Status { state: crate::parts::quick_clean::State::Measured, cache_plan: 2, rows: vec![crate::parts::quick_clean::Row { id: "recordings".into(), bytes: 9, ..Default::default() }], ..Default::default() };
         s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), watched: true, ..Default::default() };
         s.vrchat_link = crate::parts::vrchat_link::Status { read: true, open: true, max: 5, ..Default::default() };
-        s.picture_move = crate::parts::move_pictures::Status { state: crate::parts::move_pictures::State::Over, done: 3, total: 3, said: Some("3 pictures moved.".into()), unfinished: false };
+        s.picture_move = crate::parts::move_pictures::Status { state: crate::parts::move_pictures::State::Over, done: 3, total: 3, said: Some("3 pictures moved.".into()), unfinished: false, ..Default::default() };
         // Social (batch 1201 D): a conversation with one boop.
         s.social.set(crate::controller::social::Status { account: Some("usr_me".into()), recent: vec![("usr_x".into(), 5)], ..Default::default() });
         // Quick MP4 video recording (batch 1210): active recording status.

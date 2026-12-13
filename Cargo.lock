@@ -5947,10 +5947,13 @@ name = "orbiters-video"
 version = "0.3.12"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
  "cc",
  "crossbeam-channel",
  "libc",
  "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
  "orbiters-audio",
  "orbiters-core",
  "orbiters-i18n",
@@ -5958,6 +5961,7 @@ dependencies = [
  "orbiters-spout",
  "serde",
  "serde_json",
+ "tempfile",
  "windows 0.62.2",
 ]
 

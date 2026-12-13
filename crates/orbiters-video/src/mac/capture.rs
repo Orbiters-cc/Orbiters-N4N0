@@ -1,5 +1,5 @@
 #[cfg(test)]
-#[path = "tests.rs"]
+#[path = "capture_tests.rs"]
 mod tests;
 #[path = "window.rs"]
 mod window;

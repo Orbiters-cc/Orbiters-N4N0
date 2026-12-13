@@ -1,372 +1,424 @@
 use super::*;
-use orbiters_core::video::{CropRect, FramingGuide, VideoFps, VideoResolution};
-use serde_json::Value;
-use std::io::{BufRead, BufReader, Write};
-use std::process::Command;
-use std::process::Stdio;
+use crate::edit::{export_edited_video, is_edit_cancelled};
+use crate::player::{AudioSink, MediaBackend, VideoPlayer};
+use crate::probe::{probe_mp4_header, Reader};
+use crate::{extract_thumbnail, probe_mp4};
+use objc2_core_foundation::CGAffineTransform;
+use std::fs;
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
-struct Temp(PathBuf);
+extern "C" {
+    static AVFileTypeQuickTimeMovie: &'static NSString;
+}
 
-impl Temp {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("ov-{}-{}", std::process::id(), now_ns()));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn tone(path: &Path) -> TrackReader {
+    let bytes = 2 * RATE * 2;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((bytes + 36).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend(RATE.to_le_bytes());
+    wav.extend((RATE * 2).to_le_bytes());
+    wav.extend(b"\x02\0\x10\0data");
+    wav.extend(bytes.to_le_bytes());
+    for frame in 0..2 * RATE {
+        let value = if (RATE..RATE + RATE / 10).contains(&frame) { (24000.0 * (frame as f64 * std::f64::consts::TAU / 48.0).sin()) as i16 } else { 0 };
+        wav.extend(value.to_le_bytes());
     }
-
-    fn helper(&self, name: &str) -> PathBuf {
-        let path = self.0.join(name);
-        let status = Command::new("xcrun")
-            .args([
-                "clang",
-                "-fobjc-arc",
-                "-Wno-deprecated-declarations",
-                "-framework",
-                "AppKit",
-                "-framework",
-                "AVFoundation",
-                "-framework",
-                "CoreMedia",
-                "-framework",
-                "CoreVideo",
-            ])
-            .arg(format!("src/mac/proof/{name}.m"))
-            .arg("-o")
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        path
-    }
-
-    fn read(&self, path: &Path) -> Value {
-        let output = Command::new(self.helper("read")).arg(path).output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let data = serde_json::from_slice(&output.stdout).unwrap();
-        eprintln!("{data}");
-        data
+    fs::write(path, wav).unwrap();
+    unsafe {
+        let asset: Object = msg_send![class!(AVURLAsset), URLAssetWithURL: &*url(path).unwrap(), options: null::<Settings>()];
+        let tracks: Object = msg_send![&asset, tracksWithMediaType: AVMediaTypeAudio];
+        let track: Object = msg_send![&tracks, firstObject];
+        TrackReader::new(&asset, &track, &audio_settings(), None).unwrap()
     }
 }
 
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+fn wait(predicate: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !predicate() {
+        assert!(started.elapsed() < TIMEOUT);
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
-fn settings(dir: &Path, fps: VideoFps) -> VideoSettings {
-    VideoSettings { dir: dir.into(), fps, resolution: VideoResolution::Source, framing: FramingGuide::Ratio1x1, crop_to_guide: true, ..Default::default() }
-}
-
-fn synthetic(path: &Path, count: u64) -> Result<Recording> {
-    let settings = settings(path.parent().unwrap(), VideoFps::Fps30);
-    let mut pixels = vec![0u8; 648 * 361 * 4];
-    fn picture(at: u64, pixels: &[u8]) -> Picture<'_> {
-        Picture { at, width: 641, height: 361, stride: 648 * 4, bgra: true, pixels }
-    }
-    let mut movie = Recording::start(&settings, path.into(), &picture(0, &[]), true, || 0)?;
-    let mut chunk = 0;
-    for index in 0..count {
-        let at = (index * 1_000_000_000).div_ceil(30);
-        for row in pixels.chunks_exact_mut(648 * 4) {
-            let color = if index < 15 { [0, 0, 240, 255] } else { [0, 240, 0, 255] };
-            for pixel in row[140 * 4..500 * 4].chunks_exact_mut(4) {
-                pixel.copy_from_slice(&color);
+fn fixture(path: &Path, fragmented: bool, rotated: bool, audio: bool) {
+    autoreleasepool(|_| {
+        let file_type = unsafe {
+            if rotated {
+                AVFileTypeQuickTimeMovie
+            } else {
+                AVFileTypeMPEG4
             }
-            let stripe = 145 + index as usize % 150;
-            row[stripe * 4..stripe * 4 + 4].copy_from_slice(&[240, 0, 0, 255]);
+        };
+        let writer = Writer::new(path, file_type, 320, 192, 2_000_000, 10, audio).unwrap();
+        if fragmented {
+            unsafe {
+                let () = msg_send![&writer.writer, setMovieFragmentInterval: Time::new(1,2)];
+            }
         }
-        movie.step(&settings, at, Some(picture(at, &pixels)))?;
-        while chunk * 20_000_000 + 30_000_000 <= at || (index + 1 == count && chunk * 20_000_000 < at + 40_000_000) {
-            let samples: Vec<_> = (0..960).map(|pos| if chunk < 25 { 0. } else { (pos as f32 * std::f32::consts::TAU / 48.).sin() * 0.25 }).collect();
-            let at_ns = chunk * 20_000_000;
-            let stereo = samples.iter().flat_map(|sample| [*sample, *sample]).collect();
-            movie.mixer.push(&AudioPacket { at_ns, frames: 960, channels: 1, samples }, 1.);
-            movie.mixer.push(&AudioPacket { at_ns, frames: 960, channels: 2, samples: stereo }, 1.);
-            chunk += 1;
+        if rotated {
+            let transform = CGAffineTransform { a: 0., b: 1., c: -1., d: 0., tx: 192., ty: 0. };
+            unsafe {
+                let () = msg_send![&writer.video, setTransform: transform];
+            }
         }
-        movie.drain(at, 60_000_000)?;
-    }
-    Ok(movie)
-}
-
-#[test]
-fn hardware_crop_clock_and_no_replace() -> Result<()> {
-    assert!(crate::can_record());
-    let dir = Temp::new();
-    let partial = dir.0.join(".orbiters-recording-test.mp4");
-    let mut movie = synthetic(&partial, 90)?;
-    movie.finish(3_000_000_000)?;
-    let stats = movie.writer.finalize()?;
-    assert!(stats.hardware_encoder && stats.fragmented);
-    assert_eq!((stats.video_frames, stats.audio_samples), (90, 144000));
-    let collision = dir.0.join("movie.mp4");
-    std::fs::write(&collision, b"mine")?;
-    assert!(synthetic(&collision, 1).is_err());
-    let published = publish(&partial, "movie")?;
-    assert_eq!(std::fs::read(collision)?, b"mine");
-    assert_eq!(published, dir.0.join("movie (2).mp4"));
-    let data = dir.read(&published);
-    assert_eq!(data["h264"], true);
-    assert_eq!(data["aac"], true);
-    assert_eq!(data["width"], 360);
-    assert_eq!(data["height"], 360);
-    assert_eq!(data["frames"], 90);
-    assert!((data["fps"].as_f64().unwrap() - 30.).abs() < 0.1);
-    assert!((data["duration"].as_f64().unwrap() - 3.).abs() < 0.025);
-    assert!((data["videoEnd"].as_f64().unwrap() - data["audioEnd"].as_f64().unwrap()).abs() < 0.025);
-    assert!((data["tone"].as_f64().unwrap() - 0.5).abs() < 0.025);
-    assert!((data["tone"].as_f64().unwrap() - data["green"].as_f64().unwrap()).abs() < 0.025);
-    assert!(data["edge"][0].as_u64().unwrap() > 200 && data["final"][1].as_u64().unwrap() > 200);
-    Ok(())
-}
-
-#[test]
-fn drop_flushes_rgba_after_rejected_short_input() -> Result<()> {
-    let dir = Temp::new();
-    let path = dir.0.join("sub/movie.mp4");
-    let mut writer = AvEncoder::open(EncoderConfig {
-        path: path.clone(),
-        out_width: 321,
-        out_height: 241,
-        fps: 30,
-        bitrate_bps: 1_500_000,
-        with_audio: false,
-        fragmented: true,
-    })?;
-    let crop = CropRect { x: 0, y: 0, width: 320, height: 240 };
-    let pixels = [255, 0, 0, 255].repeat(320 * 240);
-    assert!(writer.write_rgba_frame(&pixels[..pixels.len() - 1], 320, 240, 1280, false, crop, 0, 333333).is_err());
-    writer.write_black_frame(0, 333333)?;
-    writer.write_rgba_frame(&pixels, 320, 240, 1280, false, crop, 333333, 333333)?;
-    drop(writer);
-    let data = dir.read(&path);
-    assert_eq!(data["frames"], 2);
-    assert_eq!(data["width"], 320);
-    assert_eq!(data["height"], 240);
-    assert!(data["first"][0].as_u64().unwrap() < 15 && data["final"][0].as_u64().unwrap() > 200);
-    assert!(crate::is_start_condition_error(&crate::check_disk_space_at(&dir.0, u64::MAX).unwrap_err()));
-    Ok(())
-}
-
-#[test]
-#[ignore = "isolated throughput and memory measurement, allocates a 127 MiB input"]
-fn measure_hardware_writer() -> Result<()> {
-    fn resources() -> (f64, i64) {
-        let mut usage = std::mem::MaybeUninit::uninit();
-        assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) }, 0);
-        let usage = unsafe { usage.assume_init() };
-        let seconds = |value: libc::timeval| value.tv_sec as f64 + value.tv_usec as f64 * 1e-6;
-        (seconds(usage.ru_utime) + seconds(usage.ru_stime), usage.ru_maxrss / 1048576)
-    }
-    let dir = Temp::new();
-    for (width, height, output_width, output_height) in [(1920, 1080, 1920, 1080), (3840, 2160, 3840, 2160), (7680, 4320, 1920, 1080)] {
-        let crop = CropRect { x: 0, y: 0, width, height };
-        let path = dir.0.join(format!("{width}.mp4"));
-        let stride = width as usize * 4;
-        let mut pixels = vec![128; stride * height as usize];
-        let mut writer = AvEncoder::open(EncoderConfig {
-            path: path.clone(),
-            out_width: output_width + 1,
-            out_height: output_height + 1,
-            fps: 60,
-            bitrate_bps: 35_000_000,
-            with_audio: false,
-            fragmented: true,
-        })?;
-        let (before, baseline) = resources();
-        let start = Instant::now();
-        for index in 0..120 {
-            let offset = index as usize * stride * 4;
-            pixels[offset..offset + stride * 4].fill(240);
-            let at = index * 10_000_000 / 60;
-            writer.write_rgba_frame(&pixels, width, height, stride, true, crop, at, (index + 1) * 10_000_000 / 60 - at)?;
-        }
-        let stats = writer.finalize()?;
-        let elapsed = start.elapsed().as_secs_f64();
-        let (after, peak) = resources();
-        eprintln!(
-            "{width} -> {output_width}, {:.1} fps, {:.1}% CPU, peak RSS {peak} MiB (previous peak {baseline})",
-            120. / elapsed,
-            100. * (after - before) / elapsed
-        );
-        if width == 7680 {
-            assert!(peak - baseline < 126, "unexpected full-size 8K intermediate");
-        }
-        assert_eq!((stats.out_width, stats.out_height), (output_width, output_height));
-        let data = dir.read(&path);
-        assert_eq!(data["frames"], 120);
-        assert_eq!(data["width"], output_width);
-        assert_eq!(data["height"], output_height);
-        assert!((data["fps"].as_f64().unwrap() - 60.).abs() < 0.1);
-    }
-    Ok(())
-}
-
-#[test]
-fn interrupted_writer_keeps_complete_fragments() -> Result<()> {
-    const DESTINATION: &str = "ORBITERS_TEST_CRASH_MOVIE";
-    if let Some(path) = std::env::var_os(DESTINATION) {
-        let _movie = synthetic(Path::new(&path), 105)?;
-        std::process::exit(42);
-    }
-    let dir = Temp::new();
-    let path = dir.0.join("cut.mp4");
-    let status = Command::new(std::env::current_exe()?)
-        .args(["--exact", "capture::tests::interrupted_writer_keeps_complete_fragments"])
-        .env(DESTINATION, &path)
-        .status()?;
-    assert_eq!(status.code(), Some(42));
-    let data = dir.read(&path);
-    assert!(data["frames"].as_u64().unwrap() >= 30 && data["duration"].as_f64().unwrap() >= 1.);
-    Ok(())
-}
-
-fn while_visible(run: impl FnOnce(Arc<RecordingControl>) -> Result<RecordResult>) -> Result<RecordResult> {
-    let control = Arc::new(RecordingControl::default());
-    control.shown(now_ns());
-    let visible = control.clone();
-    let heartbeat = std::thread::spawn(move || {
-        let started = Instant::now();
-        while !visible.stopped() && started.elapsed() < Duration::from_secs(15) {
-            visible.shown(now_ns());
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    });
-    let result = run(control.clone());
-    control.stop();
-    heartbeat.join().unwrap();
-    result
-}
-
-#[test]
-fn shared_memory_stall_close_reopen_resize_and_disconnect() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = Temp::new();
-    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700))?;
-    let mut sender = Command::new("python3").arg("src/mac/proof/sender.py").arg(&dir.0).stdout(Stdio::piped()).spawn()?;
-    let mut output = BufReader::new(sender.stdout.take().unwrap()).lines();
-    assert_eq!(output.next().unwrap()?, "ready");
-    orbiters_spout::set_session(Some(orbiters_spout::Session { shared: dir.0.clone(), guest_tmp: dir.0.clone() }));
-    let config = RecordConfig {
-        world_name: String::new(),
-        settings: VideoSettings { crop_to_guide: false, ..settings(&dir.0, VideoFps::Source) },
-        target: VideoTarget::SpoutCamera,
-        spout_sender: "VRCSender1".into(),
-        vrchat_pid: 0,
-        mic_id: None,
-    };
-    let result = while_visible(|control| {
-        crate::record(
-            config,
-            control.clone(),
-            |progress| {
-                assert!(!progress.audio_system_fallback);
-                assert!(!crate::is_finished_video(progress.path));
-                if progress.seconds >= 2 {
-                    control.stop();
+        let sound = audio.then(|| tone(&path.with_extension("wav")));
+        let mut packet = sound.as_ref().and_then(|reader| reader.next().unwrap());
+        writer.start(Time::at(0.0)).unwrap();
+        let mut index = 0;
+        while index < 60 || packet.is_some() {
+            let audio_ready = || packet.is_some() && Writer::ready(writer.audio.as_ref().unwrap());
+            wait(|| audio_ready() || (index < 60 && Writer::ready(&writer.video)));
+            if audio_ready() {
+                let input = writer.audio.as_ref().unwrap();
+                writer.sound(input, packet.as_ref().unwrap()).unwrap();
+                packet = sound.as_ref().unwrap().next().unwrap();
+                if packet.is_none() {
+                    unsafe {
+                        let () = msg_send![input, markAsFinished];
+                    }
                 }
-            },
-            || panic!(),
-        )
-    });
-    orbiters_spout::set_session(None);
-    let result = result?;
-    assert!(sender.wait()?.success());
-    assert_eq!(output.next().unwrap()?, "disconnected");
-    assert_eq!(result.stopped_reason, StopReason::User);
-    assert!(result.audio_incomplete && !result.audio_system_fallback && result.audio_tracks == 0);
-    let data = dir.read(&result.path);
-    assert!((7..=11).contains(&result.frames));
-    assert_eq!(data["frames"], result.frames);
-    assert_eq!(data["aac"], false);
-    assert_eq!(data["width"], 640);
-    assert_eq!(data["height"], 360);
-    assert!(data["first"][0].as_u64().unwrap() > 200 && data["final"][1].as_u64().unwrap() > 200);
-    assert!(data["finalEdge"][1].as_u64().unwrap() < 15);
-    Ok(())
-}
-
-#[test]
-#[ignore = "needs existing Screen Recording permission and a graphical session; never prompts"]
-fn only_selected_windows_resize_and_close() -> Result<()> {
-    ensure!(orbiters_core::mac_windows::screen_recording() == Some(true), "Screen Recording unavailable");
-    let dir = Temp::new();
-    let mut app = Command::new(dir.helper("windows")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let line = BufReader::new(app.stdout.take().unwrap()).lines().next().unwrap()?;
-    let ids: Vec<u32> = line.split_whitespace().map(|text| text.parse().unwrap()).collect();
-    let owner = app.id();
-    let mut commands = app.stdin.take().unwrap();
-    let options = RecordingOptions::default();
-    let mut window = autoreleasepool(|_| Window::open(ids[0], owner, Some(options.clone())))?;
-    let read = |source: &mut Window, channel: usize| -> Result<u32> {
-        let start = Instant::now();
-        loop {
-            let mut width = 0;
-            autoreleasepool(|_| {
-                source.poll(|frame| {
-                    let center = frame.stride * (frame.height as usize / 2) + frame.width as usize / 2 * 4;
-                    let pixel = &frame.pixels[center..center + 4];
-                    eprintln!("{}x{} center {pixel:?}", frame.width, frame.height);
-                    assert!(pixel[0] < 60, "unselected blue window leaked");
-                    if pixel[channel] > 180 {
-                        width = frame.width;
+                continue;
+            }
+            writer
+                .draw(Time::new(index, 30), |pixels| {
+                    for row in 0..pixels.height {
+                        let line = unsafe { std::slice::from_raw_parts_mut(pixels.data.add(row * pixels.stride), pixels.width * 4) };
+                        for (column, pixel) in line.chunks_exact_mut(4).enumerate() {
+                            let color = if (64..128).contains(&row) {
+                                let level = if index & (1 << (column / 40)) != 0 { 250 } else { 5 };
+                                [level, level, level, 255]
+                            } else if column < 160 {
+                                [10, 10, 240, 255]
+                            } else {
+                                [240, 10, 10, 255]
+                            };
+                            pixel.copy_from_slice(&color);
+                        }
                     }
                     Ok(())
                 })
-            })?;
-            if width > 0 {
-                return Ok(width);
+                .unwrap();
+            index += 1;
+            if index == 60 {
+                unsafe {
+                    let () = msg_send![&writer.video, markAsFinished];
+                }
             }
-            ensure!(start.elapsed() < Duration::from_secs(4), "window timed out");
-            std::thread::sleep(Duration::from_millis(10));
         }
-    };
-    read(&mut window, 2)?;
-    options.panels.lock().unwrap().push(PanelWindow { id: ids[1], owner });
-    read(&mut window, 1)?;
-    options.panels.lock().unwrap().clear();
-    let width = read(&mut window, 2)?;
-    commands.write_all(b"r")?;
-    let start = Instant::now();
-    while read(&mut window, 1)? < width * 11 / 10 {
-        assert!(start.elapsed() < Duration::from_secs(5));
-    }
-    drop(window);
-    let config = RecordConfig {
-        world_name: String::new(),
-        settings: VideoSettings { crop_to_guide: false, ..settings(&dir.0, VideoFps::Fps30) },
-        target: VideoTarget::DesktopScreen { hwnd: Some(ids[0] as isize) },
-        spout_sender: String::new(),
-        vrchat_pid: owner,
-        mic_id: None,
-    };
-    let captured = while_visible(|control| {
-        record_with_options(
-            config,
-            control.clone(),
-            |progress| {
-                assert!(!progress.audio_system_fallback);
-                if progress.seconds == 1 {
-                    commands.write_all(b"c").unwrap();
-                }
-                if progress.seconds >= 5 {
-                    control.stop();
-                }
-            },
-            options.clone(),
-        )
+        let snapshot = fragmented.then(|| {
+            wait(|| fragments(&fs::read(path).unwrap()).len() >= 3);
+            fs::read(path).unwrap()
+        });
+        writer.finish(Time::new(2, 1), || Ok(())).unwrap();
+        if let Some(snapshot) = snapshot {
+            fs::write(path, snapshot).unwrap();
+        }
     });
-    drop(commands);
-    assert!(app.wait()?.success());
-    let captured = captured?;
-    assert!(matches!(captured.stopped_reason, StopReason::Error(_)));
-    assert!(options.receiving_game_audio.load(Ordering::Acquire));
-    assert_eq!(captured.audio_tracks, 1);
-    let data = dir.read(&captured.path);
-    assert_eq!(data["aac"], true);
-    assert!(data["first"][0].as_u64().unwrap() > 200 && data["first"][1].as_u64().unwrap() > 200);
-    assert!(data["first"][2].as_u64().unwrap() < 60);
-    assert!((data["videoEnd"].as_f64().unwrap() - data["audioEnd"].as_f64().unwrap()).abs() < 0.025);
-    Ok(())
+}
+
+fn number(bytes: &[u8]) -> usize {
+    (0..8).map(|bit| usize::from(bytes[4 * (96 * 320 + bit * 40 + 20)] > 128) << bit).sum()
+}
+
+#[test]
+fn metadata_and_thumbnail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.mp4");
+    fixture(&path, false, false, true);
+    let header = probe_mp4_header(&path).unwrap();
+    assert_eq!((header.width, header.height, header.layout.rotation_deg), (320, 192, 0));
+    assert!(header.has_audio && header.avg_bitrate_bps > 0);
+    assert!((header.duration_s - 2.).abs() < 0.001 && (header.fps - 30.).abs() < 0.01, "{header:?}");
+    let info = probe_mp4(&path).unwrap();
+    assert_eq!(info.video_frames, 60);
+    assert!(info.audio_packets > 0);
+    assert_eq!(info.bytes, fs::metadata(path.clone()).unwrap().len());
+    let (width, height, image) = extract_thumbnail(&path, 100).unwrap();
+    assert_eq!((width, height, image.len()), (100, 60, 24000));
+    assert!(image[0] > 200 && image[2] < 40 && image[3] == 255);
+    assert_eq!(number(&extract_thumbnail(&path, 0).unwrap().2), 0);
+}
+
+fn fragments(bytes: &[u8]) -> Vec<usize> {
+    let mut at = 0;
+    let mut found = Vec::new();
+    while at + 8 <= bytes.len() {
+        let length = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let length = if length == 1 && at + 16 <= bytes.len() { u64::from_be_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize } else { length };
+        if length < 8 || length > bytes.len() - at {
+            break;
+        }
+        if &bytes[at + 4..at + 8] == b"moof" {
+            found.push(at);
+        }
+        at += length;
+    }
+    found
+}
+
+#[test]
+fn fragmented_player_seek_step_and_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fragments.mp4");
+    fixture(&path, true, false, false);
+    let bytes = fs::read(&path).unwrap();
+    assert!(fragments(&bytes).len() >= 2);
+    let info = probe_mp4(&path).unwrap();
+    assert_eq!(info.video_frames, 60);
+    assert!(!info.has_audio);
+    let mut player = VideoPlayer::open(path, false, None, Arc::new(|| {})).unwrap();
+    let state = player.wait_ready(TIMEOUT);
+    assert!(state.error.is_none() && !state.playing, "{state:?}");
+    for (delta, expected) in
+        [(0, 9), (1, 10), (-1, 9), (0, 14), (1, 15), (-1, 14), (0, 19), (1, 20), (-1, 19), (0, 29), (1, 30), (-1, 29), (0, 43), (-1, 42), (1, 43), (0, 55)]
+    {
+        let serial = player.state().frame_serial;
+        if delta == 0 {
+            player.seek((expected as f64 + 0.3) / 30.0);
+        } else {
+            player.step_frame(delta);
+        }
+        wait(|| player.state().error.is_some() || player.take_latest_frame(serial).is_some());
+        let frame = player.current_frame().unwrap();
+        assert_eq!(number(&frame.rgba), expected, "{:?}", player.state());
+        assert!((frame.pts_s - expected as f64 / 30.0).abs() < 0.0001);
+    }
+    player.play();
+    wait(|| player.state().ended);
+    assert_eq!(number(&player.current_frame().unwrap().rgba), 59);
+    assert!(player.close_with_timeout(TIMEOUT));
+}
+
+#[test]
+fn uneven_timestamps_preserved_on_seek_and_trim() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vfr.mp4");
+    let times = [0, 33, 48, 80, 90, 156, 166, 173, 197, 228, 312, 335, 358];
+    autoreleasepool(|_| {
+        let writer = Writer::new(&path, unsafe { AVFileTypeMPEG4 }, 160, 90, 1_000_000, 4, false).unwrap();
+        writer.start(Time::at(0.0)).unwrap();
+        for (index, time) in times.iter().enumerate() {
+            wait(|| Writer::ready(&writer.video));
+            writer
+                .draw(Time::new(*time, 1000), |pixels| {
+                    unsafe {
+                        std::ptr::write_bytes(pixels.data, index as u8 * 16, pixels.height * pixels.stride);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        writer.finish(Time::new(390, 1000), || Ok(())).unwrap();
+    });
+    let mut reader = Reader::open(&path).unwrap();
+    for index in (1..times.len()).rev() {
+        let pts = times[index] as f64 / 1000.;
+        reader.seek(pts + 0.003).unwrap();
+        let frame = reader.read_video().unwrap().unwrap();
+        assert!((frame.pts_s - pts).abs() < 0.0001);
+        assert_eq!(reader.previous_time(pts, -1), Some(times[index - 1] as f64 / 1000.));
+    }
+    let options = VideoEditOptions { start_s: 0.086, end_s: Some(0.335), ..Default::default() };
+    let result = export_edited_video(&path, options, |_| {}).unwrap();
+    let mut reader = Reader::open(&result.path).unwrap();
+    for time in &times[4..11] {
+        let frame = reader.read_video().unwrap().unwrap();
+        assert!((frame.pts_s - (time - 90) as f64 / 1000.).abs() < 0.0001);
+    }
+    assert!(reader.read_video().unwrap().is_none());
+    assert!((reader.info().duration_s - 0.245).abs() < 0.0001, "{}", reader.info().duration_s);
+}
+
+#[test]
+fn interrupted_and_missing_files_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unfinished.mp4");
+    fixture(&path, true, false, false);
+    let bytes = fs::read(&path).unwrap();
+    let cutoff = fragments(&bytes)[1];
+    fs::write(&path, &bytes[..cutoff + 11]).unwrap();
+    let mut reader = Reader::open(&path).unwrap();
+    let mut count = 0;
+    while let Ok(Some(frame)) = reader.read_video() {
+        assert_eq!(number(&frame.rgba), count);
+        count += 1;
+    }
+    assert!((1..60).contains(&count));
+    fs::write(&path, bytes).unwrap();
+    let mut player = VideoPlayer::open(path.clone(), false, None, Arc::new(|| {})).unwrap();
+    assert!(player.wait_ready(TIMEOUT).error.is_none());
+    fs::remove_file(&path).unwrap();
+    player.seek(1.0);
+    wait(|| player.state().error.is_some() || player.state().position_s > 0.9);
+    assert!(player.close_with_timeout(TIMEOUT));
+    for empty in [false, true] {
+        if empty {
+            fs::write(&path, []).unwrap();
+        }
+        assert!(extract_thumbnail(&path, 64).is_err());
+        let mut player = VideoPlayer::open(path.clone(), true, None, Arc::new(|| {})).unwrap();
+        assert!(player.wait_ready(TIMEOUT).error.is_some());
+        assert!(player.close_with_timeout(TIMEOUT));
+    }
+}
+
+#[test]
+fn rotated_mov_crop_matches_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rotated.mov");
+    fixture(&path, false, true, false);
+    let header = probe_mp4_header(&path).unwrap();
+    assert_eq!((header.width, header.height, header.layout.rotation_deg), (192, 320, 90));
+    let (_, _, image) = extract_thumbnail(&path, 0).unwrap();
+    assert!(image[0] > 200 && image[2] < 40, "{:?}", &image[..4]);
+    let options = VideoEditOptions { crop_norm: Some([0.0, 0.51, 0.31, 1.0]), ..Default::default() };
+    let result = export_edited_video(&path, options, |_| {}).unwrap();
+    assert_eq!((result.width, result.height), (60, 158));
+    let (width, height, image) = extract_thumbnail(&result.path, 0).unwrap();
+    assert_eq!((width, height), (60, 158));
+    assert!(image.chunks_exact(4).all(|pixel| pixel[0] < 60 && pixel[2] > 180));
+}
+
+#[derive(Default)]
+struct Sink(Mutex<Vec<f32>>);
+
+impl AudioSink for Sink {
+    fn push(&self, samples: &[f32]) {
+        self.0.lock().unwrap().extend(samples);
+    }
+    fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+    fn buffered_frames(&self) -> usize {
+        0
+    }
+    fn set_volume(&self, _: f32) {}
+    fn set_muted(&self, _: bool) {}
+    fn set_paused(&self, _: bool) {}
+}
+
+fn check_tone(samples: &[f32], expected: f64) {
+    let onset = samples.iter().position(|sample| sample.abs() > 0.2).unwrap() as f64 / 96000.0;
+    assert!((onset - expected).abs() < 0.003, "tone at {onset}, expected {expected}");
+}
+
+#[test]
+fn exact_trim_sound_and_exclusive_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.mp4");
+    fixture(&path, false, false, true);
+    let bytes = fs::read(&path).unwrap();
+    let occupied = dir.path().join("source (trimmed).mp4");
+    fs::write(&occupied, b"existing").unwrap();
+    let options = VideoEditOptions { start_s: 13.0 / 30., end_s: Some(43.0 / 30.), ..Default::default() };
+    let mut progress = Vec::new();
+    let result = export_edited_video(&path, options, |value| progress.push(value)).unwrap();
+    assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert_eq!(progress.last(), Some(&1.0));
+    assert_eq!(result.path, dir.path().join("source (trimmed) (2).mp4"));
+    assert_eq!(fs::read(occupied).unwrap(), b"existing");
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(result.frames, 30);
+    let mut reader = Reader::open(&result.path).unwrap();
+    assert!((reader.info().duration_s - 1.0).abs() < 0.001, "{}", reader.info().duration_s);
+    for index in 13..43 {
+        let frame = reader.read_video().unwrap().unwrap();
+        assert_eq!(number(&frame.rgba), index);
+        assert!((frame.pts_s - (index - 13) as f64 / 30.).abs() < 0.0001);
+    }
+    assert!(reader.read_video().unwrap().is_none());
+    let mut samples = Vec::new();
+    while let Some(packet) = reader.read_audio().unwrap() {
+        samples.extend(packet.samples);
+    }
+    check_tone(&samples, 17.0 / 30.);
+    let sink = Arc::new(Sink::default());
+    let mut player = VideoPlayer::open(result.path, false, Some(sink.clone()), Arc::new(|| {})).unwrap();
+    assert!(player.wait_ready(TIMEOUT).error.is_none());
+    player.seek(0.2);
+    wait(|| player.state().position_s > 0.19);
+    player.play();
+    wait(|| sink.0.lock().unwrap().len() >= 72000);
+    player.pause();
+    wait(|| !player.state().playing);
+    check_tone(&sink.0.lock().unwrap(), 11.0 / 30.);
+    let serial = player.state().frame_serial;
+    player.step_frame(1);
+    wait(|| player.take_latest_frame(serial).is_some());
+    let position = player.current_frame().unwrap().pts_s;
+    player.play();
+    wait(|| sink.0.lock().unwrap().len() >= 60000);
+    check_tone(&sink.0.lock().unwrap(), 17.0 / 30. - position);
+    assert!(player.close_with_timeout(TIMEOUT));
+}
+
+#[test]
+fn cancelled_export_removes_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.mp4");
+    fixture(&path, false, false, false);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let options = VideoEditOptions { cancel: Some(cancel.clone()), ..Default::default() };
+    let error = export_edited_video(&path, options, |value| {
+        if value > 0.2 {
+            cancel.store(true, Ordering::Release);
+        }
+    })
+    .unwrap_err();
+    assert!(is_edit_cancelled(&error), "{error}");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+fn rss_mib() -> f64 {
+    let output = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().parse::<f64>().unwrap() / 1024.0
+}
+
+#[test]
+#[ignore = "synthetic high resolution decode and resident memory measurement; run alone"]
+fn long_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    for (width, height) in [(1920, 1080), (3840, 2160)] {
+        let path = dir.path().join(format!("{height}.mp4"));
+        let frames = 1200;
+        autoreleasepool(|_| {
+            let writer = Writer::new(&path, unsafe { AVFileTypeMPEG4 }, width, height, 16_000_000, 30, false).unwrap();
+            writer.start(Time::at(0.0)).unwrap();
+            for index in 0..frames {
+                wait(|| Writer::ready(&writer.video));
+                autoreleasepool(|_| {
+                    writer.draw(Time::new(index, 30), |pixels| {
+                        unsafe {
+                            std::ptr::write_bytes(pixels.data, 64, pixels.stride * pixels.height);
+                            std::ptr::write_bytes(pixels.data.add(index as usize % 900 * pixels.stride), 224, 120 * pixels.stride);
+                        }
+                        Ok(())
+                    })
+                })
+                .unwrap();
+            }
+            writer.finish(Time::new(frames, 30), || Ok(())).unwrap();
+        });
+        let baseline = rss_mib();
+        let mut reader = Reader::open(&path).unwrap();
+        let mut rss = Vec::new();
+        let started = Instant::now();
+        for index in 1..=frames {
+            let frame = reader.read_video().unwrap().unwrap();
+            assert_eq!(frame.rgba.len(), (width * height * 4) as usize);
+            if index % 120 == 0 {
+                rss.push(rss_mib());
+            }
+            std::hint::black_box(frame);
+        }
+        let speed = frames as f64 / started.elapsed().as_secs_f64();
+        assert!(reader.read_video().unwrap().is_none());
+        drop(reader);
+        let peak = rss.iter().copied().fold(0.0, f64::max);
+        eprintln!("synthetic {width}x{height} {frames} frames: {speed:.1} fps; RSS MiB before {baseline:.1}, samples {rss:.1?}, after {:.1}", rss_mib());
+        assert!(peak < rss[0] + 100.0);
+    }
 }

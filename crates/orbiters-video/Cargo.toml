@@ -18,6 +18,10 @@ serde_json = { workspace = true }
 orbiters-spout = { workspace = true }
 objc2 = "0.6"
 libc = "0.2"
+objc2-foundation = "0.3"
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
+block2 = "0.6"
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"

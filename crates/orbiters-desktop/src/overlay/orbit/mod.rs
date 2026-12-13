@@ -4177,9 +4177,11 @@ impl Panels {
     /// Every part painted again, in a look that changed. Those kept from menus that closed are of the look before: they go, and are made anew when asked for.
     /// The sheets painted again, and nothing else: their ground changed under them (a frame of the background's opening, Best look). What the sheet
     /// painted keeps its text and its pictures; the frame's new picture repaints the tiles that read it ([`orbiters_ui::software::Software::set_textures`]).
+    ///
+    /// The page asked of the worker stays the one wanted: the sheet's opening (its epoch) is the same, and a picture the worker finishes over the frame
+    /// before is shown while the next is painted. A new epoch at each frame (60 a second) threw away every page the worker finished during an opening,
+    /// and in a headset whose pages the worker paints a page opened then showed nothing new until the opening was over (review of nightly.64, R3).
     fn paint_sheets_again(&mut self) {
-        self.stage.epoch = self.stage.epoch.wrapping_add(1);
-        self.stage.painter.cancel_page(self.stage.epoch);
         self.stage.sheet_picture = None;
         self.stage.retired.append(&mut self.stage.cache);
         if self.stage.retired.len() > 16 { self.stage.retired.drain(..self.stage.retired.len() - 16); }

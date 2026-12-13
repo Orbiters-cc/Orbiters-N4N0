@@ -175,13 +175,21 @@ impl StreamPlayer {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
-    /// The newest picture, if newer than `seen` (a serial the caller keeps).
+    /// The newest picture, if newer than `seen` (a serial the caller keeps). A `seen` beyond this stream's count is an
+    /// older stream's (a video played before, or this one before it was opened again): its newest picture is new to the caller.
     pub fn frame_after(&self, seen: u64) -> Option<Arc<StreamFrame>> {
-        if self.mailbox.serial.load(Ordering::Acquire) <= seen {
+        if !newer(self.mailbox.serial.load(Ordering::Acquire), seen) {
             return None;
         }
         self.mailbox.frame.lock().ok()?.clone()
     }
+}
+
+/// Whether the picture numbered `current` is new to a caller that last showed `seen`: one counted after it, or any of a
+/// stream that started counting again (2026-12-13, sandbox: a second video stayed unseen until it had shown as many
+/// pictures as the first).
+fn newer(current: u64, seen: u64) -> bool {
+    current > seen || (current > 0 && current < seen)
 }
 
 impl Drop for StreamPlayer {
@@ -654,6 +662,15 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_that_counts_again_is_shown_from_its_first_picture() {
+        assert!(newer(5, 4) && !newer(4, 4) && !newer(0, 0));
+        // A second video, or the same one opened again, counts from 1: its pictures show at once.
+        assert!(newer(1, 7000) && newer(3, 7000));
+        // Nothing yet in the new stream: nothing to show.
+        assert!(!newer(0, 7000));
+    }
 
     #[test]
     fn pictures_are_scaled_down_to_fit_with_their_aspect_and_never_up() {

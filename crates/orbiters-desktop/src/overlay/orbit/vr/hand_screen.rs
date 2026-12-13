@@ -127,6 +127,8 @@ impl HandScreen {
         let volume = self.session.as_ref().map_or(volume_of_slider(0.7), Session::volume);
         self.session = Some(Session::start(video_id, title, 0.0, volume, std::sync::Arc::new(|| {})));
         self.last = Some((video_id.to_string(), title.to_string()));
+        // The new video counts its pictures from the start (`StreamPlayer::frame_after` takes an older count too).
+        self.frame = 0;
         self.mine = true;
         self.open = true;
     }

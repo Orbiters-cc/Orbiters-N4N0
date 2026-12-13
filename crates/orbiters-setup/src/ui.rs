@@ -1,5 +1,6 @@
-//! The setup's window, in the app's look (its theme, fonts, glow background, logo and widgets): the brand on the
-//! left, the step on the right, entering as the app's pages do. It runs a task of [`crate::install`] on a thread and
+//! The setup's window, in Orbiters - N4N0's own look (`orbiters_ui::own_look`: the colours, font and moving background a new
+//! install of the app shows, from the same sources) with the app's widgets: the N4N0 mark on the left, the step on the right,
+//! entering as the app's pages do. It runs a task of [`crate::install`] on a thread and
 //! shows its progress; the window cannot be closed while one runs.
 
 use crate::install::{self, Options, Progress};
@@ -11,7 +12,8 @@ use orbiters_ui::glow::{self, Mood};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_i18n::tr;
 use orbiters_ui::widgets::{self, Button, Size, Variant};
-use orbiters_ui::{format, icons, logo, paint};
+use orbiters_ui::background::{self, Backdrop, Motion, Stage};
+use orbiters_ui::{format, icons, n4n0_logo, own_look, paint};
 use orbiters_update::{payload::Index, InstallRecord, DISPLAY_NAME, RECORD_FILE};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -188,12 +190,20 @@ struct Setup {
     /// When an update finished (the app starts again a moment later).
     finished_at: Option<f64>,
     code: Arc<AtomicI32>,
+    /// The app's own background behind the window ([`own_look::backdrop`]), its veil, and how it moves ([`Stage`]: the app's rules).
+    backdrop: Backdrop,
+    veil: f32,
+    stage: Stage,
+    /// VRChat or SteamVR runs (the background then stands still, as the app's does), as last looked at.
+    playing: bool,
+    playing_at: f64,
 }
 
 impl Setup {
     fn new(cc: &eframe::CreationContext<'_>, args: Args, payload: Option<&'static [u8]>, code: Arc<AtomicI32>) -> Self {
         // Nobody is signed in here: the language the app saved, else this computer's.
         crate::speak();
+        own_look::take();
         orbiters_ui::install(&cc.egui_ctx);
         if let Some(rs) = &cc.wgpu_render_state {
             orbiters_ui::install_wgpu(&rs.device, rs.target_format, 1, &mut rs.renderer.write().callback_resources);
@@ -252,6 +262,11 @@ impl Setup {
             notes: Vec::new(),
             finished_at: None,
             code,
+            backdrop: own_look::backdrop(),
+            veil: own_look::under().0,
+            stage: Stage::default(),
+            playing: false,
+            playing_at: f64::NEG_INFINITY,
         };
         match setup.args.mode {
             Mode::Update => setup.start(Job::Update(setup.dir.clone())),
@@ -436,7 +451,7 @@ impl Setup {
         }
     }
 
-    /// The mark drawing itself in, the name, the version: as the app's splash.
+    /// The N4N0 mark coming in with its signal echoes, who makes it, the version: as the app's splash.
     fn brand(&mut self, ui: &mut Ui, rect: Rect, started: f64, now: f64) {
         let ctx = ui.ctx().clone();
         let resp = ui.interact(rect, Id::unique("setup-brand"), Sense::click_and_drag());
@@ -444,28 +459,30 @@ impl Setup {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         let center = pos2(rect.center().x, rect.top() + rect.height() * 0.40);
-        let logo_rect = Rect::from_center_size(center, logo::size_for_width(128.0));
-        let hovered = ui.rect_contains_pointer(logo_rect.expand(12.0));
+        // Rasterised at its resting size and scaled as it grows (the app's splash): one set of textures, not one per frame's size.
+        let rest = Rect::from_center_size(center, n4n0_logo::size_for_width(128.0));
+        let hovered = ui.rect_contains_pointer(rest.expand(12.0));
         if hovered && !self.logo_hovered {
             self.glitch = Some((now, 0.8));
         }
         self.logo_hovered = hovered;
         let glitch = *self.glitch.get_or_insert((started + 0.3, 1.2));
         let k = ((now - started) / 0.35).clamp(0.0, 1.0) as f32;
+        let grow = anim::spring_from(&ctx, Id::unique("setup-mark-scale"), [0.82], [1.0], Spring { stiffness: 180.0, damping: 18.0, mass: 1.0 })[0];
         let mut lp = ui.painter().clone();
         lp.multiply_opacity(k);
-        logo::paint(&lp, logo_rect, logo::Look { intro_start: Some(started), glitch: Some(glitch) });
+        n4n0_logo::paint_zoomed(&lp, rest, grow, Some(glitch));
         if now - started < 2.0 {
             ctx.request_repaint();
         }
 
+        // The mark spells N4N0: under it, only who makes it (the app's splash).
         let t = anim::ease::segment((now - started) as f32, 0.75, 0.6, anim::ease::out_expo);
         let mut p = ui.painter().clone();
         p.multiply_opacity(t);
-        let y = logo_rect.bottom() + 28.0 + 12.0 * (1.0 - t);
-        widgets::text(&p, pos2(rect.center().x, y + 12.0), Align2::CENTER_CENTER, &Txt::new("Orbiters", 26.0).weight(weight::SEMIBOLD).tracking(-0.01));
-        let galley = p.layout_job(Txt::new("N4N0", 12.5).weight(weight::MEDIUM).tracking(0.32).color(theme::fg_3()).job(f32::INFINITY));
-        p.galley(pos2(rect.center().x - galley.size().x * 0.5 + 0.16 * 12.5, y + 38.0 - galley.size().y * 0.5), galley, theme::fg());
+        let y = rest.bottom() + 24.0 + 14.0 * (1.0 - t);
+        let galley = p.layout_job(Txt::new("ORBITERS", 13.0).weight(weight::MEDIUM).tracking(0.32).color(theme::fg_3()).job(f32::INFINITY));
+        p.galley(pos2(rect.center().x - galley.size().x * 0.5 + 0.16 * 13.0, y + 6.0 - galley.size().y * 0.5), galley, theme::fg());
 
         let version = Txt::new(tr!("Version {version}", version = self.version()), 11.5).weight(weight::MEDIUM).color(theme::fg_3());
         let size = widgets::text_size(ui, &version);
@@ -1178,7 +1195,14 @@ impl Setup {
         self.poll(&ctx, now);
 
         let full = ui.max_rect();
-        glow::paint(ui.painter(), full, if self.page == Page::Working { Mood::Importing } else { Mood::Idle });
+        // As the app's window: its glow until the background lies whole over it, then the page's ink under the background.
+        if self.stage.covers(self.backdrop.scene) {
+            ui.painter().rect_filled(full, 0.0, theme::ink_950());
+        } else {
+            glow::paint(ui.painter(), full, if self.page == Page::Working { Mood::Importing } else { Mood::Idle });
+        }
+        let motion = self.motion(&ctx, now);
+        self.stage.paint(ui.painter(), full, self.backdrop, self.veil, motion);
         self.brand(ui, Rect::from_min_max(pos2(full.left(), full.top() + TITLE_H), pos2(full.left() + BRAND_W, full.bottom())), started, now);
         let right = Rect::from_min_max(pos2(full.left() + BRAND_W + 36.0, full.top() + TITLE_H + 24.0), pos2(full.right() - 36.0, full.bottom() - 28.0));
         match self.page {
@@ -1195,6 +1219,22 @@ impl Setup {
         if self.busy() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
+    }
+}
+
+impl Setup {
+    /// Whether the background may move now, by the app's rules ([`Motion`]) and its default switches ([`own_look`]): only while
+    /// the window is in front and used, never while VRChat or SteamVR runs, and never when Windows asks for less motion.
+    fn motion(&mut self, ctx: &egui::Context, now: f64) -> Motion {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false) && !i.viewport().occluded.unwrap_or(false));
+        let resting = anim::is_resting(ctx);
+        let reduced = background::system_reduces_motion();
+        // The list of processes, every two seconds, and only while the background could move.
+        if focused && !resting && !reduced && now - self.playing_at >= 2.0 {
+            self.playing_at = now;
+            self.playing = !crate::system::others_running().is_empty();
+        }
+        Motion { animate: own_look::ANIMATE, while_playing: own_look::ANIMATE_WHILE_PLAYING, reduced, focused, playing: self.playing, resting }
     }
 }
 
@@ -1515,11 +1555,14 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
         })),
     ];
     let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false, channel: None };
+    own_look::take();
     for (name, prepare) in shots {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let mut setup = Setup::build(args.clone(), payload, Arc::new(AtomicI32::new(1)));
         setup.existing = None;
+        // Nothing of this computer: its running games would stop the background.
+        setup.playing_at = f64::INFINITY;
         prepare(&mut setup);
         let frames = 160;
         let mut image = None;

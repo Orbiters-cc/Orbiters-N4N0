@@ -23,6 +23,10 @@ skrifa = "0.44"
 rayon = { workspace = true }
 serde = { workspace = true }
 
+# Whether Windows asks for less motion (`background::system_reduces_motion`).
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 # The backdrop blur's shader is parsed and validated in its tests (the version wgpu itself uses).
 naga = { version = "30", features = ["wgsl-in"] }

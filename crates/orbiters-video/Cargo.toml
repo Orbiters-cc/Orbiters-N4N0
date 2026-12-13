@@ -14,6 +14,13 @@ crossbeam-channel = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
+block2 = "0.6"
+tempfile = "3"
+
 [target.'cfg(windows)'.dependencies]
 orbiters-spout = { workspace = true }
 # First-person videos in a headset: SteamVR's picture of the eye (`mirror::EyeReader`).

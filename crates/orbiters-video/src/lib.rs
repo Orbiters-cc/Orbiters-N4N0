@@ -10,7 +10,7 @@
 //!    distorted headset eye, and framing guides are never burnt into the output.
 //! The recorder reads the existing camera stream without changing VRChat settings.
 //!
-//! On macOS and Linux, compiles cleanly as a stub (`is_supported() == false`).
+//! File playback and editing are independent of recording support.
 
 pub mod edit;
 pub mod fmp4;
@@ -24,6 +24,9 @@ mod cover;
 #[cfg(windows)]
 pub mod encoder;
 #[cfg(windows)]
+pub mod probe;
+#[cfg(target_os = "macos")]
+#[path = "mac/mod.rs"]
 pub mod probe;
 
 use orbiters_core::video::VideoSettings;
@@ -41,6 +44,10 @@ pub const MIN_LIVE_FREE_BYTES: u64 = 128 << 20;
 /// Whether quick video recording is supported on this platform.
 pub const fn is_supported() -> bool {
     cfg!(windows)
+}
+
+pub const fn can_play() -> bool {
+    cfg!(any(windows, target_os = "macos"))
 }
 
 /// Which picture source a video recording captured.
@@ -310,11 +317,11 @@ pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: im
 
 /// Probes an `.mp4` file (dimensions, duration, frame count, audio presence).
 pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         probe::probe_mp4(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
         anyhow::bail!("{}", tr("Video probing is only available on Windows for now."))
@@ -323,11 +330,11 @@ pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
 
 /// Extracts the first frame of an `.mp4` file as RGBA pixels scaled to at most `max_width` wide.
 pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         probe::extract_thumbnail(path, max_width)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (path, max_width);
         anyhow::bail!("{}", tr("Video thumbnails are only available on Windows for now."))

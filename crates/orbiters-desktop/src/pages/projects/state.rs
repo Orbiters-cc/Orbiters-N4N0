@@ -77,6 +77,19 @@ pub(super) struct Flow {
     /// When the wait for Unity's answer began (the request written, asked again, or Unity opened for it).
     pub since: Instant,
 }
+impl Flow {
+    /// An Update & upload that stopped before Unity was asked anything: ended, failed, saying `why` (ST12).
+    pub(super) fn stopped(project: Project, avatar: Avatar, update: super::gallery_card::ItemUpdate, why: String) -> Self {
+        let result = setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Failed, message: why, finished_utc: String::new(), installed: Vec::new() };
+        Self { project, avatar, request: None, unity_open: false, result: Some(result), packages_only: false, warning: None, acknowledged: false, update: Some(update), sent: None, progress: None, since: Instant::now() }
+    }
+
+    /// Unity is still being followed for it, or it has not been asked yet: not ended (ST11).
+    pub(super) fn in_flight(&self) -> bool {
+        self.result.is_none() && !matches!(self.progress, Some(setup::Progress::Reached { .. } | setup::Progress::Gone))
+    }
+}
+
 pub(super) enum Outcome {
     Changed(String),
     /// A project added to the list or created: its folder, and what to say.
@@ -113,6 +126,8 @@ const ICON_BATCH: usize = 12;
 
 /// A batch of pictures asked for: the different ones with their sums, the ids whose picture was the same, the errors,
 /// the requested versions, and any newly learned `blueprint_id -> author_id` pairs.
+/// The waits before a picture that did not load is asked for again by itself; after the last, the page says it.
+pub(super) const THUMB_AGAIN: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(6), Duration::from_secs(15)];
 pub(super) type ThumbBatch = (HashMap<String, (ColorImage, u64)>, Vec<String>, Vec<String>, HashMap<String, u64>, HashMap<String, String>);
 
 pub struct State {
@@ -176,6 +191,11 @@ pub struct State {
     authors_retry_at: Option<Instant>,
     /// Pictures asked for (or not to ask for) in this window.
     pub(super) thumb_ids: HashSet<String>,
+    /// Pictures that did not load: how many times, and when each is asked for again by itself (a passing network failure
+    /// is never shown to the person before [`THUMB_AGAIN`] ran out).
+    pub(super) thumb_retry: HashMap<String, (usize, Instant)>,
+    /// The pictures the running `thumb_job` asks for.
+    thumb_asking: Vec<String>,
     pub(super) thumb_versions: Arc<Mutex<HashMap<String, u64>>>,
     thumb_preload_waited: bool,
     /// The preload was started.
@@ -340,6 +360,8 @@ pub struct State {
     pub(super) n4n0_checked: Option<(PathBuf, Instant)>,
     /// Update & upload under way, before its flow exists.
     pub(super) pending_update: Option<super::gallery_card::ItemUpdate>,
+    /// Its project and avatar, so that a failure before the flow exists still has one to say it (ST12).
+    pub(super) pending_update_for: Option<(Project, Avatar)>,
     pub(super) updates_job: Job<(PathBuf, Result<updates::Check, String>)>,
     /// The repositories last downloaded again for the update check (once a window, then every half hour).
     pub(super) repos_checked: Option<Instant>,
@@ -434,6 +456,8 @@ impl Default for State {
             authors_retry_at: None,
             thumb_warmed: false,
             thumb_ids: HashSet::new(),
+            thumb_retry: HashMap::new(),
+            thumb_asking: Vec::new(),
             thumb_versions: Arc::default(),
             thumb_preload_waited: false,
             thumb_fresh: HashSet::new(),
@@ -541,6 +565,7 @@ impl Default for State {
             n4n0_job: Job::default(),
             n4n0_checked: None,
             pending_update: None,
+            pending_update_for: None,
             updates_job: Job::default(),
             repos_checked: None,
             view_quiet: false,
@@ -599,6 +624,12 @@ pub(super) fn server(cx: &Cx) -> Server {
 impl State {
     pub fn busy(&self) -> bool {
         self.busy_now()
+    }
+
+    /// The thumbnail studio has something unsaved or being saved: it stays, pointing at its Save and Discard, and the window
+    /// must not close or quit (ST04). Returns whether it refused.
+    pub fn studio_refuses_leave(&mut self, ctx: &egui::Context) -> bool {
+        self.photoshoot.refuse_leave(ctx)
     }
 
     /// A dialog of the page is open (`crate::window_rest`).
@@ -928,6 +959,8 @@ impl State {
             self.busy_package = None;
             self.repo_adding = None;
             let change = self.last_change.take();
+            // Whatever it ended in, the update being prepared is no longer (ST11: never a project left waiting on it).
+            let update_for = self.pending_update_for.take();
             if result.is_ok() {
                 self.missing = None;
             }
@@ -981,6 +1014,17 @@ impl State {
                 }
                 Ok(Outcome::Picked(Some(p))) => self.new_location = p.display().to_string(),
                 Ok(Outcome::Picked(None)) => {}
+                Err(e) if self.pending_update.is_some() && update_for.is_some() => {
+                    // Update & upload stopped before Unity was asked (a package change refused, its request not written):
+                    // its own ended flow says why, on the card and in the dialog, with Try again (ST12). Nothing was sent.
+                    let (Some(item), Some((project, avatar))) = (self.pending_update.take(), update_for) else { unreachable!() };
+                    // Packages no repository lists: the card still offers to add the repositories that have them.
+                    self.missing = super::missing_card::Card::from_error(&e, change.or_else(|| Some((project.path.clone(), vpm::Change::Resolve))));
+                    self.pending = None;
+                    self.flow = Some(Flow::stopped(project, avatar, item, e));
+                    self.load_view(ctx, false);
+                    self.refresh(ctx, false);
+                }
                 Err(e) => {
                     // Packages no repository lists: the card offers to add the repositories that have them.
                     self.missing = super::missing_card::Card::from_error(&e, change.or_else(|| self.selected.clone().map(|p| (p, vpm::Change::Resolve))));
@@ -1005,6 +1049,7 @@ impl State {
             let ids = self.pending_thumbnails();
             if !ids.is_empty() {
                 self.thumb_ids.extend(ids.iter().cloned());
+                self.thumb_asking = ids.clone();
                 let backend = cx.ctl.clone();
                 let scope = crate::controller::vrchat_data::Scope::of(cx.snap);
                 // A world's own picture (My World's thumbnail) is read here; the others are asked for.
@@ -1071,7 +1116,11 @@ impl State {
             ctx.request_repaint(); // Publish this batch before requesting the next one.
             match result {
                 Ok(batch) => self.apply_thumb_batch(ctx, batch),
-                Err(e) => self.error = Some(e),
+                // The whole ask failed (the service did not answer): each of its pictures is asked for again by itself.
+                Err(e) => {
+                    let failed = std::mem::take(&mut self.thumb_asking).into_iter().map(|id| (id, e.clone())).collect();
+                    self.thumbs_failed(ctx, failed);
+                }
             }
         }
         // The request followed until it ends one way or another (batch 1202): Unity's answer, My Avatar's work on it, or the item on
@@ -1120,7 +1169,12 @@ impl State {
     }
     fn apply_thumb_batch(&mut self, ctx: &egui::Context, batch: ThumbBatch) {
         let (images, same, errors, requested_versions, authors) = batch;
+        let asked = std::mem::take(&mut self.thumb_asking);
+        let came: HashSet<String> = images.keys().cloned().collect();
         self.authors.extend(authors);
+        for id in images.keys().chain(&same) {
+            self.thumb_retry.remove(id);
+        }
         let current = self.thumb_versions.locked().clone();
         self.thumb_fresh.extend(same.into_iter().filter(|id| current.get(id) == requested_versions.get(id)));
         for (id, (image, sum)) in images {
@@ -1130,10 +1184,40 @@ impl State {
             self.thumb_fresh.insert(id.clone());
             self.set_thumb(ctx, id, image, sum);
         }
-        if !errors.is_empty() {
+        // Each failure is its picture's ("<id>: <why>"); one that names none stands for all that were asked for.
+        let mut failed: Vec<(String, String)> = Vec::new();
+        for e in errors {
+            match e.split_once(": ").filter(|(id, _)| asked.iter().any(|a| a == id)) {
+                Some((id, why)) => failed.push((id.to_string(), why.to_string())),
+                None => failed.extend(asked.iter().filter(|id| !came.contains(*id)).map(|id| (id.clone(), e.clone()))),
+            }
+        }
+        failed.dedup_by(|a, b| a.0 == b.0);
+        self.thumbs_failed(ctx, failed);
+    }
+    /// Pictures that did not load (`id`, why): each asked for again by itself after a growing wait, the reason only in the
+    /// log; said, without it, once the last try failed too. Refresh starts them over.
+    pub(super) fn thumbs_failed(&mut self, ctx: &egui::Context, failed: Vec<(String, String)>) {
+        let mut given_up = 0u64;
+        for (id, why) in failed {
+            let tries = self.thumb_retry.get(&id).map_or(0, |t| t.0);
+            orbiters_core::log_warn!("projects: the picture of {id} did not load (try {}): {why}", tries + 1);
+            match THUMB_AGAIN.get(tries) {
+                Some(wait) => {
+                    self.thumb_retry.insert(id.clone(), (tries + 1, Instant::now() + *wait));
+                    self.thumb_ids.remove(&id);
+                    ctx.request_repaint_after(*wait);
+                }
+                None => {
+                    self.thumb_retry.remove(&id);
+                    given_up += 1;
+                }
+            }
+        }
+        if given_up > 0 {
             self.error = Some(orbiters_i18n::fill(
-                &tr_n("{count} avatar picture could not load: {reason}. Refresh to retry.", "{count} avatar pictures could not load: {reason}. Refresh to retry.", errors.len() as u64),
-                &[("reason", &errors[0])],
+                &tr_n("{count} avatar picture could not load. Refresh to try again.", "{count} avatar pictures could not load. Refresh to try again.", given_up),
+                &[("count", &given_up)],
             ));
         }
     }
@@ -1146,7 +1230,7 @@ impl State {
             .projects
             .iter()
             .flat_map(|p| p.avatars.iter().chain(&p.worlds).map(|a| &a.id))
-            .filter(|id| !self.thumb_ids.contains(*id) && seen.insert(*id))
+            .filter(|id| !self.thumb_ids.contains(*id) && self.thumb_retry.get(*id).is_none_or(|(_, at)| *at <= Instant::now()) && seen.insert(*id))
             .take(8)
             .cloned()
             .collect()
@@ -1577,6 +1661,7 @@ impl State {
         self.open_modal(ctx, Modal::Setup, origin);
         self.flow = None;
         self.pending_update = None;
+        self.pending_update_for = None;
         self.pending = Some((project.name.clone(), avatar.name.clone(), nano));
         self.task(ctx, if nano { tr("Installing My Avatar and preparing N4N0…") } else { tr("Installing My Avatar…") }, move || {
             // It ends in an upload of the avatar: leave for that first, from the project as it is now.
@@ -2684,6 +2769,51 @@ mod thumbnail_tests {
         state.poll_thumbs(&egui::Context::default());
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(state.thumb_preload.is_some());
+    }
+
+    /// Batch 1214: "1 image d'avatar n'a pas pu se charger : io: Peer disconnected." A picture whose loading failed is asked
+    /// for again by itself after a growing wait, nothing said; only once the last try failed too the page says so, plainly,
+    /// without the transport's words; Refresh asks again, with its tries anew.
+    #[test]
+    fn a_picture_that_failed_to_load_is_asked_again_before_anything_is_said() {
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        state.started = true;
+        let ids = ["avtr_a", "avtr_b"].map(String::from);
+        state.scan.projects.push(Project { avatars: ids.iter().map(|id| Avatar { id: id.clone(), ..Default::default() }).collect(), ..Default::default() });
+        let fail = |state: &mut State, why: &str| {
+            let asked = state.pending_thumbnails();
+            assert_eq!(asked, vec!["avtr_a".to_string()], "only the one that failed is asked for again");
+            state.thumb_ids.extend(asked.iter().cloned());
+            state.thumb_asking = asked;
+            // The service's answer: one failure, its picture named.
+            state.apply_thumb_batch(&ctx, (HashMap::new(), Vec::new(), vec![format!("avtr_a: {why}")], HashMap::new(), HashMap::new()));
+        };
+        state.thumb_ids.insert("avtr_b".into());
+        for (try_, wait) in THUMB_AGAIN.iter().enumerate() {
+            fail(&mut state, "io: Peer disconnected");
+            assert!(state.error.is_none(), "try {try_}: nothing said yet");
+            assert!(state.pending_thumbnails().is_empty(), "not before its wait");
+            let (n, at) = state.thumb_retry["avtr_a"];
+            assert_eq!(n, try_ + 1);
+            assert!(at > Instant::now() + *wait - Duration::from_millis(500));
+            state.thumb_retry.get_mut("avtr_a").unwrap().1 = Instant::now();
+        }
+        fail(&mut state, "io: Peer disconnected");
+        let said = state.error.clone().expect("said once the last try failed");
+        assert!(said.contains('1') && !said.contains("Peer") && !said.contains("io:"), "{said}");
+        assert!(state.pending_thumbnails().is_empty(), "not asked again by itself after that");
+        // Refresh: asked for again, with its tries anew.
+        state.thumb_ids.clear();
+        state.thumb_fresh.clear();
+        assert_eq!(state.pending_thumbnails().len(), 2);
+        assert!(!state.thumb_retry.contains_key("avtr_a"));
+        // A failure of the whole ask (the service did not answer) is each picture's: asked for again, not shown.
+        let mut state2 = State::default();
+        state2.scan.projects.push(Project { avatars: vec![Avatar { id: "avtr_c".into(), ..Default::default() }], ..Default::default() });
+        state2.thumb_asking = vec!["avtr_c".into()];
+        state2.thumbs_failed(&ctx, vec![("avtr_c".into(), "service gone".into())]);
+        assert!(state2.error.is_none() && state2.thumb_retry.contains_key("avtr_c"));
     }
 
     #[test]

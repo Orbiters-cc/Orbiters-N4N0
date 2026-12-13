@@ -1,0 +1,7 @@
+{
+  "The studio did not answer. Your changes are kept: try again.": "スタジオが応答しませんでした。変更は保持されています。もう一度お試しください。",
+  "{path} changed while the ref sheet was rendering. It was left as it is.": "リファレンスシートのレンダリング中に {path} が変更されました。そのままにしてあります。",
+  "Another project's update is under way. This one can start once it is done.": "別のプロジェクトの更新が進行中です。完了するとこちらを開始できます。",
+  "{count} avatar picture could not load. Refresh to try again.": "{count} 件のアバター画像を読み込めませんでした。更新してもう一度お試しください。",
+  "{count} avatar pictures could not load. Refresh to try again.": "{count} 件のアバター画像を読み込めませんでした。更新してもう一度お試しください。"
+}

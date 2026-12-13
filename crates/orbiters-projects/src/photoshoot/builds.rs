@@ -91,28 +91,43 @@ pub fn download_path(downloads: &Path, avatar: &str, file: &str, version: u64) -
     downloads.join(format!("{}-{}-{version}.vrca", safe(avatar), safe(file)))
 }
 
-/// The builds of `target` found, best first. A build older than one of the same avatar before it is left out.
+/// The builds of `target` found, best first: the builds made in Unity newest first (ST08: a newer SDK build of the avatar
+/// comes before an older Toolkit copy, as the player takes the first it can open), the version downloaded from VRChat
+/// last. An SDK build that is not newer than the Toolkit's copy adds nothing and is left out.
 pub fn find(target: &AvatarTarget, places: &BuildPlaces) -> Vec<AvatarBuild> {
     let mut found = Vec::new();
     found.extend(kept(&target.project, target));
-    // The SDK's two folders, newest first: the studio shows the avatar's latest build.
-    let mut sdk: Vec<AvatarBuild> = Vec::new();
     if let Some(temp) = &places.temp {
-        sdk.extend(sdk_last(temp, &target.project));
+        found.extend(sdk_last(temp, &target.project));
     }
     if let Some(dir) = &places.test_avatars {
-        sdk.extend(sdk_test(dir, &target.name));
+        found.extend(sdk_test(dir, &target.name));
     }
-    sdk.sort_by(|a, b| b.built.cmp(&a.built));
-    found.extend(sdk);
+    if let Some(kept) = found.first().filter(|b| b.from == BuildFrom::Kept).and_then(|b| b.built) {
+        found.retain(|b| b.from == BuildFrom::Kept || b.built.is_some_and(|t| t > kept + Duration::from_secs(2)));
+    }
+    found.sort_by(|a, b| b.built.cmp(&a.built));
     if let Some(dir) = &places.downloads {
         found.extend(downloaded(dir, &target.blueprint_id));
     }
-    // An SDK build that is not newer than the Toolkit's copy adds nothing.
-    if let Some(first) = found.first().filter(|b| b.from == BuildFrom::Kept).and_then(|b| b.built) {
-        found.retain(|b| b.from == BuildFrom::Kept || b.from == BuildFrom::Uploaded || b.built.is_some_and(|t| t > first + Duration::from_secs(2)));
-    }
     found
+}
+
+/// The most a Toolkit keeper file is read (its entries are a few kilobytes): a larger one is not a keeper entry (ST13).
+const KEPT_ENTRY_MAX: u64 = 256 * 1024;
+/// SDK builds looked at in one folder: the newest few, so a newer build of another avatar does not hide this one's (ST08).
+const SDK_CANDIDATES: usize = 3;
+
+/// The text of `path`, if it is at most `max` bytes (read no further than that).
+fn read_small(path: &Path, max: u64) -> Option<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > max {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(max + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= max).then_some(text)
 }
 
 #[derive(Deserialize, Default)]
@@ -143,30 +158,31 @@ struct KeptSource {
     sha256: String,
 }
 
-/// The Toolkit's copy of `target`'s newest Windows build in `project`.
+/// The Toolkit's copy of `target`'s newest Windows build in `project`. The avatar is known first by its place (its scene
+/// and its object there), then by its blueprint id (ST08): two variants in two scenes sharing a blueprint each get their
+/// own build; a build matched by the blueprint id alone (the avatar moved since) is taken only when none is in its place.
 pub fn kept(project: &Path, target: &AvatarTarget) -> Option<AvatarBuild> {
     let folder = project.join("Library").join("Orbiters").join("Studio");
-    let mut best: Option<(String, AvatarBuild)> = None;
+    // (in its place, built, the build)
+    let mut best: Option<(bool, String, AvatarBuild)> = None;
     for item in std::fs::read_dir(&folder).ok()?.flatten() {
         let path = item.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Some(text) = read_small(&path, KEPT_ENTRY_MAX) else { continue };
         let Ok(entry) = serde_json::from_str::<KeptEntry>(&text) else { continue };
         if entry.format != 1 || !entry.platform.eq_ignore_ascii_case("pc") || !is_plain_name(&entry.bundle) {
             continue;
         }
-        let same = if !target.blueprint_id.is_empty() && !entry.blueprint_id.is_empty() {
-            entry.blueprint_id == target.blueprint_id
-        } else {
-            entry.scene == target.scene && entry.path == target.path
-        };
+        let ids_agree = target.blueprint_id.is_empty() || entry.blueprint_id.is_empty() || entry.blueprint_id == target.blueprint_id;
+        let placed = ids_agree && !target.scene.is_empty() && entry.scene == target.scene && entry.path == target.path;
+        let same = placed || (!target.blueprint_id.is_empty() && entry.blueprint_id == target.blueprint_id);
         let bundle = folder.join(&entry.bundle);
         if !same || std::fs::metadata(&bundle).map(|m| m.len()).ok() != Some(entry.bundle_bytes) {
             continue;
         }
-        if best.as_ref().is_some_and(|(built, _)| *built >= entry.built) {
+        if best.as_ref().is_some_and(|(was_placed, built, _)| (*was_placed, built.as_str()) >= (placed, entry.built.as_str())) {
             continue;
         }
         let _ = &entry.avatar_name;
@@ -179,9 +195,9 @@ pub fn kept(project: &Path, target: &AvatarTarget) -> Option<AvatarBuild> {
             changed: changed_since(project, &entry.sources),
             unconfirmed: false,
         };
-        best = Some((entry.built, build));
+        best = Some((placed, entry.built, build));
     }
-    best.map(|(_, b)| b)
+    best.map(|(_, _, b)| b)
 }
 
 /// The first of `sources` that is not as it was, by its size and time.
@@ -190,7 +206,9 @@ fn changed_since(project: &Path, sources: &[KeptSource]) -> Changed {
         return Changed::Unknown;
     }
     for s in sources {
-        let full = if s.full.is_empty() { project.join(&s.path) } else { PathBuf::from(&s.full) };
+        // The project's own file, in this copy of the project (ST08: a copied project compared the original's files); the
+        // full path only for a file outside it (a package elsewhere).
+        let full = if !s.path.is_empty() && Path::new(&s.path).is_relative() { project.join(&s.path) } else { PathBuf::from(&s.full) };
         let now = std::fs::metadata(&full).ok().map(|m| (m.len(), m.modified().ok().map(millis)));
         let same_size = now.is_some_and(|(bytes, _)| bytes == s.bytes);
         let same_time = now.is_some_and(|(_, modified)| modified.is_some_and(|m| (m - s.modified).abs() <= 2));
@@ -217,9 +235,9 @@ pub fn sdk_temp_folder(temp: &Path, project: &Path) -> Option<PathBuf> {
     Some(temp.join(company).join(product))
 }
 
-fn sdk_last(temp: &Path, project: &Path) -> Option<AvatarBuild> {
-    let folder = sdk_temp_folder(temp, project)?;
-    newest_vrca(&folder, |_| true).map(|(bundle, built)| AvatarBuild {
+fn sdk_last(temp: &Path, project: &Path) -> Vec<AvatarBuild> {
+    let Some(folder) = sdk_temp_folder(temp, project) else { return Vec::new() };
+    newest_vrcas(&folder, SDK_CANDIDATES, |_| true).into_iter().map(|(bundle, built)| AvatarBuild {
         bundle,
         from: BuildFrom::SdkLast,
         built: Some(built),
@@ -227,19 +245,20 @@ fn sdk_last(temp: &Path, project: &Path) -> Option<AvatarBuild> {
         object_id: String::new(),
         changed: Changed::Unknown,
         unconfirmed: true,
-    })
+    }).collect()
 }
 
 /// Build & Test names its file after the avatar: `name` with what a file name can't hold left out.
-fn sdk_test(folder: &Path, name: &str) -> Option<AvatarBuild> {
+fn sdk_test(folder: &Path, name: &str) -> Vec<AvatarBuild> {
     let wanted = name.trim().to_lowercase();
     if wanted.is_empty() {
-        return None;
+        return Vec::new();
     }
-    newest_vrca(folder, |stem| {
+    newest_vrcas(folder, SDK_CANDIDATES, |stem| {
         let stem = stem.to_lowercase();
         stem == wanted || stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_' || c == ' ') == wanted
     })
+    .into_iter()
     .map(|(bundle, built)| AvatarBuild {
         bundle,
         from: BuildFrom::SdkTest,
@@ -249,6 +268,7 @@ fn sdk_test(folder: &Path, name: &str) -> Option<AvatarBuild> {
         changed: Changed::Unknown,
         unconfirmed: true,
     })
+    .collect()
 }
 
 fn downloaded(folder: &Path, blueprint_id: &str) -> Option<AvatarBuild> {
@@ -268,8 +288,13 @@ fn downloaded(folder: &Path, blueprint_id: &str) -> Option<AvatarBuild> {
 }
 
 fn newest_vrca(folder: &Path, wanted: impl Fn(&str) -> bool) -> Option<(PathBuf, SystemTime)> {
-    std::fs::read_dir(folder)
-        .ok()?
+    newest_vrcas(folder, 1, wanted).into_iter().next()
+}
+
+/// The `limit` newest `.vrca` files of `folder` whose name is `wanted`, newest first.
+fn newest_vrcas(folder: &Path, limit: usize, wanted: impl Fn(&str) -> bool) -> Vec<(PathBuf, SystemTime)> {
+    let Ok(items) = std::fs::read_dir(folder) else { return Vec::new() };
+    let mut all: Vec<(PathBuf, SystemTime)> = items
         .flatten()
         .filter_map(|item| {
             let path = item.path();
@@ -279,7 +304,10 @@ fn newest_vrca(folder: &Path, wanted: impl Fn(&str) -> bool) -> Option<(PathBuf,
             let modified = meta.modified().ok()?;
             (ext == "vrca" && meta.is_file() && meta.len() > 0 && wanted(&stem)).then_some((path, modified))
         })
-        .max_by_key(|(_, t)| *t)
+        .collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1));
+    all.truncate(limit);
+    all
 }
 
 fn is_plain_name(name: &str) -> bool {
@@ -422,6 +450,95 @@ mod tests {
         for d in [project, temp, tests] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    /// ST08: two variants of one avatar in two scenes share the blueprint. Each row gets the build made in its own scene,
+    /// the older one too; a build found by the blueprint alone is taken only when none is in the row's place.
+    #[test]
+    fn twin_variants_in_two_scenes_each_get_their_own_build() {
+        let project = dir("twins");
+        let folder = project.join("Library/Orbiters/Studio");
+        std::fs::create_dir_all(&folder).unwrap();
+        let put = |key: &str, scene: &str, object: &str, built: &str| {
+            std::fs::write(folder.join(format!("{key}.vrca")), b"UnityFS bytes").unwrap();
+            let entry = serde_json::json!({"format": 1, "blueprintId": "avtr_a", "objectId": object, "scene": scene, "path": "Avatar",
+                "platform": "pc", "built": built, "bundle": format!("{key}.vrca"), "bundleBytes": 13, "sources": []});
+            std::fs::write(folder.join(format!("{key}.json")), entry.to_string()).unwrap();
+        };
+        put("old", "Assets/Scenes/A.unity", "GlobalObjectId_A", "2026-12-10T10:00:00.000Z");
+        put("new", "Assets/Scenes/B.unity", "GlobalObjectId_B", "2026-12-11T10:00:00.000Z");
+        let mut a = target(&project, "avtr_a");
+        let found = kept(&project, &a).unwrap();
+        assert!(found.bundle.ends_with("old.vrca") && found.object_id == "GlobalObjectId_A", "the clicked row's own, older build: {found:?}");
+        a.scene = "Assets/Scenes/B.unity".into();
+        assert_eq!(kept(&project, &a).unwrap().object_id, "GlobalObjectId_B");
+        // The avatar moved to a scene with no build of its own: its blueprint's newest build.
+        a.scene = "Assets/Scenes/C.unity".into();
+        assert_eq!(kept(&project, &a).unwrap().object_id, "GlobalObjectId_B");
+        let _ = std::fs::remove_dir_all(project);
+    }
+
+    /// ST08: a newer SDK build of the avatar comes before an older Toolkit copy; an older one is left out; a newer build of
+    /// another avatar in the SDK's folder does not hide this one's older build.
+    #[test]
+    fn builds_are_tried_newest_first_and_an_unrelated_newer_one_hides_nothing() {
+        let project = dir("mixed");
+        let temp = dir("mixed-temp");
+        keep(&project, "avtr_a-pc", "avtr_a", "pc", "2020-01-01T10:00:00.000Z", serde_json::json!([]));
+        std::fs::create_dir_all(project.join("ProjectSettings")).unwrap();
+        std::fs::write(project.join("ProjectSettings/ProjectSettings.asset"), "PlayerSettings:\n  productName: Mixed\n").unwrap();
+        let sdk = temp.join("DefaultCompany/Mixed");
+        std::fs::create_dir_all(&sdk).unwrap();
+        std::fs::write(sdk.join("mine.vrca"), b"UnityFS").unwrap();
+        std::fs::write(sdk.join("other.vrca"), b"UnityFS").unwrap();
+        let aged = |path: PathBuf, secs: u64| {
+            let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+        };
+        aged(sdk.join("mine.vrca"), 600);
+        aged(sdk.join("other.vrca"), 5);
+        let places = BuildPlaces { temp: Some(temp.clone()), ..Default::default() };
+        let found = find(&target(&project, "avtr_a"), &places);
+        let names: Vec<String> = found.iter().map(|b| b.bundle.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["other.vrca", "mine.vrca", "avtr_a-pc.vrca"], "newest first, both SDK builds tried");
+        for d in [project, temp] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// ST08: a copied project compares its own files, not the original's (the keeper's full paths name the original).
+    #[test]
+    fn a_copied_project_compares_its_own_files() {
+        let original = dir("original");
+        let copy = dir("copy");
+        for p in [&original, &copy] {
+            std::fs::create_dir_all(p.join("Assets")).unwrap();
+            std::fs::write(p.join("Assets/Body.mat"), b"material").unwrap();
+        }
+        let modified = millis(std::fs::metadata(copy.join("Assets/Body.mat")).unwrap().modified().unwrap());
+        let full = original.join("Assets/Body.mat").to_string_lossy().replace('\\', "/");
+        let sources = serde_json::json!([{"path": "Assets/Body.mat", "full": full, "bytes": 8, "modified": modified}]);
+        keep(&copy, "avtr_a-pc", "avtr_a", "pc", "2026-12-10T10:00:00.000Z", sources);
+        std::fs::write(original.join("Assets/Body.mat"), b"the original changed").unwrap();
+        assert_eq!(kept(&copy, &target(&copy, "avtr_a")).unwrap().changed, Changed::No, "the original's change is not the copy's");
+        std::fs::write(copy.join("Assets/Body.mat"), b"the copy changed").unwrap();
+        assert_eq!(kept(&copy, &target(&copy, "avtr_a")).unwrap().changed, Changed::Yes("Assets/Body.mat".into()));
+        for d in [original, copy] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// ST13: a keeper file far larger than an entry is not read whole, nor taken as a build.
+    #[test]
+    fn an_oversized_keeper_file_is_not_read() {
+        let project = dir("oversized");
+        keep(&project, "avtr_a-pc", "avtr_a", "pc", "2026-12-10T10:00:00.000Z", serde_json::json!([]));
+        let entry = std::fs::read_to_string(project.join("Library/Orbiters/Studio/avtr_a-pc.json")).unwrap();
+        let padded = format!("{}{}", &entry[..entry.len() - 1], format!(", \"pad\": \"{}\"}}", "x".repeat(KEPT_ENTRY_MAX as usize)));
+        std::fs::write(project.join("Library/Orbiters/Studio/avtr_a-pc.json"), padded).unwrap();
+        assert!(kept(&project, &target(&project, "avtr_a")).is_none());
+        assert!(read_small(&project.join("Library/Orbiters/Studio/avtr_a-pc.json"), KEPT_ENTRY_MAX).is_none());
+        let _ = std::fs::remove_dir_all(project);
     }
 
     #[test]

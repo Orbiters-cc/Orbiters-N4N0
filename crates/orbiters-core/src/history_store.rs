@@ -18,6 +18,9 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// An open history (for crates that do not name SQLite themselves).
+pub type Store = Connection;
+
 /// Who saw it: a row's `source`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[repr(i64)]
@@ -63,8 +66,12 @@ pub const OWNER_KNOWN: i64 = 1;
 pub const OPEN: i64 = i64::MAX;
 
 /// The store's schema version (`PRAGMA user_version`). 1: nightly.53's store (presence and four placeholders) and
-/// nightly.54's (import tables), both marked 1; 2: the schema runs again on either, so a .53 store gets the import tables.
-const VERSION: i64 = 2;
+/// nightly.54's (import tables), both marked 1; 2: the schema runs again on either, so a .53 store gets the import tables;
+/// 3: the imported tables hold one row per recorder (they held one row with a mask of recorders): [`repair_v2`].
+const VERSION: i64 = 3;
+
+/// The tables Home's import writes, as version 2 had them (one row, a `source_mask` of the recorders that had it).
+const IMPORT_TABLES: [&str; 6] = ["stays", "met", "watched", "worn", "favorites", "places"]; // i18n: not shown (SQL and the store's own keys)
 
 pub(crate) const SCHEMA: &str = include_str!("history_store/schema.sql"); // i18n: not shown (a file name)
 
@@ -116,7 +123,31 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         if now >= VERSION {
             return Ok(());
         }
+        let masked = vrchat_accounts::table_has_column(conn, "stays", "source_mask"); // i18n: not shown (SQL and the store's own keys)
+        if masked {
+            for t in IMPORT_TABLES {
+                conn.execute_batch(&format!("ALTER TABLE {t} RENAME TO {t}_v2;"))?; // i18n: not shown (SQL)
+            }
+        }
         conn.execute_batch(SCHEMA)?;
+        if masked {
+            let r = repair_v2(conn)?;
+            crate::log_info!(
+                "history: imported rows kept one per recorder: {before} rows held {seen} recorders' records, now {after} rows ({merged} records of one recorder seen twice made one)", // i18n: not shown (the log)
+                before = r.0,
+                seen = r.1,
+                after = r.2,
+                merged = r.1 - r.2,
+            );
+            set_meta(conn, "repair_v3", &format!("{} {} {}", r.0, r.1, r.2))?; // i18n: not shown (SQL and the store's own keys)
+            // Version 2 kept no instance of a visit: each recorder imported is read again by itself (Home goes on with an
+            // import marked under way), which fills it in; until then its rows are read as they are.
+            for src in Source::ALL {
+                if meta(conn, &format!("imported:{}", src.key())).is_some() { // i18n: not shown (SQL and the store's own keys)
+                    set_meta(conn, &format!("import_run:{}", src.key()), "repair 0")?; // i18n: not shown (SQL and the store's own keys)
+                }
+            }
+        }
         conn.execute_batch(&format!("PRAGMA user_version = {VERSION};")) // i18n: not shown (SQL)
     });
     match done {
@@ -126,6 +157,41 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             Err(e)
         }
     }
+}
+
+/// The one-time repair of a version-2 store (nightly.54 to .64), inside [`migrate`]'s transaction: each `<table>_v2` row
+/// becomes one row for each recorder in its mask, and the `_v2` tables go. Two rows of one recorder that were the same
+/// thing read twice (a stay read before the recorder knew its length, then again after: version 2 keyed rows by their
+/// length too) become one, with the length known and the name kept. Nothing else is dropped: every recorder keeps every
+/// record it had. Returns (rows before, recorders' records in them, rows after).
+fn repair_v2(conn: &Connection) -> rusqlite::Result<(i64, i64, i64)> {
+    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0));
+    let (mut before, mut seen, mut after) = (0, 0, 0);
+    for t in IMPORT_TABLES {
+        before += count(&format!("SELECT count(*) FROM {t}_v2"))?; // i18n: not shown (SQL)
+    }
+    for src in Source::ALL {
+        let (b, s) = (1i64 << src as i64, src as i64);
+        for t in IMPORT_TABLES {
+            seen += conn.query_row(&format!("SELECT count(*) FROM {t}_v2 WHERE source_mask & ?1"), [b], |r| r.get::<_, i64>(0))?; // i18n: not shown (SQL)
+        }
+        let longer = "seconds = max(seconds, excluded.seconds), name = CASE WHEN name = '' THEN excluded.name ELSE name END"; // i18n: not shown (SQL)
+        for sql in [
+            format!("INSERT INTO stays (start_at, world, source, seconds, name) SELECT start_at, world, {s}, seconds, name FROM stays_v2 WHERE source_mask & {b} ORDER BY seconds DESC ON CONFLICT (start_at, world, source) DO UPDATE SET {longer}"), // i18n: not shown (SQL and the store's own keys)
+            format!("INSERT INTO met (user_idx, start_at, source, seconds, name) SELECT user_idx, start_at, {s}, seconds, name FROM met_v2 WHERE source_mask & {b} ORDER BY seconds DESC ON CONFLICT (user_idx, start_at, source) DO UPDATE SET {longer}"), // i18n: not shown (SQL and the store's own keys)
+            format!("INSERT INTO watched (at, url, source, title, world) SELECT at, url, {s}, title, world FROM watched_v2 WHERE source_mask & {b} ON CONFLICT (at, url, source) DO NOTHING"), // i18n: not shown (SQL and the store's own keys)
+            format!("INSERT INTO worn (avatar, at, source, seconds, name) SELECT avatar, at, {s}, seconds, name FROM worn_v2 WHERE source_mask & {b} ON CONFLICT (avatar, at, source) DO UPDATE SET {longer}"), // i18n: not shown (SQL and the store's own keys)
+            format!("INSERT INTO favorites (world, list, source, name) SELECT world, list, {s}, name FROM favorites_v2 WHERE source_mask & {b} ON CONFLICT (world, list, source) DO NOTHING"), // i18n: not shown (SQL and the store's own keys)
+            format!("INSERT INTO places (user_idx, at, together, location, source, world_name) SELECT user_idx, at, together, location, {s}, world_name FROM places_v2 WHERE source_mask & {b} ON CONFLICT (user_idx, at, together, location, source) DO NOTHING"), // i18n: not shown (SQL and the store's own keys)
+        ] {
+            conn.execute(&sql, [])?; // i18n: not shown (SQL)
+        }
+    }
+    for t in IMPORT_TABLES {
+        after += count(&format!("SELECT count(*) FROM {t}"))?; // i18n: not shown (SQL)
+        conn.execute_batch(&format!("DROP TABLE {t}_v2;"))?; // i18n: not shown (SQL)
+    }
+    Ok((before, seen, after))
 }
 
 /// A reading connection to an existing history (none when there is no file yet).
@@ -485,7 +551,23 @@ impl Writer {
 /// Puts `ext` in the store as `source`'s rows for `account`, replacing what that source held: only rows that differ are
 /// written (a second pass over an unchanged database writes nothing). Returns the rows written or deleted.
 pub fn apply_external(conn: &mut Connection, account: &str, source: Source, ext: &ExternalAll, at: i64) -> rusqlite::Result<usize> {
+    apply_external_if(conn, account, source, ext, at, false).map(Option::unwrap_or_default)
+}
+
+/// [`apply_external`] for the background pass: nothing is written (`None`) when, at the moment of writing, `source` is
+/// imported or its import is under way (the pass read it before; the import's rows are newer: Astra #5).
+pub fn apply_external_unless_imported(conn: &mut Connection, account: &str, source: Source, ext: &ExternalAll, at: i64) -> rusqlite::Result<Option<usize>> {
+    apply_external_if(conn, account, source, ext, at, true)
+}
+
+fn apply_external_if(conn: &mut Connection, account: &str, source: Source, ext: &ExternalAll, at: i64, unless_imported: bool) -> rusqlite::Result<Option<usize>> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if unless_imported {
+        let key = source.key();
+        if meta(&tx, &format!("imported:{key}")).is_some() || meta(&tx, &format!("import_run:{key}")).is_some_and(|v| !v.is_empty()) { // i18n: not shown (SQL and the store's own keys)
+            return Ok(None);
+        }
+    }
     let src = source as i64;
     let owner = user_idx(&tx, account)?;
     let mut sessions: HashMap<(i64, i64), i64> = HashMap::new();
@@ -527,7 +609,7 @@ pub fn apply_external(conn: &mut Connection, account: &str, source: Source, ext:
     rows += replace_rows(&tx, "observed", "kind", src, &observed, cover)?;
     set_meta(&tx, &format!("mirror:{}", source.key()), &at.to_string())?;
     tx.commit()?;
-    Ok(rows)
+    Ok(Some(rows))
 }
 
 /// Makes `table`'s rows of `src` that start within `cover` exactly `want` (`(key, start) -> end`, `key` being `key_col`),
@@ -625,7 +707,7 @@ pub fn mirror_one(conn: &mut Connection, account: &str, src: Source, path: &Path
         let sig = signature(path);
         let key = format!("mirror_sig:{}", src.key());
         let mut report = MirrorReport { source: src, rows: 0, people: 0, millis: 0, skipped: None, copied: false };
-        if crate::history_import::imported(conn, src).is_some() {
+        if crate::history_import::imported(conn, src).is_some() || crate::history_import::unfinished(conn, src) {
             // Imported (Home's card): its database is not read again; the app's own list goes on from there.
             report.skipped = Some("imported"); // i18n: not shown (the log)
             return report;
@@ -668,11 +750,12 @@ pub fn mirror_one(conn: &mut Connection, account: &str, src: Source, path: &Path
             }
         };
         report.people = ext.people.len();
-        match apply_external(conn, account, src, &ext, now) {
-            Ok(rows) => {
+        match apply_external_unless_imported(conn, account, src, &ext, now) {
+            Ok(Some(rows)) => {
                 report.rows = rows;
                 let _ = set_meta(conn, &key, &sig);
             }
+            Ok(None) => report.skipped = Some("imported"), // i18n: not shown (the log)
             Err(e) => {
                 crate::log_warn!("history: {src} could not be stored ({e})", src = src.key(), e = e); // i18n: not shown (the log)
                 report.skipped = Some("not stored"); // i18n: not shown (the log)
@@ -922,8 +1005,9 @@ impl Reader {
             if !obs.is_empty() {
                 src.mark(&mut raw.sources);
                 obs.extend(on.iter().copied());
-            } else if src == Source::N4n0 && !on.is_empty() {
-                // Online time N4N0 saw without its list's watched time (taken in from the legacy events): it is seen.
+            } else if !on.is_empty() {
+                // Online time seen without the list's watched time: N4N0's taken in from the legacy events, or time a
+                // recorder measured with someone not (yet) on the list (Astra #12). It is seen.
                 src.mark(&mut raw.sources);
                 obs.extend(on.iter().copied());
             }

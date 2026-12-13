@@ -29,31 +29,35 @@ DROP TABLE IF EXISTS encounters;
 DROP TABLE IF EXISTS visits;
 DROP TABLE IF EXISTS feed;
 DROP TABLE IF EXISTS worlds;
--- What Home's import brings from a recorder (history_import.rs), each row with the bits of the recorders that had it.
+-- What Home's import brings from a recorder (history_import.rs): each recorder's record of a thing is its own row
+-- (`source`, history_store::Source), keyed by what it is for that recorder, so a later read of the same recorder corrects
+-- its row and never touches another recorder's. The same thing seen by several recorders is put together when read
+-- (my_history::merge, the near-duplicate rule). Store version 3; version 2 kept one row with a bit mask of recorders.
 CREATE TABLE IF NOT EXISTS stays (
-    world TEXT NOT NULL, start_at INTEGER NOT NULL, seconds INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', source_mask INTEGER NOT NULL,
-    PRIMARY KEY (start_at, world, seconds)
+    start_at INTEGER NOT NULL, world TEXT NOT NULL, source INTEGER NOT NULL, seconds INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '',
+    instance TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (start_at, world, source)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS met (
-    user_idx INTEGER NOT NULL, start_at INTEGER NOT NULL, seconds INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', source_mask INTEGER NOT NULL,
-    PRIMARY KEY (user_idx, start_at, seconds)
+    user_idx INTEGER NOT NULL, start_at INTEGER NOT NULL, source INTEGER NOT NULL, seconds INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_idx, start_at, source)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS watched (
-    at INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', world TEXT NOT NULL DEFAULT '', source_mask INTEGER NOT NULL,
-    PRIMARY KEY (at, url)
+    at INTEGER NOT NULL, url TEXT NOT NULL, source INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', world TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (at, url, source)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS worn (
-    avatar TEXT NOT NULL, at INTEGER NOT NULL, seconds INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', source_mask INTEGER NOT NULL,
-    PRIMARY KEY (avatar, at)
+    avatar TEXT NOT NULL, at INTEGER NOT NULL, source INTEGER NOT NULL, seconds INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (avatar, at, source)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS favorites (
-    world TEXT NOT NULL, list TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', source_mask INTEGER NOT NULL,
-    PRIMARY KEY (world, list)
+    world TEXT NOT NULL, list TEXT NOT NULL, source INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (world, list, source)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS places (
-    user_idx INTEGER NOT NULL, at INTEGER NOT NULL, together INTEGER NOT NULL, location TEXT NOT NULL, world_name TEXT NOT NULL DEFAULT '',
-    source_mask INTEGER NOT NULL,
-    PRIMARY KEY (user_idx, at, together, location)
+    user_idx INTEGER NOT NULL, at INTEGER NOT NULL, together INTEGER NOT NULL, location TEXT NOT NULL, source INTEGER NOT NULL,
+    world_name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_idx, at, together, location, source)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS avatars (
     id TEXT NOT NULL, source INTEGER NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL,

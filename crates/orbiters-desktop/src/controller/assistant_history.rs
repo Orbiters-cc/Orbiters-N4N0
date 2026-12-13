@@ -205,7 +205,7 @@ mod tests {
     const NOW: i64 = 1_796_000_000;
 
     fn made_up() -> History {
-        let stay = |w: &str, name: &str, ago: i64, secs: Option<i64>| Stay { world_id: w.into(), world: name.into(), start: NOW - ago, seconds: secs, sources: vec![Source::Vrcx] };
+        let stay = |w: &str, name: &str, ago: i64, secs: Option<i64>| Stay { world_id: w.into(), world: name.into(), instance: String::new(), start: NOW - ago, seconds: secs, sources: vec![Source::Vrcx] };
         History {
             stays: vec![stay(W1, "Midnight Rooftop", 86_400 * 3, Some(7200)), stay(W1, "Midnight Rooftop", 86_400 * 10, Some(36_000)), stay(W2, "Moon Garden", 86_400, Some(1800)), stay(W2, "Moon Garden", 86_400 * 2, None), stay(W2, "Moon Garden", 86_400 * 4, None)],
             met: vec![Met { user_id: KIRA.into(), name: "Kira".into(), start: NOW - 86_400 * 3, seconds: 5400, source: Source::Vrcx }],

@@ -136,6 +136,17 @@ impl Status {
         self.rows.iter().map(|r| self.holds(r, choice, now)).sum()
     }
 
+    /// The press's request for `choice` as this status shows it at `at` (Unix seconds: the very moment the surface judged the
+    /// captures' ages by). What it sends is what it shows (review C1, C6): VRChat's rows shown waiting (it runs) are not asked for,
+    /// and the age is judged at `at`, so a capture shown as too recent is never cleaned. The service may only leave more alone.
+    pub fn request(&self, choice: &Choice, at: i64) -> Ask {
+        let mut choice = choice.clone();
+        if self.vrchat_running {
+            choice.ticked.retain(|id| self.row(id).is_none_or(|r| !r.vrchat));
+        }
+        Ask::Clean { plan: self.cache_plan, choice, at }
+    }
+
     /// How far the clean under way is, 0 to 1; none when none runs.
     pub fn progress(&self) -> Option<f32> {
         (self.state == State::Cleaning).then(|| if self.to_free == 0 { 0.0 } else { (self.freed as f64 / self.to_free as f64).clamp(0.0, 1.0) as f32 })
@@ -146,8 +157,14 @@ impl Status {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ask {
     Measure,
-    /// Clean what `choice` ticks, as the measure whose VRChat plan is `plan` showed.
-    Clean { plan: u64, choice: Choice },
+    /// Clean what `choice` ticks, as the measure whose VRChat plan is `plan` showed, the captures' ages judged at `at` (Unix
+    /// seconds; never later than the service's own clock). Made by [`Status::request`].
+    Clean {
+        plan: u64,
+        choice: Choice,
+        #[serde(default)]
+        at: i64,
+    },
     /// The person keeps a capture's recording (unticks it), or lets it go.
     Keep { dir: PathBuf, keep: bool },
 }

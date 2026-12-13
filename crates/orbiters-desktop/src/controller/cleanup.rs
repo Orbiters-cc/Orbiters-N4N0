@@ -38,6 +38,36 @@ fn spawn_cleanup(run: impl FnOnce() + Send + 'static) -> std::io::Result<std::th
     std::thread::Builder::new().name("cleanup".into()).spawn(run)
 }
 
+/// The sessions Quick clean is freeing the recording of now (review C11): one list, behind the one lock every admission takes.
+/// A reconstruction (started or queued), the library's clean-up and Quick clean each check the others and register themselves
+/// while holding it, so of two of them asked for one session at once, the second always sees the first.
+static RESERVED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// The admission lock, with the sessions Quick clean holds. Held only for checks and registrations, never for file work.
+pub(super) fn admission() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    RESERVED.locked()
+}
+
+/// Whether Quick clean holds `dir` (in the list `held`, from [`admission`]).
+pub(super) fn reserved_in(held: &[PathBuf], dir: &Path) -> bool {
+    held.iter().any(|d| same(d, dir))
+}
+
+/// A session Quick clean holds while it frees its recording: given back when dropped.
+pub(super) struct Reserved(PathBuf);
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        let mut held = admission();
+        if let Some(i) = held.iter().position(|d| *d == self.0) {
+            held.remove(i);
+        }
+    }
+}
+
+/// Why a session Quick clean holds is left alone by the library's clean-up.
+const QUICK_CLEAN_HOLDS: &str = mark("Quick clean is freeing its recording");
+
 /// Why a session asked to be deleted whole (as one without a 3D view) was left alone.
 const HAS_VIEW_NOW: &str = mark("it has a 3D view now");
 
@@ -57,11 +87,15 @@ impl Controller {
         );
         // Whole deletions are of the captures without a 3D view: one that got one since the list was shown stays (SWEEP-12).
         let (delete, viewed): (Vec<_>, Vec<_>) = delete.into_iter().partition(|d| !cleanup::has_view(d));
-        let mut busy: Vec<String> = trim.iter().chain(&delete).filter_map(|d| self.cleanup_blocked(d).map(|why| format!("{} ({})", name(d), tr(why)))).collect();
+        // Checked and registered under the admission lock (review C11): a session Quick clean holds is left alone, and one taken
+        // here is seen by Quick clean as being cleaned up.
+        let admitted = admission();
+        let blocked = |d: &Path| if reserved_in(&admitted, d) { Some(QUICK_CLEAN_HOLDS) } else { self.cleanup_blocked(d) };
+        let mut busy: Vec<String> = trim.iter().chain(&delete).filter_map(|d| blocked(d).map(|why| format!("{} ({})", name(d), tr(why)))).collect();
         busy.extend(viewed.iter().map(|d| format!("{} ({})", name(d), tr(HAS_VIEW_NOW))));
         let (trim, delete): (Vec<_>, Vec<_>) = (
-            trim.into_iter().filter(|d| self.cleanup_blocked(d).is_none()).collect(),
-            delete.into_iter().filter(|d| self.cleanup_blocked(d).is_none()).collect(),
+            trim.into_iter().filter(|d| blocked(d).is_none()).collect(),
+            delete.into_iter().filter(|d| blocked(d).is_none()).collect(),
         );
         if trim.is_empty() && delete.is_empty() {
             // Nothing taken: the window's "under way" goes with the next snapshot.
@@ -91,6 +125,7 @@ impl Controller {
             job.add(&trim, &delete);
             job.total += total;
         });
+        drop(admitted);
         if std::mem::replace(&mut rt.running, true) {
             return Ok(());
         }
@@ -105,6 +140,18 @@ impl Controller {
             return Err(e.into());
         }
         Ok(())
+    }
+
+    /// Takes `dir` for Quick clean (review C11): only when it is not recorded, reconstructed, waiting to be, cleaned up by the
+    /// library or already held, all looked at under the admission lock that a reconstruction and the library's clean-up take to
+    /// register themselves. None: leave it alone.
+    pub(super) fn reserve_for_quick_clean(&self, dir: &Path) -> Option<Reserved> {
+        let mut held = admission();
+        if reserved_in(&held, dir) || self.cleanup_blocked(dir).is_some() || self.cleaning(dir) {
+            return None;
+        }
+        held.push(dir.to_path_buf());
+        Some(Reserved(dir.to_path_buf()))
     }
 
     /// Why `dir` cannot be cleaned up now: it is being recorded, reconstructed, or waits to be.
@@ -239,7 +286,7 @@ fn same(a: &Path, b: &Path) -> bool {
 
 /// Whether `dir` is a session folder right inside the sessions folder `root` (a folder of its own there, not a link out
 /// of it, with a manifest): the only folders the clean-up deletes from.
-fn session_folder(root: &Path, dir: &Path) -> bool {
+pub(super) fn session_folder(root: &Path, dir: &Path) -> bool {
     let (Ok(root), Ok(real)) = (root.canonicalize(), dir.canonicalize()) else { return false };
     real.parent() == Some(root.as_path()) && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) && dir.join("manifest.json").is_file()
 }

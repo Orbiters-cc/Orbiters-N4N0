@@ -549,6 +549,22 @@ impl Api {
             .new_agent()
     }
 
+    /// The same API on a connection of its own, never one kept from an earlier call: what a read that lost its connection
+    /// is asked again on (a kept connection the server had just closed: "Peer disconnected").
+    pub fn fresh(&self) -> Self {
+        let config = ureq::Agent::config_builder().middleware(crate::origin::guard);
+        let agent = config
+            .tls_config(crate::http_tls())
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(90)))
+            .user_agent(format!("Orbiters-N4N0/{}", crate::app_version()))
+            .max_idle_connections(0)
+            .max_idle_connections_per_host(0)
+            .build()
+            .new_agent();
+        Self { agent, base: self.base.clone() }
+    }
+
     /// This one, each request it makes that changes something asked about as it is handed to the network
     /// ([`crate::handoff`]).
     pub fn handing(&self, handoff: crate::handoff::Handoff) -> Self {
@@ -1344,4 +1360,22 @@ pub(crate) mod tests {
             Check::Refused => eprintln!("the server refuses it"),
         }
     }
+}
+
+/// Whether `error` is the connection's, not the answer's: the peer closed it (a kept-alive connection it had just let go,
+/// a reset), it could not be made, or it timed out. Such a read may be asked again; an answer (a status, a body too big,
+/// a refused credential) may not.
+pub fn connection_lost(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::*;
+    let io_lost = |e: &std::io::Error| matches!(e.kind(), UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe | TimedOut | ConnectionRefused | NotConnected);
+    error.chain().any(|cause| {
+        if let Some(e) = cause.downcast_ref::<ureq::Error>() {
+            return match e {
+                ureq::Error::Io(io) => io_lost(io),
+                ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) => true,
+                _ => false,
+            };
+        }
+        cause.downcast_ref::<std::io::Error>().is_some_and(io_lost)
+    })
 }

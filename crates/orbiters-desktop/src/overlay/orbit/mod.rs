@@ -1206,6 +1206,16 @@ impl Stage {
 
 /// How long a card asked of the avatar may take to come out before that is said ([`Panels::follow_drop`]).
 const DROP_WAIT: Duration = Duration::from_secs(4);
+
+/// A Drop in world followed to its outcome ([`Panels::follow_drop`]).
+#[derive(Clone, Debug)]
+struct DropSent {
+    link: String,
+    at: Instant,
+    /// The card out when it was asked for (`CardView::serial`, 0 for none): only a later one is this drop's (CT5: a second Drop of the same link
+    /// was confirmed at once by the first one's card, even refused).
+    after: u32,
+}
 /// The caption's title for why Drop in world could not drop.
 const DROP_TITLE: &str = mark("Drop in world");
 
@@ -1412,8 +1422,10 @@ pub struct Panels {
     /// The capture shown "Small here", lying in its world's page (batch 1213): when that page goes (back to the list, another world, another page, the menu
     /// closed) it goes too, instead of standing on where the page was, behind the menu.
     small_here: Option<u64>,
+    /// "Small here" asked from its world's page, the view not yet showing that it took it (CT4): from the request on, not only once docked.
+    small_here_asked: Option<Instant>,
     /// A link card asked of the avatar's N4N0 (Drop in world), and when: its outcome is said in the caption, whatever it is (batch 1213).
-    drop_sent: Option<(String, Instant)>,
+    drop_sent: Option<DropSent>,
     /// The person's Hide: nothing shows for this opening. What is hidden around the menu open ([`Panels::hidden_for`]).
     hidden: bool,
     /// Hidden around each of VRChat's menus, on its own (batch 1213, Enzo: "Make the 'Hide tiles' of the radial wheel separated to the 'Hide tiles' of the quick
@@ -1720,6 +1732,7 @@ impl Panels {
             hidden: false,
             drop_sent: None,
             small_here: None,
+            small_here_asked: None,
             hidden_menus: HiddenMenus::default(),
             talking: false,
             ask_press: None,
@@ -2050,6 +2063,23 @@ impl Panels {
         }
     }
 
+    /// An explicit request opens `menu` (the standalone menu, by a shortcut or the service): only that menu's own Hide is undone, under its own
+    /// saved key. Before (CT7), the menu still open was unhidden instead: All tools asked for while the wheel was hidden and up saved the wheel's
+    /// Hide as off, and its ring was back at the next wheel. The other menu's Hide stays until the person shows it again.
+    pub fn unhide_for(&mut self, menu: Option<Around>) {
+        if menu == self.open {
+            self.unhide();
+            return;
+        }
+        if !self.hidden_for(menu) {
+            return;
+        }
+        let wheel = menu == Some(Around::Wheel);
+        if wheel { self.hidden_menus.wheel = false } else { self.hidden_menus.quick_menu = false }
+        let key = if wheel { "hidden_wheel" } else { "hidden" }; // i18n: not shown (a setting's name)
+        self.backend.patch_settings(serde_json::json!({ "orbit": { key: false } }));
+    }
+
     /// Hidden, all that shows around VRChat's menu `menu`: the one button that brings the rest back. Only the person's own Hide does this, never a page opening: the side
     /// tiles stay while a page is up (OWNER DECISION, Enzo repeatedly, latest 2026-11-13; AGENTS.md, "Owner decisions").
     pub fn way_back(&self, menu: Option<Around>, places: &mut Vec<Placed>) {
@@ -2365,6 +2395,7 @@ impl Panels {
     /// known without N4N0 (or with one from before the link card), the way to add it opens: Unity projects in Orbiters' window,
     /// where Add N4N0 puts it on the avatar. Nothing is marked copied (F3).
     fn drop_refused(&mut self, snap: &Snapshot) {
+        self.drop_sent = None;
         let why = panels::DropWhy::of_status(false, &snap.n4n0);
         let host = &mut self.stage.host;
         if why.greyed() {
@@ -2399,27 +2430,38 @@ impl Panels {
         }
     }
 
-    /// Before a card is asked of the avatar: Orbiters' own OSC off, nothing can reach VRChat, and that is said instead.
+    /// Before a card is asked of the avatar: Orbiters' own OSC off, or VRChat known to be stopped, nothing can reach it, and that is said instead.
+    /// Whatever an earlier Drop was waiting for is no longer followed: this press is what the caption answers.
     fn drop_blocked(&mut self, snap: &Snapshot) -> bool {
-        if snap.osc.enabled {
+        if snap.osc.enabled && snap.vrchat.running {
             return false;
         }
-        self.drop_said(tr("OSC is off in Orbiters"), tr("Turn on OSC in Orbiters' Settings to drop cards in the world."));
+        self.drop_sent = None;
+        if !snap.osc.enabled {
+            self.drop_said(tr("OSC is off in Orbiters"), tr("Turn on OSC in Orbiters' Settings to drop cards in the world."));
+        } else {
+            self.drop_said(tr("No card came out"), tr("VRChat is not running."));
+        }
         true
     }
 
-    /// A card was asked of the avatar's N4N0 for `link`: what comes of it is said ([`Panels::follow_drop`]).
-    fn drop_asked(&mut self, link: String) {
-        self.drop_sent = Some((link, Instant::now()));
+    /// A card was asked of the avatar's N4N0 for `link`: what comes of it is said ([`Panels::follow_drop`]). Only a card put out after this press
+    /// answers it, never the one already out.
+    fn drop_asked(&mut self, link: String, snap: &Snapshot) {
+        let after = snap.n4n0.card.as_ref().map_or(0, |card| card.serial);
+        self.drop_sent = Some(DropSent { link, at: Instant::now(), after });
     }
 
     /// What became of the card asked for: out, out where VRChat may not see it (its OSC sends nothing), or none came out in time. Batch 1213 (Enzo: "I clicked the
     /// 'drop in world' button [...] and nothing happened"): Drop never ends in silence.
+    /// Said only as far as it went (CT5): the card put out by this Drop (a later one than the card out at the press, with its link) and sent to
+    /// VRChat; "in the world" only while VRChat is heard from now, else that VRChat sends nothing. VRChat does not answer an avatar parameter set
+    /// over OSC, so nothing better than its recent traffic is known.
     fn follow_drop(&mut self, snap: &Snapshot, now: Instant) {
-        let Some((link, at)) = self.drop_sent.as_ref() else { return };
-        if snap.n4n0.card.as_ref().is_some_and(|card| card.link == *link) {
+        let Some(DropSent { link, at, after }) = self.drop_sent.as_ref() else { return };
+        if snap.n4n0.card.as_ref().is_some_and(|card| card.link == *link && card.serial > *after && card.out_sent) {
             self.drop_sent = None;
-            if !snap.osc.receiving {
+            if !snap.osc.heard_lately {
                 self.drop_said(tr("The card is out, but VRChat sends nothing"), tr("If it does not show, turn on OSC in VRChat: Action Menu, Options, OSC."));
             } else {
                 self.drop_said(tr("Dropped in the world"), tr("Grab the card to copy its link."));
@@ -3018,7 +3060,8 @@ impl Panels {
             }
         }
         asked.append(&mut self.local_asked);
-        asked.extend(self.small_here_left(&status));
+        let left = self.small_here_left(&status, &asked);
+        asked.extend(left);
         asked
     }
 
@@ -3026,28 +3069,56 @@ impl Panels {
     /// behind the menu instead of just turning off"). Shown small and lying in the page's hole, it is remembered; when that world's page is no longer up (the list,
     /// another world, another sheet, the menu closed) and it is still small, in nobody's hand, it is hidden. Taken in a hand, set to stand in the room, or shown
     /// around the person, it is theirs and stays. Hidden, it does not come back by itself when that world is opened again.
-    fn small_here_left(&mut self, status: &super::worlds::panel::Status) -> Option<super::worlds::Relayed> {
+    ///
+    /// CT4 (review of the camera and overlay tools, batch 1214): it is the page's from the press of Small here, not only once it lies docked. Asked on an uncached
+    /// world, it downloads first with nothing docked; Back to the list then left nothing to hide, and the download, done, stood it small behind the menu.
+    fn small_here_left(&mut self, status: &super::worlds::panel::Status, asked: &[super::worlds::Relayed]) -> Option<super::worlds::Relayed> {
+        use super::worlds::{panel::Action as ViewAction, Relayed};
+        /// How long a request may go unseen in the view's status (it is relayed to the view and taken at its next turn).
+        const TAKEN_WITHIN: Duration = Duration::from_secs(2);
         let on_sheet = self.open.is_some() && self.facts.sheet == Some(Sheet::Worlds);
         let worlds = self.stage.worlds.as_ref();
         let in_hand = status.small_taken || status.small_held;
+        // Small here pressed now on a world's page: the capture shown with it (asked with it, else the one current) is that page's at once.
+        if on_sheet && asked.iter().any(|a| matches!(a, Relayed::View(ViewAction::Small(true)))) {
+            let id = asked.iter().find_map(|a| if let Relayed::Show(entry) = a { Some(entry.id) } else { None }).or(status.current);
+            if id.is_some() {
+                self.small_here = id;
+                self.small_here_asked = Some(Instant::now());
+            }
+        }
         if status.small && status.small_docked && !in_hand && on_sheet && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
             self.small_here = status.current;
+            self.small_here_asked = None;
             return None;
         }
         let id = self.small_here?;
+        if let Some(since) = self.small_here_asked {
+            if status.current == Some(id) && status.small {
+                // The view took it (downloading, or shown): followed as one lying there.
+                self.small_here_asked = None;
+            } else if since.elapsed() < TAKEN_WITHIN {
+                // Not taken yet: nothing is judged on a status from before the request (it would hide what showed before it).
+                return None;
+            } else {
+                self.small_here = None;
+                self.small_here_asked = None;
+                return None;
+            }
+        }
         if status.current != Some(id) || !status.small || in_hand {
             self.small_here = None;
             return None;
         }
         if on_sheet && worlds.is_some_and(|w| w.on_world(id)) {
-            // Still its world (one of its own pages). On its page, out of the hole by the person's hand, it is theirs.
-            if !status.small_docked && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
+            // Still its world (one of its own pages). On its page, shown out of the hole by the person's hand, it is theirs.
+            if status.shown && !status.small_docked && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
                 self.small_here = None;
             }
             return None;
         }
         self.small_here = None;
-        Some(super::worlds::Relayed::View(super::worlds::panel::Action::Hide))
+        Some(Relayed::View(ViewAction::Hide))
     }
 
     /// What is submitted at the hole a capture shows through, read back: how solid the sheet's page and its back are at its middle and just outside it. Both must be 0 at its middle.
@@ -4992,7 +5063,7 @@ impl Panels {
                     panel.dirty = true;
                 }
                 if let Some(link) = dropped {
-                    self.drop_asked(link);
+                    self.drop_asked(link, snap);
                 } else if target == Target::DropPlaying {
                     self.drop_said(tr("No card came out"), tr("Nothing from YouTube plays now."));
                 }
@@ -5687,8 +5758,16 @@ impl Panels {
             Action::VideoDrop(_) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
             Action::VideoDrop(_) if self.drop_blocked(snap) => {}
             Action::Video(i) | Action::VideoDrop(i) => {
-                let Some(id) = self.action_facts().videos.get(i).map(|v| v.id.clone()) else { return };
-                let Some(i) = self.stage.host.menu.results.iter().position(|v| v.id == id) else { return };
+                // The row pressed, gone from the results before it was acted on (a refresh): a Drop says so rather than end in silence (CT6). Looked up by
+                // its id, never by its place, where another video may stand now.
+                let found = self.action_facts().videos.get(i).map(|v| v.id.clone()).and_then(|id| Some((self.stage.host.menu.results.iter().position(|v| v.id == id)?, id)));
+                let Some((i, id)) = found else {
+                    if matches!(action, Action::VideoDrop(_)) {
+                        self.drop_sent = None;
+                        self.drop_said(tr("No card came out"), tr("This video is no longer in the list. Search again."));
+                    }
+                    return;
+                };
                 // Drop in world is beside Copy link on every row: it drops in one press. N4N0's menu drops only the row copied before (on the avatar's screen
                 // Drop shows once copied), so pressed first here it did nothing at all (batch 1213, Enzo: "nothing happened"). As All tools' Drop link does.
                 if matches!(action, Action::VideoDrop(_)) {
@@ -5706,7 +5785,7 @@ impl Panels {
                 let dropped = effects.iter().find_map(|e| if let Effect::Drop { link, .. } = e { Some(link.clone()) } else { None });
                 host.effects(effects, snap, &self.backend);
                 if let Some(link) = dropped {
-                    self.drop_asked(link);
+                    self.drop_asked(link, snap);
                 } else if matches!(action, Action::VideoDrop(_)) {
                     self.drop_said(tr("No card came out"), tr("This video is no longer in the list. Search again."));
                 }
@@ -5746,11 +5825,16 @@ impl Panels {
             Action::HistoryDrop(_) if self.drop_blocked(snap) => {}
             Action::HistoryDrop(i) => {
                 let shown = self.action_facts().history.rows.iter().find(|r| r.index == i).map(|r| r.url.clone());
-                let Some((link, title, video)) = self.history.video(i, shown.as_deref()) else { return };
+                let Some((link, title, video)) = self.history.video(i, shown.as_deref()) else {
+                    // Gone from History since it was shown: said, nothing dropped (CT6).
+                    self.drop_sent = None;
+                    self.drop_said(tr("No card came out"), tr("This video is no longer in History."));
+                    return;
+                };
                 let host = &mut self.stage.host;
                 host.menu.notice = Some(mark("Dropped: grab the card to copy its link").into());
                 host.effects(vec![Effect::Drop { link: link.clone(), title, video }], snap, &self.backend);
-                self.drop_asked(link);
+                self.drop_asked(link, snap);
             }
             // Orbiters' window on Unity projects, its dialog that adds N4N0 open on the avatar worn (or asking which), and said here: in a
             // headset the window is not in sight (batch 1209).

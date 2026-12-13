@@ -502,6 +502,13 @@ pub struct CardView {
     pub link: String,
     /// Whole seconds left.
     pub left: u32,
+    /// Which card this is: one more for each card put out since N4N0 started, so that a drop is told from the card of an earlier one
+    /// with the same link (CT5).
+    #[serde(default)]
+    pub serial: u32,
+    /// Its `N4N0/Card/Out` went to VRChat: the card left Orbiters (not proof that VRChat heard it).
+    #[serde(default)]
+    pub out_sent: bool,
 }
 
 /// N4N0's light as the avatar holds it (`N4N0/Light/On`, `N4N0/Light/Color`, `N4N0/Light/Level`).

@@ -376,3 +376,22 @@ fn a_grip_out_of_arms_reach_is_no_candidate() {
     assert_eq!(shown.unwrap().m, origin().m);
     assert!(live.pending_anchor().is_none());
 }
+
+/// CT2 (review of the camera and overlay tools, batch 1214): verified grips (`vr::grips_verified`, now also before the tools first show and with the wheel
+/// up), a grip judged on the panel but missing VRChat's camera carries nothing: the hand then moves 30 cm with no reading, and the panel stays where it lay.
+#[test]
+fn a_grip_that_misses_the_camera_carries_nothing_before_it_is_proven() {
+    let now = Instant::now();
+    let mut live = Reckon::lying_at(origin());
+    let grip = [true, false];
+    let start = hand(WRIST[0].1);
+    assert_eq!(live.camera_step(now, [Some(start), None], grip, [false; 2], None, [false; 2]).1.taken, Some(0));
+    assert!(live.pending_anchor().is_some(), "awaiting its proof");
+    for i in 1..=20u64 {
+        let mut moved = start;
+        moved.m[0][3] += 0.015 * i as f32;
+        let (shown, _) = live.camera_step(now + std::time::Duration::from_millis(10 * i), [Some(moved), None], grip, [false; 2], None, [false; 2]);
+        let shown = shown.expect("a panel");
+        assert!(super::super::camera_reposition::apart_m(&shown, &origin()) < 0.0001, "pinned where it lay, step {i}");
+    }
+}

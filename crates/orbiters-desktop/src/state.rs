@@ -370,6 +370,10 @@ pub struct OscStatus {
     /// off while VRChat runs, the avatar's buttons (Talk, a hand on N4N0) do not reach Orbiters.
     #[serde(default)]
     pub receiving: bool,
+    /// VRChat sent something within the last few seconds (`controller::OSC_HEARD_LATELY`): what a Drop's "in the world" leans on, where a minute
+    /// says nothing of OSC turned off in VRChat a moment ago (CT5).
+    #[serde(default)]
+    pub heard_lately: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

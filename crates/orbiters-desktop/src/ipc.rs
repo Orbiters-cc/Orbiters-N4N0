@@ -1710,7 +1710,7 @@ pub(crate) mod tests {
         o.photo_countdown = Some(3);
         o.photo_wait = Some(orbiters_n4n0::status::PhotoWait::Camera);
         o.light = Some(N4n0Light { on: true, color: 2, level: 0.5 });
-        o.card = Some(orbiters_n4n0::status::CardView { title: "A link".into(), link: "https://orbiters.cc".into(), left: 40 });
+        o.card = Some(orbiters_n4n0::status::CardView { title: "A link".into(), link: "https://orbiters.cc".into(), left: 40, ..Default::default() });
         o.tracking = Some(orbiters_n4n0::status::TrackingView { on: true, ms: [4, 8, 16], note: "smoothing".into() });
         o.suggestion = Some((1, None));
         o.keys = vec![(7, orbiters_n4n0_core::menu::KeyInput::Enter)];

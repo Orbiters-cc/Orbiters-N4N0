@@ -1226,6 +1226,10 @@ mod tests {
 
     #[test]
     fn review_raw_registration_is_removed_across_three_translation_sessions() {
+        // The mouse's raw-input registration is one for the whole process (Windows keeps one per class), and a test that
+        // makes a real window registers its own (winit does): taken away from this one mid-test, it failed in the gate. The
+        // tests with real windows take `ONE_AT_A_TIME` (green-main, batch 1214).
+        let _windows = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let _one = RAW_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
         // The isolated test process has no game window. All real input fails the foreground gate.
         assert!(registered().is_empty());

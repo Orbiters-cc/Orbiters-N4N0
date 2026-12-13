@@ -492,7 +492,7 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
             } else if let Some(fraction) = fs.status.progress() {
                 // Batch 1214 (the owner: "a progress bar while cleaning"): what it freed so far, of what it set out to free, over its bar.
                 let sf = look::font(15.0, weight::MEDIUM);
-                bp_or_foot(p, pos2(X, FOOT_TOP + 14.0), &crate::pages::vrchat_cache_card::cleaning_words(&fs.status), sf, look::label(), foot_room);
+                bp_or_foot(p, pos2(X, FOOT_TOP + 14.0), &crate::controller::vrchat_cache::cleaning_words(&fs.status), sf, look::label(), foot_room);
                 let track = r(X, FOOT_TOP + 34.0, foot_room, 8.0);
                 p.tile_filled(track, look::radius(4.0), look::tile());
                 if fraction > 0.0 {

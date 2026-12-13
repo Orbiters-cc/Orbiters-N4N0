@@ -570,7 +570,7 @@ const LIST_AGAIN: Duration = Duration::from_millis(400);
 /// finished at once ([`orbiters_video::is_finished_video`] keeps one being written out).
 const MEDIA_QUIET: Duration = Duration::from_millis(250);
 /// How often the folders are looked at while the gallery shows where the system tells nothing of them (a Mac).
-const MEDIA_POLL: Duration = Duration::from_secs(4);
+const MEDIA_POLL: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 1 } else { 4 });
 
 /// What tells the gallery that a picture or video was taken (batch 1213, the owner: "when taking 3D pics, pictures and videos, they immediately appear in
 /// the Pictures page"). The captures of N4N0 say it themselves (the library's version); VRChat's pictures and the videos only the folders do: the system's

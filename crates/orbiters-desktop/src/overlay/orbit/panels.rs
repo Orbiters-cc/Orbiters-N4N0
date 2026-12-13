@@ -3947,7 +3947,8 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Worlds) => tr("Search any world. See the ones captured in 3D."),
         Some(Sheet::Pictures) => tr("Your pictures and 3D captures."),
         Some(Sheet::Instances) => tr("Where you were lately. Go back with an invite."),
-        Some(Sheet::Results) => tr("Copy a link for the world's player, or drop it in the world."),
+        Some(Sheet::Results) if facts.player_why.greyed() => tr("Copy a link for the world's player."),
+        Some(Sheet::Results) => tr("Copy a link for the world's player, play it on your avatar, or drop it in the world."),
         Some(Sheet::VideoHistory) => tr(history_sheet::OPEN_WHY),
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),
         Some(Sheet::PublicAvatars) => tr(public_avatars_sheet::OPEN_WHY),
@@ -6223,7 +6224,15 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let x = rect.right() + 16.0;
             let room = 1000.0 - x;
             p.text(pos2(x, rect.center().y - 10.0), Align2::LEFT_CENTER, fit(p, tr("Copy link: for the world's player"), &font, room), font.clone(), theme::mix(look::accent(), Color32::WHITE, 0.3));
-            p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(p, tr("Drop in world: a card anyone can grab"), &font, room), font, look::label());
+            // The second line follows the buttons shown: Drop is hidden without N4N0, and the hand player then says why it is greyed.
+            let second = if facts.player_why.greyed() {
+                tr("Hand player: needs N4N0 on your avatar")
+            } else if matches!(facts.pointed, Some(Action::VideoPlay(_))) {
+                tr("Hand player: plays it on your avatar")
+            } else {
+                tr("Drop in world: a card anyone can grab")
+            };
+            p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(p, second, &font, room), font, look::label());
         }
         Look::TalkCard(i, j) => {
             let cited = facts.talk_refs.get(i).and_then(|r| r.get(j));

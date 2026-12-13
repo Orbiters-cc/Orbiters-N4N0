@@ -160,6 +160,7 @@ impl HandWatch {
 
     fn say(&mut self, backend: &crate::backend::Ctl, id: Option<String>) {
         if self.asked != id {
+            crate::overlay::vr_log::line(&format!("hand player around: {}", id.as_deref().map_or("none followed".to_string(), |id| format!("following {id}")))); // i18n: not shown (a log's line)
             self.asked = id.clone();
             backend.n4n0(N4n0Command::Player { order: PlayerOrder::Watch { id } });
         }
@@ -351,6 +352,7 @@ fn follow(f: &mut Following, watching: Option<&Watching>, slider: f32, muted: bo
     }
     let n = nudge(st.position_s, target(state), playing, state.rate);
     if let Some(to) = n.seek_to {
+        crate::overlay::vr_log::line(&format!("hand player around: at {:.2} s, the owner at {:.2} s: to {to:.2} s", st.position_s, target(state))); // i18n: not shown (a log's line)
         session.seek(to);
         f.jumped = Some(Instant::now());
     }

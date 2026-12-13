@@ -63,6 +63,30 @@ pub(super) struct HandScreen {
     /// The frame shown last.
     frame: u64,
     visible: bool,
+    /// A press asked by the VR sandbox's inlet (`hand <control>`), done at the next turn.
+    asked: Option<Control>,
+    /// Over its screen at the last turn (for the log's line when that changes).
+    over_screen: bool,
+}
+
+/// A control named by the VR sandbox's inlet: `show` (the bar only), `seek 0.5`, `playpause`, `stop`, `mode`, `smaller`,
+/// `larger`, `mute`, `volume 0.3`, `close`.
+fn named(words: &str) -> Option<Option<Control>> {
+    let mut w = words.split_whitespace();
+    let share = |v: Option<&str>| v.and_then(|v| v.parse::<f32>().ok()).map(|v| v.clamp(0.0, 1.0));
+    Some(Some(match w.next()? {
+        "show" => return Some(None),
+        "seek" => Control::Seek(share(w.next())?),
+        "playpause" => Control::PlayPause,
+        "stop" => Control::Stop,
+        "mode" => Control::Mode,
+        "smaller" => Control::Smaller,
+        "larger" => Control::Larger,
+        "mute" => Control::Mute,
+        "volume" => Control::Volume(share(w.next())?),
+        "close" => Control::Close,
+        _ => return None,
+    }))
 }
 
 impl HandScreen {
@@ -80,7 +104,17 @@ impl HandScreen {
             placed: None,
             frame: 0,
             visible: false,
+            asked: None,
+            over_screen: false,
         }
+    }
+
+    /// The VR sandbox's inlet: `hand <control>` (see [`named`]); whether it was understood.
+    pub(super) fn sandbox_ask(&mut self, words: &str) -> bool {
+        let Some(control) = named(words) else { return false };
+        self.bar.show_now();
+        self.asked = control;
+        true
     }
 
     /// Open: a video plays on it, or the world's shows there with its controls.
@@ -170,6 +204,11 @@ impl HandScreen {
         let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < vr::MAX_DEVICES && poses[d as usize].pose_is_valid));
         // Over the screen while it is seen; on the hand otherwise; with the world's video where it was last.
         let target = self.seen.filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| pose);
+        if target.is_some() != self.over_screen {
+            self.over_screen = target.is_some();
+            let p = target.map(|t| space::position(&t)).unwrap_or_default();
+            crate::overlay::vr_log::line(&format!("hand player: {} ({:.2}, {:.2}, {:.2})", if self.over_screen { "over its screen" } else { "its screen not seen" }, p[0], p[1], p[2])); // i18n: not shown (a log's line)
+        }
         match target {
             Some(pose) => {
                 let eased = self.shown.map_or(pose, |shown| ease(&shown, &pose, FOLLOW));
@@ -218,7 +257,8 @@ impl HandScreen {
             ..Default::default()
         };
         let (pressed, lasers) = self.bar.turn(cx, key, self.placed.filter(|_| !menus_up), width, height, shows, &poses, devices);
-        if let Some(c) = pressed {
+        if let Some(c) = pressed.or(self.asked.take()) {
+            crate::overlay::vr_log::line(&format!("hand player: {c:?}")); // i18n: not shown (a log's line)
             self.act(c, size, cx.overlay, cx.backend);
             if !self.open {
                 return [None, None];
@@ -334,6 +374,16 @@ mod tests {
                 assert!((m.m[i][j] - b.m[i][j]).abs() < 1e-3, "{:?}", m.m);
             }
         }
+    }
+
+    #[test]
+    fn the_sandbox_names_each_control() {
+        assert_eq!(named("seek 0.5"), Some(Some(Control::Seek(0.5))));
+        assert_eq!(named("volume 2"), Some(Some(Control::Volume(1.0))));
+        assert_eq!(named("show"), Some(None));
+        assert_eq!(named("close"), Some(Some(Control::Close)));
+        assert_eq!(named("seek"), None);
+        assert_eq!(named("jump"), None);
     }
 
     #[test]

@@ -2207,6 +2207,12 @@ fn camera_takeover_view(turn: &mut Turn, menu_view: &mut bool, held: bool) {
 impl OrbitVr {
     /// A press of the VR sandbox's inlet ([`SANDBOX_PRESS_PORT`]): the first shown item whose action reads `name`, at its middle.
     fn sandbox_press(&mut self, name: &str, snap: &Snapshot) -> bool {
+        // `hand <control>`: the hand player's controls, as a laser on them would press it.
+        if let Some(words) = name.strip_prefix("hand ") {
+            let asked = self.hand.sandbox_ask(words);
+            super::super::vr_log::line(&format!("sandbox press: hand {words} {}", if asked { "asked" } else { "not understood" })); // i18n: not shown (a log's line)
+            return asked;
+        }
         // `type <words>`: a search on N4N0's YouTube page, as its keyboard's letters then Search ask for it. (Not the panel's
         // `Action::Page`: that opens a page by its target, so each letter left the search for All tools.)
         if let Some(words) = name.strip_prefix("type ") {
@@ -4733,6 +4739,12 @@ impl OrbitVr {
             self.hand.close(cx.overlay, cx.backend);
         }
         // Our card and those of the people around who play one: the eye looks for them all at once.
+        // The VR sandbox's press inlet while Orbiters' menus are down (with them up, their turn reads it).
+        if !self.last_shown {
+            if let Some(name) = sandbox_press_asked() {
+                self.sandbox_press(&name, cx.snap);
+            }
+        }
         let mut aims: Vec<(u8, f32)> = self.hand.aim(cx.snap).into_iter().collect();
         aims.extend(self.hand_watch.aims(cx.snap));
         self.hand_eyes.turn(&cx, &aims);

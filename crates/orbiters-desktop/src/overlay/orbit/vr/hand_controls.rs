@@ -251,6 +251,11 @@ impl Bar {
         self.visible = false;
     }
 
+    /// Shown now, as if a laser came on the screen (the VR sandbox's press inlet).
+    pub(super) fn show_now(&mut self) {
+        self.until = Some(Instant::now() + LINGER);
+    }
+
     /// Gone until a laser comes on the screen again.
     pub(super) fn forget(&mut self, overlay: &vr::Overlay) {
         self.until = None;

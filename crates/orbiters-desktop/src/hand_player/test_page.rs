@@ -1,4 +1,4 @@
-//! `orbiters-desktop --hand-player-test <video id> [--seconds N] [--script] [--at X,Y] [--size W,H]`: the window's hand
+//! `orbiters-desktop --hand-player-test <video id> [--seconds N] [--script] [--volume 0..1] [--at X,Y] [--size W,H]`: the window's hand
 //! player alone, in a window of its own, over folders of its own (the harness's private roots: the player's tools are
 //! downloaded there, unless `ORBITERS_PLAYER_TOOLS` names a folder that has them). What it costs is printed every 10 s:
 //! pictures shown a second, how far the video's clock has gone from the wall's since it last started or moved,
@@ -18,6 +18,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let pair = |flag: &str| value(flag).and_then(|v| v.split_once(',').and_then(|(a, b)| Some([a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?])));
     let seconds = value("--seconds").and_then(|v| v.parse::<f64>().ok()).unwrap_or(120.0);
     let script = args.iter().any(|a| a == "--script");
+    // As heard (the slider's place): 0.7 by default, as the window's player starts.
+    let volume = value("--volume").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.7);
     let size = pair("--size").unwrap_or([1280.0, 800.0]);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Orbiters - N4N0 hand player test")
@@ -44,7 +46,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         Box::new(move |cc| {
             orbiters_ui::install(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
-            let session = Session::start(&id, "", 0.0, super::volume_of_slider(0.7), Arc::new(move || ctx.request_repaint()));
+            let session = Session::start(&id, "", 0.0, super::volume_of_slider(volume), Arc::new(move || ctx.request_repaint()));
             Ok(Box::new(Page::new(session, seconds, script)))
         }),
     )
@@ -61,7 +63,7 @@ enum Step {
     Back10,
 }
 
-const SCRIPT: [(f64, Step); 6] = [(25.0, Step::Seek(120.0)), (35.0, Step::Pause), (40.0, Step::Play), (45.0, Step::Volume(0.15)), (50.0, Step::Back10), (60.0, Step::Seek(30.0))];
+const SCRIPT: [(f64, Step); 6] = [(25.0, Step::Seek(120.0)), (35.0, Step::Pause), (40.0, Step::Play), (45.0, Step::Volume(0.02)), (50.0, Step::Back10), (60.0, Step::Seek(30.0))];
 
 struct Page {
     session: Session,
@@ -121,7 +123,7 @@ impl Page {
         let now = Instant::now();
         if self.playing_since.is_none() && state.frames > 0 {
             self.playing_since = Some(now);
-            println!("first picture {} ms after start ({}x{})", self.started.elapsed().as_millis(), state.width, state.height);
+            println!("first picture {} ms after start ({}x{}, sound {}, volume {:.3})", self.started.elapsed().as_millis(), state.width, state.height, state.has_audio, state.volume);
         }
         // The clocks are matched again whenever the video does not simply play on.
         let steady = state.playing && !state.paused && !state.buffering && !state.seeking && state.frames > 30;

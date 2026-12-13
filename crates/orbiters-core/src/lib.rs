@@ -97,6 +97,27 @@ pub mod world_feedback;
 use crate::locks::*;
 pub use orbiters_contracts as contracts;
 
+#[cfg(target_os = "macos")]
+fn parent_exited(parent: libc::pid_t, event: libc::kevent) -> bool {
+    event.flags & libc::EV_ERROR == 0 && event.filter == libc::EVFILT_PROC && event.ident == parent as usize && event.fflags & libc::NOTE_EXIT != 0
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_registration_is_not_a_parent_exit() {
+    let mut event = libc::kevent { ident: 42, filter: libc::EVFILT_PROC, flags: libc::EV_ERROR, fflags: libc::NOTE_EXIT, data: libc::EPERM as isize, udata: std::ptr::null_mut() };
+    assert!(!parent_exited(42, event));
+    event.flags = libc::EV_EOF;
+    event.data = 0;
+    assert!(parent_exited(42, event));
+    assert!(!parent_exited(41, event));
+    event.filter = libc::EVFILT_READ;
+    assert!(!parent_exited(42, event));
+    event.filter = libc::EVFILT_PROC;
+    event.fflags = 0;
+    assert!(!parent_exited(42, event));
+}
+
 /// Ends this worker when the service that started it goes, even killed or crashed. On Windows the service's job object
 /// does this; the Mac has no such thing, so a worker watches for it: its
 /// parent changes when the service is gone. A worker left behind would keep the GPU or the microphone. (Linux has `PR_SET_PDEATHSIG`,
@@ -127,7 +148,7 @@ pub fn leave_with_parent() {
                     break n;
                 };
                 unsafe { libc::close(kq) };
-                if rc > 0 || unsafe { libc::getppid() } != parent {
+                if (rc == 1 && parent_exited(parent, unsafe { event.assume_init() })) || unsafe { libc::getppid() } != parent {
                     std::process::exit(0);
                 }
             }

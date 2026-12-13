@@ -257,7 +257,7 @@ impl Windows {
         self.layer = None;
     }
 
-    /// Drops hidden `PanelWindow`s (and their `IOSurface`s) once `Panels::let_go` has expired their parts.
+    /// Drops hidden `PanelWindow`s once `Panels::let_go` has expired their parts.
     fn prune(&mut self, panels: &Panels) {
         self.list.retain(|zone, _| panels.has_zone(*zone));
         self.order.retain(|zone| self.list.contains_key(zone));
@@ -765,7 +765,7 @@ impl Desk {
         // How the sheets are drawn (Optimized, Best look), each turn: with the game behind another window too, where nothing else follows the settings
         // and the parts of closed menus are let go of on the keep time of the look chosen now (R5).
         super::ground::follow_settings(&snap.settings);
-        // Let expired resting panels (e.g. closed sheets) and their AppKit windows / IOSurfaces go on every turn,
+        // Let expired resting panels (e.g. closed sheets) and their AppKit windows go on every turn,
         // whether the game is in front or hidden (matches desktop.rs).
         self.panels.let_go(now);
         self.windows.prune(&self.panels);

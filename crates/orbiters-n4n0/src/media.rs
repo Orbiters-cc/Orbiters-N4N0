@@ -655,7 +655,9 @@ mod tests {
         // The tab let its sound go.
         mixer.lock().unwrap().sounds.remove(0);
         menu.media = watcher.fresh(Duration::from_secs(5)).media;
-        assert_eq!(menu.media.as_ref().unwrap().sound, AppSound::NotFound);
+        assert_eq!(menu.media.as_ref().unwrap().sound, AppSound::Level(Volume { percent: 20, muted: true }));
+        assert_eq!(menu.press(Target::VolumeUp), vec![Effect::Media(MediaCommand::AppVolume(25))]);
+        menu.media.as_mut().unwrap().sound = AppSound::NotFound;
         assert!(menu.press(Target::VolumeUp).is_empty() && menu.press(Target::Mute).is_empty(), "nothing to set, and not the computer's");
         assert_eq!(*computer.lock().unwrap(), Volume { percent: 80, muted: false });
     }

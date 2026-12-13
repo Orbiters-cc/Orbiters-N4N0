@@ -163,6 +163,7 @@ pub enum Gate {
 /// What the page knows when it searches: which gates are open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Open {
+    pub video_recording: bool,
     pub bridge: bool,
     pub bridge_absent: bool,
     pub vrchat_login: bool,
@@ -188,7 +189,7 @@ impl Open {
             Gate::SteamVr => HERE.steam_vr,
             Gate::Reading => HERE.reads(),
             Gate::Camera => orbiters_core::here::camera_frames(),
-            Gate::VideoRecording => HERE.video_recording,
+            Gate::VideoRecording => self.video_recording,
             Gate::VrSound => HERE.steam_vr && HERE.sound,
             Gate::Play => HERE.vrchat_runs && HERE.starts_vrchat,
             Gate::Performance => HERE.performance,
@@ -207,7 +208,7 @@ impl Open {
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true };
+    pub const ALL: Open = Open { video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true };
 }
 
 /// One setting.
@@ -951,8 +952,13 @@ mod tests {
     #[test]
     fn every_word_must_match_somewhere() {
         // "microphone" alone finds several; with "wake" only what has both.
-        assert!(ids("microphone").len() > 2);
+        let all = ids("microphone");
         let both = ids("microphone ears");
+        assert!(!both.is_empty() && both.iter().all(|id| all.contains(id)));
+        assert!(ids("ears").len() > both.len());
+        if HERE.steam_vr && HERE.video_recording {
+            assert!(all.len() > 2);
+        }
         assert!(both.iter().all(|id| id.starts_with("voice.")), "{both:?}");
     }
 

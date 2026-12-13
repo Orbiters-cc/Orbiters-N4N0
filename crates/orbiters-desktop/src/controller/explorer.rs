@@ -1581,7 +1581,8 @@ mod tests {
 
     #[test]
     fn a_picture_s_identity_is_its_folder_s_name() {
-        assert_eq!(offer_id("C:/Sessions/2026-11-19_10-00-00"), offer_id(r"D:\elsewhere\2026-11-19_10-00-00"));
+        let elsewhere = if cfg!(windows) { r"D:\elsewhere\2026-11-19_10-00-00" } else { "/elsewhere/2026-11-19_10-00-00" };
+        assert_eq!(offer_id("C:/Sessions/2026-11-19_10-00-00"), offer_id(elsewhere));
         assert_ne!(offer_id("C:/Sessions/2026-11-19_10-00-00"), offer_id("C:/Sessions/2026-11-19_10-00-01"));
     }
 

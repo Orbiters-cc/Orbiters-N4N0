@@ -508,7 +508,7 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
                 let wf = look::font(14.5, weight::SEMIBOLD);
                 bp_or_foot(p, pos2(X, FOOT_TOP + 12.0), tr("VRChat is running: its rows are left until it is closed."), wf, theme::WARN, foot_room);
                 let sf = look::font(14.5, weight::MEDIUM);
-                let words = crate::pages::vrchat_cache_card::cleaning_words(&fs.status);
+                let words = crate::controller::vrchat_cache::cleaning_words(&fs.status);
                 let words_w = (measure(&words, &sf) + 12.0).min(foot_room * 0.55);
                 bp_or_foot(p, pos2(X, FOOT_TOP + 38.0), &words, sf, look::label(), words_w - 12.0);
                 let track = r(X + words_w, FOOT_TOP + 34.0, (foot_room - words_w).max(24.0), 8.0);
@@ -525,7 +525,7 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
             } else if let Some(fraction) = progress {
                 // Batch 1214 (the owner: "a progress bar while cleaning"): what it freed so far, of what it set out to free, over its bar.
                 let sf = look::font(15.0, weight::MEDIUM);
-                bp_or_foot(p, pos2(X, FOOT_TOP + 14.0), &crate::pages::vrchat_cache_card::cleaning_words(&fs.status), sf, look::label(), foot_room);
+                bp_or_foot(p, pos2(X, FOOT_TOP + 14.0), &crate::controller::vrchat_cache::cleaning_words(&fs.status), sf, look::label(), foot_room);
                 let track = r(X, FOOT_TOP + 34.0, foot_room, 8.0);
                 p.tile_filled(track, look::radius(4.0), look::tile());
                 if fraction > 0.0 {

@@ -1997,7 +1997,7 @@ fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, 
 }
 
 /// The sheets as SteamVR overlays in the VR sandbox, run by hand (`#[ignore]`d): see its comment.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod live;
 
 /// Shared-plane reference for the grazing-angle regression.
@@ -4598,6 +4598,8 @@ impl OrbitVr {
             }
         }
         let status = OrbitStatus {
+            #[cfg(target_os = "macos")]
+            recording_windows: None,
             note: (on != Some(true)).then(|| mark("SteamVR's \"Experimental overlay input overrides\" (Settings, Developer) is off: pointing at a panel still presses in VRChat too.").to_string()),
             needs: None,
             pointing: None,

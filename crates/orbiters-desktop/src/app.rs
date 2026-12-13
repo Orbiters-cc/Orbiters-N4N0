@@ -34,6 +34,9 @@ pub struct App {
     page_since: f64,
     /// Since when the 3D view of Photos & captures is open while another page shows ([`App::let_go_of_unseen`]).
     view_unseen_since: Option<std::time::Instant>,
+    /// Since when Unity Projects holds decoded textures while another page shows ([`App::let_go_of_unseen`]).
+    #[cfg(target_os = "macos")]
+    projects_unseen_since: Option<std::time::Instant>,
     visit: u64,
     started: Option<f64>,
     show_splash: bool,
@@ -142,6 +145,8 @@ impl App {
             page: Page::Home,
             page_since: 0.0,
             view_unseen_since: None,
+            #[cfg(target_os = "macos")]
+            projects_unseen_since: None,
             visit: 0,
             started: None,
             show_splash: true,
@@ -208,17 +213,37 @@ impl App {
     /// time, so that a window nobody touches lets go too. On the clock (`now`), not the interface's time: a minimized
     /// window runs only this, and the interface's time stands still meanwhile.
     fn let_go_of_unseen(&mut self, ctx: &egui::Context, now: std::time::Instant) {
+        let mut wake: Option<std::time::Duration> = None;
         if self.page == Page::Sessions || !self.sessions.has_view() {
             self.view_unseen_since = None;
-            return;
-        }
-        let away = now.saturating_duration_since(*self.view_unseen_since.get_or_insert(now));
-        if away >= UNSEEN_FOR {
-            if self.sessions.let_go_of_unseen_view() {
-                self.view_unseen_since = None;
-            }
         } else {
-            ctx.request_repaint_after(UNSEEN_FOR - away + std::time::Duration::from_millis(50));
+            let away = now.saturating_duration_since(*self.view_unseen_since.get_or_insert(now));
+            if away >= UNSEEN_FOR {
+                if self.sessions.let_go_of_unseen_view() {
+                    self.view_unseen_since = None;
+                }
+            } else {
+                wake = Some(UNSEEN_FOR - away + std::time::Duration::from_millis(50));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if self.page == Page::Projects || !self.projects.has_unseen_textures() {
+                self.projects_unseen_since = None;
+            } else {
+                let away = now.saturating_duration_since(*self.projects_unseen_since.get_or_insert(now));
+                if away >= UNSEEN_FOR {
+                    if self.projects.let_go_of_unseen_textures() {
+                        self.projects_unseen_since = None;
+                    }
+                } else {
+                    let wait = UNSEEN_FOR - away + std::time::Duration::from_millis(50);
+                    wake = Some(wake.map_or(wait, |w| w.min(wait)));
+                }
+            }
+        }
+        if let Some(wait) = wake {
+            ctx.request_repaint_after(wait);
         }
     }
 
@@ -1980,5 +2005,31 @@ mod tests {
         at(&mut app, 13 * minute);
         at(&mut app, 30 * minute);
         assert!(app.sessions.has_view(), "something would be lost: it stays");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn projects_textures_left_unseen_for_a_minute_are_released() {
+        let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        let at = |app: &mut App, seconds: u64| {
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(seconds)));
+        };
+        let minute = UNSEEN_FOR.as_secs();
+        let mut app = App::offline(ctl);
+        app.set_page(Page::Projects, 1.0);
+        let tex = ctx.load_texture("test-project-thumb", egui::ColorImage::filled([64, 64], egui::Color32::WHITE), egui::TextureOptions::LINEAR);
+        app.projects.put_thumb_for_test("avtr_test".into(), tex, 1);
+        assert!(app.projects.has_unseen_textures());
+        at(&mut app, 0);
+        at(&mut app, 10 * minute);
+        assert!(app.projects.has_unseen_textures(), "stays while Projects is open");
+        app.set_page(Page::Home, 2.0);
+        at(&mut app, 10 * minute);
+        at(&mut app, 11 * minute - 1);
+        assert!(app.projects.has_unseen_textures(), "stays before UNSEEN_FOR");
+        at(&mut app, 11 * minute + 1);
+        assert!(!app.projects.has_unseen_textures(), "released after UNSEEN_FOR away from Projects");
     }
 }

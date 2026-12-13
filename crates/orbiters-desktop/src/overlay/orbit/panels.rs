@@ -1341,6 +1341,7 @@ pub fn line_up_words(result: LineUpResult) -> (String, String) {
 /// What the parts beside VRChat's camera show, besides its tiles.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CameraNow {
+    pub engine_video: bool,
     /// Where its panel is not seen yet: the parts show where it most likely is, say so, and settle on it once it is seen.
     pub finding: bool,
     /// The worn avatar's capture kit: there, missing, or not known yet (said as nothing: unknown is not missing).
@@ -1392,6 +1393,12 @@ pub enum LineUp {
     Offered,
     Again,
     On,
+}
+
+impl CameraNow {
+    fn can_record(&self) -> bool {
+        orbiters_core::here::HERE.video_recording || self.engine_video
+    }
 }
 
 /// The demo avatar, asked for from beside the camera.
@@ -1476,8 +1483,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraShareDesk => camera.share.is_some() && facts.desktop && !camera.framing_open,
         // Never with a code's page: they take the same place.
         Zone::CameraChooser => camera.web.is_none() && camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
-        // Quick video recording: hidden where unsupported (macOS/Linux).
-        Zone::CameraVideo => orbiters_core::here::HERE.video_recording,
+        Zone::CameraVideo => camera.can_record(),
         Zone::CameraFraming => camera.video_state == crate::state::VideoRecState::Idle,
         Zone::CameraFramingPicker => camera.video_state == crate::state::VideoRecState::Idle && camera.framing_open && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         Zone::CameraGuide => camera.framing.is_active(),
@@ -2093,7 +2099,7 @@ fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, f32)> {
         out.push((Action::Footprint, Look::MemoryPill, (measure(&steady, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
     }
     out.push((Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
-    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if crate::controller::vrchat_cache::HERE {
         let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
         let full = free_space_chip_words(facts.free_space_bytes)
             .map(|w| (measure(&w, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
@@ -9547,11 +9553,11 @@ mod tests {
                         }
                         let pills = corner_float_items(&vr, place.width(), place.height());
                         let whole = Rect::from_min_size(pos2(0.0, 0.0), place.size());
-                        let expected = 1 + usize::from(cpu.is_some()) + usize::from(orbiters_core::osc::VRCHAT_RUNS_HERE);
+                        let expected = 1 + usize::from(cpu.is_some()) + usize::from(crate::controller::vrchat_cache::HERE);
                         if pills.len() != expected || pills.iter().any(|p| !whole.expand(0.01).contains_rect(p.rect)) || pills.windows(2).any(|w| w[0].rect.intersects(w[1].rect)) {
                             failures.push(at(&format!("its pills {:?} in {whole:?}", pills.iter().map(|p| p.rect).collect::<Vec<_>>())));
                         }
-                        if orbiters_core::osc::VRCHAT_RUNS_HERE {
+                        if crate::controller::vrchat_cache::HERE {
                             let status = pills.iter().find(|p| p.look == Look::ServicePill);
                             let free = pills.iter().find(|p| matches!(p.look, Look::FreeSpacePill { .. }));
                             match (status, free) {
@@ -10086,6 +10092,34 @@ mod squircle_tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn video_tools_for_the_home_game() {
+        let camera = CameraNow { kit: Some(true), engine_video: true, framing_open: true, framing: orbiters_core::video::FramingGuide::Ratio9x16, ..Default::default() };
+        let corner = Corner { record: Some(RecordPill { recording: false, seconds: 0 }), ..Default::default() };
+        let facts = Facts { desktop: true, camera, corner, sheet: Some(Sheet::Pictures), ..Facts::default() };
+        let cache = crate::pages::cache_root();
+        std::fs::create_dir_all(&cache).unwrap();
+        for (zone, size, name) in [
+            (Zone::CameraVideo, Zone::CameraVideo.units().size(), "video-tile.png"),
+            (Zone::CameraFramingPicker, Vec2::from(framing_picker::DESK_PICKER_SIZE), "video-guide.png"),
+            (Zone::SheetCorner, corner_place(&facts, 704.).unwrap().size(), "video-pill.png"),
+        ] {
+            if zone == Zone::SheetCorner {
+                assert!(items(zone, size, &facts).iter().any(|item| item.action == Action::RecordView));
+            } else {
+                assert!(needed(zone, &facts));
+            }
+            if zone == Zone::CameraFramingPicker {
+                assert!(items(zone, size, &facts).iter().any(|item| item.action == Action::FramingCropToggle));
+            }
+            let (width, height) = (size.x.ceil() as u32, size.y.ceil() as u32);
+            let mut canvas = crate::overlay::Canvas::zoomed(width, height, 1.);
+            let rgba = canvas.paint(0., |painter| paint(painter, zone, size, &facts, None, None));
+            image::save_buffer(cache.join(name), rgba, width, height, image::ColorType::Rgba8).unwrap();
+        }
+    }
+
     /// B1210: the framing picker exposes None, all 5 Social Media presets, all 5 Broadcast & Film presets,
     /// the Crop video to guide toggle, and CameraGuide is click-through and shown only when a guide is active.
     #[test]
@@ -10180,7 +10214,7 @@ mod squircle_tests {
     /// while keeping the icon, and paints cleanly in rest/hover/active states in both Modern and Retro looks.
     #[test]
     fn free_space_chip_above_page_narrow_fallback_and_active_state() {
-        if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+        if !crate::controller::vrchat_cache::HERE {
             return;
         }
         use orbiters_core::settings::MenuLook;

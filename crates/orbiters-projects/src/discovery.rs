@@ -399,9 +399,14 @@ fn scan_roots(_force: bool) -> Vec<PathBuf> {
         return vec![roots.documents.clone()];
     }
     #[cfg(target_os = "macos")]
-    return std::iter::once(PathBuf::from("/Users")).chain(if _force { fixed_disks() } else { vec![] }.into_iter().filter(|d| d != Path::new("/"))).collect();
+    return mac_scan_roots(_force, fixed_disks);
     #[cfg(not(target_os = "macos"))]
     fixed_disks()
+}
+
+#[cfg(target_os = "macos")]
+fn mac_scan_roots(force: bool, disks: impl FnOnce() -> Vec<PathBuf>) -> Vec<PathBuf> {
+    std::iter::once(PathBuf::from("/Users")).chain(if force { disks() } else { vec![] }.into_iter().filter(|disk| disk != Path::new("/"))).collect()
 }
 /// The projects Spotlight knows of, wherever they are: what a walk would find, instantly and without a permission
 /// question for the folders macOS guards. Reading a project found in one is what makes it ask, and only then.
@@ -925,10 +930,9 @@ mod mac_tests {
         assert!(!asks_permission(&home.join("Documents/Unity")), "inside it, a project already named there got us here");
         assert!(!asks_permission(&home.join("Unity Projects")));
         assert!(!asks_permission(Path::new("/Volumes/SSD/Documents")));
-        // /Users always; another disk only for Refresh.
-        assert_eq!(scan_roots(false), [PathBuf::from("/Users")]);
-        assert_eq!(scan_roots(true)[0], PathBuf::from("/Users"));
-        assert!(!scan_roots(true).contains(&PathBuf::from("/")));
+        assert_eq!(scan_roots(false), [orbiters_core::paths::test_roots().documents.clone()]);
+        assert_eq!(mac_scan_roots(false, || panic!("no disk scan")), [PathBuf::from("/Users")]);
+        assert_eq!(mac_scan_roots(true, || vec!["/".into(), "/Volumes/SSD".into()]), [PathBuf::from("/Users"), PathBuf::from("/Volumes/SSD")]);
     }
 
     /// What a walk of this computer's `/Users` finds and how long it takes, printed (reads only, never a folder that makes
@@ -1216,7 +1220,9 @@ mod editor_hint_tests {
         std::fs::write(&program, "stand-in").unwrap();
         std::fs::write(hub.join("secondaryInstallPath.json"), serde_json::json!(editors).to_string()).unwrap();
         let hints = hints_in("6000.0.67f1", Some(&hub), &[], &vcc);
-        assert_eq!(hints, vec![(program.clone(), crate::unity6::editors::Hint::HubSecondary)]);
+        let suffixes = if cfg!(target_os = "macos") { &["-arm64", "", "-x86_64"][..] } else { &[""][..] };
+        let expected: Vec<_> = suffixes.iter().map(|suffix| (editor_in_folder(&editors.join(format!("6000.0.67f1{suffix}"))), crate::unity6::editors::Hint::HubSecondary)).collect();
+        assert_eq!(hints, expected);
         assert_eq!(find_editor_in("6000.0.67f1", Some(&hub), &[], &vcc), Some(program), "found, its version unread: usable, not verified");
         assert_eq!(find_editor_in("2022.3.22f1", Some(&hub), &[], &vcc), None, "only the version asked for");
     }

@@ -149,7 +149,8 @@ fn usage_name(action: &Action) -> String {
 pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
     let here = orbiters_core::here::HERE;
     if cfg!(target_os = "macos") {
-        return here.desktop_panels && snap.launcher.desktop_game.is_some() && (!snap.steamvr.running || snap.n4n0.desktop_mode) && (snap.settings.orbit.any() || snap.launcher.camera && snap.settings.orbit.camera_tiles);
+        return here.desktop_panels && snap.launcher.desktop_game.is_some() && (!snap.steamvr.running || snap.n4n0.desktop_mode)
+            && (snap.settings.orbit.any() || snap.launcher.camera && snap.settings.orbit.camera_tiles || snap.video_rec.desktop_badge);
     }
     here.desktop_panels
         && snap.vrchat.running
@@ -570,7 +571,7 @@ const LIST_AGAIN: Duration = Duration::from_millis(400);
 /// finished at once ([`orbiters_video::is_finished_video`] keeps one being written out).
 const MEDIA_QUIET: Duration = Duration::from_millis(250);
 /// How often the folders are looked at while the gallery shows where the system tells nothing of them (a Mac).
-const MEDIA_POLL: Duration = Duration::from_secs(4);
+const MEDIA_POLL: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 1 } else { 4 });
 
 /// What tells the gallery that a picture or video was taken (batch 1213, the owner: "when taking 3D pics, pictures and videos, they immediately appear in
 /// the Pictures page"). The captures of N4N0 say it themselves (the library's version); VRChat's pictures and the videos only the folders do: the system's
@@ -601,6 +602,11 @@ impl MediaNews {
             }
             None => {}
         }
+        #[cfg(target_os = "macos")]
+        if in_gallery && notices.is_some() && now.duration_since(*self.polled.get_or_insert(now)) >= Duration::from_secs(10) {
+            self.polled = Some(now);
+            self.pending = Some(now.checked_sub(MEDIA_QUIET).unwrap_or(now));
+        }
         in_gallery && self.pending.is_some_and(|t| now.duration_since(t) >= MEDIA_QUIET)
     }
 
@@ -612,7 +618,7 @@ impl MediaNews {
 
 /// The videos N4N0 recorded in `dir` (batch 1213), newest first, as the gallery lists them: each with its thumbnail (made for the newest few that have none).
 fn list_videos(dir: &std::path::Path) -> Vec<LoadedRecent> {
-    if !orbiters_core::here::HERE.video_recording {
+    if !orbiters_video::can_play() {
         return Vec::new();
     }
     let mut videos = crate::controller::video_rec::scan_videos(dir);
@@ -1794,6 +1800,12 @@ impl Panels {
         self.list.is_empty() && self.takeover.is_none()
     }
 
+    /// Whether a part for `zone` is currently showing or resting (macOS keeps its hidden window until it is let go).
+    #[cfg(target_os = "macos")]
+    pub fn has_zone(&self, zone: Zone) -> bool {
+        self.list.iter().chain(&self.takeover).chain(self.rested.iter().map(|r| &r.panel)).any(|p| p.zone == zone)
+    }
+
     /// Every part, the sheet's last: its page in front.
     pub fn all(&self) -> impl Iterator<Item = &Panel> {
         self.list.iter().chain(self.takeover.iter())
@@ -2135,7 +2147,7 @@ impl Panels {
     }
 
     /// Heartbeat for the floating desktop recording badge while recording VRChat's desktop window (`window_mode`).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn video_badge_visibility(&mut self, snap: &Snapshot, shown: bool) {
         let status = &snap.video_rec;
         if status.from_vr || !status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
@@ -2444,7 +2456,7 @@ impl Panels {
         self.facts.sheet = Some(sheet);
         // Best look: the background plays its opening as a page opens.
         ground::replay();
-        if orbiters_core::osc::VRCHAT_RUNS_HERE {
+        if crate::controller::vrchat_cache::HERE {
             if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown && !self.free_space_measure_asked && !cfg!(test) {
                 self.free_space_measure_asked = true;
                 self.backend.quick_clean(crate::parts::quick_clean::Ask::Measure);
@@ -3202,6 +3214,7 @@ impl Panels {
             reposition: self.camera_reposition,
             tools_on: self.camera_tools_on(snap),
             more: self.camera_more,
+            engine_video: snap.video_recording() && orbiters_core::here::camera_frames(),
             video_session: snap.video_rec.session,
             video_state: snap.video_rec.state,
             video_seconds: snap.video_rec.seconds,
@@ -3541,7 +3554,7 @@ impl Panels {
         let pick_rule = (self.facts.sheet == Some(Sheet::Pictures) && self.social_picking).then(|| self.social_pick_rule(snap));
         let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set, picking)| *filter != self.facts.gallery_filter || set != &self.recents.set || *picking != pick_rule);
         // A picture or video saved: the folders are looked at again and the list read again, once their changes have gone quiet (batch 1213).
-        let videos = orbiters_core::here::HERE.video_recording.then(|| snap.settings.video.dir.clone());
+        let videos = orbiters_video::can_play().then(|| snap.settings.video.dir.clone());
         let watch_key = (snap.settings.picture_folders.clone(), videos.clone());
         if in_gallery && self.recents.lister.is_none() && self.media_watched.as_ref() != Some(&watch_key) {
             // Other folders: what was listed of the old ones (or is being listed) goes, and the new ones are walked and listed
@@ -3646,7 +3659,7 @@ impl Panels {
             self.keep_pose_held = None;
         }
         // Refresh cached Free space chip bytes only when a background measure/clean completes (never per frame).
-        if self.takeover.is_some() && orbiters_core::osc::VRCHAT_RUNS_HERE {
+        if self.takeover.is_some() && crate::controller::vrchat_cache::HERE {
             let kept = if self.facts.sheet == Some(Sheet::FreeSpace) {
                 snap.quick_clean.captures.iter().filter(|c| c.kept).count()
             } else {
@@ -3894,7 +3907,7 @@ impl Panels {
                 quit: snap.quit_all.state,
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),
-                record: (snap.settings.video.overlay_record_button && orbiters_video::is_supported() && orbiters_core::osc::VRCHAT_RUNS_HERE).then(|| panels::RecordPill {
+                record: (snap.settings.video.overlay_record_button && snap.video_recording()).then(|| panels::RecordPill {
                     recording: snap.video_rec.state != crate::state::VideoRecState::Idle,
                     seconds: snap.video_rec.seconds,
                 }),
@@ -8372,6 +8385,9 @@ fn local_offset() -> time::UtcOffset {
         let value = std::sync::Arc::new(AtomicI32::new(query_local_offset().unwrap_or(time::UtcOffset::UTC).whole_seconds()));
         let sampled = value.clone();
         std::thread::Builder::new().name("orbit-local-time".into()).spawn(move || loop {
+            #[cfg(target_os = "macos")]
+            std::thread::park_timeout(Duration::from_secs(60));
+            #[cfg(not(target_os = "macos"))]
             std::thread::park_timeout(Duration::from_secs(1));
             if let Some(offset) = query_local_offset() { sampled.store(offset.whole_seconds(), Ordering::Relaxed); }
         }).expect("local-time sampler");
@@ -9553,12 +9569,15 @@ mod b1213_media_tests {
         assert!(!news.due(Some(3), false, ms(5000)), "still out of it");
         assert!(news.due(Some(3), true, ms(5010)), "it waited for the gallery");
         news.looked();
+        assert!(!news.due(Some(3), false, ms(10000)));
+        assert_eq!(news.due(Some(3), true, ms(10001)), cfg!(target_os = "macos"));
         let mut polled = MediaNews::default();
         assert!(!polled.due(None, false, ms(0)), "no look out of the gallery");
         assert!(polled.due(None, true, ms(0)), "a look as the gallery shows");
         polled.looked();
-        assert!(!polled.due(None, true, ms(2000)));
-        assert!(polled.due(None, true, ms(4000)), "and every few seconds");
+        let period = if cfg!(target_os = "macos") { 1000 } else { 4000 };
+        assert!(!polled.due(None, true, ms(period - 1)));
+        assert!(polled.due(None, true, ms(period)), "when the next look is due");
     }
 
     /// A video is a tile of its own, never one place's photos with pictures of the same name; it plays in the window and goes with no invite.

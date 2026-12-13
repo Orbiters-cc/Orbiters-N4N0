@@ -75,6 +75,7 @@ mod b1214_events;
 mod b1214_clean;
 mod b1214_studio;
 mod b1214_updates;
+mod mac_video;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -2865,6 +2866,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     for name in [
         "gallery-mixed",
         "gallery-server-only",
+        "gallery-unlisted-world",
         "gallery-mine",
         "gallery-shared",
         "gallery-search",
@@ -3360,6 +3362,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_studio::append(&mut scenarios);
     // Batch 1214, review UP-13: Settings' Updates row after an incomplete look, and after a complete one.
     b1214_updates::append(&mut scenarios);
+    // Mac 2026-12-13: real videos listed, played, trimmed, cropped and saved on a Mac (and the Manual 3D pic card on its desktop).
+    mac_video::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3770,7 +3774,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if sc.name == "projects-revisit" && (f == 50 || f == 62) {
             app.set_page(if f == 50 { Page::Settings } else { Page::Projects }, t);
         }
-        if sc.page == Page::Sessions && (f == 0 || f == 45) {
+        // (The real videos' scenes show the page as it lists this computer's files, not the made-up feed.)
+        if sc.page == Page::Sessions && (f == 0 || f == 45) && !mac_video::NAMES.contains(&sc.name) {
             app.sessions_mut().stage_gallery(&ctx, sc.name);
         }
         ui_window::stage_app(&ctx, sc.name, f);
@@ -3820,6 +3825,11 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             gallery_assets::stage(&ctx, gallery, sc.name, f, &sc.snapshot.settings.sessions_dir);
             gallery_talk::stage(&ctx, gallery, sc.name, f);
             ui_window::stage_gallery(&ctx, gallery, sc.name, f);
+        }
+        if let Some(p) = mac_video::stage(&ctx, &mut app, sc.name, f, &mut input.events) {
+            input.events.push(Event::PointerMoved(p));
+            input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            release = Some(p);
         }
         // The photo editor over a picture window, its preview made before each frame.
         if sc.name.starts_with("editor-") {

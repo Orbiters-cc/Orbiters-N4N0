@@ -45,6 +45,43 @@ pub(super) fn next_size(code: u8, step: i32) -> Option<u8> {
     usize::try_from(i).ok().and_then(|i| order.get(i).copied())
 }
 
+/// Where the screen is while our own video covers its card: the eye reads the headset's picture with our overlays in it,
+/// so once the video is over the card it is not seen again. The room's place, or the carrying hand's (the avatar's latch
+/// says which hand holds it: the screen follows that hand).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Rest {
+    Room(Matrix34),
+    /// The hand (0 left, 1 right) and the screen's pose in its space.
+    Hand(usize, Matrix34),
+}
+
+impl Rest {
+    /// The screen at `pose`, carried by `carrier` (the hand and its pose now) or standing in the room.
+    pub(super) fn at(pose: &Matrix34, carrier: Option<(usize, Matrix34)>) -> Self {
+        match carrier {
+            Some((h, hand)) => Rest::Hand(h, space::compose(&space::inverse(&hand), pose)),
+            None => Rest::Room(*pose),
+        }
+    }
+
+    /// Where it is now, given the hands' poses (none when the carrying hand is not tracked).
+    pub(super) fn pose(&self, hands: [Option<Matrix34>; 2]) -> Option<Matrix34> {
+        match self {
+            Rest::Room(p) => Some(*p),
+            Rest::Hand(h, local) => hands[*h].map(|hand| space::compose(&hand, local)),
+        }
+    }
+}
+
+/// The hand that alone carries the screen (both hands stretch it, neither leaves it in the room).
+pub(super) fn carrier(held: [bool; 2]) -> Option<usize> {
+    match held {
+        [true, false] => Some(0),
+        [false, true] => Some(1),
+        _ => None,
+    }
+}
+
 pub(super) struct HandScreen {
     handle: Option<vr::OverlayHandle>,
     bar: Bar,
@@ -58,6 +95,9 @@ pub(super) struct HandScreen {
     /// The last sighting's pose, when, and the pose shown now (eased towards it).
     seen: Option<(Matrix34, Instant)>,
     shown: Option<Matrix34>,
+    /// Where the screen is while our video covers its card ([`Rest`]), and the hand that carried it at the last turn.
+    rest: Option<Rest>,
+    carried_by: Option<usize>,
     /// The screen in the room as it was last placed (over the screen, or on the hand), for the laser.
     placed: Option<Matrix34>,
     /// The frame shown last.
@@ -101,6 +141,8 @@ impl HandScreen {
             said: Said::default(),
             seen: None,
             shown: None,
+            rest: None,
+            carried_by: None,
             placed: None,
             frame: 0,
             visible: false,
@@ -145,6 +187,7 @@ impl HandScreen {
         }
         self.seen = None;
         self.shown = None;
+        self.rest = None;
         self.placed = None;
         self.hide(overlay);
         self.bar.forget(overlay);
@@ -198,14 +241,29 @@ impl HandScreen {
         let Some(handle) = self.handle else { return [None, None] };
         let _ = cx.overlay.set_width_in_meters(handle, width);
         // Where the eye last saw our card (looked for while our video is on the screen: [`Self::aim`]).
-        if let Some(seen) = hand.as_ref().and_then(|h| h.tag).filter(|_| self.mine).and_then(|tag| eyes.seen(tag)) {
-            self.seen = Some(seen);
-        }
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
         cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
         let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < vr::MAX_DEVICES && poses[d as usize].pose_is_valid));
-        // Over the screen while it is seen; on the hand otherwise; with the world's video where it was last.
-        let target = self.seen.filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| pose);
+        let hands = devices.map(|d| d.map(|d| poses[d as usize].device_to_absolute));
+        let carried_by = carrier(hand.as_ref().map_or([false; 2], |h| h.held));
+        let carrying = carried_by.and_then(|h| hands[h].map(|pose| (h, pose)));
+        // A hand took the screen or let it go: where it is now is kept in the hand's space or the room's.
+        if carried_by != self.carried_by {
+            self.carried_by = carried_by;
+            if let Some(now) = self.rest.and_then(|r| r.pose(hands)) {
+                self.rest = Some(Rest::at(&now, carrying));
+            }
+        }
+        if let Some(seen) = hand.as_ref().and_then(|h| h.tag).filter(|_| self.mine).and_then(|tag| eyes.seen(tag)) {
+            if self.seen.map_or(true, |(_, at)| at != seen.1) {
+                self.rest = Some(Rest::at(&seen.0, carrying));
+            }
+            self.seen = Some(seen);
+        }
+        // Over the screen while it is seen, or while our video covers its card where it was; on the hand otherwise;
+        // with the world's video where it was last.
+        let covered = self.rest.filter(|_| self.over_screen && self.visible).and_then(|r| r.pose(hands));
+        let target = self.seen.filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| pose).or(covered);
         if target.is_some() != self.over_screen {
             self.over_screen = target.is_some();
             let p = target.map(|t| space::position(&t)).unwrap_or_default();
@@ -301,6 +359,7 @@ impl HandScreen {
                 self.session = None;
                 self.mine = false;
                 self.seen = None;
+                self.rest = None;
                 say(PlayerOrder::Mode { mine: false });
             }
             Control::Mode => {
@@ -356,6 +415,25 @@ pub(super) fn ease(from: &Matrix34, to: &Matrix34, share: f32) -> Matrix34 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_covered_screen_stays_in_the_room_or_follows_the_hand_that_carries_it() {
+        let screen = Matrix34 { m: [[1.0, 0.0, 0.0, 0.2], [0.0, 1.0, 0.0, 1.5], [0.0, 0.0, 1.0, -0.4]] };
+        let (c, s) = (0.5f32.cos(), 0.5f32.sin());
+        let left = Matrix34 { m: [[c, 0.0, s, -0.1], [0.0, 1.0, 0.0, 1.2], [-s, 0.0, c, -0.3]] };
+        let moved = Matrix34 { m: [[c, -s, 0.0, 0.3], [s, c, 0.0, 1.1], [0.0, 0.0, 1.0, -0.5]] };
+        let near = |a: Matrix34, b: Matrix34| a.m.iter().flatten().zip(b.m.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-4);
+        // In the room it stays where it was seen, wherever the hands go.
+        assert_eq!(Rest::at(&screen, None).pose([Some(moved), None]), Some(screen));
+        // Carried by the left hand: where it was seen at first, then wherever the hand takes it.
+        let carried = Rest::at(&screen, Some((0, left)));
+        assert!(near(carried.pose([Some(left), None]).unwrap(), screen));
+        assert!(near(carried.pose([Some(moved), None]).unwrap(), space::compose(&moved, &space::compose(&space::inverse(&left), &screen))));
+        // The carrying hand untracked: nowhere known.
+        assert_eq!(carried.pose([None, Some(left)]), None);
+        // One hand carries it; both stretch it in place; none leaves it.
+        assert_eq!([carrier([true, false]), carrier([false, true]), carrier([true, true]), carrier([false, false])], [Some(0), Some(1), None, None]);
+    }
 
     #[test]
     fn easing_keeps_the_axes_square_and_gets_there() {

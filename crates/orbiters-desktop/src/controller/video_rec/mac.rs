@@ -1,5 +1,5 @@
 use super::{camera_pid, Controller, Shared, Snapshot, VideoGame};
-use crate::overlay::orbit::desktop_mac::game;
+use crate::mac_display as game;
 use crate::state::{OrbitNeeds, OrbitStatus};
 use orbiters_core::locks::*;
 use orbiters_core::mac_windows;

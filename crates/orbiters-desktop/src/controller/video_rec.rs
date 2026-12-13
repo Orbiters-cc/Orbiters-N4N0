@@ -129,7 +129,7 @@ impl Drop for CameraStreamGuard {
 }
 
 fn cache_root() -> PathBuf {
-    crate::pages::cache_root().join("videos")
+    orbiters_core::paths::cache_dir().join("videos")
 }
 
 fn index_file() -> PathBuf {

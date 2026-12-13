@@ -52,5 +52,7 @@
   "Watch with people around": "周りの人と一緒に見る",
   "When someone near you plays a video on their N4N0 hand player, it plays for you too, over their screen and in time with theirs, at half volume within 4 m. In VR only.": "近くの人がN4N0のハンドプレイヤーで動画を再生すると、あなたにもその画面の上で同じタイミングで再生されます。4 m以内では半分の音量です。VRのみ。",
   "video YouTube watch together sync nearby": "動画 YouTube 一緒に見る 同期 近く",
-  "Stop watching": "視聴をやめる"
+  "Stop watching": "視聴をやめる",
+  "Your avatar's N4N0 has no hand player yet: press to update it from Unity projects.": "アバターのN4N0にはまだハンドプレイヤーがありません。押すとUnityプロジェクトから更新できます。",
+  "Hand player: update N4N0 on your avatar": "ハンドプレイヤー：アバターのN4N0を更新してください"
 }

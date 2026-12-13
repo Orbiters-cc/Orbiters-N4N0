@@ -2349,7 +2349,7 @@ impl Panels {
         self.drop_said(tr(DROP_TITLE), why.says());
     }
 
-    /// Play on hand player (batch 1214): greyed on an avatar known without N4N0, where a press opens Unity projects on the dialog
+    /// Play on hand player (batch 1214): greyed on an avatar known without a hand player (no N4N0, or one from before it), where a press opens Unity projects on the dialog
     /// that adds it, as Add N4N0 does; else Orbiters' window plays it, until the avatar's screen does.
     fn play_on_hand_player(&mut self, snap: &Snapshot, video_id: &str, title: &str) {
         let why = crate::hand_player::PlayerWhy::of_status(snap.vrchat.running, &snap.n4n0);

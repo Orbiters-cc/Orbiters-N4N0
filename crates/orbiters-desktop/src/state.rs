@@ -1210,6 +1210,12 @@ impl Snapshot {
         orbiters_video::can_record() && (orbiters_core::here::HERE.video_recording || self.launcher.desktop_game.is_some() && self.launcher.camera)
     }
 
+    /// Whether this computer can ever record a video: its settings (the videos folder, the frame rate) are set before a game runs.
+    /// On a Mac a recording itself still waits for Home's game (`video_recording`).
+    pub fn video_settings(&self) -> bool {
+        orbiters_video::can_record() && (orbiters_core::here::HERE.video_recording || cfg!(target_os = "macos"))
+    }
+
     /// Live worker activity only; imports and the test pattern are excluded by their source flags.
     pub fn live_recording_running(&self) -> bool {
         matches!(self.capture.state, CaptureState::Starting | CaptureState::Recording | CaptureState::Paused)

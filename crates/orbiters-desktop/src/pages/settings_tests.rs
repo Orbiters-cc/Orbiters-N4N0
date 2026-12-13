@@ -98,12 +98,15 @@ struct Harness {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn video_settings_for_the_home_game() {
+fn video_settings_before_and_with_the_home_game() {
     let mut harness = Harness::new();
+    // The videos folder and the frame rate are chosen before a game runs; a recording itself waits for Home's game.
+    assert!(open_of(&harness.snap, None).video_recording, "the settings are there with no game");
+    assert!(!harness.snap.video_recording(), "nothing to record yet");
     harness.snap.launcher.camera = true;
-    assert!(!open_of(&harness.snap, None).video_recording);
     harness.snap.launcher.desktop_game = Some(std::process::id());
     assert!(open_of(&harness.snap, None).video_recording);
+    assert!(harness.snap.video_recording());
     let mut draft = harness.snap.settings.clone();
     draft.video.dir = crate::pages::cache_root().join("recordings");
     let cx = Cx { ctl: &harness.ctl, snap: &harness.snap, toasts: &mut harness.toasts, entered: 0., visit: 1, windowed: true, gpu: None, top: 0., go: None };

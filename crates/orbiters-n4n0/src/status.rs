@@ -256,6 +256,9 @@ pub struct N4n0Status {
     /// The avatar's N4N0 prop has the projected screen: N4N0's menu opens there instead of in the overlay.
     #[serde(default)]
     pub screen: bool,
+    /// The avatar's N4N0 has the hand player (batch 1214): videos play on its screen, for everyone near.
+    #[serde(default)]
+    pub player: bool,
     /// N4N0's menu is open on the avatar's screen.
     #[serde(default)]
     pub screen_open: bool,
@@ -364,7 +367,7 @@ pub enum SignedAs {
 orbiters_core::parts!(N4n0Status {
     plain: [
         avatar_id, prop_sync, manifest, avatar_read, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
-        bot, bot_keeps_menu, synced_bits, test_pictures, screen, screen_open, desktop_mode, menu_request, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
+        bot, bot_keeps_menu, synced_bits, test_pictures, screen, player, screen_open, desktop_mode, menu_request, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
         can_drop, card, tracking, tracking_note, suggestion, versions, keys, world_video, photo_note, invite, qr, feedback, input_params, mirror,
         account_epoch, signed_as, conversation,
     ],

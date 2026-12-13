@@ -469,6 +469,10 @@ pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
     // A recorder imported into the account's own history (batch 1214) is read from there, never from its database again.
     let store = crate::history_import::reader(account);
     let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
+    // What N4N0 saw by itself, kept in full there (the Social file keeps the last ones; batch 1214 step 3).
+    if let Some(conn) = store.as_ref() {
+        out.extend(crate::history_import::places(conn, Stored::N4n0, person, HISTORY_MOST));
+    }
     for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
         let (seen, stored) = match variant {
             crate::vrchat_accounts::VrcxVariant::Vrcx0 => (Seen::Vrcx0, Stored::Vrcx0),

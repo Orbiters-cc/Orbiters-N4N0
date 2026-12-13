@@ -194,7 +194,7 @@ pub fn to_offer(conn: &Connection, src: Source, bytes: u64) -> bool {
 
 /// One kind of row to write, in the order an import writes them (its count done is kept: a stopped import resumes).
 #[derive(Debug)]
-enum Row {
+pub(crate) enum Row {
     Stay(mh::Stay),
     Met(mh::Met),
     Watched(mh::Watched),
@@ -241,7 +241,7 @@ fn read(db: &Connection, src: Source, account: &str, now: i64) -> Read {
     Read { presence, rows }
 }
 
-fn put(tx: &rusqlite::Transaction<'_>, row: &Row, src: Source) -> rusqlite::Result<()> {
+pub(crate) fn put(tx: &rusqlite::Transaction<'_>, row: &Row, src: Source) -> rusqlite::Result<()> {
     // The recorder's own row of the thing: a later read of it corrects it (a length learnt since, a name), and never
     // touches another recorder's row. A read that knows less (no length, no name) keeps what an earlier one knew; a video's
     // title and world are always the recorder's own (a store repaired from version 2 had them from another recorder).
@@ -562,7 +562,13 @@ pub fn places(conn: &Connection, src: Source, person: &str, most: usize) -> Vec<
         let Ok(rows) = q.query_map(params![user, together, src as i64, most as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) else { continue };
         for (at, location, world) in rows.flatten() {
             if let Some(place) = crate::launcher_feed::place(&location, &world) {
-                out.push(social::Visit { at, place, together, seen: seen_of(src) });
+                // N4N0's own: the friends list said it, or they were in the person's own instance.
+                let seen = match (src, together) {
+                    (Source::N4n0, true) => social::Seen::Met,
+                    (Source::N4n0, false) => social::Seen::List,
+                    _ => seen_of(src),
+                };
+                out.push(social::Visit { at, place, together, seen });
             }
         }
     }
@@ -588,10 +594,16 @@ pub fn avatar_details(conn: &Connection, src: Source, ids: &[String]) -> HashMap
     out
 }
 
-/// The account's history opened to read what was imported, when something was.
+/// The account's history opened to read, when it has one: what was imported (each reader asks [`imported`] for each
+/// recorder) and what N4N0 recorded by itself ([`crate::history_live`]; Astra W1: a history without any import was
+/// never read).
 pub fn reader(account: &str) -> Option<Connection> {
-    let conn = hs::open_reader(&hs::file(account))?;
-    Source::ALL.iter().any(|s| imported(&conn, *s).is_some()).then_some(conn)
+    reader_at(&hs::file(account))
+}
+
+/// [`reader`] for the history at `path`.
+pub fn reader_at(path: &Path) -> Option<Connection> {
+    hs::open_reader(path)
 }
 
 #[cfg(test)]

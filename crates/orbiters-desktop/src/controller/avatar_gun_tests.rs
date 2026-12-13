@@ -43,7 +43,7 @@ fn playing(allow: AvatarGunAllow, asked: impl Fn(&Shared, &str) + Send + Sync + 
     let mut world = WorldState::default();
     world.apply(&LogEvent::Joining { world_id: WORLD.into(), instance: "1".into(), at: None });
     world.apply(&LogEvent::LocalPlayer { name: "Me".into() });
-    world.apply(&LogEvent::PlayerJoined { name: "Me".into(), user_id: "usr_test".into() });
+    world.apply(&LogEvent::PlayerJoined { name: "Me".into(), user_id: "usr_test".into(), at: None });
     let instance = world.instance_hash().unwrap();
     ctl.update(|s| s.vrchat.world.set(world));
     // (Nothing of it is sent in a test: `avatar_gun_answer`.)

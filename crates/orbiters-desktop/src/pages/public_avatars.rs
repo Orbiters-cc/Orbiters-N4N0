@@ -50,6 +50,12 @@ impl State {
         }
         self.gallery.stand_in(staged);
     }
+
+    /// Drops the GPU picture loader and its decoded textures while Public Avatars is closed (disk cache keeps them fast to reopen).
+    #[cfg(target_os = "macos")]
+    pub fn release_pictures(&mut self) {
+        self.pictures = None;
+    }
 }
 
 // Drawn the same way by the overlay's sheet: below both (`layers`).

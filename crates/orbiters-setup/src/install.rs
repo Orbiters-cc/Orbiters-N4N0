@@ -764,6 +764,12 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("World captures", Kind::Folder), // i18n: not shown (a folder's name)
     // Batch 1203: which VRChat accounts the app already asked to link (controller/vrchat_link.rs).
     ("vrchat-link-asked.json", Kind::File),
+    // The thumbnail studio's downloaded builds and its player's cache, and the photo shoot's sessions and swatches.
+    ("Studio", Kind::Folder),     // i18n: not shown (a folder's name)
+    ("Photoshoot", Kind::Folder), // i18n: not shown (a folder's name)
+    // Which group photo posts were already announced, and how many times the translation screen opened.
+    ("social-play-notified.json", Kind::File),
+    ("translate-screen-openings.txt", Kind::File),
 ];
 
 /// Lists of N4N0's that are kept with their copy before the last change, their lock, and what was put aside damaged

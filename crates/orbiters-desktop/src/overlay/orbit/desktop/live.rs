@@ -1084,7 +1084,7 @@ fn live_b1213_social_media() {
     let came = rig.turns_until(Duration::from_secs(5), |rig| rig.panels.facts.recent.first().is_some_and(|r| r.dir == path));
     let after_ms = saved.elapsed().as_millis() as u64;
     rig.turns_for(true, Duration::from_millis(300));
-    out.ev("new_picture", serde_json::json!({"came": came, "after_ms": after_ms, "top_before": top_before, "scroll_before": scroll_before, "scroll_after": rig.panels.facts.gallery_scroll, "notices": crate::worlds::media_notices()}));
+    out.ev("new_picture", serde_json::json!({"came": came, "after_ms": after_ms, "top_before": top_before, "scroll_before": scroll_before, "scroll_after": rig.panels.facts.gallery_scroll, "notices": crate::worlds::media_notices(&rig.panels.media_folders)}));
     rig.still("11-media-after-the-new-picture");
     // Scrolled back to the top: the new picture first.
     scroll_while_turning(&mut rig, vec![3], Duration::from_millis(200));

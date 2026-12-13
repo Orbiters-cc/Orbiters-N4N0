@@ -866,7 +866,12 @@ fn view_video_card(ui: &mut Ui, cx: &mut Cx, rect: Rect, vrchat: bool) {
         why_not: &card.note,
     };
     if action.show(ui, rect, "capture-view-video") {
-        cx.ctl.view_video(false);
+        // The card says Stop only for the video it shows: its stop names that video, and Record never stops one (REC-05).
+        if card.recording {
+            cx.ctl.stop_video(cx.snap.video_rec.session);
+        } else {
+            cx.ctl.view_video(false);
+        }
     }
     // "N4N0 menus" and its switch, at the card's top right, level with its icon; on top of the card, so a press on it is its own.
     let label = Txt::new(tr("N4N0 menus"), 12.5).weight(weight::MEDIUM).color(theme::fg_2());

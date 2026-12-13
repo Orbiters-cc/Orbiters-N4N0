@@ -37,6 +37,7 @@ pub fn add_fragment_start_times(path: &Path) -> io::Result<FragmentTimes> {
     let mut defaults = Vec::new();
     let mut decode_times: Vec<(u32, u64)> = Vec::new();
     let mut stats = FragmentTimes::default();
+    let mut rewrites: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut at = 0u64;
     while at + 8 <= len {
         file.seek(SeekFrom::Start(at))?;
@@ -61,18 +62,303 @@ pub fn add_fragment_start_times(path: &Path) -> io::Result<FragmentTimes> {
             b"moof" if size <= MAX_MOOF => {
                 let mut moof = read_at(&mut file, at, size)?;
                 if time_fragment(&mut moof, &defaults, &mut decode_times, &mut stats) {
-                    file.seek(SeekFrom::Start(at))?;
-                    file.write_all(&moof)?;
+                    rewrites.push((at, moof));
                 }
             }
             _ => {}
         }
         at += size;
     }
+    // Written only once the whole file was read: a read that fails leaves the file untouched (REC-12).
+    for (at, moof) in &rewrites {
+        file.seek(SeekFrom::Start(*at))?;
+        file.write_all(moof)?;
+    }
     if stats.written > 0 {
         file.sync_all()?;
     }
     Ok(stats)
+}
+
+/// What [`time_every_fragment`] did: the in-place pass, then the fragments it had no room for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timing {
+    pub in_place: FragmentTimes,
+    /// Track fragments given their start time by writing the file again with room for it.
+    pub inserted: usize,
+    /// Track fragments still without a start time (the file could not be written again: it is kept as it was).
+    pub left: usize,
+}
+
+/// Every track fragment of the finished recording at `path` gets its start time (REC-12). First in place
+/// ([`add_fragment_start_times`]); a fragment with no room for it (fewer than four samples, reordered frames, a start past
+/// 32 bits) used to be left so, and Media Foundation mis-timed it. Those are given one by writing the file again beside
+/// it, with the media offsets that move set right, checked, and only then put in the original's place; on any failure the
+/// original stays as it is and [`Timing::left`] says how many fragments are still without a start time.
+pub fn time_every_fragment(path: &Path) -> io::Result<Timing> {
+    let in_place = add_fragment_start_times(path)?;
+    let mut timing = Timing { in_place, inserted: 0, left: in_place.skipped };
+    if in_place.skipped == 0 {
+        return Ok(timing);
+    }
+    let beside = path.with_extension("mp4.timing");
+    let result = (|| -> io::Result<Option<usize>> {
+        let Some(inserted) = insert_start_times(path, &beside)? else { return Ok(None) };
+        // Checked before it replaces anything: every fragment of the new file has its start time.
+        let check = scan_missing(&beside)?;
+        if check != 0 {
+            return Ok(None);
+        }
+        std::fs::rename(&beside, path)?;
+        Ok(Some(inserted))
+    })();
+    match result {
+        Ok(Some(inserted)) => {
+            timing.inserted = inserted;
+            timing.left = 0;
+        }
+        Ok(None) => {
+            let _ = std::fs::remove_file(&beside);
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&beside);
+            return Err(e);
+        }
+    }
+    Ok(timing)
+}
+
+/// How many track fragments of the file at `path` have no start time.
+fn scan_missing(path: &Path) -> io::Result<usize> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut missing = 0;
+    let mut at = 0u64;
+    while at + 8 <= len {
+        let (kind, size) = box_head(&mut file, at, len)?;
+        if size < 8 || at + size > len {
+            break;
+        }
+        if &kind == b"moof" && size <= MAX_MOOF {
+            let moof = read_at(&mut file, at, size)?;
+            for (kind, traf, traf_size) in children(&moof, 8, moof.len()) {
+                if &kind == b"traf" && !children(&moof, traf + 8, traf + traf_size).iter().any(|k| &k.0 == b"tfdt") {
+                    missing += 1;
+                }
+            }
+        }
+        at += size;
+    }
+    Ok(missing)
+}
+
+/// A top-level box's type and size at `at` (its size as the whole rest of the file when it says 0).
+fn box_head(file: &mut File, at: u64, len: u64) -> io::Result<([u8; 4], u64)> {
+    file.seek(SeekFrom::Start(at))?;
+    let mut head = [0u8; 16];
+    file.read_exact(&mut head[..8])?;
+    let mut size = u32::from_be_bytes(head[..4].try_into().unwrap()) as u64;
+    let kind = [head[4], head[5], head[6], head[7]];
+    if size == 1 {
+        file.read_exact(&mut head[8..16])?;
+        size = u64::from_be_bytes(head[8..16].try_into().unwrap());
+    } else if size == 0 {
+        size = len - at;
+    }
+    Ok((kind, size))
+}
+
+/// Writes `from` again at `to` with a version 1 `tfdt` after the `tfhd` of every track fragment that lacks one. What
+/// points into the file moves with it: the absolute base data offsets of later fragments, a fragment's data offsets from
+/// its own moof, and the random access index's fragment offsets. `None` (nothing written) for a file with any box this does
+/// not know how to move (a segment index, say), or one that ends in a cut box: left as it is.
+/// The extended type of the `uuid` box in which Media Foundation writes its version, before the moov.
+const MF_VERSION_UUID: [u8; 16] = [0x5c, 0xa7, 0x08, 0xfb, 0x32, 0x8e, 0x42, 0x05, 0xa8, 0x61, 0x65, 0x0e, 0xca, 0x0a, 0x95, 0x96];
+
+fn insert_start_times(from: &Path, to: &Path) -> io::Result<Option<usize>> {
+    let mut src = File::open(from)?;
+    let len = src.metadata()?.len();
+    let mut boxes = Vec::new();
+    let mut at = 0u64;
+    while at + 8 <= len {
+        let (kind, size) = box_head(&mut src, at, len)?;
+        if size < 8 || at + size > len {
+            return Ok(None);
+        }
+        // Boxes known to hold no file offset (Media Foundation writes `pdin` and its version `uuid` before the moov); any other
+        // could point into the file, which moves.
+        let known = matches!(&kind, b"ftyp" | b"styp" | b"moov" | b"moof" | b"mdat" | b"mfra" | b"free" | b"skip" | b"pdin")
+            || (&kind == b"uuid" && size >= 24 && read_at(&mut src, at + 8, 16)? == MF_VERSION_UUID);
+        if !known || (&kind == b"moof" && size > MAX_MOOF) {
+            return Ok(None);
+        }
+        boxes.push((kind, at, size));
+        at += size;
+    }
+    if at != len {
+        return Ok(None);
+    }
+    let mut defaults = Vec::new();
+    let mut decode_times: Vec<(u32, u64)> = Vec::new();
+    // Each moof's offset before and after, for the random access index.
+    let mut moved: Vec<(u64, u64)> = Vec::new();
+    let mut shift = 0u64;
+    let mut inserted = 0usize;
+    let mut out = io::BufWriter::new(File::create(to)?);
+    for &(kind, at, size) in &boxes {
+        match &kind {
+            b"moov" => {
+                let moov = read_at(&mut src, at, size)?;
+                defaults = track_defaults(&moov);
+                out.write_all(&moov)?;
+            }
+            b"moof" => {
+                let moof = read_at(&mut src, at, size)?;
+                let Some((rebuilt, added)) = moof_with_start_times(&moof, &defaults, &mut decode_times, shift) else { return Ok(None) };
+                moved.push((at, at + shift));
+                shift += (rebuilt.len() - moof.len()) as u64;
+                inserted += added;
+                out.write_all(&rebuilt)?;
+            }
+            b"mfra" => {
+                let mut mfra = read_at(&mut src, at, size)?;
+                if !move_random_access(&mut mfra, &moved) {
+                    return Ok(None);
+                }
+                out.write_all(&mfra)?;
+            }
+            _ => {
+                src.seek(SeekFrom::Start(at))?;
+                io::copy(&mut (&mut src).take(size), &mut out)?;
+            }
+        }
+    }
+    let file = out.into_inner().map_err(|e| e.into_error())?;
+    file.sync_all()?;
+    Ok(Some(inserted))
+}
+
+/// One moof with a version 1 `tfdt` in each traf lacking one; `shift`: how far the earlier boxes moved the file already.
+/// The rebuilt moof and how many tfdt it got; `None` for a moof this cannot rebuild.
+fn moof_with_start_times(moof: &[u8], defaults: &[(u32, u32)], decode_times: &mut Vec<(u32, u64)>, shift: u64) -> Option<(Vec<u8>, usize)> {
+    let trafs: Vec<_> = children(moof, 8, moof.len());
+    let missing = trafs
+        .iter()
+        .filter(|(k, t, s)| k == b"traf" && !children(moof, t + 8, t + s).iter().any(|c| &c.0 == b"tfdt"))
+        .count();
+    let growth = 20 * missing as u64;
+    if moof.len() as u64 + growth > u32::MAX as u64 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(moof.len() + growth as usize);
+    out.extend_from_slice(&((moof.len() as u64 + growth) as u32).to_be_bytes());
+    out.extend_from_slice(b"moof");
+    let mut first_traf = true;
+    for &(kind, traf, traf_size) in &trafs {
+        if &kind != b"traf" {
+            out.extend_from_slice(&moof[traf..traf + traf_size]);
+            continue;
+        }
+        let kids = children(moof, traf + 8, traf + traf_size);
+        let &(_, tfhd, tfhd_size) = kids.iter().find(|k| &k.0 == b"tfhd")?;
+        if tfhd_size < 16 {
+            return None;
+        }
+        let tfhd_flags = be32(moof, tfhd + 8) & 0x00ff_ffff;
+        let track = be32(moof, tfhd + 12);
+        let mut field = tfhd + 16;
+        if tfhd_flags & 0x1 != 0 {
+            field += 8;
+        }
+        if tfhd_flags & 0x2 != 0 {
+            field += 4;
+        }
+        let default_duration = if tfhd_flags & 0x8 != 0 && field + 4 <= tfhd + tfhd_size { be32(moof, field) } else { defaults.iter().find(|d| d.0 == track).map_or(0, |d| d.1) };
+        let truns: Vec<Trun> = kids.iter().filter(|k| &k.0 == b"trun").filter_map(|k| Trun::parse(moof, k.1, k.2)).collect();
+        if truns.len() != kids.iter().filter(|k| &k.0 == b"trun").count() {
+            return None;
+        }
+        let duration: u64 = truns.iter().map(|t| t.duration(moof, default_duration)).sum();
+        let slot = match decode_times.iter().position(|d| d.0 == track) {
+            Some(i) => i,
+            None => {
+                decode_times.push((track, 0));
+                decode_times.len() - 1
+            }
+        };
+        let has = kids.iter().find(|k| &k.0 == b"tfdt");
+        let start = match has {
+            Some(&(_, tfdt, _)) => {
+                if moof[tfdt + 8] == 1 { u64::from_be_bytes(moof[tfdt + 12..tfdt + 20].try_into().unwrap()) } else { be32(moof, tfdt + 12) as u64 }
+            }
+            None => decode_times[slot].1,
+        };
+        decode_times[slot].1 = start + duration;
+        let add = if has.is_none() { 20 } else { 0 };
+        // Data offsets from the moof's start move by its whole growth: the media follows the moof (the first traf, or any with
+        // default-base-is-moof). Later trafs without either count from the earlier traf's data, which moved as much.
+        let from_moof = tfhd_flags & 0x1 == 0 && (first_traf || tfhd_flags & 0x0002_0000 != 0);
+        first_traf = false;
+        out.extend_from_slice(&((traf_size + add) as u32).to_be_bytes());
+        out.extend_from_slice(b"traf");
+        for &(kind, at, size) in &kids {
+            let mut part = moof[at..at + size].to_vec();
+            if &kind == b"tfhd" && tfhd_flags & 0x1 != 0 {
+                // An absolute offset in the file: everything before the media moved by `shift` and this moof's growth.
+                let old = u64::from_be_bytes(part[16..24].try_into().unwrap());
+                part[16..24].copy_from_slice(&(old + shift + growth).to_be_bytes());
+            }
+            if &kind == b"trun" && from_moof {
+                let flags = be32(&part, 8) & 0x00ff_ffff;
+                if flags & 0x1 != 0 {
+                    let old = be32(&part, 16) as i64;
+                    let new = old + growth as i64;
+                    part[16..20].copy_from_slice(&i32::try_from(new).ok()?.to_be_bytes());
+                }
+            }
+            out.extend_from_slice(&part);
+            if &kind == b"tfhd" && add > 0 {
+                out.extend_from_slice(&20u32.to_be_bytes());
+                out.extend_from_slice(b"tfdt");
+                out.extend_from_slice(&0x0100_0000u32.to_be_bytes());
+                out.extend_from_slice(&start.to_be_bytes());
+            }
+        }
+    }
+    (out.len() as u64 == moof.len() as u64 + growth).then_some((out, missing))
+}
+
+/// The random access index's fragment offsets (`mfra/tfra`), moved as the fragments did; false for one this cannot read.
+fn move_random_access(mfra: &mut [u8], moved: &[(u64, u64)]) -> bool {
+    for (kind, at, size) in children(mfra, 8, mfra.len()) {
+        if &kind != b"tfra" {
+            continue;
+        }
+        if size < 24 {
+            return false;
+        }
+        let version = mfra[at + 8];
+        let sizes = be32(mfra, at + 16);
+        let (traf_len, trun_len, sample_len) = (((sizes >> 4) & 3) as usize + 1, ((sizes >> 2) & 3) as usize + 1, (sizes & 3) as usize + 1);
+        let count = be32(mfra, at + 20) as usize;
+        let wide = if version == 1 { 8 } else { 4 };
+        let entry = 2 * wide + traf_len + trun_len + sample_len;
+        if at + 24 + count * entry > at + size {
+            return false;
+        }
+        for i in 0..count {
+            let field = at + 24 + i * entry + wide;
+            let old = if wide == 8 { u64::from_be_bytes(mfra[field..field + 8].try_into().unwrap()) } else { be32(mfra, field) as u64 };
+            let Some(&(_, new)) = moved.iter().find(|m| m.0 == old) else { return false };
+            if wide == 8 {
+                mfra[field..field + 8].copy_from_slice(&new.to_be_bytes());
+            } else {
+                let Ok(new) = u32::try_from(new) else { return false };
+                mfra[field..field + 4].copy_from_slice(&new.to_be_bytes());
+            }
+        }
+    }
+    true
 }
 
 fn read_at(file: &mut File, at: u64, size: u64) -> io::Result<Vec<u8>> {
@@ -437,5 +723,118 @@ mod tests {
         let (after, stats) = run(&bytes);
         assert_eq!(stats, FragmentTimes::default());
         assert_eq!(after, bytes);
+    }
+
+    /// The tfhd base data offsets made absolute (each points at its fragment's media) and a random access index, as a real
+    /// recording has them.
+    fn with_real_offsets(mut buf: Vec<u8>) -> Vec<u8> {
+        let tops = children(&buf, 0, buf.len());
+        let mut moofs = Vec::new();
+        for (i, &(kind, at, size)) in tops.iter().enumerate() {
+            if &kind != b"moof" {
+                continue;
+            }
+            moofs.push(at as u64);
+            let data = (tops[i + 1].1 + 8) as u64;
+            for (kind, traf, traf_size) in children(&buf.clone(), at + 8, at + size) {
+                if &kind == b"traf" {
+                    let tfhd = traf + 8;
+                    let _ = traf_size;
+                    buf[tfhd + 16..tfhd + 24].copy_from_slice(&data.to_be_bytes());
+                }
+            }
+        }
+        let mut tfra = vec![1, 0, 0, 0];
+        tfra.extend_from_slice(&1u32.to_be_bytes());
+        tfra.extend_from_slice(&0u32.to_be_bytes());
+        tfra.extend_from_slice(&(moofs.len() as u32).to_be_bytes());
+        for m in &moofs {
+            tfra.extend_from_slice(&0u64.to_be_bytes());
+            tfra.extend_from_slice(&m.to_be_bytes());
+            tfra.extend_from_slice(&[1, 1, 1]);
+        }
+        let tfra = mp4_box(b"tfra", &tfra);
+        let mfra_len = (8 + tfra.len() + 16) as u32;
+        let mut mfro = vec![0u8; 4];
+        mfro.extend_from_slice(&mfra_len.to_be_bytes());
+        buf.extend(mp4_box(b"mfra", &[tfra, mp4_box(b"mfro", &mfro)].concat()));
+        buf
+    }
+
+    /// REC-12: fragments with no room for a start time (three samples, as a Source-rate hold writes them; a reordered frame)
+    /// used to be left without one, and the save said nothing. The file is written again with room: every fragment gets
+    /// its start time, every media offset and the random access index still point at the same bytes, and a second pass
+    /// changes nothing.
+    #[test]
+    fn fragments_without_room_get_their_start_time_by_writing_the_file_again() {
+        let mut reordered = video(10, 0);
+        reordered[4].3 = 1600;
+        let fragments = vec![vec![video(3, 0), audio(15)], vec![reordered.clone(), audio(15)], vec![video(2, 0), audio(3)], vec![video(10, 0), audio(15)]];
+        let before = with_real_offsets(file(&fragments));
+        let dir = std::env::temp_dir().join(format!("orbiters-fmp4-insert-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+        std::fs::write(&path, &before).unwrap();
+        let timing = time_every_fragment(&path).unwrap();
+        assert_eq!(timing.left, 0, "{timing:?}");
+        assert!(timing.inserted >= 4, "{timing:?}");
+        let after = std::fs::read(&path).unwrap();
+        let read = read_back(&after);
+        assert!(read.iter().all(|t| t.1.is_some()), "every fragment has its start time");
+        let (mut video_time, mut audio_time) = (0u64, 0u64);
+        for (i, (track, tfdt, samples)) in read.iter().enumerate() {
+            let clock = if *track == 1 { &mut video_time } else { &mut audio_time };
+            assert_eq!(*tfdt, Some(*clock), "fragment {i}");
+            *clock += samples.iter().map(|s| s.0 as u64).sum::<u64>();
+            assert_eq!(samples, &read_back(&before)[i].2, "fragment {i} keeps its samples");
+        }
+        // Each traf's base data offset points at its own fragment's media, as before.
+        let tops = children(&after, 0, after.len());
+        let mut moofs = Vec::new();
+        let mut fragment = 0u8;
+        for (i, &(kind, at, size)) in tops.iter().enumerate() {
+            if &kind != b"moof" {
+                continue;
+            }
+            moofs.push(at as u64);
+            assert_eq!(&tops[i + 1].0, b"mdat");
+            for (kind, traf, _) in children(&after, at + 8, at + size) {
+                if &kind == b"traf" {
+                    let base = u64::from_be_bytes(after[traf + 24..traf + 32].try_into().unwrap()) as usize;
+                    assert_eq!(base, tops[i + 1].1 + 8);
+                    assert_eq!(after[base], fragment ^ 0x5a);
+                }
+            }
+            fragment += 1;
+        }
+        let (_, mfra, mfra_size) = *tops.iter().find(|t| &t.0 == b"mfra").unwrap();
+        let (_, tfra, _) = children(&after, mfra + 8, mfra + mfra_size)[0];
+        for (i, m) in moofs.iter().enumerate() {
+            let field = tfra + 24 + i * 19 + 8;
+            assert_eq!(u64::from_be_bytes(after[field..field + 8].try_into().unwrap()), *m, "the index points at fragment {i}");
+        }
+        assert_eq!(time_every_fragment(&path).unwrap(), Timing { in_place: FragmentTimes { written: 0, present: 8, skipped: 0 }, inserted: 0, left: 0 });
+        assert!(!path.with_extension("mp4.timing").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// REC-12: a file with a box the rewrite does not know how to move (a segment index) is kept exactly as it was, and
+    /// says how many fragments are still without a start time.
+    #[test]
+    fn a_file_that_cannot_be_written_again_is_kept_and_says_so() {
+        let mut bytes = file(&[vec![video(3, 0), audio(15)], vec![video(10, 0), audio(15)]]);
+        bytes.extend(mp4_box(b"sidx", &[0u8; 24]));
+        let dir = std::env::temp_dir().join(format!("orbiters-fmp4-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+        std::fs::write(&path, &bytes).unwrap();
+        let in_place = add_fragment_start_times(&path).unwrap();
+        let after_in_place = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let timing = time_every_fragment(&path).unwrap();
+        assert_eq!(timing, Timing { in_place, inserted: 0, left: in_place.skipped });
+        assert!(timing.left > 0);
+        assert_eq!(std::fs::read(&path).unwrap(), after_in_place, "only what fitted in place was written");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

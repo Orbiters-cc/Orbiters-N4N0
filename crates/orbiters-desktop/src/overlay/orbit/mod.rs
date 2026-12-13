@@ -156,7 +156,13 @@ pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
         && snap.vrchat.running
         && !snap.vrchat.remote
         && (!snap.steamvr.running || snap.n4n0.desktop_mode)
-        && (snap.settings.orbit.any() || snap.settings.orbit.camera_tiles || desk_translate_reads(&snap.settings.translate))
+        && (snap.settings.orbit.any() || snap.settings.orbit.camera_tiles || desk_translate_reads(&snap.settings.translate) || desktop_badge_wanted(snap))
+}
+
+/// A video recording on the desktop is shown by the floating badge, which only the desktop's panels' process shows: while one
+/// starts or records, that process runs whatever the other settings say, and a recording nobody can show never hangs (REC-07).
+pub fn desktop_badge_wanted(snap: &Snapshot) -> bool {
+    snap.video_rec.desktop_badge && matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
 }
 
 /// Whether the desktop reads VRChat's window for translation ([`desk_translate::reads_window`]); false where there is no desktop process (macOS).
@@ -1394,6 +1400,8 @@ pub struct Panels {
     media_news: MediaNews,
     /// The folders asked to be watched for it, by the settings they come from (VRChat's own settings are read once for them).
     media_watched: Option<(Vec<PathBuf>, Option<PathBuf>)>,
+    /// The folders the gallery follows ([`crate::worlds::watch_media`]): only their notices make it look again.
+    media_folders: Vec<PathBuf>,
     pub facts: Facts,
     /// Pixels of picture a placed pixel.
     sharp: f32,
@@ -1541,9 +1549,33 @@ fn changed_facts(old: &panels::Facts, new: &panels::Facts) -> Vec<String> {
     names
 }
 
+/// Test builds: why the panels drew at all, in order (each pass's site, and what woke it), for tests that say nothing at
+/// rest to name the cause when they fail. Nothing is kept outside tests.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WAKES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes `why` in [`WAKES`] (tests only; at most 400 notes are kept).
+#[inline]
+pub(crate) fn wake(why: impl FnOnce() -> String) {
+    #[cfg(test)]
+    WAKES.with(|w| {
+        let mut w = w.borrow_mut();
+        if w.len() < 400 {
+            w.push(why());
+        }
+    });
+    #[cfg(not(test))]
+    let _ = why;
+}
+
 impl Drawn {
+    #[track_caller]
     fn pass(&self) {
         self.passes.set(self.passes.get() + 1);
+        let at = std::panic::Location::caller();
+        wake(|| format!("pass at mod.rs:{}", at.line())); // i18n: not shown (a test's note of what woke the panels)
     }
 
     /// The passes since the last take.
@@ -1680,6 +1712,7 @@ impl Panels {
             recents: Recents::default(),
             media_news: MediaNews::default(),
             media_watched: None,
+            media_folders: Vec::new(),
             facts: Facts::default(),
             sharp,
             mac: false,
@@ -2120,8 +2153,8 @@ impl Panels {
     fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
         let status = &snap.video_rec;
         // A first-person video is shown by the capsule at the top of the view (`floating::rec`), not by the camera's tile.
-        if status.first_person || status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            if !status.desktop_badge && !status.first_person {
+        if status.first_person || status.capsule || status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if !status.desktop_badge && !status.first_person && !status.capsule {
                 self.video_last_shown = None;
             }
             return;
@@ -3207,7 +3240,7 @@ impl Panels {
             video_mic: snap.video_rec.mic,
             video_window_mode: snap.video_rec.window_mode,
             video_switched_stream: snap.video_rec.switched_stream,
-            video_audio_fallback: snap.video_rec.audio_system_fallback,
+            video_audio_fallback: snap.video_rec.no_game_sound,
             framing: if snap.video_rec.state == crate::state::VideoRecState::Idle { snap.settings.video.framing } else { snap.video_rec.guide },
             crop_to_guide: snap.settings.video.crop_to_guide,
             framing_open: self.camera_framing_open,
@@ -3551,13 +3584,18 @@ impl Panels {
             self.media_watched = Some(watch_key);
             let mut watched = orbiters_core::visited::screenshot_dirs_with(&snap.settings.picture_folders);
             watched.extend(videos.clone());
-            crate::worlds::watch_media(watched);
+            crate::worlds::watch_media(watched.clone());
+            self.media_folders = watched;
         }
-        if self.media_news.due(crate::worlds::media_notices(), in_gallery, Instant::now()) && (self.recents.lister.is_some() || crate::worlds::rescan_pictures_started(&snap.settings.picture_folders)) {
+        if self.media_news.due(crate::worlds::media_notices(&self.media_folders), in_gallery, Instant::now()) && (self.recents.lister.is_some() || crate::worlds::rescan_pictures_started(&snap.settings.picture_folders)) {
+            wake(|| format!("media folders told of a change (notices {:?})", crate::worlds::media_notices(&self.media_folders))); // i18n: not shown (a test's note of what woke the panels)
             self.media_news.looked();
             self.recents.seen = None;
         }
         let listed = in_gallery && self.recents.follow((library, crate::worlds::picture_revision()), snap.settings.sessions_dir.clone(), snap.settings.picture_folders.clone(), videos);
+        if listed {
+            wake(|| format!("gallery list read again: {} items (library {library}, picture revision {})", self.recents.loaded.len(), crate::worlds::picture_revision())); // i18n: not shown (a test's note of what woke the panels)
+        }
         // An open set's heading follows its place's name, when the list read again has another for it.
         if listed && self.facts.gallery_set.is_some() {
             if let Some(named) = self.recents.set.as_deref().map(shown_title) {
@@ -3566,6 +3604,9 @@ impl Panels {
         }
         let old_gallery = self.facts.recent.clone();
         let arranged = in_gallery && self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout, pick_rule);
+        if arranged {
+            wake(|| "gallery arranged again".to_string()); // i18n: not shown (a test's note of what woke the panels)
+        }
         if listed || arranged {
             if self.facts.sheet == Some(Sheet::Pictures) {
                 let index = |n: usize| old_gallery.get(n).and_then(|old| self.recents.shown.iter().position(|new| new.dir == old.dir));
@@ -3595,6 +3636,7 @@ impl Panels {
         self.follow_note(snap);
         // The gallery's pictures: those it shows and the next few, and it lets go of those far behind.
         if self.recents.pictures_came() {
+            wake(|| "gallery pictures came".to_string()); // i18n: not shown (a test's note of what woke the panels)
             if let Some(panel) = self.takeover.as_mut() {
                 panel.dirty = true;
             }
@@ -3696,6 +3738,9 @@ impl Panels {
                 let dirty = old != self.facts;
                 (old, dirty, corner_dirty)
             };
+            if list_dirty || corner_dirty {
+                wake(|| format!("facts changed: {} (corner {corner_dirty})", changed_facts(&old_facts, &self.facts).join(", "))); // i18n: not shown (a test's note of what woke the panels)
+            }
             if list_dirty && !self.list.is_empty() && self.drawn.noted.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
                 self.drawn.noted.set(Some(Instant::now()));
                 log_info!("orbit: facts changed under up parts: {names}", names = changed_facts(&old_facts, &self.facts).join(", ")); // i18n: not shown (a log's line)
@@ -4994,7 +5039,12 @@ impl Panels {
             }
             // A first-person video starts, or the video recording stops (batch 1214); shown in a headset by the capsule at the top
             // of the view, on a screen by the floating badge.
-            Action::RecordView => self.backend.view_video(!self.facts.desktop),
+            // Record starts one, Stop stops the very video it showed: a press never does the other (REC-05).
+            Action::RecordView => match snap.video_rec.state {
+                crate::state::VideoRecState::Idle => self.backend.view_video(!self.facts.desktop),
+                crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording => self.backend.stop_video(snap.video_rec.session),
+                crate::state::VideoRecState::Stopping => out.clicked = false,
+            },
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);
@@ -5352,7 +5402,7 @@ impl Panels {
                         self.camera_dirty();
                     }
                     VideoRecState::Starting | VideoRecState::Recording => {
-                        self.backend.stop_video();
+                        self.backend.stop_video(snap.video_rec.session);
                         self.camera_dirty();
                     }
                     VideoRecState::Stopping => {
@@ -8617,6 +8667,33 @@ mod desktop_wanted_tests {
             snap.settings.translate.enabled = false;
             assert!(!super::wanted_on_desktop(&snap), "nothing wanted");
         }
+    }
+
+    /// REC-07: with every menu, the camera's tiles and translation off, a desktop video's badge still needs the desktop's process:
+    /// it runs while that video starts or records, and not after.
+    #[cfg(windows)]
+    #[test]
+    fn a_desktop_video_keeps_the_process_that_shows_its_badge() {
+        if !orbiters_core::here::HERE.desktop_panels {
+            return;
+        }
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.vrchat.running = true;
+        snap.settings.orbit.camera_tiles = false;
+        snap.settings.orbit.wheel = false;
+        snap.settings.orbit.quick_menu = false;
+        snap.settings.translate.enabled = false;
+        if snap.settings.orbit.any() {
+            return;
+        }
+        assert!(!super::wanted_on_desktop(&snap), "nothing wanted");
+        snap.video_rec.desktop_badge = true;
+        for state in [crate::state::VideoRecState::Starting, crate::state::VideoRecState::Recording] {
+            snap.video_rec.state = state;
+            assert!(super::wanted_on_desktop(&snap), "{state:?}: its badge's process runs");
+        }
+        snap.video_rec.state = crate::state::VideoRecState::Idle;
+        assert!(!super::wanted_on_desktop(&snap), "ended");
     }
 
     /// verify2-r15 S5: the service's request for N4N0's menu has exactly one host whatever runs: VRChat in VR (SteamVR running), the SteamVR

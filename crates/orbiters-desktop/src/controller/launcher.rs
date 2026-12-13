@@ -1839,11 +1839,27 @@ impl Controller {
             let login = &s.vrchat_login;
             (s.vrchat.running, s.vrchat.runs.len(), s.launcher.game.clone(), login.user.as_ref().map(|u| u.id.clone()), (login.revision, login.allowed, login.waiting, login.restoring))
         });
+        // On macOS, watch Obelisk's sessions folder with FSEvents so a game started by hand wakes the launcher
+        // immediately instead of polling every GAME_EVERY (5 s) while idle.
+        #[cfg(target_os = "macos")]
+        let sessions_watched = {
+            let w = Arc::downgrade(self);
+            let dir = self.launcher_machine_now().as_mac().map(|m| orbiters_core::obelisk::sessions_dir(m.library()));
+            dir.is_some_and(|dir| {
+                orbiters_core::folder_watch::watch("obelisk-sessions", vec![dir], move || {
+                    if let Some(ctl) = w.upgrade() {
+                        ctl.rests.wake("launcher");
+                    }
+                })
+            })
+        };
+        #[cfg(not(target_os = "macos"))]
+        let sessions_watched = false;
         let _ = std::thread::Builder::new().name("launcher".into()).spawn(move || {
             loop {
                 let Some(ctl) = weak.upgrade().filter(|ctl| !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed)) else { break };
                 ctl.launcher_tick();
-                let most = ctl.launcher_rests();
+                let most = ctl.launcher_rests(sessions_watched);
                 drop(ctl);
                 rest.wait(Some(most));
             }
@@ -1854,7 +1870,7 @@ impl Controller {
     /// place to deliver, an accepted invite, a name or a picture to ask for); else until the list is read again, looked at now
     /// and then while signed in (the connection to VRChat may have come back), and at its own pace where the game is not seen in
     /// the process list (a Mac).
-    fn launcher_rests(&self) -> Duration {
+    fn launcher_rests(&self, sessions_watched: bool) -> Duration {
         const TURN: Duration = Duration::from_secs(2);
         const AT_REST: Duration = Duration::from_secs(30);
         let view = self.view();
@@ -1870,7 +1886,8 @@ impl Controller {
             Some(at) => at.saturating_duration_since(Instant::now()),
             None => super::rest::until(rt.loaded_at, if signed_in { FULL_EVERY } else { LOCAL_EVERY }),
         };
-        read.min(if by_hand { GAME_EVERY } else if signed_in { AT_REST } else { LOCAL_EVERY }).max(TURN)
+        let poll_game = by_hand && !sessions_watched;
+        read.min(if poll_game { GAME_EVERY } else if signed_in { AT_REST } else { LOCAL_EVERY }).max(TURN)
     }
 
     /// One look: is the source still the one read, is a read due, is the game running; then what the page says of how the

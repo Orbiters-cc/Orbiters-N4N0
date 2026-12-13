@@ -15,7 +15,11 @@ pub fn watch(name: &str, folders: Vec<PathBuf>, changed: impl Fn() + Send + 'sta
     {
         windows_watch::watch(name, folders, false, changed)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_watch::watch(name, folders, false, changed)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (name, folders, changed);
         false
@@ -28,7 +32,11 @@ pub fn watch_tree(name: &str, folders: Vec<PathBuf>, changed: impl Fn() + Send +
     {
         windows_watch::watch(name, folders, true, changed)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_watch::watch(name, folders, true, changed)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (name, folders, changed);
         false
@@ -169,7 +177,181 @@ mod windows_watch {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(target_os = "macos")]
+mod macos_watch {
+    use core_foundation::array::CFArray;
+    use core_foundation::base::TCFType as _;
+    use core_foundation::string::CFString;
+    use std::ffi::{c_char, c_void, CStr};
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
+
+    type FSEventStreamRef = *mut c_void;
+    type ConstFSEventStreamRef = *const c_void;
+    type FSEventStreamEventId = u64;
+    type FSEventStreamCreateFlags = u32;
+    type DispatchQueue = *mut c_void;
+
+    const SINCE_NOW: FSEventStreamEventId = 0xFFFF_FFFF_FFFF_FFFF;
+    /// kFSEventStreamCreateFlagNoDefer (0x02) | kFSEventStreamCreateFlagFileEvents (0x10).
+    const STREAM_FLAGS: FSEventStreamCreateFlags = 0x02 | 0x10;
+    /// Coalescing window (seconds): short enough for responsive UI updates, avoids burst chatter.
+    const LATENCY_SECS: f64 = 0.05;
+
+    type FSEventStreamCallback = extern "C" fn(
+        stream: ConstFSEventStreamRef,
+        info: *mut c_void,
+        num_events: usize,
+        event_paths: *mut c_void,
+        event_flags: *const u32,
+        event_ids: *const u64,
+    );
+
+    #[repr(C)]
+    struct FSEventStreamContext {
+        version: isize,
+        info: *mut c_void,
+        retain: Option<extern "C" fn(*const c_void) -> *const c_void>,
+        release: Option<extern "C" fn(*const c_void)>,
+        copy_description: Option<extern "C" fn(*const c_void) -> *const c_void>,
+    }
+
+    #[link(name = "CoreServices", kind = "framework")]
+    extern "C" {
+        fn FSEventStreamCreate(
+            allocator: *const c_void,
+            callback: FSEventStreamCallback,
+            context: *mut FSEventStreamContext,
+            paths_to_watch: *const c_void,
+            since_when: FSEventStreamEventId,
+            latency: f64,
+            flags: FSEventStreamCreateFlags,
+        ) -> FSEventStreamRef;
+        fn FSEventStreamSetDispatchQueue(stream: FSEventStreamRef, q: DispatchQueue);
+        fn FSEventStreamStart(stream: FSEventStreamRef) -> u8;
+        fn FSEventStreamRelease(stream: FSEventStreamRef);
+    }
+
+    extern "C" {
+        fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> DispatchQueue;
+    }
+
+    struct Queue(DispatchQueue);
+    // SAFETY: a serial libdispatch queue is safe to share across threads for FSEventStreamSetDispatchQueue.
+    unsafe impl Send for Queue {}
+    unsafe impl Sync for Queue {}
+
+    fn queue() -> DispatchQueue {
+        static Q: OnceLock<Queue> = OnceLock::new();
+        Q.get_or_init(|| {
+            // SAFETY: NUL-terminated static label, NULL attributes create a serial queue.
+            Queue(unsafe { dispatch_queue_create(c"cc.orbiters.folder-watch".as_ptr(), std::ptr::null()) })
+        })
+        .0
+    }
+
+    /// Resolves symlinks on the nearest existing ancestor (e.g. `/var` -> `/private/var`) so
+    /// FSEvents' canonical paths match even for folders not yet created on disk.
+    fn canonical_path(path: &Path) -> Option<PathBuf> {
+        let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().ok()?.join(path) };
+        let mut tail = Vec::new();
+        let mut cur = abs.as_path();
+        loop {
+            if let Ok(canon) = std::fs::canonicalize(cur) {
+                let mut out = canon;
+                for part in tail.into_iter().rev() {
+                    out.push(part);
+                }
+                return Some(out);
+            }
+            let name = cur.file_name()?;
+            tail.push(name.to_os_string());
+            cur = cur.parent()?;
+        }
+    }
+
+    struct State {
+        targets: Vec<PathBuf>,
+        tree: bool,
+        changed: Box<dyn Fn() + Send + 'static>,
+    }
+
+    fn matches(event: &Path, target: &Path, tree: bool) -> bool {
+        if event == target {
+            return true;
+        }
+        if tree {
+            event.starts_with(target)
+        } else {
+            event.parent() == Some(target)
+        }
+    }
+
+    extern "C" fn on_events(
+        _stream: ConstFSEventStreamRef,
+        info: *mut c_void,
+        num_events: usize,
+        event_paths: *mut c_void,
+        _event_flags: *const u32,
+        _event_ids: *const u64,
+    ) {
+        if info.is_null() || event_paths.is_null() || num_events == 0 {
+            return;
+        }
+        // SAFETY: `info` was boxed in `watch` and lives for the process; `event_paths` is a C array
+        // of `num_events` NUL-terminated UTF-8 path pointers owned by FSEvents for the callback duration.
+        let state = unsafe { &*(info as *const State) };
+        let paths = unsafe { std::slice::from_raw_parts(event_paths as *const *const c_char, num_events) };
+        let hit = paths.iter().any(|&p| {
+            if p.is_null() {
+                return false;
+            }
+            let Ok(s) = unsafe { CStr::from_ptr(p) }.to_str() else { return false };
+            let trimmed = s.trim_end_matches('/');
+            let path = Path::new(if trimmed.is_empty() { "/" } else { trimmed });
+            state.targets.iter().any(|target| matches(path, target, state.tree))
+        });
+        if hit {
+            (state.changed)();
+        }
+    }
+
+    pub fn watch(_name: &str, folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static) -> bool {
+        if folders.is_empty() {
+            return false;
+        }
+        let Some(targets) = folders.iter().map(|f| canonical_path(f)).collect::<Option<Vec<PathBuf>>>() else {
+            return false;
+        };
+        let cf_strings: Vec<CFString> = targets.iter().filter_map(|p| p.to_str().map(CFString::new)).collect();
+        if cf_strings.len() != targets.len() {
+            return false;
+        }
+        let array = CFArray::from_CFTypes(&cf_strings);
+        let state = Box::into_raw(Box::new(State { targets, tree, changed: Box::new(changed) }));
+        let mut ctx = FSEventStreamContext { version: 0, info: state.cast(), retain: None, release: None, copy_description: None };
+        // SAFETY: `array` is a valid CFArray of CFString paths; `ctx.info` is valid for the stream's lifetime.
+        let stream = unsafe { FSEventStreamCreate(std::ptr::null(), on_events, &mut ctx, array.as_concrete_TypeRef().cast(), SINCE_NOW, LATENCY_SECS, STREAM_FLAGS) };
+        if stream.is_null() {
+            // SAFETY: stream creation failed, so the callback will never run; reclaim the box.
+            unsafe { drop(Box::from_raw(state)) };
+            return false;
+        }
+        // SAFETY: stream is valid and attached to our serial dispatch queue before starting.
+        unsafe {
+            FSEventStreamSetDispatchQueue(stream, queue());
+            if FSEventStreamStart(stream) == 0 {
+                FSEventStreamRelease(stream);
+                drop(Box::from_raw(state));
+                return false;
+            }
+        }
+        // Intentionally kept for the life of the process (matching `folder_watch::watch`'s contract).
+        true
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use std::sync::mpsc;
     use std::time::Duration;

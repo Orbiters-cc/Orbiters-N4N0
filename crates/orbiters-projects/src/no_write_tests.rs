@@ -510,8 +510,10 @@ fn nothing_in_the_app_writes_creator_companions_or_alcoms_files() {
             looked += 1;
             let text = std::fs::read_to_string(&path).unwrap();
             out.extend(writes(krate, &name, &text).into_iter().map(|w| format!("{krate}: {name}: {w}")));
-            // Their files are named where they are read, and nowhere else.
-            let named = ["vcc.liteDb", "vcc-log.liteDb", "gui-config.json", "vcc-settings-backup.json"].iter().filter(|f| text.lines().any(|l| !l.trim_start().starts_with("//") && l.contains(&format!("{f}\""))));
+            // Their files are named where they are read, and nowhere else in what the app compiles: a test's own made-up
+            // Creator Companion folder (a temporary one, as `vpm.rs`'s tests make) is no writer of the app.
+            let compiled = orbiters_core::source::production(&text);
+            let named = ["vcc.liteDb", "vcc-log.liteDb", "gui-config.json", "vcc-settings-backup.json"].iter().filter(|f| compiled.lines().any(|l| !l.trim_start().starts_with("//") && l.contains(&format!("{f}\""))));
             if !(krate == "orbiters-projects" && matches!(name.as_str(), "theirs.rs" | "no_write_tests.rs")) {
                 out.extend(named.map(|f| format!("{krate}: {name}: names {f}")));
             }

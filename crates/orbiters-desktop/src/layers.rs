@@ -22,13 +22,16 @@ const LAYERS: &[(&str, &[&str])] = &[
     // What the window and the overlay share.
     ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "presence_heatmap_ui",
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.
-        "dev_input"]),
+        "dev_input",
+        // Batch 1213: the window's background painted for the menus in a helper process (the window's own `appearance`).
+        "ground_helper"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
     ("programs", &["app", "mac", "service", "tray", "window"]),
     // What developers run.
-    ("developer", &["background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot"]),
+    // (Batch 1213: `ram_alloc`, the counting allocator of `--ram-study`, std only.)
+    ("developer", &["background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot", "ram_alloc"]),
 ];
 
 const BESIDE: (&str, &str) = ("overlay", "pages");

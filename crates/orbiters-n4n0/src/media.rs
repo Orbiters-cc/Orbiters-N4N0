@@ -85,6 +85,8 @@ struct State {
     version: u64,
     /// Readings made so far (changed or not).
     reads: u64,
+    /// Readings begun so far: [`Watcher::fresh`] waits for one begun after it was called, not one under way then.
+    begun: u64,
     wanted_until: Option<Instant>,
     commands: VecDeque<MediaCommand>,
     started: bool,
@@ -248,8 +250,9 @@ impl Watcher {
         let lock = &self.state.0;
         let until = Instant::now() + timeout;
         let mut state = lock.locked();
-        let after = state.reads;
-        while state.reads == after {
+        // A reading under way now may have read the device before the caller's change: the one after it is.
+        let after = state.begun;
+        while state.reads <= after {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -343,6 +346,7 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, read: Arc<Condvar>, make: MakeBacke
             while state.commands.is_empty() && state.wanted_until.is_none_or(|t| t < Instant::now()) {
                 state = wake.wait_locked(state);
             }
+            state.begun += 1;
             state.commands.drain(..).collect()
         };
         for command in commands {
@@ -622,7 +626,10 @@ mod tests {
 
     /// Enzo, 2026-11-16: the card's volume is the playing app's. Pressed in the menu, it reaches the app's sound in
     /// the mixer and not the computer's volume nor VRChat's sound; changed in the mixer, the next reading follows;
-    /// gone from the mixer, it shows as not found and sets nothing.
+    /// gone from the mixer (a paused tab let its sound go), it keeps its last level, sets neither the computer's volume nor
+    /// VRChat's, and a change made meanwhile is set when the sound is back (batch 1201 E round 5, `app_sound`'s
+    /// `a_paused_browser_keeps_its_volume`: before that round the card said "not found" there).
+    /// Only an app never seen in the mixer shows as not found (`app_sound`'s own tests).
     #[test]
     fn the_card_volume_sets_the_playing_app_and_follows_the_mixer() {
         use app_sound::{process, sound, StandIn};
@@ -652,11 +659,25 @@ mod tests {
         mixer.lock().unwrap().sounds[0].level = 0.2;
         mixer.lock().unwrap().sounds[0].muted = true;
         assert_eq!(watcher.fresh(Duration::from_secs(5)).media.unwrap().sound, AppSound::Level(Volume { percent: 20, muted: true }));
-        // The tab let its sound go.
-        mixer.lock().unwrap().sounds.remove(0);
+        // The tab let its sound go (paused): its last level stays on the card.
+        let gone = mixer.lock().unwrap().sounds.remove(0);
         menu.media = watcher.fresh(Duration::from_secs(5)).media;
-        assert_eq!(menu.media.as_ref().unwrap().sound, AppSound::NotFound);
-        assert!(menu.press(Target::VolumeUp).is_empty() && menu.press(Target::Mute).is_empty(), "nothing to set, and not the computer's");
+        assert_eq!(menu.media.as_ref().unwrap().sound, AppSound::Level(Volume { percent: 20, muted: true }));
+        // A press meanwhile is the app's, kept for when its sound is back: neither the computer's volume nor VRChat's sound.
+        let Some(Effect::Media(MediaCommand::AppVolume(percent))) = menu.press(Target::VolumeUp).first().cloned() else {
+            panic!("the card's volume stays the app's")
+        };
+        watcher.command(MediaCommand::AppVolume(percent));
+        watcher.fresh(Duration::from_secs(5));
+        assert_eq!(mixer.lock().unwrap().sounds.len(), 1);
+        assert_eq!(mixer.lock().unwrap().sounds[0].level, 0.9, "VRChat's sound untouched");
+        assert_eq!(*computer.lock().unwrap(), Volume { percent: 80, muted: false }, "the computer's volume untouched");
+        // The tab plays again: the change made meanwhile is set on its sound.
+        mixer.lock().unwrap().sounds.insert(0, gone);
+        let reading = watcher.fresh(Duration::from_secs(5));
+        assert_eq!(reading.media.unwrap().sound, AppSound::Level(Volume { percent, muted: false }));
+        let back = mixer.lock().unwrap().sounds[0].clone();
+        assert_eq!((back.level, back.muted), (percent as f32 / 100.0, false));
         assert_eq!(*computer.lock().unwrap(), Volume { percent: 80, muted: false });
     }
 }

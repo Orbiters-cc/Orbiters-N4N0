@@ -256,24 +256,111 @@ fn from_index_with(sessions_dir: &Path, index: visited::ShotIndex, history: &vis
     out
 }
 
+/// Whose news of the pictures a thread's are (a scan's finds, a folder's notices): the app has one listener for all of it
+/// (scope 0, every build but the tests'). The tests of one process each have their own (green-main, batch 1214): a scan
+/// or a folder notice of one test woke every other test's page and moved their pictures' revision, so a page at rest in one
+/// test drew (or one checking "no frame" saw one) whenever another test, run beside it, looked at its own picture folders.
+/// A thread started for the pictures (a scan, a page's watch, the overlay's lister) takes the scope of the one that
+/// started it ([`news::enter`]); news from a thread of no test's is everyone's, as in the app.
+pub(crate) mod news {
+    #[cfg(test)]
+    mod scope {
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        thread_local!(static SCOPE: Cell<u64> = const { Cell::new(0) });
+        /// The scope of a thread that listens (a test's, which draws pages): its own from its first look on.
+        pub fn listener() -> u64 {
+            SCOPE.with(|s| {
+                if s.get() == 0 {
+                    s.set(NEXT.fetch_add(1, Ordering::Relaxed));
+                }
+                s.get()
+            })
+        }
+        /// The scope of this thread's news, for a thread it starts: none (everyone's) if it never listened nor was given one.
+        pub fn current() -> u64 {
+            SCOPE.with(Cell::get)
+        }
+        /// A thread started for the pictures takes `scope`, its starter's.
+        pub fn enter(scope: u64) {
+            if scope != 0 {
+                SCOPE.with(|s| s.set(scope));
+            }
+        }
+    }
+    #[cfg(not(test))]
+    mod scope {
+        #[inline]
+        pub fn listener() -> u64 {
+            0
+        }
+        #[inline]
+        pub fn current() -> u64 {
+            0
+        }
+        #[inline]
+        pub fn enter(_scope: u64) {}
+    }
+    pub use scope::*;
+
+    /// Counts of news by scope: one for everyone's (the app's only one), one per test's scope.
+    pub(super) struct Counts {
+        everyone: std::sync::atomic::AtomicU64,
+        scoped: std::sync::Mutex<Vec<(u64, u64)>>,
+    }
+    impl Counts {
+        pub const fn new() -> Self {
+            Self { everyone: std::sync::atomic::AtomicU64::new(0), scoped: std::sync::Mutex::new(Vec::new()) }
+        }
+        /// One more for `scope` (0: everyone's).
+        pub fn bump(&self, scope: u64) {
+            if scope == 0 {
+                self.everyone.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                return;
+            }
+            let mut scoped = self.scoped.lock().unwrap_or_else(|e| e.into_inner());
+            match scoped.iter_mut().find(|(s, _)| *s == scope) {
+                Some((_, n)) => *n += 1,
+                None => scoped.push((scope, 1)),
+            }
+        }
+        /// What `scope` heard: everyone's and its own.
+        pub fn of(&self, scope: u64) -> u64 {
+            let own = if scope == 0 { 0 } else { self.scoped.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(s, _)| *s == scope).map_or(0, |(_, n)| *n) };
+            self.everyone.load(std::sync::atomic::Ordering::Acquire) + own
+        }
+    }
+}
+
 /// Changes when the background folder scan found pictures (as it goes, and when it finishes). Pages may keep showing
 /// their cached listing meanwhile.
 pub fn picture_revision() -> u64 {
-    PICTURE_REVISION.load(std::sync::atomic::Ordering::Acquire)
+    PICTURE_REVISION.of(news::listener())
 }
-static PICTURE_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PICTURE_REVISION: news::Counts = news::Counts::new();
 
 static LIVE_PICTURES: Mutex<Option<visited::ShotIndex>> = Mutex::new(None);
 
-/// The interfaces drawn again when the scan found pictures ([`wake_on_pictures`]): the window's.
-static PICTURE_WAKE: Mutex<Vec<egui::Context>> = Mutex::new(Vec::new());
+/// The interfaces drawn again when the scan found pictures ([`wake_on_pictures`]): the window's, with their news scope.
+static PICTURE_WAKE: Mutex<Vec<(egui::Context, u64)>> = Mutex::new(Vec::new());
 
 /// Has the folder scan ask `ctx` for a frame whenever [`picture_revision`] changes. Nothing told a page that the scan
 /// had found pictures, so Photos & captures drew itself ten times a second to look.
 pub fn wake_on_pictures(ctx: &egui::Context) {
+    let scope = news::listener();
     let mut woken = PICTURE_WAKE.locked();
-    if !woken.contains(ctx) {
-        woken.push(ctx.clone());
+    if !woken.iter().any(|(c, _)| c == ctx) {
+        woken.push((ctx.clone(), scope));
+    }
+}
+
+/// Asks a frame of each interface that hears news of `scopes`.
+fn wake_pictures_of(scopes: &[u64]) {
+    for (ctx, scope) in &*PICTURE_WAKE.locked() {
+        if scopes.iter().any(|s| *s == 0 || s == scope) {
+            orbiters_ui::anim::wake(ctx);
+        }
     }
 }
 
@@ -285,10 +372,9 @@ fn publish_pictures(index: &visited::ShotIndex) {
 
 /// A new revision of the pictures, and a frame for the pages that show them.
 fn pictures_changed() {
-    PICTURE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
-    for ctx in &*PICTURE_WAKE.locked() {
-        orbiters_ui::anim::wake(ctx);
-    }
+    let scope = news::current();
+    PICTURE_REVISION.bump(scope);
+    wake_pictures_of(&[scope]);
 }
 
 fn picture_index(file: &Path, dirs: Vec<PathBuf>) -> visited::ShotIndex {
@@ -314,12 +400,12 @@ pub fn rescan_pictures_started(folders: &[PathBuf]) -> bool {
 /// How many times the system told of a change in the folders [`watch_media`] follows (batch 1213); `None` while none is followed that way (a Mac, a
 /// folder on a drive that gives no notice): who shows them looks by itself then.
 pub fn media_notices() -> Option<u64> {
-    MEDIA_WATCHED.load(std::sync::atomic::Ordering::Acquire).then(|| MEDIA_NOTICES.load(std::sync::atomic::Ordering::Acquire))
+    MEDIA_WATCHED.load(std::sync::atomic::Ordering::Acquire).then(|| MEDIA_NOTICES.of(news::listener()))
 }
-static MEDIA_NOTICES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MEDIA_NOTICES: news::Counts = news::Counts::new();
 static MEDIA_WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Each set of folders followed so far, and whether the system tells of it.
-static MEDIA_FOLLOWED: Mutex<Vec<(Vec<PathBuf>, bool)>> = Mutex::new(Vec::new());
+/// Each set of folders followed so far, whether the system tells of it, and the news scopes that asked for it.
+static MEDIA_FOLLOWED: Mutex<Vec<(Vec<PathBuf>, bool, std::sync::Arc<Mutex<Vec<u64>>>)>> = Mutex::new(Vec::new());
 
 /// Has the system tell of every picture or video made, written, renamed or removed in `folders` and below them (VRChat's month folders), from now on
 /// and for as long as the process runs: what shows them learns it at once ([`media_notices`]) instead of at its next look (batch 1213: a picture taken
@@ -328,22 +414,32 @@ static MEDIA_FOLLOWED: Mutex<Vec<(Vec<PathBuf>, bool)>> = Mutex::new(Vec::new())
 /// What [`media_notices`] says is of the set asked for last (Astra 1214 SOC-07): another set the system gives no notice of is
 /// looked at by whoever shows it, even after an earlier set was followed.
 pub fn watch_media(folders: Vec<PathBuf>) {
+    let scope = news::listener();
     let mut followed = MEDIA_FOLLOWED.locked();
     if folders.is_empty() {
         MEDIA_WATCHED.store(false, std::sync::atomic::Ordering::Release);
         return;
     }
-    if let Some((_, told)) = followed.iter().find(|(f, _)| *f == folders) {
+    if let Some((_, told, scopes)) = followed.iter().find(|(f, _, _)| *f == folders) {
+        let mut scopes = scopes.locked();
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
         MEDIA_WATCHED.store(*told, std::sync::atomic::Ordering::Release);
         return;
     }
-    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), || {
-        MEDIA_NOTICES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        for ctx in &*PICTURE_WAKE.locked() {
-            orbiters_ui::anim::wake(ctx);
+    let scopes = std::sync::Arc::new(Mutex::new(vec![scope]));
+    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), {
+        let scopes = scopes.clone();
+        move || {
+            let scopes = scopes.locked().clone();
+            for scope in &scopes {
+                MEDIA_NOTICES.bump(*scope);
+            }
+            wake_pictures_of(&scopes);
         }
     });
-    followed.push((folders, told));
+    followed.push((folders, told, scopes));
     MEDIA_WATCHED.store(told, std::sync::atomic::Ordering::Release);
 }
 
@@ -388,9 +484,11 @@ fn one_at_a_time(running: &'static std::sync::atomic::AtomicBool, name: &str, wo
     let clear = Clear(running);
     // Work of the window while it runs (it writes the pictures' index): the window does not close to the tray meanwhile.
     let working = crate::pages::Working::begin();
+    let scope = news::current();
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
+            news::enter(scope);
             let _clear = clear;
             let _working = working;
             work();
@@ -1571,6 +1669,8 @@ pub(crate) mod tests {
         fn look(index: &Path, dirs: &[PathBuf]) -> Vec<PathBuf> {
             static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            // What the walk finds is this test's news, not every page's of the process (`news`).
+            super::news::listener();
             let until = std::time::Instant::now() + Duration::from_secs(20);
             let idle = || {
                 while SCANNING.load(Ordering::Acquire) {

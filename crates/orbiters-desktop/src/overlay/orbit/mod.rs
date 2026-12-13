@@ -841,7 +841,10 @@ impl Recents {
             let list = self.lister.unwrap_or(list_pictures);
             let took = std::sync::Arc::new(std::sync::Mutex::new(None));
             self.took_rx = Some(took.clone());
+            // The list's scan brings its news to this overlay (`worlds::news`).
+            let scope = crate::worlds::news::current();
             std::thread::Builder::new().name("orbit-recent".into()).spawn(move || {
+                crate::worlds::news::enter(scope);
                 let mut all = list(&sessions, &folders);
                 if let Some(dir) = videos {
                     all.extend(list_videos(&dir));

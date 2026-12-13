@@ -22,12 +22,22 @@ pub fn wanted(settings: &Settings, computer: Language) -> Language {
 }
 
 /// Takes the language `settings` ask for: whether it changed.
+///
+/// In the tests, for the calling thread alone: tests run side by side in one process, each interface following its own
+/// settings, and one in French or Japanese changed every other's language and faces halfway through what it drew (green-main,
+/// batch 1214: overlays at rest drew again, and pixel comparisons of the same heading differed).
 pub fn follow(settings: &Settings) -> bool {
     let language = wanted(settings, computer());
+    #[cfg(not(test))]
     let changed = orbiters_i18n::set_language(language);
+    #[cfg(test)]
+    let changed = orbiters_i18n::set_language_here(language);
     if changed {
         // Kanji in Japanese forms for Japanese text, whatever this computer's language.
+        #[cfg(not(test))]
         orbiters_ui::fonts::prefer_language(orbiters_i18n::language().tag());
+        #[cfg(test)]
+        orbiters_ui::fonts::prefer_language_here(orbiters_i18n::language().tag());
     }
     changed
 }

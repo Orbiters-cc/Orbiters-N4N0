@@ -5226,7 +5226,8 @@ mod tests {
         }
         let before = count();
         let types_before = handle_types();
-        for _ in 0..200 {
+        const CYCLES: usize = 200;
+        for _ in 0..CYCLES {
             cycle(&mut gpu);
         }
         let after = count();
@@ -5235,7 +5236,12 @@ mod tests {
             let now = handle_types();
             now.iter().map(|(k, v)| (k.clone(), v - before.get(k).copied().unwrap_or(0))).filter(|(_, d)| *d != 0).collect::<Vec<_>>()
         };
-        assert!(after.0 <= before.0 + 8 && after.1 <= before.1 + 2 && after.2 <= before.2 + 2, "handles, windows, GDI objects grew: {before:?} -> {after:?}; by type: {:?}", grown(&types_before));
+        let by_type = grown(&types_before);
+        // The handles are the whole process's, and the tests beside this one start threads, events and timers of their own
+        // meanwhile (green-main, batch 1214: +83, all threads, events, semaphores and timers, with ten builds running). What a
+        // cycle leaves behind is left two hundred times: no kind of handle grows by half the cycles. Windows and GDI objects
+        // are this test's alone (the real windows' place is held: `windows_alone`), and stay as they were.
+        assert!(by_type.iter().all(|(_, grew)| *grew < CYCLES as i64 / 2) && after.1 <= before.1 + 2 && after.2 <= before.2 + 2, "handles, windows, GDI objects grew: {before:?} -> {after:?}; by type: {by_type:?}");
     }
 
     /// This process's handles counted by their type's name (a failing count says what grew).

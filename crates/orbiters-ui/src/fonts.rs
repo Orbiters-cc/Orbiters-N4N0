@@ -409,6 +409,11 @@ fn preferred() -> u8 {
     PREFERRED_HERE.with(std::cell::Cell::get).unwrap_or_else(|| PREFERRED.load(Ordering::Relaxed))
 }
 
+/// [`prefer_language`] for this thread alone, from now on (a test's interface following its settings: as [`in_preferred_language`]).
+pub fn prefer_language_here(language: &str) {
+    PREFERRED_HERE.with(|h| h.set(Some(preference(language))));
+}
+
 /// Runs `f` with texts drawn as [`prefer_language`] would have them, on this thread alone: tests side by side in one process do not see
 /// each other's. One that set the whole process's to Japanese for a while had every context painting on another thread find its faces
 /// anew halfway through what it drew, and the parts it compared differed (VR1115 flaky).

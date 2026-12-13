@@ -136,7 +136,7 @@ fn known_fingerprint(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     let (len, modified) = (meta.len(), meta.modified().ok()?);
     let key = path.to_string_lossy().to_lowercase();
-    if let Some((l, m, cid)) = FINGERPRINTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|c| c.get(&key).cloned()) {
+    if let Some((l, m, cid)) = FINGERPRINTS.locked().as_ref().and_then(|c| c.get(&key).cloned()) {
         if l == len && m == modified {
             return cid;
         }
@@ -144,7 +144,7 @@ fn known_fingerprint(path: &Path) -> Option<String> {
     #[cfg(test)]
     FINGERPRINTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_path_buf());
     let cid = file_fingerprint(path);
-    let mut cache = FINGERPRINTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = FINGERPRINTS.locked();
     let cache = cache.get_or_insert_with(HashMap::new);
     if cache.len() >= FINGERPRINTS_MOST {
         cache.clear();
@@ -203,7 +203,18 @@ fn save_index_at(path: &Path, items: &[VideoMeta]) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec(items)?;
     orbiters_core::write_atomic(path, &bytes)?;
     INDEX_REV.fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    REV_BUMPS_HERE.with(|n| n.set(n.get() + 1));
     Ok(())
+}
+
+// Tests: the bumps of [`index_revision`] made on this thread. The revision is the process's, and the tests beside one bump it
+// too (green-main, batch 1214: "a failed write must not bump it" saw another test's write).
+#[cfg(test)]
+thread_local!(static REV_BUMPS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+#[cfg(test)]
+fn index_bumps_here() -> u64 {
+    REV_BUMPS_HERE.with(std::cell::Cell::get)
 }
 
 /// Serializes read/modify/write mutations of `index` across both threads (process mutex) and processes (OS file lock).
@@ -1799,14 +1810,14 @@ mod tests {
         let blocker = root.join("unwritable-parent");
         std::fs::write(&blocker, b"blocks directory creation").unwrap();
         let bad_index = blocker.join("index.json");
-        let rev_before = index_revision();
+        let (rev_before, bumps_before) = (index_revision(), index_bumps_here());
         let err = update_video_meta_at(&bad_index, &thumbs, &moved, |m| m.notes = "recovered note".into());
         assert!(err.is_err(), "failed cache write must return Err");
-        assert_eq!(index_revision(), rev_before, "failed cache write must not bump INDEX_REV");
+        assert_eq!(index_bumps_here(), bumps_before, "failed cache write must not bump INDEX_REV");
         std::fs::remove_file(&blocker).unwrap();
         update_video_meta_at(&bad_index, &thumbs, &moved, |m| m.notes = "recovered note".into()).unwrap();
         assert_eq!(meta_for_at(&bad_index, &moved).unwrap().notes, "recovered note");
-        assert!(index_revision() > rev_before, "successful recovery write must bump INDEX_REV");
+        assert!(index_revision() > rev_before && index_bumps_here() > bumps_before, "successful recovery write must bump INDEX_REV");
 
         // Edited video registration inherits favourite, notes, people, and world from source.
         let edited_path = dir_b.join("Highlight (trimmed).mp4");

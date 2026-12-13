@@ -74,6 +74,7 @@ mod b1214_fpv;
 mod b1214_events;
 mod b1214_clean;
 mod b1214_studio;
+mod b1214_updates;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -3356,6 +3357,29 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_clean::append(&mut scenarios);
     // Batch 1214: the thumbnail studio kept open after a save that kept part of it.
     b1214_studio::append(&mut scenarios);
+    // Batch 1214, review UP-13: Settings' Updates row after an incomplete look, and after a complete one.
+    b1214_updates::append(&mut scenarios);
+    // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
+    if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
+        for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
+            let mut snapshot = base.clone();
+            snapshot.n4n0.synced_bits = Some(bits);
+            scenarios.push(Scenario {
+                name,
+                page: Page::Settings,
+                snapshot,
+                frames: 90,
+                splash: false,
+                open_detail: false,
+                toasts: vec![],
+                pointer: None,
+                scroll: 0.0,
+                world: None,
+                home: None,
+                library: None,
+            });
+        }
+    }
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3602,6 +3626,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             if sc.name == "settings-follow-mouse" {
                 app.open_settings("translate.mouse", t);
             }
+            // Batch 1214: Settings' N4N0 card, its synced parameter bits line under Show N4N0.
+            if sc.name.starts_with("n4n0-synced-bits") {
+                app.open_settings("n4n0.show-bot", t);
+            }
             // Batch 1211: Settings' "Pose across avatars" card.
             if sc.name == "settings-pose-carry" {
                 app.open_settings("n4n0.keep-pose", t);
@@ -3707,6 +3735,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         // Settings opened on About's Uninstall row (batch 1203 A); in the second, its button pressed where it was drawn.
         if sc.name.starts_with("settings-uninstall") && f == 10 {
             app.open_settings("app.uninstall", t);
+        }
+        if sc.name.starts_with("b1214-updates-") && f == 10 {
+            app.open_settings("app.updates", t);
         }
         if sc.name.starts_with("settings-every-nightly") && f == 10 {
             app.open_settings("app.every_nightly", t);

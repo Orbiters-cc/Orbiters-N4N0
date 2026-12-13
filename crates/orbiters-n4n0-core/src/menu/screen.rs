@@ -781,6 +781,101 @@ pub fn card_messages(sync: usize, size: usize, send: &Send) -> Vec<Message> {
     }
 }
 
+/// Everyone else's copy of the screen's place and size (screen version 18, contracts `n4n0::place`): one block of the text
+/// channel, sent in the screen's three steps (the pointer to 0, its values, the pointer to it). The settling pointer says
+/// "go there" and stays up longer, as `N4N0/Screen/Settle` did; the quiet one carries a new size, and the place again now and
+/// then for whoever loaded the avatar since.
+pub struct PlaceSender {
+    sync: usize,
+    /// The block to send next (bytes, settling), and the one between its steps.
+    want: Option<([u8; 4], bool)>,
+    queued: Option<([u8; 4], bool)>,
+    pending: Option<bool>,
+    /// The pointer writes nothing now: the values may go at once.
+    resting: bool,
+}
+
+impl PlaceSender {
+    pub fn new(sync: usize) -> Self {
+        Self { sync: sync.max(4), want: None, queued: None, pending: None, resting: false }
+    }
+
+    /// The block to send at the next turn; a settling one is never downgraded by a quiet one waiting with it.
+    pub fn send(&mut self, bytes: [u8; 4], settle: bool) {
+        let settle = settle || self.want.is_some_and(|(_, s)| s);
+        self.want = Some((bytes, settle));
+    }
+
+    /// The text channel's values (4, 8 or 16), as the panel's sender says.
+    pub fn set_sync(&mut self, sync: usize) {
+        self.sync = sync.max(4);
+    }
+
+    /// Nothing waits any more (another avatar, the screen closed for everyone).
+    pub fn forget(&mut self) {
+        self.want = None;
+        self.queued = None;
+        self.pending = None;
+        self.resting = false;
+    }
+
+    /// Something else moved the pointer onto a block of its own: the next block rests first.
+    pub fn moved_elsewhere(&mut self) {
+        if !self.mid_block() {
+            self.resting = false;
+        }
+    }
+
+    /// Whether a block is between its steps: nothing else may use the channel until it is done.
+    pub fn mid_block(&self) -> bool {
+        self.queued.is_some() || self.pending.is_some()
+    }
+
+    /// Whether there is a step to send.
+    pub fn wants(&self) -> bool {
+        self.want.is_some() || self.mid_block()
+    }
+
+    /// The next step: the pointer to 0 (unless it writes nothing already), the values, the pointer to the block.
+    pub fn step(&mut self) -> PlaceSend {
+        if let Some(settle) = self.pending.take() {
+            self.resting = false;
+            return PlaceSend::Pointer(settle);
+        }
+        let Some((bytes, settle)) = self.queued.take().or_else(|| self.want.take()) else { return PlaceSend::Nothing };
+        if !self.resting {
+            self.resting = true;
+            self.queued = Some((bytes, settle));
+            return PlaceSend::Rest;
+        }
+        self.pending = Some(settle);
+        PlaceSend::Values(bytes)
+    }
+
+    /// The step's messages on the text channel.
+    pub fn messages(&self, send: &PlaceSend) -> Vec<Message> {
+        let (quiet, settles) = n4n0::place::pointers(self.sync);
+        match send {
+            PlaceSend::Nothing => Vec::new(),
+            PlaceSend::Rest => vec![(parameter(params::TEXT_POINTER), OscType::Int(0))],
+            PlaceSend::Values(bytes) => (0..self.sync)
+                .map(|i| (parameter(&params::text_sync(i)), OscType::Float(n4n0::sync_value(bytes.get(i).copied().unwrap_or(0)))))
+                .collect(),
+            PlaceSend::Pointer(settle) => vec![(parameter(params::TEXT_POINTER), OscType::Int(if *settle { settles } else { quiet }))],
+        }
+    }
+}
+
+/// A step of [`PlaceSender`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceSend {
+    Nothing,
+    Rest,
+    Values([u8; 4]),
+    /// The pointer on the block, settling or not: it stays there a whole step (a settling one longer).
+    Pointer(bool),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1106,5 +1201,38 @@ mod tests {
             }
             eprintln!("{name}: the page after {header:?} steps, all of it after {steps} (at 28 to 40 ms a step)");
         }
+    }
+
+    #[test]
+    fn the_place_goes_in_three_steps_and_a_settle_is_never_lost_to_a_quiet_block() {
+        let mut p = PlaceSender::new(8);
+        assert!(!p.wants());
+        p.send(n4n0::place::bytes([20, -10, 60], 0.0), true);
+        p.send(n4n0::place::bytes([21, -10, 60], 0.0), false);
+        assert_eq!(p.step(), PlaceSend::Rest);
+        assert!(p.mid_block());
+        let values = p.step();
+        assert_eq!(values, PlaceSend::Values([21, 246, 60, 0]));
+        let messages = p.messages(&values);
+        assert_eq!(messages.len(), 8, "every value of the channel");
+        assert_eq!(messages[1].1, OscType::Float(-10.0 / 127.0));
+        assert_eq!(messages[4].1, OscType::Float(0.0));
+        let pointer = p.step();
+        assert_eq!(pointer, PlaceSend::Pointer(true), "the settle waited with the newer place");
+        assert_eq!(p.messages(&pointer), vec![(parameter(params::TEXT_POINTER), OscType::Int(187))]);
+        assert!(!p.wants());
+        // The pointer still on the block: the next one rests first; after a clear elsewhere it would not need to.
+        p.send(n4n0::place::bytes([0, 0, 45], 1.0), false);
+        assert_eq!(p.step(), PlaceSend::Rest);
+        assert!(matches!(p.step(), PlaceSend::Values(_)));
+        let quiet = p.step();
+        assert_eq!(p.messages(&quiet), vec![(parameter(params::TEXT_POINTER), OscType::Int(186))]);
+        let mut four = PlaceSender::new(4);
+        four.send([1, 2, 3, 4], true);
+        four.step();
+        let values = four.step();
+        assert_eq!(four.messages(&values).len(), 4);
+        let pointer = four.step();
+        assert_eq!(four.messages(&pointer), vec![(parameter(params::TEXT_POINTER), OscType::Int(251))]);
     }
 }

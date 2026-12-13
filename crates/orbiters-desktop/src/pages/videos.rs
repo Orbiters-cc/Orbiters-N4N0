@@ -200,6 +200,8 @@ struct Picker {
 
 #[derive(Default)]
 pub struct State {
+    /// Whether "Play on hand player" can be pressed, as of this frame (batch 1214).
+    player_why: crate::hand_player::PlayerWhy,
     /// The text searched for at the last frame ([`super::new_search`]).
     searched: Option<String>,
     history: Option<Arc<History>>,
@@ -256,6 +258,10 @@ struct GroupsKey {
 /// What a press asks, done once the page is drawn.
 enum Act {
     Copy(String),
+    /// Play on hand player: the video's id and title (batch 1214).
+    Play(String, String),
+    /// Play on hand player, greyed: how to add N4N0 to the avatar.
+    AddN4n0,
     Open(String),
     Pick(Row, Rect),
     Show(Shown),
@@ -465,6 +471,7 @@ pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
 
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
+    state.player_why = crate::hand_player::PlayerWhy::of_status(cx.snap.vrchat.running, &cx.snap.n4n0);
     let page = ui.max_rect();
     let t = anim::time(&ctx);
     #[cfg(not(test))]
@@ -574,6 +581,8 @@ fn apply(ctx: &egui::Context, cx: &mut Cx, state: &mut State, act: Act, t: f64, 
             cx.ctl.n4n0(N4n0Command::CopyText { text: url.clone() });
             state.copied = Some((url, t));
         }
+        Act::Play(id, title) => cx.ctl.show_page(&crate::hand_player::page_asking(&id, &title)),
+        Act::AddN4n0 => cx.ctl.show_page(&crate::backend::add_n4n0_page(cx.snap.n4n0.avatar_id.as_deref())),
         Act::Open(url) => {
             let r = crate::controller::open_url(&url);
             cx.run(ctx, r);
@@ -911,7 +920,8 @@ fn video_rows(ui: &mut Ui, state: &mut State, rows: &[Row], now: u64, pick_first
         let texture = row.youtube.as_deref().and_then(|id| state.thumbs.get(id, ui.input(|i| i.time)));
         let was_copied = copied.as_deref() == Some(row.url.as_str());
         let held = state.bookmarks.as_ref().is_some_and(|b| b.any_holds(&row.url));
-        if let Some(act) = video_row(ui, r, row, texture, held, was_copied, now) {
+        let player = row.youtube.is_some().then_some(state.player_why).filter(|_| crate::hand_player::SUPPORTED);
+        if let Some(act) = video_row(ui, r, row, texture, held, was_copied, now, player) {
             acts.push(act);
         }
         if pick_first && i == 0 {
@@ -922,14 +932,19 @@ fn video_rows(ui: &mut Ui, state: &mut State, rows: &[Row], now: u64, pick_first
 
 /// Where a row's bookmark button sits.
 fn bookmark_button(row: Rect) -> Rect {
-    let x = row.right() - 124.0 - 8.0 - 36.0 - 4.0 - 36.0;
+    let x = row.right() - ACTION_W - 8.0 - 36.0 - 4.0 - 36.0;
     Rect::from_min_size(pos2(x, row.center().y - 18.0), vec2(36.0, 36.0))
 }
 
-/// One video: its thumbnail, its title (or link), where and when it played; Bookmark, Open and Copy link.
-fn video_row(ui: &mut Ui, r: Rect, row: &Row, texture: Option<TextureId>, held: bool, copied: bool, now: u64) -> Option<Act> {
+/// The width of a row's Copy link and Play on hand player.
+const ACTION_W: f32 = 196.0;
+
+/// One video: its thumbnail, its title (or link), where and when it played; Bookmark, Open, Copy link and, for YouTube's, Play
+/// on hand player under it (`player`: whether it can be pressed).
+#[allow(clippy::too_many_arguments)]
+fn video_row(ui: &mut Ui, r: Rect, row: &Row, texture: Option<TextureId>, held: bool, copied: bool, now: u64, player: Option<crate::hand_player::PlayerWhy>) -> Option<Act> {
     let thumb = Rect::from_min_size(pos2(r.left(), r.center().y - THUMB.y / 2.0), THUMB);
-    let buttons_w = 124.0 + 8.0 + 36.0 + 4.0 + 36.0;
+    let buttons_w = ACTION_W + 8.0 + 36.0 + 4.0 + 36.0;
     let x = thumb.right() + 16.0;
     let text_w = (r.right() - buttons_w - 20.0 - x).max(80.0);
     {
@@ -987,9 +1002,18 @@ fn video_row(ui: &mut Ui, r: Rect, row: &Row, texture: Option<TextureId>, held: 
         widgets::icon(ui.painter(), open_r.center(), icons::ARROW_SQUARE_OUT, 17.0, theme::alpha(theme::fg_4(), 0.5));
     }
     let (label, glyph) = if copied { (tr("Copied"), icons::CHECK) } else { (tr("Copy link"), icons::COPY) };
-    let copy = Button::new(label).icon(glyph).size(Size::Sm).width(124.0).id_salt(("videos-copy", &row.url)).hint(tr("Paste it in a world's video player"));
-    if copy.show_at(ui, Rect::from_min_size(pos2(r.right() - 124.0, r.center().y - 16.0), vec2(124.0, 32.0))).clicked() {
+    let copy = Button::new(label).icon(glyph).size(Size::Sm).width(ACTION_W).id_salt(("videos-copy", &row.url)).hint(tr("Paste it in a world's video player"));
+    let copy_y = if player.is_some() { r.center().y - 36.0 } else { r.center().y - 16.0 };
+    if copy.show_at(ui, Rect::from_min_size(pos2(r.right() - ACTION_W, copy_y), vec2(ACTION_W, 32.0))).clicked() {
         act = Some(Act::Copy(row.url.clone()));
+    }
+    if let (Some(why), Some(id)) = (player, row.youtube.as_ref()) {
+        // As on Home's YouTube results: greyed with a no-entry sign on an avatar known without N4N0, a click showing how to add it.
+        let glyph = if why.greyed() { icons::PROHIBIT } else { icons::PLAY };
+        let play = Button::new(tr("Play on hand player")).icon(glyph).variant(Variant::Ghost).size(Size::Sm).width(ACTION_W).id_salt(("videos-play", &row.url)).hint(why.says());
+        if play.show_at(ui, Rect::from_min_size(pos2(r.right() - ACTION_W, r.center().y + 4.0), vec2(ACTION_W, 32.0))).clicked() {
+            act = Some(if why.greyed() { Act::AddN4n0 } else { Act::Play(id.clone(), row.title.clone().unwrap_or_default()) });
+        }
     }
     act
 }

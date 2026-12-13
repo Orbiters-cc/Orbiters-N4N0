@@ -27,6 +27,14 @@ pub const SUPPORTED: bool = orbiters_video::stream::SUPPORTED;
 /// about 220 px wide in a headset), and every picture is read back once.
 pub const MAX_HEIGHT: u32 = 720;
 
+/// The window's page asked by the menus around VRChat to play a video: `hand-player:<video id>\t<title>`.
+pub const PAGE_PREFIX: &str = "hand-player:";
+
+/// The page that asks the window to play `video_id`.
+pub fn page_asking(video_id: &str, title: &str) -> String {
+    format!("{PAGE_PREFIX}{video_id}\t{}", title.replace(['\t', '\n', '\r'], " ")) // i18n: not shown (a page's key)
+}
+
 /// Whether "Play on hand player" can be pressed, from what N4N0 knows of the avatar worn: greyed only where the avatar is
 /// known to have no N4N0 (a press then shows how to add it), as Drop in world is; while VRChat has not said which avatar
 /// is worn, or without VRChat, it plays (on the avatar's screen when its N4N0 has the hand player, else in a panel of ours).

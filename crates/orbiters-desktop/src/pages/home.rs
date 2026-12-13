@@ -121,6 +121,8 @@ enum Act {
     DropWaits,
     /// Play on hand player pressed on this result.
     PlayOnHandPlayer(usize),
+    /// Play on hand player for the video the music's page shows: its id and title.
+    PlayVideo(String, String),
     /// The hand player closed.
     ClosePlayer,
     /// Public Avatars opened (batch 1201 E).
@@ -205,6 +207,18 @@ impl State {
     pub fn choose_place(&mut self, world_id: String, instance: String, name: String, new: bool) {
         self.back_home();
         self.launcher.choose_from_n4n0(super::launcher::previous::Visit { world_id, instance, name, at: 0 }, new);
+    }
+
+    /// Plays a YouTube video on the hand player (asked from the menus around VRChat, batch 1214): Home shows it at its top,
+    /// as YouTube's and the music's pages do, until it is closed.
+    pub fn play_on_hand_player(&mut self, ctx: &egui::Context, video_id: &str, title: &str) {
+        if !crate::hand_player::SUPPORTED || !crate::hand_player::resolve::is_video_id(video_id) {
+            return;
+        }
+        self.back_home();
+        let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
+        let volume = self.player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
+        self.player = Some(Box::new((crate::hand_player::Session::start(video_id, title, 0.0, volume, repaint), Default::default())));
     }
 
     /// Home itself, its Groups section in view (N4N0's assistant: "open my groups"; REQUEST22 1).
@@ -385,6 +399,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     scroll.auto_shrink([false, false]).scroll_bar_rect(super::below_bar(&left, cx)).show(&mut left, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: margin_right, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 20.0);
+            // The hand player, playing, stays at the top of Home and of the music's page (YouTube's own page has it above its
+            // results).
+            if let Some(player) = player.as_deref_mut().filter(|_| (page == Page::Home && !*all_tools) || page == Page::Music) {
+                hand_player_section(ui, cx, player, &mut acts);
+            }
             match page {
                 // The window never shows a dropped card itself (the avatar's screen does), nor the simple Home's More (its
                 // Home has every feature).
@@ -488,6 +507,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     let volume = player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
                     *player = Some(Box::new((crate::hand_player::Session::start(&video.id, &video.title, 0.0, volume, repaint), Default::default())));
                 }
+            }
+            Act::PlayVideo(id, title) => {
+                let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
+                let volume = player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
+                *player = Some(Box::new((crate::hand_player::Session::start(&id, &title, 0.0, volume, repaint), Default::default())));
             }
             Act::ClosePlayer => *player = None,
             Act::Avatars => *avatars_open = true,
@@ -1543,7 +1567,9 @@ fn music(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<Tex
                 let drop_why = drop_offer(cx.snap, menu, !layout::target_state(menu, Target::DropPlaying).hidden || menu.copied.as_deref() == Some(video));
                 let drop = drop_why.is_some();
                 let was_copied = drop || copied == Some(video);
-                let width = 124.0 + if drop { 8.0 + 96.0 } else { 0.0 };
+                let play = crate::hand_player::SUPPORTED.then(|| crate::hand_player::PlayerWhy::of_status(cx.snap.vrchat.running, &cx.snap.n4n0));
+                let width = 124.0 + if drop { 8.0 + 96.0 } else { 0.0 } + if play.is_some() { 8.0 + 196.0 } else { 0.0 };
+                let title = media.map(|m| m.title.clone()).unwrap_or_default();
                 let shown = link.strip_prefix("https://www.").unwrap_or(&link);
                 widgets::field(ui, tr("On YouTube"), Some(shown), width, |ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
@@ -1551,6 +1577,14 @@ fn music(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<Tex
                     let copy = Button::new(label).icon(glyph).size(Size::Sm).width(124.0).id_salt("orbiters-home-copy-playing");
                     if copy.hint(tr("Paste it in a world's video player")).show(ui).clicked() {
                         acts.push(Act::Press(Target::CopyPlaying));
+                    }
+                    // On the hand player (batch 1214), as a search result's.
+                    if let Some(why) = play {
+                        let glyph = if why.greyed() { icons::PROHIBIT } else { icons::PLAY };
+                        let button = Button::new(tr("Play on hand player")).icon(glyph).variant(Variant::Ghost).size(Size::Sm).width(196.0).id_salt("orbiters-home-play-playing");
+                        if button.hint(why.says()).show(ui).clicked() {
+                            acts.push(if why.greyed() { Act::AddN4n0 } else { Act::PlayVideo(video.to_string(), title.clone()) });
+                        }
                     }
                     if let Some(why) = drop_why {
                         if drop_button(why).id_salt("orbiters-home-drop-playing").confirm(ui) {

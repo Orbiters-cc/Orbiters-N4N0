@@ -563,6 +563,8 @@ pub enum Action {
     Video(usize),
     /// A YouTube result as a card dropped in the world.
     VideoDrop(usize),
+    /// A YouTube result played on the hand player (batch 1214).
+    VideoPlay(usize),
     /// Back to searching.
     ResultsBack,
     /// YouTube's History (REQUEST19 2): the page of the videos played in worlds, or back from it while it shows.
@@ -570,6 +572,8 @@ pub enum Action {
     /// A video of History, the `n`-th, the latest first: its link to the clipboard; a card of it dropped in the world.
     HistoryCopy(usize),
     HistoryDrop(usize),
+    /// History's row `n` played on the hand player (batch 1214).
+    HistoryPlay(usize),
     /// Invites the person to a world's instance: the group's, and which of its visits.
     Invite(usize, usize),
     /// A world of the Instances sheet (its row): its page, as the 3D worlds sheet shows a world (Enzo, VR feedback F10). Never an invite.
@@ -1273,6 +1277,8 @@ pub struct Facts {
     pub can_drop_playing: bool,
     /// Why Drop link cannot put a card in the world, when it cannot (Enzo, VR feedback F3: greyed, saying why).
     pub drop_why: DropWhy,
+    /// Whether "Play on hand player" can be pressed (greyed on an avatar known without N4N0, batch 1214).
+    pub player_why: crate::hand_player::PlayerWhy,
     pub playing_link_copied: bool,
     pub can_call: bool,
     /// Calls are not open to this Orbiters account (N4N0 calls): Call stays on All tools, greyed out, "Coming soon".
@@ -1630,6 +1636,10 @@ pub enum Look {
     /// A small button on a YouTube result: its link, the `n`-th's, or dropping it.
     VideoCopy(usize),
     VideoDrop,
+    /// "Play on hand player" on the `n`-th result.
+    VideoPlay(usize),
+    /// "Play on hand player" on History's row `n` (a YouTube video).
+    HistoryPlay(usize),
     /// YouTube's History button (on its results, before the search; on its search N4N0's menu's page has it), and History's
     /// page: its way back, a video's row, its Copy link and Drop in world ([`history_sheet`]).
     HistoryButton,
@@ -2673,11 +2683,18 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 }
                 let rect = r(24.0 + c * (width + 12.0), y, width, height);
                 out.push(Item { action: Action::Video(i), rect, look: Look::Video(i) });
-                // At the row's end, one over the other: Copy link, then Drop in world.
+                // At the row's end, one over the other: Copy link, Play on hand player, then Drop in world (none on an avatar known
+                // without N4N0: Play, greyed, says how to add it; batch 1214).
                 let x = rect.right() - RESULT_ACTION_W;
-                let middle = rect.center().y;
-                out.push(Item { action: Action::Video(i), rect: r(x, middle - 43.0, RESULT_ACTION_W, 40.0), look: Look::VideoCopy(i) });
-                out.push(Item { action: Action::VideoDrop(i), rect: r(x, middle + 3.0, RESULT_ACTION_W, 40.0), look: Look::VideoDrop });
+                let drop = facts.drop_why != DropWhy::NoN4n0;
+                let n = if drop { 3.0 } else { 2.0 };
+                let top = rect.center().y - (n * RESULT_ACTION_H + (n - 1.0) * RESULT_ACTION_GAP) / 2.0;
+                let at = |k: f32| r(x, top + k * (RESULT_ACTION_H + RESULT_ACTION_GAP), RESULT_ACTION_W, RESULT_ACTION_H);
+                out.push(Item { action: Action::Video(i), rect: at(0.0), look: Look::VideoCopy(i) });
+                out.push(Item { action: Action::VideoPlay(i), rect: at(1.0), look: Look::VideoPlay(i) });
+                if drop {
+                    out.push(Item { action: Action::VideoDrop(i), rect: at(2.0), look: Look::VideoDrop });
+                }
             }
             // History before what was searched, where YouTube's search has it beside its field (REQUEST19 2).
             out.push(Item { action: Action::VideoHistory, rect: history_sheet::RESULTS_BUTTON, look: Look::HistoryButton });
@@ -3033,9 +3050,12 @@ fn video_grid() -> (usize, f32, f32, f32) {
 /// A result's actions at the end of its row, one over the other.
 /// YouTube's results' two buttons, wide enough for "Déposer dans le monde".
 const RESULT_ACTION_W: f32 = 184.0;
+/// Their height and the gap between them: three fit a row (batch 1214: Play on hand player joined them).
+const RESULT_ACTION_H: f32 = 38.0;
+const RESULT_ACTION_GAP: f32 = 6.0;
 
 /// A result's height, and its picture's width beside its words.
-const RESULT_HIGH: f32 = 116.0;
+const RESULT_HIGH: f32 = 132.0;
 const RESULT_PICTURE: f32 = 184.0;
 
 /// Which of YouTube's results show, scrolled this far: what fetches their pictures, and the next ones.
@@ -3469,7 +3489,7 @@ pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
                 | Look::SocialPlayDismiss(_)
         ))
         || matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::FreeSpace)
-        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_) | Look::FreeSpaceRow(_) | Look::FreeSpaceCapturesToggle | Look::FreeSpaceAge(_) | Look::FreeSpaceCapture(_) | Look::FreeSpaceFolder(_))
+        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::VideoPlay(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::HistoryPlay(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_) | Look::FreeSpaceRow(_) | Look::FreeSpaceCapturesToggle | Look::FreeSpaceAge(_) | Look::FreeSpaceCapture(_) | Look::FreeSpaceFolder(_))
 }
 
 /// Where what plays's timeline lies on its panel, tall enough for a laser to find.
@@ -4202,6 +4222,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Video(i) => (facts.videos.get(i).map_or(String::new(), |v| v.title.clone()), tr("Press to copy its link, for the world's video player.").into()),
         Action::VideoDrop(_) if facts.drop_why != DropWhy::Can => (tr("Drop in world").into(), facts.drop_why.says().into()),
         Action::VideoDrop(_) => (tr("Drop in world").into(), tr("Puts a card with the link in front of you, for anyone to grab.").into()),
+        Action::VideoPlay(_) => (tr("Play on hand player").into(), facts.player_why.says().into()),
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
         Action::KeepPoseToggle => (
             tr("Keep sitting / laying state across avatar switch").into(),
@@ -4211,7 +4232,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 tr("Off: press to keep your sitting or laying pose when you switch avatars.").into()
             },
         ),
-        Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) => return history_sheet::caption(action, facts),
+        Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) | Action::HistoryPlay(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
         Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
         // A key, a list's buttons: their words say it.
@@ -4390,6 +4411,21 @@ pub(crate) fn fit(p: &Painter, s: &str, font: &FontId, width: f32) -> String {
 
 /// `s` at `size` where it fits `width`; else as large as it fits, down to `least` and no smaller (smaller does not read in a headset), and cut with an ellipsis only past
 /// that, as a last guard.
+/// "Play on hand player" on a YouTube result or a History row (batch 1214): a quiet tile with the accent's play sign; greyed with
+/// a no-entry sign on an avatar known without N4N0 (pointed at, the caption says how to add it). `clip`: the list's.
+pub(crate) fn draw_play_button(p: &Painter, clip: &Painter, rect: Rect, can: bool, hovered: bool, pressed: bool) {
+    let radius = look::radius(rect.height() / 2.0);
+    clip.tile_filled(rect, radius, if !can { look::tile() } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+    clip.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if can { 46 } else { 20 })), egui::StrokeKind::Middle);
+    let ink = if can { look::label() } else { theme::alpha(look::label(), 0.4) };
+    let (glyph, glyph_ink) = if can { (icons::PLAY, look::accent()) } else { (icons::PROHIBIT, ink) };
+    let (words, font) = fitted(p, tr("Play on hand player"), 15.0, weight::SEMIBOLD, rect.width() - 52.0, 12.5);
+    let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+    let left = rect.center().x - (wide + 26.0) / 2.0;
+    widgets::icon(clip, pos2(left + 9.0, rect.center().y), glyph, 18.0, glyph_ink);
+    clip.text(pos2(left + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+}
+
 pub(crate) fn fitted(p: &Painter, s: &str, size: f32, weight: f32, width: f32, least: f32) -> (String, FontId) {
     let mut at = size;
     loop {
@@ -6155,6 +6191,10 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let (words, font) = fitted(p, tr("Drop in world"), 16.0, weight::SEMIBOLD, rect.width() - 24.0, 13.5);
             clip.text(rect.center(), Align2::CENTER_CENTER, words, font, if can { look::label() } else { theme::alpha(look::label(), 0.4) });
         }
+        Look::VideoPlay(_) => {
+            let clip = p.with_clip_rect(Rect::from_min_max(pos2(0.0, RESULTS_TOP), pos2(1024.0, 576.0)));
+            draw_play_button(p, &clip, rect, !facts.player_why.greyed(), hovered, pressed);
+        }
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
@@ -6165,7 +6205,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::SocialLive | Look::SocialLiveFace(_) => social_sheet::draw_tile(p, item, facts, hovered, pressed),
         Look::WingSocialFace(_) | Look::WingSocialMore | Look::WingSocialField | Look::WingSocialMic => social_sheet::draw_wing(p, item, facts, hovered, pressed),
-        Look::HistoryBack | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) => history_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::HistoryBack | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::HistoryPlay(_) => history_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::Back => {
             // What was searched, as a field: it can be changed from here.
             let radius = look::radius(rect.height() / 2.0);
@@ -9625,7 +9665,7 @@ mod tests {
                 match home {
                     Some(item) if !item.rect.expand(SLACK).contains_rect(ink) => failures.push(format!("{scene}: {text:?} at {ink:?} out of its {:?} {:?}", item.look, item.rect)),
                     // A control's words are whole: it is as wide as they are, or they are said shorter.
-                    Some(item) if text.ends_with('\u{2026}') && matches!(item.look, Look::HeadTab { .. } | Look::HideView | Look::SmallView | Look::PeekWord | Look::PlayingLink { .. } | Look::VideoCopy(_) | Look::VideoDrop | Look::Small { .. } | Look::SocialButton(_) | Look::Heading(_)) => {
+                    Some(item) if text.ends_with('\u{2026}') && matches!(item.look, Look::HeadTab { .. } | Look::HideView | Look::SmallView | Look::PeekWord | Look::PlayingLink { .. } | Look::VideoCopy(_) | Look::VideoDrop | Look::VideoPlay(_) | Look::Small { .. } | Look::SocialButton(_) | Look::Heading(_)) => {
                         failures.push(format!("{scene}: {text:?} cut on its {:?}", item.look))
                     }
                     Some(_) => {}

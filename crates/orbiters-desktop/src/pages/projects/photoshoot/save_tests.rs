@@ -314,8 +314,15 @@ fn a_previous_upload_never_closes_the_next_save() {
     assert!(st.open_now(), "a failed upload closed the studio");
     assert_eq!(st.banner(), Some((Tone::Danger, "VRChat refused the picture".into())));
     assert!(st.s().upload.is_none());
-    // ST14: the render made for these uploads is gone once each ended.
-    assert!(!first.1.exists() && !second.1.exists(), "a render for an upload was left behind");
+    // ST14: the render made for these uploads is gone once each ended. A refused one's at once; an accepted one's once the
+    // card's thumbnail was read from it, on a job of its own (`vrchat_picture::poll`): waited for, not timed (batch 1214).
+    assert!(!second.1.exists(), "the refused upload's render was left behind");
+    let waited = std::time::Instant::now();
+    while first.1.exists() && waited.elapsed() < std::time::Duration::from_secs(20) {
+        st.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!first.1.exists(), "the accepted upload's render was left behind");
 }
 
 /// ST06: the copy in the project failed (the studio's files not put in place) while the upload went through: said, and

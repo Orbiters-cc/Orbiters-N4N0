@@ -360,6 +360,12 @@ pub fn vrchat_runs_now() -> bool {
     system.processes().values().any(|p| p.name().eq_ignore_ascii_case("VRChat.exe") || p.name().eq_ignore_ascii_case("VRChat"))
 }
 
+/// What a clean under way says of itself: what it freed so far, of what it set out to free (batch 1214). Here, below the
+/// overlay's Free space sheet and the window's card that both say it (`layers`).
+pub fn cleaning_words(status: &crate::parts::quick_clean::Status) -> String {
+    tr!("Cleaning… {freed} of {total}", freed = bytes_said(status.freed.min(status.to_free)), total = bytes_said(status.to_free))
+}
+
 /// A size as people read it.
 pub fn bytes_said(bytes: u64) -> String {
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;

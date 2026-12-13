@@ -15,6 +15,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "relaunch", "developer_run", "win_cover",
         // The flight recorder (batch 1209): std and the OpenVR types only.
         "flight",
+        // Batch 1213: `ram_alloc`, the counting allocator of `--ram-study` (std only), read by the overlay's `ram_study`.
+        "ram_alloc",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
@@ -30,8 +32,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     // The programs: the service's process, the window's.
     ("programs", &["app", "mac", "service", "tray", "window"]),
     // What developers run.
-    // (Batch 1213: `ram_alloc`, the counting allocator of `--ram-study`, std only.)
-    ("developer", &["background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot", "ram_alloc"]),
+    ("developer", &["background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot"]),
 ];
 
 const BESIDE: (&str, &str) = ("overlay", "pages");

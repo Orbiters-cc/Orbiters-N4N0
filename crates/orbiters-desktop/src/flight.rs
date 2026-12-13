@@ -765,6 +765,7 @@ mod tests {
     /// known address next to it is written as itself.
     #[test]
     fn a_made_up_osc_address_never_reaches_the_disk() {
+        let _one = ONE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         let dir = shared_test_dir();
         start_in("test", "osc".into(), dir.clone());
         set_in_vr(true);
@@ -896,6 +897,7 @@ mod tests {
     /// one the first test to start it chose.)
     #[test]
     fn camera_events_leave_no_picture() {
+        let _one = ONE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         start_in("test", "events".into(), shared_test_dir());
         for what in ["taken", "let_go", "closed", "reposition", "translate_on", "qr_on"] {
             event(what, Some(0), None, None);
@@ -915,6 +917,11 @@ mod tests {
         }
     }
 
+    /// The process has one recorder and its queue drops what does not fit: the cost test's 120 000 pushes beside another test's
+    /// handful dropped that test's records (batch 1214, "the events reached the disk"). The tests that read what the shared recorder
+    /// wrote take turns.
+    static ONE_RECORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn shared_test_dir() -> PathBuf {
         static DIR: OnceLock<PathBuf> = OnceLock::new();
         DIR.get_or_init(|| temp_dir("recorder")).clone()
@@ -924,6 +931,7 @@ mod tests {
     /// folder). The mean must stay a few microseconds.
     #[test]
     fn a_push_costs_the_loop_microseconds() {
+        let _one = ONE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         let dir = shared_test_dir();
         start_in("test", "cost".into(), dir.clone());
         let d = Device { pose: turned(0.3, [0.1, 1.0, -0.2]), velocity: [1.0, 0.0, 0.0], angular: [0.0, 3.0, 0.0] };

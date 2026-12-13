@@ -364,7 +364,12 @@ struct Worker {
     sent: Option<(Pointer, Instant)>,
     read_at: HashMap<DeviceKey, Instant>,
     want: HashSet<DeviceKey>,
-    retry_at: HashMap<DeviceKey, Instant>,
+    /// When a device's index is read again after a failed read, and how many failed in a row: 5 s after the first, doubling
+    /// to a minute (one slow answer on a busy computer cost a whole minute before, batch 1214). A new pointer from the device
+    /// lifts it: it says the index is there now.
+    retry_at: HashMap<DeviceKey, (Instant, u32)>,
+    /// The pointer each device said last, to tell a new one from the same one repeated with every roster update.
+    pointers: HashMap<DeviceKey, Pointer>,
     peers: Vec<(DeviceKey, String, Option<Pointer>)>,
     seen: Vec<Id>,
     fetchers: Vec<std::thread::JoinHandle<()>>,
@@ -374,9 +379,18 @@ struct Worker {
     rescan: bool,
 }
 
+/// Seconds before a device's index is read again after `failed` failed reads in a row, the last ending in `e`.
+fn read_again_in(e: &ClientError, failed: u32) -> u64 {
+    if *e == ClientError::NotYet {
+        5
+    } else {
+        (5u64 << failed.saturating_sub(1).min(4)).min(60)
+    }
+}
+
 fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, scan: Scan, pointer: Arc<dyn Fn(Pointer) + Send + Sync>) {
     let hashes = Hashes::new(s.db.clone());
-    let mut w = Worker { s, hashes, people: HashMap::new(), scan, pointer, sent: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), mirror: None, written: (0, 0), rescan: false };
+    let mut w = Worker { s, hashes, people: HashMap::new(), scan, pointer, sent: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), pointers: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), mirror: None, written: (0, 0), rescan: false };
     let mut next_scan = Instant::now();
     loop {
         if w.s.stopped() {
@@ -423,6 +437,11 @@ impl Worker {
                     let mut store = self.s.store.locked();
                     store.forget_others(&keys);
                     for (key, _, pointer) in &peers {
+                        if let Some(p) = pointer {
+                            if self.pointers.insert(*key, *p) != Some(*p) {
+                                self.retry_at.remove(key);
+                            }
+                        }
                         let behind = pointer.is_none_or(|p| store.behind(key, p.g, p.n));
                         let stale = self.read_at.get(key).is_none_or(|t| t.elapsed() >= READ_EVERY);
                         if behind && (stale || pointer.is_some()) {
@@ -431,6 +450,8 @@ impl Worker {
                     }
                 }
                 self.want.retain(|k| keys.contains(k));
+                self.pointers.retain(|k, _| keys.contains(k));
+                self.retry_at.retain(|k, _| keys.contains(k));
                 self.peers = peers;
                 self.update_devices();
             }
@@ -551,7 +572,7 @@ impl Worker {
                 return;
             }
             let Some(id) = client::device_id(&key) else { continue };
-            if !matches!(status.peers.get(&id), Some(PeerPath::Direct { .. })) || self.retry_at.get(&key).is_some_and(|t| Instant::now() < *t) {
+            if !matches!(status.peers.get(&id), Some(PeerPath::Direct { .. })) || self.retry_at.get(&key).is_some_and(|(t, _)| Instant::now() < *t) {
                 continue;
             }
             let s = self.s.clone();
@@ -564,8 +585,10 @@ impl Worker {
                 }
                 Some(Ok(false)) => {} // more pages: at the next round, after the commands waiting
                 Some(Err(e)) => {
-                    let again = if e == ClientError::NotYet { 5 } else { 60 };
-                    self.retry_at.insert(key, Instant::now() + Duration::from_secs(again));
+                    let failed = self.retry_at.get(&key).map_or(0, |r| r.1).saturating_add(1);
+                    let again = read_again_in(&e, failed);
+                    orbiters_core::log_warn!("pictures: a device's index could not be read ({e}), again in {again} s", e = e, again = again); // i18n: not shown (the log)
+                    self.retry_at.insert(key, (Instant::now() + Duration::from_secs(again), failed));
                 }
                 None => return,
             }
@@ -1108,6 +1131,16 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
 
 #[cfg(test)]
 mod tests {
+    /// Batch 1214: one failed read of a device's index (a slow answer on a busy computer) waited a minute before the next;
+    /// now 5 s, doubling to the minute for a device that keeps failing.
+    #[test]
+    fn a_failed_index_read_is_tried_again_soon_then_less_often() {
+        use orbiters_pictures::client::ClientError;
+        let again: Vec<u64> = (1..=7).map(|n| super::read_again_in(&ClientError::Offline, n)).collect();
+        assert_eq!(again, [5, 10, 20, 40, 60, 60, 60]);
+        assert_eq!(super::read_again_in(&ClientError::NotYet, 9), 5);
+    }
+
     use super::*;
 
     fn capture(dir: &Path, frames: u64, keyframes: u64, depth: u64) {

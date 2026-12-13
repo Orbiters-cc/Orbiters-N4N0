@@ -875,6 +875,9 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             apply |= place(&mut m, c, 4, mark("Pose across avatars"), |ui| super::settings_n4n0::pose_carry_card(ui, cx, 4, draft));
             apply |= place(&mut m, c, 5, mark("N4N0's menu"), |ui| super::settings_n4n0::menu_card(ui, cx, 5, draft));
             apply |= place(&mut m, c, 6, mark("Calls"), |ui| super::settings_n4n0::calls_card(ui, cx, 6, draft));
+            if crate::hand_player::SUPPORTED && open_here(cx).lets(registry::Gate::Headset) {
+                apply |= place(&mut m, c, 7, crate::hand_player::SETTINGS_TITLE, |ui| super::settings_n4n0::hand_player_card(ui, cx, 7, draft));
+            }
             // Only once a gun changed this avatar (its notice said so): it comes in then with its entrance, under the others.
             if open_here(cx).lets(registry::Gate::AvatarGunChanged) {
                 apply |= place(&mut m, c, 7, super::avatar_gun::TITLE, |ui| super::settings_n4n0::avatar_gun_card(ui, cx, 7, draft));

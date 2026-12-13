@@ -47,5 +47,10 @@
   "Play your video again": "自分の動画をもう一度再生",
   "Smaller": "小さめ",
   "Larger": "さらに大",
-  "Close": "閉じる"
+  "Close": "閉じる",
+  "Videos on your avatar's screen, and on those of people near you": "自分のアバターの画面と、近くの人の画面の動画",
+  "Watch with people around": "周りの人と一緒に見る",
+  "When someone near you plays a video on their N4N0 hand player, it plays for you too, over their screen and in time with theirs, at half volume within 4 m. In VR only.": "近くの人がN4N0のハンドプレイヤーで動画を再生すると、あなたにもその画面の上で同じタイミングで再生されます。4 m以内では半分の音量です。VRのみ。",
+  "video YouTube watch together sync nearby": "動画 YouTube 一緒に見る 同期 近く",
+  "Stop watching": "視聴をやめる"
 }

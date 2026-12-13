@@ -385,6 +385,8 @@ pub(crate) struct N4n0Runtime {
     pub(crate) player_present: bool,
     /// What plays on the hand player, and its broadcast.
     pub(crate) hand: crate::hand::HandOwner,
+    /// The hand players of the people around, and the one followed.
+    pub(crate) around: crate::hand::HandViewer,
     pub(crate) screen_sync: Option<usize>,
     pub(crate) vr_mode: Option<bool>,
     pub(crate) screen_replace: Option<bool>,
@@ -883,6 +885,7 @@ impl N4n0Runtime {
             screen: self.screen.available,
             player: self.player_present,
             hand: self.hand.status(self.screen.player.held, self.screen.player.crossed),
+            around: self.around.status(),
             screen_open: self.screen.menu.open,
             desktop_mode: self.screen.menu.desktop_mode,
             menu_request: self.screen.menu_request,
@@ -1330,6 +1333,17 @@ impl N4n0 {
                     n.publish();
                 }
                 n.ears.wait(due);
+            }
+        });
+        // The hand players around (batch 1214, step 4): listed apart, so that a slow answer never holds a step up.
+        let n = self.clone();
+        let _ = std::thread::Builder::new().name("n4n0-hand-around".into()).spawn(move || {
+            while !n.stopped() {
+                n.player_look_around();
+                let until = Instant::now() + crate::hand::AROUND_EVERY;
+                while Instant::now() < until && !n.stopped() {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
             }
         });
     }

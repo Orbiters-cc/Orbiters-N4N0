@@ -30,6 +30,13 @@ pub const SUPPORTED: bool = orbiters_video::stream::SUPPORTED;
 /// about 220 px wide in a headset), and every picture is read back once.
 pub const MAX_HEIGHT: u32 = 720;
 
+/// Its card in Settings (N4N0), and the switch for the videos of the people around (batch 1214, D9).
+pub const SETTINGS_TITLE: &str = orbiters_i18n::mark("Hand player");
+pub const SETTINGS_SUB: &str = orbiters_i18n::mark("Videos on your avatar's screen, and on those of people near you");
+pub const WATCH_AROUND: &str = orbiters_i18n::mark("Watch with people around");
+pub const WATCH_AROUND_WHY: &str = orbiters_i18n::mark("When someone near you plays a video on their N4N0 hand player, it plays for you too, over their screen and in time with theirs, at half volume within 4 m. In VR only.");
+pub const WATCH_AROUND_WORDS: &str = orbiters_i18n::mark("video YouTube watch together sync nearby");
+
 /// The window's page asked by the menus around VRChat to play a video: `hand-player:<video id>\t<title>`.
 pub const PAGE_PREFIX: &str = "hand-player:";
 

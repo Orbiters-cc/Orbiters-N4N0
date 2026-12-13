@@ -7,25 +7,22 @@
 //! stop, the world's video or ours (the world's stops ours), smaller, larger, the sound and close. A trigger on them is
 //! the controls', not VRChat's.
 
-use super::hand_controls::{self, Control, ControlAt, Shows};
+use super::hand_controls::{Bar, Control, Shows};
+use super::hand_eyes::Eyes;
 use crate::hand_player::said::Said;
 use crate::hand_player::{volume_of_slider, Session};
 use crate::ipc::N4n0Command;
 use crate::overlay::floating::laser::Laser;
-use crate::overlay::floating::space::{self, Quad};
+use crate::overlay::floating::space;
 use orbiters_n4n0::hand::PlayerOrder;
-use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
+use orbiters_openvr::{self as vr, Matrix34};
 use std::time::{Duration, Instant};
 
 /// A sighting places the video for this long; then it rests on the hand again until the next one.
-const SIGHTING_HOLDS: Duration = Duration::from_millis(1500);
+pub(super) const SIGHTING_HOLDS: Duration = Duration::from_millis(1500);
 /// How fast the video follows sightings (a share of the way per turn at 90 Hz): sightings come ten times a second.
-const FOLLOW: f32 = 0.35;
+pub(super) const FOLLOW: f32 = 0.35;
 const SORT_ORDER: u32 = 40;
-/// The controls stay this long after the laser left the screen.
-const CONTROLS_LINGER: Duration = Duration::from_millis(1800);
-/// They are painted again at most this often while nothing on them changes but the time.
-const CONTROLS_EVERY: Duration = Duration::from_millis(200);
 
 /// Where it rests on the left hand: above the controller, facing the eyes when the palm is turned up a little.
 fn on_hand(width: f32) -> Matrix34 {
@@ -50,7 +47,7 @@ pub(super) fn next_size(code: u8, step: i32) -> Option<u8> {
 
 pub(super) struct HandScreen {
     handle: Option<vr::OverlayHandle>,
-    bar: Option<(vr::OverlayHandle, crate::overlay::Canvas)>,
+    bar: Bar,
     session: Option<Session>,
     /// The video last played: the world's video stops ours, and ours plays it again.
     last: Option<(String, String)>,
@@ -58,8 +55,6 @@ pub(super) struct HandScreen {
     mine: bool,
     open: bool,
     said: Said,
-    #[cfg(windows)]
-    watch: Option<crate::hand_player::screen_watch::ScreenWatch>,
     /// The last sighting's pose, when, and the pose shown now (eased towards it).
     seen: Option<(Matrix34, Instant)>,
     shown: Option<Matrix34>,
@@ -68,34 +63,23 @@ pub(super) struct HandScreen {
     /// The frame shown last.
     frame: u64,
     visible: bool,
-    /// The controls: until when they show, what they showed last and when, the triggers at the last turn.
-    controls_until: Option<Instant>,
-    painted: Option<(Shows, Instant)>,
-    bar_visible: bool,
-    triggers_was: [bool; 2],
 }
 
 impl HandScreen {
     pub(super) fn new() -> Self {
         Self {
             handle: None,
-            bar: None,
+            bar: Bar::new("hand-player-bar", SORT_ORDER + 1),
             session: None,
             last: None,
             mine: true,
             open: false,
             said: Said::default(),
-            #[cfg(windows)]
-            watch: None,
             seen: None,
             shown: None,
             placed: None,
             frame: 0,
             visible: false,
-            controls_until: None,
-            painted: None,
-            bar_visible: false,
-            triggers_was: [false; 2],
         }
     }
 
@@ -127,11 +111,7 @@ impl HandScreen {
         self.shown = None;
         self.placed = None;
         self.hide(overlay);
-        self.controls_until = None;
-        #[cfg(windows)]
-        if let Some(mut w) = self.watch.take() {
-            w.finish();
-        }
+        self.bar.forget(overlay);
     }
 
     fn hide(&mut self, overlay: &vr::Overlay) {
@@ -139,29 +119,25 @@ impl HandScreen {
             let _ = overlay.hide(h);
         }
         self.visible = false;
-        if let Some((h, _)) = self.bar.as_ref().filter(|_| self.bar_visible) {
-            let _ = overlay.hide(*h);
-        }
-        self.bar_visible = false;
+        self.bar.hide(overlay);
     }
 
     pub(super) fn destroy(&self, overlay: &vr::Overlay) {
-        for h in self.handle.into_iter().chain(self.bar.as_ref().map(|(h, _)| *h)) {
+        if let Some(h) = self.handle {
             let _ = overlay.destroy(h);
         }
+        self.bar.destroy(overlay);
     }
 
-    /// Only at teardown, before the borrowed SteamVR client dies: the eye's reader ends.
-    pub(super) fn finish(&mut self) {
-        #[cfg(windows)]
-        if let Some(mut w) = self.watch.take() {
-            w.finish();
-        }
+    /// The card to look for in the eye: ours, while our video is on the avatar's screen and the broadcast's tag is known.
+    pub(super) fn aim(&self, snap: &crate::state::Snapshot) -> Option<(u8, f32)> {
+        let hand = snap.n4n0.hand.as_ref().filter(|_| self.open && self.mine)?;
+        Some((hand.tag?, orbiters_contracts::n4n0::player::WIDTHS.get(hand.size as usize).copied().unwrap_or(0.6)))
     }
 
     /// A turn: the session advances, what changed is said, the video goes where the screen is, a laser on it brings up its
     /// controls. `menus_up`: Orbiters' menus are up, and theirs are the lasers. Returns the lasers to draw on it.
-    pub(super) fn turn(&mut self, cx: &mut super::Cx<'_, '_>, key: &str, menus_up: bool) -> [Option<Laser>; 2] {
+    pub(super) fn turn(&mut self, cx: &mut super::Cx<'_, '_>, key: &str, eyes: &Eyes, menus_up: bool) -> [Option<Laser>; 2] {
         if !self.open {
             cx.actions.set_player_block([false; 2]);
             return [None, None];
@@ -185,27 +161,9 @@ impl HandScreen {
         }
         let Some(handle) = self.handle else { return [None, None] };
         let _ = cx.overlay.set_width_in_meters(handle, width);
-        // The eye's reader, while the broadcast's tag is known and our card is on the screen.
-        #[cfg(windows)]
-        {
-            let tag = hand.as_ref().and_then(|h| h.tag).filter(|_| self.mine);
-            if self.watch.is_none() && tag.is_some() {
-                if let Ok(compositor) = cx.steamvr.compositor() {
-                    self.watch = Some(crate::hand_player::screen_watch::ScreenWatch::start(
-                        compositor.mirror_source(),
-                        cx.steamvr.head_pose_source(),
-                        cx.steamvr.dxgi_adapter_index(),
-                        cx.steamvr.eye_to_head(vr::compositor::Eye::Left),
-                        cx.steamvr.projection_raw(vr::compositor::Eye::Left),
-                    ));
-                }
-            }
-            if let Some(w) = &self.watch {
-                w.aim(tag, width);
-                if let Some(s) = w.take() {
-                    self.seen = Some((s.world, s.at));
-                }
-            }
+        // Where the eye last saw our card (looked for while our video is on the screen: [`Self::aim`]).
+        if let Some(seen) = hand.as_ref().and_then(|h| h.tag).filter(|_| self.mine).and_then(|tag| eyes.seen(tag)) {
+            self.seen = Some(seen);
         }
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
         cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
@@ -245,48 +203,9 @@ impl HandScreen {
             let _ = cx.overlay.hide(handle);
             self.visible = false;
         }
-        self.controls(cx, key, menus_up, width, height, size, &poses, devices)
-    }
-
-    /// The controls' turn: lasers on the screen, presses on the bar.
-    #[allow(clippy::too_many_arguments)]
-    fn controls(&mut self, cx: &mut super::Cx<'_, '_>, key: &str, menus_up: bool, width: f32, height: f32, size: u8, poses: &[vr::Pose; vr::MAX_DEVICES], devices: [Option<u32>; 2]) -> [Option<Laser>; 2] {
-        let Some(placed) = self.placed.filter(|_| !menus_up) else {
-            cx.actions.set_player_block([false; 2]);
-            if let Some((h, _)) = self.bar.as_ref().filter(|_| self.bar_visible) {
-                let _ = cx.overlay.hide(*h);
-                self.bar_visible = false;
-            }
-            return [None, None];
-        };
-        let screen = Quad { transform: placed, width, height };
-        let bar_h = width * hand_controls::PX[1] as f32 / hand_controls::PX[0] as f32;
-        // Over the bottom of the screen, a little in front of it.
-        let bar_pose = space::offset(&placed, [0.0, -height / 2.0 + bar_h / 2.0, 0.004]);
-        let bar = Quad { transform: bar_pose, width, height: bar_h };
-        let lasers = cx.actions.lasers(cx.steamvr, 0.0);
-        let now = Instant::now();
-        let mut on_bar: [Option<(ControlAt, f32)>; 2] = [None; 2];
-        let mut ends: [Option<(space::V3, Matrix34)>; 2] = [None; 2];
-        for hand in 0..2 {
-            let Some(tip) = lasers[hand] else { continue };
-            let (origin, direction) = space::ray(&tip);
-            let shown = self.controls_until.is_some_and(|t| t > now);
-            if let Some(hit) = bar.hit(origin, direction, 0.0).filter(|_| shown) {
-                on_bar[hand] = hand_controls::at(hit.uv);
-                ends[hand] = Some((hit.point, bar_pose));
-                self.controls_until = Some(now + CONTROLS_LINGER);
-            } else if let Some(hit) = screen.hit(origin, direction, 0.0) {
-                ends[hand] = Some((hit.point, placed));
-                self.controls_until = Some(now + CONTROLS_LINGER);
-            }
-        }
-        let shown = self.controls_until.is_some_and(|t| t > now);
-        // The trigger of a hand on the bar is ours from the next read.
-        cx.actions.set_player_block(std::array::from_fn(|h| shown && on_bar[h].is_some()));
-        let triggers = cx.actions.orbit_triggers(cx.steamvr, cx.actions.blocked_active());
+        // The controls: lasers on the screen, presses on the bar.
         let state = self.session.as_ref().map(Session::state).unwrap_or_default();
-        let mut shows = Shows {
+        let shows = Shows {
             position_s: state.position_s,
             duration_s: state.duration_s,
             live: state.live,
@@ -296,57 +215,16 @@ impl HandScreen {
             muted: self.session.as_ref().is_some_and(Session::muted),
             can_smaller: next_size(size, -1).is_some(),
             can_larger: next_size(size, 1).is_some(),
-            pointed: on_bar.iter().flatten().next().map(|(c, _)| *c),
-            pressed: (0..2).any(|h| on_bar[h].is_some() && triggers[h]),
+            ..Default::default()
         };
-        for h in 0..2 {
-            if triggers[h] && !self.triggers_was[h] && cx.actions.blocked_active()[h] {
-                if let Some(c) = on_bar[h].and_then(|at| hand_controls::control(at, &shows)) {
-                    self.act(c, size, cx.overlay, cx.backend);
-                    if !self.open {
-                        self.triggers_was = triggers;
-                        return [None, None];
-                    }
-                }
+        let (pressed, lasers) = self.bar.turn(cx, key, self.placed.filter(|_| !menus_up), width, height, shows, &poses, devices);
+        if let Some(c) = pressed {
+            self.act(c, size, cx.overlay, cx.backend);
+            if !self.open {
+                return [None, None];
             }
         }
-        self.triggers_was = triggers;
-        if !shown {
-            if let Some((h, _)) = self.bar.as_ref().filter(|_| self.bar_visible) {
-                let _ = cx.overlay.hide(*h);
-                self.bar_visible = false;
-            }
-            return [None, None];
-        }
-        if self.bar.is_none() {
-            let Ok(h) = crate::overlay::slots::create(cx.overlay, &format!("{key}.hand-player-bar"), "Orbiters hand player's controls") else { return [None, None] }; // i18n: not shown (a name for SteamVR)
-            let _ = cx.overlay.set_flag(h, overlay_flag::IS_PREMULTIPLIED, true);
-            let _ = cx.overlay.set_sort_order(h, SORT_ORDER + 1);
-            self.bar = Some((h, crate::overlay::Canvas::new(hand_controls::PX[0], hand_controls::PX[1])));
-        }
-        let Some((bar_handle, canvas)) = self.bar.as_mut() else { return [None, None] };
-        let _ = cx.overlay.set_width_in_meters(*bar_handle, width);
-        let _ = cx.overlay.set_transform_absolute(*bar_handle, &bar_pose);
-        // Painted when what it shows changed, the time at most five times a second.
-        shows.position_s = (shows.position_s * 5.0).floor() / 5.0;
-        let due = match &self.painted {
-            Some((was, at)) => *was != shows && (was.position_s == shows.position_s || at.elapsed() >= CONTROLS_EVERY),
-            None => true,
-        };
-        if due {
-            let pixels = canvas.paint(0.0, |p| hand_controls::paint(p, &shows)).to_vec();
-            cx.presenter.show(cx.overlay, *bar_handle, &pixels, hand_controls::PX[0], hand_controls::PX[1]);
-            self.painted = Some((shows, now));
-        }
-        if !self.bar_visible {
-            let _ = cx.overlay.show(*bar_handle);
-            self.bar_visible = true;
-        }
-        let head = poses[0].device_to_absolute;
-        std::array::from_fn(|h| {
-            let ((end, surface), device) = ends[h].zip(devices[h])?;
-            Some(Laser { device, grip: poses[device as usize].device_to_absolute, tip: lasers[h]?, eyes: space::position(&head), end, surface, pressed: triggers[h] })
-        })
+        lasers
     }
 
     /// What a press on the controls does.
@@ -412,7 +290,7 @@ impl HandScreen {
 }
 
 /// `from` moved `share` of the way to `to` (positions straight, axes blended and made square again).
-fn ease(from: &Matrix34, to: &Matrix34, share: f32) -> Matrix34 {
+pub(super) fn ease(from: &Matrix34, to: &Matrix34, share: f32) -> Matrix34 {
     let mix = |a: f32, b: f32| a + (b - a) * share;
     let mut m = Matrix34 { m: std::array::from_fn(|i| std::array::from_fn(|j| mix(from.m[i][j], to.m[i][j]))) };
     let col = |m: &Matrix34, j: usize| [m.m[0][j], m.m[1][j], m.m[2][j]];

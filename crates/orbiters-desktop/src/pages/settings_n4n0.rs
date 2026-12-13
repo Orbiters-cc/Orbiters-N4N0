@@ -247,6 +247,18 @@ pub fn avatar_gun_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings)
     apply
 }
 
+/// The hand player (batch 1214): the videos of the people around.
+pub fn hand_player_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
+    use crate::hand_player::{SETTINGS_SUB, SETTINGS_TITLE, WATCH_AROUND, WATCH_AROUND_WHY};
+    let mut apply = false;
+    section(ui, cx, index, icons::MONITOR_PLAY, tr(SETTINGS_TITLE), Some(tr(SETTINGS_SUB)), |ui| {
+        widgets::field(ui, tr(WATCH_AROUND), Some(tr(WATCH_AROUND_WHY)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "n4n0-watch-around", &mut draft.n4n0.watch_around);
+        });
+    });
+    apply
+}
+
 /// Calls on or off, and directly or through the relay. The calls themselves are on the N4N0 page.
 pub fn calls_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     let calls = &cx.snap.n4n0.calls;

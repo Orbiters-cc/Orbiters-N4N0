@@ -15,3 +15,5 @@ crates/orbiters-desktop/src/overlay/orbit/vr/hand_controls.rs
 crates/orbiters-n4n0/src/hand.rs
 crates/orbiters-n4n0/src/player.rs
 crates/orbiters-n4n0/src/player_sync.rs
+crates/orbiters-desktop/src/overlay/orbit/vr/hand_eyes.rs
+crates/orbiters-desktop/src/overlay/orbit/vr/hand_watch.rs

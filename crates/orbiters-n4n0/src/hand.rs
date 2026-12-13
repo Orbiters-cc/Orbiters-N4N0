@@ -4,7 +4,7 @@
 //! The video itself plays in the overlay's process (its own Media Foundation player over the in-world screen): it says
 //! what plays with [`PlayerOrder`]s, and reads back the status' [`HandStatus`] (viewers, the hands holding the screen).
 
-use crate::player_sync::{self, OwnerLink, PlayState};
+use crate::player_sync::{self, OwnerLink, PlayState, ViewerLink};
 use crate::runtime::Shared;
 use crate::NoticeKind;
 use orbiters_i18n::tr;
@@ -34,6 +34,8 @@ pub enum PlayerOrder {
     Size { size: u8 },
     /// Closes the hand player: the screen goes, the broadcast ends.
     Close,
+    /// Follows broadcast `id` as a viewer (`None`: none): the overlay saw its screen near and plays its video in time.
+    Watch { id: Option<String> },
 }
 
 fn one() -> f64 {
@@ -58,6 +60,91 @@ pub struct HandStatus {
     pub crossed: bool,
     /// The broadcast's tag on the screen's card: how the overlay tells this screen from others' around.
     pub tag: Option<u8>,
+}
+
+/// How often the instance's broadcasts are listed while someone here could watch one.
+pub(crate) const AROUND_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A broadcast in the instance (not ours): the overlay looks for its screen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Nearby {
+    pub id: String,
+    pub tag: u8,
+    pub by: Option<String>,
+    pub video: String,
+    pub title: String,
+    /// The owner's own video is on its screen (mode B): there is something to play over it.
+    pub mine: bool,
+}
+
+/// The broadcast followed, as its owner said it last.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Watching {
+    pub id: String,
+    pub state: Option<PlayState>,
+    /// The service's clock minus this computer's (ms), once known: positions are reckoned in the service's clock.
+    pub offset_ms: Option<i64>,
+    pub owner_here: bool,
+    pub connected: bool,
+    /// The broadcast is over: the overlay stops it.
+    pub gone: bool,
+}
+
+/// The hand players around, for the overlay.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Around {
+    pub nearby: Vec<Nearby>,
+    pub watching: Option<Watching>,
+}
+
+/// The instance's broadcasts and the one followed.
+#[derive(Default)]
+pub(crate) struct HandViewer {
+    nearby: Vec<Nearby>,
+    instance: Option<String>,
+    link: Option<(String, ViewerLink)>,
+}
+
+impl HandViewer {
+    pub(crate) fn status(&self) -> Option<Around> {
+        if self.nearby.is_empty() && self.link.is_none() {
+            return None;
+        }
+        let watching = self.link.as_ref().map(|(id, link)| {
+            let now = link.now();
+            Watching { id: id.clone(), state: now.state, offset_ms: now.offset_ms, owner_here: now.owner_here, connected: now.connected, gone: now.gone.is_some() }
+        });
+        Some(Around { nearby: self.nearby.clone(), watching })
+    }
+
+    /// Nothing around any more (signed out, out of an instance or of VR, the setting off); whether something was.
+    fn clear(&mut self) -> bool {
+        let had = !self.nearby.is_empty() || self.link.is_some();
+        self.nearby.clear();
+        self.link = None;
+        self.instance = None;
+        had
+    }
+
+    /// The instance's broadcasts as listed in `instance`, ours (`own`) left out; whether what the overlay sees changed.
+    fn listed(&mut self, instance: &str, listed: Vec<player_sync::Listed>, own: Option<&str>) -> bool {
+        let nearby: Vec<Nearby> = listed
+            .into_iter()
+            .filter(|l| Some(l.id.as_str()) != own)
+            .map(|l| Nearby { mine: l.mode.as_deref() != Some("world"), id: l.id, tag: l.tag, by: l.by, video: l.video, title: l.title.unwrap_or_default() })
+            .collect();
+        let before = (self.nearby.clone(), self.link.as_ref().map(|(id, _)| id.clone()));
+        if self.instance.as_deref() != Some(instance) {
+            self.link = None;
+            self.instance = Some(instance.to_string());
+        }
+        // The one followed ended, or is gone from the list: it is left.
+        if self.link.as_ref().is_some_and(|(id, link)| link.now().gone.is_some() || !nearby.iter().any(|n| &n.id == id)) {
+            self.link = None;
+        }
+        self.nearby = nearby;
+        before != (self.nearby.clone(), self.link.as_ref().map(|(id, _)| id.clone()))
+    }
 }
 
 /// The owner's broadcast and what plays.
@@ -194,7 +281,71 @@ impl crate::runtime::N4n0 {
                 self.publish();
             }
             PlayerOrder::Close => self.player_close(),
+            PlayerOrder::Watch { id } => self.player_watch(id),
         }
+    }
+
+    /// Lists the instance's broadcasts, while someone could watch one here (in VR in VRChat, signed in, in an instance, the
+    /// setting on); clears them otherwise. Called every [`AROUND_EVERY`] by a thread of its own.
+    pub(crate) fn player_look_around(self: &Shared) {
+        let on = self.with_settings(|s| s.n4n0.enabled && s.n4n0.watch_around);
+        let scene = self.host.scene();
+        let instance = self.host.world().instance_hash();
+        let account = self.host.account();
+        let (Some(instance), Some((api, token)), true) = (instance, account, on && scene.vrchat && scene.steamvr) else {
+            if self.n4n0.locked().around.clear() {
+                self.publish();
+            }
+            return;
+        };
+        let listed = {
+            let later = self.later();
+            let Some(_fence) = later.fence() else { return };
+            player_sync::list(&api, &token, &instance)
+        };
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(e) => {
+                eprintln!("[hand player] the instance's players were not listed: {e:#}"); // i18n: not shown (log)
+                return;
+            }
+        };
+        let changed = {
+            let mut rt = self.n4n0.locked();
+            let own = rt.hand.link.as_ref().map(|b| b.id.clone());
+            rt.around.listed(&instance, listed, own.as_deref())
+        };
+        if changed {
+            self.publish();
+        }
+    }
+
+    /// Follows broadcast `id` (one listed here), or none.
+    fn player_watch(self: &Shared, id: Option<String>) {
+        let instance = {
+            let mut rt = self.n4n0.locked();
+            if rt.around.link.as_ref().map(|(i, _)| i) == id.as_ref() {
+                return;
+            }
+            rt.around.link = None;
+            let known = id.as_ref().is_some_and(|id| rt.around.nearby.iter().any(|n| &n.id == id));
+            rt.around.instance.clone().filter(|_| known)
+        };
+        let (Some(id), Some(instance), Some((api, token))) = (id, instance, self.host.account()) else {
+            self.publish();
+            return;
+        };
+        let changed: Arc<dyn Fn() + Send + Sync> = {
+            let me = Arc::downgrade(self);
+            Arc::new(move || {
+                if let Some(me) = me.upgrade() {
+                    me.publish();
+                }
+            })
+        };
+        let link = ViewerLink::start(player_sync::live_url(&api, &id, false, Some(&instance)), token, format!("Orbiters-N4N0/{}", orbiters_core::app_version()), changed);
+        self.n4n0.locked().around.link = Some((id, link));
+        self.publish();
     }
 
     /// The hand player closed (by the person, or the avatar changed): the screen goes and the broadcast ends.
@@ -337,6 +488,28 @@ impl crate::runtime::N4n0 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listed(id: &str, tag: u8, mode: &str) -> player_sync::Listed {
+        player_sync::Listed { id: id.into(), code: "ABCDEFGH".into(), tag, by: Some("Someone".into()), video: "aqz-KE-bpKQ".into(), title: None, playing: true, mode: Some(mode.into()) }
+    }
+
+    #[test]
+    fn the_instance_s_players_leave_ours_out_and_say_what_shows_on_their_screens() {
+        let mut around = HandViewer::default();
+        assert!(around.listed("inst", vec![listed("p_1", 3, "mine"), listed("p_me", 4, "mine"), listed("p_2", 5, "world")], Some("p_me")));
+        let a = around.status().unwrap();
+        assert_eq!(a.nearby.iter().map(|n| (n.id.as_str(), n.tag, n.mine)).collect::<Vec<_>>(), [("p_1", 3, true), ("p_2", 5, false)]);
+        assert!(!around.listed("inst", vec![listed("p_1", 3, "mine"), listed("p_2", 5, "world")], Some("p_me")), "the same list changes nothing");
+        assert!(around.clear());
+        assert_eq!(around.status(), None);
+    }
+
+    #[test]
+    fn watch_orders_read_as_the_overlay_writes_them() {
+        let back = serde_json::to_string(&PlayerOrder::Watch { id: Some("p_1".into()) }).unwrap();
+        assert_eq!(serde_json::from_str::<PlayerOrder>(&back).unwrap(), PlayerOrder::Watch { id: Some("p_1".into()) });
+        assert_eq!(serde_json::from_str::<PlayerOrder>(r#"{"order":"watch","id":null}"#).unwrap(), PlayerOrder::Watch { id: None });
+    }
 
     #[test]
     fn orders_read_as_the_overlay_writes_them() {

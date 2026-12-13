@@ -166,6 +166,11 @@ impl Clock {
     pub fn round_trip_ms(&self) -> Option<i64> {
         self.best_rtt
     }
+
+    /// The service's clock minus this computer's (ms), once a pong set it.
+    pub fn offset_ms(&self) -> Option<i64> {
+        self.best_rtt.map(|_| self.offset_ms)
+    }
 }
 
 /// This computer's clock in ms.
@@ -417,6 +422,170 @@ fn owner_loop(url: &str, token: &str, ua: &str, rx: &mpsc::Receiver<ToOwner>, no
     }
 }
 
+/// How a followed broadcast stands, for the overlay.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewerNow {
+    pub connected: bool,
+    /// What plays, as the owner said it last.
+    pub state: Option<PlayState>,
+    /// The owner's socket is open (it may drop for a moment: the broadcast waits for it).
+    pub owner_here: bool,
+    /// The service's clock minus this computer's (ms), once known.
+    pub offset_ms: Option<i64>,
+    /// The broadcast is over (ended, expired, the service restarted): nothing more comes.
+    pub gone: Option<String>,
+}
+
+/// A viewer's socket on a broadcast, on a thread of its own: the owner's states come in, pings keep it alive and the clock
+/// known, a dropped socket is opened again (for a while).
+pub struct ViewerLink {
+    now: Arc<Mutex<ViewerNow>>,
+    stop: Arc<AtomicBool>,
+}
+
+/// How long a viewer keeps opening its dropped socket again.
+pub const VIEWER_GRACE: Duration = Duration::from_secs(30);
+
+impl ViewerLink {
+    /// Joins broadcast `url` (a viewer's [`live_url`]) with `token`; `changed` is called whenever [`ViewerLink::now`] changes.
+    #[cfg(not(target_os = "android"))]
+    pub fn start(url: String, token: String, user_agent: String, changed: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let now = Arc::new(Mutex::new(ViewerNow::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (n, s) = (now.clone(), stop.clone());
+        let _ = std::thread::Builder::new().name("hand player viewer".into()).spawn(move || viewer_loop(&url, &token, &user_agent, &n, &s, &*changed)); // i18n: not shown (thread name)
+        Self { now, stop }
+    }
+
+    pub fn now(&self) -> ViewerNow {
+        self.now.lock().map(|n| n.clone()).unwrap_or_default()
+    }
+}
+
+impl Drop for ViewerLink {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+/// What a viewer makes of one message.
+fn viewer_heard(now: &mut ViewerNow, heard: Heard) {
+    match heard {
+        Heard::Hello { state, owner_here, .. } => {
+            now.connected = true;
+            now.owner_here = owner_here;
+            if state.is_some() {
+                now.state = state;
+            }
+        }
+        // An older state arriving late (a reconnect) never undoes a newer one.
+        Heard::State(s) => {
+            if now.state.as_ref().is_none_or(|was| s.seq >= was.seq || s.video != was.video) {
+                now.state = Some(s);
+            }
+        }
+        Heard::Owner { here } => now.owner_here = here,
+        Heard::Ended(reason) => {
+            now.connected = false;
+            now.gone = Some(if reason.is_empty() { "ended".into() } else { reason }); // i18n: not shown (diagnostics)
+        }
+        _ => {}
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn viewer_loop(url: &str, token: &str, ua: &str, now: &Mutex<ViewerNow>, stop: &AtomicBool, changed: &(dyn Fn() + Send + Sync)) {
+    let auth = bearer(token);
+    let mut dropped_at: Option<Instant> = None;
+    let set = |f: &mut dyn FnMut(&mut ViewerNow)| {
+        if let Ok(mut n) = now.lock() {
+            let before = n.clone();
+            f(&mut n);
+            if *n != before {
+                drop(n);
+                changed();
+            }
+        }
+    };
+    while !stop.load(Ordering::Acquire) {
+        let Ok(mut c) = orbiters_core::pipeline::open_url(url, ua, &[("Authorization", &auth)], Duration::from_millis(100)) else { // i18n: not shown (a header name)
+            let since = *dropped_at.get_or_insert_with(Instant::now);
+            if since.elapsed() > VIEWER_GRACE {
+                set(&mut |n| n.gone = Some("unreachable".into())); // i18n: not shown (diagnostics)
+                return;
+            }
+            pause(stop, Duration::from_secs(2));
+            continue;
+        };
+        let mut clock = Clock::default();
+        let mut hello = false;
+        let mut pings_sent = 0u32;
+        let mut last_ping = Instant::now() - PING_EVERY;
+        let mut sent_at: Vec<i64> = Vec::new();
+        let closed = loop {
+            if stop.load(Ordering::Acquire) {
+                break None;
+            }
+            if hello {
+                let ping_due = if pings_sent < JOIN_PINGS { last_ping.elapsed() >= Duration::from_millis(250) } else { last_ping.elapsed() >= PING_EVERY };
+                if ping_due {
+                    let at = local_ms();
+                    sent_at.push(at);
+                    if sent_at.len() > 16 {
+                        sent_at.remove(0);
+                    }
+                    if c.send_text(&format!(r#"{{"type":"ping","c":{at}}}"#)).is_err() {
+                        break c.closed_with();
+                    }
+                    pings_sent += 1;
+                    last_ping = Instant::now();
+                }
+            }
+            match c.next_message() {
+                Ok(Some(text)) => match read(&text) {
+                    Some(Heard::Pong { c: Some(sent), server_ms }) if sent_at.contains(&sent) => {
+                        clock.pong(sent, server_ms, local_ms());
+                        let offset = clock.offset_ms();
+                        set(&mut |n| n.offset_ms = offset);
+                    }
+                    Some(Heard::Error(code)) => eprintln!("[hand player] the sync service said {code}"), // i18n: not shown (log)
+                    Some(heard) => {
+                        let ended = matches!(heard, Heard::Ended(_));
+                        if let Heard::Hello { server_ms, .. } = &heard {
+                            hello = true;
+                            dropped_at = None;
+                            clock.guess(*server_ms, local_ms());
+                        }
+                        set(&mut |n| viewer_heard(n, heard.clone()));
+                        if ended {
+                            return;
+                        }
+                    }
+                    None => {}
+                },
+                Ok(None) => {}
+                Err(_) => break c.closed_with(),
+            }
+        };
+        set(&mut |n| n.connected = false);
+        if stop.load(Ordering::Acquire) {
+            c.close();
+            return;
+        }
+        match closed {
+            // Unknown or ended, refused: gone.
+            Some(4404 | 4409 | 4403 | 4401) => {
+                set(&mut |n| n.gone = Some(format!("closed {}", closed.unwrap_or_default()))); // i18n: not shown (diagnostics)
+                return;
+            }
+            _ => {
+                dropped_at.get_or_insert_with(Instant::now);
+                pause(stop, Duration::from_millis(500));
+            }
+        }
+    }
+}
+
 fn pause(stop: &AtomicBool, d: Duration) {
     let until = Instant::now() + d;
     while Instant::now() < until && !stop.load(Ordering::Acquire) {
@@ -440,6 +609,101 @@ mod tests {
         assert_eq!(read(r#"{"type":"owner","here":false}"#), Some(Heard::Owner { here: false }));
         assert_eq!(read(r#"{"type":"nope"}"#), None);
         assert_eq!(read("not json"), None);
+    }
+
+    /// The desktop's own sockets against a running sync service: `PLAYER_LIVE_API` (e.g. `http://127.0.0.1:4100`) and two
+    /// members' desktop credentials in `PLAYER_LIVE_TOKENS` (comma separated). An owner and a viewer, as two apps would,
+    /// meet in one instance; the viewer follows a play, a pause, a seek and a new video, then the end. Prints the times.
+    #[test]
+    #[ignore = "needs a running sync service and two members"]
+    #[cfg(not(target_os = "android"))]
+    fn live_owner_and_viewer_meet() {
+        let (Ok(base), Ok(tokens)) = (std::env::var("PLAYER_LIVE_API"), std::env::var("PLAYER_LIVE_TOKENS")) else {
+            panic!("PLAYER_LIVE_API and PLAYER_LIVE_TOKENS");
+        };
+        let tokens: Vec<String> = tokens.split(',').map(|t| t.trim().to_string()).collect();
+        let (a, b) = (&tokens[0], &tokens[1]);
+        let api = Api::at(&base);
+        let instance = format!("{:016x}", local_ms()).repeat(4);
+        let ua = || "Orbiters-N4N0/live-test".to_string();
+        let state = |video: &str, pos_s: f64, playing: bool| PlayState { seq: 0, video: video.into(), title: "Live test".into(), pos_s, rate: 1.0, playing, ad: false, live: false, mode: "mine".into(), size_m: Some(0.6), at_ms: 0 };
+        let wait = |what: &str, until: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !until() {
+                assert!(start.elapsed() < Duration::from_secs(10), "{what}: not within 10 s");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let ms = start.elapsed().as_millis();
+            println!("LIVE {what}: {ms} ms");
+        };
+        let first = state("aqz-KE-bpKQ", 10.0, true);
+        let created = create(&api, a, &instance, &first).expect("the broadcast is created");
+        println!("LIVE created {} tag {} code {}", created.id, created.tag, created.code);
+        let owner = OwnerLink::start(live_url(&api, &created.id, true, None), a.clone(), ua(), Arc::new(|| {}));
+        owner.state(first.clone());
+        let sent = Instant::now();
+        wait("owner connected", &|| owner.now().connected);
+        let listed = list(&api, b, &instance).expect("the instance is listed");
+        assert!(listed.iter().any(|l| l.id == created.id && l.tag == created.tag), "{listed:?}");
+        let by_code = by_code(&api, b, &created.code, &instance).expect("by code");
+        assert_eq!(by_code.map(|l| l.id), Some(created.id.clone()));
+        let viewer = ViewerLink::start(live_url(&api, &created.id, false, Some(&instance)), b.clone(), ua(), Arc::new(|| {}));
+        wait("viewer has the state and the clock", &|| viewer.now().state.is_some() && viewer.now().offset_ms.is_some());
+        wait("owner counts the viewer", &|| owner.viewers() == 1);
+        // Where the viewer reckons the video, against where it truly is (both apps on this computer's clock).
+        let off = |truth: f64| {
+            let now = viewer.now();
+            let at = now.state.as_ref().unwrap().position_at(local_ms() + now.offset_ms.unwrap());
+            (at - truth).abs()
+        };
+        let e = off(10.0 + sent.elapsed().as_secs_f64());
+        println!("LIVE playing: off by {:.0} ms", e * 1000.0);
+        assert!(e < 0.1);
+        // Paused at 20 s.
+        owner.state(state("aqz-KE-bpKQ", 20.0, false));
+        wait("pause reached the viewer", &|| viewer.now().state.is_some_and(|s| !s.playing));
+        assert!(off(20.0) < 0.001);
+        // A seek to 42 s, playing.
+        owner.state(state("aqz-KE-bpKQ", 42.0, true));
+        let sent = Instant::now();
+        wait("seek reached the viewer", &|| viewer.now().state.is_some_and(|s| s.playing && s.pos_s == 42.0));
+        std::thread::sleep(Duration::from_millis(700));
+        let e = off(42.0 + sent.elapsed().as_secs_f64());
+        println!("LIVE after the seek: off by {:.0} ms", e * 1000.0);
+        assert!(e < 0.1);
+        // Another video.
+        owner.state(state("YE7VzlLtp-4", 0.0, true));
+        wait("new video reached the viewer", &|| viewer.now().state.is_some_and(|s| s.video == "YE7VzlLtp-4"));
+        // The end.
+        owner.end();
+        wait("viewer told of the end", &|| viewer.now().gone.is_some());
+        end(&api, a, &created.id);
+    }
+
+    #[test]
+    fn a_viewer_keeps_the_newest_state_and_hears_the_end() {
+        let state = |seq: u64, video: &str, pos_s: f64| PlayState { seq, video: video.into(), title: String::new(), pos_s, rate: 1.0, playing: true, ad: false, live: false, mode: "mine".into(), size_m: None, at_ms: 0 };
+        let mut now = ViewerNow::default();
+        viewer_heard(&mut now, Heard::Hello { tag: 3, server_ms: 0, state: Some(state(4, "a", 10.0)), viewers: None, owner_here: true });
+        assert!(now.connected && now.owner_here);
+        viewer_heard(&mut now, Heard::State(state(5, "a", 20.0)));
+        viewer_heard(&mut now, Heard::State(state(3, "a", 5.0)));
+        assert_eq!(now.state.as_ref().map(|s| s.pos_s), Some(20.0), "a late older state is dropped");
+        viewer_heard(&mut now, Heard::State(state(1, "b", 0.0)));
+        assert_eq!(now.state.as_ref().map(|s| s.video.as_str()), Some("b"), "a new video is taken whatever its number (a new broadcast socket)");
+        viewer_heard(&mut now, Heard::Owner { here: false });
+        assert!(!now.owner_here);
+        viewer_heard(&mut now, Heard::Ended(String::new()));
+        assert_eq!((now.connected, now.gone.as_deref()), (false, Some("ended")));
+    }
+
+    #[test]
+    fn the_clock_offset_is_known_once_a_pong_came() {
+        let mut clock = Clock::default();
+        clock.guess(5_000, 1_000);
+        assert_eq!(clock.offset_ms(), None);
+        clock.pong(1_000, 5_050, 1_100);
+        assert_eq!(clock.offset_ms(), Some(5_050 - 1_050));
     }
 
     #[test]

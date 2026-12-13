@@ -1,6 +1,7 @@
-//! The avatar's player screen as one eye sees it: a thread reads the compositor's left eye ten times a second while the
-//! hand player is open in VR, finds the card carrying the owner's tag ([`super::quad5`]) and places it in the room
-//! ([`super::screen_pose`]). The overlay puts the video there. The picture goes no further than the reading of it.
+//! Avatars' player screens as one eye sees them: a thread reads the compositor's left eye ten times a second while a
+//! hand player's screen is looked for in VR (ours, or those of the people around), finds the cards carrying their tags
+//! ([`super::quad5`]) and places them in the room ([`super::screen_pose`]). The overlay puts the videos there. The
+//! picture goes no further than the reading of it.
 
 use super::quad5::{self, Luma};
 use super::screen_pose;
@@ -21,11 +22,24 @@ pub const MOST_RESIDUAL: f32 = 0.01;
 /// The card with tag `tag` on a picture `whole` pixels big covering `mirror` of the eye, which was at `eye` (the room's
 /// space) when it was drawn; `width` meters wide. Its pose in the room, if it is there and reads as a rigid card.
 pub fn look(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, tag: u8, width: f32) -> Option<(Matrix34, f32)> {
+    look_all(picture, whole, mirror, eye, &[(tag, width)]).into_iter().next().map(|(_, world, residual)| (world, residual))
+}
+
+/// [`look`] for several cards at once: each `(tag, width)` of `aims` found, with its pose and residual.
+pub fn look_all(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[(u8, f32)]) -> Vec<(u8, Matrix34, f32)> {
     let ds = if whole[0] >= 2400.0 { 8 } else { 4 };
-    let found = quad5::find_near_or_far(picture, ds, 4).into_iter().find(|f| f.id == tag)?;
-    let tangents = found.corners().map(|[x, y]| mirror.tangent(x / whole[0], y / whole[1]));
-    let pose = screen_pose::pose(tangents, width)?;
-    (pose.residual <= MOST_RESIDUAL).then(|| (screen_pose::then(eye, &pose.local), pose.residual))
+    let mut seen: Vec<(u8, Matrix34, f32)> = Vec::new();
+    for found in quad5::find_near_or_far(picture, ds, 4) {
+        let Some(&(tag, width)) = aims.iter().find(|(tag, _)| *tag == found.id) else { continue };
+        if seen.iter().any(|(t, ..)| *t == tag) {
+            continue;
+        }
+        let tangents = found.corners().map(|[x, y]| mirror.tangent(x / whole[0], y / whole[1]));
+        if let Some(pose) = screen_pose::pose(tangents, width).filter(|p| p.residual <= MOST_RESIDUAL) {
+            seen.push((tag, screen_pose::then(eye, &pose.local), pose.residual));
+        }
+    }
+    seen
 }
 
 #[cfg(windows)]
@@ -44,25 +58,19 @@ mod reader {
 
     const LOOK_EVERY: Duration = Duration::from_millis(100);
 
-    /// What the reader is told: the tag to look for, and the screen's width (both change with the broadcast and the size).
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    struct Aim {
-        tag: Option<u8>,
-        width: f32,
-    }
-
     /// Reads until dropped.
     pub struct ScreenWatch {
-        aim: Arc<Mutex<Aim>>,
-        seen: Arc<Mutex<Option<Sighting>>>,
+        /// The tags looked for, each with its screen's width (they change with the broadcasts and their sizes).
+        aim: Arc<Mutex<Vec<(u8, f32)>>>,
+        seen: Arc<Mutex<Vec<(u8, Sighting)>>>,
         stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
 
     impl ScreenWatch {
         pub fn start(source: MirrorSource, head: HeadPoseSource, adapter: Option<u32>, eye_to_head: Matrix34, raw: [f32; 4]) -> Self {
-            let aim = Arc::new(Mutex::new(Aim::default()));
-            let seen = Arc::new(Mutex::new(None));
+            let aim = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
             let (a, s, st) = (aim.clone(), seen.clone(), stop.clone());
             let mirror = Mirror::whole_eye(raw);
@@ -72,14 +80,19 @@ mod reader {
                     let Ok(reader) = EyeReader::new(adapter) else { return };
                     while !st.load(Ordering::Relaxed) {
                         let began = Instant::now();
-                        let aim = *a.locked();
-                        if let (Some(tag), Some(head)) = (aim.tag, head.current()) {
+                        let aim = a.locked().clone();
+                        if let (false, Some(head)) = (aim.is_empty(), head.current()) {
                             if let Ok(picture) = reader.read_part(source, Eye::Left, None) {
                                 let luma = Luma::from_rgba(picture.width as usize, picture.height as usize, &picture.rgba);
                                 let eye = screen_pose::then(&head, &eye_to_head);
                                 let whole = [picture.whole[0] as f32, picture.whole[1] as f32];
-                                if let Some((world, _)) = look(&luma, whole, &mirror, &eye, tag, aim.width) {
-                                    *s.locked() = Some(Sighting { world, at: began });
+                                let found = look_all(&luma, whole, &mirror, &eye, &aim);
+                                if !found.is_empty() {
+                                    let mut seen = s.locked();
+                                    for (tag, world, _) in found {
+                                        seen.retain(|(t, _)| *t != tag);
+                                        seen.push((tag, Sighting { world, at: began }));
+                                    }
                                 }
                             }
                         }
@@ -90,13 +103,17 @@ mod reader {
             Self { aim, seen, stop, thread }
         }
 
-        pub fn aim(&self, tag: Option<u8>, width: f32) {
-            *self.aim.locked() = Aim { tag, width };
+        /// The cards to look for: none, and the eye is not read.
+        pub fn aim(&self, tags: &[(u8, f32)]) {
+            let mut aim = self.aim.locked();
+            if *aim != tags {
+                *aim = tags.to_vec();
+            }
         }
 
-        /// The newest sighting, once.
-        pub fn take(&self) -> Option<Sighting> {
-            self.seen.locked().take()
+        /// The newest sighting of each card, once.
+        pub fn take(&self) -> Vec<(u8, Sighting)> {
+            std::mem::take(&mut *self.seen.locked())
         }
 
         /// Only during teardown (before the borrowed SteamVR client dies).
@@ -154,5 +171,8 @@ mod tests {
         }
         // Another broadcast's card is not the owner's.
         assert!(look(&picture, [size as f32; 2], &mirror, &eye, 43, width).is_none());
+        // Looked for among others, it is found under its own tag only.
+        let all = look_all(&picture, [size as f32; 2], &mirror, &eye, &[(7, 0.9), (42, width)]);
+        assert_eq!(all.iter().map(|(t, ..)| *t).collect::<Vec<_>>(), [42]);
     }
 }

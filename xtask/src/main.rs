@@ -62,13 +62,15 @@ cargo xtask <command>
   release [--notes <file>] [--channel <name>] [--unsigned]
                                names and checks the commit, then dist, the desktop-v<version> tag, publish and the
                                GitHub release with the setup (--unsigned: no Authenticode signature yet)
-  release --dev [--notes <file>] [--reuse-dist]
+  release --dev [--notes <file>] [--reuse-dist] [--expect-commit <sha>]
                                a development build (bump --dev first, committed): pushes the commit, then dist --dev,
                                the tag, publish --dev and a GitHub pre-release. Installed apps switched to the
                                development environment update to it. From a worktree on no branch too, once origin has
                                the commit (--reuse-dist: puts out the setup `dist --dev --unsigned --notes <file>` made
-                               of this very commit already, built while the tests ran, instead of building it again)
-  release --nightly [--notes <file>] [--reuse-dist] [--unsigned] [--server-behind]
+                               of this very commit already, built while the tests ran, instead of building it again; a
+                               setup there of another commit is a refusal, never a new build of untested code;
+                               --expect-commit: refuses unless HEAD is that commit, the one the tests ran on)
+  release --nightly [--notes <file>] [--reuse-dist] [--unsigned] [--server-behind] [--expect-commit <sha>]
                                a nightly build on orbiters.cc (bump --nightly first, committed): as release --dev, but
                                published to production's nightly.json, after checking that production's server already
                                runs the server's main (--server-behind: publish anyway, when every route this build
@@ -91,8 +93,14 @@ cargo xtask <command>
   check-dist [--channel <name>] [--keep <folder>]
                                checks target/dist/<version>/ as an installed app checks an update (the release file's
                                signature, the setup's size and SHA-256), then unpacks the setup's payload with the
-                               setup's own code into a temporary folder (--keep: into <folder>, kept): nothing is
-                               installed, no registry or install folder is touched
+                               setup's own code into a temporary folder (--keep: into <folder>, a new or empty one,
+                               kept; a folder holding anything is refused): nothing is installed, no registry or
+                               install folder is touched
+  preflight --nightly [--server-behind] | --dev
+                               what a release of that kind checks before anything changes, alone: the speech models'
+                               copies where that release's installs read them, the feed read with the release key, and
+                               (nightly) production's server on the server's main. The release scripts run it before
+                               their merge and version bump
   check-models [--dev]         Orbiters' copies of the speech models (orbiters.cc's, or the development server's) against
                                their pins (docs/voice-models.md); warns when the publisher's files drifted. Every
                                release runs it first and stops when a copy is not the pinned file
@@ -537,10 +545,20 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
         Some("release") if flag(rest, "--allow-dirty") => {
             anyhow::bail!("a release is a commit: there is no --allow-dirty (cargo xtask dist builds what is not committed)")
         }
-        Some("release") if flag(rest, "--dev") => release_dev(&Config::load()?, &channel, notes()?, flag(rest, "--reuse-dist")),
-        Some("release") if flag(rest, "--nightly") => {
-            release_nightly(&Config::load()?, notes()?, flag(rest, "--reuse-dist"), flag(rest, "--unsigned"), flag(rest, "--server-behind"))
+        Some("release") if rest.iter().any(|a| a == "--expect-commit") && value(rest, "--expect-commit").is_none_or(|v| v.starts_with("--")) => {
+            anyhow::bail!("--expect-commit needs the commit the tests ran on")
         }
+        Some("release") if flag(rest, "--dev") => {
+            release_dev(&Config::load()?, &Run { channel: &channel, notes: notes()?, resume: resume_of(rest), expect: value(rest, "--expect-commit") }, flag(rest, "--reuse-dist"))
+        }
+        Some("release") if flag(rest, "--nightly") => release_nightly(
+            &Config::load()?,
+            &Run { channel: orbiters_update::channels::NIGHTLY, notes: notes()?, resume: resume_of(rest), expect: value(rest, "--expect-commit") },
+            flag(rest, "--reuse-dist"),
+            flag(rest, "--unsigned"),
+            flag(rest, "--server-behind"),
+        ),
+        Some("preflight") => strict(rest, &["--nightly", "--dev", "--server-behind"], &[]).and_then(|()| preflight(&Config::load()?, rest)),
         Some("channels") => strict(rest, &[], CHANNELS_VALUED).and_then(|()| feed_policy::run(
             &Config::load()?,
             &feed_policy::Asked {
@@ -555,7 +573,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
         Some("simulate") => strict(rest, simulate::FLAGS, simulate::VALUED).and_then(|()| simulate::run(rest)),
         Some("old-installs") => strict(rest, &["--dev"], &["--to"]).and_then(|()| old_installs(rest)),
         Some("promote") => promote(rest.first().context("cargo xtask promote <nightly version>")?),
-        Some("release") => release(&Config::load()?, &channel, notes()?, flag(rest, "--unsigned")),
+        Some("release") => release(&Config::load()?, &Run { channel: &channel, notes: notes()?, resume: resume_of(rest), expect: value(rest, "--expect-commit") }, flag(rest, "--unsigned")),
         Some("github") => publish::github(&release_version()?, &notes()?, flag(rest, "--unsigned")),
         Some("check-dist") => check_dist(&release_version()?, &channel, value(rest, "--keep").map(PathBuf::from)),
         Some("check-models") => models::check(flag(rest, "--dev")).map(drop),
@@ -639,10 +657,12 @@ fn make(config: &Config, source: &commit::Source, unsigned: bool, channel: &str,
 
 /// Everything a version bump needs: the commit, named and checked; `dist`, the tag, `publish`, the GitHub release.
 /// `unsigned`: before Authenticode signing is set up, a setup without signatures.
-fn release(config: &Config, channel: &str, notes: String, unsigned: bool) -> anyhow::Result<()> {
+fn release(config: &Config, run: &Run<'_>, unsigned: bool) -> anyhow::Result<()> {
+    let (channel, notes) = (run.channel, run.notes.clone());
     let version = release_version()?;
     let tag = format!("desktop-v{version}");
     let source = commit::Source::clean(root())?;
+    run.expected_head(&source)?;
     println!("Releasing {version} from {}", source.named());
     models::check(false)?;
     if channel == orbiters_update::STABLE {
@@ -655,11 +675,7 @@ fn release(config: &Config, channel: &str, notes: String, unsigned: bool) -> any
     publish::ensure_newer(&version, channel)?;
 
     let dist = make(config, &source, unsigned, channel, notes.clone(), None, Profile::Stable)?;
-    // The tag first: it is the version's, taken once, before anybody hears of the release.
-    source.tag(&tag, &format!("Orbiters - N4N0 {version}"))?;
-    let published = publish::publish(config, &version, channel, false)?;
-    publish::github(&version, &notes, unsigned)?;
-    published.served()?;
+    put_out(config, &source, run, &version, &notes, unsigned, Feed::Production)?;
     println!("\nOrbiters - N4N0 {version} is released on {channel} and GitHub ({}), from {}.", dist.display(), source.commit);
     mirror_to_development(config, &version, channel);
     Ok(())
@@ -691,12 +707,10 @@ fn check_dist(version: &str, channel: &str, keep: Option<PathBuf>) -> anyhow::Re
             sha2::Sha256::digest(&bytes[at..at + len])
         })
     );
-    // Without --keep, the programs go to a temp folder that is removed afterwards (247 MB at every release otherwise).
+    // Without --keep, the programs go to a temp folder of this run's own that is removed afterwards (247 MB at every release
+    // otherwise); with it, to a new or empty folder, never over what a folder already holds (review UP-01).
     let kept = keep.is_some();
-    let into = keep.unwrap_or_else(|| std::env::temp_dir().join(format!("orbiters-check-dist-{}", std::process::id())));
-    if into.exists() {
-        std::fs::remove_dir_all(&into).with_context(|| format!("{} cannot be emptied", into.display()))?;
-    }
+    let into = unpack_destination(keep)?;
     let started = std::time::Instant::now();
     let unpacked = orbiters_update::payload::unpack(&bytes[at..at + len], &into, |_, _, _| {});
     let seconds = started.elapsed().as_secs_f64();
@@ -707,6 +721,32 @@ fn check_dist(version: &str, channel: &str, keep: Option<PathBuf>) -> anyhow::Re
     let place = if kept { format!("into {}", into.display()) } else { "into a temp folder, removed since".to_string() };
     println!("The payload unpacks: {} files, {} MB, each as its index says, in {seconds:.1} s, {place}.", index.files.len(), index.total() >> 20);
     Ok(())
+}
+
+/// Where `check-dist` unpacks: `keep`, made if it is not there, used if it is an empty folder, and refused if it holds
+/// anything (it is never emptied: review UP-01, `--keep` erased a folder of earlier extractions and notes); without it, a
+/// new temporary folder made for this run alone (made exclusively: an existing one of that name is never taken).
+fn unpack_destination(keep: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    match keep {
+        Some(into) => {
+            match std::fs::read_dir(&into) {
+                Ok(mut entries) => anyhow::ensure!(
+                    entries.next().is_none(),
+                    "{} already holds files: --keep unpacks only into a new or empty folder, and never empties one",
+                    into.display()
+                ),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir_all(&into).with_context(|| into.display().to_string())?,
+                Err(e) => return Err(e).with_context(|| format!("{} is no folder to unpack into", into.display())),
+            }
+            Ok(into)
+        }
+        None => {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+            let into = std::env::temp_dir().join(format!("orbiters-check-dist-{}-{nanos}", std::process::id()));
+            std::fs::create_dir(&into).with_context(|| format!("{} cannot be made", into.display()))?;
+            Ok(into)
+        }
+    }
 }
 
 /// Where in a setup its payload is (start, length), found as the setup finds it (`overlay::locate`, after the program and
@@ -728,6 +768,170 @@ fn payload_in(setup: &[u8], version: &str) -> anyhow::Result<(usize, usize)> {
 fn reusable(release: &orbiters_update::Release, commit: &str, notes: &str) -> anyhow::Result<()> {
     anyhow::ensure!(release.commit == commit, "the setup there was made of {:?}, not of {commit}", release.commit);
     anyhow::ensure!(release.notes == notes, "the setup there was made with other notes");
+    Ok(())
+}
+
+/// What `--reuse-dist` does with the release `built` in `dist/<version>/` for the release of `commit` with `notes`: that
+/// setup goes out (`Some`), or it is built now (`None`: none there, or one of this very commit made while the checkout
+/// changed, or with other notes), or nothing at all: a setup there of ANOTHER commit means HEAD is not the commit that was
+/// built and tested beside the tests, and building HEAD now would put out code no test ran on (review UP-03).
+fn reuse(built: anyhow::Result<orbiters_update::Release>, commit: &str, notes: &str) -> anyhow::Result<Option<orbiters_update::Release>> {
+    let release = match built {
+        Ok(release) => release,
+        Err(why) => {
+            println!("No setup to reuse, so it is built now: {why:#}");
+            return Ok(None);
+        }
+    };
+    let of = release.commit.strip_suffix("+changes").unwrap_or(&release.commit);
+    anyhow::ensure!(
+        of == commit,
+        "the setup in dist/{} was made of {}, and this checkout is at {commit}: HEAD is not the commit that was built and tested, so nothing is built or released          (release the tested commit, or run the whole gate again for this one)",
+        release.version,
+        release.commit
+    );
+    match reusable(&release, commit, notes) {
+        Ok(()) => Ok(Some(release)),
+        Err(why) => {
+            println!("No setup to reuse, so it is built now: {why:#}");
+            Ok(None)
+        }
+    }
+}
+
+/// What a release run was asked: its channel, its notes, how to name them again in a command that finishes it, and the
+/// commit the tests ran on (`--expect-commit`).
+struct Run<'a> {
+    channel: &'a str,
+    notes: String,
+    /// ` --notes <file>`, or nothing.
+    resume: String,
+    expect: Option<String>,
+}
+
+impl Run<'_> {
+    /// Refuses a checkout that is not at the commit the tests ran on (review UP-03: another commit landed in the checkout
+    /// between the gate's tests and this release, and was released under their result).
+    fn expected_head(&self, source: &commit::Source) -> anyhow::Result<()> {
+        if let Some(expected) = &self.expect {
+            anyhow::ensure!(
+                expected.len() >= 7 && source.commit.starts_with(expected.as_str()),
+                "this checkout is at {}, not at {expected}, the commit the tests ran on: nothing was done",
+                source.commit
+            );
+        }
+        Ok(())
+    }
+}
+
+fn resume_of(rest: &[String]) -> String {
+    value(rest, "--notes").map(|file| format!(" --notes {file}")).unwrap_or_default()
+}
+
+/// Which feed a release puts its build on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Feed {
+    Production,
+    Development,
+}
+
+/// What the setup chosen for `source` in `dist/<version>/` is, checked against it (review UP-04): made of that commit, and
+/// its SHA-256, checked again before each upload. `None` only on a Mac without the release key, which makes no release file.
+fn expected_of(version: &str, channel: &str, source: &commit::Source) -> anyhow::Result<Option<publish::Expected>> {
+    let release_file = target_dir().join("dist").join(version).join(format!("{channel}.json"));
+    if cfg!(target_os = "macos") && !release_file.exists() {
+        return Ok(None);
+    }
+    let release = publish::built(version, channel)?;
+    anyhow::ensure!(release.commit == source.commit, "dist/{version} holds a setup of {}, not of {}: nothing was released", release.commit, source.commit);
+    Ok(Some(publish::Expected { commit: release.commit, sha256: release.installer.sha256 }))
+}
+
+/// The tag, the feed, GitHub and the read-back, for the setup chosen. Up to the feed's change a failure leaves nothing out
+/// (the tag aside, which a run again takes as it is); after it, a failure says that the build IS out on the feed, and the
+/// exact command that finishes the rest (review UP-08: "NOT RELEASED" and a full release again, refused, were said).
+fn put_out(config: &Config, source: &commit::Source, run: &Run<'_>, version: &str, notes: &str, unsigned: bool, feed: Feed) -> anyhow::Result<()> {
+    let channel = run.channel;
+    let expected = expected_of(version, channel, source)?;
+    // The tag first: it is the version's, taken once, before anybody hears of the release.
+    source.tag(&format!("desktop-v{version}"), &format!("Orbiters - N4N0 {version}"))?;
+    let published = match feed {
+        Feed::Production => publish::publish_expecting(config, version, channel, false, expected.as_ref())?,
+        Feed::Development => publish::publish_dev_expecting(config, version, channel, false, expected.as_ref())?,
+    };
+    let github = publish::github_expecting(version, notes, unsigned, expected.as_ref());
+    after_feed(version, channel, feed, github, published.served(), &run.resume)
+}
+
+/// What the end of a release says once the feed changed: the GitHub release and the feed's read-back, each failure as
+/// what it is, with the command that finishes it (`RESUME:` on a line of its own, for the release scripts).
+fn after_feed(version: &str, channel: &str, feed: Feed, github: anyhow::Result<()>, served: anyhow::Result<()>, resume_notes: &str) -> anyhow::Result<()> {
+    let target = format!("CARGO_TARGET_DIR={}", target_dir().display());
+    let (name, dev) = match feed {
+        Feed::Production => ("production", ""),
+        Feed::Development => ("development", " --dev"),
+    };
+    match (github, served) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), served) => {
+            let command = format!("{target} cargo xtask github{resume_notes}");
+            println!("RESUME: {command}");
+            let feed_said = match served {
+                Ok(()) => "and served back".to_string(),
+                Err(s) => format!("though not served back yet ({s:#})"),
+            };
+            anyhow::bail!("{version} IS OUT on the {name} feed's {channel} channel, {feed_said}; only its GitHub release failed ({e:#}). Finish it with: {command}")
+        }
+        (Ok(()), Err(e)) => {
+            let command = format!("{target} cargo xtask publish{dev} --channel {channel}");
+            println!("RESUME: {command}");
+            anyhow::bail!("{version} was written to the {name} feed's {channel} channel and is on GitHub, but the feed did not serve it back ({e:#}). Look at the feed, then: {command}")
+        }
+    }
+}
+
+/// Where a `release --dev` puts its build: the development feed when this computer has one and (on a Mac) the release
+/// key to sign for it; otherwise GitHub only. The speech models are checked where that build's installs read them
+/// (review UP-12: a Mac with no development server checked a server that is not there, and stopped).
+fn dev_destination(feed: Option<&Path>, mac: bool, has_key: bool) -> bool {
+    feed.is_some() && (!mac || has_key)
+}
+
+/// `cargo xtask preflight`: what a release of that kind checks before anything changes, alone (review UP-08: the release
+/// scripts found a stale model copy or a server behind only after their version commit was pushed).
+fn preflight(config: &Config, rest: &[String]) -> anyhow::Result<()> {
+    if flag(rest, "--nightly") {
+        models::check(false)?;
+        for channel in [orbiters_update::channels::NIGHTLY, orbiters_update::STABLE] {
+            match publish::served_release(channel)? {
+                Some(out) => println!("production's {channel}.json: {} (signed with the release key)", out.version),
+                None => println!("production has no {channel} release yet"),
+            }
+        }
+        match publish::server_runs_main(config) {
+            Ok(said) => println!("{said}"),
+            Err(e) if flag(rest, "--server-behind") => println!("Production's server may be behind (--server-behind): {e:#}"),
+            Err(e) => return Err(e),
+        }
+    } else if flag(rest, "--dev") {
+        let feed = config.dev_feed()?;
+        let to_feed = dev_destination(feed.as_deref(), cfg!(target_os = "macos"), private_key(config).is_ok());
+        models::check(to_feed)?;
+        if to_feed {
+            orbiters_update::set_development(true);
+            for channel in [orbiters_update::channels::NIGHTLY, orbiters_update::STABLE] {
+                match publish::served_release(channel)? {
+                    Some(out) => println!("the development feed's {channel}.json: {} (signed with the release key)", out.version),
+                    None => println!("the development feed has no {channel} release yet"),
+                }
+            }
+        } else {
+            println!("This computer puts development builds on GitHub only: no development feed to check.");
+        }
+    } else {
+        anyhow::bail!("preflight --nightly or --dev");
+    }
+    println!("PREFLIGHT OK");
     Ok(())
 }
 
@@ -791,39 +995,33 @@ fn next_after(current: &str) -> anyhow::Result<String> {
 /// nothing changed in the checkout while it was built (`dist` names such a build `<commit>+changes`), with these notes and for
 /// this channel, that setup goes out instead of a new build. The release scripts build it while the tests run, before they
 /// know whether it is to go out at all; anything else about it, and it is built again here.
-fn release_dev(config: &Config, channel: &str, notes: String, reuse_dist: bool) -> anyhow::Result<()> {
+fn release_dev(config: &Config, run: &Run<'_>, reuse_dist: bool) -> anyhow::Result<()> {
+    let (channel, notes) = (run.channel, run.notes.clone());
     let version = release_version()?;
     anyhow::ensure!(is_development(&version), "{version} is not a development version: cargo xtask bump --dev, commit, then release --dev");
     let tag = format!("desktop-v{version}");
     let source = commit::Source::clean(root())?;
+    run.expected_head(&source)?;
     println!("Releasing {version} from {}", source.named());
     source.may_tag(&tag)?;
     publish::ensure_newer_dev(config, &version, channel)?;
-    models::check(true)?;
+    models::check(dev_destination(config.dev_feed()?.as_deref(), cfg!(target_os = "macos"), private_key(config).is_ok()))?;
     // Before the build, which is long: the version is claimed in seconds, and origin has what the release names.
     source.push_contracts()?;
     source.push()?;
     let notes = if notes.is_empty() { format!("Development build {version} ({})", source.short()) } else { notes };
-    let built = if reuse_dist { publish::built(&version, channel).and_then(|release| reusable(&release, &source.commit, &notes).map(|()| release)) } else { Err(anyhow::anyhow!("not asked")) };
-    let dist = match built {
-        Ok(release) => {
+    let reused = if reuse_dist { reuse(publish::built(&version, channel), &source.commit, &notes)? } else { None };
+    let dist = match reused {
+        Some(release) => {
             println!("
 == Programs {version}
 The setup made at {} of {} is the one released: nothing is built again.", release.released, source.short());
             target_dir().join("dist").join(&version)
         }
-        Err(why) => {
-            if reuse_dist {
-                println!("No setup to reuse, so it is built now: {why:#}");
-            }
-            make(config, &source, true, channel, notes.clone(), None, Profile::Dev)?
-        }
+        None => make(config, &source, true, channel, notes.clone(), None, Profile::Dev)?,
     };
     // Every build Enzo is to try is also on GitHub's releases (a pre-release), tagged on that commit.
-    source.tag(&tag, &format!("Orbiters - N4N0 {version}"))?;
-    let published = publish::publish_dev(config, &version, channel, false)?;
-    publish::github(&version, &notes, true)?;
-    published.served()?;
+    put_out(config, &source, run, &version, &notes, true, Feed::Development)?;
     println!("\nOrbiters - N4N0 {version} is in the development environment ({}) and on GitHub's releases, from {}.", dist.display(), source.commit);
     Ok(())
 }
@@ -833,12 +1031,13 @@ The setup made at {} of {} is the one released: nothing is built again.", releas
 /// `nightly.json` on orbiters.cc, where every install on the nightly channel finds it within 30 minutes. Before anything
 /// is pushed: production's server must already run the server's main ([`publish::server_runs_main`]), since a nightly
 /// talks to production.
-fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: bool, server_behind: bool) -> anyhow::Result<()> {
-    let channel = orbiters_update::channels::NIGHTLY;
+fn release_nightly(config: &Config, run: &Run<'_>, reuse_dist: bool, unsigned: bool, server_behind: bool) -> anyhow::Result<()> {
+    let (channel, notes) = (run.channel, run.notes.clone());
     let version = release_version()?;
     publish::fits(&version, channel)?;
     let tag = format!("desktop-v{version}");
     let source = commit::Source::clean(root())?;
+    run.expected_head(&source)?;
     println!("Releasing {version} on nightly from {}", source.named());
     source.may_tag(&tag)?;
     models::check(false)?;
@@ -855,23 +1054,15 @@ fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: b
     source.push_contracts()?;
     source.push()?;
     let notes = if notes.is_empty() { format!("Nightly build {version} ({})", source.short()) } else { notes };
-    let built = if reuse_dist { publish::built(&version, channel).and_then(|release| reusable(&release, &source.commit, &notes).map(|()| release)) } else { Err(anyhow::anyhow!("not asked")) };
-    let dist = match built {
-        Ok(release) => {
+    let reused = if reuse_dist { reuse(publish::built(&version, channel), &source.commit, &notes)? } else { None };
+    let dist = match reused {
+        Some(release) => {
             println!("\n== Programs {version}\nThe setup made at {} of {} is the one released: nothing is built again.", release.released, source.short());
             target_dir().join("dist").join(&version)
         }
-        Err(why) => {
-            if reuse_dist {
-                println!("No setup to reuse, so it is built now: {why:#}");
-            }
-            make(config, &source, unsigned, channel, notes.clone(), None, Profile::Dev)?
-        }
+        None => make(config, &source, unsigned, channel, notes.clone(), None, Profile::Dev)?,
     };
-    source.tag(&tag, &format!("Orbiters - N4N0 {version}"))?;
-    let published = publish::publish(config, &version, channel, false)?;
-    publish::github(&version, &notes, unsigned)?;
-    published.served()?;
+    put_out(config, &source, run, &version, &notes, unsigned, Feed::Production)?;
     println!("\nOrbiters - N4N0 {version} is out on nightly ({}) and on GitHub's releases (a pre-release), from {}.", dist.display(), source.commit);
     mirror_to_development(config, &version, channel);
     Ok(())
@@ -958,6 +1149,94 @@ mod tests {
         assert!(reusable(&release(&format!("{commit}+changes"), "Notes"), commit, "Notes").is_err(), "a checkout that changed during the build");
         assert!(reusable(&release("0ac5616c0e2d18103c5890a9b595ce234bfbe6be", "Notes"), commit, "Notes").is_err(), "another commit");
         assert!(reusable(&release(commit, "Other notes"), commit, "Notes").is_err(), "other notes");
+    }
+
+    /// Review UP-03: `--reuse-dist` with a setup there of another commit (HEAD moved after the tests) refuses, never builds
+    /// HEAD; one of this commit made while the checkout changed, or with other notes, or none, is built again (same commit).
+    #[test]
+    fn a_setup_of_another_commit_is_a_refusal_never_a_new_build() {
+        let release = |commit: &str, notes: &str| orbiters_update::Release {
+            data_format: 0,
+            product: orbiters_update::PRODUCT.into(),
+            channel: "nightly".into(),
+            version: "0.3.14-nightly.65".into(),
+            released: String::new(),
+            commit: commit.into(),
+            notes: notes.into(),
+            installer: orbiters_update::Artifact { url: String::new(), sha256: "00".into(), size: 1 },
+        };
+        let (tested, landed) = ("d22079be6a3892a204ff4faba98fda5a58001721", "0ac5616c0e2d18103c5890a9b595ce234bfbe6be");
+        assert!(reuse(Ok(release(tested, "N")), tested, "N").unwrap().is_some(), "the tested commit's setup goes out");
+        let refused = reuse(Ok(release(tested, "N")), landed, "N").expect_err("HEAD moved after the tests");
+        assert!(format!("{refused:#}").contains("nothing is built or released"), "{refused:#}");
+        assert!(reuse(Ok(release(&format!("{tested}+changes"), "N")), landed, "N").is_err(), "another commit, changed too");
+        assert!(reuse(Ok(release(&format!("{tested}+changes"), "N")), tested, "N").unwrap().is_none(), "the same commit: built again");
+        assert!(reuse(Ok(release(tested, "Other")), tested, "N").unwrap().is_none(), "other notes: built again");
+        assert!(reuse(Err(anyhow::anyhow!("no dist")), tested, "N").unwrap().is_none());
+        // --expect-commit: HEAD must be the commit the tests ran on.
+        let run = |expect: Option<&str>| Run { channel: "nightly", notes: String::new(), resume: String::new(), expect: expect.map(String::from) };
+        let source = commit::Source::any(root()).unwrap();
+        run(None).expected_head(&source).unwrap();
+        run(Some(&source.commit)).expected_head(&source).unwrap();
+        run(Some(&source.commit[..12])).expected_head(&source).unwrap();
+        assert!(run(Some(landed)).expected_head(&source).is_err() || source.commit == landed);
+        assert!(run(Some("d22")).expected_head(&source).is_err(), "too short to name a commit");
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert!(format!("{:#}", run_command(&args(&["release", "--nightly", "--expect-commit"])).unwrap_err()).contains("--expect-commit needs"));
+    }
+
+    /// Review UP-08: once the feed changed, a failure says the build IS out and names the exact command that finishes it
+    /// (never a full release again, which refuses the version that is out).
+    #[test]
+    fn a_failure_after_the_feed_changed_says_what_is_out_and_how_to_finish() {
+        let fail = || Err(anyhow::anyhow!("simulated"));
+        after_feed("0.3.14-nightly.65", "nightly", Feed::Production, Ok(()), Ok(()), "").unwrap();
+        let github = format!("{:#}", after_feed("0.3.14-nightly.65", "nightly", Feed::Production, fail(), Ok(()), " --notes n.md").unwrap_err());
+        assert!(github.contains("IS OUT on the production feed's nightly channel") && github.contains("cargo xtask github --notes n.md"), "{github}");
+        assert!(!github.contains("NOT RELEASED") && !github.contains("xtask release"), "{github}");
+        let both = format!("{:#}", after_feed("0.3.14-nightly.65", "nightly", Feed::Development, fail(), fail(), "").unwrap_err());
+        assert!(both.contains("IS OUT on the development feed") && both.contains("not served back yet"), "{both}");
+        let served = format!("{:#}", after_feed("0.3.14-nightly.65", "nightly", Feed::Development, Ok(()), fail(), "").unwrap_err());
+        assert!(served.contains("is on GitHub") && served.contains("cargo xtask publish --dev --channel nightly"), "{served}");
+    }
+
+    /// Review UP-01: `check-dist --keep` never empties a folder that holds anything, makes one that is not there and takes an
+    /// empty one; without it, a folder of the run's own.
+    #[test]
+    fn keeping_a_checked_setup_never_erases_a_folder() {
+        let at = std::env::temp_dir().join(format!("xtask-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        let full = at.join("full");
+        std::fs::create_dir_all(full.join("earlier")).unwrap();
+        std::fs::write(full.join("review notes.md"), b"mine").unwrap();
+        let refused = unpack_destination(Some(full.clone())).expect_err("a folder holding files");
+        assert!(format!("{refused:#}").contains("already holds files"), "{refused:#}");
+        assert_eq!(std::fs::read(full.join("review notes.md")).unwrap(), b"mine", "nothing was removed");
+        assert!(full.join("earlier").is_dir());
+        let new = at.join("new").join("deeper");
+        assert_eq!(unpack_destination(Some(new.clone())).unwrap(), new);
+        assert!(new.is_dir());
+        assert_eq!(unpack_destination(Some(new.clone())).unwrap(), new, "an empty folder is taken");
+        let (a, b) = (unpack_destination(None).unwrap(), unpack_destination(None).unwrap());
+        assert_ne!(a, b, "each run's own temporary folder");
+        let _ = (std::fs::remove_dir(&a), std::fs::remove_dir(&b), std::fs::remove_dir_all(&at));
+    }
+
+    /// Review UP-12: a `release --dev` that puts its build on GitHub only (a Mac without a development server, or without
+    /// the release key) checks the speech models where its installs read them, production's copy; one for the development
+    /// feed checks that feed's. No network: the choice alone.
+    #[test]
+    fn the_models_are_checked_where_that_release_s_installs_read_them() {
+        let feed = std::path::PathBuf::from("feed");
+        assert!(dev_destination(Some(&feed), false, false), "Windows with a development feed");
+        assert!(dev_destination(Some(&feed), true, true), "a Mac with the server and the key");
+        assert!(!dev_destination(None, true, true), "a Mac without a server: GitHub only");
+        assert!(!dev_destination(Some(&feed), true, false), "a Mac without the release key: GitHub only");
+        assert!(orbiters_update::feed_of(false).starts_with("https://"), "GitHub-only builds are checked on production's copy");
+        assert_eq!(orbiters_update::feed_of(true), orbiters_update::DEVELOPMENT_FEED);
+        // The command is refused without its kind.
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert!(run_command(&args(&["preflight", "--stable"])).is_err());
     }
 
     /// The cargo started for a release does not hand this program's package variables to build scripts (ring reran at

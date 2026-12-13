@@ -165,6 +165,8 @@ pub struct State {
     pub video_viewer: Option<super::video_viewer::VideoViewer>,
     instance: Option<Instance>,
     fixture: bool,
+    /// Videos open without sound (screenshots of real videos, on a computer someone uses): [`State::stage_silent_videos`].
+    silent_videos: bool,
     roster_job: Job<Vec<(Option<String>, String)>>,
     instance_job: Job<Result<Option<bool>, String>>,
     instance_scope: Option<crate::controller::vrchat_data::Scope>,
@@ -582,6 +584,20 @@ impl State {
         }
     }
 
+    /// The viewer of a video of this page, as every way to it opens it (its card, its menu, N4N0's ask, the copy just saved, a neighbour).
+    fn open_video(&self, ctx: &egui::Context, entry: Entry, edit_open: bool) -> super::video_viewer::VideoViewer {
+        if self.silent_videos {
+            super::video_viewer::VideoViewer::open_silent(ctx, entry, edit_open)
+        } else {
+            super::video_viewer::VideoViewer::open(ctx, entry, edit_open)
+        }
+    }
+
+    /// Screenshots of real videos: they play without sound from now on (the real player, no output device).
+    pub fn stage_silent_videos(&mut self) {
+        self.silent_videos = true;
+    }
+
     /// Opens the window of the `n`th card as if it was clicked (screenshots).
     pub fn open_card(&mut self, ctx: &egui::Context, n: usize) {
         let Some(e) = self.shown.get(n).cloned() else { return };
@@ -590,7 +606,7 @@ impl State {
             self.video_viewer = Some(if self.fixture {
                 super::video_viewer::VideoViewer::staged(ctx, e, false, orbiters_core::video::FramingGuide::None)
             } else {
-                super::video_viewer::VideoViewer::open(ctx, e, false)
+                self.open_video(ctx, e, false)
             });
             self.from_card = false;
             return;
@@ -904,7 +920,7 @@ fn follow_locals(state: &mut State, ui: &Ui, cx: &Cx, server: Server) {
                 }
                 None => {
                     let base = revision.look(&dir, server);
-                    let rev = if orbiters_core::here::HERE.video_recording {
+                    let rev = if orbiters_video::can_play() {
                         base ^ crate::controller::video_rec::folder_revision(&videos_dir).rotate_left(13)
                     } else {
                         base
@@ -1110,7 +1126,7 @@ fn asked_picture(state: &mut State, ctx: &egui::Context, now: f64) {
             match ask {
                 PictureAsk::Open if entry.is_video() => {
                     state.dialog = None;
-                    state.video_viewer = Some(super::video_viewer::VideoViewer::open(ctx, entry, false));
+                    state.video_viewer = Some(state.open_video(ctx, entry, false));
                     state.from_card = false;
                 }
                 PictureAsk::Open => {
@@ -1743,7 +1759,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     if let Some((e, thumb)) = clicked {
         if e.is_video() {
             state.dialog = None;
-            state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, e, false));
+            state.video_viewer = Some(state.open_video(&ctx, e, false));
         } else {
             state.video_viewer = None;
             let mut e = e;
@@ -1835,7 +1851,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     }
     if let Some(next_video) = step_to_video {
         state.dialog = None;
-        state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, next_video, false));
+        state.video_viewer = Some(state.open_video(&ctx, next_video, false));
     }
     if let Some(mut v) = state.video_viewer.take() {
         let own = |e: &&Entry| !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
@@ -1894,12 +1910,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                 edits: None,
                 uploaded_edits: None,
             };
-            state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, edited_entry, false));
+            state.video_viewer = Some(state.open_video(&ctx, edited_entry, false));
         } else if let Some(step) = out.step {
             let next = if step < 0 { before } else { after };
             if let Some(next) = next {
                 if next.is_video() {
-                    state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, next, false));
+                    state.video_viewer = Some(state.open_video(&ctx, next, false));
                 } else {
                     state.video_viewer = None;
                     let thumb = state.cards.get(&next.key).copied().unwrap_or(Rect::from_center_size(page.center(), vec2(80.0, 80.0)));
@@ -2275,7 +2291,12 @@ fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state: &mut State
                 w,
             );
             ui.add_space(6.0);
-            let body = tr!("Moves \"{name}\" to the Recycle Bin.", name = pending.title);
+            // Where `video_rec::recycle` puts it: a Mac's Trash, Windows' Recycle Bin.
+            let body = if cfg!(target_os = "macos") {
+                tr!("Moves \"{name}\" to the Trash.", name = pending.title)
+            } else {
+                tr!("Moves \"{name}\" to the Recycle Bin.", name = pending.title)
+            };
             let job = Txt::new(body, 13.0).color(theme::fg_2()).line_height(19.0).job(w);
             let galley = ui.painter().layout_job(job);
             let (br, _) = ui.allocate_exact_size(vec2(w, galley.size().y.max(20.0)), Sense::hover());
@@ -2351,7 +2372,7 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
         Menu::StopFetch => state.devices.stop(cx, &e.key),
         Menu::Edit if e.is_video() => {
             state.dialog = None;
-            state.video_viewer = Some(super::video_viewer::VideoViewer::open(ctx, e, true));
+            state.video_viewer = Some(state.open_video(ctx, e, true));
         }
         Menu::Delete => {
             if let Some(controller::Local::Video { path, .. }) = &e.local {

@@ -759,9 +759,14 @@ fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>
     let people_title = tr("3D picture of people");
     let people_note = tr("Goes around the people here");
     let place_title = tr("3D picture of the world");
-    // A recording starts beside VRChat's camera in VR alone, the picture it records (Enzo, F15): here it says how, and is its Stop while it runs.
+    // A recording starts beside VRChat's camera, the picture it records (Enzo, F15): here it says how, and is its Stop while it runs. With
+    // N4N0 in the headset that is in VR; where its panels show over the game's window alone (a Mac), the camera's column there starts it.
     let record_title = tr("Manual 3D pic");
-    let record_note = tr("In VR, open VRChat's camera: Manual 3D pic is beside it.");
+    let record_note = if !orbiters_core::here::HERE.vr_overlay && orbiters_core::here::HERE.desktop_panels {
+        tr("Open VRChat's camera in the game's window: Manual 3D pic is in the tools at its left.")
+    } else {
+        tr("In VR, open VRChat's camera: Manual 3D pic is beside it.")
+    };
     let people = BigAction {
         glyph: icons::USERS,
         tint: theme::VIOLET,

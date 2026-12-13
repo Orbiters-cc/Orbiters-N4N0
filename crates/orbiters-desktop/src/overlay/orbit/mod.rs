@@ -613,7 +613,7 @@ impl MediaNews {
 
 /// The videos N4N0 recorded in `dir` (batch 1213), newest first, as the gallery lists them: each with its thumbnail (made for the newest few that have none).
 fn list_videos(dir: &std::path::Path) -> Vec<LoadedRecent> {
-    if !orbiters_core::here::HERE.video_recording {
+    if !orbiters_video::can_play() {
         return Vec::new();
     }
     let mut videos = crate::controller::video_rec::scan_videos(dir);
@@ -3516,7 +3516,7 @@ impl Panels {
         let pick_rule = (self.facts.sheet == Some(Sheet::Pictures) && self.social_picking).then(|| self.social_pick_rule(snap));
         let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set, picking)| *filter != self.facts.gallery_filter || set != &self.recents.set || *picking != pick_rule);
         // A picture or video saved: the folders are looked at again and the list read again, once their changes have gone quiet (batch 1213).
-        let videos = orbiters_core::here::HERE.video_recording.then(|| snap.settings.video.dir.clone());
+        let videos = orbiters_video::can_play().then(|| snap.settings.video.dir.clone());
         let watch_key = (snap.settings.picture_folders.clone(), videos.clone());
         if in_gallery && self.recents.lister.is_none() && self.media_watched.as_ref() != Some(&watch_key) {
             // Other folders: what was listed of the old ones (or is being listed) goes, and the new ones are walked and listed

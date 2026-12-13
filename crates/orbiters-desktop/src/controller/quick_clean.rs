@@ -45,6 +45,10 @@ pub const DONE_SOME: &str = mark("{size} freed; {count} left as they were ({why}
 pub const PARTLY_DONE: &str = mark("{size} freed; {count} only partly removed: a file was in use. Clean again to finish them.");
 pub const PARTLY_AND_LEFT: &str = mark("{size} freed; {count} only partly removed (a file was in use), {left} left as they were ({why}).");
 pub const CHANGED: &str = mark("they changed since they were measured");
+/// Recordings of which nothing could go (a file in use stops their first step, the keyframes folder's rename): never said to have
+/// changed (live run 2026-12-13).
+pub const HELD: &str = mark("a file of theirs was in use or protected; clean again once it is free");
+pub const CHANGED_OR_HELD: &str = mark("some changed since they were measured; in the others a file was in use or protected");
 pub const RUNNING: &str = mark("Left: VRChat is running. Close it, then clean again.");
 pub const NOTHING_CHOSEN: &str = mark("Nothing was chosen.");
 pub const NO_CAPTURE: &str = mark("No capture to free with this choice.");
@@ -166,6 +170,8 @@ pub struct Recordings {
     pub left: usize,
     /// Removed only in part (a file in use): what went is in `freed`, the rest qualifies again.
     pub partial: usize,
+    /// Left as they were though they qualified: nothing of them could go (a file in use or protected); they qualify again.
+    pub held: usize,
 }
 
 impl std::ops::AddAssign for Recordings {
@@ -173,6 +179,19 @@ impl std::ops::AddAssign for Recordings {
         self.freed += o.freed;
         self.left += o.left;
         self.partial += o.partial;
+        self.held += o.held;
+    }
+}
+
+impl Recordings {
+    /// How many were left as they were, and why, as the result says it.
+    fn left_said(&self) -> (usize, &'static str) {
+        let why = match (self.left, self.held) {
+            (0, _) => HELD,
+            (_, 0) => CHANGED,
+            _ => CHANGED_OR_HELD,
+        };
+        (self.left + self.held, why)
     }
 }
 
@@ -212,7 +231,7 @@ pub fn clean_captures_reporting(list: &[Capture], blocked: Blocked<'_>, shared_p
                 out.freed += went;
                 out.partial += 1;
             }
-            Err(_) => out.left += 1,
+            Err(_) => out.held += 1,
         }
     }
     out
@@ -293,13 +312,14 @@ pub fn clean_choice(shown: &Status, choice: &Choice, now: i64, d: &mut dyn Doers
                     progress(before + so_far);
                 });
                 let size = super::vrchat_cache::bytes_said(r.freed);
-                let said = match (r.partial, r.left) {
+                let (left, why) = r.left_said();
+                let said = match (r.partial, left) {
                     (0, 0) => freed_said(r.freed),
-                    (0, left) => orbiters_i18n::fill(tr(DONE_SOME), &[("size", &size), ("count", &left), ("why", &tr(CHANGED))]),
+                    (0, left) => orbiters_i18n::fill(tr(DONE_SOME), &[("size", &size), ("count", &left), ("why", &tr(why))]),
                     (partial, 0) => orbiters_i18n::fill(tr(PARTLY_DONE), &[("size", &size), ("count", &partial)]),
-                    (partial, left) => orbiters_i18n::fill(tr(PARTLY_AND_LEFT), &[("size", &size), ("count", &partial), ("left", &left), ("why", &tr(CHANGED))]),
+                    (partial, left) => orbiters_i18n::fill(tr(PARTLY_AND_LEFT), &[("size", &size), ("count", &partial), ("left", &left), ("why", &tr(why))]),
                 };
-                Outcome { freed: r.freed, said, whole: r.partial == 0 && r.left == 0 }
+                Outcome { freed: r.freed, said, whole: r.partial == 0 && left == 0 }
             }
         } else {
             let mut so_far = 0;
@@ -1058,7 +1078,7 @@ mod tests {
                 None
             }
             fn recordings(&mut self, _: &[Capture], _: &mut dyn FnMut(u64)) -> Recordings {
-                Recordings { freed: 5_000, left: 0, partial: 1 }
+                Recordings { freed: 5_000, partial: 1, ..Default::default() }
             }
             fn part(&mut self, _: &str, _: &mut dyn FnMut(u64)) -> Option<(u64, u64)> {
                 None
@@ -1079,6 +1099,51 @@ mod tests {
         assert!(r.partial == 0 && r.left == 0 && r.freed >= 3_000, "{r:?}");
         assert!(!depth.exists() && cleanup::has_view(&dir), "finished, its view kept");
         assert!(captures(&[(dir, "locked".into())], &never, &no_share).is_empty(), "nothing left to offer");
+    }
+
+    /// Live run 2026-12-13: a keyframe held open (a viewer, an antivirus) stops the keyframes folder's rename, the first step, so
+    /// nothing of the recording goes. Said as a file in use, never as "changed since measured"; offered again, and finished once free.
+    #[cfg(windows)]
+    #[test]
+    fn a_recording_of_which_nothing_could_go_is_said_held_not_changed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let s = scratch();
+        let dir = session(&s.0, "held", true, false);
+        let list = captures(&[(dir.clone(), "held".into())], &never, &no_share);
+        assert_eq!(list.len(), 1);
+        let hold = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(dir.join(KEYFRAMES_DIR).join("000001.png")).unwrap();
+        let r = clean_captures(&list, &never, &no_share);
+        assert_eq!((r.freed, r.partial, r.left, r.held), (0, 0, 0, 1), "nothing went, and it had not changed: {r:?}");
+        assert!(dir.join(KEYFRAMES_DIR).join("000001.png").is_file());
+        let shown = Status { rows: rows(&list), captures: list.clone(), ..Default::default() };
+        struct Held(Recordings);
+        impl Doers for Held {
+            fn vrchat_runs(&mut self) -> bool {
+                false
+            }
+            fn vrchat(&mut self, _: Kind, _: &mut dyn FnMut(u64)) -> Option<Cleaned> {
+                None
+            }
+            fn recordings(&mut self, _: &[Capture], _: &mut dyn FnMut(u64)) -> Recordings {
+                self.0
+            }
+            fn part(&mut self, _: &str, _: &mut dyn FnMut(u64)) -> Option<(u64, u64)> {
+                None
+            }
+        }
+        let said = |r: Recordings| clean_choice(&shown, &Choice { ticked: vec![RECORDINGS.into()], age_days: 0 }, 0, &mut Held(r), &mut |_| {})[0].1.clone();
+        let out = said(r);
+        assert!(!out.whole && out.said.contains("in use") && !out.said.contains("changed since"), "{out:?}");
+        let both = said(Recordings { left: 1, held: 1, ..Default::default() });
+        assert!(both.said.contains("2 left") && both.said.contains("changed since") && both.said.contains("in use"), "{both:?}");
+        let changed = said(Recordings { left: 1, ..Default::default() });
+        assert!(changed.said.contains("changed since") && !changed.said.contains("in use"), "{changed:?}");
+        drop(hold);
+        let again = captures(&[(dir.clone(), "held".into())], &never, &no_share);
+        assert_eq!(again.len(), 1, "offered again");
+        let r = clean_captures(&again, &never, &no_share);
+        assert!(r.held == 0 && r.left == 0 && r.freed >= 5_000, "{r:?}");
+        assert!(!dir.join(KEYFRAMES_DIR).exists() && cleanup::has_view(&dir));
     }
 
     /// Review C2: a capture measured in the last library is never cleaned once the captures folder is another one, nor a session that

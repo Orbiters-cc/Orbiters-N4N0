@@ -108,9 +108,24 @@ pub fn vrchat_picture(name: &str) -> bool {
         })
 }
 
-/// VRChat's pictures under `root` (no link followed), with their paths below `root`; every other file is left out.
+/// VRChat's pictures under `root` (no link followed), with their paths below `root`; every other file is left out. Only where VRChat
+/// writes them: in `root` itself or one of its month folders (`2026-11`). A picture under any other folder (a Unity project's
+/// textures, an album someone made there) is that folder's, whatever its name (live run 2026-12-13).
 pub fn pictures(root: &Path) -> Vec<(PathBuf, PathBuf)> {
-    files(root).into_iter().filter(|(path, _)| path.file_name().is_some_and(|n| vrchat_picture(&n.to_string_lossy()))).collect()
+    files(root).into_iter().filter(|(path, rel)| where_vrchat_writes(rel) && path.file_name().is_some_and(|n| vrchat_picture(&n.to_string_lossy()))).collect()
+}
+
+/// Whether `rel`, a file's path below VRChat's picture folder, lies where VRChat saves: the folder, or a month folder in it.
+fn where_vrchat_writes(rel: &Path) -> bool {
+    let parts: Vec<_> = rel.components().collect();
+    match parts.as_slice() {
+        [_] => true,
+        [month, _] => {
+            let b = month.as_os_str().as_encoded_bytes();
+            b.len() == 7 && b.iter().enumerate().all(|(i, c)| if i == 4 { *c == b'-' } else { c.is_ascii_digit() })
+        }
+        _ => false,
+    }
 }
 
 /// Of `list`, the pictures settled at `now` (not written in the last [`SETTLE`]).
@@ -545,6 +560,10 @@ mod tests {
                 picture(&src, "project.psd", b"project"),
                 picture(&src, "VRChat_holiday.png", b"a name like it"),
                 picture(&src, "2026-12/VRChat_2026-12-01_20-37-40.794_3840x2160.txt", b"not a picture"),
+                // A project kept in the folder: its texture named as VRChat names pictures is the project's (live run 2026-12-13).
+                picture(&src, "MyProject/Assets/Textures/VRChat_2026-10-10_10-10-10.000_1920x1080.png", b"a texture"),
+                picture(&src, "Family/VRChat_2026-10-11_10-10-10.000_1920x1080.png", b"in an album"),
+                picture(&src, "2026-12/old/VRChat_2026-10-12_10-10-10.000_1920x1080.png", b"below a month"),
             ];
             let looked = settled(pictures(&src), later());
             assert_eq!(looked.len(), own.len(), "the look counts VRChat's pictures only");

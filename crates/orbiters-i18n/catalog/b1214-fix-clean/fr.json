@@ -4,5 +4,7 @@
   "Quick clean is freeing its recording": "Le nettoyage rapide libère son enregistrement",
   "VRChat's picture folder changed since it was shown: nothing was moved. Look at it again, then move.": "Le dossier d'images de VRChat a changé depuis son affichage : rien n'a été déplacé. Regardez-le à nouveau, puis déplacez.",
   "Move {count} picture": "Déplacer {count} image",
-  "Move {count} pictures": "Déplacer {count} images"
+  "Move {count} pictures": "Déplacer {count} images",
+  "a file of theirs was in use or protected; clean again once it is free": "un de leurs fichiers était utilisé ou protégé ; nettoyez à nouveau une fois qu'il est libéré",
+  "some changed since they were measured; in the others a file was in use or protected": "certains ont changé depuis la mesure ; dans les autres, un fichier était utilisé ou protégé"
 }

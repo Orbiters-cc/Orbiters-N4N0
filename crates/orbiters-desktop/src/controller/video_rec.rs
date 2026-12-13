@@ -754,8 +754,74 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
 
 /// Lists all `.mp4` videos in `dir`, merged with cached metadata (world, duration, dimensions, thumbnail).
 pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
-    let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    scan_videos_at(&index_file(), &cache_root().join("thumbs"), dir)
+    let mut found = {
+        let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        scan_videos_at(&index_file(), &cache_root().join("thumbs"), dir)
+    };
+    if LISTING_COMPLETES {
+        complete_listed_at(&index_file(), &cache_root().join("thumbs"), &mut found);
+    }
+    found
+}
+
+/// Whether a listing makes what a video lacks (its thumbnail, its length and size). Where videos are recorded here, the recorder made them when
+/// each one finished (`start_video_recording`'s end); where they are only played (a Mac: [`orbiters_video::can_play`] without
+/// `HERE.video_recording`), every video came from elsewhere and nothing else would.
+const LISTING_COMPLETES: bool = orbiters_video::can_play() && !orbiters_core::here::HERE.video_recording;
+
+/// The most videos one listing completes. Each completed one is kept in the index, which changes [`folder_revision`]: the list is read again, and the
+/// next ones are made then, so a folder of many videos shows its newest first instead of waiting for all of them.
+const COMPLETED_PER_LISTING: usize = 12;
+
+/// Makes the thumbnail, length and size of the listed videos (newest first, as listed) that have none, keeps them in the index at `index`, and puts
+/// them in `videos`. A video that cannot be read keeps what it had: it shows as a video without a picture, and its viewer says why.
+fn complete_listed_at(index: &Path, thumbs: &Path, videos: &mut [VideoMeta]) {
+    let mut made = Vec::new();
+    for v in videos.iter_mut() {
+        if made.len() >= COMPLETED_PER_LISTING {
+            break;
+        }
+        let no_thumbnail = v.thumbnail.as_ref().is_none_or(|t| !t.is_file());
+        let no_length = v.duration_s <= 0.0 || v.width == 0 || v.height == 0;
+        if !no_thumbnail && !no_length {
+            continue;
+        }
+        let mut changed = false;
+        if no_length {
+            if let Ok(info) = orbiters_video::probe_mp4(&v.path) {
+                (v.duration_s, v.width, v.height) = (info.duration_s, info.width, info.height);
+                changed = true;
+            }
+        }
+        if no_thumbnail {
+            if let Some(thumb) = ensure_thumbnail_in(thumbs, &v.path, v.content_id.as_deref()) {
+                v.thumbnail = Some(thumb);
+                changed = true;
+            }
+        }
+        if changed {
+            made.push(v.clone());
+        }
+    }
+    if made.is_empty() {
+        return;
+    }
+    mutate_index_at(index, |items| {
+        for meta in made {
+            match find_entry_pos(items, &meta.path, meta.content_id.as_deref()) {
+                // What the index knew of it (a note, a world) stays: only what was made is added.
+                Some(pos) => {
+                    let kept = &mut items[pos];
+                    (kept.duration_s, kept.width, kept.height) = (meta.duration_s, meta.width, meta.height);
+                    kept.thumbnail = meta.thumbnail;
+                    kept.content_id = kept.content_id.take().or(meta.content_id);
+                }
+                None => items.push(meta),
+            }
+        }
+        Ok(())
+    })
+    .or_log("video index could not be saved");
 }
 
 /// A hash of the videos folder (file names, mtimes, sizes) so Photos & captures notices new or deleted `.mp4` files.
@@ -1161,6 +1227,67 @@ impl Controller {
         if let Some(worker) = worker {
             let _ = worker.join();
         }
+    }
+}
+
+/// Videos played where nothing records them (a Mac), on a real video file: listed, completed once, kept.
+#[cfg(test)]
+pub(crate) mod listing_tests {
+    use super::*;
+
+    /// A 2-second 320x180 H.264/AAC MP4 (made with AVFoundation's writer: a dusk sky, a frame counter, a tone).
+    pub(crate) fn fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4")
+    }
+
+    /// Only where videos are played and not recorded does a listing make what a recorder would have.
+    #[test]
+    fn a_listing_completes_videos_only_where_nothing_records_them() {
+        assert_eq!(LISTING_COMPLETES, orbiters_video::can_play() && !orbiters_core::here::HERE.video_recording);
+        assert_eq!(LISTING_COMPLETES, cfg!(target_os = "macos"), "Windows records (its recorder makes them), Linux plays nothing yet");
+    }
+
+    /// A video copied into the videos folder (all of a Mac's are) is listed with a thumbnail made from it, its length and its size; they are kept
+    /// in the index (a note already there stays), so the next listing makes nothing again. A video being written and a `.mov` are not listed.
+    #[test]
+    fn a_video_from_elsewhere_is_listed_with_its_thumbnail_and_length() {
+        if !orbiters_video::can_play() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("orbiters-video-listed-{}", uuid::Uuid::new_v4()));
+        let (vids, thumbs) = (root.join("videos"), root.join("thumbs"));
+        std::fs::create_dir_all(&vids).unwrap();
+        let index = root.join("index.json");
+        let video = vids.join("2026-12-12 21-40 Dusk Hills.mp4");
+        std::fs::copy(fixture(), &video).unwrap();
+        std::fs::copy(fixture(), vids.join(".orbiters-recording-2026-12-12 Dusk Hills.mp4")).unwrap();
+        std::fs::copy(fixture(), vids.join("2026-12-12 Dusk Hills.mov")).unwrap();
+        remember_video_at(&index, VideoMeta { path: video.clone(), notes: "Kept note".into(), ..Default::default() }).unwrap();
+
+        let mut listed = scan_videos_at(&index, &thumbs, &vids);
+        assert_eq!(listed.len(), 1, "the finished .mp4 alone: {listed:?}");
+        assert!(listed[0].thumbnail.is_none() && listed[0].duration_s == 0.0, "nothing made yet");
+        complete_listed_at(&index, &thumbs, &mut listed);
+        let made = &listed[0];
+        assert!((made.duration_s - 2.0).abs() < 0.1, "its length: {}", made.duration_s);
+        assert_eq!((made.width, made.height), (320, 180));
+        let thumb = made.thumbnail.clone().expect("a thumbnail made from the video");
+        let picture = image::open(&thumb).expect("a picture").to_rgba8();
+        assert_eq!(picture.dimensions(), (320, 180));
+        // The fixture's sky is blue at the top: a real frame, not a blank.
+        let top = picture.get_pixel(160, 4);
+        assert!(top[2] > top[0] && top[2] > 40, "the video's own picture: {top:?}");
+
+        let again = scan_videos_at(&index, &thumbs, &vids);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].thumbnail.as_ref(), Some(&thumb), "kept in the index");
+        assert!((again[0].duration_s - 2.0).abs() < 0.1);
+        assert_eq!(again[0].notes, "Kept note", "what the index knew of it stays");
+        let before = std::fs::metadata(&index).unwrap().modified().unwrap();
+        let mut again = again;
+        complete_listed_at(&index, &thumbs, &mut again);
+        assert_eq!(std::fs::metadata(&index).unwrap().modified().unwrap(), before, "a complete video is not written again");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

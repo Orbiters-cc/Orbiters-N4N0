@@ -1,8 +1,9 @@
 //! In-app video viewer and editor for "Photos & captures".
 //!
 //! Opens recorded `.mp4` videos in Orbiters' own lightbox instead of handing off to the system player:
-//! - Off-thread Media Foundation playback (`orbiters_video::player::VideoPlayer`) with audio routed through
-//!   Orbiters' own `orbiters_sound::PcmStream` (WASAPI default-device-following output, zero GPL codecs).
+//! - Off-thread playback (`orbiters_video::player::VideoPlayer`: Media Foundation on Windows, AVFoundation on a Mac;
+//!   [`orbiters_video::can_play`], not recording) with audio routed through Orbiters' own `orbiters_sound::PcmStream`
+//!   (default-device-following output, zero GPL codecs).
 //! - Play/pause (`Space`), single timeline scrubber with integrated trim handles, frame stepping (`,` / `.`),
 //!   ±5 s seek (`←`/`→`), volume/mute (`M`), loop (`L`), and fullscreen (`F` / `Esc`) — all suppressed while typing.
 //! - Metadata & management: full wrapping title, inline rename, favourite star, world/date/instance people, notes,
@@ -114,11 +115,24 @@ pub struct VideoViewer {
     /// Inline status/feedback banner inside the viewer.
     status_note: Option<(bool, String)>,
     fixture: bool,
+    /// A save just ended: its note (and Open copy) is scrolled into view once, below the editor it would otherwise be under.
+    reveal_note: bool,
+    /// Plays without sound (the screenshot harness and tests on a computer someone uses): the real player, no output device.
+    silent: bool,
 }
 
 impl VideoViewer {
     /// Opens a real `.mp4` video for playback (and optionally opens the Trim & Crop drawer immediately).
     pub fn open(ctx: &egui::Context, entry: Entry, edit_open: bool) -> Self {
+        Self::opened(ctx, entry, edit_open, false)
+    }
+
+    /// [`VideoViewer::open`] with the real player and no sound (screenshots of a real video, tests): nothing reaches the speakers.
+    pub fn open_silent(ctx: &egui::Context, entry: Entry, edit_open: bool) -> Self {
+        Self::opened(ctx, entry, edit_open, true)
+    }
+
+    fn opened(ctx: &egui::Context, entry: Entry, edit_open: bool, silent: bool) -> Self {
         let path = entry
             .local
             .as_ref()
@@ -169,7 +183,7 @@ impl VideoViewer {
             Job::default()
         };
 
-        let playback_ok = orbiters_video::is_supported();
+        let playback_ok = orbiters_video::can_play();
         let mut viewer = Self {
             entry,
             path: path.clone(),
@@ -203,11 +217,25 @@ impl VideoViewer {
             last_saved_copy: None,
             status_note: None,
             fixture: false,
+            reveal_note: false,
+            silent,
         };
         if playback_ok {
             viewer.start_player(ctx, !edit_open);
         }
         viewer
+    }
+
+    /// Screenshots of a real video: where the player is now (none while it opens, or with none), read from the player itself, not from the last frame
+    /// drawn, so a scene can wait for real playback before its picture.
+    pub fn player_position(&self) -> Option<f64> {
+        let state = self.player.as_ref()?.state();
+        (!state.loading && state.error.is_none()).then_some(state.position_s)
+    }
+
+    /// Screenshots: whether a saved copy is still being made.
+    pub fn exporting(&self) -> bool {
+        self.export_job.running()
     }
 
     /// Creates a deterministic staged viewer for UI screenshot scenarios (no OS media decoding required).
@@ -291,6 +319,8 @@ impl VideoViewer {
             last_saved_copy: None,
             status_note: None,
             fixture: true,
+            reveal_note: false,
+            silent: true,
         }
     }
 
@@ -322,18 +352,21 @@ impl VideoViewer {
         self.player_error = None;
         // Reset frame mailbox and serial for each player generation so reopening after rename never ignores frame 1.
         self.reset_frame_mailbox();
-        if !orbiters_video::is_supported() {
+        if !orbiters_video::can_play() {
             self.player_error = Some(tr("In-app video playback is only available on Windows for now.").into());
             self.state.loading = false;
             self.state.playing = false;
             return;
         }
-        let sink: Arc<dyn AudioSink> = Arc::new(SoundAudioSink(orbiters_sound::PcmStream::start()));
-        sink.set_volume(self.volume);
-        sink.set_muted(self.muted);
+        let sink: Option<Arc<dyn AudioSink>> = (!self.silent).then(|| {
+            let sink: Arc<dyn AudioSink> = Arc::new(SoundAudioSink(orbiters_sound::PcmStream::start()));
+            sink.set_volume(self.volume);
+            sink.set_muted(self.muted);
+            sink
+        });
         let repaint_ctx = ctx.clone();
         let on_frame = Arc::new(move || repaint_ctx.request_repaint());
-        match VideoPlayer::open(self.path.clone(), autoplay, Some(sink), on_frame) {
+        match VideoPlayer::open(self.path.clone(), autoplay, sink, on_frame) {
             Ok(p) => {
                 p.set_loop(self.looping);
                 self.state = p.state();
@@ -377,6 +410,7 @@ impl VideoViewer {
         }
         if let Some(res) = self.export_job.take() {
             self.export_cancel = None;
+            self.reveal_note = true;
             match res {
                 Ok(saved) => {
                     self.last_saved_copy = Some(saved.path.clone());
@@ -482,7 +516,7 @@ impl VideoViewer {
                 self.status_note = Some((true, format!("{e:#}")));
             }
         }
-        if orbiters_video::is_supported() {
+        if orbiters_video::can_play() {
             self.start_player(ctx, was_playing);
             if let Some(p) = &self.player {
                 if resume_pos > 0.05 {
@@ -1281,7 +1315,7 @@ impl VideoViewer {
                 if let Some((is_err, msg)) = self.status_note.clone() {
                     ui.add_space(8.0);
                     let tint = if is_err { theme::DANGER } else { theme::OK };
-                    egui::Frame::NONE
+                    let mut shown = egui::Frame::NONE
                         .fill(theme::alpha(tint, 0.14))
                         .stroke(Stroke::new(1.0, theme::alpha(tint, 0.30)))
                         .corner_radius(theme::radius(10.0))
@@ -1292,12 +1326,20 @@ impl VideoViewer {
                             let g = ui.painter().layout_job(job);
                             let (nr, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y.max(18.0)), Sense::hover());
                             ui.painter().galley(nr.min, g, theme::fg());
-                        });
+                        })
+                        .response
+                        .rect;
                     if let Some(copy_path) = self.last_saved_copy.clone() {
                         ui.add_space(6.0);
-                        if Button::new(tr("Open copy")).icon(icons::PLAY).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                        let open = Button::new(tr("Open copy")).icon(icons::PLAY).variant(Variant::Secondary).size(Size::Sm).show(ui);
+                        shown = shown.union(open.rect);
+                        if open.clicked() {
                             outcome.open_edited = Some(copy_path);
                         }
+                    }
+                    // What a save says comes under the editor, past the inspector's height: it is brought into view once.
+                    if std::mem::take(&mut self.reveal_note) {
+                        ui.scroll_to_rect(shown, Some(egui::Align::BOTTOM));
                     }
                 }
             });
@@ -1389,6 +1431,9 @@ impl VideoViewer {
         let has_crop = compute_edit_crop(self.state.width.max(16), self.state.height.max(16), self.guide, None).is_some();
         let mode_hint = if has_crop {
             tr("Saves a new cropped video and keeps the original. Re-encoding may slightly reduce quality.")
+        } else if !orbiters_video::can_stream_copy() {
+            // No lossless cut here (a Mac): a trim is encoded again too, and says so.
+            tr("Saves a new trimmed video and keeps the original. Re-encoding may slightly reduce quality.")
         } else {
             tr("Saves a new trimmed video and keeps the original. Exact cuts re-encode when not on a keyframe.")
         };
@@ -1533,6 +1578,83 @@ mod tests {
             edits: None,
             uploaded_edits: None,
         }
+    }
+
+    /// Waits (at most ten seconds) for `done`, reading what the player says as the page does each frame.
+    fn wait_for(viewer: &mut VideoViewer, ctx: &egui::Context, what: &str, done: impl Fn(&VideoViewer) -> bool) {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let mut outcome = ViewerOutcome::default();
+        loop {
+            viewer.poll(ctx, &mut outcome);
+            if done(viewer) {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "{what}: {:?} {:?}", viewer.state, viewer.status_note);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A real video (where videos play: Windows and a Mac) opens in the viewer, shows its first frame, seeks, steps a frame each way, and saves a
+    /// trimmed, cropped copy that opens in turn. A Mac encodes every copy again: its note never says lossless. No sound (`open_silent`).
+    #[test]
+    fn a_real_video_plays_seeks_steps_and_saves_a_trimmed_cropped_copy() {
+        if !orbiters_video::can_play() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("orbiters-viewer-real-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("2026-12-12 21-40 Dusk Hills.mp4");
+        std::fs::copy(crate::controller::video_rec::listing_tests::fixture(), &video).unwrap();
+        let entry_for = |path: &std::path::Path| {
+            let mut e = sample_entry();
+            e.key = path.to_string_lossy().into();
+            e.local = Some(Local::Video { path: path.to_path_buf(), duration_s: 0.0, notes: String::new(), favorite: false });
+            e
+        };
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        // With Trim & crop open: paused on its first frame.
+        let mut viewer = VideoViewer::open_silent(&ctx, entry_for(&video), true);
+        assert!(viewer.player_error.is_none(), "{:?}", viewer.player_error);
+        assert!(viewer.edit_open);
+        wait_for(&mut viewer, &ctx, "the first frame", |v| v.last_frame.is_some() && !v.state.loading);
+        assert!((viewer.state.duration_s - 2.0).abs() < 0.1, "{:?}", viewer.state);
+        assert_eq!((viewer.state.width, viewer.state.height), (320, 180));
+        assert!(!viewer.state.playing, "Trim & crop opens paused");
+
+        let frame = 1.0 / 30.0;
+        viewer.player.as_ref().unwrap().seek(1.0);
+        wait_for(&mut viewer, &ctx, "the seek", |v| (v.state.position_s - 1.0).abs() < 0.02);
+        viewer.player.as_ref().unwrap().step_frame(1);
+        wait_for(&mut viewer, &ctx, "a frame on", |v| (v.state.position_s - (1.0 + frame)).abs() < 0.01);
+        viewer.player.as_ref().unwrap().step_frame(-1);
+        wait_for(&mut viewer, &ctx, "a frame back", |v| (v.state.position_s - 1.0).abs() < 0.01);
+
+        (viewer.trim_start_s, viewer.trim_end_s, viewer.guide) = (0.5, 1.5, FramingGuide::Ratio1x1);
+        viewer.start_export(&ctx, VideoQuality::default());
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while viewer.exporting() || viewer.status_note.is_none() {
+            assert!(std::time::Instant::now() < until, "the copy was not saved in a minute");
+            viewer.poll(&ctx, &mut ViewerOutcome::default());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let note = viewer.status_note.clone().unwrap();
+        assert!(!note.0, "saved: {note:?}");
+        if !orbiters_video::can_stream_copy() {
+            assert_eq!(note.1, tr("Saved edited video copy."), "never lossless where every copy is encoded again");
+        }
+        let copy = viewer.last_saved_copy.clone().expect("the copy");
+        assert!(copy.is_file() && copy.parent() == Some(dir.as_path()), "beside the original: {copy:?}");
+        let info = orbiters_video::probe_mp4(&copy).unwrap();
+        assert!((info.duration_s - 1.0).abs() < 0.1, "trimmed to a second: {info:?}");
+        assert_eq!(info.width, info.height, "cropped square: {info:?}");
+        assert!(video.is_file(), "the original kept");
+
+        let mut opened = VideoViewer::open_silent(&ctx, entry_for(&copy), false);
+        wait_for(&mut opened, &ctx, "the copy's first frame", |v| v.last_frame.is_some() && !v.state.loading);
+        assert_eq!(opened.state.width, opened.state.height);
+        drop((viewer, opened));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

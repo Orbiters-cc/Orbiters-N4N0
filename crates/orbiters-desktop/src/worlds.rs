@@ -311,7 +311,7 @@ pub fn rescan_pictures_started(folders: &[PathBuf]) -> bool {
     scan_pictures(&visited::shot_index_file(), visited::screenshot_dirs_with(folders))
 }
 
-/// How many times the system told of a change in the folders [`watch_media`] follows (batch 1213); `None` while none is followed that way (a Mac, a
+/// How many times the system told of a change in the folders [`watch_media`] follows (batch 1213); `None` while none is followed that way (a
 /// folder on a drive that gives no notice): who shows them looks by itself then.
 pub fn media_notices() -> Option<u64> {
     MEDIA_WATCHED.load(std::sync::atomic::Ordering::Acquire).then(|| MEDIA_NOTICES.load(std::sync::atomic::Ordering::Acquire))
@@ -319,7 +319,30 @@ pub fn media_notices() -> Option<u64> {
 static MEDIA_NOTICES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MEDIA_WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Each set of folders followed so far, and whether the system tells of it.
+#[cfg(not(target_os = "macos"))]
 static MEDIA_FOLLOWED: Mutex<Vec<(Vec<PathBuf>, bool)>> = Mutex::new(Vec::new());
+
+fn media_changed() {
+    MEDIA_NOTICES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    for ctx in &*PICTURE_WAKE.locked() {
+        orbiters_ui::anim::wake(ctx);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn watch_media(folders: Vec<PathBuf>) {
+    use orbiters_core::folder_watch::{local_folder, subscribe_tree, Subscription};
+    static CURRENT: Mutex<Option<(Vec<PathBuf>, Subscription)>> = Mutex::new(None);
+    let mut current = CURRENT.locked();
+    if current.as_ref().is_some_and(|(roots, _)| *roots == folders) {
+        return;
+    }
+    *current = None;
+    if !folders.is_empty() && folders.iter().all(|folder| local_folder(folder)) {
+        *current = subscribe_tree(folders.clone(), media_changed).map(|watch| (folders, watch));
+    }
+    MEDIA_WATCHED.store(current.is_some(), std::sync::atomic::Ordering::Release);
+}
 
 /// Has the system tell of every picture or video made, written, renamed or removed in `folders` and below them (VRChat's month folders), from now on
 /// and for as long as the process runs: what shows them learns it at once ([`media_notices`]) instead of at its next look (batch 1213: a picture taken
@@ -327,6 +350,7 @@ static MEDIA_FOLLOWED: Mutex<Vec<(Vec<PathBuf>, bool)>> = Mutex::new(Vec::new())
 ///
 /// What [`media_notices`] says is of the set asked for last (Astra 1214 SOC-07): another set the system gives no notice of is
 /// looked at by whoever shows it, even after an earlier set was followed.
+#[cfg(not(target_os = "macos"))]
 pub fn watch_media(folders: Vec<PathBuf>) {
     let mut followed = MEDIA_FOLLOWED.locked();
     if folders.is_empty() {
@@ -337,17 +361,7 @@ pub fn watch_media(folders: Vec<PathBuf>) {
         MEDIA_WATCHED.store(*told, std::sync::atomic::Ordering::Release);
         return;
     }
-    #[cfg(target_os = "macos")]
-    if !folders.iter().all(|folder| orbiters_core::folder_watch::local_folder(folder)) {
-        MEDIA_WATCHED.store(false, std::sync::atomic::Ordering::Release);
-        return;
-    }
-    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), || {
-        MEDIA_NOTICES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        for ctx in &*PICTURE_WAKE.locked() {
-            orbiters_ui::anim::wake(ctx);
-        }
-    });
+    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), media_changed);
     followed.push((folders, told));
     MEDIA_WATCHED.store(told, std::sync::atomic::Ordering::Release);
 }

@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
-pub use macos_watch::local_folder;
+pub use macos_watch::{local_folder, subscribe_tree, Subscription};
 
 /// Calls `changed` whenever a file or folder is made, written, renamed or removed in one of `folders`, for as long as the
 /// process runs; a folder that is not there yet is waited for, and followed once it is, and one moved away, removed or
@@ -239,6 +239,8 @@ mod macos_watch {
         ) -> FSEventStreamRef;
         fn FSEventStreamSetDispatchQueue(stream: FSEventStreamRef, q: DispatchQueue);
         fn FSEventStreamStart(stream: FSEventStreamRef) -> u8;
+        fn FSEventStreamStop(stream: FSEventStreamRef);
+        fn FSEventStreamInvalidate(stream: FSEventStreamRef);
         fn FSEventStreamRelease(stream: FSEventStreamRef);
     }
 
@@ -295,6 +297,33 @@ mod macos_watch {
         changed: Mutex<Box<dyn Fn() + Send + 'static>>,
     }
 
+    extern "C" fn retain(info: *const c_void) -> *const c_void {
+        unsafe { Arc::<State>::increment_strong_count(info.cast()) };
+        info
+    }
+
+    extern "C" fn release(info: *const c_void) {
+        unsafe { Arc::<State>::decrement_strong_count(info.cast()) };
+    }
+
+    pub struct Subscription {
+        stream: FSEventStreamRef,
+        state: Arc<State>,
+    }
+
+    unsafe impl Send for Subscription {}
+
+    impl Drop for Subscription {
+        fn drop(&mut self) {
+            SUBSCRIBERS.locked().retain(|entry| entry.as_ptr() != Arc::as_ptr(&self.state));
+            unsafe {
+                FSEventStreamStop(self.stream);
+                FSEventStreamInvalidate(self.stream);
+                FSEventStreamRelease(self.stream);
+            }
+        }
+    }
+
     fn matches(event: &Path, target: &Path, tree: bool) -> bool {
         if target.starts_with(event) {
             return true;
@@ -349,37 +378,68 @@ mod macos_watch {
     }
 
     pub fn watch(_name: &str, folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static) -> bool {
+        subscribe(folders, tree, changed).map(std::mem::forget).is_some()
+    }
+
+    pub fn subscribe_tree(folders: Vec<PathBuf>, changed: impl Fn() + Send + 'static) -> Option<Subscription> {
+        subscribe(folders, true, changed)
+    }
+
+    fn subscribe(folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static) -> Option<Subscription> {
         if folders.is_empty() {
-            return false;
+            return None;
         }
-        let Some(targets) = folders.iter().map(|f| canonical_path(f)).collect::<Option<Vec<PathBuf>>>() else {
-            return false;
-        };
+        let targets = folders.iter().map(|folder| canonical_path(folder)).collect::<Option<Vec<PathBuf>>>()?;
         let cf_strings: Vec<CFString> = targets.iter().filter_map(|path| {
             path.ancestors().find(|ancestor| ancestor.is_dir())?.to_str().map(CFString::new)
         }).collect();
         if cf_strings.len() != targets.len() {
-            return false;
+            return None;
         }
         let array = CFArray::from_CFTypes(&cf_strings);
         let state = Arc::new(State { targets, tree, changed: Mutex::new(Box::new(changed)) });
-        let mut ctx = FSEventStreamContext { version: 0, info: Arc::as_ptr(&state).cast_mut().cast(), retain: None, release: None, copy_description: None };
+        let mut ctx = FSEventStreamContext { version: 0, info: Arc::as_ptr(&state).cast_mut().cast(), retain: Some(retain), release: Some(release), copy_description: None };
         // SAFETY: `array` is a valid CFArray of CFString paths; `ctx.info` is valid for the stream's lifetime.
         let stream = unsafe { FSEventStreamCreate(std::ptr::null(), on_events, &mut ctx, array.as_concrete_TypeRef().cast(), SINCE_NOW, LATENCY_SECS, STREAM_FLAGS) };
         if stream.is_null() {
-            return false;
+            return None;
         }
-        SUBSCRIBERS.locked().push(Arc::downgrade(&state));
         // SAFETY: stream is valid and attached to our serial dispatch queue before starting.
         unsafe {
             FSEventStreamSetDispatchQueue(stream, queue());
             if FSEventStreamStart(stream) == 0 {
+                FSEventStreamInvalidate(stream);
                 FSEventStreamRelease(stream);
-                return false;
+                return None;
             }
         }
-        std::mem::forget(state);
-        true
+        SUBSCRIBERS.locked().push(Arc::downgrade(&state));
+        Some(Subscription { stream, state })
+    }
+
+    #[test]
+    fn rotating_gallery_subscriptions_releases_streams_and_callbacks() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("gallery-watch-{}", std::process::id()));
+        let live = || SUBSCRIBERS.locked().iter().filter_map(Weak::upgrade).filter(|state| state.targets[0].starts_with(&root)).count();
+        let mut current = None;
+        let mut callbacks = Vec::new();
+        for index in 0..8 {
+            let folder = root.join(index.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            current = subscribe_tree(vec![folder], || {});
+            callbacks.push(Arc::downgrade(&current.as_ref().unwrap().state));
+            assert_eq!(live(), 1);
+        }
+        drop(current);
+        assert_eq!(live(), 0);
+        for _ in 0..100 {
+            if callbacks.iter().all(|state| state.strong_count() == 0) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(callbacks.iter().all(|state| state.strong_count() == 0));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

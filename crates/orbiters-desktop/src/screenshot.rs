@@ -73,6 +73,7 @@ mod b1214_db;
 mod b1214_fpv;
 mod b1214_events;
 mod b1214_clean;
+mod b1214_updates;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -3353,6 +3354,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_events::append(&mut scenarios);
     // Batch 1214: Quick clean's live amount while VRChat runs, its progress bar.
     b1214_clean::append(&mut scenarios);
+    // Batch 1214, review UP-13: Settings' Updates row after an incomplete look, and after a complete one.
+    b1214_updates::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3704,6 +3707,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         // Settings opened on About's Uninstall row (batch 1203 A); in the second, its button pressed where it was drawn.
         if sc.name.starts_with("settings-uninstall") && f == 10 {
             app.open_settings("app.uninstall", t);
+        }
+        if sc.name.starts_with("b1214-updates-") && f == 10 {
+            app.open_settings("app.updates", t);
         }
         if sc.name.starts_with("settings-every-nightly") && f == 10 {
             app.open_settings("app.every_nightly", t);

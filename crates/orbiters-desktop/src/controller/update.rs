@@ -384,7 +384,10 @@ impl Controller {
                 }
                 if asked || Instant::now() >= next {
                     let looked = c.look_for_update();
-                    next = Instant::now() + next_look(looked, orbiters_update::development());
+                    let after = next_look(looked, orbiters_update::development());
+                    // i18n: not shown (a log's line)
+                    log_info!("updates: the look was {looked:?}; the next look in {secs} s", looked = looked, secs = after.as_secs());
+                    next = Instant::now() + after;
                 }
                 if c.view().update.restart_when_idle && c.busy_with().is_none() {
                     c.restart_to_update(true);
@@ -803,7 +806,7 @@ fn next_look(looked: Looked, development: bool) -> Duration {
 /// What Settings shows after a look that found nothing newer: up to date, or, when a feed of the channel could not be read
 /// (`failed`, its error), that the look was incomplete (review UP-13: a nightly feed answering 503 while stable answered
 /// read as "Up to date").
-fn stayed(failed: Option<String>) -> UpdateState {
+pub(crate) fn stayed(failed: Option<String>) -> UpdateState {
     match failed {
         None => UpdateState::Idle,
         Some(error) => UpdateState::Failed {

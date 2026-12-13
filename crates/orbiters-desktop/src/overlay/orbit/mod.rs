@@ -4073,9 +4073,11 @@ impl Panels {
                     now_day_secs,
                     picture_move: snap.picture_move.clone(),
                     picture_folders: snap.settings.picture_folders.clone(),
-                    move_source: if cfg!(test) { None } else { crate::controller::move_pictures::vrchat_pictures() },
+                    // What the service's look found when Move opened (review C9: no reading of the disk here, on every turn).
+                    move_source: snap.picture_move.source.clone(),
+                    move_ready: snap.picture_move.ready,
                     move_choice,
-                    move_unfinished: snap.picture_move.unfinished || (!cfg!(test) && crate::controller::move_pictures::journal_file().is_file()),
+                    move_unfinished: snap.picture_move.unfinished,
                 }
             } else {
                 Default::default()
@@ -4997,12 +4999,19 @@ impl Panels {
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);
+                if self.free_space_tab == panels::FreeSpaceTab::Move {
+                    self.backend.look_pictures();
+                }
                 if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown {
                     self.backend.quick_clean(crate::parts::quick_clean::Ask::Measure);
                 }
             }
             Action::FreeSpaceTab(tab) => {
                 if self.free_space_tab != tab {
+                    if tab == panels::FreeSpaceTab::Move {
+                        // Looked at once, in the background: where VRChat's pictures are and how many a press moves.
+                        self.backend.look_pictures();
+                    }
                     self.free_space_tab = tab;
                     self.facts.gallery_scroll = 0.0;
                     self.gallery_to = 0.0;
@@ -5046,8 +5055,9 @@ impl Panels {
                 }
             }
             Action::FreeSpaceClean => {
+                // What the sheet showed: the rows that free now, the ages judged at the moment it drew them (review C1, C6).
                 let choice = self.free_space_choice_now(snap);
-                self.backend.quick_clean(crate::parts::quick_clean::Ask::Clean { plan: snap.quick_clean.cache_plan, choice });
+                self.backend.quick_clean(snap.quick_clean.request(&choice, self.facts.free_space.now_day_secs));
             }
             Action::FreeSpaceMovePick(i) => {
                 if i < snap.settings.picture_folders.len() {
@@ -5059,7 +5069,7 @@ impl Panels {
                 let idx = self.free_space_move_choice.filter(|i| *i < snap.settings.picture_folders.len())
                     .or_else(|| (!snap.settings.picture_folders.is_empty()).then_some(0));
                 if let Some(dest) = idx.and_then(|i| snap.settings.picture_folders.get(i)).cloned() {
-                    self.backend.move_pictures(dest);
+                    self.backend.move_pictures(snap.picture_move.source.clone(), dest);
                 }
             }
             Action::StatusPage => self.open_in_browser(crate::controller::vrchat_service::PAGE),

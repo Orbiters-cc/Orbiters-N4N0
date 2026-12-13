@@ -5904,6 +5904,7 @@ dependencies = [
  "serde",
  "skrifa",
  "tiny-skia",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -1049,13 +1049,14 @@ impl Fence<'_> {
                 (words(false), words(true), note, refs, if name.is_some() { context::Taint::Others } else { context::Taint::None })
             }
             // The owner's own history (batch 1201 A3), from this computer's records: what the data shows, and from when.
-            Question::FavoriteWorld | Question::PlayedThisWeek | Question::TopPeople => {
+            Question::FavoriteWorld | Question::PlayedThisWeek | Question::TopPeople | Question::OnlineSoon => {
                 let (ask, days) = match question {
-                    Question::FavoriteWorld => (intents::HistoryAsk::TopWorlds, 90),
-                    Question::PlayedThisWeek => (intents::HistoryAsk::PlayTime, 7),
-                    _ => (intents::HistoryAsk::TopPeople, 90),
+                    Question::FavoriteWorld => (intents::HistoryAsk::TopWorlds, Some(90)),
+                    Question::PlayedThisWeek => (intents::HistoryAsk::PlayTime, Some(7)),
+                    Question::OnlineSoon => (intents::HistoryAsk::OnlineSoon, None),
+                    _ => (intents::HistoryAsk::TopPeople, Some(90)),
                 };
-                let value = self.host.assistant_intent(&Intent::MyHistory { ask, days: Some(days), subject: None }, None, &Value::Null).unwrap_or(Value::Null);
+                let value = self.host.assistant_intent(&Intent::MyHistory { ask, days, subject: None }, None, &Value::Null).unwrap_or(Value::Null);
                 let say = || history_words(question, &value);
                 let answer = say();
                 let english = orbiters_i18n::in_language(orbiters_i18n::Language::En, say);
@@ -1068,7 +1069,7 @@ impl Fence<'_> {
         let audience = match question {
             Question::WhereAmI => crate::runtime::Audience::Anyone,
             // Friends, places and time of the owner's own: theirs alone.
-            Question::WhoIsOnline | Question::FavoriteWorld | Question::PlayedThisWeek | Question::TopPeople => crate::runtime::Audience::Owner,
+            Question::WhoIsOnline | Question::FavoriteWorld | Question::PlayedThisWeek | Question::TopPeople | Question::OnlineSoon => crate::runtime::Audience::Owner,
         };
         let mut rt = self.n4n0.locked();
         // A conversation that already named something of the owner's keeps its answers off the avatar (A01).
@@ -1089,6 +1090,7 @@ impl Fence<'_> {
             match question {
                 Question::WhoIsOnline => Intent::FriendsOnline.says(),
                 Question::WhereAmI => Intent::WhereAmI.says(),
+                Question::OnlineSoon => Intent::MyHistory { ask: intents::HistoryAsk::OnlineSoon, days: None, subject: None }.says(),
                 _ => Intent::MyHistory { ask: intents::HistoryAsk::TopWorlds, days: None, subject: None }.says(),
             },
             Risk::Act,
@@ -1254,6 +1256,32 @@ pub(crate) fn history_words(question: intents::quick::Question, value: &Value) -
                 }
             }
         }
+        // Batch 1214 step 4: a chance from habits, said as one, the friends seen little marked as a guess.
+        Question::OnlineSoon => {
+            let friends = value.get("friends").and_then(Value::as_array).cloned().unwrap_or_default();
+            let percent = |v: &Value, k: &str| v.get(k).and_then(Value::as_i64).unwrap_or(0);
+            let likely: Vec<&Value> = friends.iter().filter(|f| f.get("online_now").is_none() && percent(f, "chance_within_3_hours_percent") >= 1).take(3).collect();
+            if friends.is_empty() {
+                parts.push(tr("No friend's past presence is kept on this computer yet, so there is nothing to go on.").to_string());
+            } else if likely.is_empty() {
+                parts.push(tr("None of your friends who are offline usually comes online around this time.").to_string());
+            } else {
+                let listed: Vec<String> = likely
+                    .iter()
+                    .map(|f| {
+                        let (name, hour, three) = (str_of(f, "name"), percent(f, "chance_within_1_hour_percent"), percent(f, "chance_within_3_hours_percent"));
+                        if f.get("evidence").and_then(Value::as_str) == Some("little") {
+                            tr!("{name}: {hour} % within the hour, {three} % within 3 hours (a guess: little seen of them)", name = name, hour = hour, three = three)
+                        } else {
+                            tr!("{name}: {hour} % within the hour, {three} % within 3 hours", name = name, hour = hour, three = three)
+                        }
+                    })
+                    .collect();
+                parts.push(tr!("Most likely to come online soon, from their past habits: {people}.", people = listed.join("; ")));
+                parts.push(tr("A chance, never a promise.").to_string());
+            }
+            return parts.join(" ");
+        }
         _ => {
             let people = value.get("people").and_then(Value::as_array).cloned().unwrap_or_default();
             if people.is_empty() {
@@ -1390,6 +1418,25 @@ mod history_answer_tests {
         let week = json!({ "hours": 6.5, "visits": 11, "visits_without_length": 2, "sources": [{ "source": "orbiters_n4n0", "from": "2026-11-01" }] });
         let said = orbiters_i18n::in_language(orbiters_i18n::Language::En, || history_words(Question::PlayedThisWeek, &week));
         assert!(said.starts_with("In the last 7 days you played 6.5 h, over 11 visits. 2 of them have no known length"), "{said}");
+        // Batch 1214 step 4: who might come online soon, as chances, a little-seen friend as a guess, the online ones left out.
+        let soon = json!({ "friends": [
+            { "name": "Kira", "chance_within_1_hour_percent": 32, "chance_within_3_hours_percent": 64, "evidence": "much" },
+            { "name": "Lark", "online_now": true },
+            { "name": "Moth", "chance_within_1_hour_percent": 2, "chance_within_3_hours_percent": 5, "evidence": "little" },
+            { "name": "Wren", "chance_within_1_hour_percent": 0, "chance_within_3_hours_percent": 0, "evidence": "some" },
+        ] });
+        let said = orbiters_i18n::in_language(orbiters_i18n::Language::En, || history_words(Question::OnlineSoon, &soon));
+        assert_eq!(
+            said,
+            "Most likely to come online soon, from their past habits: Kira: 32 % within the hour, 64 % within 3 hours; Moth: 2 % within the hour, 5 % within 3 hours (a guess: little seen of them). A chance, never a promise."
+        );
+        let quiet = json!({ "friends": [{ "name": "Wren", "chance_within_1_hour_percent": 0, "chance_within_3_hours_percent": 0, "evidence": "much" }] });
+        let said = orbiters_i18n::in_language(orbiters_i18n::Language::En, || history_words(Question::OnlineSoon, &quiet));
+        assert_eq!(said, "None of your friends who are offline usually comes online around this time.");
+        for language in [orbiters_i18n::Language::Fr, orbiters_i18n::Language::Es, orbiters_i18n::Language::PtBr, orbiters_i18n::Language::Ja] {
+            let said = orbiters_i18n::in_language(language, || history_words(Question::OnlineSoon, &soon));
+            assert!(said.contains("Kira") && said.contains("64") && !said.starts_with("Most likely"), "{language:?}: {said}");
+        }
         // In each language, a sentence of its own (the catalog has them all: orbiters-i18n's test).
         for language in [orbiters_i18n::Language::Fr, orbiters_i18n::Language::Es, orbiters_i18n::Language::Ja] {
             let said = orbiters_i18n::in_language(language, || history_words(Question::FavoriteWorld, &value));

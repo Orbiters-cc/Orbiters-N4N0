@@ -21,5 +21,12 @@ pub struct Status {
     /// A move stopped before it finished (the journal is there): the dialog offers to go on.
     #[serde(default)]
     pub unfinished: bool,
+    /// What the last look found (review C3, C9: looked at once in the background when a surface opens Move, never per frame):
+    /// VRChat's picture folder, and how many of VRChat's own pictures in it a press moves (none: not looked yet). The count shown
+    /// before the press is the count a press moves: the press moves those pictures and no other.
+    #[serde(default)]
+    pub source: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub ready: Option<u64>,
 }
 

@@ -26,12 +26,12 @@ pub enum LogEvent {
     SpawningPlayers,
     /// `[Behaviour] Initialized PlayerAPI "<name>" is local`
     LocalPlayer { name: String },
-    /// `[Behaviour] OnPlayerJoined <name> (usr_…)` (the local player too)
-    PlayerJoined { name: String, user_id: String },
-    /// `[Behaviour] OnPlayerLeft <name> (usr_…)`
-    PlayerLeft { name: String, user_id: String },
-    /// `[Behaviour] Switching <name> to avatar <avatar>` (every player's avatar changes)
-    AvatarSwitched { player: String, avatar: String },
+    /// `[Behaviour] OnPlayerJoined <name> (usr_…)` (the local player too), with the line's time (Unix seconds)
+    PlayerJoined { name: String, user_id: String, at: Option<u64> },
+    /// `[Behaviour] OnPlayerLeft <name> (usr_…)`, with the line's time (Unix seconds)
+    PlayerLeft { name: String, user_id: String, at: Option<u64> },
+    /// `[Behaviour] Switching <name> to avatar <avatar>` (every player's avatar changes), with the line's time (Unix seconds)
+    AvatarSwitched { player: String, avatar: String, at: Option<u64> },
     /// `[Video Playback] Attempting to resolve URL '<url>'`, with the line's time (Unix seconds)
     Video { url: String, at: Option<u64> },
     /// A line the N4N0 world wrote for Orbiters - N4N0 (`[N4N0-Feedback] {…}`, contracts `Docs/world-feedback.md`), with
@@ -371,14 +371,14 @@ impl WorldState {
                 // Said for each instance joined: the local player is in this one now.
                 self.arrived = self.in_world && self.instance.is_some();
             }
-            LogEvent::PlayerJoined { name, user_id } => {
+            LogEvent::PlayerJoined { name, user_id, .. } => {
                 self.players.insert(player_key(name, user_id), name.clone());
             }
-            LogEvent::PlayerLeft { name, user_id } => {
+            LogEvent::PlayerLeft { name, user_id, .. } => {
                 self.players.remove(&player_key(name, user_id));
                 self.avatars.remove(name);
             }
-            LogEvent::AvatarSwitched { player, avatar } => {
+            LogEvent::AvatarSwitched { player, avatar, .. } => {
                 let (player, avatar) = self.who_switched(player, avatar);
                 if self.local_player.as_deref() == Some(player.as_str()) {
                     self.avatar_name = Some(avatar.clone());
@@ -601,18 +601,18 @@ fn parse_message(message: &str, stamp: &str) -> Option<LogEvent> {
     }
     if let Some(who) = rest.strip_prefix("OnPlayerJoined ") {
         let (name, user_id) = name_and_id(who);
-        return (!name.is_empty()).then_some(LogEvent::PlayerJoined { name, user_id });
+        return (!name.is_empty()).then(|| LogEvent::PlayerJoined { name, user_id, at: crate::visited::log_time(stamp) });
     }
     if let Some(who) = rest.strip_prefix("OnPlayerLeft ") {
         let (name, user_id) = name_and_id(who);
-        return (!name.is_empty()).then_some(LogEvent::PlayerLeft { name, user_id });
+        return (!name.is_empty()).then(|| LogEvent::PlayerLeft { name, user_id, at: crate::visited::log_time(stamp) });
     }
     if let Some(who) = rest.strip_prefix("Initialized PlayerAPI \"") {
         return who.strip_suffix("\" is local").map(|name| LogEvent::LocalPlayer { name: name.to_string() });
     }
     if let Some(switch) = rest.strip_prefix("Switching ") {
         let (player, avatar) = switch.split_once(" to avatar ")?;
-        return Some(LogEvent::AvatarSwitched { player: player.to_string(), avatar: avatar.to_string() });
+        return Some(LogEvent::AvatarSwitched { player: player.to_string(), avatar: avatar.to_string(), at: crate::visited::log_time(stamp) });
     }
     None
 }
@@ -1257,7 +1257,7 @@ mod tests {
         assert_eq!(parse_line(&line(&format!("[Behaviour] Joining {WORLD_A}:1\"/../x"))), None, "an instance with a quote");
         assert_eq!(
             event("[Behaviour] OnPlayerJoined Some One (usr_8784f94a-27ed)"),
-            LogEvent::PlayerJoined { name: "Some One (usr_8784f94a-27ed)".into(), user_id: String::new() },
+            LogEvent::PlayerJoined { name: "Some One (usr_8784f94a-27ed)".into(), user_id: String::new(), at: crate::visited::log_time("2026.10.18 20:23:20") },
             "a short id is part of the name"
         );
     }
@@ -1266,11 +1266,11 @@ mod tests {
     fn parses_people_avatars_and_videos() {
         assert_eq!(
             parse_line(&format!("2026.10.18 20:23:34 Debug      -  [Behaviour] OnPlayerJoined Some One (2) ({ME})")),
-            Some(LogEvent::PlayerJoined { name: "Some One (2)".into(), user_id: ME.into() })
+            Some(LogEvent::PlayerJoined { name: "Some One (2)".into(), user_id: ME.into(), at: crate::visited::log_time("2026.10.18 20:23:34") })
         );
         assert_eq!(
             parse_line("2026.10.18 20:34:02 Debug      -  [Behaviour] OnPlayerLeft Old Name"),
-            Some(LogEvent::PlayerLeft { name: "Old Name".into(), user_id: String::new() })
+            Some(LogEvent::PlayerLeft { name: "Old Name".into(), user_id: String::new(), at: crate::visited::log_time("2026.10.18 20:34:02") })
         );
         assert_eq!(parse_line(&line("[Behaviour] OnPlayerLeftRoom")), None);
         assert_eq!(
@@ -1280,7 +1280,7 @@ mod tests {
         assert_eq!(parse_line("2026.10.18 20:23:34 Debug      -  [Behaviour] Initialized PlayerAPI \"You\" is remote"), None);
         assert_eq!(
             parse_line("2026.10.18 20:23:33 Debug      -  [Behaviour] Switching Me Myself to avatar Orbit v4"),
-            Some(LogEvent::AvatarSwitched { player: "Me Myself".into(), avatar: "Orbit v4".into() })
+            Some(LogEvent::AvatarSwitched { player: "Me Myself".into(), avatar: "Orbit v4".into(), at: crate::visited::log_time("2026.10.18 20:23:33") })
         );
         let video = parse_line("2026.10.18 21:33:13 Debug      -  [Video Playback] Attempting to resolve URL 'https://www.youtube.com/watch?v=36YnV9STBqc'");
         match video {

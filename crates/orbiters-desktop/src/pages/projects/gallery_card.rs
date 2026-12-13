@@ -771,6 +771,10 @@ mod tests {
         assert!(matches!(super::super::dialogs::stage_of(h.state.flow.as_ref(), Instant::now()), super::super::dialogs::Stage::Failed), "the dialog too");
         assert!(h.state.pending_update.is_none() && h.state.pending_update_for.is_none());
         assert!(!h.state.update_elsewhere(&projects[1].path), "nothing holds the other projects now");
+        // The dialog closed, the card's Try again.
+        let ctx = h.ctx.clone();
+        h.state.close_modal(&ctx);
+        h.frames(40);
         h.press("card-update-0");
         assert_eq!(h.state.pending_update.as_ref().map(|u| (u.asset_id, u.to.as_str())), Some((30, "1.0.27")), "Try again: the same asset");
     }
@@ -778,10 +782,11 @@ mod tests {
     /// ST11: a done update does not hide another update the gallery offers for the same project.
     #[test]
     fn a_done_update_never_hides_another_offer() {
+        let offered = Harness::new("projects-card-updates");
         let mut h = Harness::new("projects-card-updated");
         let path = h.state.flow.as_ref().unwrap().project.path.clone();
+        let mut more = offered.state.gallery_of(&path).expect("offered in the other scene").updates[0].clone();
         let look = look_mut(&mut h.state, &path);
-        let mut more = look.updates[0].clone();
         more.carried.asset_id = 77;
         more.carried.name = "Toolkit extras".into(); // i18n: not shown (test data)
         look.updates.push(more);

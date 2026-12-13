@@ -659,7 +659,7 @@ impl PhotoshootSession {
     /// The arrangement differs from what was last kept. Not tied to the connection: edits survive a lost renderer and its
     /// reconnection (ST04).
     fn dirty(&self) -> bool {
-        self.has_arrangement
+        (self.has_arrangement || matches!(self.phase, WorkerPhase::Ready { .. }))
             && self.custom_image_path.is_none()
             && !(same_arrangement(&self.state, &self.saved_state) && same_sheet(&self.state, &self.saved_state))
     }

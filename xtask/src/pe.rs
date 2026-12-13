@@ -50,6 +50,19 @@ pub fn imports(path: &Path) -> anyhow::Result<Vec<String>> {
     Ok(names)
 }
 
+/// Whether the Windows program `bytes` carries an Authenticode signature: its certificate table (the fifth data directory)
+/// is not empty (review UP-14: the GitHub warning about an unsigned setup is said from the setup itself, not from a flag).
+pub fn signed(bytes: &[u8]) -> anyhow::Result<bool> {
+    let u16_at = |o: usize| bytes.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).context("not a whole PE file");
+    let u32_at = |o: usize| bytes.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).context("not a whole PE file");
+    anyhow::ensure!(bytes.get(..2) == Some(b"MZ".as_slice()), "not a Windows program");
+    let pe = u32_at(0x3c)? as usize;
+    anyhow::ensure!(bytes.get(pe..pe + 4) == Some(b"PE\0\0".as_slice()), "not a Windows program");
+    let optional = pe + 24;
+    let directories = optional + if u16_at(optional)? == 0x20b { 112 } else { 96 };
+    Ok(u32_at(directories + 4 * 8 + 4)? > 0)
+}
+
 /// Whether a DLL comes with Windows (10 and later) itself. Visual C++'s runtime does not, though a developer's
 /// computer has it in System32.
 pub fn from_windows(name: &str) -> bool {
@@ -89,6 +102,21 @@ mod tests {
         }
         let names = imports(&notepad).unwrap();
         assert!(names.iter().any(|n| n.eq_ignore_ascii_case("kernel32.dll") || n.to_ascii_lowercase().starts_with("api-ms-win-")), "{names:?}");
+    }
+
+    #[test]
+    fn a_certificate_table_is_what_says_signed() {
+        // MZ, the PE header at 0x40, a PE32+ optional header: the certificate table's size is at 0x40 + 24 + 112 + 36.
+        let mut program = vec![0u8; 0x200];
+        program[..2].copy_from_slice(b"MZ");
+        program[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        program[0x40..0x44].copy_from_slice(b"PE\0\0");
+        program[0x40 + 24..0x40 + 26].copy_from_slice(&0x20bu16.to_le_bytes());
+        assert!(!signed(&program).unwrap(), "no certificate table");
+        let size_at = 0x40 + 24 + 112 + 4 * 8 + 4;
+        program[size_at..size_at + 4].copy_from_slice(&1200u32.to_le_bytes());
+        assert!(signed(&program).unwrap(), "a certificate table");
+        assert!(signed(b"not a program").is_err());
     }
 
     #[test]

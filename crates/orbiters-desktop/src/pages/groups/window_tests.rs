@@ -1634,3 +1634,85 @@ fn the_list_of_groups_is_tried_again_for_what_passes() {
     assert_eq!(failure_text(Failure::TimedOut), "VRChat did not answer in time.");
     assert_ne!(failure_text(Failure::TimedOut), failure_text(Failure::SignedOut));
 }
+
+/// Astra 1214 SOC-02: Home pressed again (or "open my groups") while the first read of the list is on its way never leaves
+/// the list loading: the read on its way is still taken, nothing is asked twice meanwhile; and an answer that is dropped all
+/// the same (its generation gone) leaves "loading" for a new read at the next frame.
+#[test]
+fn home_pressed_again_while_the_list_is_read_never_leaves_it_loading() {
+    let service = service();
+    let world: Shown = Arc::new(Mutex::new(World::default()));
+    let gate = Arc::new((Mutex::new((false, false)), std::sync::Condvar::new()));
+    let routed = {
+        let (inner, gate) = (route(world.clone()), gate.clone());
+        Arc::new(move |r: &orbiters_core::vrchat_api::Sent| {
+            if r.method == "GET" && r.url.ends_with("/groups/permissions") {
+                let (lock, cv) = &*gate;
+                let mut g = lock.lock().unwrap();
+                g.0 = true;
+                cv.notify_all();
+                let _ = cv.wait_timeout_while(g, Duration::from_secs(30), |g| !g.1);
+            }
+            inner(r)
+        }) as Arc<dyn Fn(&orbiters_core::vrchat_api::Sent) -> orbiters_core::vrchat_api::Routed + Send + Sync>
+    };
+    let sent = service.ctl.test_vrchat_routed(routed);
+    let (client, _between) = linked_through(&service, Role::Window);
+    let mut w = Window::new(Arc::new(Remote(client)), service.ctl.view());
+    let lists = || sent.lock().unwrap().iter().filter(|s| s.url.ends_with("/groups/permissions")).count();
+    w.drawn(1, vec![], home_section);
+    assert!(matches!(w.state.discovery, Discovery::Loading));
+    {
+        let (lock, cv) = &*gate;
+        let (g, _) = cv.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(30), |g| !g.0).unwrap();
+        assert!(g.0, "the list's read reached VRChat");
+    }
+    // Home pressed again, as the sidebar does (`back_home`), and Home drawn on.
+    w.state.close();
+    w.drawn(3, vec![], home_section);
+    assert_eq!(lists(), 1, "the read on its way stays the one");
+    let (lock, cv) = &*gate;
+    lock.lock().unwrap().1 = true;
+    cv.notify_all();
+    assert!(w.until(|s| !matches!(s.discovery, Discovery::Loading)), "its answer is taken");
+    assert_eq!(lists(), 1);
+
+    // An answer dropped all the same (another generation): the next frame asks again, never "loading" for ever.
+    w.state.discovery = Discovery::Loading;
+    w.state.jobs.reset();
+    w.drawn(1, vec![], home_section);
+    assert!(w.state.jobs.running(&Kind::Discover), "asked again");
+    assert!(w.until(|s| !matches!(s.discovery, Discovery::Loading)));
+}
+
+/// Astra 1214 SOC-05: a read of the list that fails while cards from an earlier read show is said, tried again soon (not
+/// in five minutes), and another account starts its tries from zero.
+#[test]
+fn cached_groups_say_a_failed_read_and_try_again_soon() {
+    let service = service();
+    let world: Shown = Arc::new(Mutex::new(World::default()));
+    let _sent = service.ctl.test_vrchat_routed(route(world));
+    let (client, _between) = linked_through(&service, Role::Window);
+    let mut w = Window::new(Arc::new(Remote(client)), service.ctl.view());
+    assert!(w.state.scope.is_some(), "signed in");
+    w.state.discovery = Discovery::Ready(vec![GroupCard { id: G.into(), name: "Made-up Makers".into(), named: true, ..Default::default() }], 0.0);
+    let failed = Answer { generation: w.state.jobs.generation, kind: Kind::Discover, reply: Reply::Failed(Failure::Offline), image: None, source: None };
+    w.state.jobs.tx.send(failed).unwrap();
+    w.frame();
+    let (f, at) = w.state.stale.expect("the failure is kept beside the cards");
+    assert_eq!(f, Failure::Offline);
+    assert!(matches!(w.state.discovery, Discovery::Ready(ref c, _) if c.len() == 1), "the cards stay");
+    let after = retry_in(f, w.state.discover_tries).expect("tried again by itself");
+    assert!(after < READ_AGAIN, "soon, not at the next five-minute read");
+    assert!(at > 0.0);
+    // Another account: its tries start again.
+    w.state.discover_tries = DISCOVER_RETRIES;
+    let mut other = (*w.snap).clone();
+    if let Some(u) = other.vrchat_login.user.as_mut() {
+        u.id = "usr_00000000-0000-4000-8000-0000000000aa".into();
+    }
+    w.snap = Arc::new(other);
+    w.frame();
+    assert!(w.state.scope.as_ref().and_then(|s| s.vrchat_user().map(str::to_string)).is_some_and(|u| u.ends_with("0aa")), "the other account");
+    assert_eq!((w.state.discover_tries, w.state.stale.is_none()), (0, true));
+}

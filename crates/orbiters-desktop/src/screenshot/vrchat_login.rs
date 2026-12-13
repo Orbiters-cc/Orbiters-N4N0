@@ -138,6 +138,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 id: "avtr_00000000-0000-4000-8000-000000000001".into(),
                 step: Some(orbiters_core::vrchat_api::Step::Uploading),
                 outcome: None,
+                ..Default::default()
             }),
             ..Default::default()
         };

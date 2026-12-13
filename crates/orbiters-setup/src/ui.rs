@@ -1,5 +1,6 @@
-//! The setup's window, in the app's look (its theme, fonts, glow background, logo and widgets): the brand on the
-//! left, the step on the right, entering as the app's pages do. It runs a task of [`crate::install`] on a thread and
+//! The setup's window, in Orbiters - N4N0's own look (`orbiters_ui::own_look`: the colours, font and moving background a new
+//! install of the app shows, from the same sources) with the app's widgets: the N4N0 mark on the left, the step on the right,
+//! entering as the app's pages do. It runs a task of [`crate::install`] on a thread and
 //! shows its progress; the window cannot be closed while one runs.
 
 use crate::install::{self, Options, Progress};
@@ -11,7 +12,8 @@ use orbiters_ui::glow::{self, Mood};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_i18n::tr;
 use orbiters_ui::widgets::{self, Button, Size, Variant};
-use orbiters_ui::{format, icons, logo, paint};
+use orbiters_ui::background::{self, Backdrop, Motion, Stage};
+use orbiters_ui::{format, icons, n4n0_logo, own_look, paint};
 use orbiters_update::{payload::Index, InstallRecord, DISPLAY_NAME, RECORD_FILE};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -84,6 +86,24 @@ enum Job {
     Uninstall(Option<PathBuf>, Choices),
 }
 
+/// The window's GPU setup: on the system's own graphics interface only (DirectX 12 on Windows, Metal on a Mac), as the
+/// app's window. The library's default also loads every Vulkan driver installed, and a faulty one (an old Intel
+/// `igvk64.dll`) crashes the setup the moment it opens, on a computer whose DirectX works. `from_env` is `WGPU_BACKEND`
+/// when set: it wins, for a test or a diagnosis.
+fn gpu_setup(from_env: Option<eframe::wgpu::Backends>) -> eframe::egui_wgpu::WgpuSetupCreateNew {
+    use eframe::wgpu::Backends;
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
+    setup.instance_descriptor.backends = from_env.unwrap_or(if cfg!(windows) {
+        Backends::DX12
+    } else if cfg!(target_os = "macos") {
+        Backends::METAL
+    } else {
+        Backends::VULKAN | Backends::GL
+    });
+    setup
+}
+
 /// Opens the window; its exit code once closed (0 when the task succeeded). An error when it cannot open at all.
 pub fn run(args: Args, payload: Option<&'static [u8]>) -> anyhow::Result<i32> {
     let title = match args.mode {
@@ -105,11 +125,7 @@ pub fn run(args: Args, payload: Option<&'static [u8]>) -> anyhow::Result<i32> {
         // The least power-hungry GPU, the processor's integrated one where there is one, as the app's window: an update
         // may install while VRChat plays on the graphics card.
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-            wgpu_setup: eframe::egui_wgpu::WgpuSetupCreateNew {
-                power_preference: eframe::wgpu::PowerPreference::LowPower,
-                ..eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle()
-            }
-            .into(),
+            wgpu_setup: gpu_setup(eframe::wgpu::Backends::from_env()).into(),
             ..Default::default()
         },
         centered: true,
@@ -174,12 +190,20 @@ struct Setup {
     /// When an update finished (the app starts again a moment later).
     finished_at: Option<f64>,
     code: Arc<AtomicI32>,
+    /// The app's own background behind the window ([`own_look::backdrop`]), its veil, and how it moves ([`Stage`]: the app's rules).
+    backdrop: Backdrop,
+    veil: f32,
+    stage: Stage,
+    /// VRChat or SteamVR runs (the background then stands still, as the app's does), as last looked at.
+    playing: bool,
+    playing_at: f64,
 }
 
 impl Setup {
     fn new(cc: &eframe::CreationContext<'_>, args: Args, payload: Option<&'static [u8]>, code: Arc<AtomicI32>) -> Self {
         // Nobody is signed in here: the language the app saved, else this computer's.
         crate::speak();
+        own_look::take();
         orbiters_ui::install(&cc.egui_ctx);
         if let Some(rs) = &cc.wgpu_render_state {
             orbiters_ui::install_wgpu(&rs.device, rs.target_format, 1, &mut rs.renderer.write().callback_resources);
@@ -238,6 +262,11 @@ impl Setup {
             notes: Vec::new(),
             finished_at: None,
             code,
+            backdrop: own_look::backdrop(),
+            veil: own_look::under().0,
+            stage: Stage::default(),
+            playing: false,
+            playing_at: f64::NEG_INFINITY,
         };
         match setup.args.mode {
             Mode::Update => setup.start(Job::Update(setup.dir.clone())),
@@ -422,7 +451,7 @@ impl Setup {
         }
     }
 
-    /// The mark drawing itself in, the name, the version: as the app's splash.
+    /// The N4N0 mark coming in with its signal echoes, who makes it, the version: as the app's splash.
     fn brand(&mut self, ui: &mut Ui, rect: Rect, started: f64, now: f64) {
         let ctx = ui.ctx().clone();
         let resp = ui.interact(rect, Id::unique("setup-brand"), Sense::click_and_drag());
@@ -430,28 +459,30 @@ impl Setup {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         let center = pos2(rect.center().x, rect.top() + rect.height() * 0.40);
-        let logo_rect = Rect::from_center_size(center, logo::size_for_width(128.0));
-        let hovered = ui.rect_contains_pointer(logo_rect.expand(12.0));
+        // Rasterised at its resting size and scaled as it grows (the app's splash): one set of textures, not one per frame's size.
+        let rest = Rect::from_center_size(center, n4n0_logo::size_for_width(128.0));
+        let hovered = ui.rect_contains_pointer(rest.expand(12.0));
         if hovered && !self.logo_hovered {
             self.glitch = Some((now, 0.8));
         }
         self.logo_hovered = hovered;
         let glitch = *self.glitch.get_or_insert((started + 0.3, 1.2));
         let k = ((now - started) / 0.35).clamp(0.0, 1.0) as f32;
+        let grow = anim::spring_from(&ctx, Id::unique("setup-mark-scale"), [0.82], [1.0], Spring { stiffness: 180.0, damping: 18.0, mass: 1.0 })[0];
         let mut lp = ui.painter().clone();
         lp.multiply_opacity(k);
-        logo::paint(&lp, logo_rect, logo::Look { intro_start: Some(started), glitch: Some(glitch) });
+        n4n0_logo::paint_zoomed(&lp, rest, grow, Some(glitch));
         if now - started < 2.0 {
             ctx.request_repaint();
         }
 
+        // The mark spells N4N0: under it, only who makes it (the app's splash).
         let t = anim::ease::segment((now - started) as f32, 0.75, 0.6, anim::ease::out_expo);
         let mut p = ui.painter().clone();
         p.multiply_opacity(t);
-        let y = logo_rect.bottom() + 28.0 + 12.0 * (1.0 - t);
-        widgets::text(&p, pos2(rect.center().x, y + 12.0), Align2::CENTER_CENTER, &Txt::new("Orbiters", 26.0).weight(weight::SEMIBOLD).tracking(-0.01));
-        let galley = p.layout_job(Txt::new("N4N0", 12.5).weight(weight::MEDIUM).tracking(0.32).color(theme::fg_3()).job(f32::INFINITY));
-        p.galley(pos2(rect.center().x - galley.size().x * 0.5 + 0.16 * 12.5, y + 38.0 - galley.size().y * 0.5), galley, theme::fg());
+        let y = rest.bottom() + 24.0 + 14.0 * (1.0 - t);
+        let galley = p.layout_job(Txt::new("ORBITERS", 13.0).weight(weight::MEDIUM).tracking(0.32).color(theme::fg_3()).job(f32::INFINITY));
+        p.galley(pos2(rect.center().x - galley.size().x * 0.5 + 0.16 * 13.0, y + 6.0 - galley.size().y * 0.5), galley, theme::fg());
 
         let version = Txt::new(tr!("Version {version}", version = self.version()), 11.5).weight(weight::MEDIUM).color(theme::fg_3());
         let size = widgets::text_size(ui, &version);
@@ -482,10 +513,10 @@ impl Setup {
         let (title, verb, note, warn) = self.action();
         let (visit, since) = (self.visit, self.page_since);
         let sub = note.unwrap_or_else(|| tr("N4N0 and its menu for VRChat: fast walk, YouTube, calls, 3D pictures, music and the light.").into());
-        block(ui, visit, since, 0, r, |ui| heading(ui, title, Some(&sub), if warn { theme::WARN } else { theme::fg_3() }));
+        let head = block(ui, visit, since, 0, r, |ui| heading(ui, title, Some(&sub), if warn { theme::WARN } else { theme::fg_3() }));
 
         let locked = self.existing.is_some();
-        let dir_text = short_path(&self.dir.display().to_string(), 64);
+        let dir_full = self.dir.display().to_string();
         let mut change = false;
         let (desktop, autostart, steamvr) = (&mut self.desktop_shortcut, &mut self.start_with_windows, &mut self.start_with_steamvr);
         if let Some(answer) = self.channel_default.as_ref().map(|rx| rx.try_recv()) {
@@ -501,9 +532,12 @@ impl Setup {
             }
         }
         let (channel, touched) = (&mut self.channel, &mut self.channel_touched);
-        let card_area = Rect::from_min_max(pos2(r.left(), r.top() + 92.0), r.max);
+        let card_area = Rect::from_min_max(pos2(r.left(), under(r, 92.0, head)), r.max);
+        let mut card_bottom = card_area.top();
         block(ui, visit, since, 1, card_area, |ui| {
             card(ui, |ui| {
+                // On one line: a folder that wrapped pushed the card into the note under it.
+                let dir_text = fit_path(ui, &dir_full, ui.available_width() - 104.0 - 24.0);
                 widgets::field(ui, tr("Install location"), Some(&dir_text), 104.0, |ui| {
                     let button = Button::new(tr("Change")).icon(icons::FOLDER).size(Size::Sm).enabled(!locked);
                     let button = if locked { button.hint(tr("An install is updated where it is: uninstall it to move it.")) } else { button };
@@ -533,6 +567,8 @@ impl Setup {
                     *touched |= widgets::segmented(ui, "update-channel", channel, &options, true);
                 });
             });
+            // Where the card ends at rest (the block slides in as it enters).
+            card_bottom = ui.min_rect().bottom() - (ui.max_rect().top() - card_area.top());
         });
         if change && self.picker.is_none() {
             self.pick_folder(ui.ctx());
@@ -540,7 +576,8 @@ impl Setup {
 
         let by_installing = tr("By installing, you accept the licence.");
         let needs = self.index.as_ref().map(|i| tr!("Needs {size} of space.", size = format::bytes(i.total() as f64))).unwrap_or_default();
-        let note_rect = Rect::from_min_max(pos2(r.left(), r.bottom() - 74.0), pos2(r.right(), r.bottom() - 52.0));
+        // Under the card, above the buttons: a note on two lines (Japanese) stays clear of both.
+        let note_rect = Rect::from_min_max(pos2(r.left(), card_bottom + 12.0), pos2(r.right(), r.bottom() - 48.0));
         block(ui, visit, since, 2, note_rect, |ui| {
             paragraph(ui, &if needs.is_empty() { by_installing.to_string() } else { format!("{needs} {by_installing}") }, 12.0, theme::fg_4());
         });
@@ -578,8 +615,8 @@ impl Setup {
 
     fn licence(&mut self, ui: &mut Ui, r: Rect, now: f64) {
         let (visit, since) = (self.visit, self.page_since);
-        block(ui, visit, since, 0, r, |ui| heading(ui, tr("Licence"), Some(tr("Free to use, under these terms.")), theme::fg_3()));
-        let body = Rect::from_min_max(pos2(r.left(), r.top() + 84.0), pos2(r.right(), r.bottom() - 60.0));
+        let head = block(ui, visit, since, 0, r, |ui| heading(ui, tr("Licence"), Some(tr("Free to use, under these terms.")), theme::fg_3()));
+        let body = Rect::from_min_max(pos2(r.left(), under(r, 84.0, head)), pos2(r.right(), r.bottom() - 60.0));
         block(ui, visit, since, 1, body, |ui| {
             egui::ScrollArea::vertical().id_salt("licence").auto_shrink([false, false]).max_height(body.height()).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -615,8 +652,9 @@ impl Setup {
             ),
             _ => (tr("Installing Orbiters - N4N0").into(), tr!("Version {version}, in {folder}.", version = self.version(), folder = self.dir.display())),
         };
-        block(ui, visit, since, 0, r, |ui| heading(ui, &title, Some(&sub), theme::fg_3()));
-        let area = Rect::from_min_max(pos2(r.left(), r.top() + 104.0), r.max);
+        let head = block(ui, visit, since, 0, r, |ui| heading(ui, &title, Some(&sub), theme::fg_3()));
+        let area = Rect::from_min_max(pos2(r.left(), under(r, 104.0, head)), r.max);
+        let below = area.top() + 72.0;
         block(ui, visit, since, 1, area, |ui| {
             let w = ui.available_width();
             let (row, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
@@ -634,7 +672,7 @@ impl Setup {
             bar(ui, Id::unique(("setup-bar", visit)), status.fraction);
         });
         if status.stuck {
-            let area = Rect::from_min_max(pos2(r.left(), r.top() + 176.0), r.max);
+            let area = Rect::from_min_max(pos2(r.left(), below), r.max);
             let can_cancel = !matches!(self.job, Some(Job::Update(_)));
             let mut force = false;
             let mut cancel = false;
@@ -674,7 +712,7 @@ impl Setup {
         // SteamVR or VRChat runs: the uninstall waits for them to close, never pulling a driver or an overlay out of a live
         // session; the person may go on at once.
         if !status.waiting.is_empty() && !status.stuck {
-            let area = Rect::from_min_max(pos2(r.left(), r.top() + 176.0), r.max);
+            let area = Rect::from_min_max(pos2(r.left(), below), r.max);
             let title = match status.waiting.as_slice() {
                 [one] => tr!("Waiting for {name} to close", name = one),
                 _ => tr("Waiting for SteamVR and VRChat to close").to_string(),
@@ -740,12 +778,12 @@ impl Setup {
         };
         block(ui, visit, since, 0, r, |ui| badge(ui, icons::CHECK, theme::accent()));
         let text = Rect::from_min_max(pos2(r.left(), r.top() + 84.0), r.max);
-        block(ui, visit, since, 1, text, |ui| heading(ui, &title, Some(&sub), theme::fg_3()));
+        let head = block(ui, visit, since, 1, text, |ui| heading(ui, &title, Some(&sub), theme::fg_3()));
         if updating && self.args.relaunch {
             return;
         }
         let launch = &mut self.launch;
-        let card_area = Rect::from_min_max(pos2(r.left(), r.top() + 168.0), r.max);
+        let card_area = Rect::from_min_max(pos2(r.left(), under(r, 168.0, head)), r.max);
         block(ui, visit, since, 2, card_area, |ui| {
             card(ui, |ui| {
                 widgets::field(ui, tr("Open Orbiters - N4N0 now"), None, 48.0, |ui| {
@@ -856,8 +894,8 @@ impl Setup {
             None => tr("It is not installed any more, and some of it is still on this Windows account.").to_string(),
         };
         let title = if self.leftovers_only { tr("Remove what is left of Orbiters - N4N0?") } else { tr("Uninstall Orbiters - N4N0?") };
-        block(ui, visit, since, 0, r, |ui| heading(ui, title, Some(&sub), theme::fg_3()));
-        let body = Rect::from_min_max(pos2(r.left(), r.top() + 84.0), pos2(r.right(), r.bottom() - 56.0));
+        let head = block(ui, visit, since, 0, r, |ui| heading(ui, title, Some(&sub), theme::fg_3()));
+        let body = Rect::from_min_max(pos2(r.left(), under(r, 84.0, head)), pos2(r.right(), r.bottom() - 56.0));
         let measured = self.measured.clone();
         let size = |part: Part| match &measured {
             Some(m) => format::bytes(m.size(part) as f64),
@@ -991,7 +1029,7 @@ impl Setup {
         } else {
             (tr("Orbiters - N4N0 is uninstalled, with a few things left"), tr("They were in use. Run the uninstall again once nothing uses them, from Windows' installed apps or by starting it again."))
         };
-        block(ui, visit, since, 0, r, |ui| {
+        let head = block(ui, visit, since, 0, r, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let (row, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
@@ -1002,7 +1040,7 @@ impl Setup {
             ui.add_space(10.0);
             heading(ui, title, Some(sub), theme::fg_3());
         });
-        let body = Rect::from_min_max(pos2(r.left(), r.top() + 136.0), pos2(r.right(), r.bottom() - 56.0));
+        let body = Rect::from_min_max(pos2(r.left(), under(r, 136.0, head)), pos2(r.right(), r.bottom() - 56.0));
         let mut open = None;
         block(ui, visit, since, 1, body, |ui| {
             egui::ScrollArea::vertical().id_salt("uninstall-summary").auto_shrink([false, false]).max_height(body.height()).show(ui, |ui| {
@@ -1164,7 +1202,14 @@ impl Setup {
         self.poll(&ctx, now);
 
         let full = ui.max_rect();
-        glow::paint(ui.painter(), full, if self.page == Page::Working { Mood::Importing } else { Mood::Idle });
+        // As the app's window: its glow until the background lies whole over it, then the page's ink under the background.
+        if self.stage.covers(self.backdrop.scene) {
+            ui.painter().rect_filled(full, 0.0, theme::ink_950());
+        } else {
+            glow::paint(ui.painter(), full, if self.page == Page::Working { Mood::Importing } else { Mood::Idle });
+        }
+        let motion = self.motion(&ctx, now);
+        self.stage.paint(ui.painter(), full, self.backdrop, self.veil, motion);
         self.brand(ui, Rect::from_min_max(pos2(full.left(), full.top() + TITLE_H), pos2(full.left() + BRAND_W, full.bottom())), started, now);
         let right = Rect::from_min_max(pos2(full.left() + BRAND_W + 36.0, full.top() + TITLE_H + 24.0), pos2(full.right() - 36.0, full.bottom() - 28.0));
         match self.page {
@@ -1184,13 +1229,36 @@ impl Setup {
     }
 }
 
-/// A part of the page that enters after the ones before it (`index`), laid out top-down in `rect`.
-fn block(ui: &mut Ui, visit: u64, since: f64, index: usize, rect: Rect, add: impl FnOnce(&mut Ui)) {
+impl Setup {
+    /// Whether the background may move now, by the app's rules ([`Motion`]) and its default switches ([`own_look`]): only while
+    /// the window is in front and used, never while VRChat or SteamVR runs, and never when Windows asks for less motion.
+    fn motion(&mut self, ctx: &egui::Context, now: f64) -> Motion {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false) && !i.viewport().occluded.unwrap_or(false));
+        let resting = anim::is_resting(ctx);
+        let reduced = background::system_reduces_motion();
+        // The list of processes, every two seconds, and only while the background could move.
+        if focused && !resting && !reduced && now - self.playing_at >= 2.0 {
+            self.playing_at = now;
+            self.playing = !crate::system::others_running().is_empty();
+        }
+        Motion { animate: own_look::ANIMATE, while_playing: own_look::ANIMATE_WHILE_PLAYING, reduced, focused, playing: self.playing, resting }
+    }
+}
+
+/// A part of the page that enters after the ones before it (`index`), laid out top-down in `rect`. Where it ends once it has
+/// entered: what comes under a heading starts there, whatever lines the heading takes in a language and a font.
+fn block(ui: &mut Ui, visit: u64, since: f64, index: usize, rect: Rect, add: impl FnOnce(&mut Ui)) -> f32 {
     let (alpha, dy) = widgets::entrance(ui, Id::unique(("setup-enter", visit, index)), since, index);
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect.translate(vec2(0.0, dy))).layout(Layout::top_down(Align::Min)).id_salt(("setup-block", index)));
     child.multiply_opacity(alpha);
     child.spacing_mut().item_spacing = vec2(0.0, 0.0);
     add(&mut child);
+    child.min_rect().bottom() - dy
+}
+
+/// The top of what comes under a heading ending at `head`: `least` from the page's top, or lower when the heading takes more lines.
+fn under(r: Rect, least: f32, head: f32) -> f32 {
+    (r.top() + least).max(head + 14.0)
 }
 
 /// The buttons along the bottom of the page: `add` places them in the row it gets.
@@ -1305,6 +1373,20 @@ fn paragraph_styled(ui: &mut Ui, txt: Txt) {
 
 /// A folder short enough for two lines: its drive and first folders, an ellipsis, and its last two folders (where
 /// it is, and its own name).
+/// [`short_path`] as long as it fits on one line `width` wide in a field's description.
+fn fit_path(ui: &Ui, path: &str, width: f32) -> String {
+    let fits = |text: &str| ui.painter().layout_job(Txt::new(text, 12.0).color(theme::fg_3()).job(f32::INFINITY)).size().x <= width;
+    shortenings(path).find(|t| fits(t)).unwrap_or_else(|| short_path(path, 16))
+}
+
+/// `path` as it is, then shorter and shorter: whole folders left out in the middle first (its start and the install's own
+/// folder stay), then letters ([`short_path`]).
+fn shortenings(path: &str) -> impl Iterator<Item = String> + '_ {
+    let parts: Vec<&str> = path.split('\\').collect();
+    let by_folders: Vec<String> = (1..parts.len().saturating_sub(3)).rev().map(|k| format!("{}\\…\\{}", parts[..3].join("\\"), parts[parts.len() - k..].join("\\"))).collect();
+    std::iter::once(path.to_string()).chain(by_folders).chain((16..=64).rev().map(move |max| short_path(path, max)))
+}
+
 fn short_path(path: &str, max: usize) -> String {
     if path.chars().count() <= max {
         return path.to_string();
@@ -1501,11 +1583,14 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
         })),
     ];
     let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false, channel: None };
+    own_look::take();
     for (name, prepare) in shots {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let mut setup = Setup::build(args.clone(), payload, Arc::new(AtomicI32::new(1)));
         setup.existing = None;
+        // Nothing of this computer: its running games would stop the background.
+        setup.playing_at = f64::INFINITY;
         prepare(&mut setup);
         let frames = 160;
         let mut image = None;
@@ -1593,6 +1678,19 @@ fn example_summary(left: bool) -> Summary {
 mod tests {
     use super::*;
 
+    /// GitHub issue 1: the setup crashed as it opened inside Intel's Vulkan driver. Its window loads no Vulkan driver on
+    /// Windows unless `WGPU_BACKEND` asks for one, and still prefers the integrated GPU.
+    #[test]
+    fn the_window_loads_no_vulkan_driver_on_windows() {
+        use eframe::wgpu::Backends;
+        let setup = gpu_setup(None);
+        if cfg!(windows) {
+            assert_eq!(setup.instance_descriptor.backends, Backends::DX12);
+        }
+        assert_eq!(setup.power_preference, eframe::wgpu::PowerPreference::LowPower);
+        assert_eq!(gpu_setup(Some(Backends::VULKAN)).instance_descriptor.backends, Backends::VULKAN);
+    }
+
     #[test]
     fn long_folders_are_shortened_in_the_middle() {
         let default = r"C:\Users\Enzo\AppData\Local\Programs\Orbiters - N4N0";
@@ -1603,6 +1701,16 @@ mod tests {
         let short = short_path(&long_name, 64);
         assert_eq!(short.chars().count(), 63);
         assert!(short.starts_with(r"D:\x") && short.contains('…'));
+    }
+
+    #[test]
+    fn a_folder_is_shortened_by_whole_folders_before_letters() {
+        let default = r"C:\Users\Enzo\AppData\Local\Programs\Orbiters - N4N0";
+        let mut all = shortenings(default);
+        assert_eq!(all.next().as_deref(), Some(default));
+        let next: Vec<String> = all.take(3).collect();
+        assert_eq!(next, [r"C:\Users\Enzo\…\Local\Programs\Orbiters - N4N0", r"C:\Users\Enzo\…\Programs\Orbiters - N4N0", r"C:\Users\Enzo\…\Orbiters - N4N0"]);
+        assert_eq!(shortenings(r"D:\Orbiters").nth(1), Some(r"D:\Orbiters".to_string()), "nothing to leave out: letters next");
     }
 
     #[test]

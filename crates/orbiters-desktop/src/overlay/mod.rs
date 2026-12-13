@@ -1371,7 +1371,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 meter.presented(Instant::now(), paint_took);
             }
             let (passes, drawn) = orbit.take_drawn();
-            meter.drawn(passes, drawn, !turn.menus_up.is_empty());
+            // Up: an overlay of ours SteamVR shows, not VRChat's menu (which `menus_up` has for the captures' sake).
+            meter.drawn(passes, drawn, orbit.ours_up());
             if turn.clicked {
                 sounds.click();
             }

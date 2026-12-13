@@ -22,7 +22,7 @@ pub const MOST_RESIDUAL: f32 = 0.01;
 /// space) when it was drawn; `width` meters wide. Its pose in the room, if it is there and reads as a rigid card.
 pub fn look(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, tag: u8, width: f32) -> Option<(Matrix34, f32)> {
     let ds = if whole[0] >= 2400.0 { 8 } else { 4 };
-    let found = quad5::find(picture, ds, 4).into_iter().find(|f| f.id == tag)?;
+    let found = quad5::find_near_or_far(picture, ds, 4).into_iter().find(|f| f.id == tag)?;
     let tangents = found.corners().map(|[x, y]| mirror.tangent(x / whole[0], y / whole[1]));
     let pose = screen_pose::pose(tangents, width)?;
     (pose.residual <= MOST_RESIDUAL).then(|| (screen_pose::then(eye, &pose.local), pose.residual))

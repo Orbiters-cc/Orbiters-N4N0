@@ -36,5 +36,16 @@
   "On your avatar's screen. {count} people watch through Orbiters.": "En la pantalla de tu avatar. {count} personas lo ven a través de Orbiters.",
   "On your avatar's screen. Connecting to Orbiters…": "En la pantalla de tu avatar. Conectando con Orbiters…",
   "Closed.": "Cerrado.",
-  "Playing on your avatar's screen.": "Reproduciendo en la pantalla de tu avatar."
+  "Playing on your avatar's screen.": "Reproduciendo en la pantalla de tu avatar.",
+  "The world's video": "El vídeo del mundo",
+  "Live": "En vivo",
+  "Pause": "Pausar",
+  "Play": "Reproducir",
+  "Stop": "Detener",
+  "Sound off": "Silenciar",
+  "Show the world's video": "Mostrar el vídeo del mundo",
+  "Play your video again": "Reproducir tu vídeo de nuevo",
+  "Smaller": "Más pequeño",
+  "Larger": "Más grande",
+  "Close": "Cerrar"
 }

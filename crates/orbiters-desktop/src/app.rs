@@ -1487,6 +1487,11 @@ impl eframe::App for App {
         if self.ctl.take_show() {
             bring_to_front(ctx);
         }
+        // The hand player says what it plays whatever page shows (batch 1214).
+        {
+            let snap = self.ctl.view();
+            self.home.report_player(ctx, &snap, &self.ctl);
+        }
         // Asked from the menus around VRChat: My Avatar, to add the capture kit, is on Projects.
         if let Some(page) = self.ctl.take_show_page() {
             if page == "chat" {

@@ -498,6 +498,8 @@ pub struct Actions {
     pane_blocked: [bool; 2],
     /// The held translation screen's (batch 1205): the triggers and grips it takes from VRChat, by the panels' own rules.
     screen_blocked: [bool; 2],
+    /// The hands whose trigger the hand player's controls take from VRChat (batch 1214), said anew every turn.
+    player_blocked: [bool; 2],
     screen_grips: [bool; 2],
     input_snapshot: std::cell::Cell<Option<std::time::Instant>>,
     blocked_since: std::cell::Cell<[Option<std::time::Instant>; 2]>,
@@ -652,7 +654,7 @@ impl Actions {
                 grip: Some(grip),
                 blocked: [false; 2],
                 pane_blocked: [false; 2],
-                screen_blocked: [false; 2],
+                screen_blocked: [false; 2], player_blocked: [false; 2],
                 screen_grips: [false; 2],
                 input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(),
                 small_view: Some(small_view),
@@ -667,7 +669,7 @@ impl Actions {
             },
             Err(e) => {
                 log_warn!("SteamVR actions unavailable: {e}", e = e);
-                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
+                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], player_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
             }
         }
     }
@@ -677,7 +679,7 @@ impl Actions {
     #[cfg(test)]
     pub(crate) fn unavailable_for_tests() -> Self {
         let e = Unavailable::Said { step: "a live test of the panels", cause: String::new(), words: "a live test of the panels".into() }; // i18n: not shown (a test's)
-        Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
+        Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], player_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
     }
 
     /// Two taps are being timed ([`Taps::timing`]).
@@ -699,7 +701,7 @@ impl Actions {
         let mut active = [ActiveSet::default(); MOST_SETS];
         let mut count = 0;
         let own = self.sets.iter().map(|&set| ActiveSet { set, ..Default::default() });
-        let taken: [bool; 2] = std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h]);
+        let taken: [bool; 2] = std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h] || self.player_blocked[h]);
         let grips_taken: [bool; 2] = std::array::from_fn(|h| self.grips_taken[h] || self.screen_grips[h]);
         let blocking = self.orbit.into_iter().flat_map(|orbit| blocked_sets(orbit.block, orbit.hands, taken));
         let sticks = self.orbit.zip(self.small_view).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, self.sticks_taken));
@@ -761,6 +763,11 @@ impl Actions {
     pub fn set_screen_block(&mut self, triggers: [bool; 2], grips: [bool; 2]) {
         self.screen_blocked = triggers;
         self.screen_grips = if self.hold.is_some() { grips } else { [false; 2] };
+    }
+
+    /// Which hands' triggers the hand player's controls take from VRChat from the next read on (batch 1214): a laser on them.
+    pub fn set_player_block(&mut self, blocked: [bool; 2]) {
+        self.player_blocked = blocked;
     }
 
     /// The hands whose trigger was taken from VRChat at the last read, whoever took it: a read of the trigger now goes through those

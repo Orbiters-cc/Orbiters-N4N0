@@ -174,7 +174,7 @@ pub fn local_ms() -> i64 {
 }
 
 fn bearer(token: &str) -> String {
-    format!("Bearer {token}")
+    format!("Bearer {token}") // i18n: not shown (a header value)
 }
 
 /// Creates the member's broadcast in `instance` (the member's previous one ends).
@@ -307,7 +307,7 @@ fn owner_loop(url: &str, token: &str, ua: &str, rx: &mpsc::Receiver<ToOwner>, no
         }
     };
     while !stop.load(Ordering::Acquire) {
-        let Ok(mut c) = orbiters_core::pipeline::open_url(url, ua, &[("Authorization", &auth)], Duration::from_millis(100)) else {
+        let Ok(mut c) = orbiters_core::pipeline::open_url(url, ua, &[("Authorization", &auth)], Duration::from_millis(100)) else { // i18n: not shown (a header name)
             // Not reachable now: again in a moment, for the grace the service gives.
             let since = *dropped_at.get_or_insert_with(Instant::now);
             if since.elapsed() > OWNER_GRACE {
@@ -406,7 +406,7 @@ fn owner_loop(url: &str, token: &str, ua: &str, rx: &mpsc::Receiver<ToOwner>, no
         match closed {
             // Unknown or ended (a restart of the service), replaced by another socket of this owner, not the owner: gone.
             Some(4404 | 4409 | 4403 | 4401) => {
-                set(&|n| n.gone = Some(format!("closed {}", closed.unwrap_or_default())));
+                set(&|n| n.gone = Some(format!("closed {}", closed.unwrap_or_default()))); // i18n: not shown (diagnostics)
                 return;
             }
             _ => {

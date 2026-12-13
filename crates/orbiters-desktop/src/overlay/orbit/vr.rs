@@ -1470,6 +1470,7 @@ mod camera_pick;
 use camera_pick::camera_aim;
 mod chip_squeeze;
 mod flight_path;
+mod hand_controls;
 mod hand_screen;
 use flight_path::PicturePath;
 
@@ -4269,6 +4270,8 @@ pub struct OrbitVr {
     camera_history_devices: [Option<u32>; 2],
     /// The hand player in the headset (batch 1214).
     hand: hand_screen::HandScreen,
+    /// The hand player was open at the last turn (one more turn after it closes puts its lasers and its trigger block away).
+    hand_beams: bool,
     camera_lab_stall: Option<[u32; 2]>,
     /// SteamVR's head and hands as it said them, unpredicted, at the last history check, and when.
     camera_history_said: Option<(Instant, [Option<Matrix34>; 3])>,
@@ -4465,6 +4468,7 @@ impl OrbitVr {
             camera_history_turns: 0,
             camera_history_devices: [None; 2],
             hand: hand_screen::HandScreen::new(),
+            hand_beams: false,
             camera_lab_stall: None,
             camera_history_said: None,
             camera_worn_marks_said: None,
@@ -4715,10 +4719,17 @@ impl OrbitVr {
             self.panels.hand_close_asked = false;
             self.hand.close(cx.overlay, cx.backend);
         }
-        if self.hand.playing() {
-            let left = cx.steamvr.controller_index(ControllerRole::LeftHand);
+        if self.hand.open() || self.hand_beams {
             let key = self.key.clone();
-            self.hand.turn(&mut cx, &key, left);
+            let menus_up = self.last_shown;
+            let beams = self.hand.turn(&mut cx, &key, menus_up);
+            // Orbiters' menus up, the lasers are theirs.
+            if !menus_up {
+                for hand in 0..2 {
+                    self.lasers.update(cx.overlay, cx.presenter, hand, beams[hand]);
+                }
+            }
+            self.hand_beams = self.hand.open();
         }
         let dt = now.duration_since(self.last_turn).as_secs_f32();
         self.last_turn = now;

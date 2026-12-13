@@ -211,6 +211,26 @@ impl State {
         self.launcher.choose_from_n4n0(super::launcher::previous::Visit { world_id, instance, name, at: 0 }, new);
     }
 
+    /// What the hand player plays, said to N4N0 every frame of the window whatever page shows (on an avatar whose N4N0 has
+    /// the hand player: its screen opens, the people around follow). The window keeps drawing about once a second while
+    /// it plays, so a pause or a seek is said within that even with no page showing the player.
+    pub fn report_player(&mut self, ctx: &egui::Context, snap: &crate::state::Snapshot, ctl: &crate::backend::Ctl) {
+        if let Some((session, _)) = self.player.as_deref_mut() {
+            session.poll();
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if !snap.n4n0.player {
+            return;
+        }
+        let orders = match self.player.as_deref() {
+            Some((session, _)) => self.said.orders(&session.video_id, &session.title, &session.state(), std::time::Instant::now()),
+            None => self.said.close().into_iter().collect(),
+        };
+        for order in orders {
+            ctl.n4n0(N4n0Command::Player { order });
+        }
+    }
+
     /// Plays a YouTube video on the hand player (asked from the menus around VRChat, batch 1214): Home shows it at its top,
     /// as YouTube's and the music's pages do, until it is closed.
     pub fn play_on_hand_player(&mut self, ctx: &egui::Context, video_id: &str, title: &str) {
@@ -331,7 +351,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _ } = state;
     let host = wired(&ctx, cx, host, launcher, *holder);
     // The music card names what plays, and the music page shows it: read while one of them shows. The watch keeps
     // the readings coming between frames, and asks for one when what the page shows of them changed.
@@ -517,16 +537,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             }
             Act::ClosePlayer => *player = None,
             Act::Avatars => *avatars_open = true,
-        }
-    }
-    // What plays is said to N4N0, on an avatar whose N4N0 has the hand player: its screen opens, the people around follow.
-    if cx.snap.n4n0.player {
-        let orders = match player.as_deref() {
-            Some((session, _)) => said.orders(&session.video_id, &session.title, &session.state(), std::time::Instant::now()),
-            None => said.close().into_iter().collect(),
-        };
-        for order in orders {
-            cx.ctl.n4n0(N4n0Command::Player { order });
         }
     }
     // It stays open here (nothing closes it): a close goes back to Home. A dropped card is on the avatar's screen: the

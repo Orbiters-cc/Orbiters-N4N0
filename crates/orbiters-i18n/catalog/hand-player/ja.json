@@ -36,5 +36,16 @@
   "On your avatar's screen. {count} people watch through Orbiters.": "アバターの画面で再生中。{count}人がOrbiters経由で見ています。",
   "On your avatar's screen. Connecting to Orbiters…": "アバターの画面で再生中。Orbitersに接続しています…",
   "Closed.": "閉じました。",
-  "Playing on your avatar's screen.": "アバターの画面で再生中です。"
+  "Playing on your avatar's screen.": "アバターの画面で再生中です。",
+  "The world's video": "ワールドの動画",
+  "Live": "ライブ",
+  "Pause": "一時停止",
+  "Play": "再生",
+  "Stop": "停止",
+  "Sound off": "音をオフ",
+  "Show the world's video": "ワールドの動画を表示",
+  "Play your video again": "自分の動画をもう一度再生",
+  "Smaller": "小さめ",
+  "Larger": "さらに大",
+  "Close": "閉じる"
 }

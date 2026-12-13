@@ -9,4 +9,9 @@ crates/orbiters-video/src/encoder.rs
 crates/orbiters-video/src/player.rs
 crates/orbiters-video/src/probe.rs
 crates/orbiters-desktop/src/controller/video_rec/mac.rs
-
+# The Mac recorder (mac/b1213): its failures say what the Windows recorder says, in the same words.
+crates/orbiters-video/src/mac/av.rs
+crates/orbiters-video/src/mac/capture.rs
+crates/orbiters-video/src/mac/encoder.rs
+crates/orbiters-video/src/mac/window.rs
+crates/orbiters-video/src/mac/write.rs

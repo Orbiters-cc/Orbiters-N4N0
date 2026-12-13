@@ -139,7 +139,7 @@ fn warm_up(program: &Path) {
         let _ = child.kill();
         let _ = child.wait();
         let name = program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        eprintln!("[hand player] {name}'s first start took {} ms", started.elapsed().as_millis()); // i18n: not shown (log)
+        log_info!("[hand player] {name}'s first start took {} ms", started.elapsed().as_millis(), name = name); // i18n: not shown (log)
     }
 }
 

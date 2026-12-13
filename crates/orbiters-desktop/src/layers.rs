@@ -26,7 +26,10 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.
         "dev_input",
         // Batch 1213: the window's background painted for the menus in a helper process (the window's own `appearance`).
-        "ground_helper"]),
+        "ground_helper",
+        // Batch 1214: the hand player (its session, view and tools), read by the window's pages and the overlay; its test window
+        // gets the app's icon from `main`.
+        "hand_player"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.

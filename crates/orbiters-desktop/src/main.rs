@@ -240,7 +240,7 @@ fn main() -> anyhow::Result<()> {
         Some("--eye-picture") => overlay::eye_picture::run(&args[1..]),
         #[cfg(windows)]
         Some("--overlay-soak") => overlay_soak::run(&args[1..]),
-        Some("--hand-player-test") => hand_player::test_page::run(&args[1..]),
+        Some("--hand-player-test") => hand_player::test_page::run(&args[1..], app::window_icon()),
         #[cfg(target_os = "macos")]
         Some("--apply-update") => mac_update::run(&args[1..]),
         // "Restart N4N0": waits for the app to have quit, then starts it again (relaunch.rs).

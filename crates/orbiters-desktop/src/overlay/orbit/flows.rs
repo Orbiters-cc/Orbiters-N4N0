@@ -5247,22 +5247,38 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
         person.turn();
     }
     person.turns(20);
-    person.panels.drawn.take();
-    let mut handed: Vec<Zone> = Vec::new();
-    for i in 0..IDLE_TURNS {
-        let mut published = (*person.snap).clone();
-        published.vrchat_wrists_ns = [i as u64 + 1; 2];
-        published.vrchat_world_moved_ns = i as u64 + 1;
-        // What Orbiters uses, read about every second and never quite the same, though the pill over a sheet says the
-        // same whole percents (b1212: with the side tiles up, every reading painted every part again, to the same pixels).
-        published.n4n0.resources = usage(i);
-        person.snap = Arc::new(published);
-        std::thread::sleep(Duration::from_micros(200));
-        handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).into_iter().map(|(zone, _, _)| zone));
-        assert_eq!(super::ground::best(), best, "{name}: Best look {best} at turn {i}");
+    // The gallery sheets follow the media folders of the test process (its Videos folder, VRChat's pictures under the test
+    // roots), which other tests running beside this one write to: a count during which those folders told of a change was not
+    // at rest, and is made again once the change is in (b1214: 29 passes in one of three runs, never with the folders quiet).
+    let outside = || (crate::worlds::media_notices(), crate::worlds::picture_revision());
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let before = outside();
+        person.panels.drawn.take();
+        let mut handed: Vec<Zone> = Vec::new();
+        for i in 0..IDLE_TURNS {
+            let mut published = (*person.snap).clone();
+            published.vrchat_wrists_ns = [i as u64 + 1; 2];
+            published.vrchat_world_moved_ns = i as u64 + 1;
+            // What Orbiters uses, read about every second and never quite the same, though the pill over a sheet says the
+            // same whole percents (b1212: with the side tiles up, every reading painted every part again, to the same pixels).
+            published.n4n0.resources = usage(i);
+            person.snap = Arc::new(published);
+            std::thread::sleep(Duration::from_micros(200));
+            handed.extend(turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, 1.0).into_iter().map(|(zone, _, _)| zone));
+            assert_eq!(super::ground::best(), best, "{name}: Best look {best} at turn {i}");
+        }
+        let passes = person.panels.drawn.take();
+        let after = outside();
+        if (passes > 0 || !handed.is_empty()) && after != before && tries < 3 {
+            person.turns_until_at_rest(name);
+            person.turns(20);
+            continue;
+        }
+        assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?} (try {tries}; media notices and picture revision {before:?} -> {after:?})");
+        break;
     }
-    let passes = person.panels.drawn.take();
-    assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}");
     assert!(!person.panels.animating(), "{name}: nothing moves, so the loop is not paced as if it did");
 }
 

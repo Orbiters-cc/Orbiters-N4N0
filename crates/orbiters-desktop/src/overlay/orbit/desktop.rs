@@ -270,6 +270,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 group_photo_card.raise();
                 want_to_play_card.raise();
                 stop_card.raise();
+                // The recording's badge too: left out, it stayed an ordinary window under VRChat once VRChat took the keyboard
+                // (restored from the taskbar, clicked back into), was seen covered, and the video stopped there (b1214 live, r5).
+                video_badge.raise();
                 pointer.raise();
                 corner.raise();
             }
@@ -2947,6 +2950,13 @@ impl VideoBadge {
         self.displayed = None;
     }
 
+    /// Laid again with every other window of ours ([`stack`]), in the layer they lie in now.
+    fn raise(&self) {
+        if let Some(w) = self.window.as_ref().filter(|w| w.shown) {
+            w.raise();
+        }
+    }
+
     fn presented_for(&self, snap: &Snapshot) -> bool {
         let s = &snap.video_rec;
         self.displayed == Some((s.session, s.mic, s.state)) && self.window.as_ref().is_some_and(|w| {
@@ -5050,6 +5060,38 @@ mod tests {
         ours.place(at, 255);
         assert!(!stack::topmost(ours.hwnd));
         assert!(stack::holds(game.0, &[ours.hwnd]), "right above VRChat");
+        stack::set(None);
+    }
+
+    /// b1214 live (r5): a desktop video stopped by itself the moment VRChat was restored from the taskbar. VRChat took the
+    /// keyboard, every window of ours was laid again as topmost, but not the recording's badge: it stayed an ordinary window
+    /// under VRChat, its Stop chip was seen covered, and the recording ended. The badge is laid with the others.
+    #[test]
+    fn the_recording_badge_is_laid_again_when_vrchat_takes_the_keyboard() {
+        use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, SWP_NOMOVE};
+        let _alone = windows_alone();
+        let client = vec2(320.0, 180.0);
+        let at = off_screen(client);
+        let game = StandIn::new(at, client);
+        // Another program has the keyboard: the badge lies right above VRChat.
+        stack::set(Some(game.0));
+        let mut badge = VideoBadge::default();
+        let mut window = clear_window();
+        window.place(at, 255);
+        badge.window = Some(window);
+        let hwnd = badge.window.as_ref().unwrap().hwnd;
+        assert!(stack::holds(game.0, &[hwnd]));
+        // VRChat restored and in front: it lies over the badge, and the layer changes to topmost.
+        // SAFETY: the test's own window.
+        let _ = unsafe { SetWindowPos(game.0, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) };
+        assert_eq!(order(&[hwnd, game.0]), [game.0, hwnd], "VRChat over the badge before ours are laid again");
+        assert!(stack::set(None), "the layer changes");
+        badge.raise();
+        assert!(stack::topmost(hwnd), "the badge is topmost with the others");
+        assert_eq!(order(&[hwnd, game.0]), [hwnd, game.0], "the badge over VRChat again");
+        // A badge that is not shown is not laid (nothing to show).
+        badge.hide();
+        badge.raise();
         stack::set(None);
     }
 

@@ -316,6 +316,11 @@ pub fn recover_interrupted_recordings(_dir: &Path) -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Working files found not to play, by path, length and time written: not read again until they change.
+#[cfg(windows)]
+static NOT_PLAYABLE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(PathBuf, u64, std::time::SystemTime)>>> =
+    std::sync::LazyLock::new(Default::default);
+
 #[cfg(windows)]
 fn recover_interrupted_recordings_older_than(dir: &Path, quiet_for: std::time::Duration) -> Vec<PathBuf> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -328,15 +333,23 @@ fn recover_interrupted_recordings_older_than(dir: &Path, quiet_for: std::time::D
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) || !path.is_file() {
             continue;
         }
-        let quiet = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= quiet_for);
-        if !quiet {
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(modified) = meta.modified() else { continue };
+        if !modified.elapsed().is_ok_and(|age| age >= quiet_for) {
+            continue;
+        }
+        // A file found not to play is looked at again only once it changes: every scan of the folder (the gallery's, the
+        // overlay's) would otherwise read it again.
+        let version = (path.clone(), meta.len(), modified);
+        if NOT_PLAYABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&version) {
             continue;
         }
         // Held open by anyone (the recorder writing it): not ours to move.
         if std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path).is_err() {
             continue;
         }
-        if !probe_mp4(&path).is_ok_and(|info| info.video_frames > 0) {
+        if meta.len() == 0 || !probe_mp4(&path).is_ok_and(|info| info.video_frames > 0) {
+            NOT_PLAYABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(version);
             continue;
         }
         let base = rest.strip_suffix(".mp4").or_else(|| rest.strip_suffix(".MP4")).unwrap_or(rest);

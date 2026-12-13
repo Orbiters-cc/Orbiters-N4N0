@@ -35,6 +35,12 @@ fn intersect(a: RECT, b: RECT) -> Option<RECT> {
     (cut.right > cut.left && cut.bottom > cut.top).then_some(cut)
 }
 
+/// The windows above the game that lie over its client area, each cut to it. Only these make the layout: a window moving
+/// elsewhere on the screen (beside the game, on the taskbar) changes nothing in the video and must not unsettle it.
+pub(crate) fn over_client(client: RECT, above: Vec<(RECT, Above)>) -> Vec<(RECT, Above)> {
+    above.into_iter().filter_map(|(r, a)| intersect(r, client).map(|cut| (cut, a))).collect()
+}
+
 /// `a` without `b`: at most four rectangles.
 fn subtract(a: RECT, b: RECT) -> Vec<RECT> {
     let Some(cut) = intersect(a, b) else { return vec![a] };
@@ -166,7 +172,7 @@ impl Cover {
             return None;
         }
         let client = RECT { left: corner.x, top: corner.y, right: corner.x + client.right - client.left, bottom: corner.y + client.bottom - client.top };
-        Some(Layout { client, monitor: info.rcMonitor, above: self.above(game) })
+        Some(Layout { client, monitor: info.rcMonitor, above: over_client(client, self.above(game)) })
     }
 
     fn is_ours(&mut self, pid: u32) -> bool {
@@ -240,6 +246,26 @@ mod tests {
 
     /// REC-02: only a window of ours over the game is taken from the screen, and never where another program's window overlaps
     /// it (above or under it); the rest of the game is its own picture.
+    /// Found live (b1214 recording): the layout held every window above the game anywhere on the screen, so a window moving
+    /// beside the game (the person working in a browser next to it) unsettled it and our panels left the video every time.
+    /// Only what lies over the game counts, cut to it.
+    #[test]
+    fn a_window_moving_beside_the_game_does_not_unsettle_the_layout() {
+        let client = r(0, 0, 800, 600);
+        let layout = |beside_x: i32| Layout {
+            client,
+            monitor: r(0, 0, 2560, 1440),
+            above: over_client(client, vec![(r(100, 100, 300, 200), Above::Kept), (r(beside_x, 0, beside_x + 400, 300), Above::Foreign), (r(700, 500, 1000, 900), Above::Foreign)]),
+        };
+        assert_eq!(layout(1200).above, vec![(r(100, 100, 300, 200), Above::Kept), (r(700, 500, 800, 600), Above::Foreign)], "beside: left out; partly over: cut");
+        let mut s = Stability::default();
+        s.observe(Some(layout(1200)), 0);
+        s.observe(Some(layout(1500)), SETTLE / 2);
+        assert!(s.proves(SETTLE + 1).is_some(), "a window moving beside the game changes nothing");
+        s.observe(Some(layout(600)), SETTLE * 2);
+        assert!(s.proves(SETTLE * 2 + 1).is_none(), "one moving over it does");
+    }
+
     #[test]
     fn only_our_panels_less_any_other_window_come_from_the_screen() {
         let game = r(100, 100, 1380, 820);

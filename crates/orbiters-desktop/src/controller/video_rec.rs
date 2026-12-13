@@ -1493,10 +1493,13 @@ mod tests {
         assert!(notices.iter().any(|n| matches!(n, Notice::Toast { message, .. } if message.contains("SteamVR dashboard tab"))), "{notices:?}");
         ctl.shutdown();
 
+        // Its own folder: never the test process's shared Videos folder, which other tests' pages watch.
+        let dir = std::env::temp_dir().join(format!("orbiters-rec07-{}-{}", std::process::id(), orbiters_core::clock::now_ns()));
         let (ctl, _) = osc_controller();
         ctl.update(|s| {
             s.steamvr.running = true;
             s.settings.orbit.camera_tiles = false;
+            s.settings.video.dir = dir.clone();
         });
         ctl.start_video_recording(true, false);
         let v = ctl.view().video_rec.clone();
@@ -1505,6 +1508,7 @@ mod tests {
         assert!(crate::overlay::floating::recording_shown(&v).is_some(), "the capsule shows it");
         ctl.stop_video_recording_now();
         ctl.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

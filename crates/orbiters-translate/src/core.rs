@@ -208,18 +208,27 @@ impl TranslatorThread {
     fn start(mut translator: Box<dyn Translator>) -> Self {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         translator.stop_when(stop.clone());
+        let stop_seen = stop.clone();
         let (send, requests) = mpsc::channel::<Request>();
         let (give, answers) = mpsc::channel();
         std::thread::Builder::new()
             .name("translate requests".into())
             .spawn(move || {
                 let t = std::time::Instant::now();
+                if stop_seen.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 translator.warm_up();
                 if give.send(FromTranslator::Warm(t.elapsed())).is_err() {
                     return;
                 }
                 let mut rested = true;
+                let stopped = || stop_seen.load(std::sync::atomic::Ordering::Relaxed);
                 loop {
+                    // Turned off: what waits in the queue is dropped, nothing more is asked (Astra 1214 SOC-03).
+                    if stopped() {
+                        break;
+                    }
                     let r = match requests.recv_timeout(QUIET) {
                         Ok(r) => r,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -230,6 +239,9 @@ impl TranslatorThread {
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     };
+                    if stopped() {
+                        break;
+                    }
                     rested = false;
                     let t = std::time::Instant::now();
                     let mut first = None;
@@ -914,6 +926,35 @@ mod tests {
     use super::*;
     use crate::place::Placed;
     use crate::track::{Seen, Sighting};
+
+    /// Astra 1214 SOC-03: requests queued for the translator when it is stopped are dropped, not translated.
+    #[test]
+    fn a_stopped_translator_thread_drops_what_waits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        struct Counting(Arc<AtomicUsize>, Arc<Barrier>);
+        impl crate::provider::Translator for Counting {
+            fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, crate::provider::Failure> {
+                if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    // The first one is on its way while Stop is pressed and two more wait.
+                    self.1.wait();
+                    self.1.wait();
+                }
+                Ok(batch.lines.iter().map(|l| l.text.clone()).collect())
+            }
+        }
+        let (calls, turn) = (Arc::new(AtomicUsize::new(0)), Arc::new(Barrier::new(2)));
+        let thread = TranslatorThread::start(Box::new(Counting(calls.clone(), turn.clone())));
+        let request = || Request { target: "en".into(), keys: vec!["Salut".into()], batch: Batch { target: "en".into(), lines: vec![Item { text: "Salut".into(), source: None }] }, world: false, forward: vec![None], asked: std::time::Instant::now() };
+        thread.send.send(request()).unwrap();
+        turn.wait();
+        thread.send.send(request()).unwrap();
+        thread.send.send(request()).unwrap();
+        thread.stop.store(true, Ordering::Relaxed);
+        turn.wait();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the two waiting are dropped");
+    }
 
     /// Its rows read over more than [`crate::track::SHORT_LIVED_S`] before: tests of an established row's checks.
     fn established(core: &mut Core) {

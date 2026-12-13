@@ -125,6 +125,9 @@ pub struct LanModel {
     agent: ureq::Agent,
     /// The server refused a JSON schema once: ask without it from then on.
     plain: bool,
+    /// Set when nobody waits for this translator any more ([`Translator::stop_when`]): no request is sent after it, whatever
+    /// was going on (a warm-up, the line-by-line fallback, a reverse check: Astra 1214 SOC-03).
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Where AI servers on this computer usually listen: LM Studio, Ollama, llama.cpp's server.
@@ -193,7 +196,11 @@ pub fn pick_model(models: &[String]) -> Option<String> {
 
 impl LanModel {
     pub fn new(base: &str, model: &str) -> Self {
-        Self { base: normalise_base(base), model: model.to_string(), agent: lan_agent(Duration::from_secs(25)), plain: false }
+        Self { base: normalise_base(base), model: model.to_string(), agent: lan_agent(Duration::from_secs(25)), plain: false, stop: None }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     fn ask(&mut self, batch: &Batch, schema: bool) -> Result<Vec<String>, (Failure, bool)> {
@@ -206,6 +213,10 @@ impl LanModel {
         });
         if schema {
             body["response_format"] = serde_json::json!({ "type": "json_schema", "json_schema": { "name": "translations", "strict": true, "schema": answer_schema() } });
+        }
+        // Turned off meanwhile: nothing more goes to the server.
+        if self.stopped() {
+            return Err((Failure::Unreachable(STOPPED.into()), false));
         }
         let url = format!("{}/chat/completions", self.base);
         let mut response = self.agent.post(&url).send_json(&body).map_err(|e| (Failure::Unreachable(e.to_string()), false))?;
@@ -224,7 +235,14 @@ impl LanModel {
     }
 }
 
+/// Why a translator stopped by [`Translator::stop_when`] answers nothing (the log only).
+pub const STOPPED: &str = "stopped"; // i18n: not shown (the log)
+
 impl Translator for LanModel {
+    fn stop_when(&mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.stop = Some(stop);
+    }
+
     fn warm_up(&mut self) {
         let _ = self.translate(&Batch { target: "en".into(), lines: vec![Item { text: "OK".into(), source: Some("en".into()) }] });
     }
@@ -239,7 +257,7 @@ impl Translator for LanModel {
         match self.ask(batch, false) {
             Ok(t) => Ok(t),
             // Not the JSON asked for, or lines left out: one line at a time is slower but a small model manages it.
-            Err((Failure::BadAnswer(_), _)) if batch.lines.len() > 1 => batch
+            Err((Failure::BadAnswer(_), _)) if batch.lines.len() > 1 && !self.stopped() => batch
                 .lines
                 .iter()
                 .map(|l| self.ask(&Batch { target: batch.target.clone(), lines: vec![l.clone()] }, false).map(|mut v| v.remove(0)).map_err(|(f, _)| f))
@@ -473,5 +491,91 @@ mod size_tests {
         assert_eq!(model_size_b("qwen2.5-0.5b"), Some(0.5));
         assert_eq!(model_size_b("translategemma"), None);
         assert!(too_small("qwen3.5-2b") && !too_small("qwen3-8b") && !too_small("mistral"));
+    }
+
+    /// Astra 1214 SOC-03: an AI server that takes plain requests only, its answer to a multi-line batch held while Stop is
+    /// pressed, then given malformed: nothing more is sent from that translator (no line-by-line fallback, no warm-up, no
+    /// next batch).
+    #[test]
+    fn nothing_more_goes_to_the_ai_server_after_stop() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+        // (the plain request reached the server, let it answer)
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        {
+            let (posts, gate) = (posts.clone(), gate.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { return };
+                    let mut got = Vec::new();
+                    let mut buf = [0u8; 16384];
+                    loop {
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        got.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&got).to_string();
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let length = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                            if got.len() >= end + 4 + length {
+                                break;
+                            }
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&got).to_string();
+                    let n = posts.fetch_add(1, Ordering::SeqCst);
+                    let (status, body) = if text.contains("json_schema") {
+                        (400, "{\"error\":\"no schema here\"}".to_string())
+                    } else {
+                        if n == 1 {
+                            let (lock, cv) = &*gate;
+                            let mut g = lock.lock().unwrap();
+                            g.0 = true;
+                            cv.notify_all();
+                            let _ = cv.wait_timeout_while(g, std::time::Duration::from_secs(20), |g| !g.1);
+                        }
+                        (200, "{\"choices\":[{\"message\":{\"content\":\"not the JSON asked for\"}}]}".to_string())
+                    };
+                    let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(reply.as_bytes());
+                }
+            });
+        }
+        let mut model = LanModel::new(&base, "made-up-model");
+        let stop = Arc::new(AtomicBool::new(false));
+        model.stop_when(stop.clone());
+        let batch = Batch { target: "en".into(), lines: ["Bonjour", "Merci", "Au revoir"].iter().map(|t| Item { text: t.to_string(), source: Some("fr".into()) }).collect() };
+        let worker = std::thread::spawn(move || {
+            let answer = model.translate(&batch);
+            (model, answer)
+        });
+        {
+            let (lock, cv) = &*gate;
+            let (g, _) = cv.wait_timeout_while(lock.lock().unwrap(), std::time::Duration::from_secs(20), |g| !g.0).unwrap();
+            assert!(g.0, "the plain request reached the server");
+        }
+        // Stop, then the held answer comes, malformed.
+        stop.store(true, Ordering::Relaxed);
+        {
+            let (lock, cv) = &*gate;
+            lock.lock().unwrap().1 = true;
+            cv.notify_all();
+        }
+        let (mut model, answer) = worker.join().unwrap();
+        assert!(answer.is_err());
+        assert_eq!(posts.load(Ordering::SeqCst), 2, "the schema's try and the plain one, nothing per line after Stop");
+        model.warm_up();
+        assert!(model.translate(&Batch { target: "en".into(), lines: vec![Item { text: "Salut".into(), source: Some("fr".into()) }] }).is_err());
+        assert_eq!(posts.load(Ordering::SeqCst), 2, "nothing after Stop");
+        // A later Start is a new translator: it is asked as usual.
+        let mut again = LanModel::new(&base, "made-up-model");
+        again.stop_when(Arc::new(AtomicBool::new(false)));
+        let _ = again.translate(&Batch { target: "en".into(), lines: vec![Item { text: "Salut".into(), source: Some("fr".into()) }] });
+        assert!(posts.load(Ordering::SeqCst) > 2, "a new session sends again");
     }
 }

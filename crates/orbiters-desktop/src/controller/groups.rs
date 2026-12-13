@@ -927,10 +927,16 @@ impl Controller {
     /// it is and written to the log by kind, `what` the read's name (never an id or a name of VRChat's). A list read
     /// ([`LIST_WAIT`]) gives up sooner, so that Home is not left a minute with nothing (batch 1214 groups-load).
     fn groups_read_within<T>(&self, scope: &Scope, wait: Duration, what: &'static str, f: impl FnOnce(&mut Client) -> Result<T, GroupFailure>) -> Result<T, Failure> {
+        self.groups_read_until(scope, Instant::now() + wait, what, f)
+    }
+
+    /// [`Self::groups_read_within`] up to an absolute `deadline`, shared by several reads of one request: the client's lock,
+    /// VRChat's answer and its body are all given up then (Astra 1214 SOC-04).
+    fn groups_read_until<T>(&self, scope: &Scope, deadline: Instant, what: &'static str, f: impl FnOnce(&mut Client) -> Result<T, GroupFailure>) -> Result<T, Failure> {
         let user = scope_user(scope)?;
         let source = self.vrchat_source();
         let started = Instant::now();
-        let read = source.personal_until(&user, || self.groups_live(scope), started + wait, |c| Ok(f(c)));
+        let read = source.personal_until(&user, || self.groups_live(scope), deadline, |c| Ok(f(c)));
         let failure = read_failure(read.as_ref().err(), read.as_ref().ok().and_then(|r| r.as_ref().err()).copied(), self.groups_live(scope));
         match (read, failure) {
             (Ok(Ok(v)), _) => Ok(v),
@@ -944,8 +950,10 @@ impl Controller {
 
     fn groups_discover(&self, scope: &Scope) -> Result<Vec<GroupCard>, Failure> {
         let me = scope_user(scope)?;
-        let rights = self.groups_read_within(scope, LIST_WAIT, "rights list", |c| c.my_group_permissions())?; // i18n: not shown (the log)
-        let listed = self.groups_read_within(scope, LIST_WAIT, "memberships list", |c| c.my_groups())?; // i18n: not shown (the log)
+        // One wait for the whole list (Astra 1214 SOC-04): Home hears within it, and nothing of it goes on after.
+        let deadline = Instant::now() + LIST_WAIT;
+        let rights = self.groups_read_until(scope, deadline, "rights list", |c| c.my_group_permissions())?; // i18n: not shown (the log)
+        let listed = self.groups_read_until(scope, deadline, "memberships list", |c| c.my_groups())?; // i18n: not shown (the log)
         let mut cards: Vec<GroupCard> = Vec::new();
         for (id, permissions) in &rights {
             let shown = listed.iter().find(|(card, _)| card.id == *id);
@@ -966,9 +974,12 @@ impl Controller {
         }
         // Memberships the account's list does not show (hidden ones): a few read now, the rest as their cards come into
         // view; every one is listed (Major 7).
+        // Within the list's own wait: what is left unnamed then is read as its card comes into view.
         for card in cards.iter_mut().filter(|c| !c.named).take(HYDRATE_MAX) {
-            if let Ok(group) = self.groups_read(scope, |c| c.group(&card.id)) {
-                fill_card(card, &group, &me);
+            match self.groups_read_until(scope, deadline, "group", |c| c.group(&card.id)) { // i18n: not shown (the log)
+                Ok(group) => fill_card(card, &group, &me),
+                Err(Failure::TimedOut | Failure::AccountChanged | Failure::SignedOut) => break,
+                Err(_) => {}
             }
         }
         cards.sort_by(|a, b| b.owner.cmp(&a.owner).then_with(|| b.named.cmp(&a.named)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));

@@ -1541,9 +1541,33 @@ fn changed_facts(old: &panels::Facts, new: &panels::Facts) -> Vec<String> {
     names
 }
 
+/// Test builds: why the panels drew at all, in order (each pass's site, and what woke it), for tests that say nothing at
+/// rest to name the cause when they fail. Nothing is kept outside tests.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WAKES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes `why` in [`WAKES`] (tests only; at most 400 notes are kept).
+#[inline]
+pub(crate) fn wake(why: impl FnOnce() -> String) {
+    #[cfg(test)]
+    WAKES.with(|w| {
+        let mut w = w.borrow_mut();
+        if w.len() < 400 {
+            w.push(why());
+        }
+    });
+    #[cfg(not(test))]
+    let _ = why;
+}
+
 impl Drawn {
+    #[track_caller]
     fn pass(&self) {
         self.passes.set(self.passes.get() + 1);
+        let at = std::panic::Location::caller();
+        wake(|| format!("pass at mod.rs:{}", at.line()));
     }
 
     /// The passes since the last take.
@@ -3534,10 +3558,14 @@ impl Panels {
             crate::worlds::watch_media(watched);
         }
         if self.media_news.due(crate::worlds::media_notices(), in_gallery, Instant::now()) && (self.recents.lister.is_some() || crate::worlds::rescan_pictures_started(&snap.settings.picture_folders)) {
+            wake(|| format!("media folders told of a change (notices {:?})", crate::worlds::media_notices()));
             self.media_news.looked();
             self.recents.seen = None;
         }
         let listed = in_gallery && self.recents.follow((library, crate::worlds::picture_revision()), snap.settings.sessions_dir.clone(), snap.settings.picture_folders.clone(), videos);
+        if listed {
+            wake(|| format!("gallery list read again: {} items (library {library}, picture revision {})", self.recents.loaded.len(), crate::worlds::picture_revision()));
+        }
         // An open set's heading follows its place's name, when the list read again has another for it.
         if listed && self.facts.gallery_set.is_some() {
             if let Some(named) = self.recents.set.as_deref().map(shown_title) {
@@ -3546,6 +3574,9 @@ impl Panels {
         }
         let old_gallery = self.facts.recent.clone();
         let arranged = in_gallery && self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout, pick_rule);
+        if arranged {
+            wake(|| "gallery arranged again".to_string());
+        }
         if listed || arranged {
             if self.facts.sheet == Some(Sheet::Pictures) {
                 let index = |n: usize| old_gallery.get(n).and_then(|old| self.recents.shown.iter().position(|new| new.dir == old.dir));
@@ -3575,6 +3606,7 @@ impl Panels {
         self.follow_note(snap);
         // The gallery's pictures: those it shows and the next few, and it lets go of those far behind.
         if self.recents.pictures_came() {
+            wake(|| "gallery pictures came".to_string());
             if let Some(panel) = self.takeover.as_mut() {
                 panel.dirty = true;
             }
@@ -3676,6 +3708,9 @@ impl Panels {
                 let dirty = old != self.facts;
                 (old, dirty, corner_dirty)
             };
+            if list_dirty || corner_dirty {
+                wake(|| format!("facts changed: {} (corner {corner_dirty})", changed_facts(&old_facts, &self.facts).join(", ")));
+            }
             if list_dirty && !self.list.is_empty() && self.drawn.noted.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
                 self.drawn.noted.set(Some(Instant::now()));
                 log_info!("orbit: facts changed under up parts: {names}", names = changed_facts(&old_facts, &self.facts).join(", ")); // i18n: not shown (a log's line)

@@ -22,6 +22,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     cleaning.quick_clean.to_free = 2_160_000_000;
     cleaning.quick_clean.freed = 870_000_000;
     scenarios.push(scene("b1214-home-cleaning", Page::Home, cleaning));
+    // Review fixes (b1214/fix-clean): Move with how many of VRChat's pictures a press moves, as the look found them (C3).
+    let mut moving = scenarios[0].snapshot.clone();
+    moving.settings.picture_folders = vec![std::path::PathBuf::from("D:/Photos/VRChat archive")];
+    moving.picture_move = crate::parts::move_pictures::Status { source: Some(std::path::PathBuf::from("C:/Users/Alex/Pictures")), ready: Some(37), ..Default::default() };
+    scenarios.push(scene("b1214-fix-home-move", Page::Home, moving));
 }
 
 pub(super) fn stage_app(ctx: &egui::Context, name: &str, f: u32) {
@@ -30,5 +35,8 @@ pub(super) fn stage_app(ctx: &egui::Context, name: &str, f: u32) {
     }
     if name == "b1214-home-cleaning" && f == 45 {
         crate::pages::vrchat_cache_card::open(ctx, false);
+    }
+    if name == "b1214-fix-home-move" && f == 45 {
+        crate::pages::vrchat_cache_card::open(ctx, true);
     }
 }

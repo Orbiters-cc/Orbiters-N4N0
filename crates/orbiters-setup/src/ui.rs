@@ -84,6 +84,24 @@ enum Job {
     Uninstall(Option<PathBuf>, Choices),
 }
 
+/// The window's GPU setup: on the system's own graphics interface only (DirectX 12 on Windows, Metal on a Mac), as the
+/// app's window. The library's default also loads every Vulkan driver installed, and a faulty one (an old Intel
+/// `igvk64.dll`) crashes the setup the moment it opens, on a computer whose DirectX works. `from_env` is `WGPU_BACKEND`
+/// when set: it wins, for a test or a diagnosis.
+fn gpu_setup(from_env: Option<eframe::wgpu::Backends>) -> eframe::egui_wgpu::WgpuSetupCreateNew {
+    use eframe::wgpu::Backends;
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
+    setup.instance_descriptor.backends = from_env.unwrap_or(if cfg!(windows) {
+        Backends::DX12
+    } else if cfg!(target_os = "macos") {
+        Backends::METAL
+    } else {
+        Backends::VULKAN | Backends::GL
+    });
+    setup
+}
+
 /// Opens the window; its exit code once closed (0 when the task succeeded). An error when it cannot open at all.
 pub fn run(args: Args, payload: Option<&'static [u8]>) -> anyhow::Result<i32> {
     let title = match args.mode {
@@ -105,11 +123,7 @@ pub fn run(args: Args, payload: Option<&'static [u8]>) -> anyhow::Result<i32> {
         // The least power-hungry GPU, the processor's integrated one where there is one, as the app's window: an update
         // may install while VRChat plays on the graphics card.
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-            wgpu_setup: eframe::egui_wgpu::WgpuSetupCreateNew {
-                power_preference: eframe::wgpu::PowerPreference::LowPower,
-                ..eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle()
-            }
-            .into(),
+            wgpu_setup: gpu_setup(eframe::wgpu::Backends::from_env()).into(),
             ..Default::default()
         },
         centered: true,
@@ -1592,6 +1606,19 @@ fn example_summary(left: bool) -> Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 1: the setup crashed as it opened inside Intel's Vulkan driver. Its window loads no Vulkan driver on
+    /// Windows unless `WGPU_BACKEND` asks for one, and still prefers the integrated GPU.
+    #[test]
+    fn the_window_loads_no_vulkan_driver_on_windows() {
+        use eframe::wgpu::Backends;
+        let setup = gpu_setup(None);
+        if cfg!(windows) {
+            assert_eq!(setup.instance_descriptor.backends, Backends::DX12);
+        }
+        assert_eq!(setup.power_preference, eframe::wgpu::PowerPreference::LowPower);
+        assert_eq!(gpu_setup(Some(Backends::VULKAN)).instance_descriptor.backends, Backends::VULKAN);
+    }
 
     #[test]
     fn long_folders_are_shortened_in_the_middle() {

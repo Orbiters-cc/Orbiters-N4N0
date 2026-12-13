@@ -504,6 +504,9 @@ pub struct Opening {
     /// The time of its frames, from its first, in seconds; and from when it eases to rest.
     t: f64,
     resting_from: Option<f64>,
+    /// It never eases to rest: the scene goes on moving as in the window, for as long as frames are asked (the menus' Best look while a menu is up:
+    /// the owner, 2026-12-13, "the background is not animated, it was moving a bit at first and then stopped").
+    moving: bool,
 }
 
 /// How long a frame of the opening lasts: as the window's scenes run (most at 30 a second).
@@ -521,7 +524,7 @@ impl Opening {
         let gpu = orbiters_ui::offscreen::Offscreen::for_one_picture()?;
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
-        Ok(Opening { gpu, ctx, wallpaper: Wallpaper::default(), look: a.clone(), mood, px, ppp, t: 0.0, resting_from: None })
+        Ok(Opening { gpu, ctx, wallpaper: Wallpaper::default(), look: a.clone(), mood, px, ppp, t: 0.0, resting_from: None, moving: false })
     }
 
     /// From its first frame again, for this look and this size.
@@ -530,6 +533,16 @@ impl Opening {
         self.ctx = egui::Context::default();
         orbiters_ui::install(&self.ctx);
         (self.wallpaper, self.look, self.px, self.ppp, self.t, self.resting_from) = (Wallpaper::default(), a.clone(), px, ppp, 0.0, None);
+    }
+
+    /// From now on it never eases to rest ([`Opening::next`] then says when its coming in is over, and goes on moving), or it does.
+    pub fn keep_moving(&mut self, on: bool) {
+        self.moving = on;
+    }
+
+    /// Whether frames after its coming in still move: it is kept moving and has a scene (a picture of one's own only fades in).
+    pub fn still_moves(&self) -> bool {
+        self.moving && scene(self.look.background) != Scene::None
     }
 
     /// One frame of it at its time, drawn by the window's own [`Wallpaper`].
@@ -561,14 +574,15 @@ impl Opening {
         .ok_or_else(|| anyhow::anyhow!("no frame")) // i18n: not shown (a log's line)
     }
 
-    /// Its frame `t` seconds after its first (later than the frame before), and whether it is the last (the scene at rest).
+    /// Its frame `t` seconds after its first (later than the frame before), and whether it is the last (the scene at rest). Kept moving
+    /// ([`Opening::keep_moving`]): whether its coming in is over, the scene going on moving.
     pub fn next(&mut self, t: f64) -> anyhow::Result<(Still, bool)> {
         self.t = t.max(self.t);
         let a = self.look.clone();
         let moves_for = opening_moves_for(&a);
         let moved = self.wallpaper.shown.as_ref().map_or(0.0, |s| s.moved);
         // Its last stretch eases it to rest, as the window's does when nobody touches it: past the part that draws itself in, never stopped short of it.
-        if self.resting_from.is_none() && moved >= moves_for - 0.15 {
+        if self.resting_from.is_none() && moved >= moves_for - 0.15 && !self.still_moves() {
             self.resting_from = Some(self.t);
         }
         let resting = self.resting_from.is_some();
@@ -589,7 +603,7 @@ impl Opening {
         } else {
             at_rest
         };
-        let done = done || self.t >= OPENING_MOST;
+        let done = if self.still_moves() { moved >= moves_for - 0.15 || self.t >= OPENING_MOST } else { done || self.t >= OPENING_MOST };
         Ok((Still { rgba, px: [image.width() as u32, image.height() as u32], ground }, done))
     }
 }

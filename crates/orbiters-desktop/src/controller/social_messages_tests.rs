@@ -290,3 +290,70 @@ fn a_report_that_keeps_failing_is_tried_again_after_longer_pauses() {
 fn two_apps_write_to_each_other_through_a_real_orbiters() {
     run(true);
 }
+
+fn early_hashes(w: &World) -> Vec<String> {
+    w.fake.as_ref().unwrap().lock().unwrap().early_hashes.clone()
+}
+
+/// Astra 1214 SOC-01: an account Orbiters does not take as a proven link never gets its friends' hashes sent, on the
+/// messages route; once linked, the list follows the report that confirmed it.
+#[test]
+fn no_friend_hash_leaves_before_orbiters_takes_the_account_as_linked() {
+    let w = world(false);
+    let fake = w.fake.clone().unwrap();
+    let [a_id, b_id, _] = w.ids.clone();
+    forget_logs(&w.ids);
+    fake.lock().unwrap().unlinked.insert(a_id.clone());
+    let a_keys = Scratch::new("a");
+    let a = app(&w, &w.tokens[0], &a_id, &[&b_id], &a_keys);
+    let wren = w.tokens[0].as_str();
+    until("refused at least twice", 30, || asked(&w, wren, "PUT /n4n0/messages/device") >= 2);
+    assert!(early_hashes(&w).is_empty(), "hashes sent before the link was confirmed: {:?}", early_hashes(&w));
+    assert!(a.view().social.orbiters.problem.is_some(), "the reason is shown");
+    // Linked now: the account is taken alone, then its list follows.
+    fake.lock().unwrap().unlinked.clear();
+    until("the list reaches Orbiters", 30, || fake.lock().unwrap().hashes_of(&a_id) == 1);
+    assert!(early_hashes(&w).is_empty(), "{:?}", early_hashes(&w));
+    stop(&a);
+    forget_logs(&w.ids);
+}
+
+/// Astra 1214 SOC-01 and SOC-06 with messages off on the server: a gate that does not answer starts nothing; Orbiters'
+/// "off" goes to "Want to play with you" alone, which sends no hashes for an unlinked account, opens once it is linked
+/// later, and is removed again at sign-out.
+#[test]
+fn want_to_play_alone_waits_for_the_link_reopens_after_it_and_leaves_at_sign_out() {
+    let w = world(false);
+    let fake = w.fake.clone().unwrap();
+    let [a_id, b_id, _] = w.ids.clone();
+    forget_logs(&w.ids);
+    {
+        let mut f = fake.lock().unwrap();
+        f.gate_down = true;
+        f.unlinked.insert(a_id.clone());
+    }
+    let a_keys = Scratch::new("a");
+    let a = app(&w, &w.tokens[0], &a_id, &[&b_id], &a_keys);
+    let wren = w.tokens[0].as_str();
+    until("the gate was asked", 30, || asked(&w, wren, "GET /n4n0/messages") >= 1);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(asked(&w, wren, "PUT /n4n0/play-intents/device"), 0, "an unanswered gate is not \"off\"");
+    // Orbiters says messages are off: "Want to play with you" alone, refused for this account.
+    {
+        let mut f = fake.lock().unwrap();
+        f.gate_down = false;
+        f.messages_off = true;
+    }
+    a.messages_ask_gate_now();
+    until("refused", 30, || asked(&w, wren, "PUT /n4n0/play-intents/device") >= 1);
+    // Linked later: asked again when due (2 s in tests), and it opens.
+    fake.lock().unwrap().unlinked.clear();
+    until("open after the link", 30, || a.view().social.play_intents.open);
+    until("the list reaches Orbiters", 30, || fake.lock().unwrap().hashes_of(&a_id) == 1);
+    assert!(early_hashes(&w).is_empty(), "{:?}", early_hashes(&w));
+    // Signed out: the app is removed through the route it registered on.
+    a.messages_leave(None);
+    until("removed", 10, || asked(&w, wren, "DELETE /n4n0/play-intents/device") == 1);
+    stop(&a);
+    forget_logs(&w.ids);
+}

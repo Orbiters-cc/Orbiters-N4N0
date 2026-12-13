@@ -216,7 +216,7 @@ fn two_recorders_of_the_same_evening_count_it_once() {
 }
 
 #[test]
-fn the_legacy_presence_store_is_taken_in_once_and_removed() {
+fn the_legacy_presence_store_is_taken_in_once_and_kept() {
     let (mut conn, store) = temp_store();
     let legacy = store.with_file_name("presence-legacy.sqlite3");
     let t = utc(2026, 12, 10, 18, 0);
@@ -233,7 +233,7 @@ fn the_legacy_presence_store_is_taken_in_once_and_removed() {
         ph::record_transitions(&mut old, t, &[(CY.to_string(), t - 7200, true), (CY.to_string(), t - 3600, false)]).unwrap();
     }
     assert!(take_in_legacy(&mut conn, ME, &legacy).unwrap() > 0);
-    assert!(!legacy.exists(), "the old file goes once taken in");
+    assert!(legacy.exists(), "the old file is never removed");
     assert_eq!(take_in_legacy(&mut conn, ME, &legacy).unwrap(), 0);
     let mut reader = Reader::open(&store, ME).unwrap();
     let bob = reader.raw(BOB, t + 8000).unwrap();
@@ -245,6 +245,88 @@ fn the_legacy_presence_store_is_taken_in_once_and_removed() {
     let cy = reader.raw(CY, t + 8000).unwrap();
     assert_eq!(cy.friend_sessions, vec![Interval::new(t - 7200, t - 3600)], "legacy transitions become sessions");
     assert!(cy.sources.n4n0);
+}
+
+/// A legacy span the old store cannot give whole (an end that is not a number) stops the take-in: nothing is marked taken
+/// in, the file stays, and nothing of it is half written.
+#[test]
+fn a_legacy_store_read_in_part_is_not_taken_in() {
+    let (mut conn, store) = temp_store();
+    let legacy = store.with_file_name("presence-legacy-bad.sqlite3");
+    let t = utc(2026, 12, 10, 18, 0);
+    {
+        let mut old = ph::open_store(&legacy).unwrap();
+        ph::record_spans(&mut old, t + 7200, &[ph::SpanRecord { user_id: BOB.into(), kind: ph::SPAN_ONLINE, start_at: t, end_at: t + 600 }]).unwrap();
+        old.execute("INSERT INTO presence_spans (user_id, kind, start_at, end_at) VALUES (?1, ?2, ?3, 'later')", params![ANN, ph::SPAN_ONLINE, t]).unwrap();
+    }
+    assert!(take_in_legacy(&mut conn, ME, &legacy).is_err());
+    assert!(meta(&conn, "legacy_taken").is_none(), "tried again at the next start");
+    assert_eq!(count(&conn, "sessions"), 0, "nothing of a partial read");
+    assert!(legacy.exists());
+}
+
+/// The old store watched the whole list; a friend seen 09-10 and 11-12 while another alone was seen 10-11 was not known
+/// offline 10-11 (first-to-last membership alone would say so).
+#[test]
+fn a_legacy_friend_unseen_between_two_sights_is_not_known_offline_there() {
+    let (mut conn, store) = temp_store();
+    let legacy = store.with_file_name("presence-legacy-gap.sqlite3");
+    let t = utc(2026, 12, 10, 9, 0);
+    {
+        let mut old = ph::open_store(&legacy).unwrap();
+        let spans = vec![
+            ph::SpanRecord { user_id: BOB.into(), kind: ph::SPAN_OBSERVED, start_at: t, end_at: t + 3600 },
+            ph::SpanRecord { user_id: ANN.into(), kind: ph::SPAN_OBSERVED, start_at: t + 3600, end_at: t + 7200 },
+            ph::SpanRecord { user_id: BOB.into(), kind: ph::SPAN_OBSERVED, start_at: t + 7200, end_at: t + 10_800 },
+        ];
+        ph::record_spans(&mut old, t + 10_800, &spans).unwrap();
+    }
+    take_in_legacy(&mut conn, ME, &legacy).unwrap();
+    let bob = Reader::open(&store, ME).unwrap().raw(BOB, t + 20_000).unwrap();
+    assert_eq!(bob.friend_observed, vec![Interval::new(t, t + 3600), Interval::new(t + 7200, t + 10_800)]);
+}
+
+/// A recorder whose friends table lost a column the pass reads (or that a busy or damaged file stops part way) is not read
+/// as "no friends": the pass is skipped and the store keeps what it had.
+#[test]
+fn a_recorder_read_in_part_leaves_the_store_as_it_was() {
+    let d = utc(2026, 11, 2, 0, 0);
+    let busy: Vec<i64> = (0..30).map(|i| d + 18 * 3600 + i * 600).collect();
+    let path = vrcx_file(&[(BOB, d + 19 * 3600, "Online", 0), (BOB, d + 21 * 3600, "Offline", 0)], &busy, &[]);
+    let (mut conn, _store) = temp_store();
+    let now = d + 86_400;
+    let first = mirror_one(&mut conn, ME, Source::Vrcx0, &path, now);
+    assert_eq!(first.skipped, None);
+    let before = count(&conn, "sessions");
+    assert!(before > 0);
+    let p = vrchat_accounts::vrcx_table_prefix(ME);
+    Connection::open(&path).unwrap().execute_batch(&format!("ALTER TABLE \"{p}_feed_online_offline\" RENAME COLUMN type TO kind;")).unwrap();
+    let second = mirror_one(&mut conn, ME, Source::Vrcx0, &path, now + 60);
+    assert!(second.skipped.is_some_and(|w| w != "unchanged"), "read again and not read whole: skipped ({:?})", second.skipped);
+    assert_eq!(count(&conn, "sessions"), before, "nothing replaced by a partial read");
+    let db = vrchat_accounts::open(&path).unwrap();
+    assert!(ph::derive_vrcx_all(&db, Some(ME), &p, now).incomplete);
+}
+
+/// A recorder that trimmed its oldest rows (or a read that starts later) corrects only the time it still covers: the
+/// sessions before stay; a read with nothing in it removes nothing.
+#[test]
+fn a_recorder_that_lost_its_oldest_rows_keeps_them_in_the_store() {
+    let d = utc(2026, 11, 2, 0, 0);
+    let day = |n: i64| Interval::new(d + n * 86_400 + 19 * 3600, d + n * 86_400 + 21 * 3600);
+    let read = |from: i64| ExternalAll {
+        uptime: vec![Interval::new(d + from * 86_400, d + 20 * 86_400)],
+        people: vec![ph::PersonDerived { user_id: BOB.into(), online: (from..20).map(day).collect(), first_seen: Some(d + from * 86_400), unknown: Vec::new() }],
+        had_any_table: true,
+        ..ExternalAll::default()
+    };
+    let (mut conn, store) = temp_store();
+    let now = d + 21 * 86_400;
+    apply_external(&mut conn, ME, Source::Vrcx, &read(0), now).unwrap();
+    apply_external(&mut conn, ME, Source::Vrcx, &read(10), now).unwrap();
+    apply_external(&mut conn, ME, Source::Vrcx, &ExternalAll::default(), now).unwrap();
+    let raw = Reader::open(&store, ME).unwrap().raw(BOB, now).unwrap();
+    assert_eq!(raw.friend_sessions, (0..20).map(day).collect::<Vec<_>>(), "the first ten days stay");
 }
 
 #[test]

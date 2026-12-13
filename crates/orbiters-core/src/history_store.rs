@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Who saw it: a row's `source`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[repr(i64)]
 pub enum Source {
     N4n0 = 0,
@@ -62,10 +62,11 @@ pub const OWNER_KNOWN: i64 = 1;
 /// The end of a membership that has not ended.
 pub const OPEN: i64 = i64::MAX;
 
-/// The store's schema version (`PRAGMA user_version`).
-const VERSION: i64 = 1;
+/// The store's schema version (`PRAGMA user_version`). 1: nightly.53's store (presence and four placeholders) and
+/// nightly.54's (import tables), both marked 1; 2: the schema runs again on either, so a .53 store gets the import tables.
+const VERSION: i64 = 2;
 
-const SCHEMA: &str = include_str!("history_store/schema.sql"); // i18n: not shown (a file name)
+pub(crate) const SCHEMA: &str = include_str!("history_store/schema.sql"); // i18n: not shown (a file name)
 
 /// Where `account`'s history lives.
 pub fn file(account: &str) -> PathBuf {
@@ -102,10 +103,29 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?; // i18n: not shown (SQL)
     if version < VERSION {
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 1000;")?; // i18n: not shown (SQL)
-        conn.execute_batch(SCHEMA)?;
-        conn.execute_batch(&format!("PRAGMA user_version = {VERSION};"))?; // i18n: not shown (SQL)
+        migrate(&conn)?;
     }
     Ok(conn)
+}
+
+/// The schema (every statement idempotent) and the new version in one transaction: another process opening the same
+/// store waits, and a failure leaves the old version for the next start.
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE;")?; // i18n: not shown (SQL)
+    let done = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).and_then(|now| { // i18n: not shown (SQL)
+        if now >= VERSION {
+            return Ok(());
+        }
+        conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(&format!("PRAGMA user_version = {VERSION};")) // i18n: not shown (SQL)
+    });
+    match done {
+        Ok(()) => conn.execute_batch("COMMIT;"), // i18n: not shown (SQL)
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;"); // i18n: not shown (SQL)
+            Err(e)
+        }
+    }
 }
 
 /// A reading connection to an existing history (none when there is no file yet).
@@ -497,30 +517,35 @@ pub fn apply_external(conn: &mut Connection, account: &str, source: Source, ext:
             unknown.insert((u, iv.start), iv.end);
         }
     }
+    // Rows are corrected only within the time this read covers: older ones the recorder no longer has (trimmed, or a
+    // read that starts later) stay.
+    let cover = ext.uptime.first().zip(ext.uptime.last()).map(|(a, b)| (a.start, b.end));
     let mut rows = 0usize;
     for (table, want) in [("sessions", &sessions), ("members", &members), ("unknown", &unknown)] {
-        rows += replace_rows(&tx, table, "user_idx", src, want)?;
+        rows += replace_rows(&tx, table, "user_idx", src, want, cover)?;
     }
-    rows += replace_rows(&tx, "observed", "kind", src, &observed)?;
+    rows += replace_rows(&tx, "observed", "kind", src, &observed, cover)?;
     set_meta(&tx, &format!("mirror:{}", source.key()), &at.to_string())?;
     tx.commit()?;
     Ok(rows)
 }
 
-/// Makes `table`'s rows of `src` exactly `want` (`(key, start) -> end`, `key` being `key_col`), writing only differences.
-fn replace_rows(tx: &rusqlite::Transaction<'_>, table: &str, key_col: &str, src: i64, want: &HashMap<(i64, i64), i64>) -> rusqlite::Result<usize> {
+/// Makes `table`'s rows of `src` that start within `cover` exactly `want` (`(key, start) -> end`, `key` being `key_col`),
+/// writing only differences; rows outside it are only added to (no cover: nothing removed).
+fn replace_rows(tx: &rusqlite::Transaction<'_>, table: &str, key_col: &str, src: i64, want: &HashMap<(i64, i64), i64>, cover: Option<(i64, i64)>) -> rusqlite::Result<usize> {
     let mut have: HashMap<(i64, i64), i64> = HashMap::new();
     {
         let mut q = tx.prepare(&format!("SELECT {key_col}, start_at, end_at FROM {table} WHERE source = ?1"))?; // i18n: not shown (SQL)
-        for row in q.query_map([src], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?.flatten() {
-            let (k, e): ((i64, i64), i64) = row;
+        for row in q.query_map([src], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))? {
+            let (k, e): ((i64, i64), i64) = row?;
             have.insert(k, e);
         }
     }
     let mut rows = 0usize;
     {
         let mut del = tx.prepare(&format!("DELETE FROM {table} WHERE {key_col} = ?1 AND source = ?2 AND start_at = ?3"))?; // i18n: not shown (SQL)
-        for (k, _) in have.iter().filter(|(k, _)| !want.contains_key(k)) {
+        let covered = |start: i64| cover.is_some_and(|(a, b)| start >= a && start <= b);
+        for (k, _) in have.iter().filter(|(k, _)| !want.contains_key(k) && covered(k.1)) {
             rows += del.execute(params![k.0, src, k.1])?;
         }
         let mut put = tx.prepare(&format!("INSERT OR REPLACE INTO {table} ({key_col}, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4)"))?; // i18n: not shown (SQL)
@@ -584,42 +609,64 @@ fn signature(path: &Path) -> String {
 /// Whether some recorder of `account` on this computer was never put in the store (its history is then read where it
 /// is, as before the store, until a pass has run).
 pub fn needs_a_pass(conn: &Connection, account: &str) -> bool {
-    detected(account).into_iter().any(|(src, _)| mirrored_at(conn, src).is_none())
+    detected(account).into_iter().any(|(src, _)| mirrored_at(conn, src).is_none() && crate::history_import::imported(conn, src).is_none())
 }
 
 /// Puts every recorder of `account` on this computer in its store: each database read once, in one pass for every
 /// friend, only when it changed since the last pass; a database its app holds is copied only with room to spare.
 pub fn mirror_account(conn: &mut Connection, account: &str, now: i64) -> Vec<MirrorReport> {
-    let mut out = Vec::new();
-    for (src, path) in detected(account) {
+    detected(account).into_iter().map(|(src, path)| mirror_one(conn, account, src, &path, now)).collect()
+}
+
+/// One recorder's part of [`mirror_account`]: its database at `path` read whole and put in the store, or left as it was.
+pub fn mirror_one(conn: &mut Connection, account: &str, src: Source, path: &Path, now: i64) -> MirrorReport {
+    {
         let t0 = std::time::Instant::now();
-        let sig = signature(&path);
+        let sig = signature(path);
         let key = format!("mirror_sig:{}", src.key());
         let mut report = MirrorReport { source: src, rows: 0, people: 0, millis: 0, skipped: None, copied: false };
+        if crate::history_import::imported(conn, src).is_some() {
+            // Imported (Home's card): its database is not read again; the app's own list goes on from there.
+            report.skipped = Some("imported"); // i18n: not shown (the log)
+            return report;
+        }
         if mirrored_at(conn, src).is_some() && meta(conn, &key).as_deref() == Some(sig.as_str()) {
             report.skipped = Some("unchanged"); // i18n: not shown (the log)
-            out.push(report);
-            continue;
+            return report;
         }
-        let db = match vrchat_accounts::open_in_place(&path) {
+        let db = match vrchat_accounts::open_in_place(path) {
             Some(db) => db,
-            None => match vrchat_accounts::open_copy_with_room(&path) {
+            None => match vrchat_accounts::open_copy_with_room(path) {
                 Ok(db) => {
                     report.copied = true;
                     db
                 }
                 Err(why) => {
                     report.skipped = Some(why);
-                    out.push(report);
-                    continue;
+                    return report;
                 }
             },
         };
-        let ext = match src {
-            Source::Vrcnext => ph::derive_vrcnext_all(&db, now),
-            _ => ph::derive_vrcx_all(&db, Some(account), &vrchat_accounts::vrcx_table_prefix(account), now),
-        };
+        let read = crate::history_import::in_one_read(&db, || {
+            crate::history_import::complete(&db, src, account, false)?;
+            let ext = match src {
+                Source::Vrcnext => ph::derive_vrcnext_all(&db, now),
+                _ => ph::derive_vrcx_all(&db, Some(account), &vrchat_accounts::vrcx_table_prefix(account), now),
+            };
+            if ext.incomplete {
+                return Err("a table could not be read"); // i18n: not shown (the log)
+            }
+            Ok(ext)
+        });
         drop(db);
+        let ext = match read {
+            Ok(ext) => ext,
+            Err(why) => {
+                // Not read whole: what the store holds of it stays as it was, the next pass tries again.
+                report.skipped = Some(why);
+                return report;
+            }
+        };
         report.people = ext.people.len();
         match apply_external(conn, account, src, &ext, now) {
             Ok(rows) => {
@@ -632,9 +679,8 @@ pub fn mirror_account(conn: &mut Connection, account: &str, now: i64) -> Vec<Mir
             }
         }
         report.millis = t0.elapsed().as_millis() as u64;
-        out.push(report);
+        report
     }
-    out
 }
 
 /// A heatmap's data from the store and from the recorders read where they are, put together (before their first pass).
@@ -665,33 +711,21 @@ pub fn merge_raw(mut a: PersonPresenceRaw, b: PersonPresenceRaw) -> PersonPresen
 // The legacy presence store (`presence-<hash>.sqlite3`, batch 1211).
 
 /// Takes in the presence store of batch 1211 beside the history, once: its online spans, its watched time as the list's
-/// (one row per stretch instead of one per friend), each friend's first and last sight as their membership. The old file
-/// is removed afterwards (everything it held is here).
+/// (one row per stretch instead of one per friend), each friend's first and last sight as their membership and the
+/// watched time between them they were not seen as unknown. The read is one snapshot and complete, or nothing is taken
+/// in (tried again at the next start); the old file is never removed.
 pub fn take_in_legacy(conn: &mut Connection, account: &str, legacy: &Path) -> rusqlite::Result<usize> {
     if meta(conn, "legacy_taken").is_some() || !legacy.is_file() {
         return Ok(0);
     }
     let Some(old) = vrchat_accounts::open(legacy) else { return Ok(0) };
-    let mut spans: Vec<(String, i64, i64, i64)> = Vec::new();
-    if let Ok(mut q) = old.prepare("SELECT user_id, kind, start_at, end_at FROM presence_spans") { // i18n: not shown (SQL)
-        if let Ok(rows) = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))) {
-            spans.extend(rows.flatten());
-        }
-    }
-    let mut events: HashMap<String, Vec<ph::PresenceEvent>> = HashMap::new();
-    if let Ok(mut q) = old.prepare("SELECT user_id, at, online FROM presence_events ORDER BY at, id") { // i18n: not shown (SQL)
-        if let Ok(rows) = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))) {
-            for (u, at, on) in rows.flatten() {
-                events.entry(u).or_default().push(ph::PresenceEvent { at, online: on != 0, duration_secs: None });
-            }
-        }
-    }
+    let (spans, events) = read_legacy(&old)?;
     drop(old);
     let now = crate::launcher_seen::now();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let src = Source::N4n0 as i64;
     let mut watched: Vec<Interval> = Vec::new();
-    let mut seen: HashMap<String, (i64, i64)> = HashMap::new();
+    let mut seen: HashMap<String, Vec<Interval>> = HashMap::new();
     let mut rows = 0usize;
     for (user, kind, s, e) in &spans {
         if e <= s || !vrchat_accounts::is_user_id(user) {
@@ -704,8 +738,7 @@ pub fn take_in_legacy(conn: &mut Connection, account: &str, legacy: &Path) -> ru
             rows += tx.execute("INSERT OR REPLACE INTO observed (source, kind, start_at, end_at) VALUES (?1, ?2, ?3, ?4)", params![src, OWNER_KNOWN, s, e])?; // i18n: not shown (SQL)
         } else {
             watched.push(Interval::new(*s, *e));
-            let v = seen.entry(user.clone()).or_insert((*s, *e));
-            *v = (v.0.min(*s), v.1.max(*e));
+            seen.entry(user.clone()).or_default().push(Interval::new(*s, *e));
         }
     }
     for (user, evs) in events {
@@ -722,20 +755,52 @@ pub fn take_in_legacy(conn: &mut Connection, account: &str, legacy: &Path) -> ru
     for iv in &watched {
         rows += tx.execute("INSERT OR REPLACE INTO observed (source, kind, start_at, end_at) VALUES (?1, ?2, ?3, ?4)", params![src, WATCHED, iv.start, iv.end])?; // i18n: not shown (SQL)
     }
-    for (user, (first, last_seen)) in seen {
+    for (user, own) in seen {
+        let own = ph::merge_intervals(own, 0);
+        let (first, last_seen) = (own[0].start, own[own.len() - 1].end);
         let u = user_idx(&tx, &user)?;
         // On the list at the old store's last look: still a member (the live list ends it if they are gone).
         let end = if last_seen >= last { OPEN } else { last_seen };
         rows += tx.execute("INSERT OR REPLACE INTO members (user_idx, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4)", params![u, src, first, end])?; // i18n: not shown (SQL)
+        // The list was watched but this friend not (another's span): not known offline.
+        for gap in ph::subtract_intervals(&ph::clip_intervals(&watched, first, last_seen), &own) {
+            rows += tx.execute("INSERT OR REPLACE INTO unknown (user_idx, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4)", params![u, src, gap.start, gap.end])?; // i18n: not shown (SQL)
+        }
     }
     set_meta(&tx, "legacy_taken", &now.to_string())?;
     tx.commit()?;
-    for suffix in ["", "-wal", "-shm"] {
-        let mut p = legacy.as_os_str().to_owned();
-        p.push(suffix);
-        let _ = std::fs::remove_file(PathBuf::from(p));
-    }
     Ok(rows)
+}
+
+type LegacyRows = (Vec<(String, i64, i64, i64)>, HashMap<String, Vec<ph::PresenceEvent>>);
+
+/// The legacy store's spans and events in one read transaction: a table it never had counts as empty, any other failure
+/// (a busy file, a row of the wrong type) is an error.
+fn read_legacy(old: &Connection) -> rusqlite::Result<LegacyRows> {
+    old.execute_batch("BEGIN;")?; // i18n: not shown (SQL)
+    let got = (|| {
+        let has = |t: &str| -> rusqlite::Result<bool> {
+            old.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", [t], |_| Ok(())).optional().map(|o| o.is_some()) // i18n: not shown (SQL)
+        };
+        let mut spans = Vec::new();
+        if has("presence_spans")? {
+            let mut q = old.prepare("SELECT user_id, kind, start_at, end_at FROM presence_spans")?; // i18n: not shown (SQL)
+            for row in q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
+                spans.push(row?);
+            }
+        }
+        let mut events: HashMap<String, Vec<ph::PresenceEvent>> = HashMap::new();
+        if has("presence_events")? {
+            let mut q = old.prepare("SELECT user_id, at, online FROM presence_events ORDER BY at, id")?; // i18n: not shown (SQL)
+            for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
+                let (u, at, on) = row?;
+                events.entry(u).or_default().push(ph::PresenceEvent { at, online: on != 0, duration_secs: None });
+            }
+        }
+        Ok((spans, events))
+    })();
+    let _ = old.execute_batch("COMMIT;"); // i18n: not shown (SQL)
+    got
 }
 
 /// Opens `account`'s history for writing, taking in the legacy presence store first if one is there.

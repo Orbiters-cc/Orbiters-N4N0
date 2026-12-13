@@ -102,6 +102,16 @@ impl<R: Read> Iterator for Lines<R> {
     }
 }
 
+/// The error of a worker program that is not next to the app's: the person reads where it was looked for, the log the
+/// [`Fault`](orbiters_core::app_log::Fault) "capture worker missing" (never the path).
+pub(crate) fn missing(path: &std::path::Path) -> anyhow::Error {
+    orbiters_core::app_log::fault(
+        "capture worker missing", // i18n: not shown (the log)
+        None,
+        orbiters_i18n::tr!("capture worker not found at {path}", path = path.display()),
+    )
+}
+
 impl WorkerHandle {
     /// Starts the worker. `on_event` runs on a reader thread for every event; `on_exit` once when it ends.
     pub fn spawn(
@@ -110,7 +120,10 @@ impl WorkerHandle {
         on_exit: impl FnOnce() + Send + 'static,
     ) -> anyhow::Result<Self> {
         let path = sibling_exe("orbiters-capture");
-        anyhow::ensure!(path.is_file(), "{}", orbiters_i18n::tr!("capture worker not found at {path}", path = path.display()));
+        if !path.is_file() {
+            // Its own cause in the log (batch 1214: 138 production reports said "an error of words alone").
+            return Err(missing(&path));
+        }
         let mut cmd = Command::new(&path);
         cmd.arg("worker").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]

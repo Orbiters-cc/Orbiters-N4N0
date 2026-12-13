@@ -21,6 +21,10 @@ const SPLASH_FADE: f64 = 0.55;
 
 pub struct App {
     ctl: Ctl,
+    /// The window's own handle on Windows (0 offscreen), and whether it is kept out of screen captures now: while a first-person
+    /// video with N4N0's panels records the game's part of the screen, this window is not one of those panels (batch 1214).
+    hwnd: isize,
+    out_of_captures: bool,
     /// False offscreen (screenshots): no window commands.
     windowed: bool,
     gpu: Option<crate::gpu::Handles>,
@@ -108,6 +112,7 @@ impl App {
         crate::mac_cover::watch(&cc.egui_ctx);
         let mut app = Self::offline(ctl);
         app.windowed = true;
+        app.hwnd = win32_hwnd(cc);
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
         app.show_splash = splash;
@@ -126,6 +131,8 @@ impl App {
     pub fn offline(ctl: Ctl) -> Self {
         Self {
             ctl,
+            hwnd: 0,
+            out_of_captures: false,
             windowed: false,
             gpu: None,
             gpu_loss: None,
@@ -890,7 +897,7 @@ impl App {
             } else {
                 widgets::icon(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
             }
-            widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.0).weight(weight::MEDIUM).color(fg));
+            let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.0).weight(weight::MEDIUM).color(fg));
             // Photos & captures: how many captures it holds, and on its icon the dot of one under way (the Capture tab's,
             // which it took in).
             if page == Page::Sessions && capturing {
@@ -904,16 +911,26 @@ impl App {
             if unread > 0 {
                 let t = Txt::new(if unread > 99 { "99+".to_string() } else { unread.to_string() }, 11.0).weight(weight::SEMIBOLD).color(theme::on_accent());
                 let s = widgets::text_size(ui, &t);
-                let badge = Rect::from_min_size(pos2(r.right() - 12.0 - s.x.max(8.0) - 12.0, r.center().y - 10.0), vec2(s.x.max(8.0) + 12.0, 20.0));
-                p.rect_filled(badge, theme::radius(10.0), theme::accent());
-                widgets::text(&p, badge.center(), Align2::CENTER_CENTER, &t);
+                match nav_badge(label_rect.right(), r, s.x.max(8.0) + 12.0) {
+                    NavBadge::End(badge) => {
+                        p.rect_filled(badge, theme::radius(10.0), theme::accent());
+                        widgets::text(&p, badge.center(), Align2::CENTER_CENTER, &t);
+                    }
+                    NavBadge::OnIcon => icon_count(ui, &p, pos2(x + 9.0, r.center().y), &Txt { size: 9.5, ..t.clone() }, theme::accent()),
+                }
             }
             if page == Page::Sessions && snap.storage.sessions > 0 {
                 let t = Txt::new(snap.storage.sessions.to_string(), 11.0).color(theme::fg_3());
                 let s = widgets::text_size(ui, &t);
-                let badge = Rect::from_min_size(pos2(r.right() - 12.0 - s.x - 16.0, r.center().y - 10.0), vec2(s.x + 16.0, 20.0));
-                p.rect_filled(badge, theme::radius(10.0), theme::white(0.07));
-                widgets::text(&p, badge.center(), Align2::CENTER_CENTER, &t);
+                match nav_badge(label_rect.right(), r, s.x + 16.0) {
+                    NavBadge::End(badge) => {
+                        p.rect_filled(badge, theme::radius(10.0), theme::white(0.07));
+                        widgets::text(&p, badge.center(), Align2::CENTER_CENTER, &t);
+                    }
+                    // The dot of a capture under way already sits on the icon's corner: it says more than the count then.
+                    NavBadge::OnIcon if !capturing => icon_count(ui, &p, pos2(x + 9.0, r.center().y), &Txt { size: 9.5, ..t.clone() }.color(theme::fg_2()), theme::ink_800()),
+                    NavBadge::OnIcon => {}
+                }
             }
         }
 
@@ -1271,6 +1288,97 @@ fn resize_handles(ui: &mut Ui, full: Rect) {
     }
 }
 
+impl App {
+    /// While a first-person video with N4N0's panels records the game's part of the screen on the desktop, this window keeps out
+    /// of it (`WDA_EXCLUDEFROMCAPTURE`): it is where the recording was started, not part of what the player sees in the game.
+    fn keep_out_of_screen_videos(&mut self) {
+        let want = self.hwnd != 0 && keeps_out_of_screen_videos(&self.ctl.view().video_rec);
+        if want == self.out_of_captures {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+            let hwnd = windows::Win32::Foundation::HWND(self.hwnd as *mut _);
+            // SAFETY: this process's own live window.
+            let _ = unsafe { SetWindowDisplayAffinity(hwnd, if want { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
+        }
+        self.out_of_captures = want;
+    }
+}
+
+/// Whether the window keeps out of captures for `video`: a first-person video with N4N0's panels, on the desktop, under way.
+pub(crate) fn keeps_out_of_screen_videos(video: &crate::state::VideoRecStatus) -> bool {
+    video.first_person
+        && video.with_menus
+        && !video.from_vr
+        && matches!(video.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording | crate::state::VideoRecState::Stopping)
+}
+
+/// Where a sidebar row's count goes (`row`, the label ending at `label_right`, the count's pill `wide`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum NavBadge {
+    /// At the row's right end, clear of the label.
+    End(Rect),
+    /// The label leaves no room: small, on the icon's top-right corner, the way apps count on an icon.
+    OnIcon,
+}
+
+/// At the row's right end, as before, when it clears the label; drawn over the label it was (Photos & captures' "105",
+/// batch 1214), so it moves in against the row's edge and, where even that would touch the label, onto the icon's corner:
+/// the page's name stays whole and the count still shows.
+pub(crate) fn nav_badge(label_right: f32, row: Rect, wide: f32) -> NavBadge {
+    // At the end as before; in against the edge; then a tighter pill (4 px less padding each side) a little closer.
+    [(12.0, wide, 6.0), (4.0, wide, 6.0), (4.0, (wide - 8.0).max(18.0), 4.0)]
+        .into_iter()
+        .find_map(|(inset, wide, gap)| {
+            let badge = Rect::from_min_size(pos2(row.right() - inset - wide, row.center().y - 10.0), vec2(wide, 20.0));
+            (badge.left() >= label_right + gap).then_some(NavBadge::End(badge))
+        })
+        .unwrap_or(NavBadge::OnIcon)
+}
+
+/// A count on a sidebar icon's top-right corner (`icon`, the 18 px glyph's centre), ringed in the sidebar's ground so it
+/// reads apart from the glyph.
+fn icon_count(ui: &Ui, p: &egui::Painter, icon: egui::Pos2, t: &Txt, fill: egui::Color32) {
+    let s = widgets::text_size(ui, t);
+    let wide = (s.x + 8.0).max(15.0);
+    // Its right end on the icon's (the label starts 12 px further on), so the pill never reaches the words.
+    let badge = Rect::from_min_size(pos2(icon.x + 9.0 - wide, icon.y - 17.0), vec2(wide, 15.0));
+    p.rect_filled(badge.expand(1.5), theme::radius(9.0), theme::ink_950());
+    p.rect_filled(badge, theme::radius(7.5), fill);
+    widgets::text(p, badge.center(), Align2::CENTER_CENTER, t);
+}
+
+#[cfg(test)]
+mod nav_badge_tests {
+    use super::*;
+
+    /// Batch 1214 item 16: the count beside "Photos & captures" was painted over the label's end (img 01, "105" over "captures").
+    /// The count never touches its label: at the row's end when there is room, in against the edge when that is enough, else on the icon.
+    #[test]
+    fn the_sidebar_count_never_lies_over_its_label() {
+        let row = Rect::from_min_size(pos2(16.0, 300.0), vec2(200.0, 44.0));
+        let NavBadge::End(roomy) = nav_badge(16.0 + 44.0 + 50.0, row, 36.0) else { panic!("a short label keeps its count at the end") };
+        assert_eq!(roomy.right(), row.right() - 12.0, "as before, where there was room");
+        // English "Photos & captures" ends about 162 px into the row: the old place (152..188) lay over it.
+        let label_right = 16.0 + 162.0;
+        if let NavBadge::End(b) = nav_badge(label_right, row, 36.0) {
+            assert!(b.left() >= label_right + 4.0 && b.right() <= row.right(), "{b:?}");
+        }
+        // As rendered: the label ends at 178 of a 16..215 row and "105" is 35 wide: the tighter pill fits after it.
+        let rendered = Rect::from_min_max(pos2(16.0, 300.0), pos2(215.0, 344.0));
+        let NavBadge::End(b) = nav_badge(178.0, rendered, 35.0) else { panic!("the tighter pill fits the English label") };
+        assert!(b.left() >= 182.0 && b.right() <= 211.0, "{b:?}");
+        assert_eq!(nav_badge(16.0 + 190.0, row, 36.0), NavBadge::OnIcon, "no room: on the icon rather than over the words");
+        for label_end in (40..200).step_by(3) {
+            if let NavBadge::End(b) = nav_badge(16.0 + label_end as f32, row, 30.0) {
+                assert!(b.left() >= 16.0 + label_end as f32 + 4.0, "{label_end}: {b:?}");
+            }
+        }
+    }
+}
+
 /// Native Win32 HWND for the desktop window (`0` on non-Windows or if unavailable).
 fn win32_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
     #[cfg(windows)]
@@ -1455,6 +1563,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let start = std::time::Instant::now();
+        self.keep_out_of_screen_videos();
         self.draw(ui);
         orbiters_ui::autoscroll::paint(ui.ctx());
         let now = std::time::Instant::now();

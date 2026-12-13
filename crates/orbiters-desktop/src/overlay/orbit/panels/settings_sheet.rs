@@ -4,64 +4,145 @@
 use super::*;
 use orbiters_i18n::{tr, Language};
 
-const ROW_SOUND: usize = 2;
-const ROW_MICS: usize = 3;
-const ROW_LANGUAGE: usize = 4;
-const ROW_THEME: usize = 5;
-const ROW_COLOUR: usize = 6;
-const ROW_PICTURES: usize = 7;
-/// The FPS booster's page (batch 1202: Enzo took its tile out of All tools; the window has it in its Settings too), where SteamVR is.
-const ROW_BOOSTER: usize = 8;
-/// The size of All tools and the other pages (batch 1202 round 3, Enzo: "Make the all tools menu scalable with a setting in the settings page").
-const ROW_PAGE: usize = 9;
+use orbiters_core::settings::MenuRendering;
 
-/// Where a row starts, and where its controls do.
-fn settings_row(i: usize) -> f32 {
-    8.0 + i as f32 * 70.0
+// Batch 1213 (Enzo: "modernize the settings page in the overlay. Give it 2 columns and make it breath with better hierarchy"): grouped cards in two
+// columns, as the window's Settings has them (a card's head: an icon on a soft tile of the accent, its title), every row its name and, where it
+// helps, a short line after it, the control under them across the card. The page is always 1024 units wide (a narrower window shows it smaller,
+// never narrower), so its two columns always fit; nothing here scrolls, everything is on the page at once (a test holds that for every case).
+
+/// The page's margins, its columns and the gap between them.
+const MARGIN_X: f32 = 20.0;
+const COLUMN_GAP: f32 = 16.0;
+const COLUMN_W: f32 = (1024.0 - MARGIN_X * 2.0 - COLUMN_GAP) / 2.0;
+/// Inside a card: its sides, above its head, its head, under its head, under its last row.
+const CARD_X: f32 = 18.0;
+const CARD_TOP: f32 = 12.0;
+const CARD_HEAD: f32 = 30.0;
+const CARD_HEAD_GAP: f32 = 12.0;
+const CARD_BOTTOM: f32 = 16.0;
+/// Between two cards of a column.
+const CARD_GAP: f32 = 14.0;
+/// A row: its name's line, then its control, never under a laser's size (44).
+const NAME_H: f32 = 20.0;
+const NAME_GAP: f32 = 8.0;
+const CONTROL_H: f32 = 44.0;
+/// Between two rows, as much as the page has room for.
+const ROW_GAP: f32 = 18.0;
+const ROW_GAP_LEAST: f32 = 10.0;
+/// The colour row's bar of every colour, under its swatches.
+const BAR_GAP: f32 = 10.0;
+const BAR_H: f32 = 40.0;
+/// The page's height.
+const PAGE_H: f32 = 576.0;
+const PAGE_TOP_LEAST: f32 = 16.0;
+
+/// A row of the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Row {
+    Theme,
+    /// The swatches and the bar of colours; with the retro look, also whether pictures keep their colours.
+    Colour,
+    Rendering,
+    Layout,
+    PageSize,
+    Motion,
+    Sound,
+    /// Your microphones, and the FPS booster where SteamVR is: two ways to their own pages, side by side.
+    Links,
+    Language,
 }
 
-/// The rows there are, in their order: on a Mac's screen none of a headset's, nor of Windows' sound and microphones.
-const ROWS: [usize; 8] = [0, 1, ROW_SOUND, ROW_MICS, ROW_LANGUAGE, ROW_THEME, ROW_COLOUR, ROW_PICTURES];
-const MAC_ROWS: [usize; 5] = [0, ROW_LANGUAGE, ROW_THEME, ROW_COLOUR, ROW_PICTURES];
+/// A card: its icon, its title, the line after it, its rows. The language's card has its one control under its head, without a name of its own.
+struct Card {
+    icon: &'static str,
+    title: &'static str,
+    about: Option<&'static str>,
+    rows: Vec<Row>,
+}
 
-fn rows_here(facts: &Facts) -> Vec<usize> {
-    let mut rows: Vec<usize> = if facts.mac { MAC_ROWS.to_vec() } else { ROWS.to_vec() };
-    if !facts.mac && orbiters_core::here::HERE.steam_vr {
-        // After Microphones: the headset's things together.
-        rows.insert(4, ROW_BOOSTER);
+/// Where a card lies, and each of its rows.
+struct Placed {
+    card: Card,
+    rect: Rect,
+    rows: Vec<(Row, Rect)>,
+}
+
+fn row_height(row: Row, facts: &Facts) -> f32 {
+    let named = NAME_H + NAME_GAP;
+    match row {
+        Row::Colour if facts.orbit.theme == MenuLook::Retro => named + CONTROL_H + BAR_GAP + BAR_H + BAR_GAP + CONTROL_H,
+        Row::Colour => named + CONTROL_H + BAR_GAP + BAR_H,
+        Row::Links | Row::Language => CONTROL_H,
+        _ => named + CONTROL_H,
     }
-    // Under Layout: where the parts lie, then how large the page is.
-    rows.insert(1, ROW_PAGE);
-    rows
 }
 
-/// How far apart the rows are: more than eight a little closer, still on the page.
-fn pitch(facts: &Facts) -> f32 {
-    let n = rows_here(facts).len();
-    if n > 8 { (566.0 / n as f32).floor() } else { 70.0 }
+fn card_height(card: &Card, facts: &Facts, gap: f32) -> f32 {
+    let rows: f32 = card.rows.iter().map(|r| row_height(*r, facts)).sum();
+    CARD_TOP + CARD_HEAD + CARD_HEAD_GAP + rows + gap * card.rows.len().saturating_sub(1) as f32 + CARD_BOTTOM
 }
 
-/// How tall a row's controls are: never under a laser's size (44).
-fn high(facts: &Facts) -> f32 {
-    (pitch(facts) - 6.0).min(SETTINGS_HIGH)
+/// The cards, in their columns: the look on the left (what is changed most), the menus and the headset on the right, the language under the shorter.
+fn cards(facts: &Facts) -> [Vec<Card>; 2] {
+    let look = Card { icon: icons::PALETTE, title: tr("Appearance"), about: None, rows: vec![Row::Theme, Row::Colour, Row::Rendering] };
+    // On a Mac's screen none of a headset's, nor of Windows' sound and microphones.
+    let mut menus = vec![Row::Layout, Row::PageSize];
+    if !facts.mac {
+        menus.extend([Row::Motion, Row::Sound, Row::Links]);
+    }
+    let menus = Card { icon: icons::VIRTUAL_REALITY, title: tr("Menus and headset"), about: None, rows: menus };
+    let language = Card { icon: icons::GLOBE, title: tr("Language"), about: Some(tr("Of Orbiters - N4N0 and your Orbiters account")), rows: vec![Row::Language] };
+    let (left, right) = (card_height(&look, facts, ROW_GAP), card_height(&menus, facts, ROW_GAP));
+    if left <= right { [vec![look, language], vec![menus]] } else { [vec![look], vec![menus, language]] }
 }
 
-/// Where row `i` starts, if it is there.
-fn row_at(i: usize, facts: &Facts) -> Option<f32> {
-    let rows = rows_here(facts);
-    let pitch = pitch(facts);
-    rows.iter().position(|r| *r == i).map(|n| 8.0 + n as f32 * pitch)
+/// The page laid out: each card, each row. Rows close up a little where a column would not fit at their usual gap.
+fn laid(facts: &Facts) -> Vec<Placed> {
+    let columns = cards(facts);
+    let height = |column: &[Card], gap: f32| column.iter().map(|c| card_height(c, facts, gap)).sum::<f32>() + CARD_GAP * column.len().saturating_sub(1) as f32;
+    let room = PAGE_H - PAGE_TOP_LEAST * 2.0;
+    let gap = columns.iter().map(|column| {
+        let gaps = column.iter().map(|c| c.rows.len().saturating_sub(1)).sum::<usize>().max(1) as f32;
+        (ROW_GAP - (height(column, ROW_GAP) - room).max(0.0) / gaps).max(ROW_GAP_LEAST)
+    }).fold(ROW_GAP, f32::min);
+    let tallest = columns.iter().map(|c| height(c, gap)).fold(0.0, f32::max);
+    // Both columns start on one line, the page's content in the middle of its height.
+    let top = ((PAGE_H - tallest) / 2.0).max(PAGE_TOP_LEAST).round();
+    let mut out = Vec::new();
+    for (n, column) in columns.into_iter().enumerate() {
+        let x = MARGIN_X + n as f32 * (COLUMN_W + COLUMN_GAP);
+        let mut y = top;
+        for card in column {
+            let h = card_height(&card, facts, gap);
+            let mut row_y = y + CARD_TOP + CARD_HEAD + CARD_HEAD_GAP;
+            let rows = card.rows.iter().map(|row| {
+                let rect = r(x + CARD_X, row_y, COLUMN_W - CARD_X * 2.0, row_height(*row, facts));
+                row_y += rect.height() + gap;
+                (*row, rect)
+            }).collect();
+            out.push(Placed { rect: r(x, y, COLUMN_W, h), card, rows });
+            y += h + CARD_GAP;
+        }
+    }
+    out
 }
-const SETTINGS_X: f32 = 276.0;
-const SETTINGS_HIGH: f32 = 58.0;
 
-/// The bar of colours.
+/// Where a row's control lies: under its name, across the card.
+fn control(row: Rect, named: bool) -> Rect {
+    let top = if named { row.top() + NAME_H + NAME_GAP } else { row.top() };
+    Rect::from_min_size(pos2(row.left(), top), vec2(row.width(), CONTROL_H))
+}
+
+/// The bar of colours, wherever the colour's row is: the left column's, whose sides never move.
 pub(super) fn hue_bar() -> Rect {
-    hue_bar_at(settings_row(ROW_COLOUR))
+    hue_bar_of(&Facts::default())
 }
 
-fn hue_bar_at(row: f32) -> Rect {
-    r(SETTINGS_X + 8.0 * 60.0 + 12.0, row + 12.0, 1000.0 - (SETTINGS_X + 8.0 * 60.0 + 12.0), 42.0)
+fn hue_bar_of(facts: &Facts) -> Rect {
+    let row = laid(facts).into_iter().flat_map(|p| p.rows).find(|(row, _)| *row == Row::Colour).map(|(_, rect)| rect).expect("the colour's row is always there");
+    let swatches = control(row, true);
+    Rect::from_min_size(pos2(swatches.left(), swatches.bottom() + BAR_GAP), vec2(swatches.width(), BAR_H))
 }
 
 /// The colour on the bar at `x` on the page.
@@ -74,82 +155,186 @@ pub(super) fn hue_color(t: f32) -> [u8; 3] {
     egui::ecolor::Hsva::new(t, 0.8, 1.0, 1.0).to_srgb()
 }
 
+/// Two ways of one thing, side by side in one track: its two halves.
+fn halves(track: Rect) -> [Rect; 2] {
+    // Each half of the track is what a laser or the mouse presses, all of its height; its pill is drawn inside it ([`draw_segment`]).
+    let middle = track.center().x;
+    [Rect::from_min_max(track.min, pos2(middle - 0.5, track.bottom())), Rect::from_min_max(pos2(middle + 0.5, track.top()), track.max)]
+}
+
 pub(super) fn settings_items(facts: &Facts) -> Vec<Item> {
     let mut out = Vec::new();
-    let high = high(facts);
-    let mut two = |i: usize, first: (Pick, &'static str, &'static str, bool), second: (Pick, &'static str, &'static str, bool)| {
-        let Some(row) = row_at(i, facts) else { return };
-        for (n, (pick, icon, label, on)) in [first, second].into_iter().enumerate() {
-            out.push(Item { action: Action::Set(pick), rect: r(SETTINGS_X + n as f32 * 318.0, row + 4.0, 306.0, high), look: Look::Choice { icon, label, on } });
+    let o = &facts.orbit;
+    let retro = o.theme == MenuLook::Retro;
+    let mut two = |track: Rect, first: (Pick, &'static str, &'static str, bool), second: (Pick, &'static str, &'static str, bool)| {
+        for (half, (pick, icon, label, on)) in halves(track).into_iter().zip([first, second]) {
+            out.push(Item { action: Action::Set(pick), rect: half, look: Look::Segment { icon, label, on } });
         }
     };
-    let o = &facts.orbit;
-    let strip = o.layout == OrbitLayout::Strip;
-    two(0, (Pick::Layout(OrbitLayout::Wing), icons::SQUARES_FOUR, tr("Beside the menu"), !strip), (Pick::Layout(OrbitLayout::Strip), icons::ARROW_DOWN, tr("Under the menu"), strip));
-    let springy = o.vr_motion == VrMotion::Springy;
-    two(1, (Pick::Motion(VrMotion::Springy), icons::SPARKLE, tr("Springy"), springy), (Pick::Motion(VrMotion::Matched), icons::HAND_GRABBING, tr("Rigid"), !springy));
-    let retro = o.theme == MenuLook::Retro;
-    two(ROW_THEME, (Pick::Theme(MenuLook::Modern), icons::PALETTE, tr("Modern"), !retro), (Pick::Theme(MenuLook::Retro), icons::MONITOR_PLAY, tr("Retro"), retro));
-    if retro {
-        two(ROW_PICTURES, (Pick::Pictures(false), icons::IMAGE, tr("Fully monochrome"), !o.retro_pictures), (Pick::Pictures(true), icons::IMAGES, tr("Pictures in colour"), o.retro_pictures));
+    let mut steppers = Vec::new();
+    let mut colour = None;
+    let mut links = None;
+    for placed in laid(facts) {
+        for (row, rect) in placed.rows {
+            let at = control(rect, !matches!(row, Row::Links | Row::Language));
+            match row {
+                Row::Theme => two(at, (Pick::Theme(MenuLook::Modern), icons::PALETTE, tr("Modern"), !retro), (Pick::Theme(MenuLook::Retro), icons::MONITOR_PLAY, tr("Retro"), retro)),
+                Row::Rendering => {
+                    let best = o.rendering == MenuRendering::BestLook;
+                    two(at, (Pick::Rendering(MenuRendering::Optimized), icons::GAUGE, tr("Optimized"), !best), (Pick::Rendering(MenuRendering::BestLook), icons::MAGIC_WAND, tr("Best look"), best));
+                }
+                Row::Layout => {
+                    let strip = o.layout == OrbitLayout::Strip;
+                    two(at, (Pick::Layout(OrbitLayout::Wing), icons::SQUARES_FOUR, tr("Beside the menu"), !strip), (Pick::Layout(OrbitLayout::Strip), icons::ARROW_DOWN, tr("Under the menu"), strip));
+                }
+                Row::Motion => {
+                    let springy = o.vr_motion == VrMotion::Springy;
+                    two(at, (Pick::Motion(VrMotion::Springy), icons::SPARKLE, tr("Springy"), springy), (Pick::Motion(VrMotion::Matched), icons::HAND_GRABBING, tr("Rigid"), !springy));
+                }
+                Row::Colour => {
+                    colour = Some(at);
+                    if retro {
+                        let pictures = Rect::from_min_size(pos2(at.left(), at.bottom() + BAR_GAP + BAR_H + BAR_GAP), at.size());
+                        two(pictures, (Pick::Pictures(false), icons::IMAGE, tr("Monochrome"), !o.retro_pictures), (Pick::Pictures(true), icons::IMAGES, tr("Pictures in colour"), o.retro_pictures));
+                    }
+                }
+                Row::PageSize => steppers.push((at, Pick::PageSize(false), Pick::PageSize(true), Look::PageSizeName)),
+                Row::Sound => steppers.push((at, Pick::Sound(false), Pick::Sound(true), Look::SoundName)),
+                Row::Language => steppers.push((at, Pick::Language(false), Pick::Language(true), Look::LanguageName)),
+                Row::Links => links = Some(at),
+            }
+        }
     }
-    let mut stepper = |row: usize, before: Pick, after: Pick, name: Look| {
-        let Some(y) = row_at(row, facts).map(|y| y + 4.0) else { return };
-        let step = (high - 2.0).min(56.0);
-        out.push(Item { action: Action::Set(before), rect: r(SETTINGS_X, y + 1.0, step, step), look: Look::Step(false) });
-        out.push(Item { action: Action::Idle, rect: r(SETTINGS_X + 64.0, y, 1000.0 - SETTINGS_X - 128.0, high), look: name });
-        out.push(Item { action: Action::Set(after), rect: r(1000.0 - step, y + 1.0, step, step), look: Look::Step(true) });
-    };
-    stepper(ROW_PAGE, Pick::PageSize(false), Pick::PageSize(true), Look::PageSizeName);
-    stepper(ROW_SOUND, Pick::Sound(false), Pick::Sound(true), Look::SoundName);
-    stepper(ROW_LANGUAGE, Pick::Language(false), Pick::Language(true), Look::LanguageName);
-    if let Some(row) = row_at(ROW_MICS, facts) {
-        out.push(Item { action: Action::Page(Target::Microphones), rect: r(SETTINGS_X, row + 4.0, 1000.0 - SETTINGS_X, high), look: Look::MicsOpen });
+    for (at, before, after, name) in steppers {
+        let step = CONTROL_H;
+        out.push(Item { action: Action::Set(before), rect: Rect::from_min_size(at.min, vec2(step, step)), look: Look::Step(false) });
+        out.push(Item { action: Action::Idle, rect: Rect::from_min_max(pos2(at.left() + step + 8.0, at.top()), pos2(at.right() - step - 8.0, at.bottom())), look: name });
+        out.push(Item { action: Action::Set(after), rect: Rect::from_min_size(pos2(at.right() - step, at.top()), vec2(step, step)), look: Look::Step(true) });
     }
-    if let Some(row) = row_at(ROW_BOOSTER, facts) {
-        out.push(Item { action: Action::Booster, rect: r(SETTINGS_X, row + 4.0, 1000.0 - SETTINGS_X, high), look: Look::BoosterOpen });
+    if let Some(at) = links {
+        if orbiters_core::here::HERE.steam_vr {
+            let w = (at.width() - 10.0) / 2.0;
+            out.push(Item { action: Action::Page(Target::Microphones), rect: Rect::from_min_size(at.min, vec2(w, at.height())), look: Look::MicsOpen });
+            out.push(Item { action: Action::Booster, rect: Rect::from_min_size(pos2(at.right() - w, at.top()), vec2(w, at.height())), look: Look::BoosterOpen });
+        } else {
+            out.push(Item { action: Action::Page(Target::Microphones), rect: at, look: Look::MicsOpen });
+        }
     }
-    let colour = row_at(ROW_COLOUR, facts).unwrap_or(settings_row(ROW_COLOUR));
-    for i in 0..SWATCHES.len() {
-        out.push(Item { action: Action::Set(Pick::Swatch(i)), rect: r(SETTINGS_X + i as f32 * 60.0, colour + 4.0, high.min(54.0), high.min(54.0)), look: Look::Swatch(i) });
+    if let Some(at) = colour {
+        let gap = (at.width() - CONTROL_H * SWATCHES.len() as f32) / (SWATCHES.len() - 1) as f32;
+        for i in 0..SWATCHES.len() {
+            out.push(Item { action: Action::Set(Pick::Swatch(i)), rect: Rect::from_min_size(pos2(at.left() + i as f32 * (CONTROL_H + gap), at.top()), vec2(CONTROL_H, CONTROL_H)), look: Look::Swatch(i) });
+        }
+        out.push(Item { action: Action::Set(Pick::Hue), rect: Rect::from_min_size(pos2(at.left(), at.bottom() + BAR_GAP), vec2(at.width(), BAR_H)), look: Look::HueBar });
     }
-    out.push(Item { action: Action::Set(Pick::Hue), rect: hue_bar_at(colour), look: Look::HueBar });
     out
 }
 
-/// A row's name and what it is about, down the left of the sheet.
-pub(super) fn draw_settings(p: &Painter, facts: &Facts) {
+/// A row's name and, after it where it helps, a short line on it.
+fn row_words(row: Row, facts: &Facts) -> Option<(&'static str, Option<&'static str>)> {
     let retro = facts.orbit.theme == MenuLook::Retro;
-    let mut rows = vec![
-        (0, tr("Layout"), tr("Where the tiles lie on the Quick Menu")),
-        (ROW_PAGE, tr("Size of All tools"), tr("This page and the others, larger or smaller")),
-        (1, tr("Tiles in VR"), tr("How they follow your hand")),
-        (ROW_SOUND, tr("Sound in VR"), tr("The output Windows uses when SteamVR starts")),
-        (ROW_MICS, tr("Microphones"), tr("What each hears, and which is used")),
-        (ROW_BOOSTER, tr("FPS booster"), tr("Spend what helps your frames")),
-        (ROW_LANGUAGE, tr("Language"), tr("Of Orbiters - N4N0 and your Orbiters account")),
-        (ROW_THEME, tr("Theme"), tr("How these menus look")),
-        (ROW_COLOUR, tr("Colour"), if retro { tr("The one colour of everything") } else { tr("The accent of every button") }),
-    ];
-    if retro {
-        rows.push((ROW_PICTURES, tr("Pictures"), tr("Retro can leave them in colour")));
-    }
-    for (i, name, about) in rows {
-        let Some(y) = row_at(i, facts) else { continue };
+    Some(match row {
+        Row::Theme => (tr("Theme"), None),
+        Row::Colour => (tr("Colour"), Some(if retro { tr("The one colour of everything") } else { tr("The accent of every button") })),
+        Row::Rendering => (tr("Rendering"), Some(tr("Best look adds motion and frosted glass"))),
+        Row::Layout => (tr("Layout"), Some(tr("Where the tiles lie on the Quick Menu"))),
+        Row::PageSize => (tr("Page size"), Some(tr("All tools and the other pages"))),
+        Row::Motion => (tr("Tiles in VR"), Some(tr("How they follow your hand"))),
+        Row::Sound => (tr("Sound in VR"), Some(tr("The output Windows uses when SteamVR starts"))),
+        Row::Links | Row::Language => return None,
+    })
+}
+
+/// The cards, their heads, the rows' names and the tracks the two ways of a row lie in: all that is not pressed.
+pub(super) fn draw_settings(p: &Painter, facts: &Facts) {
+    let retro = look::retro();
+    for placed in laid(facts) {
+        let card = placed.rect;
+        // The window's card: its surface, a hairline round it (over the background, where its edge would otherwise go).
+        let fill = if retro { look::header() } else { theme::alpha(theme::ink_850(), 0.82) };
+        p.tile_filled(card, look::radius(look::CARD_RADIUS), fill);
+        p.tile_stroke(card, look::radius(look::CARD_RADIUS), Stroke::new(1.0, Color32::from_white_alpha(16)), egui::StrokeKind::Inside);
+        // Its head: its icon on a soft tile of the accent, its title, and what it is about.
+        let head = Rect::from_min_size(pos2(card.left() + CARD_X, card.top() + CARD_TOP), vec2(card.width() - CARD_X * 2.0, CARD_HEAD));
+        let tile = Rect::from_min_size(pos2(head.left(), head.center().y - 15.0), vec2(30.0, 30.0));
+        p.tile_filled(tile, look::radius(9.0), theme::alpha(look::accent(), 0.16));
+        widgets::icon(p, tile.center(), placed.card.icon, 18.0, look::accent());
         let font = look::font(20.0, weight::BOLD);
-        p.text(pos2(26.0, y + 15.0), Align2::LEFT_CENTER, name, font, look::label());
-        let mut job = egui::text::LayoutJob::simple(about.to_string(), look::font(15.0, weight::MEDIUM), look::label(), SETTINGS_X - 40.0);
-        job.wrap.max_rows = if rows_here(facts).len() > 8 { 1 } else { 2 };
-        p.galley(pos2(26.0, y + 28.0), p.layout_job(job), look::label());
+        let x = tile.right() + 12.0;
+        let title = fit(p, placed.card.title, &font, head.right() - x);
+        let wide = p.layout_no_wrap(title.clone(), font.clone(), look::label()).size().x;
+        p.text(pos2(x, head.center().y), Align2::LEFT_CENTER, title, font, look::label());
+        if let Some(about) = placed.card.about {
+            about_after(p, pos2(x + wide + 12.0, head.center().y + 1.0), about, head.right());
+        }
+        for (row, rect) in placed.rows {
+            if let Some((name, about)) = row_words(row, facts) {
+                let font = look::font(17.0, weight::SEMIBOLD);
+                let y = rect.top() + NAME_H / 2.0;
+                let name = fit(p, name, &font, rect.width());
+                let wide = p.layout_no_wrap(name.clone(), font.clone(), look::label()).size().x;
+                p.text(pos2(rect.left(), y), Align2::LEFT_CENTER, name, font, look::label());
+                if let Some(about) = about {
+                    about_after(p, pos2(rect.left() + wide + 10.0, y + 1.0), about, rect.right());
+                }
+            }
+            let named = !matches!(row, Row::Links | Row::Language);
+            let at = control(rect, named);
+            let track = |track: Rect| p.tile_filled(track, look::radius(16.0), look::tile());
+            match row {
+                Row::Theme | Row::Rendering | Row::Layout | Row::Motion => track(at),
+                Row::Colour if facts.orbit.theme == MenuLook::Retro => track(Rect::from_min_size(pos2(at.left(), at.bottom() + BAR_GAP + BAR_H + BAR_GAP), at.size())),
+                _ => {}
+            }
+        }
     }
+}
+
+/// The short line after a name, in the room left on its line: none rather than a word or two.
+fn about_after(p: &Painter, at: Pos2, about: &str, right: f32) {
+    let font = look::font(14.0, weight::MEDIUM);
+    let room = right - at.x;
+    if room < 60.0 {
+        return;
+    }
+    let words = fit(p, about, &font, room);
+    if words.chars().count() > 8 {
+        p.text(at, Align2::LEFT_CENTER, words, font, look::muted());
+    }
+}
+
+/// One of the two ways of a row, in its track: the one chosen in the accent, the other on the track, lit under the pointer.
+pub(super) fn draw_segment(p: &Painter, rect: Rect, icon: &str, label: &str, on: bool, hovered: bool, pressed: bool) {
+    // The pill inside its half of the track: the track's edge around it, a little air from the other half.
+    let rect = rect.shrink2(vec2(2.0, 3.0));
+    let radius = look::radius(13.0);
+    if on {
+        p.tile_filled(rect, radius, look::accent());
+    } else if pressed {
+        p.tile_filled(rect, radius, look::tile_down());
+    } else if hovered {
+        p.tile_filled(rect, radius, look::tile_hover());
+    }
+    let ink = if on { look::on_accent() } else { look::label() };
+    let font = look::font(17.0, weight::SEMIBOLD);
+    let words = fit(p, label, &font, rect.width() - 52.0);
+    let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+    let left = rect.center().x - (wide + 30.0) / 2.0;
+    widgets::icon(p, pos2(left + 10.0, rect.center().y), icon, 20.0, ink);
+    p.text(pos2(left + 30.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
 }
 
 /// The name in the row of the sound device, or of the language.
 pub(super) fn draw_stepper_name(p: &Painter, rect: Rect, icon: &str, name: &str) {
     p.tile_filled(rect, look::radius(14.0), look::tile());
     widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icon, 24.0, look::label());
-    let font = look::font(19.0, weight::SEMIBOLD);
-    p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, name, &font, rect.width() - 70.0), font, look::label());
+    // A long name a little smaller before it is cut (a language with this computer's in brackets, a device's long name).
+    let room = rect.width() - 70.0;
+    let mut font = look::font(19.0, weight::SEMIBOLD);
+    if p.layout_no_wrap(name.to_string(), font.clone(), look::label()).size().x > room {
+        font = look::font(16.5, weight::SEMIBOLD);
+    }
+    p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, name, &font, room), font, look::label());
 }
 
 pub(super) fn sound_name(facts: &Facts) -> &str {
@@ -166,6 +351,7 @@ pub(super) fn settings_caption(action: Action) -> Option<(String, String)> {
     let (a, b) = match action {
         Action::Settings => (tr("Settings"), tr("These menus' layout, colours, motion, sound and language.")),
         Action::Set(Pick::Hue) => (tr("Any colour"), tr("Press on the bar, or drag along it.")),
+        Action::Set(Pick::Rendering(_)) => (tr("Rendering"), tr("Optimized uses the least memory. Best look plays the background as pages open and frosts their bars.")),
         Action::Set(Pick::Sound(_)) => (tr("Sound in VR"), tr("The output Windows uses when SteamVR starts.")),
         Action::Set(Pick::Language(_)) => (tr("Language"), tr("Saved to your Orbiters account, and used on the website too.")),
         _ => return None,
@@ -205,14 +391,18 @@ mod tests {
     fn the_sheet_says_all_of_it_in_each_language() {
         let retro = OrbitSettings { theme: MenuLook::Retro, ..Default::default() };
         let facts = Facts { sheet: Some(Sheet::Settings), orbit: retro, ..Facts::default() };
-        let english: Vec<String> = settings_items(&facts).iter().filter_map(|i| if let Look::Choice { label, .. } = i.look { Some(label.to_string()) } else { None }).collect();
-        assert_eq!(english.len(), 8);
+        let labels = |facts: &Facts| settings_items(facts).iter().filter_map(|i| if let Look::Segment { label, .. } = i.look { Some(label.to_string()) } else { None }).collect::<Vec<_>>();
+        let english = labels(&facts);
+        assert_eq!(english.len(), 10, "{english:?}");
+        let words = |facts: &Facts| laid(facts).iter().flat_map(|p| p.rows.iter().filter_map(|(row, _)| row_words(*row, facts)).flat_map(|(n, a)| [Some(n), a]).flatten().chain([p.card.title]).map(String::from).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let english_words = words(&facts);
         for language in Language::TRANSLATED {
             in_language(language, || {
-                for item in settings_items(&facts) {
-                    if let Look::Choice { label, .. } = item.look {
-                        assert!(!english.contains(&label.to_string()) || label == "Retro" || label == "Moderno", "{label} in {language:?}");
-                    }
+                for label in labels(&facts) {
+                    assert!(!english.contains(&label) || ["Retro", "Monochrome"].contains(&label.as_str()), "{label} in {language:?}");
+                }
+                for word in words(&facts) {
+                    assert!(!english_words.contains(&word) || ["Layout", "Retro"].contains(&word.as_str()), "{word} in {language:?}");
                 }
                 let (name, about) = settings_caption(Action::Set(Pick::Language(true))).unwrap();
                 assert_ne!(name, "Language");
@@ -222,12 +412,63 @@ mod tests {
         }
     }
 
-    /// What it says fits what it is in, in the language that is longest: a look at the widths, as the sheet is tight.
+    /// Enzo, batch 1213: two columns that breathe. In every case the page can be in (a Mac's screen or Windows', the modern look or the retro one with its
+    /// pictures' row, either rendering), everything is on the page, nothing lies on anything else, both columns start on one line, their rows keep air between
+    /// them, the cards of a column do not touch, and the two columns end within a row of each other where the page lets them.
     #[test]
-    fn the_rows_stay_on_the_page() {
-        let facts = Facts { sheet: Some(Sheet::Settings), orbit: OrbitSettings { theme: MenuLook::Retro, ..Default::default() }, ..Facts::default() };
-        for item in settings_items(&facts) {
-            assert!(item.rect.bottom() <= 576.0 && item.rect.right() <= 1024.0, "{:?}", item.rect);
+    fn two_columns_of_cards_fit_the_page_and_breathe() {
+        use orbiters_core::settings::MenuRendering;
+        for mac in [false, true] {
+            for theme in [MenuLook::Modern, MenuLook::Retro] {
+                for rendering in [MenuRendering::Optimized, MenuRendering::BestLook] {
+                    let facts = Facts { sheet: Some(Sheet::Settings), mac, orbit: OrbitSettings { theme, rendering, ..Default::default() }, ..Facts::default() };
+                    let items = settings_items(&facts);
+                    for (n, a) in items.iter().enumerate() {
+                        assert!(a.rect.top() >= PAGE_TOP_LEAST - 0.01 && a.rect.bottom() <= PAGE_H - PAGE_TOP_LEAST + 0.01 && a.rect.left() >= MARGIN_X && a.rect.right() <= 1024.0 - MARGIN_X, "{:?} at {:?}", a.look, a.rect);
+                        assert!(items[n + 1..].iter().all(|b| !a.rect.intersects(b.rect)), "{:?} on another ({mac} {theme:?})", a.look);
+                        assert!(a.rect.height() >= 40.0 && a.rect.width() >= 40.0, "a laser's size: {:?}", a.look);
+                    }
+                    let placed = laid(&facts);
+                    let left: Vec<&Placed> = placed.iter().filter(|p| p.rect.left() < 500.0).collect();
+                    let right: Vec<&Placed> = placed.iter().filter(|p| p.rect.left() > 500.0).collect();
+                    assert!(!left.is_empty() && !right.is_empty(), "two columns");
+                    assert_eq!(left[0].rect.top(), right[0].rect.top(), "one line");
+                    for column in [&left, &right] {
+                        for pair in column.windows(2) {
+                            assert!(pair[1].rect.top() - pair[0].rect.bottom() >= CARD_GAP - 0.01);
+                        }
+                        for p in column.iter() {
+                            assert!(p.rect.contains_rect(p.rows.last().unwrap().1), "its rows inside it");
+                            for pair in p.rows.windows(2) {
+                                assert!(pair[1].1.top() - pair[0].1.bottom() >= ROW_GAP_LEAST - 0.01, "air between rows");
+                            }
+                        }
+                    }
+                    let ends = [left.last().unwrap().rect.bottom(), right.last().unwrap().rect.bottom()];
+                    assert!((ends[0] - ends[1]).abs() <= 120.0 || theme == MenuLook::Retro, "balanced: {ends:?} ({mac} {theme:?})");
+                    let has = |pick: Pick| items.iter().any(|i| i.action == Action::Set(pick));
+                    assert!(has(Pick::Rendering(MenuRendering::Optimized)) && has(Pick::Rendering(MenuRendering::BestLook)), "both renderings");
+                    assert_eq!(has(Pick::Pictures(true)), theme == MenuLook::Retro, "pictures' colours with the retro look alone");
+                    assert_eq!(has(Pick::Motion(VrMotion::Matched)), !mac);
+                    assert!(has(Pick::Language(true)) && has(Pick::PageSize(true)) && has(Pick::Swatch(7)) && has(Pick::Hue));
+                    let lit = items.iter().filter(|i| matches!(i.look, Look::Segment { on: true, .. })).count();
+                    let segments = items.iter().filter(|i| matches!(i.look, Look::Segment { .. })).count();
+                    assert_eq!(lit * 2, segments, "one way of each row chosen");
+                }
+            }
+        }
+    }
+
+    /// The bar a colour is dragged along is where the page draws it, in every case: what `hue_at` reads is the bar's.
+    #[test]
+    fn the_bar_of_colours_is_where_it_is_drawn() {
+        for mac in [false, true] {
+            for theme in [MenuLook::Modern, MenuLook::Retro] {
+                let facts = Facts { sheet: Some(Sheet::Settings), mac, orbit: OrbitSettings { theme, ..Default::default() }, ..Facts::default() };
+                let bar = settings_items(&facts).into_iter().find(|i| i.look == Look::HueBar).unwrap().rect;
+                assert_eq!(bar.x_range(), hue_bar().x_range());
+                assert_eq!(hue_at(bar.left()), hue_color(0.0));
+            }
         }
     }
 }

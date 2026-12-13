@@ -208,6 +208,8 @@ pub struct Controller {
     capture_serial: AtomicU64,
     /// Bumped by every capture worker process started; and the one the recording under way was started on.
     worker_incarnation: AtomicU64,
+    /// When the app may next start the worker on its own after a failed start, and which causes the log was told.
+    worker_retry: Mutex<worker_retry::WorkerRetry>,
     recording_worker: AtomicU64,
     /// The worker installed now (set under `worker` when it is), and the number of the recording `recording_worker`
     /// was started for (verify2-controller: an end is judged by both, in the same update that acts on it).
@@ -717,6 +719,7 @@ mod calls;
 mod calls_access;
 mod event_stream;
 pub(crate) mod streak;
+mod worker_retry;
 mod cleanup;
 mod dolly;
 pub mod friend_watch;
@@ -787,6 +790,7 @@ pub mod world_favorites;
 pub mod vrchat_service;
 pub mod vrchat_cache;
 pub mod quick_clean;
+pub mod db_import;
 pub mod notify_sounds;
 pub mod vrchat_link;
 pub mod cleanable;
@@ -850,6 +854,7 @@ impl Controller {
             recording_camera: Mutex::new(None),
             capture_serial: AtomicU64::new(0),
             worker_incarnation: AtomicU64::new(0),
+            worker_retry: Mutex::new(worker_retry::WorkerRetry::default()),
             recording_worker: AtomicU64::new(0),
             worker_installed: AtomicU64::new(0),
             recording_worker_number: AtomicU64::new(0),
@@ -1001,11 +1006,7 @@ impl Controller {
             }
         }).or_log("a thread could not be started");
         let c = self.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = c.ensure_worker() {
-                log_warn!("capture worker: {e}", e = e);
-            }
-        });
+        std::thread::spawn(move || c.send_in_background(None));
         self.start_loops();
     }
 
@@ -1305,7 +1306,41 @@ impl Controller {
             handle
         };
         *guard = Some(handle);
+        self.worker_retry.locked().started();
         Ok(())
+    }
+
+    /// What the app asks the worker on its own, not for a person's request (its start, the microphones every 15 ticks,
+    /// the world): a worker that could not start is tried again only after [`worker_retry::WorkerRetry`]'s wait, and each
+    /// cause is said once per run. Production (batch 1214, reports 478-486): a copy of the app without its worker program
+    /// tried and warned at every tick that asked, 138 reports from one account, each "an error of words alone".
+    fn send_in_background(self: &Shared, cmd: Option<&WorkerCommand>) {
+        #[cfg(test)]
+        if let (Some(cmd), Some(commands)) = (cmd, self.test_commands.lock().unwrap().as_mut()) { commands.push(cmd.clone()); return; }
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        let running = self.worker.locked().as_mut().is_some_and(WorkerHandle::alive);
+        if !running {
+            let program_there = crate::worker::sibling_exe("orbiters-capture").is_file();
+            if !self.worker_retry.locked().may_try(Instant::now(), program_there) {
+                return;
+            }
+            if let Err(e) = self.ensure_worker() {
+                if self.quitting.load(Ordering::Relaxed) {
+                    return;
+                }
+                use orbiters_core::app_log::Plain as _;
+                let (say, wait) = self.worker_retry.locked().failed(Instant::now(), e.plain());
+                if say {
+                    log_warn!("capture worker: could not start ({e:#}), tried again in {wait:?}", e = e, wait = wait);
+                }
+                return;
+            }
+        }
+        if let Some(cmd) = cmd {
+            self.send_if_running(cmd).or_log("what a worker was asked did not reach it");
+        }
     }
 
     /// Whether what worker `incarnation` says still counts: it is the newest worker, or the recording under way was
@@ -2354,6 +2389,9 @@ impl Controller {
         self.update_if(|s| {
             let marks = if kept { marks.or(s.worn_marks) } else { marks };
             let changed=s.worn_kit!=kit || s.worn_marks!=marks;
+            if s.worn_kit != kit {
+                log_info!("worn avatar {avatar}: N4N0 kit {kit:?} (from VRChat's OSCQuery tree)", avatar = epoch.1.as_deref().unwrap_or("?"), kit = kit); // i18n: not shown (a log's line)
+            }
             marks_came = marks == Some(true) && s.worn_marks != marks;
             s.worn_kit=kit;
             s.worn_marks=marks;
@@ -2478,6 +2516,11 @@ impl Controller {
             Ok(values) => {
                 self.osc_reads_ended(now, true);
                 (query, Some(values))
+            }
+            // VRChat answered that it has no avatar tree (just started): it answers, and what was known stays.
+            Err(e) if orbiters_core::osc::no_avatar_tree(&e) => {
+                self.osc_reads_ended(now, true);
+                (query, None)
             }
             Err(e) => {
                 self.osc_read_failed(now, &e);
@@ -2722,7 +2765,8 @@ impl Controller {
                 if matches!(values.first(), Some(OscValue::Int(0))) { osc.camera_read_since = at_ns; }
                 let snap = self.view();
                 let video = &snap.video_rec;
-                if !video.window_mode && (video.state == state::VideoRecState::Recording ||
+                // A first-person video does not read VRChat's camera: its modes are the person's.
+                if !video.window_mode && !video.first_person && (video.state == state::VideoRecState::Recording ||
                     (video.state == state::VideoRecState::Starting && (video.switched_stream || matches!(values.first(), Some(OscValue::Int(0)))))) {
                     interrupted = Some(video.session);
                 }
@@ -4322,7 +4366,7 @@ fn spawn_watchers(ctl: Shared) {
                     }
                     // Microphones come and go (headsets): ask the worker again now and then.
                     if !private && tick.is_multiple_of(15) && tick > 0 {
-                        ctl.send(&WorkerCommand::ListSources).or_log("what a worker was asked did not reach it");
+                        ctl.send_in_background(Some(&WorkerCommand::ListSources));
                     }
                 }
 
@@ -4392,7 +4436,7 @@ fn spawn_watchers(ctl: Shared) {
                             }
                         }
                     } else {
-                        ctl.send(&WorkerCommand::SetWorld { world: ctl.current_world() }).or_log("what a worker was asked did not reach it");
+                        ctl.send_in_background(Some(&WorkerCommand::SetWorld { world: ctl.current_world() }));
                     }
                 }
                 ctl.check_stopping();
@@ -5376,9 +5420,20 @@ mod tests {
             miss(s);
         }
         assert_eq!(ctl.osc_misses.locked().count(), 50);
+        // VRChat answers 404 for its avatar tree (batch 1214, production 489): an answer, the streak ends, nothing is
+        // said; what was known of the avatar stays (None, as for a miss).
+        let no_tree = || Err(orbiters_core::app_log::fault(orbiters_core::osc::NO_AVATAR_TREE, Some(404), "HTTP status 404"));
+        assert_eq!(ctl.read_vrchat_avatar_tree(start + Duration::from_secs(201), |_| no_tree()), (Some(Some(addr)), None));
+        assert_eq!(ctl.osc_misses.locked().count(), 0);
+        for s in (202..300).step_by(2) {
+            ctl.read_vrchat_avatar_tree(start + Duration::from_secs(s), |_| no_tree());
+        }
+        assert_eq!(ctl.osc_misses.locked().count(), 0, "a minute of 404 is no streak");
+        miss(300);
+        assert_eq!(ctl.osc_misses.locked().count(), 1);
         // Its OSCQuery gone: the streak is over.
         ctl.with_osc(|o| o.set_vrchat_query(None)).unwrap();
-        assert_eq!(ctl.read_vrchat_avatar_tree(start + Duration::from_secs(200), |_| panic!("nothing to ask")), (Some(None), Some(Vec::new())));
+        assert_eq!(ctl.read_vrchat_avatar_tree(start + Duration::from_secs(400), |_| panic!("nothing to ask")), (Some(None), Some(Vec::new())));
         assert_eq!(ctl.osc_misses.locked().count(), 0);
         ctl.shutdown();
     }

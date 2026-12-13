@@ -57,6 +57,30 @@ pub const BLOOM_OUTER: f32 = 250.0;
 const RING_GAP: f32 = 6.0;
 const RING_CORNER: f32 = 9.0;
 
+/// Where the wheel's "Show Orbiters" lies while its ring is hidden (batch 1213, Enzo: "with smaller text and bending a bit around the top of the wheel"): a short
+/// band along the top of VRChat's wheel, just off its rim where the ring's own cells start, as the ring's cells are attached to it. The band drawn is as long as
+/// its words need ([`super::panels`]), centred on the top; this is the most it may take.
+pub const WHEEL_SHOW: Ring = Ring { from: -42.0, to: 42.0, inner: RING_INNER, outer: RING_INNER + 24.0 };
+
+/// The wheel's "Show Orbiters" while its ring is hidden ([`WHEEL_SHOW`]): around VRChat's window of `client` pixels on a screen, or in the wheel's units (a headset).
+pub fn wheel_show(client: Option<Vec2>) -> Option<Placed> {
+    let bounds = WHEEL_SHOW.bounds();
+    match client {
+        None => Some(Placed { zone: Zone::WheelHide, rect: bounds, center: pos2(0.0, 0.0), unit: 1.0 }),
+        Some(client) => {
+            let (center, unit) = frame(Around::Wheel, client);
+            let rect = Rect::from_min_max(center + bounds.min.to_vec2() * unit, center + bounds.max.to_vec2() * unit);
+            let rect = Rect::from_min_max(rect.min.round(), rect.max.round());
+            Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE).contains_rect(rect).then_some(Placed { zone: Zone::WheelHide, rect, center, unit })
+        }
+    }
+}
+
+/// Whether `placed` is the wheel's Show bent along its top ([`wheel_show`]), not its Hide.
+pub fn is_wheel_show(placed: &Placed) -> bool {
+    placed.zone == Zone::WheelHide && (placed.logical() - WHEEL_SHOW.bounds().size()).length() < 3.0
+}
+
 /// A cell of a ring: from and to, in degrees clockwise from straight up, and its radii.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ring {
@@ -225,6 +249,12 @@ pub enum Zone {
     /// the person is in has a capture on this computer and none shared publicly. Its picture, its share's progress, and the
     /// first time's question.
     QmShare,
+    /// In a headset, Quit everything (batch 1214 item 22, the owner's img 07): over the wing's tiles at their outer end, in the row of the
+    /// beta's chip, under the caption's card when one shows; one press from the Quick Menu where it was a press of All tools and one in
+    /// its head. A round power button, red when it waits for its
+    /// second press; pointed at, the caption under it says what it does, and while it runs the view darkens with what goes on
+    /// (`overlay::quit_veil`). Never on a screen (nothing of SteamVR's to close there).
+    QmQuit,
     /// Straight up, where the eyes go first: 3D world search.
     WheelWorlds,
     WheelYouTube,
@@ -272,6 +302,10 @@ pub enum Zone {
 /// it takes less vertical space"), 42 units tall where it was 102 (its foot at 315), still a laser's size.
 pub const QM_SHARE_FOOT: f32 = 255.0;
 
+/// Quit everything's round button over the wing ([`Zone::QmQuit`]), across: a little more than the beta chip's row, whose middle it
+/// shares, clear of the Hide pill under it.
+pub const QM_QUIT: f32 = 26.0;
+
 /// How far above its place the wing's caption lies in a headset, where the wing's name pill (with Hide tiles) is under it.
 pub const QM_CAPTION_OVER_THE_NAME: f32 = 34.0;
 
@@ -292,8 +326,21 @@ impl Zone {
         Zone::WheelStop,
     ];
     pub const WING: [Zone; 9] = [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying];
-    pub const QUICK_MENU: [Zone; 12] =
-        [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
+    pub const QUICK_MENU: [Zone; 13] = [
+        Zone::WingName,
+        Zone::WingWorlds,
+        Zone::WingYouTube,
+        Zone::WingInstances,
+        Zone::WingPictures,
+        Zone::WingTalk,
+        Zone::WingAll,
+        Zone::WingSocial,
+        Zone::WingPlaying,
+        Zone::QmCaption,
+        Zone::QmStop,
+        Zone::QmShare,
+        Zone::QmQuit,
+    ];
 
     /// The zones around a menu.
     pub const CAMERA: [Zone; 27] = [
@@ -394,7 +441,7 @@ impl Zone {
     /// A part that shows only while it has something to do (a recording to stop, a code being looked for, a page opened, a button to offer): it joins the menu's
     /// parts and leaves them as that changes ([`super::Panels::set_open`]).
     pub fn only_while_needed(self) -> bool {
-        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraGuide | Zone::CameraFramingPicker | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
+        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::QmQuit | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraGuide | Zone::CameraFramingPicker | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
             // The headset's cluster over the camera (batch 1206): each part steps away while a page stands where it is, and Record is the desktop's.
             || self.in_camera_cluster()
             || self == Zone::CameraRecord
@@ -530,6 +577,11 @@ impl Zone {
             Zone::QmStop => r(362.0, 213.0, 524.0, 249.0),
             // The same place, as wide as the wing: one row, its thumbnail, its words, its cross (batch 1201 B round 2).
             Zone::QmShare => r(362.0, 213.0, 524.0, QM_SHARE_FOOT),
+            // At the wing's outer end, in the beta chip's row at the caption's foot (batch 1214, img 07), lifted with the caption in a headset.
+            Zone::QmQuit => {
+                let middle = -120.0 - super::panels::BETA_ROW / 2.0;
+                r(524.0 - QM_QUIT, middle - QM_QUIT / 2.0, 524.0, middle + QM_QUIT / 2.0)
+            }
             // N4N0's pages' own shape, 704 wide.
             Zone::Takeover => r(-352.0, -196.0, 352.0, 200.0),
             _ => unreachable!("the rings' cells return above"),

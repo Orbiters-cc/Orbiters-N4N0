@@ -6,7 +6,7 @@ use crate::link_smoke::Scratch;
 
 pub const PRIVATE: &[&str] = &[
     "--screenshot", "--gpu-bench", "--idle-frames", "--idle-service", "--publish-cost", "--link-smoke",
-    "--orbit-bench", "--orbit-paint-bench", "--orbit-scroll-bench", "--n4n0-menu", "--world-view", "--world-timing", "--world-sequence",
+    "--orbit-bench", "--orbit-paint-bench", "--orbit-scroll-bench", "--ram-study", "--n4n0-menu", "--world-view", "--world-timing", "--world-sequence",
     "--n4n0-menu-strings", "--eye-picture", "--orbit-lab", "--overlay-soak",
 ];
 
@@ -25,6 +25,8 @@ pub const REAL_DATA: &str = "--real-data";
 const RUNTIME: &[&str] = &[
     "--window", "--overlay", "--orbit-desktop", "--prepare-upload", "--apply-update",
     "--quit", "--show", "--hidden",
+    // The window's background painted for the menus beside VRChat (ground_helper).
+    "--paint-ground",
     // Repairs the pictures of the person's own captures (controller::picture_repair), on purpose in place.
     "--repair-capture-pictures",
 ];

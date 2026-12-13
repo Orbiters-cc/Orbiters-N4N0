@@ -97,6 +97,8 @@ pub trait Backend: Send + Sync {
     fn video_indicator(&self, _session: u64, _shown_ns: u64) {}
     fn start_video(&self, _from_vr: bool, _from_tools: bool) {}
     fn stop_video(&self) {}
+    /// "Record 1st person video": starts one, or stops the video recording (batch 1214).
+    fn view_video(&self, _from_vr: bool) {}
     fn camera_qr(&self, _active: bool) {}
     fn switch_demo_avatar(&self) {}
     /// Wears `avatar` for the VRChat account `account` (a card of N4N0's answers, the person's press): VRChat's own select,
@@ -235,6 +237,8 @@ pub trait Backend: Send + Sync {
     fn watch_live(&self) {}
     /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
     fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
+    /// Home's "Import database" cards: look for the recorders, import one, close a finished card (controller/db_import.rs).
+    fn db_import(&self, _ask: crate::parts::db_import::Ask) {}
     /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
     fn vrchat_link(&self, _ask: crate::parts::vrchat_link::Ask) {}
     /// VRChat's pictures moved to `destination` (controller/move_pictures.rs).
@@ -402,6 +406,9 @@ impl Backend for Remote {
     }
     fn stop_video(&self) {
         self.0.send(&ToService::StopVideo);
+    }
+    fn view_video(&self, from_vr: bool) {
+        self.0.send(&ToService::ViewVideo { from_vr });
     }
 
     fn stop_capture(&self) {
@@ -615,6 +622,9 @@ impl Backend for Remote {
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.0.send(&ToService::QuickClean { ask });
     }
+    fn db_import(&self, ask: crate::parts::db_import::Ask) {
+        self.0.send(&ToService::DbImport { ask });
+    }
     fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
         self.0.send(&ToService::VrchatLink { ask });
     }
@@ -758,6 +768,9 @@ impl Backend for Local {
     }
     fn stop_video(&self) {
         self.ctl.stop_video_recording();
+    }
+    fn view_video(&self, from_vr: bool) {
+        self.ctl.toggle_view_video(from_vr);
     }
 
     fn stop_capture(&self) {
@@ -935,6 +948,9 @@ impl Backend for Local {
     }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.ctl.quick_clean(ask);
+    }
+    fn db_import(&self, ask: crate::parts::db_import::Ask) {
+        self.ctl.db_import(ask);
     }
     fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
         self.ctl.vrchat_link(ask);

@@ -31,6 +31,8 @@ pub mod desktop_mac;
 #[cfg(windows)]
 pub(crate) mod gpu_sheet;
 #[cfg(windows)]
+mod gpu_sheet_dxbc;
+#[cfg(windows)]
 pub(crate) mod desk_mouse;
 #[cfg(windows)]
 pub mod desk_translate;
@@ -44,6 +46,10 @@ pub mod paint_bench;
 // The scroll bench is a developer's tool: built with `--features scroll-bench` (and in tests), never in the app people get.
 #[cfg(all(windows, any(test, feature = "scroll-bench")))]
 pub mod scroll_bench;
+// Overlay RAM attribution harness (batch 1213): built only with `--features ram-study`, never in the app people get. It drives the shipped code; it
+// switches nothing in it.
+#[cfg(all(windows, feature = "ram-study"))]
+pub mod ram_study;
 pub mod pacing;
 pub mod panels;
 pub mod pose_timer;
@@ -79,6 +85,13 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use zones::{Around, Group, Placed, Zone};
+
+/// What the Free space chip's amount is counted from ([`Panels::free_space_clean_key`]).
+type FreeSpaceKey = (crate::parts::quick_clean::State, bool, u64, usize, Vec<u64>, bool);
+
+fn free_space_key(status: &crate::parts::quick_clean::Status, kept: usize) -> FreeSpaceKey {
+    (status.state, status.cleaned, status.cache_plan, kept, status.rows.iter().map(|r| r.bytes).collect(), status.vrchat_running)
+}
 
 /// How long a tile pressed once waits for the second press that confirms it (Clean VRChat cache, Quit everything).
 const ARM_FOR: Duration = Duration::from_secs(6);
@@ -427,9 +440,20 @@ struct Rested {
     since: Instant,
 }
 
-/// How long a part of a menu that closed is kept. A person opens these menus every few minutes while they use them; past this, the memory goes back and the next opening
-/// makes its parts as a first one does.
-const RESTS_FOR: Duration = Duration::from_secs(600);
+/// How long a part of a menu that closed is kept, with Optimized: past this, the memory goes back and the next opening makes its parts as a first one does. A minute
+/// (batch 1213's keep-time table, release desktop: kept, ≈ 15.5 MB more while the menus are closed; made anew, ≈ 15–20 ms more on the Quick Menu's first turn).
+const RESTS_FOR: Duration = Duration::from_secs(60);
+/// The same with Best look, which spends memory on looks: ten minutes, as a person opens these menus every few minutes while they use them.
+const RESTS_FOR_BEST: Duration = Duration::from_secs(600);
+
+/// [`RESTS_FOR`] or [`RESTS_FOR_BEST`], or for the ram study alone (`--features ram-study`) what `ORBITERS_STUDY_RESTS_FOR_S` says, to measure other keep-times.
+fn rests_for() -> Duration {
+    #[cfg(feature = "ram-study")]
+    if let Some(s) = std::env::var("ORBITERS_STUDY_RESTS_FOR_S").ok().and_then(|v| v.parse::<f64>().ok()) {
+        return Duration::from_secs_f64(s.max(0.0));
+    }
+    if ground::best() { RESTS_FOR_BEST } else { RESTS_FOR }
+}
 /// What an Invite me's answer said stays on its button this long after it came (A04: from the answer, not the press).
 const INVITE_SAID_FOR: Duration = Duration::from_secs(12);
 /// How much the pictures of pages lately seen may hold together, in bytes, kept for Back and for a tab pressed again to show at once: about nine pages in a headset, each one
@@ -1150,6 +1174,18 @@ impl Stage {
     }
 }
 
+/// How long a card asked of the avatar may take to come out before that is said ([`Panels::follow_drop`]).
+const DROP_WAIT: Duration = Duration::from_secs(4);
+/// The caption's title for why Drop in world could not drop.
+const DROP_TITLE: &str = mark("Drop in world");
+
+/// What is hidden around each of VRChat's menus ([`Panels::hidden_for`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HiddenMenus {
+    quick_menu: bool,
+    wheel: bool,
+}
+
 /// The parts of whichever menu is open, and what they do. The platform says what is open, where the pointer is and when it presses; it takes the pictures.
 pub struct Panels {
     backend: Ctl,
@@ -1341,8 +1377,16 @@ pub struct Panels {
     mac: bool,
     /// World search is the platform's in VR (where its 3D view lives), here on the desktop.
     worlds_here: bool,
-    /// The person's Hide: nothing shows for this opening.
+    /// The capture shown "Small here", lying in its world's page (batch 1213): when that page goes (back to the list, another world, another page, the menu
+    /// closed) it goes too, instead of standing on where the page was, behind the menu.
+    small_here: Option<u64>,
+    /// A link card asked of the avatar's N4N0 (Drop in world), and when: its outcome is said in the caption, whatever it is (batch 1213).
+    drop_sent: Option<(String, Instant)>,
+    /// The person's Hide: nothing shows for this opening. What is hidden around the menu open ([`Panels::hidden_for`]).
     hidden: bool,
+    /// Hidden around each of VRChat's menus, on its own (batch 1213, Enzo: "Make the 'Hide tiles' of the radial wheel separated to the 'Hide tiles' of the quick
+    /// menu"): the Quick Menu's (and the camera's, which open with it), and the wheel's. Each is saved: `orbit.hidden` and `orbit.hidden_wheel`.
+    hidden_menus: HiddenMenus,
     /// Talk is held.
     talking: bool,
     /// The press this page holds, by its stamp's number.
@@ -1419,8 +1463,8 @@ pub struct Panels {
     /// The links the desktop sent to the browser, in tests.
     #[cfg(test)]
     pub opened_in_browser: Vec<String>,
-    /// Last persisted `orbit.hidden` seen in `Snapshot`, to sync on startup/reload without clobbering local toggles.
-    hidden_from_snap: Option<bool>,
+    /// Last persisted `orbit.hidden` and `orbit.hidden_wheel` seen in `Snapshot`, to sync on startup/reload without clobbering local toggles.
+    hidden_from_snap: Option<HiddenMenus>,
     /// Desktop window client size when placing `Zone::SheetPeek` on screen (`None` in VR).
     peek_client: Option<egui::Vec2>,
     /// Overlay Free space sheet state (batch 1212).
@@ -1432,7 +1476,9 @@ pub struct Panels {
     /// Cached freeable bytes shown on the floating Free space chip: refreshed on page open,
     /// after a background measure/clean completes, or on user selection change (never per frame).
     free_space_bytes: u64,
-    free_space_clean_key: Option<(crate::parts::quick_clean::State, bool, u64, usize)>,
+    /// What the chip's amount was counted from: the state, the clean's end, the plan, the captures kept, and (batch 1214, the live
+    /// estimate) the rows' sizes and whether VRChat ran, which a re-measure changes alone.
+    free_space_clean_key: Option<FreeSpaceKey>,
     /// The saved choice `free_space_bytes` was counted with: one made in the window counts again here too.
     free_space_choice_seen: Option<Option<crate::parts::quick_clean::Choice>>,
     free_space_measure_asked: bool,
@@ -1615,6 +1661,9 @@ impl Panels {
             mac: false,
             worlds_here,
             hidden: false,
+            drop_sent: None,
+            small_here: None,
+            hidden_menus: HiddenMenus::default(),
             talking: false,
             ask_press: None,
             asked_shown: None,
@@ -1865,15 +1914,25 @@ impl Panels {
         self.peek_client = client;
     }
 
-    /// Syncs hidden mode from `snap.settings.orbit.hidden` on startup or external settings change.
+    /// Syncs hidden mode from `snap.settings.orbit.hidden` (the Quick Menu's) and `hidden_wheel` on startup or external settings change.
     fn sync_hidden(&mut self, snap: &Snapshot) {
-        let want = snap.settings.orbit.hidden;
+        let want = HiddenMenus { quick_menu: snap.settings.orbit.hidden, wheel: snap.settings.orbit.hidden_wheel };
         if self.hidden_from_snap != Some(want) {
             self.hidden_from_snap = Some(want);
-            self.hidden = want;
-            self.peek = want;
-            self.facts.hidden = want;
-            self.facts.peek = want;
+            self.hidden_menus = want;
+            let now = self.hidden_for(self.open);
+            self.hidden = now;
+            self.peek = now;
+            self.facts.hidden = now;
+            self.facts.peek = now;
+        }
+    }
+
+    /// Whether what is ours around `menu` is hidden: the wheel's ring has its own Hide, the Quick Menu's (with the camera's, and with no menu up) another.
+    fn hidden_for(&self, menu: Option<Around>) -> bool {
+        match menu {
+            Some(Around::Wheel) => self.hidden_menus.wheel,
+            _ => self.hidden_menus.quick_menu,
         }
     }
 
@@ -1886,9 +1945,11 @@ impl Panels {
         }
     }
 
-    /// Switches persistent hidden mode and saves it to `settings.orbit.hidden`.
+    /// Switches persistent hidden mode around the menu open and saves it: `settings.orbit.hidden_wheel` for the wheel's ring, `settings.orbit.hidden` for the rest.
     fn set_hidden(&mut self, hidden: bool) {
-        let changed = self.hidden != hidden || self.peek != hidden;
+        let changed = self.hidden != hidden || self.peek != hidden || self.hidden_for(self.open) != hidden;
+        let wheel = self.open == Some(Around::Wheel);
+        if wheel { self.hidden_menus.wheel = hidden } else { self.hidden_menus.quick_menu = hidden }
         self.hidden = hidden;
         self.peek = hidden;
         self.facts.hidden = hidden;
@@ -1914,7 +1975,8 @@ impl Panels {
             }
         }
         if changed {
-            self.backend.patch_settings(serde_json::json!({ "orbit": { "hidden": hidden } }));
+            let key = if wheel { "hidden_wheel" } else { "hidden" }; // i18n: not shown (a setting's name)
+            self.backend.patch_settings(serde_json::json!({ "orbit": { key: hidden } }));
         }
     }
 
@@ -1928,21 +1990,13 @@ impl Panels {
     /// Hidden, all that shows around VRChat's menu `menu`: the one button that brings the rest back. Only the person's own Hide does this, never a page opening: the side
     /// tiles stay while a page is up (OWNER DECISION, Enzo repeatedly, latest 2026-11-13; AGENTS.md, "Owner decisions").
     pub fn way_back(&self, menu: Option<Around>, places: &mut Vec<Placed>) {
-        if !self.hidden {
+        if !self.hidden_for(menu) {
             return;
         }
         match menu {
             Some(Around::Wheel) if self.takeover.is_none() => {
-                places.retain(|p| p.zone == Zone::WheelHide);
-                if places.is_empty() {
-                    if let Some(client) = self.peek_client {
-                        if let Some(p) = zones::place(Zone::WheelHide, client) {
-                            places.push(p);
-                        }
-                    } else {
-                        places.push(zones::in_units(Zone::WheelHide));
-                    }
-                }
+                places.clear();
+                places.extend(zones::wheel_show(self.peek_client));
             }
             Some(Around::QuickMenu) if self.takeover.is_none() => {
                 places.clear();
@@ -1993,7 +2047,8 @@ impl Panels {
     /// Lets go of the parts kept for longer than [`RESTS_FOR`]. Every turn, menus up or not: with none kept it does nothing.
     pub fn let_go(&mut self, now: Instant) {
         let kept = self.rested.len();
-        self.rested.retain(|r| now.saturating_duration_since(r.since) < RESTS_FOR);
+        let keep = rests_for();
+        self.rested.retain(|r| now.saturating_duration_since(r.since) < keep);
         if std::mem::take(&mut self.some_went) || self.rested.len() < kept {
             self.parts_went();
         }
@@ -2034,8 +2089,9 @@ impl Panels {
     #[cfg(windows)]
     fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
         let status = &snap.video_rec;
-        if status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            if !status.desktop_badge {
+        // A first-person video is shown by the capsule at the top of the view (`floating::rec`), not by the camera's tile.
+        if status.first_person || status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if !status.desktop_badge && !status.first_person {
                 self.video_last_shown = None;
             }
             return;
@@ -2079,13 +2135,18 @@ impl Panels {
     pub fn set_open(&mut self, around: Option<Around>, places: Vec<Placed>, snap: &Snapshot) {
         self.sync_hidden(snap);
         if around != self.open {
+            // Best look: the menu opens, the helper that plays the background's openings is started now, for the page opened next, and kept while it is up.
+            if self.open.is_none() != around.is_none() {
+                ground::menu_up(around.is_some());
+            }
             // Enzo: a view held in a hand stays, and the menu comes back where it was, to go on through the worlds or the pictures.
             if self.open.is_some() && self.view_taken {
                 if let Some(sheet) = self.facts.sheet.filter(|s| matches!(s, Sheet::Worlds | Sheet::Pictures)) {
                     self.resume = Some((sheet, self.facts.sheet_title.clone(), self.facts.gallery_scroll));
                 }
             }
-            // Persisted hidden mode survives across menu openings until "Show Orbiters" is pressed or a page is explicitly requested.
+            // Persisted hidden mode survives across menu openings until "Show Orbiters" is pressed or a page is explicitly requested: the one of the menu opening.
+            self.hidden = self.hidden_for(around);
             self.peek = self.hidden;
             self.facts.hidden = self.hidden;
             self.facts.peek = self.hidden;
@@ -2137,15 +2198,10 @@ impl Panels {
             match around {
                 Some(Around::QuickMenu) => places.clear(),
                 Some(Around::Wheel) => {
-                    places.retain(|p| p.zone == Zone::WheelHide);
+                    // Only its Show, bent along the top of VRChat's wheel (batch 1213).
+                    places.retain(|p| p.zone == Zone::WheelHide && zones::is_wheel_show(p));
                     if places.is_empty() {
-                        if let Some(client) = self.peek_client {
-                            if let Some(p) = zones::place(Zone::WheelHide, client) {
-                                places.push(p);
-                            }
-                        } else {
-                            places.push(zones::in_units(Zone::WheelHide));
-                        }
+                        places.extend(zones::wheel_show(self.peek_client));
                     }
                 }
                 _ => {}
@@ -2170,6 +2226,10 @@ impl Panels {
         let unchanged = self.list.len() == places.len() && self.list.iter().zip(&places).all(|(a, b)| a.placed == *b);
         if !unchanged {
             let first = self.list.is_empty();
+            // Best look: the background plays its opening as the menu opens with a sheet (not as a sheet is only moved or sized).
+            if !self.list.iter().any(|p| p.zone == Zone::SheetBack) && places.iter().any(|p| p.zone == Zone::SheetBack) {
+                ground::replay();
+            }
             let mut old: Vec<Panel> = std::mem::take(&mut self.list);
             let mut list = Vec::with_capacity(places.len());
             for (i, placed) in places.into_iter().enumerate() {
@@ -2250,8 +2310,47 @@ impl Panels {
         } else {
             host.menu.notice = Some(why.says().to_string());
         }
-        if let Some(panel) = self.takeover.as_mut() {
+        // Said in the caption too, on every page that has a Drop (batch 1213: All tools' Drop link had no line of its own).
+        self.drop_said(tr(DROP_TITLE), why.says());
+    }
+
+    /// What a Drop in world came to, in the caption for a while.
+    fn drop_said(&mut self, title: &str, line: &str) {
+        self.facts.note = Some((title.to_string(), line.to_string()));
+        self.note.until = Some(Instant::now() + NOTE_FOR);
+        for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
             panel.dirty = true;
+        }
+    }
+
+    /// Before a card is asked of the avatar: Orbiters' own OSC off, nothing can reach VRChat, and that is said instead.
+    fn drop_blocked(&mut self, snap: &Snapshot) -> bool {
+        if snap.osc.enabled {
+            return false;
+        }
+        self.drop_said(tr("OSC is off in Orbiters"), tr("Turn on OSC in Orbiters' Settings to drop cards in the world."));
+        true
+    }
+
+    /// A card was asked of the avatar's N4N0 for `link`: what comes of it is said ([`Panels::follow_drop`]).
+    fn drop_asked(&mut self, link: String) {
+        self.drop_sent = Some((link, Instant::now()));
+    }
+
+    /// What became of the card asked for: out, out where VRChat may not see it (its OSC sends nothing), or none came out in time. Batch 1213 (Enzo: "I clicked the
+    /// 'drop in world' button [...] and nothing happened"): Drop never ends in silence.
+    fn follow_drop(&mut self, snap: &Snapshot, now: Instant) {
+        let Some((link, at)) = self.drop_sent.as_ref() else { return };
+        if snap.n4n0.card.as_ref().is_some_and(|card| card.link == *link) {
+            self.drop_sent = None;
+            if !snap.osc.receiving {
+                self.drop_said(tr("The card is out, but VRChat sends nothing"), tr("If it does not show, turn on OSC in VRChat: Action Menu, Options, OSC."));
+            } else {
+                self.drop_said(tr("Dropped in the world"), tr("Grab the card to copy its link."));
+            }
+        } else if now.saturating_duration_since(*at) >= DROP_WAIT {
+            self.drop_sent = None;
+            self.drop_said(tr("No card came out"), tr("The avatar's N4N0 did not take it. Try again in a moment."));
         }
     }
 
@@ -2298,6 +2397,8 @@ impl Panels {
         self.stage.restore = true;
         let prev_sheet = self.facts.sheet;
         self.facts.sheet = Some(sheet);
+        // Best look: the background plays its opening as a page opens.
+        ground::replay();
         if orbiters_core::osc::VRCHAT_RUNS_HERE {
             if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown && !self.free_space_measure_asked && !cfg!(test) {
                 self.free_space_measure_asked = true;
@@ -2565,6 +2666,20 @@ impl Panels {
         host.dirty = true;
     }
 
+    /// The VR sandbox's `type <words>` (batch 1213): a search on N4N0's YouTube page as its keyboard's letters then Search ask
+    /// for it, only while a page of the menu is up. Whether a search was asked.
+    pub(super) fn sandbox_search(&mut self, words: &str, snap: &Snapshot) -> bool {
+        if self.facts.sheet != Some(Sheet::Menu) {
+            return false;
+        }
+        let host = &mut self.stage.host;
+        let effects = host.menu.search_for(words);
+        let asked = !effects.is_empty();
+        host.effects(effects, snap, &self.backend);
+        host.dirty = true;
+        asked
+    }
+
     fn open_page(&mut self, target: Target, snap: &Snapshot) {
         let title = page_title(target);
         // Where the person was has a sheet of its own here, on the menu's own list and invites. Smoothing has too: its
@@ -2613,6 +2728,7 @@ impl Panels {
     /// What stopped a 3D picture: said whether a menu is up or not, as with the camera open none can be.
     pub fn follow_note(&mut self, snap: &Snapshot) {
         let now = Instant::now();
+        self.follow_drop(snap, now);
         let mut said = self.note.follow(&snap.n4n0.photo_note, now);
         // Several VRChats on this computer: the camera to open is the one pictures are taken in, named.
         if let (Some(Some((title, _))), Some(target)) = (said.as_mut(), snap.vrchat.several_target()) {
@@ -2826,7 +2942,36 @@ impl Panels {
             }
         }
         asked.append(&mut self.local_asked);
+        asked.extend(self.small_here_left(&status));
         asked
+    }
+
+    /// What shows "Small here" in its world's page goes with the page (batch 1213, Enzo: "going back to the list of world or elsewhere, the 3D capture appears
+    /// behind the menu instead of just turning off"). Shown small and lying in the page's hole, it is remembered; when that world's page is no longer up (the list,
+    /// another world, another sheet, the menu closed) and it is still small, in nobody's hand, it is hidden. Taken in a hand, set to stand in the room, or shown
+    /// around the person, it is theirs and stays. Hidden, it does not come back by itself when that world is opened again.
+    fn small_here_left(&mut self, status: &super::worlds::panel::Status) -> Option<super::worlds::Relayed> {
+        let on_sheet = self.open.is_some() && self.facts.sheet == Some(Sheet::Worlds);
+        let worlds = self.stage.worlds.as_ref();
+        let in_hand = status.small_taken || status.small_held;
+        if status.small && status.small_docked && !in_hand && on_sheet && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
+            self.small_here = status.current;
+            return None;
+        }
+        let id = self.small_here?;
+        if status.current != Some(id) || !status.small || in_hand {
+            self.small_here = None;
+            return None;
+        }
+        if on_sheet && worlds.is_some_and(|w| w.on_world(id)) {
+            // Still its world (one of its own pages). On its page, out of the hole by the person's hand, it is theirs.
+            if !status.small_docked && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
+                self.small_here = None;
+            }
+            return None;
+        }
+        self.small_here = None;
+        Some(super::worlds::Relayed::View(super::worlds::panel::Action::Hide))
     }
 
     /// What is submitted at the hole a capture shows through, read back: how solid the sheet's page and its back are at its middle and just outside it. Both must be 0 at its middle.
@@ -3300,11 +3445,18 @@ impl Panels {
         // What is chosen in Settings: from now on, all of it painted again. A colour held on the bar is what shows until it is let go.
         crate::language::follow(&snap.settings);
         ground::follow_settings(&snap.settings);
-        let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in(), ground::generation());
+        let generation = ground::generation();
+        let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in(), generation);
         if self.style_seen.as_ref() != Some(&style) && self.hue_held.is_none() {
             panels::set_style(&style.0);
+            // A frame of the background's opening (Best look): only the sheets lie on it, they alone are painted again.
+            let frame_only = ground::opening_frame(generation) && self.style_seen.as_ref().is_some_and(|seen| (&seen.0, &seen.1, &seen.2, &seen.3, &seen.4) == (&style.0, &style.1, &style.2, &style.3, &style.4));
             self.style_seen = Some(style);
-            self.paint_all_again();
+            if frame_only {
+                self.paint_sheets_again();
+            } else {
+                self.paint_all_again();
+            }
         }
         if let Some(listed) = self.audio_outputs_coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.audio_outputs = listed;
@@ -3450,7 +3602,7 @@ impl Panels {
             } else {
                 0
             };
-            let key = (snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept);
+            let key = free_space_key(&snap.quick_clean, kept);
             if self.free_space_clean_key != Some(key) || self.free_space_choice_seen.as_ref() != Some(&snap.settings.quick_clean_choice) {
                 self.refresh_free_space_bytes(snap);
             }
@@ -3475,6 +3627,7 @@ impl Panels {
                     || old.corner.service != self.facts.corner.service
                     || old.corner.cpu_percent != self.facts.corner.cpu_percent
                     || old.corner.gpu_percent != self.facts.corner.gpu_percent
+                    || old.corner.record != self.facts.corner.record
                     || panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes)
                     || old.desktop != self.facts.desktop;
                 old.gallery_scroll = self.facts.gallery_scroll;
@@ -3691,6 +3844,10 @@ impl Panels {
                 quit: snap.quit_all.state,
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),
+                record: (snap.settings.video.overlay_record_button && orbiters_video::is_supported() && orbiters_core::osc::VRCHAT_RUNS_HERE).then(|| panels::RecordPill {
+                    recording: snap.video_rec.state != crate::state::VideoRecState::Idle,
+                    seconds: snap.video_rec.seconds,
+                }),
             },
             recording,
             rec_starting: live && snap.capture.state == CaptureState::Starting,
@@ -3995,6 +4152,21 @@ impl Panels {
     }
 
     /// Every part painted again, in a look that changed. Those kept from menus that closed are of the look before: they go, and are made anew when asked for.
+    /// The sheets painted again, and nothing else: their ground changed under them (a frame of the background's opening, Best look). What the sheet
+    /// painted keeps its text and its pictures; the frame's new picture repaints the tiles that read it ([`orbiters_ui::software::Software::set_textures`]).
+    fn paint_sheets_again(&mut self) {
+        self.stage.epoch = self.stage.epoch.wrapping_add(1);
+        self.stage.painter.cancel_page(self.stage.epoch);
+        self.stage.sheet_picture = None;
+        self.stage.retired.append(&mut self.stage.cache);
+        if self.stage.retired.len() > 16 { self.stage.retired.drain(..self.stage.retired.len() - 16); }
+        self.stage.restore = false;
+        for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetBack).chain(self.takeover.iter_mut()) {
+            panel.dirty = true;
+        }
+        self.stage.host.dirty = true;
+    }
+
     fn paint_all_again(&mut self) {
         self.stage.epoch = self.stage.epoch.wrapping_add(1);
         self.stage.painter.cancel_page(self.stage.epoch);
@@ -4542,6 +4714,7 @@ impl Panels {
             }
             panels::Pick::Motion(motion) => serde_json::json!({ "orbit": { "vr_motion": motion } }),
             panels::Pick::Theme(theme) => serde_json::json!({ "orbit": { "theme": theme } }),
+            panels::Pick::Rendering(rendering) => serde_json::json!({ "orbit": { "rendering": rendering } }),
             panels::Pick::Pictures(keep) => serde_json::json!({ "orbit": { "retro_pictures": keep } }),
             panels::Pick::Swatch(i) => colour(panels::SWATCHES[i]),
             // Pressed and dragged: see `press`, `hover` and `release`.
@@ -4647,13 +4820,14 @@ impl Panels {
     fn refresh_free_space_bytes(&mut self, snap: &Snapshot) {
         let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
         let choice = self.free_space_choice_now(snap);
-        let bytes = snap.quick_clean.total(&choice, now_day_secs);
+        // The live estimate (batch 1214): VRChat's downloads counted while it runs, as in the window.
+        let bytes = snap.quick_clean.estimate(&choice, now_day_secs);
         let kept = if self.facts.sheet == Some(Sheet::FreeSpace) {
             snap.quick_clean.captures.iter().filter(|c| c.kept).count()
         } else {
             0
         };
-        self.free_space_clean_key = Some((snap.quick_clean.state, snap.quick_clean.cleaned, snap.quick_clean.cache_plan, kept));
+        self.free_space_clean_key = Some(free_space_key(&snap.quick_clean, kept));
         self.free_space_choice_seen = Some(snap.settings.quick_clean_choice.clone());
         let prev_text = panels::free_space_chip_words(self.free_space_bytes);
         let next_text = panels::free_space_chip_words(bytes);
@@ -4703,6 +4877,7 @@ impl Panels {
             // Greyed where the avatar cannot drop a card (F3): pointed at, it says why; pressed, it does nothing, and above all does not mark the link copied
             // when the clipboard never had it.
             Action::PlayingLink(Target::DropPlaying) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
+            Action::PlayingLink(Target::DropPlaying) if self.drop_blocked(snap) => {}
             Action::PlayingLink(target) => {
                 let host = &mut self.stage.host;
                 // Drop link is beside Copy link on All tools: it drops in one press, as the menu's own Drop does once copied (without touching the clipboard).
@@ -4712,9 +4887,15 @@ impl Panels {
                     }
                 }
                 let effects = host.press(target);
+                let dropped = effects.iter().find_map(|e| if let Effect::Drop { link, .. } = e { Some(link.clone()) } else { None });
                 host.effects(effects, snap, &self.backend);
                 if let Some(panel) = self.takeover.as_mut() {
                     panel.dirty = true;
+                }
+                if let Some(link) = dropped {
+                    self.drop_asked(link);
+                } else if target == Target::DropPlaying {
+                    self.drop_said(tr("No card came out"), tr("Nothing from YouTube plays now."));
                 }
             }
             Action::MicDefault(i) => self.mic_default(i),
@@ -4757,6 +4938,9 @@ impl Panels {
                 self.open_sheet(Sheet::Footprint, mark("Footprint"), snap);
                 panels::footprint_sheet::watch(&*self.backend);
             }
+            // A first-person video starts, or the video recording stops (batch 1214); shown in a headset by the capsule at the top
+            // of the view, on a screen by the floating badge.
+            Action::RecordView => self.backend.view_video(!self.facts.desktop),
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);
@@ -5376,9 +5560,15 @@ impl Panels {
             }
             Action::ScrollBar => {}
             Action::VideoDrop(_) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
+            Action::VideoDrop(_) if self.drop_blocked(snap) => {}
             Action::Video(i) | Action::VideoDrop(i) => {
                 let Some(id) = self.action_facts().videos.get(i).map(|v| v.id.clone()) else { return };
                 let Some(i) = self.stage.host.menu.results.iter().position(|v| v.id == id) else { return };
+                // Drop in world is beside Copy link on every row: it drops in one press. N4N0's menu drops only the row copied before (on the avatar's screen
+                // Drop shows once copied), so pressed first here it did nothing at all (batch 1213, Enzo: "nothing happened"). As All tools' Drop link does.
+                if matches!(action, Action::VideoDrop(_)) {
+                    self.stage.host.menu.copied = Some(id.clone());
+                }
 
                 if matches!(action, Action::Video(_)) {
                     self.copied = Some((i, Instant::now()));
@@ -5388,7 +5578,13 @@ impl Panels {
                 host.menu.result_page = i / orbiters_n4n0_core::menu::RESULTS_PER_PAGE;
                 let row = (i % orbiters_n4n0_core::menu::RESULTS_PER_PAGE) as u8;
                 let effects = host.press(if matches!(action, Action::Video(_)) { Target::Copy(row) } else { Target::Drop(row) });
+                let dropped = effects.iter().find_map(|e| if let Effect::Drop { link, .. } = e { Some(link.clone()) } else { None });
                 host.effects(effects, snap, &self.backend);
+                if let Some(link) = dropped {
+                    self.drop_asked(link);
+                } else if matches!(action, Action::VideoDrop(_)) {
+                    self.drop_said(tr("No card came out"), tr("This video is no longer in the list. Search again."));
+                }
             }
             Action::ResultsBack => {
                 let host = &mut self.stage.host;
@@ -5422,12 +5618,14 @@ impl Panels {
             }
             // Greyed where the avatar cannot drop a card: its caption says why, and nothing is sent.
             Action::HistoryDrop(_) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
+            Action::HistoryDrop(_) if self.drop_blocked(snap) => {}
             Action::HistoryDrop(i) => {
                 let shown = self.action_facts().history.rows.iter().find(|r| r.index == i).map(|r| r.url.clone());
                 let Some((link, title, video)) = self.history.video(i, shown.as_deref()) else { return };
                 let host = &mut self.stage.host;
                 host.menu.notice = Some(mark("Dropped: grab the card to copy its link").into());
-                host.effects(vec![Effect::Drop { link, title, video }], snap, &self.backend);
+                host.effects(vec![Effect::Drop { link: link.clone(), title, video }], snap, &self.backend);
+                self.drop_asked(link);
             }
             // Orbiters' window on Unity projects, its dialog that adds N4N0 open on the avatar worn (or asking which), and said here: in a
             // headset the window is not in sight (batch 1209).

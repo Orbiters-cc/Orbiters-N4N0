@@ -1270,7 +1270,7 @@ impl N4n0 {
             rt.states.load();
             rt.account_epoch = self.host.identity_epoch();
             rt.videos = list;
-            rt.voice.installed = self.models_installed();
+            rt.voice.installed = self.models_installed_by_sizes();
             match loaded {
                 videos::Loaded::Whole => {}
                 videos::Loaded::Partial(kept) => {
@@ -1287,6 +1287,7 @@ impl N4n0 {
             }
         }
         self.publish();
+        self.models_check();
         let n = self.clone();
         let _ = std::thread::Builder::new().name("n4n0".into()).spawn(move || {
             let wake = n.n4n0.locked().wake.clone();

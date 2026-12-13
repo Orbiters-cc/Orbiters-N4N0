@@ -1420,6 +1420,14 @@ fn video_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: &m
         widgets::field(ui, tr("Crop video to guide"), Some(tr("When a framing guide is active, crop the recorded video to it instead of keeping the full frame.")), 48.0, |ui| {
             apply |= widgets::toggle(ui, "video-crop", &mut draft.video.crop_to_guide);
         });
+        widgets::separator(ui);
+        widgets::field(ui, tr("N4N0's menus in 1st person videos"), Some(tr("Keep N4N0's menus and panels in a 1st person video. Off: VRChat alone.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "video-first-person-menus", &mut draft.video.first_person_menus);
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Show record button in overlay"), Some(tr("A record button above N4N0's pages, beside its status, starts and stops a 1st person video.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "video-overlay-record", &mut draft.video.overlay_record_button);
+        });
     });
     apply
 }
@@ -2458,6 +2466,15 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     widgets::field(ui, tr(registry::PAGE_SIZE_DESKTOP), Some(tr(registry::PAGE_SIZE_DESKTOP_WHY)), 300.0, |ui| {
         apply |= widgets::segmented(ui, "orbit-page-size-desktop", &mut orbit.page_size_desktop, &pages, true);
     });
+    // Batch 1213: Optimized or Best look, as on the overlay's own Settings page.
+    widgets::separator(ui);
+    {
+        use orbiters_core::settings::MenuRendering;
+        let ways = [SegOption::new(MenuRendering::Optimized, tr("Optimized")), SegOption::new(MenuRendering::BestLook, tr("Best look"))];
+        widgets::field(ui, tr(registry::RENDERING), Some(tr(registry::RENDERING_WHY)), 300.0, |ui| {
+            apply |= widgets::segmented(ui, "orbit-rendering", &mut orbit.rendering, &ways, true);
+        });
+    }
     if cfg!(target_os = "macos") {
         use orbiters_core::settings::{OrbitSettings, WheelPick};
         widgets::separator(ui);
@@ -2559,7 +2576,7 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
     }
     if orbit.camera_tiles && headset {
         widgets::separator(ui);
-        widgets::field(ui, tr("Reposition on grab"), Some(tr("When you pick up VRChat's camera, the tools follow it once it is seen moving with your hand, then line up on its marks. A grip that doesn't pick it up never moves them.")), 48.0, |ui| {
+        widgets::field(ui, tr("Reposition on grab"), Some(tr("With N4N0 on your avatar, the tools follow VRChat's camera once it is seen moving with your hand and line up on its marks while you hold it and for a few seconds after you put it down. A grip that doesn't pick it up never moves them.")), 48.0, |ui| {
             *apply |= widgets::toggle(ui, "orbit-camera-grab-reposition", &mut orbit.camera_grab_reposition);
         });
         widgets::separator(ui);

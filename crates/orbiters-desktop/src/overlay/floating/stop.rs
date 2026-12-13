@@ -105,7 +105,17 @@ impl Lazy {
     }
 }
 
+/// What the capsule says: "Stop translating", or, while a first-person video records in the headset (batch 1214), its time;
+/// a press stops that video. Only one at a time: the recording's, while there is one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Face {
+    #[default]
+    Translating,
+    Recording { seconds: u64 },
+}
+
 pub struct Stop {
+    face: Face,
     handle: vr::OverlayHandle,
     canvas: Canvas,
     presented: crate::overlay::presented::Presented,
@@ -114,17 +124,17 @@ pub struct Stop {
     told: Option<Matrix34>,
     visible: bool,
     alpha: f32,
-    /// What its picture shows: a laser on it, the language.
-    drawn: Option<(bool, orbiters_i18n::Language)>,
+    /// What its picture shows: a laser on it, the language, its face.
+    drawn: Option<(bool, orbiters_i18n::Language, Face)>,
 }
 
 impl Stop {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let handle = crate::overlay::slots::create(overlay, &format!("{key}.stop-translating"), "Orbiters stop translating").map_err(|c| anyhow::anyhow!("stop translating: SteamVR overlay error {c}"))?; // i18n: not shown (a name for SteamVR)
+        let handle = crate::overlay::slots::create(overlay, &format!("{key}.stop-translating"), "Orbiters stop translating").map_err(|c| crate::overlay::slots::failed("stop translating: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, SORT_ORDER);
-        Ok(Self { handle, canvas: Canvas::new(PX[0], PX[1]), presented: Default::default(), lazy: Lazy::default(), told: None, visible: false, alpha: 0.0, drawn: None })
+        Ok(Self { face: Face::Translating, handle, canvas: Canvas::new(PX[0], PX[1]), presented: Default::default(), lazy: Lazy::default(), told: None, visible: false, alpha: 0.0, drawn: None })
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
@@ -172,12 +182,13 @@ impl Stop {
             self.alpha = alpha;
         }
         self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), PX[0], PX[1], r));
-        let look = (pointed, orbiters_i18n::language());
+        let look = (pointed, orbiters_i18n::language(), self.face);
         if self.drawn == Some(look) {
             return;
         }
+        let face = self.face;
         for _ in 0..if self.drawn.is_none() { 2 } else { 1 } {
-            self.canvas.paint(0.0, |p| paint(p, pointed));
+            self.canvas.paint(0.0, |p| paint_face(p, Rect::from_min_size(pos2(0.0, 0.0), vec2(PX[0] as f32, PX[1] as f32)), pointed, face));
         }
         let changed = if self.drawn.is_none() { Some([0, 0, PX[0], PX[1]]) } else { self.canvas.damage() };
         self.presented.hand_over(changed, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), PX[0], PX[1], r));
@@ -187,6 +198,16 @@ impl Stop {
     /// The picture that shows is the current one (it may be pressed).
     pub fn current(&self) -> bool {
         self.presented.current()
+    }
+
+    /// What it says from now on (painted at its next [`Stop::paint`]).
+    pub fn set_face(&mut self, face: Face) {
+        self.face = face;
+    }
+
+    /// It shows now (placed, its picture handed to SteamVR).
+    pub fn showing(&self) -> bool {
+        self.visible && self.drawn.is_some()
     }
 }
 
@@ -198,6 +219,30 @@ pub fn paint(p: &egui::Painter, pointed: bool) {
 
 /// [`paint`] in `all` (the desktop's chip, at its own size): every measure in proportion to its height.
 pub fn paint_in(p: &egui::Painter, all: Rect, pointed: bool) {
+    paint_face(p, all, pointed, Face::Translating);
+}
+
+/// The capsule with `face`: "Stop translating", or a recording's Stop square and its time (batch 1214).
+pub fn paint_face(p: &egui::Painter, all: Rect, pointed: bool, face: Face) {
+    let Face::Recording { seconds } = face else { return paint_translating(p, all, pointed) };
+    let k = all.height() / PX[1] as f32;
+    let r = all.shrink(6.0 * k);
+    let fill = if pointed { theme::mix(theme::ink_950(), theme::fg(), 0.16) } else { theme::alpha(theme::ink_950(), 0.78) };
+    p.rect_filled(r, r.height() / 2.0, fill);
+    let ink = if pointed { theme::fg() } else { theme::fg_2() };
+    let words = orbiters_i18n::tr!("Recording · {time}", time = orbiters_ui::format::duration(seconds as f64));
+    let mark = r.height() * 0.3;
+    let room = r.width() - r.height() * 0.5 - mark - 30.0 * k;
+    let size = crate::mismatch::fitting(p, &words, &[32.0 * k, 30.0 * k, 28.0 * k, 26.0 * k, 24.0 * k, 22.0 * k], room);
+    let text = Txt::new(&words, size).weight(weight::SEMIBOLD).color(ink);
+    let wide = p.layout_no_wrap(words.clone(), egui::FontId::proportional(size), ink).size().x.min(room);
+    let start = r.center().x - (mark + 14.0 * k + wide) / 2.0;
+    // Its Stop: the square a press does, in the recording's red.
+    p.rect_filled(Rect::from_center_size(pos2(start + mark / 2.0, r.center().y), vec2(mark, mark)), 4.0 * k, theme::REC);
+    widgets::text_truncated(p, pos2(start + mark + 14.0 * k, r.center().y), Align2::LEFT_CENTER, &text, room + 4.0);
+}
+
+fn paint_translating(p: &egui::Painter, all: Rect, pointed: bool) {
     let k = all.height() / PX[1] as f32;
     let r = all.shrink(6.0 * k);
     let fill = if pointed { theme::mix(theme::ink_950(), theme::fg(), 0.16) } else { theme::alpha(theme::ink_950(), 0.78) };

@@ -105,8 +105,9 @@ fn move_button_rect() -> Rect {
     r(1024.0 - X - w, FOOT_TOP, w, FOOT_H)
 }
 
-fn row_height(row: &crate::parts::quick_clean::Row) -> f32 {
-    if row.outcome.is_some() { 94.0 } else { 72.0 }
+/// A row's height: a third line for what the last clean did of it, or for why it waits (VRChat's while it runs).
+fn row_height(row: &crate::parts::quick_clean::Row, vrchat_running: bool) -> f32 {
+    if row.outcome.is_some() || (row.vrchat && vrchat_running) { 94.0 } else { 72.0 }
 }
 
 #[derive(Clone, Debug)]
@@ -121,7 +122,7 @@ fn clean_layout(fs: &FreeSpaceFacts) -> (Vec<CleanEntry>, f32) {
     let mut out = Vec::new();
     let mut y = 0.0_f32;
     for (i, row) in fs.status.rows.iter().enumerate() {
-        let h = row_height(row);
+        let h = row_height(row, fs.status.vrchat_running);
         out.push(CleanEntry::Row(i, r(X, y, BODY_W, h)));
         y += h + ROW_GAP;
         if row.id == RECORDINGS && !fs.status.captures.is_empty() {
@@ -378,9 +379,9 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
                             let prs = !busy && is_pressed(Look::FreeSpaceRow(i));
                             tile_back(&bp, rect, hov, prs, on && !waits);
                             draw_tick(&bp, pos2(rect.left() + 26.0, rect.top() + 28.0), 24.0, on, hov, false);
-                            let size_text = if waits {
-                                tr("Waits for VRChat to close").to_string()
-                            } else {
+                            // Its size as measured now, VRChat's too while it runs (batch 1214: it follows what VRChat downloads as
+                            // people arrive); that it waits for VRChat to close is said under its cost.
+                            let size_text = {
                                 let bytes = if row.id == RECORDINGS {
                                     fs.status.chosen_captures(&fs.choice, fs.now_day_secs).map(|c| c.bytes).sum()
                                 } else {
@@ -388,8 +389,8 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
                                 };
                                 bytes_said(bytes)
                             };
-                            let size_font = look::font(if waits { 14.5 } else { 17.0 }, if waits { weight::MEDIUM } else { weight::BOLD });
-                            let size_ink = if waits { theme::WARN } else if on { look::label() } else { look::muted() };
+                            let size_font = look::font(17.0, weight::BOLD);
+                            let size_ink = if on && !waits { look::label() } else { look::muted() };
                             let size_w = bp.layout_no_wrap(size_text.clone(), size_font.clone(), size_ink).size().x.min(280.0);
                             bp.text(pos2(rect.right() - 18.0, rect.top() + 26.0), Align2::RIGHT_CENTER, fit(&bp, &size_text, &size_font, 280.0), size_font, size_ink);
                             let title_font = look::font(17.0, weight::SEMIBOLD);
@@ -401,6 +402,9 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
                                 let out_font = look::font(14.0, weight::SEMIBOLD);
                                 let out_ink = if o.whole { look::accent() } else { theme::WARN };
                                 bp.text(pos2(rect.left() + 52.0, rect.top() + 76.0), Align2::LEFT_CENTER, fit(&bp, &o.said, &out_font, rect.width() - 70.0), out_font, out_ink);
+                            } else if waits {
+                                let wait_font = look::font(14.0, weight::SEMIBOLD);
+                                bp.text(pos2(rect.left() + 52.0, rect.top() + 76.0), Align2::LEFT_CENTER, fit(&bp, tr("Waits for VRChat to close"), &wait_font, rect.width() - 70.0), wait_font, theme::WARN);
                             }
                         }
                         CleanEntry::CapturesToggle(rect) => {
@@ -476,19 +480,29 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
             // Footer: status/warning on left, Clean button on right.
             let btn = clean_button_rect(fs);
             let total = fs.status.total(&fs.choice, fs.now_day_secs);
+            let estimate = fs.status.estimate(&fs.choice, fs.now_day_secs);
             let vrchat_waits = fs.status.vrchat_running && fs.status.rows.iter().any(|r| r.vrchat && fs.choice.ticked.contains(&r.id));
             let foot_room = (btn.left() - X - 16.0).max(80.0);
             if vrchat_waits {
                 let wf = look::font(14.5, weight::SEMIBOLD);
                 bp_or_foot(p, pos2(X, FOOT_TOP + 14.0), tr("VRChat is running: its rows are left until it is closed."), wf, theme::WARN, foot_room);
-                let line = fs.status.said.clone().unwrap_or_else(|| tr!("{size} to free with your choice", size = bytes_said(total)));
+                let line = fs.status.said.clone().unwrap_or_else(|| tr!("{size} to free with your choice", size = bytes_said(estimate)));
                 let sf = look::font(14.5, weight::MEDIUM);
                 bp_or_foot(p, pos2(X, FOOT_TOP + 38.0), &line, sf, if fs.status.cleaned { look::accent() } else { look::muted() }, foot_room);
+            } else if let Some(fraction) = fs.status.progress() {
+                // Batch 1214 (the owner: "a progress bar while cleaning"): what it freed so far, of what it set out to free, over its bar.
+                let sf = look::font(15.0, weight::MEDIUM);
+                bp_or_foot(p, pos2(X, FOOT_TOP + 14.0), &crate::pages::vrchat_cache_card::cleaning_words(&fs.status), sf, look::label(), foot_room);
+                let track = r(X, FOOT_TOP + 34.0, foot_room, 8.0);
+                p.tile_filled(track, look::radius(4.0), look::tile());
+                if fraction > 0.0 {
+                    p.tile_filled(r(X, FOOT_TOP + 34.0, (foot_room * fraction).max(8.0), 8.0), look::radius(4.0), look::accent());
+                }
             } else {
                 let line = match fs.status.state {
                     CleanState::Unknown | CleanState::Measuring => tr("Measuring…").to_string(),
                     CleanState::Cleaning => tr("Cleaning…").to_string(),
-                    CleanState::Measured => fs.status.said.clone().unwrap_or_else(|| tr!("{size} to free with your choice", size = bytes_said(total))),
+                    CleanState::Measured => fs.status.said.clone().unwrap_or_else(|| tr!("{size} to free with your choice", size = bytes_said(estimate))),
                 };
                 let sf = look::font(16.0, weight::MEDIUM);
                 bp_or_foot(p, pos2(X, FOOT_TOP + FOOT_H / 2.0), &line, sf, if fs.status.cleaned { look::accent() } else { look::label() }, foot_room);
@@ -638,6 +652,7 @@ mod tests {
             vrchat_running: false,
             said: None,
             cleaned: false,
+            ..Default::default()
         };
         let choice = status.default_choice();
         for tab in [FreeSpaceTab::Clean, FreeSpaceTab::Move] {

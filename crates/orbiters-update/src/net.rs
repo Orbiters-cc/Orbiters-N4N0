@@ -86,6 +86,52 @@ pub fn fetch_policy(key: &[u8; 32]) -> crate::channels::Fetched {
     }
 }
 
+/// What a server says of a file without sending it (a HEAD, redirects followed): its HTTP status and the size it gives.
+/// `cargo xtask` checks the speech models' copies with it before a release.
+pub fn head(url: &str) -> anyhow::Result<(u16, Option<u64>)> {
+    anyhow::ensure!(allowed(url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+    match agent().head(url).header("Cache-Control", "no-cache").call() {
+        Ok(response) => {
+            let size = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
+            Ok((response.status().as_u16(), size))
+        }
+        Err(ureq::Error::StatusCode(status)) => Ok((status, None)),
+        Err(e) => Err(anyhow::Error::new(e).context(url.to_string())),
+    }
+}
+
+/// A file read whole and hashed as it comes, never kept: its HTTP status, how many bytes came (at most `most` + 1: a larger
+/// file is not read on) and their SHA-256 (lowercase hex). `cargo xtask` checks Orbiters' copies of the speech models with it
+/// before a release: the bytes served, not only the size a server says.
+pub fn digest(url: &str, most: u64) -> anyhow::Result<(u16, u64, String)> {
+    anyhow::ensure!(allowed(url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+    let response = match agent().get(url).header("Cache-Control", "no-cache").call() {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(status)) => return Ok((status, 0, String::new())),
+        Err(e) => return Err(anyhow::Error::new(e).context(url.to_string())),
+    };
+    let status = response.status().as_u16();
+    let mut reader = response.into_body().into_with_config().limit(most + 1).reader();
+    let (mut hasher, mut read, mut buf) = (Sha256::new(), 0u64, vec![0u8; 1 << 20]);
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            // Past the limit: larger than `most`, said as one byte more.
+            Err(_) if read >= most => {
+                read = most + 1;
+                break;
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context(url.to_string())),
+        };
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        read += n as u64;
+    }
+    Ok((status, read, format!("{:x}", hasher.finalize())))
+}
+
 /// A file of the feed (`relative` to it), as served; `None` when the feed has none (404). Checking it is the caller's
 /// (`cargo xtask simulate`).
 pub fn fetch_file(relative: &str) -> anyhow::Result<Option<Vec<u8>>> {
@@ -121,32 +167,56 @@ pub fn no_release() -> ureq::Error {
     ureq::Error::StatusCode(404)
 }
 
+/// Where an update download is, and where it failed: what the log says of a failure (batch 1214, production 574:
+/// "updates: NotFound (os 2)" said nothing of where). [`download_noting`] keeps it up to date; the error is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step(pub &'static str);
+
+/// The step of a download asked to stop (the app quits): no failure to report.
+pub const STOPPED: Step = Step("stopped"); // i18n: not shown (the log)
+
 /// Downloads `artifact` (resolved against [`feed`]) to `to`, through `to` with `.part` added: a download that stopped
 /// goes on from where it was, and only a whole file of the right size and SHA-256 takes `to`'s name. `progress` hears
 /// the bytes there are of the size; `stop` ends it early (an error).
-pub fn download(artifact: &Artifact, to: &Path, mut progress: impl FnMut(u64, u64), stop: &AtomicBool) -> anyhow::Result<()> {
+pub fn download(artifact: &Artifact, to: &Path, progress: impl FnMut(u64, u64), stop: &AtomicBool) -> anyhow::Result<()> {
+    download_noting(artifact, to, progress, stop, &mut Step("starting")) // i18n: not shown (the log)
+}
+
+/// [`download`], with `step` saying where it is (where it failed, when it does).
+pub fn download_noting(artifact: &Artifact, to: &Path, progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step) -> anyhow::Result<()> {
+    downloading(artifact, to, progress, stop, step)
+}
+
+fn downloading(artifact: &Artifact, to: &Path, mut progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step) -> anyhow::Result<()> {
     let url = artifact.resolve(&feed());
+    *step = Step("checking the address"); // i18n: not shown (the log)
     anyhow::ensure!(allowed(&url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+    *step = Step("making the updates folder"); // i18n: not shown (the log)
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let part = to.with_file_name(format!("{}.part", to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     let mut have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     if have > artifact.size {
+        *step = Step("removing a part too large"); // i18n: not shown (the log)
         std::fs::remove_file(&part)?;
         have = 0;
     }
-    let going = || {
-        anyhow::ensure!(!stop.load(Ordering::Relaxed), "stopped");
+    let going = |step: &mut Step| {
+        if stop.load(Ordering::Relaxed) {
+            *step = STOPPED;
+            anyhow::bail!("stopped"); // i18n: not shown (the log)
+        }
         Ok(())
     };
     let mut hasher = Sha256::new();
     if have > 0 {
         // What came before counts, hashed again: the hash covers the whole file.
+        *step = Step("reading the part again"); // i18n: not shown (the log)
         let mut file = std::fs::File::open(&part)?.take(have);
         let mut buf = vec![0u8; 1 << 20];
         loop {
-            going()?;
+            going(step)?;
             let n = file.read(&mut buf)?;
             if n == 0 {
                 break;
@@ -155,8 +225,9 @@ pub fn download(artifact: &Artifact, to: &Path, mut progress: impl FnMut(u64, u6
         }
     }
     progress(have, artifact.size);
-    going()?;
+    going(step)?;
     if have < artifact.size {
+        *step = Step("asking for the file"); // i18n: not shown (the log)
         let mut request = agent().get(&url);
         if have > 0 {
             request = request.header("Range", &format!("bytes={have}-"));
@@ -170,13 +241,15 @@ pub fn download(artifact: &Artifact, to: &Path, mut progress: impl FnMut(u64, u6
             hasher = Sha256::new();
             have = 0;
         }
+        *step = Step("opening the part"); // i18n: not shown (the log)
         let file = std::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(&part)?;
         let mut file = std::io::BufWriter::with_capacity(1 << 20, file);
         // At most what is left, and a byte more to see a larger file.
         let mut reader = response.into_body().into_with_config().limit(artifact.size - have + 1).reader();
         let mut buf = vec![0u8; 256 * 1024];
         loop {
-            going()?;
+            going(step)?;
+            *step = Step("receiving"); // i18n: not shown (the log)
             let n = reader.read(&mut buf).with_context(|| url.clone())?;
             if n == 0 {
                 break;
@@ -188,19 +261,24 @@ pub fn download(artifact: &Artifact, to: &Path, mut progress: impl FnMut(u64, u6
                 anyhow::bail!("{}", orbiters_i18n::tr!("{url}: larger than the release says", url = url));
             }
             hasher.update(&buf[..n]);
+            *step = Step("writing the part"); // i18n: not shown (the log)
             file.write_all(&buf[..n])?;
             progress(have, artifact.size);
         }
+        *step = Step("saving the part"); // i18n: not shown (the log)
         file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     }
+    *step = Step("checking its size"); // i18n: not shown (the log)
     anyhow::ensure!(have == artifact.size, "{}", orbiters_i18n::tr!("{url}: the download stopped at {have} of {size} bytes", url = url, have = have, size = artifact.size));
+    *step = Step("checking its SHA-256"); // i18n: not shown (the log)
     if crate::hex(&hasher.finalize()) != artifact.sha256 {
         let _ = std::fs::remove_file(&part);
         anyhow::bail!("{}", orbiters_i18n::tr!("{url}: not the file the release names (its SHA-256 differs)", url = url));
     }
     // Stopped: nothing is published; the whole part stays for the next time.
-    going()?;
+    going(step)?;
     // In one step: an earlier file there is replaced by this one or stays.
+    *step = Step("naming the setup"); // i18n: not shown (the log)
     std::fs::rename(&part, to)?;
     Ok(())
 }
@@ -320,7 +398,11 @@ mod tests {
         // Not the file the release names: refused, and nothing takes the name.
         let wrong = Artifact { sha256: "0".repeat(64), ..release.installer.clone() };
         let other = dir.join("other.exe");
-        assert!(download(&wrong, &other, |_, _| {}, &AtomicBool::new(false)).is_err());
+        let mut step = Step("");
+        let refused = download_noting(&wrong, &other, |_, _| {}, &AtomicBool::new(false), &mut step).unwrap_err();
+        // The log has the step (batch 1214), the person the same words as before.
+        assert_eq!(step, Step("checking its SHA-256"));
+        assert!(refused.to_string().contains("SHA-256 differs"), "{refused:#}");
         assert!(!other.exists());
         // COR-13: stopped when everything is already here: nothing takes the name, and the part is kept for later.
         let whole = dir.join("whole.exe");
@@ -344,8 +426,19 @@ mod tests {
         }
         download(&release.installer, &whole, |_, _| {}, &AtomicBool::new(false)).unwrap();
         assert_eq!(std::fs::read(&whole).unwrap(), setup);
-        // Stopped: an error, the part kept for later.
-        assert!(download(&release.installer, &dir.join("stopped.exe"), |_, _| {}, &AtomicBool::new(true)).is_err());
+        // Stopped: an error, the part kept for later; told apart from a failure.
+        let mut step = Step("");
+        assert!(download_noting(&release.installer, &dir.join("stopped.exe"), |_, _| {}, &AtomicBool::new(true), &mut step).is_err());
+        assert_eq!(step, STOPPED);
+        // Production 574: "updates: NotFound (os 2)", and no step. The part gone before it is named (taken away by another
+        // download's tidying): the step says so.
+        let gone = dir.join("gone.exe");
+        let vanish = AtomicBool::new(false);
+        let mut step = Step("");
+        let e = download_noting(&release.installer, &gone, |have, size| if have == size { let _ = std::fs::remove_file(dir.join("gone.exe.part")); vanish.store(true, Ordering::Relaxed); }, &AtomicBool::new(false), &mut step).unwrap_err();
+        assert!(vanish.load(Ordering::Relaxed));
+        assert_eq!(step, Step("naming the setup"), "{e:#}");
+        assert_eq!(e.downcast_ref::<std::io::Error>().map(std::io::Error::kind), Some(std::io::ErrorKind::NotFound));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

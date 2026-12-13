@@ -490,6 +490,8 @@ pub enum Action {
     Footprint,
     /// Free space shortcut in the sheet's head row (batch 1212): Quick clean and Move VRC pics.
     FreeSpace,
+    /// "Record 1st person video" above the pages (batch 1214): starts one, or stops the video recording.
+    RecordView,
     FreeSpaceTab(FreeSpaceTab),
     FreeSpaceSelectAll,
     FreeSpaceSelectNone,
@@ -720,6 +722,8 @@ pub enum Pick {
     Language(bool),
     /// The page's size (All tools and the other pages), a step larger or smaller, where it shows (batch 1202 round 3).
     PageSize(bool),
+    /// How the pages are drawn: Optimized or Best look (batch 1213).
+    Rendering(orbiters_core::settings::MenuRendering),
     /// Your voice in recordings, on or off.
     VoiceOn(bool),
     /// The next microphone for that, or the one before; and for N4N0.
@@ -997,6 +1001,16 @@ pub struct Corner {
     pub quit_said: Option<String>,
     /// The tile pressed once, waiting for its second press.
     pub armed: Option<Action>,
+    /// "Show record button in overlay" (batch 1214): the first-person video's button, leftmost of the floating pills, and what it
+    /// shows; `None` while the setting is off.
+    pub record: Option<RecordPill>,
+}
+
+/// The overlay's record button: at rest a round button, while a video records its time and Stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RecordPill {
+    pub recording: bool,
+    pub seconds: u64,
 }
 
 /// From tab to tab the lit pill slides along the head (docs/overlay-design.md, Motion): the two tabs' places in the head, their colours, and how far
@@ -1433,6 +1447,8 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
         Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
+        // In a headset, on Windows (batch 1214): what Quit everything closes is SteamVR's and VRChat's there.
+        Zone::QmQuit => quit_shown(facts),
         // Where Stop is: never while a recording runs (the capture being made is not one to share yet).
         Zone::QmShare => facts.share_here.is_some() && !stop_shown(facts),
         Zone::CameraAct => line_up_shown(facts),
@@ -1700,6 +1716,8 @@ pub enum Look {
     /// Free space shortcut pill floating above the page's top-right edge beside the status chip (`Zone::SheetCorner`).
     /// `compact` draws the broom icon alone (when nothing is freeable or the line is narrow).
     FreeSpacePill { compact: bool },
+    /// The first-person video's button left of Free space ([`RecordPill`]).
+    RecordPill,
     /// Controls inside [`Sheet::FreeSpace`].
     FreeSpaceTab(FreeSpaceTab),
     FreeSpaceButton(FreeSpaceBtn),
@@ -1713,6 +1731,8 @@ pub enum Look {
     HeadTab { icon: &'static str, label: &'static str, on: bool, named: bool, size: f32 },
     /// One of two ways, on the sheet of settings.
     Choice { icon: &'static str, label: &'static str, on: bool },
+    /// One of two ways of a row of the sheet of settings, in the track they share (batch 1213).
+    Segment { icon: &'static str, label: &'static str, on: bool },
     /// The sound device chosen for VR.
     SoundName,
     LanguageName,
@@ -1919,6 +1939,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         }
         Zone::WheelStop | Zone::QmStop if stop_shown(facts) => vec![Item { action: stop_action(facts), rect: whole, look: Look::Stop }],
         Zone::WheelStop | Zone::QmStop => Vec::new(),
+        Zone::QmQuit if quit_shown(facts) => vec![Item { action: Action::QuitAll, rect: whole, look: Look::QuitPill }],
+        Zone::QmQuit => Vec::new(),
         Zone::QmShare => facts.share_here.as_ref().filter(|_| !stop_shown(facts)).map_or_else(Vec::new, |t| share_here::items(w, h, t)),
         Zone::WheelVeil => vec![Item { action: Action::Idle, rect: whole, look: Look::Blank }],
         Zone::WheelHide => vec![Item { action: Action::Hide, rect: whole, look: Look::HideWord }],
@@ -1995,6 +2017,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
     }
 }
 
+/// Whether Quit everything shows over the wing's caption ([`Zone::QmQuit`]): in a headset on Windows, the tiles not hidden.
+pub fn quit_shown(facts: &Facts) -> bool {
+    !facts.desktop && cfg!(windows) && !facts.hidden
+}
+
 /// All tools' corner pills, laid from the head's end leftwards: Orbiters' memory last, VRChat's servers before it.
 pub fn corner_items(facts: &Facts, head: &Head) -> Vec<Item> {
     // In a headset the status and usage pills float over the window ([`corner_place`]): the head keeps Quit everything as its power sign alone, and its room
@@ -2028,15 +2055,8 @@ fn corner_laid(facts: &Facts, head: &Head, compact_quit: bool) -> Vec<Item> {
         end -= wide + 6.0;
         true
     };
-    // Quit everything (batch 1201 C): in a headset, on Windows; pressed twice. Its pill as wide as its longest words; where those
-    // do not fit, its power sign alone (pointing at it says what it does).
-    if !facts.desktop && cfg!(windows) {
-        let words = [tr("Quit everything"), tr_ctx("tile", "Press again"), tr("Closing VRChat…"), tr("Closing SteamVR…")];
-        let wide = (words.iter().map(|w| measure(w, &font)).fold(0.0, f32::max) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
-        if compact_quit || !lay(Action::QuitAll, Look::QuitPill, wide) {
-            lay(Action::QuitAll, Look::QuitPill, high);
-        }
-    }
+    // Quit everything (batch 1201 C) left All tools' head for the wing, over its caption (batch 1214 item 22: [`Zone::QmQuit`]).
+    let _ = (compact_quit, &font, high);
     if !corner_floats(facts) {
         for (action, look, wide) in corner_pills(facts, (head.end - title_end).max(0.0)) {
             lay(action, look, wide);
@@ -2072,6 +2092,14 @@ fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, f32)> {
             _ => (true, h),
         };
         out.push((Action::FreeSpace, Look::FreeSpacePill { compact }, wide));
+    }
+    // Leftmost (Enzo's place for it, batch 1214 img 02): round at rest, as wide as its time while a video records.
+    if let Some(pill) = facts.corner.record {
+        let wide = if pill.recording { (measure(&clock(88 * 60 + 88), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil() } else { h };
+        let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
+        if used + wide <= max_width + 0.5 {
+            out.push((Action::RecordView, Look::RecordPill, wide));
+        }
     }
     out
 }
@@ -2949,6 +2977,7 @@ pub(crate) fn with_render_style<T>(settings: OrbitSettings, draw: impl FnOnce() 
 
 /// Takes what is chosen in Settings as how the parts look from now on.
 pub fn set_style(o: &OrbitSettings) {
+    super::ground::set_best(o.rendering == orbiters_core::settings::MenuRendering::BestLook);
     let retro = o.theme == MenuLook::Retro;
     look::choose(o.accent, retro, !o.retro_pictures);
     let finish = retro.then(|| (std::sync::Arc::new(retro_ramp(o.retro_color)), o.retro_pictures));
@@ -3684,7 +3713,8 @@ fn now_playing_controls(panel: Rect, facts: &Facts) -> Vec<Item> {
 /// next to each other differ.
 fn tool_tint(action: Action) -> Color32 {
     match action {
-        Action::Worlds | Action::Talk | Action::FastWalk => look::accent(),
+        // Their own green, whatever accent was chosen in Settings (batch 1213: Worlds in 3D and Fast walk turned the accent's colour, as if chosen).
+        Action::Worlds | Action::Talk | Action::FastWalk => theme::OK,
         Action::Page(Target::Instances) | Action::Page(Target::Call) | Action::Page(Target::Tracking) => theme::BLUE,
         Action::Page(Target::YouTube) | Action::Page(Target::WorldFeedback) => theme::DANGER,
         Action::Page(Target::Music) => theme::VIOLET,
@@ -4229,6 +4259,12 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::StatusPage | Action::StatusRetry => return status_sheet::caption(action),
         Action::FootprintOff(off) => (off.label().into(), off.says().into()),
+        Action::RecordView if facts.corner.record.is_some_and(|r| r.recording) => (
+            tr("Stop recording").into(),
+            tr!("Recording · {time}", time = clock(facts.corner.record.map_or(0, |r| r.seconds) as u32)),
+        ),
+        Action::RecordView if facts.desktop => (tr("Record 1st person video").into(), tr("What you see in VRChat, as a video. Press again to stop.").into()),
+        Action::RecordView => (tr("Record 1st person video").into(), tr("What you see in the headset, as a video. Press again to stop.").into()),
         Action::FreeSpace
         | Action::FreeSpaceTab(_)
         | Action::FreeSpaceSelectAll
@@ -4596,6 +4632,9 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
                 // Its top corners cut as the retro look cuts the sheet's ground under it: one outline.
                 let points = super::retro::cut_corners(head_band, egui::CornerRadius { nw: 1, ne: 1, sw: 0, se: 0 }, super::retro::SHEET_CUT);
                 p.add(Shape::convex_polygon(points, head_fill, Stroke::NONE));
+            } else if super::ground::paint_frosted(p, head_band, egui::CornerRadius { nw: round, ne: round, sw: 0, se: 0 }, Rect::from_min_size(Pos2::ZERO, vec2(super::ground::SHEET.x, SHEET_HEAD * super::ground::SHEET.x / panel.width().max(1.0))), super::ground::FROST_DARK) {
+                // Best look (batch 1213): the head with its tabs on dark frosted glass of the background, in its tool's colour.
+                p.rect_filled(head_band, egui::CornerRadius { nw: round, ne: round, sw: 0, se: 0 }, head_fill);
             } else {
                 // The pattern runs under the head too, and under the tabs' small names it was as strong as under the page (review of 2b8b3f69: in the
                 // default look its dots competed with "Worlds" to "Ask"). There it is taken most of the way to its own mean, in the one shape that
@@ -4710,7 +4749,9 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         for date in &corpus.1 { let _ = p.layout_no_wrap(date.clone(), look::font(15.0, weight::MEDIUM), Color32::WHITE); }
     }
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
-    if !page_ground(p) {
+    // Best look (batch 1213): All tools lies on dark frosted glass of the background.
+    let frosted = sheet == Sheet::All && super::ground::paint_frosted(p, page, egui::CornerRadius::ZERO, Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET), super::ground::FROST_PAGE_DARK);
+    if !frosted && !page_ground(p) {
         p.rect_filled(page, 0.0, look::opaque());
     }
     if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() && !facts.social_picking {
@@ -5007,6 +5048,98 @@ fn arc_places(centers: &[f32], total: f32, radius: f32, middle: f32) -> Vec<(f32
             }
         })
         .collect()
+}
+
+/// What the wheel's "Show Orbiters" says, and how large, in the wheel's units: as long as the words need, never more than [`zones::WHEEL_SHOW`] (the longest of
+/// its five languages fits at the first size; a smaller one is there for anything longer, then words cut with an ellipsis rather than out of the band).
+pub(crate) fn wheel_show_text(p: &Painter) -> (String, f32, f32) {
+    let ring = zones::WHEEL_SHOW;
+    let radius = (ring.inner + ring.outer) / 2.0;
+    let most = radius * (ring.to - ring.from).to_radians() - WHEEL_SHOW_ENDS;
+    let words = tr("Show Orbiters");
+    for size in [12.0, 11.0, 10.0] {
+        let wide = p.layout_no_wrap(words.to_string(), look::font(size, weight::SEMIBOLD), Color32::WHITE).size().x;
+        if wide + size + WHEEL_SHOW_GAP <= most {
+            return (words.to_string(), size, wide + size + WHEEL_SHOW_GAP);
+        }
+    }
+    let font = look::font(10.0, weight::SEMIBOLD);
+    let cut = fit(p, words, &font, most - 10.0 - WHEEL_SHOW_GAP);
+    let wide = p.layout_no_wrap(cut.clone(), font, Color32::WHITE).size().x;
+    (cut, 10.0, wide + 10.0 + WHEEL_SHOW_GAP)
+}
+/// Between the eye and the words of the wheel's Show, and its round ends' room beyond them, in the wheel's units.
+const WHEEL_SHOW_GAP: f32 = 5.0;
+const WHEEL_SHOW_ENDS: f32 = 26.0;
+
+/// The wheel's "Show Orbiters" while its ring is hidden (batch 1213): a short band bent along the top of VRChat's wheel, just off its rim as the ring's cells
+/// are, round at both ends, with the eye and the words along it. The same ground, ink and eye as its Hide, which says "Hide" with the eye struck through.
+fn draw_wheel_show(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
+    let ring = zones::WHEEL_SHOW;
+    let bounds = ring.bounds();
+    let scale = rect.width() / bounds.width();
+    let center = rect.min + (-bounds.min.to_vec2()) * scale;
+    let (inner, outer) = (ring.inner * scale, ring.outer * scale);
+    let radius = (inner + outer) / 2.0;
+    let half_depth = (outer - inner) / 2.0;
+    let (words, size, content) = wheel_show_text(p);
+    // Its length along the band's middle, its round ends included, as an angle either side of the top.
+    let half = (((content * scale + WHEEL_SHOW_ENDS * scale) / radius).to_degrees() / 2.0).min(ring.to);
+    let cap = (half_depth / radius).to_degrees();
+    let fill = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() };
+    // The straight of it (bent), then its round ends.
+    let mut mesh = Mesh::default();
+    let steps = 24u32;
+    for i in 0..=steps {
+        let angle = -half + cap + 2.0 * (half - cap) * i as f32 / steps as f32;
+        for r in [inner, outer] {
+            mesh.vertices.push(Vertex { pos: center + zones::polar(r, angle), uv: WHITE_UV, color: fill });
+        }
+    }
+    for i in 0..steps {
+        let (a, b, c, d) = (2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3);
+        mesh.indices.extend_from_slice(&[a, b, c, b, d, c]);
+    }
+    p.add(Shape::mesh(mesh));
+    for end in [-half + cap, half - cap] {
+        p.circle_filled(center + zones::polar(radius, end), half_depth, fill);
+    }
+    // Its outline as the pills have it.
+    let steps = 32;
+    let along = |r: f32, t: f32| center + zones::polar(r, -half + cap + (2.0 * (half - cap)) * t);
+    let mut line: Vec<Pos2> = (0..=steps).map(|i| along(outer, i as f32 / steps as f32)).collect();
+    let right = center + zones::polar(radius, half - cap);
+    let out_dir = zones::polar(1.0, half - cap);
+    line.extend((1..steps / 2).map(|i| right + egui::emath::Rot2::from_angle(std::f32::consts::PI * i as f32 / (steps / 2) as f32) * out_dir * half_depth));
+    line.extend((0..=steps).rev().map(|i| along(inner, i as f32 / steps as f32)));
+    let left = center + zones::polar(radius, -half + cap);
+    let in_dir = -zones::polar(1.0, -half + cap);
+    line.extend((1..steps / 2).map(|i| left + egui::emath::Rot2::from_angle(std::f32::consts::PI * i as f32 / (steps / 2) as f32) * in_dir * half_depth));
+    p.add(Shape::closed_line(line, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 120 } else { 54 }))));
+    // The eye first, then the words, along the band's middle, upright to the wheel.
+    let font = look::font(size * scale, weight::SEMIBOLD);
+    let eye = FontId::new(size * 1.25 * scale, orbiters_ui::fonts::icons());
+    let ink = look::label();
+    let mut glyphs: Vec<(String, FontId, f32)> = vec![(icons::EYE.to_string(), eye.clone(), size * scale / 2.0)];
+    let start = size * scale + WHEEL_SHOW_GAP * scale;
+    let letters: Vec<char> = words.chars().collect();
+    let wide = |t: String| p.layout_no_wrap(t, font.clone(), Color32::WHITE).size().x;
+    let edges: Vec<f32> = (0..=letters.len()).map(|i| wide(letters[..i].iter().collect())).collect();
+    for (i, letter) in letters.iter().enumerate() {
+        glyphs.push((letter.to_string(), font.clone(), start + (edges[i] + edges[i + 1]) / 2.0));
+    }
+    let total = start + edges.last().copied().unwrap_or(0.0);
+    let centers: Vec<f32> = glyphs.iter().map(|g| g.2).collect();
+    for ((glyph, font, _), (degrees, turn)) in glyphs.into_iter().zip(arc_places(&centers, total, radius, 0.0)) {
+        if glyph.trim().is_empty() {
+            continue;
+        }
+        let galley = p.layout_no_wrap(glyph, font, ink);
+        let half = galley.size() / 2.0;
+        let (sin, cos) = turn.sin_cos();
+        let corner = center + zones::polar(radius, degrees) - vec2(half.x * cos - half.y * sin, half.x * sin + half.y * cos);
+        p.add(egui::epaint::TextShape::new(corner, galley, ink).with_angle(turn));
+    }
 }
 
 /// A line of words bent along a ring, centred on the angle `middle`, its letters' middles at `radius`.
@@ -5355,14 +5488,14 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::MICROPHONE, 24.0, look::label());
             let font = look::font(19.0, weight::SEMIBOLD);
-            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Your microphones"), &font, rect.width() - 100.0), font, look::label());
+            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Microphones"), &font, rect.width() - 100.0), font, look::label());
             widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
         }
         Look::BoosterOpen => {
             p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::GAUGE, 24.0, look::label());
             let font = look::font(19.0, weight::SEMIBOLD);
-            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("More frames, only what helps"), &font, rect.width() - 100.0), font, look::label());
+            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("FPS booster"), &font, rect.width() - 100.0), font, look::label());
             widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
         }
         Look::PlayingLink { copy } => {
@@ -6204,6 +6337,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             widgets::icon(p, pos2(left + 12.0, rect.center().y), icon, 24.0, ink);
             p.text(pos2(left + 34.0, rect.center().y), Align2::LEFT_CENTER, label, font, ink);
         }
+        Look::Segment { icon, label, on } => settings_sheet::draw_segment(p, rect, icon, label, on, hovered, pressed),
         Look::SmoothingBar(which) => draw_smoothing_bar(p, rect, which, facts, hovered),
         Look::BoosterCell(level) => draw_booster_cell(p, rect, level, facts, hovered, pressed),
         Look::SoundName => draw_stepper_name(p, rect, icons::SPEAKER_HIGH, sound_name(facts)),
@@ -6453,6 +6587,23 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             };
             p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
+        Look::RecordPill => {
+            let pill = facts.corner.record.unwrap_or_default();
+            let radius = look::radius(rect.height() / 2.0);
+            p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+            let red = theme::REC;
+            if pill.recording {
+                // Its Stop's square, then the time it has recorded.
+                let font = head_pill_font(facts);
+                let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
+                p.rect_filled(Rect::from_center_size(lead, vec2(10.0, 10.0)), 2.5, red);
+                p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, clock(pill.seconds as u32), font, look::label());
+            } else {
+                // A record button: a red dot in a ring, as a camera's.
+                p.circle_stroke(rect.center(), rect.height() * 0.27, Stroke::new(1.6, if hovered { look::label() } else { look::muted() }));
+                p.circle_filled(rect.center(), rect.height() * 0.17, red);
+            }
+        }
         Look::FreeSpacePill { compact } => {
             let active = facts.sheet == Some(Sheet::FreeSpace);
             let radius = look::radius(rect.height() / 2.0);
@@ -6606,6 +6757,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         | Look::FreeSpaceAge(_)
         | Look::FreeSpaceCapture(_)
         | Look::FreeSpaceFolder(_) => {}
+        Look::HideWord if zone == Zone::WheelHide && facts.hidden => draw_wheel_show(p, rect, hovered, pressed),
         Look::HideWord => {
             // In a headset the wheel's Hide is the right end of its one head: the caption's ground, a line between them, round at its right.
             if zone == Zone::WheelHide && !facts.desktop && !facts.hidden {
@@ -7941,10 +8093,9 @@ mod tests {
         for kept in [&(|i: &Item| matches!(i.action, Action::Set(Pick::Layout(_)))) as &dyn Fn(&Item) -> bool, &|i: &Item| matches!(i.action, Action::Set(Pick::Language(_))), &|i: &Item| matches!(i.action, Action::Set(Pick::Hue))] {
             assert!(has(&ours, kept) && has(&theirs, kept));
         }
-        let mut tops: Vec<i32> = theirs.iter().map(|i| (i.rect.center().y / 70.0) as i32).collect();
-        tops.sort_unstable();
-        tops.dedup();
-        assert_eq!(tops, (0..tops.len() as i32).collect::<Vec<_>>(), "no row is left empty between two");
+        for (n, a) in theirs.iter().enumerate() {
+            assert!(theirs[n + 1..].iter().all(|b| !a.rect.intersects(b.rect)), "{:?} lies on another", a.look);
+        }
         assert_eq!(theirs.iter().find(|i| i.action == Action::Set(Pick::Hue)).unwrap().rect.x_range(), hue_bar().x_range(), "the colour under the pointer is the bar's");
         // Around VRChat's menus: what takes pictures, and only that.
         let gone: Vec<Zone> = Zone::WHEEL.into_iter().chain(Zone::QUICK_MENU).chain(Zone::CAMERA).filter(|z| z.needs_the_camera_s_frames()).collect();
@@ -9890,6 +10041,50 @@ mod squircle_tests {
         }
     }
 
+    /// Batch 1214 item 17: with "Show record button in overlay" on, a record button floats above every page, leftmost of the pills,
+    /// left of Free space (Enzo's place, img 02): round at rest, its time while a video records; a press is `RecordView`. Off: none.
+    #[test]
+    fn record_button_floats_left_of_free_space_when_the_setting_is_on() {
+        if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+            return;
+        }
+        use orbiters_i18n::{in_language, Language};
+        let _alone = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        for lang in Language::ALL {
+            in_language(lang, || {
+                for desktop in [false, true] {
+                    let off = Facts {
+                        desktop,
+                        sheet: Some(Sheet::Pictures),
+                        sheet_title: "Media".into(),
+                        free_space_bytes: 2_362_232_013,
+                        corner: Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
+                        ..Facts::default()
+                    };
+                    let place = corner_place(&off, 704.0).expect("corner floats");
+                    assert!(corner_float_items(&off, place.width(), place.height()).iter().all(|i| i.action != Action::RecordView), "{lang:?}: off, no button");
+                    for recording in [false, true] {
+                        let on = Facts { corner: Corner { record: Some(RecordPill { recording, seconds: 75 }), ..off.corner.clone() }, ..off.clone() };
+                        let place = corner_place(&on, 704.0).expect("corner floats");
+                        let pills = corner_float_items(&on, place.width(), place.height());
+                        let rec = pills.iter().find(|i| i.action == Action::RecordView).expect("record button");
+                        let free = pills.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
+                        assert!(pills.iter().all(|i| i.rect.left() >= rec.rect.left()), "{lang:?} desktop={desktop}: leftmost");
+                        assert!((free.rect.left() - rec.rect.right() - CORNER_GAP).abs() < 0.1, "{lang:?} desktop={desktop}: just left of Free space");
+                        assert!(rec.rect.left() >= -0.5, "{lang:?} desktop={desktop}: inside its part");
+                        if recording {
+                            assert!(rec.rect.width() > rec.rect.height() + 4.0, "its time shows while it records");
+                            let said = caption(Action::RecordView, &on).expect("a caption");
+                            assert!(said.1.contains("1:15"), "{lang:?}: {said:?}");
+                        } else {
+                            assert!((rec.rect.width() - rec.rect.height()).abs() < 0.1, "round at rest");
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     /// Batch 1212 item 1: Free space chip sits in Zone::SheetCorner immediately left of the status chip,
     /// shows formatted bytes when non-zero (icon-only when zero), drops its amount first on a narrow line
     /// while keeping the icon, and paints cleanly in rest/hover/active states in both Modern and Retro looks.
@@ -9954,6 +10149,86 @@ mod squircle_tests {
             }
         }
         set_style(&OrbitSettings::default());
+    }
+
+    /// Batch 1213: with a purple accent chosen, Worlds in 3D and Fast walk turned purple beside the other tiles, which keep their colours. Every tile, tab and
+    /// sheet head that is a tool's keeps its own colour whatever the accent: only what is lit or chosen takes the accent.
+    #[test]
+    fn a_tools_colour_does_not_follow_the_accent() {
+        let tools = [
+            Action::Worlds, Action::Talk, Action::FastWalk, Action::Pictures, Action::Social, Action::PublicAvatars, Action::Translate, Action::CameraVideo,
+            Action::QuitAll, Action::All, Action::Page(Target::Instances), Action::Page(Target::YouTube), Action::Page(Target::Music), Action::Page(Target::Qr),
+            Action::Page(Target::States), Action::Page(Target::Tracking), Action::Page(Target::Light), Action::Page(Target::Call),
+        ];
+        let under = |accent: [u8; 3]| {
+            look::choose(accent, false, false);
+            let tints: Vec<Color32> = tools.iter().map(|&a| tool_tint(a)).collect();
+            let heads: Vec<Color32> = [Sheet::Worlds, Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::Tracking, Sheet::All]
+                .into_iter()
+                .map(|sheet| sheet_mark(&Facts { sheet: Some(sheet), ..Default::default() }).1)
+                .collect();
+            (tints, heads)
+        };
+        let green = under([0x00, 0xda, 0x6d]);
+        let purple = under([0xbd, 0x4b, 0xf0]);
+        look::choose([0x00, 0xda, 0x6d], false, false);
+        for (i, (a, b)) in green.0.iter().zip(&purple.0).enumerate() {
+            assert_eq!(a, b, "{:?} took the accent's colour", tools[i]);
+        }
+        assert_eq!(green.1, purple.1, "a sheet's head took the accent's colour");
+        assert_eq!(tool_tint(Action::Worlds), theme::OK, "Worlds in 3D is green");
+        assert_eq!(tool_tint(Action::FastWalk), theme::OK, "Fast walk is green");
+    }
+
+    /// Batch 1213 item 3 (Enzo: "a huge button with overflowing text [...] put this button [...] with smaller text and bending a bit around the top of the wheel"):
+    /// hidden, the wheel's Show is a short band along the top of VRChat's wheel, just off its rim where the ring's cells start, centred on its top; its words whole
+    /// in every language, smaller than the pill's, within the band; and what is painted stays on the band, nothing in its corners.
+    #[test]
+    fn the_wheels_show_bends_along_the_top_of_the_wheel_in_every_language() {
+        let ring = zones::WHEEL_SHOW;
+        assert_eq!(ring.inner, zones::RING_INNER, "attached to the wheel as the ring's cells are");
+        assert!(ring.from == -ring.to, "centred on the wheel's top");
+        let show = zones::wheel_show(None).expect("in a headset");
+        assert!(zones::is_wheel_show(&show));
+        assert!(show.rect.bottom() < 0.0 && show.rect.top() > -(zones::RING_OUTER), "over the wheel's top, nearer it than the ring's outer edge: {:?}", show.rect);
+        for client in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0), vec2(1000.0, 1000.0)] {
+            let placed = zones::wheel_show(Some(client)).expect("on a screen");
+            assert!(zones::is_wheel_show(&placed), "{client:?}: {:?}", placed.logical());
+        }
+        let size = show.logical();
+        let (w, h) = (size.x as u32, size.y as u32);
+        let facts = Facts { hidden: true, peek: true, ..Default::default() };
+        let center = -ring.bounds().min.to_vec2();
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let mut canvas = crate::overlay::Canvas::new(w, h);
+                let mut said = None;
+                let pixels = canvas
+                    .paint(0.0, |p| {
+                        said = Some(wheel_show_text(p));
+                        paint(p, Zone::WheelHide, size, &facts, None, None)
+                    })
+                    .to_vec();
+                let (words, font, long) = said.unwrap();
+                assert_eq!(words, tr("Show Orbiters"), "{language:?}: whole");
+                assert!(font < 13.0, "{language:?}: smaller than the pill's 13");
+                let radius = (ring.inner + ring.outer) / 2.0;
+                assert!(long + 26.0 <= radius * (ring.to - ring.from).to_radians() + 0.5, "{language:?}: within the band");
+                // Nothing painted off the band: off its radii (a pixel of soft edge allowed), or past its ends.
+                let mut stray = 0;
+                for y in 0..h {
+                    for x in 0..w {
+                        let a = pixels[((y * w + x) * 4 + 3) as usize];
+                        let r = (vec2(x as f32 + 0.5, y as f32 + 0.5) - center).length();
+                        if a > 8 && (r < ring.inner - 2.0 || r > ring.outer + 2.0) {
+                            stray += 1;
+                        }
+                    }
+                }
+                assert_eq!(stray, 0, "{language:?}: painted off the band");
+                assert!(pixels.chunks_exact(4).filter(|px| px[3] > 200).count() > 1000, "{language:?}: painted");
+            });
+        }
     }
 }
 

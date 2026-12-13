@@ -348,5 +348,8 @@
   "Other": "その他",
   "VRChat refused this change of the member's roles: nothing changed.": "VRChatがこのメンバーのロール変更を拒否しました。何も変更されていません。",
   "VRChat's answer: “{words}” (error {status})": "VRChatの応答：「{words}」（エラー {status}）",
-  "VRChat refused it without saying why (error {status}).": "VRChatに拒否されました。理由は示されていません（エラー {status}）。"
+  "VRChat refused it without saying why (error {status}).": "VRChatに拒否されました。理由は示されていません（エラー {status}）。",
+  "Reading your groups from VRChat…": "VRChat からグループを読み込んでいます…",
+  "Trying again in {seconds} s.": "{seconds} 秒後にもう一度試します。",
+  "VRChat did not answer in time.": "VRChat が時間内に応答しませんでした。"
 }

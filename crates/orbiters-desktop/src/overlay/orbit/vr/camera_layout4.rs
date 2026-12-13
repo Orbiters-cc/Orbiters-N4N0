@@ -88,13 +88,12 @@ fn clear_rect(eye: V3, xyz: V3, pose: &Matrix34, half: [f32; 2], pic: &Plane) ->
 }
 #[test]
 fn camera_layout4_stereo_flights_clear_the_outline() {
-    // Reproduce the review with its uncorrected endpoints as well as today's
-    // hand destinations; either can occur while the wrist moves during flight.
-    stereo_flights(false);
-    stereo_flights(true);
+    // Hand destinations are the hand's own layout, never moved out of the picture's view (batch 1213): a flight still keeps clear of it on
+    // its way, and lands where the hand lays the button.
+    stereo_flights();
 }
 
-fn stereo_flights(clear_rest: bool) {
+fn stereo_flights() {
     let head = at([0., 1.60, 0.]);
     let u = camera_track::PANEL_M / camera_track::PANEL_SIZE[0];
     let eyes = [[-0.032, 1.60, 0.], [0.032, 1.60, 0.]];
@@ -113,13 +112,7 @@ fn stereo_flights(clear_rest: bool) {
         ] {
             for (a, b) in [(On::LeftHand, On::Camera), (On::Camera, On::RightHand), (On::LeftHand, On::RightHand), (On::RightHand, On::LeftHand)] {
                 let layout = |on: On| {
-                    let hp = on.hand().and_then(|i| camera_hand_plane(&grips[i], &head, u)).and_then(|hand| {
-                        if clear_rest {
-                            flight_path::clear_hand_layout(hand, &pic, eyes, &camera_places(false, on))
-                        } else {
-                            Some(hand)
-                        }
-                    });
+                    let hp = on.hand().and_then(|i| camera_hand_plane(&grips[i], &head, u));
                     if on.hand().is_some() {
                         assert!(hp.is_some());
                     }
@@ -129,12 +122,11 @@ fn stereo_flights(clear_rest: bool) {
                             p.zone.in_camera_cluster() && !matches!((on, p.zone), (On::LeftHand, Zone::CameraLeftHand) | (On::RightHand, Zone::CameraRightHand))
                         })
                         .map(|p| {
-                            // The old sweep also injects raw, potentially occluded wrist
-                            // endpoints as can happen when a hand moves during a flight.
-                            let q = match hp.as_ref() {
-                                Some(hand) if !clear_rest => hand.camera_quad(&p),
-                                _ => camera_part_quad(&p, &pic, hp.as_ref(), &head, Some(eyes)),
-                            };
+                            // Raw, potentially occluded wrist endpoints: where the hand lays them.
+                            let q = camera_part_quad(&p, &pic, hp.as_ref(), &head, Some(eyes));
+                            if let Some(hand) = hp.as_ref() {
+                                assert_eq!(q.transform, hand.camera_quad(&p).transform, "{:?} on {on:?} moved off the hand's layout", p.zone);
+                            }
                             (p.zone, (q,p))
                         })
                         .collect::<HashMap<_, _>>()
@@ -145,14 +137,6 @@ fn stereo_flights(clear_rest: bool) {
                 let flights = flights_for(&seen, 0.);
 
                 for (zone, (quad, placed)) in &after {
-                    if clear_rest && b.hand().is_some() {
-                        for eye in eyes {
-                            assert!(
-                                clear_rect(eye, space::position(&quad.transform), &quad.transform, [quad.width / 2., quad.height / 2.], &pic),
-                                "{zone:?} at rest on {b:?}"
-                            );
-                        }
-                    }
                     let flight = &flights[zone];
                     let mut p = panel(*placed);
                     let mut facts = Facts { desktop: false, timer: 3, ..Default::default() };
@@ -177,10 +161,18 @@ fn stereo_flights(clear_rest: bool) {
                         );
                         let shown = seen_at(*quad,&placement,true);
                         assert!(shown.width > 0. && shown.height > 0.);
-                        assert!(super::camera_layout6::stereo_clear(&shown,&pic,eyes),
-                            "{zone:?} binocular silhouette in {a:?} -> {b:?} frame {frame}");
+                        // A flight from or to a place the hand holds in the picture's view goes straight (batch 1213): only one between clear ends is promised clear.
+                        let path = super::PicturePath::new(&pic, eyes, quad);
+                        let landing_clear = path.beyond(&flight.from) && (b == On::Camera || path.beyond(&quad.transform));
+                        if flights.contains_key(zone) && landing_clear || !flights.contains_key(zone) && b == On::Camera {
+                            assert!(super::camera_layout6::stereo_clear(&shown,&pic,eyes),
+                                "{zone:?} binocular silhouette in {a:?} -> {b:?} frame {frame}");
+                        } else if !flights.contains_key(zone) {
+                            // Landed above a hand: exactly the hand's layout, wherever the hand holds it.
+                            assert_eq!(shown.transform, quad.transform, "{zone:?} at rest on {b:?} frame {frame}");
+                        }
                         let pose = match placement {
-                            Placing::At(pose) if flights.contains_key(zone) => pose,
+                            Placing::At(pose) if flights.contains_key(zone) && landing_clear => pose,
                             _ => continue,
                         };
                         visible += 1;
@@ -391,24 +383,43 @@ fn camera_layout4_x_only_closes_on_a_witnessed_scene_press() {
     assert!(!trigger.scene_press(sample(true, false)));
 }
 
+/// Batch 1213, item 4 (the owner: "when I switch the overlay to the right or left hand, the layout changes depending on the position of my
+/// hand ... it's horrible to have the buttons jump everywhere when I'm just slightly moving my hand around"): above either hand, the hand
+/// moved by a centimetre at a time across VRChat's picture as both eyes see it, and turned a little, every button lies where the hand's one
+/// layout puts it, in the hand's plane, frame after frame: none pushed out of the picture's view on its own, none on a spring of its own.
 #[test]
-fn camera_layout4_hand_rest_clears_the_picture_and_preserves_a_clear_layout() {
+fn camera_layout4_hand_layout_is_rigid_on_the_hand() {
     let head = at([0., 1.60, 0.]);
     let u = camera_track::PANEL_M / camera_track::PANEL_SIZE[0];
     let pic = Plane { frame: at([0., 1.2, -0.6]), unit: u };
     let eyes = [[-0.032, 1.60, 0.], [0.032, 1.60, 0.]];
-    let places = camera_places(false, On::LeftHand);
-    for grip in [at([0., 0.94, -0.55]), at([-0.70, 0.94, -0.55])] {
-        let start = camera_hand_plane(&grip, &head, u).unwrap();
-        let end = flight_path::clear_hand_layout(start, &pic, eyes, &places).unwrap();
-        if space::position(&grip)[0] < -0.5 {
-            assert_eq!(start.frame, end.frame);
-        }
-        for p in places.iter().filter(|p| on_the_hand(p.zone)) {
-            let q = end.camera_quad(p);
-            for eye in eyes {
-                assert!(clear_rect(eye, space::position(&q.transform), &q.transform, [q.width / 2., q.height / 2.], &pic), "{:?}", p.zone);
+    for on in [On::LeftHand, On::RightHand] {
+        let places: Vec<Placed> = camera_places(false, on).into_iter().filter(|p| on_the_hand(p.zone)).collect();
+        let mut springs = HashMap::new();
+        let mut moved = 0;
+        // From beside the picture, across it, to its other side: where the old mount switched docks and pushed buttons aside.
+        for step in 0..=70 {
+            let x = -0.35 + step as f32 * 0.01;
+            let (s, c) = (step as f32 * 0.4f32).to_radians().sin_cos();
+            let grip = space::from_axes([c, 0., -s], [0., 1., 0.], [s, 0., c], [x, 1.0 + 0.002 * (step % 3) as f32, -0.45]);
+            let hand = camera_hand_plane(&grip, &head, u).unwrap();
+            let back = space::inverse(&hand.frame);
+            for p in &places {
+                let q = camera_part_quad(p, &pic, Some(&hand), &head, Some(eyes));
+                let laid = hand.camera_quad(p);
+                let local = space::compose(&back, &q.transform);
+                let meant = space::compose(&back, &laid.transform);
+                let off = space::length(space::sub(space::position(&local), space::position(&meant)));
+                assert!(off < 1e-5, "{on:?} {:?} {off} m off the hand's layout at x {x}", p.zone);
+                let shown = camera_placing(p.zone, p, &q, true, u, &mut springs, &mut HashMap::new(), step as f32 / 72., 1. / 72., Aimed::default(), false, Some((&pic, eyes)));
+                let shown = seen_at(q, &shown, true);
+                let drift = space::length(space::sub(space::position(&shown.transform), space::position(&laid.transform)));
+                assert!(drift < 1e-5, "{on:?} {:?} shown {drift} m off the hand's layout at x {x}", p.zone);
+                if step > 0 {
+                    moved += 1;
+                }
             }
         }
+        assert!(moved > 500);
     }
 }

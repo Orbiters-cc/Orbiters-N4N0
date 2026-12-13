@@ -482,6 +482,14 @@ impl GpuTexBank {
     fn version_of(&self, id: TextureId) -> u64 {
         self.textures.get(&id).map_or(0, |t| t.version)
     }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    fn ram_stats(&self) -> (usize, usize, usize) {
+        let count = self.textures.len();
+        let gpu_bytes: usize = self.textures.values().map(|t| (t.size[0] as usize) * (t.size[1] as usize) * 4).sum();
+        let plain_bytes: usize = self.textures.values().filter_map(|t| t.plain.as_ref()).map(|img| img.pixels.len() * 4).sum();
+        (count, gpu_bytes, plain_bytes)
+    }
 }
 
 fn upload_full_texture(device: &ID3D11Device, image: &ColorImage) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView), String> {
@@ -578,10 +586,15 @@ pub(crate) struct GpuSheetRenderer {
 
 impl GpuSheetRenderer {
     pub(crate) fn new(device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self, String> {
-        let egui_vs_bc = compile_hlsl(c"vs_egui", c"vs_4_0")?;
-        let egui_ps_bc = compile_hlsl(c"ps_egui", c"ps_4_0")?;
-        let post_vs_bc = compile_hlsl(c"vs_post", c"vs_4_0")?;
-        let post_ps_bc = compile_hlsl(c"ps_post", c"ps_4_0")?;
+        // Compiled ahead (gpu_sheet_dxbc, the same bytes, a test says so): d3dcompiler_47 is never loaded. Compiled here only to measure what that saves.
+        use super::gpu_sheet_dxbc::{PS_EGUI_DXBC, PS_POST_DXBC, VS_EGUI_DXBC, VS_POST_DXBC};
+        let shader = |entry: &std::ffi::CStr, target: &std::ffi::CStr, ahead: &'static [u8]| -> Result<std::borrow::Cow<'static, [u8]>, String> {
+            if crate::overlay::ram_before() { compile_hlsl(entry, target).map(std::borrow::Cow::Owned) } else { Ok(std::borrow::Cow::Borrowed(ahead)) }
+        };
+        let egui_vs_bc = shader(c"vs_egui", c"vs_4_0", VS_EGUI_DXBC)?;
+        let egui_ps_bc = shader(c"ps_egui", c"ps_4_0", PS_EGUI_DXBC)?;
+        let post_vs_bc = shader(c"vs_post", c"vs_4_0", VS_POST_DXBC)?;
+        let post_ps_bc = shader(c"ps_post", c"ps_4_0", PS_POST_DXBC)?;
 
         let mut egui_vs = None;
         let mut egui_ps = None;
@@ -1170,6 +1183,40 @@ impl GpuSheetRenderer {
         self.run_post_pass(&dst_rtv, &page_srv, page_px, vp, true, &page_post)
     }
 
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn clear_all_textures(&mut self) {
+        self.page_bank.textures.clear();
+        self.page_bank.canvas_id = 0;
+        self.back_bank.textures.clear();
+        self.back_bank.canvas_id = 0;
+        self.clear_caches();
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+        }
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn ram_stats(&self) -> serde_json::Value {
+        let (pb_n, pb_gpu, pb_plain) = self.page_bank.ram_stats();
+        let (bb_n, bb_gpu, bb_plain) = self.back_bank.ram_stats();
+        let page_rt_bytes = self.page_rt.as_ref().map_or(0usize, |rt| (rt.size[0] as usize) * (rt.size[1] as usize) * 4);
+        let back_rt_bytes = self.back_rt.as_ref().map_or(0usize, |rt| (rt.size[0] as usize) * (rt.size[1] as usize) * 4);
+        let vb_bytes = self.vb.as_ref().map_or(0usize, |(_, cap)| *cap * std::mem::size_of::<Vertex>());
+        let ib_bytes = self.ib.as_ref().map_or(0usize, |(_, cap)| *cap * std::mem::size_of::<u32>());
+        serde_json::json!({
+            "page_bank_count": pb_n,
+            "page_bank_gpu_bytes": pb_gpu,
+            "page_bank_plain_cpu_bytes": pb_plain,
+            "back_bank_count": bb_n,
+            "back_bank_gpu_bytes": bb_gpu,
+            "back_bank_plain_cpu_bytes": bb_plain,
+            "page_rt_bytes": page_rt_bytes,
+            "back_rt_bytes": back_rt_bytes,
+            "vb_ib_bytes": vb_bytes + ib_bytes,
+        })
+    }
+
     /// On-demand readback of the cached desktop sheet as premultiplied BGRA8 (used ONLY for menu mismatch screenshots
     /// or test screenshot dumps, never during normal rendering).
     pub(crate) fn readback_desktop_bgra(&mut self, post: &PostSpec) -> Option<([u32; 2], Vec<u8>)> {
@@ -1241,6 +1288,17 @@ impl GpuSheetRenderer {
 
 #[cfg(test)]
 mod tests {
+    /// The shaders compiled ahead are what the source compiles to today, byte for byte. When this fails the source changed: the bytes it prints go
+    /// into `gpu_sheet_dxbc.rs`.
+    #[test]
+    fn the_shaders_compiled_ahead_are_the_source_s() {
+        use super::super::gpu_sheet_dxbc::*;
+        for (entry, target, ahead) in [(c"vs_egui", c"vs_4_0", VS_EGUI_DXBC), (c"ps_egui", c"ps_4_0", PS_EGUI_DXBC), (c"vs_post", c"vs_4_0", VS_POST_DXBC), (c"ps_post", c"ps_4_0", PS_POST_DXBC)] {
+            let compiled = super::compile_hlsl(entry, target).expect("d3dcompiler_47 is on every Windows this runs on");
+            assert!(compiled == ahead, "{entry:?} changed; now: {compiled:#04x?}");
+        }
+    }
+
     use super::*;
 
     #[test]

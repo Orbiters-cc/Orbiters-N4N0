@@ -82,6 +82,12 @@ pub struct Status {
     /// The last clean in one line.
     pub said: Option<String>,
     pub cleaned: bool,
+    /// While a clean runs (batch 1214, the owner: "a progress bar while cleaning"): what it freed so far, of what it set out to free
+    /// (`to_free`: the rows ticked as measured at the press).
+    #[serde(default)]
+    pub freed: u64,
+    #[serde(default)]
+    pub to_free: u64,
 }
 
 impl Status {
@@ -101,7 +107,16 @@ impl Status {
 
     /// What a row frees under `choice` as measured: nothing for one not ticked, nor for VRChat's while it runs.
     pub fn frees(&self, row: &Row, choice: &Choice, now: i64) -> u64 {
-        if !choice.ticked.contains(&row.id) || (row.vrchat && self.vrchat_running) {
+        if row.vrchat && self.vrchat_running {
+            0
+        } else {
+            self.holds(row, choice, now)
+        }
+    }
+
+    /// What a row holds under `choice` as measured, VRChat's counted even while it runs (they go once it is closed).
+    pub fn holds(&self, row: &Row, choice: &Choice, now: i64) -> u64 {
+        if !choice.ticked.contains(&row.id) {
             0
         } else if row.id == RECORDINGS {
             self.chosen_captures(choice, now).map(|c| c.bytes).sum()
@@ -110,9 +125,20 @@ impl Status {
         }
     }
 
-    /// What `choice` frees in all, as measured.
+    /// What `choice` frees in all, as measured: what a press frees now (VRChat's rows wait while it runs).
     pub fn total(&self, choice: &Choice, now: i64) -> u64 {
         self.rows.iter().map(|r| self.frees(r, choice, now)).sum()
+    }
+
+    /// What Quick clean frees with `choice`, VRChat's downloads counted while VRChat runs too (batch 1214, the owner: the size must
+    /// follow the avatars VRChat downloads while in a world): the number the title bar, Home and the overlay show.
+    pub fn estimate(&self, choice: &Choice, now: i64) -> u64 {
+        self.rows.iter().map(|r| self.holds(r, choice, now)).sum()
+    }
+
+    /// How far the clean under way is, 0 to 1; none when none runs.
+    pub fn progress(&self) -> Option<f32> {
+        (self.state == State::Cleaning).then(|| if self.to_free == 0 { 0.0 } else { (self.freed as f64 / self.to_free as f64).clamp(0.0, 1.0) as f32 })
     }
 }
 
@@ -153,6 +179,14 @@ mod tests {
         assert_eq!(s.total(&Choice { ticked: vec!["old-logs".into()], age_days: 0 }, now), 7);
         s.vrchat_running = true;
         assert_eq!(s.total(&defaults, now), 30, "VRChat's rows wait while it runs");
+        assert_eq!(s.estimate(&defaults, now), 1000 + 30, "the estimate counts VRChat's downloads while it runs");
+        assert_eq!(s.progress(), None, "no clean runs");
+        s.state = State::Cleaning;
+        assert_eq!(s.progress(), Some(0.0), "nothing to free yet");
+        (s.freed, s.to_free) = (25, 100);
+        assert_eq!(s.progress(), Some(0.25));
+        s.freed = 130;
+        assert_eq!(s.progress(), Some(1.0), "what grew meanwhile never takes it past the end");
         let unknown = Capture { bytes: 5, made_at: 0, ..Default::default() };
         assert!(unknown.older_than(0, now) && !unknown.older_than(7, now), "a capture of unknown date is never 'older than'");
     }

@@ -22,9 +22,14 @@ mod build_resources;
 // Where the setup keeps its payload, the setup's own reader: `dist` appends by it, `check-dist` finds it with it.
 #[path = "../../crates/orbiters-setup/src/overlay.rs"]
 mod overlay;
+// The speech models the app downloads, pinned: `check-models` (and every release) checks Orbiters' copies against them.
+#[path = "../../crates/orbiters-core/src/voice_pins.rs"]
+#[allow(dead_code)]
+mod voice_pins;
 mod commit;
 mod dist;
 mod feed_policy;
+mod models;
 mod simulate;
 mod licenses;
 mod macos;
@@ -88,6 +93,9 @@ cargo xtask <command>
                                signature, the setup's size and SHA-256), then unpacks the setup's payload with the
                                setup's own code into a temporary folder (--keep: into <folder>, kept): nothing is
                                installed, no registry or install folder is touched
+  check-models [--dev]         Orbiters' copies of the speech models (orbiters.cc's, or the development server's) against
+                               their pins (docs/voice-models.md); warns when the publisher's files drifted. Every
+                               release runs it first and stops when a copy is not the pinned file
   github [--notes <file>] [--unsigned]
                                the GitHub release of target/dist/<version>/'s setup (its tag pushed already)
 
@@ -550,6 +558,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
         Some("release") => release(&Config::load()?, &channel, notes()?, flag(rest, "--unsigned")),
         Some("github") => publish::github(&release_version()?, &notes()?, flag(rest, "--unsigned")),
         Some("check-dist") => check_dist(&release_version()?, &channel, value(rest, "--keep").map(PathBuf::from)),
+        Some("check-models") => models::check(flag(rest, "--dev")).map(drop),
         _ => {
             println!("{HELP}");
             Ok(())
@@ -635,6 +644,7 @@ fn release(config: &Config, channel: &str, notes: String, unsigned: bool) -> any
     let tag = format!("desktop-v{version}");
     let source = commit::Source::clean(root())?;
     println!("Releasing {version} from {}", source.named());
+    models::check(false)?;
     if channel == orbiters_update::STABLE {
         source.on_main()?;
     } else {
@@ -789,6 +799,7 @@ fn release_dev(config: &Config, channel: &str, notes: String, reuse_dist: bool) 
     println!("Releasing {version} from {}", source.named());
     source.may_tag(&tag)?;
     publish::ensure_newer_dev(config, &version, channel)?;
+    models::check(true)?;
     // Before the build, which is long: the version is claimed in seconds, and origin has what the release names.
     source.push_contracts()?;
     source.push()?;
@@ -830,6 +841,7 @@ fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: b
     let source = commit::Source::clean(root())?;
     println!("Releasing {version} on nightly from {}", source.named());
     source.may_tag(&tag)?;
+    models::check(false)?;
     publish::ensure_newer(&version, channel)?;
     // Above production's stable too, or no nightly install takes it (they read stable.json as well): review CH-01.
     if let Some(stable) = publish::served_release(orbiters_update::STABLE)? {

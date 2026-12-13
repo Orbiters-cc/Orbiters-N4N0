@@ -12,7 +12,7 @@ use orbiters_ui::offscreen::save_png;
 use std::path::{Path, PathBuf};
 
 /// Four recent captures, with stand-in pictures (dusk colours) that `paint` makes textures of.
-fn recent() -> panels::Gallery {
+pub(super) fn recent() -> panels::Gallery {
     [("Sky Dream", "3D picture, ready"), ("Rainy Skyline", "Reconstructing 42%"), ("Pacific Dreams (Night)", "Recording, waiting"), ("After The Rain", "3D picture, ready")]
         .iter()
         .map(|(title, state)| Recent { dir: PathBuf::from(title), title: title.to_string(), state: state.to_string(), progress: state.contains('%').then_some(0.42), picture: None, ..Default::default() })
@@ -1102,6 +1102,57 @@ pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1214-clean` (batch 1214): in a headset, Quit everything over the wing's caption (at rest, waiting for its second press,
+/// closing VRChat; the wing on either hand's side is the app's own placing); the overlay's Free space sheet while VRChat runs (its rows'
+/// live sizes, each waiting for VRChat to close) and while it cleans (its bar); the same on the desktop. Made-up sizes.
+pub(super) fn b1214_clean_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::controller::quick_clean::rows_of;
+    use crate::controller::quit_all::State as Quit;
+    use crate::controller::vrchat_cache::Kind;
+    use crate::parts::quick_clean::{Capture, State as CleanState, Status as CleanStatus};
+    use panels::{Action, Corner, FreeSpaceFacts, FreeSpaceTab, Sheet};
+    let hd = vec2(1280.0, 720.0);
+    let corner = Corner { service: crate::controller::vrchat_service::Health::Operational, cpu_percent: Some(3.0), gpu_percent: Some(4.0), ..Default::default() };
+    let desk = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("Debate night - the full panel".into(), false)), can_copy_playing: true, corner: corner.clone(), ..Default::default() };
+    let vr = Facts { desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, ..desk.clone() };
+    // As a headset lays the wing (`vr::quick_menu_places`), seen straight on; pointed: the caption's card over it says what it does.
+    let pointed_item = |facts: &Facts, zone: Zone, logical: Vec2| facts.pointed.and_then(|a| panels::items(zone, logical, facts).iter().position(|i| i.action == a));
+    let armed = Facts { corner: Corner { armed: Some(Action::QuitAll), ..corner.clone() }, ..vr.clone() };
+    let closing = Facts { corner: Corner { quit: Quit::ClosingVrchat, ..corner.clone() }, ..vr.clone() };
+    for (name, facts) in [
+        ("b1214-vr-qm-quit", vr.clone()),
+        ("b1214-vr-qm-quit-pointed", Facts { pointed: Some(Action::QuitAll), ..vr.clone() }),
+        ("b1214-vr-qm-quit-armed", Facts { pointed: Some(Action::QuitAll), ..armed.clone() }),
+        ("b1214-vr-qm-quit-closing", closing.clone()),
+        ("b1214-vr-qm-worlds-pointed", Facts { pointed: Some(Action::Worlds), ..vr.clone() }),
+    ] {
+        vr_wing_flat(name, out, &facts, |zone, logical| pointed_item(&facts, zone, logical))?;
+    }
+    // All tools no longer has it in its head.
+    qm_scene("b1214-vr-all", out, hd, &Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), beside_wing: true, ..vr.clone() }, None, Some(Sheet::All))?;
+    qm_scene("b1214-desk-qm", out, hd, &desk, None, None)?;
+    let now = 200 * 86_400_i64;
+    let captures = vec![Capture { dir: PathBuf::from("sunset"), title: "Sunset Rooftop".into(), bytes: 1_150_000_000, kept: false, made_at: now - 3 * 86_400 }];
+    let sizes = [212_000_000u64, 380_000_000, 96_000_000, 1_400_000_000, 31_000_000];
+    let parts: Vec<(&str, &str, &str, u64)> = crate::controller::cleanable::PARTS.iter().zip(sizes).map(|(p, b)| (p.id(), p.title(), p.cost(), b)).collect();
+    let rows = rows_of(Some(&[(Kind::WorldsAndAvatars, 2_480_000_000), (Kind::Pictures, 310_000_000)]), &captures, &parts);
+    let in_world = CleanStatus { state: CleanState::Measured, cache_plan: 1, rows, captures, vrchat_running: true, ..Default::default() };
+    let choice = in_world.default_choice();
+    let sheet = |status: CleanStatus, base: &Facts| Facts {
+        sheet: Some(Sheet::FreeSpace),
+        sheet_title: panels::free_space_sheet::TITLE.into(),
+        free_space_bytes: status.estimate(&choice, now),
+        free_space: FreeSpaceFacts { tab: FreeSpaceTab::Clean, status, choice: choice.clone(), now_day_secs: now, ..Default::default() },
+        ..base.clone()
+    };
+    let cleaning = CleanStatus { state: CleanState::Cleaning, vrchat_running: false, to_free: 3_630_000_000, freed: 1_480_000_000, ..in_world.clone() };
+    for (tag, base) in [("vr", &vr), ("desk", &desk)] {
+        qm_scene(&format!("b1214-{tag}-free-space-in-world"), out, hd, &sheet(in_world.clone(), base), None, Some(Sheet::FreeSpace))?;
+        qm_scene(&format!("b1214-{tag}-free-space-cleaning"), out, hd, &sheet(cleaning.clone(), base), None, Some(Sheet::FreeSpace))?;
+    }
+    Ok(())
+}
+
 /// `--only b1213-translate` (batch 1213): the footprint sheet's Turn off beside each reason line (live translation's model, the
 /// speech model), at rest and pointed at, in a headset and on the desktop, in English, French and Japanese.
 pub(super) fn b1213_footprint_shots(out: &Path) -> anyhow::Result<()> {
@@ -1229,7 +1280,7 @@ pub(super) fn asktoggle_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn qm_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<usize>, sheet: Option<panels::Sheet>) -> anyhow::Result<()> {
+pub(super) fn qm_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<usize>, sheet: Option<panels::Sheet>) -> anyhow::Result<()> {
     qm_scene_pointed(name, out, client, facts, hover, sheet, None)
 }
 
@@ -4660,6 +4711,7 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
         vrchat_running: true,
         said: None,
         cleaned: false,
+        ..Default::default()
     };
     let choice = status.default_choice();
     let base = Facts {
@@ -4753,6 +4805,138 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
     // 4. All tools without the Video tile (and with the Free space button in the head).
     let all_f = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..base };
     qm_scene("04-all-tools-no-video", out, hd, &all_f, None, Some(Sheet::All))?;
+    Ok(())
+}
+
+/// `--only b1214-fpv-overlay` (batch 1214 item 17): "Show record button in overlay" on: the record button left of Free space
+/// above the Pictures sheet, at rest and recording, on the desktop and in a headset, in English, French and Japanese; and
+/// the top-of-view capsule that says a first-person video records in the headset, at rest and with a laser on it.
+pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::floating::{space, stop};
+    use panels::{RecordPill, Sheet};
+    let hd = vec2(1280.0, 720.0);
+    let base = Facts {
+        desktop: true,
+        n4n0: true,
+        can_states: true,
+        can_light: true,
+        recent: recent(),
+        free_space_bytes: 567 << 20,
+        sheet: Some(Sheet::Pictures),
+        sheet_title: "Pictures".into(),
+        ..Default::default()
+    };
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        for (desktop, place) in [(true, "desktop"), (false, "vr")] {
+            for (pill, state) in [(RecordPill { recording: false, seconds: 0 }, "rest"), (RecordPill { recording: true, seconds: 75 }, "recording")] {
+                let mut facts = Facts { desktop, vr_close: !desktop, ..base.clone() };
+                facts.corner.record = Some(pill);
+                qm_scene(&format!("b1214-record-{place}-{state}-{tag}"), out, hd, &facts, None, Some(Sheet::Pictures))?;
+            }
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    let ground_rgb = image::RgbImage::from_pixel(1920, 1080, image::Rgb([18, 34, 40]));
+    let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        for (pointed, state) in [(false, "rest"), (true, "pointed")] {
+            let at = stop::Lazy::default().step(&head, 0.011, true);
+            let mut canvas = Canvas::new(stop::PX[0], stop::PX[1]);
+            let all = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(stop::PX[0] as f32, stop::PX[1] as f32));
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75 }));
+            }
+            let mut eye = Eye::seeing([1600, 1200], &ground_rgb, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
+            eye.quad(&Quad { transform: at, width: stop::WIDTH_M, height: stop::height_m() }, canvas.pixels(), stop::PX, if pointed { stop::POINTED_ALPHA } else { stop::REST_ALPHA });
+            eye.save(out, &format!("b1214-vr-capsule-recording-{state}-{tag}"))?;
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
+/// The wheel as a headset has it, flat at `k` pixels a unit over a stand-in of VRChat's wheel: hidden, only its Show bent along VRChat's wheel's top; shown, the
+/// ring with its one head (the caption, Hide at its right end). `hover` points at the first part's first item.
+fn vr_wheel_flat(name: &str, out: &Path, facts: &Facts, hidden: bool, hover: bool) -> anyhow::Result<()> {
+    use crate::overlay::orbit::vr;
+    let k = 2.0;
+    let parts: Vec<Placed> = if hidden {
+        zones::wheel_show(None).into_iter().collect()
+    } else {
+        Zone::around(Around::Wheel).iter().filter(|z| z.group().is_none() && **z != Zone::WheelVeil).map(|z| vr::wheel_place(*z)).chain([vr::wheel_place(Zone::WheelHide)]).collect()
+    };
+    let mut bounds = egui::Rect::from_min_max(pos2(-200.0, -200.0), pos2(200.0, 200.0));
+    for p in &parts {
+        bounds = bounds.union(p.rect);
+    }
+    let bounds = bounds.expand(24.0);
+    let to = |r: egui::Rect| egui::Rect::from_min_max(((r.min - bounds.min) * k).to_pos2().round(), ((r.max - bounds.min) * k).to_pos2().round());
+    let (w, h) = ((bounds.width() * k).ceil() as u32, (bounds.height() * k).ceil() as u32);
+    let mut ground = Canvas::new(w, h);
+    let center = ((pos2(0.0, 0.0) - bounds.min) * k).to_pos2();
+    ground.paint(0.0, |p| {
+        p.rect_filled(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32)), 0.0, Color32::from_rgb(14, 40, 48));
+        p.circle_filled(center, 100.0 * k, Color32::from_rgb(7, 85, 80));
+        for t in 0..6 {
+            let way = zones::polar(100.0 * k, 30.0 + t as f32 * 60.0);
+            p.line_segment([center, center + way], egui::Stroke::new(1.0, Color32::from_rgb(15, 117, 112)));
+        }
+        p.circle_filled(center, 40.0 * k, Color32::from_rgb(12, 34, 38));
+        p.text(center + zones::polar(74.0 * k, 0.0), egui::Align2::CENTER_CENTER, "Back", egui::FontId::proportional(11.0 * k), Color32::WHITE);
+    });
+    let mut image = ground.pixels().to_vec();
+    for (i, placed) in parts.into_iter().enumerate() {
+        let at = Placed { zone: placed.zone, rect: to(placed.rect), center: pos2(0.0, 0.0), unit: k };
+        let (pixels, px) = picture(&at, facts, (hover && i == 0).then_some(0), None);
+        blit(&mut image, w, &pixels, px, at.rect.min);
+    }
+    let path = out.join(format!("{name}.png"));
+    save_png(&path, &over_ground(&image, w, h))?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+/// `--only b1213-tools`: batch 1213's overlay tools. The wheel's Show bent along the top of VRChat's wheel while its ring is hidden, in each language, at rest and
+/// pointed at, and the ring shown with its Hide, in a headset and on a screen; the Quick Menu's tiles with a purple accent (Worlds in 3D and Fast walk keep their
+/// green) and All tools with it.
+pub fn b1213_tools_shots(out: &Path) -> anyhow::Result<()> {
+    let base = Facts { recent: recent(), timer: 3, n4n0: true, ..Default::default() };
+    let hidden = Facts { hidden: true, peek: true, ..base.clone() };
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            let tag = language.tag();
+            vr_wheel_flat(&format!("b1213-wheel-show-vr-{tag}"), out, &hidden, true, false)?;
+            vr_wheel_flat(&format!("b1213-wheel-hide-vr-{tag}"), out, &base, false, false)?;
+            Ok(())
+        })?;
+    }
+    vr_wheel_flat("b1213-wheel-show-vr-en-pointed", out, &hidden, true, true)?;
+    // On a screen: the wheel's Show alone over VRChat's wheel.
+    for client in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0)] {
+        let desk = Facts { desktop: true, ..hidden.clone() };
+        let (w, h) = (client.x as u32, client.y as u32);
+        let mut ground = Canvas::new(w, h);
+        stand_in_menu(Around::Wheel, client, &mut ground);
+        let mut image = ground.pixels().to_vec();
+        let placed = zones::wheel_show(Some(client)).expect("it fits");
+        let (pixels, px) = picture(&placed, &desk, None, None);
+        blit(&mut image, w, &pixels, px, placed.rect.min);
+        let path = out.join(format!("b1213-wheel-show-desk-{w}x{h}.png"));
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+    }
+    // A purple accent: the tiles keep their own colours, Worlds in 3D and Fast walk their green.
+    let purple = Facts { orbit: orbiters_core::settings::OrbitSettings { accent: [0xbd, 0x4b, 0xf0], ..base.orbit }, ..base.clone() };
+    vr_wing_flat("b1213-tiles-purple-accent", out, &purple, |_, _| None)?;
+    vr_wing_flat("b1213-tiles-green-accent", out, &base, |_, _| None)?;
+    let all = Facts { sheet: Some(panels::Sheet::All), ..purple.clone() };
+    let px = [1024, 576];
+    let pixels = sheet_picture(panels::Sheet::All, &all, px);
+    let path = out.join("b1213-all-tools-purple-accent.png");
+    save_png(&path, &over_ground(&pixels, px[0], px[1]))?;
+    println!("{}", path.display());
     Ok(())
 }
 

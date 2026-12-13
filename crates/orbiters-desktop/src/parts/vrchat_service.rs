@@ -212,7 +212,8 @@ impl Details {
 
 /// An incident's or maintenance's state, in our words.
 pub fn event_state(event: &Event) -> &'static str {
-    tr(match event.status.as_str() {
+    // The status page's own codes are matched outside `tr(…)`: only the marked words are text a person reads.
+    let said = match event.status.as_str() {
         "investigating" => mark("Investigating"),
         "identified" => mark("Cause found"),
         "monitoring" => mark("Fixed, watched"),
@@ -221,6 +222,7 @@ pub fn event_state(event: &Event) -> &'static str {
         "verifying" => mark("Checking"),
         _ if event.maintenance => mark("Maintenance"),
         _ => mark("Incident"),
-    })
+    };
+    tr(said)
 }
 

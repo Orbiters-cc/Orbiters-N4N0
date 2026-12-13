@@ -1789,6 +1789,12 @@ impl Panels {
         self.list.is_empty() && self.takeover.is_none()
     }
 
+    /// Whether a part for `zone` is currently showing or resting (macOS keeps its hidden window until it is let go).
+    #[cfg(target_os = "macos")]
+    pub fn has_zone(&self, zone: Zone) -> bool {
+        self.list.iter().chain(&self.takeover).chain(self.rested.iter().map(|r| &r.panel)).any(|p| p.zone == zone)
+    }
+
     /// Every part, the sheet's last: its page in front.
     pub fn all(&self) -> impl Iterator<Item = &Panel> {
         self.list.iter().chain(self.takeover.iter())
@@ -8321,6 +8327,9 @@ fn local_offset() -> time::UtcOffset {
         let value = std::sync::Arc::new(AtomicI32::new(query_local_offset().unwrap_or(time::UtcOffset::UTC).whole_seconds()));
         let sampled = value.clone();
         std::thread::Builder::new().name("orbit-local-time".into()).spawn(move || loop {
+            #[cfg(target_os = "macos")]
+            std::thread::park_timeout(Duration::from_secs(60));
+            #[cfg(not(target_os = "macos"))]
             std::thread::park_timeout(Duration::from_secs(1));
             if let Some(offset) = query_local_offset() { sampled.store(offset.whole_seconds(), Ordering::Relaxed); }
         }).expect("local-time sampler");

@@ -2160,6 +2160,16 @@ impl Measuring {
     }
 }
 
+/// The keeper found the copy already on VRChat's panel by N4N0's marks: that is a placing by the marks for the opening's wait, also when the copy
+/// was put there before (live check 2, batch 1214: back from a pause the marks confirmed the copy 330 ms in, but the copy was already on the
+/// marks from before the pause, so the confirmation did not count and the tools showed only at the 1.2 s limit, said to be at the fit's place).
+pub fn marks_confirmed(measuring: &mut Measuring, resync: &mut super::camera_reckon::Resync) {
+    if !resync.on_marks() {
+        resync.repositioned();
+    }
+    measuring.marks_placed();
+}
+
 pub struct Cx<'a, 'o> {
     pub overlay: &'a vr::Overlay<'o>,
     pub steamvr: &'a vr::Client,
@@ -3063,10 +3073,7 @@ impl OrbitVr {
                 if grab_only {
                     if let Some(v) = view { self.camera_keeper.grab_reader.aligned(v); }
                 }
-                if !self.camera_resync.on_marks() {
-                    self.camera_resync.repositioned();
-                    self.camera_measuring.marks_placed();
-                }
+                marks_confirmed(&mut self.camera_measuring, &mut self.camera_resync);
             }
 
             if let Some((at, panel)) = self.camera_keeper.oriented.take() {
@@ -8379,6 +8386,30 @@ mod tests {
         assert!(again.kept && again.avatar.as_deref() == Some("avtr_x"), "the opening's own facts kept");
         let plain = shown.resumed(back, false);
         assert!(plain.shown_at(back, false, false) && !plain.reading_marks(back), "without the marks: as it was");
+    }
+
+    /// CT1 follow-up (live check 2, batch 1214): back from a pause with the copy already on the marks (put before the pause), the marks
+    /// confirming it place the tools at once, by the marks: not after the 1.2 s limit and said to be at the fit's place.
+    #[test]
+    fn a_return_after_a_pause_is_placed_by_the_marks_that_confirm_it() {
+        use super::{marks_confirmed, PlacedBy};
+        let t = Instant::now();
+        let back = t + Duration::from_secs(25);
+        let shown = Measuring { opened: Some(t), awaiting_marks: true, shown_once: true, measured: true, placed_by: Some(PlacedBy::Marks), ..Default::default() };
+        let mut resync = crate::overlay::orbit::camera_reckon::Resync::default();
+        resync.repositioned();
+        assert!(resync.on_marks(), "the copy was put on the marks before the pause");
+        let mut again = shown.resumed(back, true);
+        let confirmed = back + Duration::from_millis(330);
+        assert!(!again.shown_at(confirmed, false, false), "the return waits for the marks");
+        marks_confirmed(&mut again, &mut resync);
+        assert!(again.shown_at(confirmed, false, false) && !again.reading_marks(confirmed), "shown when the marks confirm, not at the limit");
+        assert_eq!(again.placed_by, Some(PlacedBy::Marks));
+        // A first confirmation at a fresh opening is still a placing too, and the copy is then on the marks.
+        let mut fresh = Measuring { opened: Some(t), awaiting_marks: true, ..Default::default() };
+        let mut new_resync = crate::overlay::orbit::camera_reckon::Resync::default();
+        marks_confirmed(&mut fresh, &mut new_resync);
+        assert!(new_resync.on_marks() && fresh.placed_by == Some(PlacedBy::Marks));
     }
 
     /// CT2 (review of the camera and overlay tools, batch 1214): a grip is verified by the marks whether or not the tools show (before their first showing at

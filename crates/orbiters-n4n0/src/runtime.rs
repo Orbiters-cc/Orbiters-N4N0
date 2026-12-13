@@ -834,14 +834,14 @@ impl N4n0Runtime {
         self.afk || self.test_afk
     }
 
-    /// The synced bits the worn avatar's N4N0 takes, and what an update would take when fewer (screen version 18), once its
+    /// The synced bits the worn avatar's N4N0 takes, and what an update would take when fewer (screen version 19), once its
     /// screen version and text values are known.
     fn synced_bits(&self) -> Option<(u16, Option<u16>)> {
         let version = self.screen_version_seen.or(self.screen_version)?;
         let sync = self.sender.as_ref()?.sync();
         let light = self.params.contains(params::LIGHT);
         let now = contract::synced_bits(Some(version), sync, light) as u16;
-        let updated = contract::synced_bits(Some(contract::SCREEN_PACKED), sync, light) as u16;
+        let updated = contract::synced_bits(Some(contract::SCREEN_PLAYER), sync, light) as u16;
         Some((now, (updated < now).then_some(updated)))
     }
 

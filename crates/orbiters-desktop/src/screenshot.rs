@@ -3355,7 +3355,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_clean::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
-        for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(83u16))), ("n4n0-synced-bits", (83, None))] {
+        for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
             let mut snapshot = base.clone();
             snapshot.n4n0.synced_bits = Some(bits);
             scenarios.push(Scenario {

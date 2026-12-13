@@ -44,6 +44,7 @@ pub struct Shows {
     pub playing: bool,
     /// Our own video on the screen (mode B); the world's otherwise.
     pub mine: bool,
+    /// The sound slider's place, 0 to 1 (the gain is its square: `volume_of_slider`).
     pub volume: f32,
     pub muted: bool,
     pub can_smaller: bool,

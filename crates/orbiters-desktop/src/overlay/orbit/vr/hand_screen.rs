@@ -10,7 +10,7 @@
 use super::hand_controls::{Bar, Control, Shows};
 use super::hand_eyes::Eyes;
 use crate::hand_player::said::Said;
-use crate::hand_player::{volume_of_slider, Session};
+use crate::hand_player::{slider_of_volume, volume_of_slider, Session};
 use crate::ipc::N4n0Command;
 use crate::overlay::floating::laser::Laser;
 use crate::overlay::floating::space;
@@ -310,7 +310,8 @@ impl HandScreen {
             live: state.live,
             playing: self.session.as_ref().is_some_and(|s| !s.paused()),
             mine: self.mine,
-            volume: self.session.as_ref().map_or(0.7, Session::volume),
+            // The slider's place, not the gain (`volume_of_slider` squares it): 0.2 shows at a fifth of the way, not at 0.04.
+            volume: self.session.as_ref().map_or(0.7, |s| slider_of_volume(s.volume())),
             muted: self.session.as_ref().is_some_and(Session::muted),
             can_smaller: next_size(size, -1).is_some(),
             can_larger: next_size(size, 1).is_some(),

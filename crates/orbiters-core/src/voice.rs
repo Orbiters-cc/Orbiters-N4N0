@@ -512,9 +512,15 @@ mod tests {
         assert!(damaged_by_sizes(&dir, 3, &sets).0.is_empty(), "by sizes alone it passes");
         // A VAD of its size and other content.
         write(sets[1], &joiners[1]);
-        std::fs::write(dir.join(VAD_FILE), &other_vad).unwrap();
+        // Each rewrite waits as `write` does: the digest is remembered by size and times, and a rewrite of the same size within the
+        // file times' tick (some 16 ms on Windows) reads as the same file. An install never rewrites a model that fast.
+        let put_vad = |bytes: &[u8]| {
+            std::fs::write(dir.join(VAD_FILE), bytes).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        put_vad(&other_vad);
         assert_eq!(damaged_against(&dir, &pins), vec![VAD_FILE.to_string()]);
-        std::fs::write(dir.join(VAD_FILE), &vad).unwrap();
+        put_vad(&vad);
         assert!(damaged_against(&dir, &pins).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

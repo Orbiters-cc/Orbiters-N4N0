@@ -74,9 +74,13 @@ pub(crate) struct Layout {
     pub above: Vec<(RECT, Above)>,
 }
 
+/// How long (capture clock, 100 ns) a layout must have been read the same before a screen frame counts as made with it:
+/// a few refreshes even at 30 Hz, for the screen to catch up with a window that moved.
+pub(crate) const SETTLE: i64 = 1_000_000;
+
 /// Since when the layout read now has been read unchanged (in the capture clock's 100 ns units). A monitor frame taken at
-/// `t` is only used when the same layout was read at or before `t` and still is now: a window that moved, appeared or went
-/// between the frame and the reading cannot be in it unseen.
+/// `t` is only used when the same layout was read at least [`SETTLE`] before `t` and still is now: a window that moved,
+/// appeared or went between the frame and the reading cannot be in it unseen.
 #[derive(Default)]
 pub(crate) struct Stability {
     last: Option<Layout>,
@@ -92,9 +96,11 @@ impl Stability {
         self.last = layout;
     }
 
-    /// The layout a frame taken at `frame_time` was made with, when it is proven.
+    /// The layout a frame taken at `frame_time` was made with, when it is proven: read the same since at least
+    /// [`SETTLE`] before the frame. A window's rectangle changes the moment it moves, while the screen shows it there a
+    /// frame or two later: a frame taken just after a reading may still show a window where the reading says it no longer is.
     pub(crate) fn proves(&self, frame_time: i64) -> Option<&Layout> {
-        self.last.as_ref().filter(|_| self.since <= frame_time)
+        self.last.as_ref().filter(|_| self.since.saturating_add(SETTLE) <= frame_time)
     }
 }
 
@@ -265,19 +271,23 @@ mod tests {
     #[test]
     fn a_frame_is_only_used_with_a_layout_read_before_and_after_it() {
         let layout = |x: i32| Layout { client: r(0, 0, 800, 600), monitor: r(0, 0, 1920, 1080), above: vec![(r(x, 0, x + 200, 100), Above::Foreign)] };
+        // Times in units of SETTLE: t(1) is one settling time.
+        let t = |k: i64| k * SETTLE / 10;
         let mut s = Stability::default();
-        assert!(s.proves(10).is_none(), "nothing read yet");
-        s.observe(Some(layout(0)), 100);
-        assert!(s.proves(90).is_none(), "a frame taken before the first reading");
-        assert!(s.proves(150).is_some());
-        s.observe(Some(layout(0)), 200);
-        assert_eq!(s.proves(150), Some(&layout(0)), "read the same before and after the frame");
-        s.observe(Some(layout(30)), 300);
-        assert!(s.proves(250).is_none(), "the chat moved after the frame was taken: its old place is unknown");
-        assert!(s.proves(310).is_some());
-        s.observe(None, 400);
-        assert!(s.proves(450).is_none(), "the windows could not be read");
-        s.observe(Some(layout(30)), 500);
-        assert!(s.proves(450).is_none() && s.proves(520).is_some(), "proven again only from the new reading");
+        assert!(s.proves(t(1)).is_none(), "nothing read yet");
+        s.observe(Some(layout(0)), t(10));
+        assert!(s.proves(t(9)).is_none(), "a frame taken before the first reading");
+        assert!(s.proves(t(15)).is_none(), "a frame taken just after a reading may still show the windows where they were");
+        assert!(s.proves(t(21)).is_some());
+        s.observe(Some(layout(0)), t(30));
+        assert_eq!(s.proves(t(25)), Some(&layout(0)), "read the same well before and after the frame");
+        s.observe(Some(layout(30)), t(40));
+        assert!(s.proves(t(35)).is_none(), "the chat moved after the frame was taken: its old place is unknown");
+        assert!(s.proves(t(45)).is_none(), "the chat just moved: the screen may not show it there yet");
+        assert!(s.proves(t(51)).is_some());
+        s.observe(None, t(60));
+        assert!(s.proves(t(75)).is_none(), "the windows could not be read");
+        s.observe(Some(layout(30)), t(80));
+        assert!(s.proves(t(85)).is_none() && s.proves(t(91)).is_some(), "proven again only a settling time after the new reading");
     }
 }

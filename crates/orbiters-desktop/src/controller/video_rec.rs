@@ -8,16 +8,30 @@ use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-static INDEX_REV: AtomicU64 = AtomicU64::new(1);
+/// Each index file's revision (one in the app; tests write their own), so a write to one never looks like a change of another.
+static INDEX_REVS: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
 static INDEX_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Monotonic revision bumped whenever video metadata (favourite, notes, rename, delete, new/edited video) changes.
 pub fn index_revision() -> u64 {
-    INDEX_REV.load(Ordering::Relaxed)
+    index_revision_at(&index_file())
+}
+
+fn index_revision_at(path: &Path) -> u64 {
+    let revs = INDEX_REVS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    revs.iter().find(|(p, _)| p == path).map_or(1, |(_, r)| *r)
+}
+
+fn bump_index_revision(path: &Path) {
+    let mut revs = INDEX_REVS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match revs.iter_mut().find(|(p, _)| p == path) {
+        Some((_, r)) => *r += 1,
+        None => revs.push((path.to_path_buf(), 2)),
+    }
 }
 
 /// Cached metadata for a recorded `.mp4` video (kept in `cache_dir()/videos/index.json` so the user's Videos folder
@@ -171,7 +185,7 @@ fn save_index_at(path: &Path, items: &[VideoMeta]) -> anyhow::Result<()> {
     }
     let bytes = serde_json::to_vec(items)?;
     orbiters_core::write_atomic(path, &bytes)?;
-    INDEX_REV.fetch_add(1, Ordering::Relaxed);
+    bump_index_revision(path);
     Ok(())
 }
 
@@ -1883,14 +1897,14 @@ mod tests {
         let blocker = root.join("unwritable-parent");
         std::fs::write(&blocker, b"blocks directory creation").unwrap();
         let bad_index = blocker.join("index.json");
-        let rev_before = index_revision();
+        let rev_before = index_revision_at(&bad_index);
         let err = update_video_meta_at(&bad_index, &thumbs, &moved, |m| m.notes = "recovered note".into());
         assert!(err.is_err(), "failed cache write must return Err");
-        assert_eq!(index_revision(), rev_before, "failed cache write must not bump INDEX_REV");
+        assert_eq!(index_revision_at(&bad_index), rev_before, "failed cache write must not bump the index revision");
         std::fs::remove_file(&blocker).unwrap();
         update_video_meta_at(&bad_index, &thumbs, &moved, |m| m.notes = "recovered note".into()).unwrap();
         assert_eq!(meta_for_at(&bad_index, &moved).unwrap().notes, "recovered note");
-        assert!(index_revision() > rev_before, "successful recovery write must bump INDEX_REV");
+        assert!(index_revision_at(&bad_index) > rev_before, "successful recovery write must bump the index revision");
 
         // Edited video registration inherits favourite, notes, people, and world from source.
         let edited_path = dir_b.join("Highlight (trimmed).mp4");

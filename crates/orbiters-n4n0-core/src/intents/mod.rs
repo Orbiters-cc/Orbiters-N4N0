@@ -576,11 +576,21 @@ pub enum HistoryAsk {
     TopAvatars,
     /// The favourites lists alone.
     Favorites,
+    /// Which friends might come online soon, from their past presence kept here (a likelihood, never a promise).
+    OnlineSoon,
 }
 
 impl HistoryAsk {
-    pub const ALL: [HistoryAsk; 7] =
-        [HistoryAsk::TopWorlds, HistoryAsk::LastVisit, HistoryAsk::TopPeople, HistoryAsk::PlayTime, HistoryAsk::WatchedWith, HistoryAsk::TopAvatars, HistoryAsk::Favorites];
+    pub const ALL: [HistoryAsk; 8] = [
+        HistoryAsk::TopWorlds,
+        HistoryAsk::LastVisit,
+        HistoryAsk::TopPeople,
+        HistoryAsk::PlayTime,
+        HistoryAsk::WatchedWith,
+        HistoryAsk::TopAvatars,
+        HistoryAsk::Favorites,
+        HistoryAsk::OnlineSoon,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -591,6 +601,7 @@ impl HistoryAsk {
             HistoryAsk::WatchedWith => "watched_with",
             HistoryAsk::TopAvatars => "top_avatars",
             HistoryAsk::Favorites => "favorites",
+            HistoryAsk::OnlineSoon => "online_soon",
         }
     }
 }
@@ -1269,7 +1280,7 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
         "my_history" => Intent::MyHistory {
             ask: match text(input, "ask").as_deref().and_then(|a| HistoryAsk::ALL.into_iter().find(|h| h.key() == a)) {
                 Some(ask) => ask,
-                None => return Err("my_history needs \"ask\": top_worlds, last_visit, top_people, play_time, watched_with, top_avatars or favorites.".into()), // i18n: not shown
+                None => return Err("my_history needs \"ask\": top_worlds, last_visit, top_people, play_time, watched_with, top_avatars, favorites or online_soon.".into()), // i18n: not shown
             },
             days: input.get("days").and_then(Value::as_u64).map(|d| d.clamp(1, 3650) as u32),
             subject: text(input, "subject").map(|t| crate::context::exact(&t, 100)).filter(|t| !t.is_empty()),

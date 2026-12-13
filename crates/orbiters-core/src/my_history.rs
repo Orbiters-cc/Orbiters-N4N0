@@ -53,6 +53,8 @@ impl Source {
 pub struct Stay {
     pub world_id: String,
     pub world: String,
+    /// The instance (what follows the world id in VRChat's location), when the source knew it.
+    pub instance: String,
     pub start: i64,
     pub seconds: Option<i64>,
     pub sources: Vec<Source>,
@@ -145,6 +147,11 @@ fn iso(at: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The instance part of a VRChat location `world:instance` of `world_id` ("" when it is not one: travelling, offline).
+pub fn instance_of(location: &str, world_id: &str) -> String {
+    location.strip_prefix(world_id).and_then(|r| r.strip_prefix(':')).unwrap_or_default().to_string()
+}
+
 /// What VRCX logged since `since` (Unix seconds): `prefix` names the account's own tables (none: those are not read).
 pub fn vrcx(db: &Connection, prefix: Option<&str>, since: i64) -> Part {
     vrcx_for(db, Source::Vrcx, None, prefix, since)
@@ -168,15 +175,16 @@ pub fn vrcx_for(db: &Connection, source: Source, account: Option<&str>, prefix: 
             String::new()
         }
     };
-    let loc_sql = format!("SELECT created_at, world_id, world_name, time FROM gamelog_location WHERE created_at >= ?1{}", owner_clause("gamelog_location", "")); // i18n: not shown (SQL)
+    let loc_sql = format!("SELECT created_at, world_id, world_name, time, location FROM gamelog_location WHERE created_at >= ?1{}", owner_clause("gamelog_location", "")); // i18n: not shown (SQL)
     if let Ok(mut q) = db.prepare(&loc_sql) {
-        if let Ok(rows) = q.query_map([&from], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, number(r, 3)?))) {
-            for (at, world_id, world, ms) in rows.flatten() {
+        if let Ok(rows) = q.query_map([&from], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, number(r, 3)?, text(r, 4)?))) {
+            for (at, world_id, world, ms, location) in rows.flatten() {
                 let Some(start) = seconds(&at) else { continue };
                 if !crate::vrchat_log::is_world_id(&world_id) {
                     continue;
                 }
-                part.stays.push(Stay { world_id, world, start, seconds: (ms > 0).then_some(ms / 1000), sources: vec![source] });
+                let instance = instance_of(&location, &world_id);
+                part.stays.push(Stay { world_id, world, instance, start, seconds: (ms > 0).then_some(ms / 1000), sources: vec![source] });
             }
         }
     }
@@ -239,16 +247,22 @@ pub fn vrcx_for(db: &Connection, source: Source, account: Option<&str>, prefix: 
 pub fn vrcnext(db: &Connection, since: i64) -> Part {
     let mut part = Part::default();
     let from = iso(since);
-    if let Ok(mut q) = db.prepare("SELECT timestamp, left_at, world_id, world_name FROM events WHERE type = 'instance_join' AND timestamp >= ?1") {
-        // i18n: not shown (SQL)
-        if let Ok(rows) = q.query_map([&from], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, text(r, 3)?))) {
-            for (at, left, world_id, world) in rows.flatten() {
+    let has_location = crate::vrchat_accounts::table_has_column(db, "events", "location");
+    let join_sql = if has_location {
+        "SELECT timestamp, left_at, world_id, world_name, location FROM events WHERE type = 'instance_join' AND timestamp >= ?1" // i18n: not shown (SQL)
+    } else {
+        "SELECT timestamp, left_at, world_id, world_name, '' FROM events WHERE type = 'instance_join' AND timestamp >= ?1" // i18n: not shown (SQL)
+    };
+    if let Ok(mut q) = db.prepare(join_sql) {
+        if let Ok(rows) = q.query_map([&from], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, text(r, 3)?, text(r, 4)?))) {
+            for (at, left, world_id, world, location) in rows.flatten() {
                 let Some(start) = seconds(&at) else { continue };
                 if !crate::vrchat_log::is_world_id(&world_id) {
                     continue;
                 }
                 let secs = seconds(&left).map(|l| l - start).filter(|s| *s > 0);
-                part.stays.push(Stay { world_id, world, start, seconds: secs, sources: vec![Source::VrcNext] });
+                let instance = instance_of(&location, &world_id);
+                part.stays.push(Stay { world_id, world, instance, start, seconds: secs, sources: vec![Source::VrcNext] });
             }
         }
     }
@@ -294,7 +308,7 @@ pub fn app(visited: &crate::visited::History, videos: &[crate::video_history::Pl
             let next = run.joins.get(i + 1).map(|n| n.at as i64 - start).filter(|s| *s > 0 && *s <= LONGEST_STAY);
             in_runs.push((join.world_id.clone(), start));
             if start >= since {
-                part.stays.push(Stay { world_id: join.world_id.clone(), world: name(&join.world_id), start, seconds: next, sources: vec![Source::App] });
+                part.stays.push(Stay { world_id: join.world_id.clone(), world: name(&join.world_id), instance: String::new(), start, seconds: next, sources: vec![Source::App] });
             }
         }
     }
@@ -302,7 +316,7 @@ pub fn app(visited: &crate::visited::History, videos: &[crate::video_history::Pl
     for (id, w) in &visited.worlds {
         for at in w.visits.iter().map(|a| *a as i64).filter(|a| *a >= since) {
             if !in_runs.iter().any(|(rid, rat)| rid == id && (rat - at).abs() <= SAME_VISIT) {
-                part.stays.push(Stay { world_id: id.clone(), world: w.name.clone().unwrap_or_default(), start: at, seconds: None, sources: vec![Source::App] });
+                part.stays.push(Stay { world_id: id.clone(), world: w.name.clone().unwrap_or_default(), instance: String::new(), start: at, seconds: None, sources: vec![Source::App] });
             }
         }
     }
@@ -313,59 +327,287 @@ pub fn app(visited: &crate::visited::History, videos: &[crate::video_history::Pl
     part
 }
 
-/// The parts merged: one visit seen by several sources once, with the longest length known; the same for time with
-/// someone; each source's first and last row kept.
+// ---------------------------------------------------------------------------------------------------------------------
+// The near-duplicate rule (batch 1214, owner: "if I import the 3 of them, are you sure it won't create duplicates?").
+//
+// The store keeps each source's own record of a thing; every answer puts records of one thing together here, by a rule
+// that depends only on the records, never on the order the sources were read or imported in:
+// 1. One source's repeats: records of one source of the same thing (the same world and instance, the same person, the
+//    same video, the same avatar) where the next begins at most [`REJOIN`] after the previous ended are one (a rejoin
+//    after a lost connection, or a join a recorder wrote again: VRCNext once wrote the same join every few seconds for
+//    hours). An unknown instance matches any.
+// 2. Across sources: a record of one source and one of another are the same thing when they begin at most [`SAME_START`]
+//    apart (stays: also the same instance when both know it), or, for time with a person, when their spans overlap.
+//    Closest pairs are matched first, and a thing never takes two records of one source (two real visits of a world a
+//    minute apart stay two, whatever another source says).
+// 3. A thing that begins inside another of the same known instance while that one lasts (or [`REJOIN`] after) is that
+//    visit: one is never in one instance twice at once (VRCNext wrote the same join again in the middle of a visit).
+// 4. The thing then spans from the earliest begin to the latest known end of its records (their union, never the
+//    longest alone); its name is the first non-empty one in source order; it lists every source that saw it.
+
+/// Records of different sources of one thing begin at most this far apart ([`SAME_VISIT`]). Measured on real databases:
+/// of 5,140 VRCX stays, 4,874 have VRCNext's record within 2 s; matching closest first, one record of a source at most,
+/// and the instance keep two real visits apart however close.
+pub const SAME_START: i64 = SAME_VISIT;
+/// One source's records of the same thing are one when the next begins at most this long after the previous ended.
+pub const REJOIN: i64 = 60;
+/// Two videos of the same link this close are one play.
+pub const SAME_PLAY: i64 = 60;
+
+/// One record to put together: its thing (`key`, `instance`), its span and its source.
+struct Rec {
+    key: String,
+    instance: String,
+    start: i64,
+    end: Option<i64>,
+    source: Source,
+}
+
+fn instances_agree(a: &str, b: &str) -> bool {
+    a.is_empty() || b.is_empty() || a == b
+}
+
+/// Groups `recs` (indexes into it) by the near-duplicate rule. `overlap`: records of different sources whose spans
+/// overlap are also the same thing (time with a person). The result depends only on the records' contents.
+fn things(recs: &[Rec], cross: i64, overlap: bool) -> Vec<Vec<usize>> {
+    let mut order: Vec<usize> = (0..recs.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (x, y) = (&recs[a], &recs[b]);
+        (&x.key, x.start, x.source, x.end, &x.instance).cmp(&(&y.key, y.start, y.source, y.end, &y.instance))
+    });
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < order.len() {
+        let mut j = i;
+        while j < order.len() && recs[order[j]].key == recs[order[i]].key {
+            j += 1;
+        }
+        out.extend(things_of_one_key(recs, &order[i..j], cross, overlap));
+        i = j;
+    }
+    out.sort_by_key(|g| g.iter().map(|&k| recs[k].start).min());
+    out
+}
+
+fn things_of_one_key(recs: &[Rec], sorted: &[usize], cross: i64, overlap: bool) -> Vec<Vec<usize>> {
+    // 1. One source's repeats, in time order.
+    struct Unit {
+        members: Vec<usize>,
+        source: Source,
+        instance: String,
+        start: i64,
+        reach: i64,
+        end: Option<i64>,
+    }
+    let mut units: Vec<Unit> = Vec::new();
+    for &k in sorted {
+        let r = &recs[k];
+        let reach = r.end.unwrap_or(r.start).max(r.start);
+        let open = units.iter_mut().rev().find(|u| u.source == r.source && instances_agree(&u.instance, &r.instance) && r.start <= u.reach + REJOIN);
+        match open {
+            Some(u) => {
+                u.members.push(k);
+                u.reach = u.reach.max(reach);
+                u.end = match (u.end, r.end) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                if u.instance.is_empty() {
+                    u.instance = r.instance.clone();
+                }
+            }
+            None => units.push(Unit { members: vec![k], source: r.source, instance: r.instance.clone(), start: r.start, reach, end: r.end }),
+        }
+    }
+    // 2. Across sources: candidate pairs, closest first.
+    let mut pairs: Vec<(i64, i64, usize, usize)> = Vec::new();
+    for a in 0..units.len() {
+        for b in a + 1..units.len() {
+            let (x, y) = (&units[a], &units[b]);
+            if y.start > x.reach.max(x.start + cross) + cross {
+                break;
+            }
+            if x.source == y.source || !instances_agree(&x.instance, &y.instance) {
+                continue;
+            }
+            let near = (y.start - x.start).abs() <= cross;
+            let overlapping = overlap && y.start < x.reach && x.start < y.reach;
+            if near || overlapping {
+                let end_gap = match (x.end, y.end) {
+                    (Some(p), Some(q)) => (p - q).abs(),
+                    _ => 0,
+                };
+                pairs.push(((y.start - x.start).abs() + end_gap, x.start.min(y.start), a, b));
+            }
+        }
+    }
+    pairs.sort();
+    let mut root: Vec<usize> = (0..units.len()).collect();
+    fn find(root: &mut [usize], mut i: usize) -> usize {
+        while root[i] != i {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+        i
+    }
+    let mut sources: Vec<Vec<Source>> = units.iter().map(|u| vec![u.source]).collect();
+    for (_, _, a, b) in pairs {
+        let (ra, rb) = (find(&mut root, a), find(&mut root, b));
+        if ra == rb || sources[ra].iter().any(|s| sources[rb].contains(s)) {
+            continue;
+        }
+        let (keep, gone) = (ra.min(rb), ra.max(rb));
+        root[gone] = keep;
+        let moved = std::mem::take(&mut sources[gone]);
+        sources[keep].extend(moved);
+    }
+    // (start, reach, instance, members) of each thing so far.
+    let mut groups: BTreeMap<usize, (i64, i64, String, Vec<usize>)> = BTreeMap::new();
+    for (u, unit) in units.iter().enumerate() {
+        let r = find(&mut root, u);
+        let g = groups.entry(r).or_insert_with(|| (unit.start, unit.reach, String::new(), Vec::new()));
+        g.0 = g.0.min(unit.start);
+        g.1 = g.1.max(unit.reach);
+        if g.2.is_empty() {
+            g.2 = unit.instance.clone();
+        }
+        g.3.extend(unit.members.iter().copied());
+    }
+    // 3. A thing that begins inside another of the same instance (both known), while that one lasts: one is never in one
+    //    instance twice at once, so it is that visit (a join a recorder wrote again in the middle of it).
+    let mut things: Vec<(i64, i64, String, Vec<usize>)> = groups.into_values().collect();
+    things.sort_by(|a, b| (a.0, &a.3).cmp(&(b.0, &b.3)));
+    let mut out: Vec<(i64, i64, String, Vec<usize>)> = Vec::new();
+    for t in things {
+        let host = out.iter_mut().rev().find(|o| !t.2.is_empty() && o.2 == t.2 && t.0 <= o.1 + REJOIN);
+        match host {
+            Some(o) => {
+                o.1 = o.1.max(t.1);
+                o.3.extend(t.3);
+            }
+            None => out.push(t),
+        }
+    }
+    out.into_iter().map(|t| t.3).collect()
+}
+
+/// The members of a thing in source order, then time: the first non-empty name among them is the thing's.
+fn by_source(recs: &[Rec], group: &[usize]) -> Vec<usize> {
+    let mut g = group.to_vec();
+    g.sort_by_key(|&k| (recs[k].source, recs[k].start));
+    g
+}
+
+fn span_of(recs: &[Rec], group: &[usize]) -> (i64, Option<i64>) {
+    let start = group.iter().map(|&k| recs[k].start).min().unwrap_or(0);
+    let end = group.iter().filter_map(|&k| recs[k].end).max();
+    (start, end.filter(|e| *e > start))
+}
+
+/// The parts merged by the near-duplicate rule above; each source's first and last row kept.
 pub fn merge(parts: Vec<(Source, Part)>) -> History {
     let mut h = History::default();
+    let mut stays: Vec<(Source, Stay)> = Vec::new();
+    let mut met: Vec<(Source, Met)> = Vec::new();
+    let mut watched: Vec<(Source, Watched)> = Vec::new();
+    let mut worn: Vec<(Source, Wore)> = Vec::new();
     for (source, part) in parts {
         let times: Vec<i64> = part.stays.iter().map(|s| s.start).chain(part.met.iter().map(|m| m.start)).chain(part.watched.iter().map(|w| w.at)).collect();
         if let (Some(first), Some(last)) = (times.iter().min(), times.iter().max()) {
-            h.coverage.push(Coverage { source, first: *first, last: *last });
+            // One source in two parts (this app's files and what it recorded into the history) covers both.
+            match h.coverage.iter_mut().find(|c| c.source == source) {
+                Some(c) => (c.first, c.last) = (c.first.min(*first), c.last.max(*last)),
+                None => h.coverage.push(Coverage { source, first: *first, last: *last }),
+            }
         }
-        h.stays.extend(part.stays);
-        h.met.extend(part.met);
-        h.watched.extend(part.watched);
-        h.worn.extend(part.worn);
+        stays.extend(part.stays.into_iter().map(|s| (s.sources.first().copied().unwrap_or(source), s)));
+        met.extend(part.met.into_iter().map(|m| (m.source, m)));
+        watched.extend(part.watched.into_iter().map(|w| (source, w)));
+        worn.extend(part.worn.into_iter().map(|w| (w.source, w)));
         h.favorites.extend(part.favorites);
     }
-    h.stays.sort_by_key(|s| s.start);
-    let mut stays: Vec<Stay> = Vec::with_capacity(h.stays.len());
-    for s in std::mem::take(&mut h.stays) {
-        match stays.iter_mut().rev().take(8).find(|t| t.world_id == s.world_id && (s.start - t.start).abs() <= SAME_VISIT) {
-            Some(t) => {
-                t.seconds = t.seconds.max(s.seconds);
-                if t.world.is_empty() {
-                    t.world = s.world;
-                }
-                for src in s.sources {
-                    if !t.sources.contains(&src) {
-                        t.sources.push(src);
-                    }
-                }
-            }
-            None => stays.push(s),
-        }
+    // Visits.
+    let recs: Vec<Rec> = stays
+        .iter()
+        .map(|(src, s)| Rec { key: s.world_id.clone(), instance: s.instance.clone(), start: s.start, end: s.seconds.map(|d| s.start + d), source: *src })
+        .collect();
+    for g in things(&recs, SAME_START, false) {
+        let g = by_source(&recs, &g);
+        let (start, end) = span_of(&recs, &g);
+        let first = &stays[g[0]].1;
+        let mut sources: Vec<Source> = g.iter().flat_map(|&k| stays[k].1.sources.iter().copied().chain([stays[k].0])).collect();
+        sources.sort();
+        sources.dedup();
+        h.stays.push(Stay {
+            world_id: first.world_id.clone(),
+            world: g.iter().map(|&k| &stays[k].1.world).find(|n| !n.is_empty()).cloned().unwrap_or_default(),
+            instance: g.iter().map(|&k| &stays[k].1.instance).find(|n| !n.is_empty()).cloned().unwrap_or_default(),
+            start,
+            seconds: end.map(|e| e - start),
+            sources,
+        });
     }
-    h.stays = stays;
-    h.met.sort_by_key(|m| (m.user_id.clone(), m.start));
-    let mut met: Vec<Met> = Vec::with_capacity(h.met.len());
-    for m in std::mem::take(&mut h.met) {
-        // The same evening seen by two sources: their spans overlap.
-        let overlaps = |t: &Met| t.user_id == m.user_id && t.source != m.source && m.start < t.start + t.seconds && t.start < m.start + m.seconds;
-        match met.last_mut().filter(|t| overlaps(t)) {
-            Some(t) => t.seconds = t.seconds.max(m.seconds),
-            None => met.push(m),
-        }
+    // Time with people.
+    let recs: Vec<Rec> = met.iter().map(|(src, m)| Rec { key: m.user_id.clone(), instance: String::new(), start: m.start, end: Some(m.start + m.seconds.max(0)), source: *src }).collect();
+    for g in things(&recs, SAME_START, true) {
+        let g = by_source(&recs, &g);
+        let (start, end) = span_of(&recs, &g);
+        let first = &met[g[0]].1;
+        h.met.push(Met {
+            user_id: first.user_id.clone(),
+            name: g.iter().map(|&k| &met[k].1.name).find(|n| !n.trim().is_empty()).cloned().unwrap_or_default(),
+            start,
+            seconds: end.map_or(0, |e| e - start),
+            source: first.source,
+        });
     }
-    h.met = met;
+    // Videos.
+    let recs: Vec<Rec> = watched.iter().map(|(src, w)| Rec { key: w.url.clone(), instance: String::new(), start: w.at, end: None, source: *src }).collect();
+    for g in things(&recs, SAME_PLAY, false) {
+        let g = by_source(&recs, &g);
+        let first = &watched[g[0]].1;
+        h.watched.push(Watched {
+            at: g.iter().map(|&k| watched[k].1.at).min().unwrap_or(first.at),
+            url: first.url.clone(),
+            title: g.iter().map(|&k| &watched[k].1.title).find(|n| !n.is_empty()).cloned().unwrap_or_default(),
+            world: g.iter().map(|&k| &watched[k].1.world).find(|n| !n.is_empty()).cloned().unwrap_or_default(),
+        });
+    }
     h.watched.sort_by_key(|w| std::cmp::Reverse(w.at));
-    h.watched.dedup_by(|a, b| a.url == b.url && (a.at - b.at).abs() <= SAME_VISIT);
+    // Avatars worn.
+    let recs: Vec<Rec> = worn.iter().map(|(src, w)| Rec { key: w.avatar_id.clone(), instance: String::new(), start: w.at, end: w.seconds.map(|d| w.at + d), source: *src }).collect();
+    for g in things(&recs, SAME_PLAY, false) {
+        let g = by_source(&recs, &g);
+        let (start, end) = span_of(&recs, &g);
+        let first = &worn[g[0]].1;
+        h.worn.push(Wore {
+            avatar_id: first.avatar_id.clone(),
+            name: g.iter().map(|&k| &worn[k].1.name).find(|n| !n.is_empty()).cloned().unwrap_or_default(),
+            at: start,
+            seconds: end.map(|e| e - start),
+            source: first.source,
+        });
+    }
     h.worn.sort_by_key(|w| std::cmp::Reverse(w.at));
-    h.worn.dedup_by(|a, b| a.avatar_id == b.avatar_id && (a.at - b.at).abs() <= SAME_VISIT);
     let mut seen = std::collections::HashSet::new();
+    h.favorites.sort_by(|a, b| (a.source, &a.world_id, &a.list).cmp(&(b.source, &b.world_id, &b.list)));
     h.favorites.retain(|f| seen.insert((f.world_id.clone(), f.source)));
     h.coverage.sort_by_key(|c| c.source);
     h
+}
+
+/// The length of the union of `spans` (`(start, end)`): time counted once where spans overlap.
+fn union_len(mut spans: Vec<(i64, i64)>) -> i64 {
+    spans.sort();
+    let (mut total, mut end) = (0, i64::MIN);
+    for (a, b) in spans {
+        let a = a.max(end);
+        if b > a {
+            total += b - a;
+        }
+        end = end.max(b);
+    }
+    total
 }
 
 /// A day as `YYYY-MM-DD` (UTC).
@@ -397,14 +639,17 @@ pub struct WorldStat {
 /// The worlds by time spent there since `since` (then by visits), the first `most`.
 pub fn top_worlds(h: &History, since: i64, most: usize) -> Vec<WorldStat> {
     let known = names(h);
-    let mut by: BTreeMap<&str, WorldStat> = BTreeMap::new();
+    let mut by: BTreeMap<&str, (WorldStat, Vec<(i64, i64)>)> = BTreeMap::new();
     for s in h.stays.iter().filter(|s| s.start >= since) {
-        let w = by.entry(&s.world_id).or_insert_with(|| WorldStat { world_id: s.world_id.clone(), world: known.get(s.world_id.as_str()).map(|n| n.to_string()).unwrap_or_default(), seconds: 0, visits: 0, last: 0 });
-        w.seconds += s.seconds.unwrap_or(0);
+        let (w, spans) = by.entry(&s.world_id).or_insert_with(|| (WorldStat { world_id: s.world_id.clone(), world: known.get(s.world_id.as_str()).map(|n| n.to_string()).unwrap_or_default(), seconds: 0, visits: 0, last: 0 }, Vec::new()));
+        spans.extend(s.seconds.map(|d| (s.start, s.start + d)));
         w.visits += 1;
         w.last = w.last.max(s.start);
     }
-    let mut out: Vec<WorldStat> = by.into_values().collect();
+    let mut out: Vec<WorldStat> = by.into_values().map(|(mut w, spans)| {
+        w.seconds = union_len(spans);
+        w
+    }).collect();
     out.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(b.visits.cmp(&a.visits)).then(b.last.cmp(&a.last)));
     out.truncate(most);
     out
@@ -434,10 +679,10 @@ pub struct PersonStat {
 
 /// The people the owner spent the most time with since `since`, the first `most`.
 pub fn top_people(h: &History, since: i64, most: usize) -> Vec<PersonStat> {
-    let mut by: BTreeMap<&str, PersonStat> = BTreeMap::new();
+    let mut by: BTreeMap<&str, (PersonStat, Vec<(i64, i64)>)> = BTreeMap::new();
     for m in h.met.iter().filter(|m| m.start >= since) {
-        let p = by.entry(&m.user_id).or_insert_with(|| PersonStat { user_id: m.user_id.clone(), name: m.name.clone(), seconds: 0, meets: 0, last: 0 });
-        p.seconds += m.seconds;
+        let (p, spans) = by.entry(&m.user_id).or_insert_with(|| (PersonStat { user_id: m.user_id.clone(), name: m.name.clone(), seconds: 0, meets: 0, last: 0 }, Vec::new()));
+        spans.push((m.start, m.start + m.seconds));
         p.meets += 1;
         if m.start >= p.last {
             p.last = m.start;
@@ -446,7 +691,10 @@ pub fn top_people(h: &History, since: i64, most: usize) -> Vec<PersonStat> {
             }
         }
     }
-    let mut out: Vec<PersonStat> = by.into_values().collect();
+    let mut out: Vec<PersonStat> = by.into_values().map(|(mut p, spans)| {
+        p.seconds = union_len(spans);
+        p
+    }).collect();
     out.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(b.meets.cmp(&a.meets)));
     out.truncate(most);
     out
@@ -454,18 +702,9 @@ pub fn top_people(h: &History, since: i64, most: usize) -> Vec<PersonStat> {
 
 /// Time played since `since`: the stays' known lengths, overlaps counted once, and how many stays had none.
 pub fn play_time(h: &History, since: i64) -> (i64, usize) {
-    let mut spans: Vec<(i64, i64)> = h.stays.iter().filter(|s| s.start >= since).filter_map(|s| s.seconds.map(|d| (s.start, s.start + d))).collect();
+    let spans: Vec<(i64, i64)> = h.stays.iter().filter(|s| s.start >= since).filter_map(|s| s.seconds.map(|d| (s.start, s.start + d))).collect();
     let unknown = h.stays.iter().filter(|s| s.start >= since && s.seconds.is_none()).count();
-    spans.sort();
-    let (mut total, mut end) = (0, i64::MIN);
-    for (a, b) in spans {
-        let a = a.max(end);
-        if b > a {
-            total += b - a;
-        }
-        end = end.max(b);
-    }
-    (total, unknown)
+    (union_len(spans), unknown)
 }
 
 /// The videos played while the owner and `user_id` were in the same instance, newest first.
@@ -486,17 +725,20 @@ pub struct AvatarStat {
 
 /// The avatars worn most since `since` (by time when known, then by times put on).
 pub fn top_avatars(h: &History, since: i64, most: usize) -> Vec<AvatarStat> {
-    let mut by: BTreeMap<&str, AvatarStat> = BTreeMap::new();
+    let mut by: BTreeMap<&str, (AvatarStat, Vec<(i64, i64)>)> = BTreeMap::new();
     for w in h.worn.iter().filter(|w| w.at >= since) {
-        let a = by.entry(&w.avatar_id).or_insert_with(|| AvatarStat { avatar_id: w.avatar_id.clone(), name: w.name.clone(), seconds: 0, times: 0, last: 0 });
-        a.seconds += w.seconds.unwrap_or(0);
+        let (a, spans) = by.entry(&w.avatar_id).or_insert_with(|| (AvatarStat { avatar_id: w.avatar_id.clone(), name: w.name.clone(), seconds: 0, times: 0, last: 0 }, Vec::new()));
+        spans.extend(w.seconds.map(|d| (w.at, w.at + d)));
         a.times += 1;
         a.last = a.last.max(w.at);
         if a.name.trim().is_empty() {
             a.name = w.name.clone();
         }
     }
-    let mut out: Vec<AvatarStat> = by.into_values().collect();
+    let mut out: Vec<AvatarStat> = by.into_values().map(|(mut a, spans)| {
+        a.seconds = union_len(spans);
+        a
+    }).collect();
     out.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(b.times.cmp(&a.times)));
     out.truncate(most);
     out
@@ -532,6 +774,14 @@ pub fn read_local(account: Option<&str>, since: i64) -> Vec<(Source, Part)> {
             } else if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
                 out.push((Source::VrcNext, vrcnext(&db, since)));
             }
+        }
+    }
+    // What N4N0 recorded by itself (its logs' stays with their instance and length, the people met, the videos, the
+    // avatars worn with how long: batch 1214 step 3), beside this app's own files.
+    if let Some(conn) = store.as_ref() {
+        let own = crate::history_import::part(conn, Stored::N4n0, since);
+        if !(own.stays.is_empty() && own.met.is_empty() && own.watched.is_empty() && own.worn.is_empty()) {
+            out.push((Source::App, own));
         }
     }
     out
@@ -606,7 +856,7 @@ mod tests {
         let h = history();
         let rooftop: Vec<&Stay> = h.stays.iter().filter(|s| s.world_id == W1).collect();
         assert_eq!(rooftop.len(), 2, "VRCX's and VRCNext's view of the 20th is one visit: {rooftop:?}");
-        assert_eq!(rooftop[0].seconds, Some(10800), "the longer length known");
+        assert_eq!(rooftop[0].seconds, Some(10800), "from the earliest join to the latest leave (VRCX's 20:00-23:00 holds VRCNext's 20:01-22:51)");
         assert_eq!(rooftop[0].sources, [Source::Vrcx, Source::VrcNext]);
         // The offset time is UTC midnight.
         let garden = h.stays.iter().find(|s| s.world_id == W2).unwrap();
@@ -615,9 +865,10 @@ mod tests {
         assert_eq!((top[0].world.as_str(), top[0].seconds, top[0].visits), ("Midnight Rooftop", 18000, 2));
         assert_eq!((top[1].world.as_str(), top[1].seconds), ("Sky Lounge", 2700));
         assert_eq!((top[2].world.as_str(), top[2].visits), ("Moon Garden", 2), "a visit still under way (no length yet) counts as a visit");
-        // Kira: VRCX's 10 000 s and VRCNext's 9 300 s of the same evening are one meeting.
+        // Kira: VRCX's 10 000 s (20:13:20-23:00) and VRCNext's 9 300 s (20:05-22:40) of the same evening are one meeting
+        // over their union, 20:05-23:00.
         let people = top_people(&h, 0, 5);
-        assert_eq!((people[0].name.as_str(), people[0].seconds, people[0].meets), ("Kira", 10000, 1));
+        assert_eq!((people[0].name.as_str(), people[0].seconds, people[0].meets), ("Kira", 10500, 1));
         assert_eq!((people[1].name.as_str(), people[1].meets), ("Moth", 2));
         // Play time: overlaps once; the visit under way has no length.
         assert_eq!(play_time(&h, 0), (10800 + 7200 + 1800 + 2700, 1));
@@ -704,11 +955,92 @@ mod tests {
         assert_eq!(v0.favorites.len(), 1);
         assert_eq!((v0.favorites[0].world.as_str(), v0.favorites[0].list.as_str(), v0.favorites[0].source), ("Moon Garden", "Night Spots", Source::Vrcx0));
 
-        // Merging VRCX + VRCX-0 deduplicates the Nov 20 Rooftop stay and keeps the longer duration (11 000 s).
+        // Merging VRCX + VRCX-0 deduplicates the Nov 20 Rooftop stay over both spans: 20:00:00 to 23:03:30 (11 010 s).
         let h = merge(vec![(Source::Vrcx, vrcx(&vrcx_db(), Some(&p), since)), (Source::Vrcx0, v0)]);
         let rooftop: Vec<&Stay> = h.stays.iter().filter(|s| s.world_id == W1).collect();
         assert_eq!(rooftop.len(), 2);
-        assert_eq!(rooftop[0].seconds, Some(11000));
+        assert_eq!(rooftop[0].seconds, Some(11010));
         assert_eq!(rooftop[0].sources, [Source::Vrcx, Source::Vrcx0]);
     }
+    fn stay(world: &str, instance: &str, start: i64, seconds: Option<i64>, source: Source) -> Stay {
+        Stay { world_id: world.into(), world: String::new(), instance: instance.into(), start, seconds, sources: vec![source] }
+    }
+
+    fn met(user: &str, start: i64, seconds: i64, source: Source) -> Met {
+        Met { user_id: user.into(), name: String::new(), start, seconds, source }
+    }
+
+    fn part_of(stays: Vec<Stay>, mets: Vec<Met>, watched: Vec<Watched>) -> Part {
+        Part { stays, met: mets, watched, ..Part::default() }
+    }
+
+    /// Astra #11: time with a person seen by two sources over [0, 600) and [300, 900) is one meeting of 900 s (their
+    /// union, not the longer alone), and a video at 750 was watched together.
+    #[test]
+    fn overlapping_meetings_of_two_sources_are_one_over_their_union() {
+        let v = Watched { at: 750, url: "https://youtu.be/v".into(), title: String::new(), world: String::new() };
+        let h = merge(vec![(Source::Vrcx, part_of(vec![], vec![met(KIRA, 0, 600, Source::Vrcx)], vec![])), (Source::VrcNext, part_of(vec![], vec![met(KIRA, 300, 600, Source::VrcNext)], vec![v]))]);
+        assert_eq!(h.met.len(), 1);
+        assert_eq!((h.met[0].start, h.met[0].seconds), (0, 900));
+        assert_eq!(top_people(&h, 0, 5)[0].seconds, 900);
+        assert_eq!(watched_with(&h, KIRA, 0).len(), 1);
+    }
+
+    /// Astra #11: two real visits of a world in two instances two minutes apart stay two, also within one source; the
+    /// same visit seen by another source three minutes later is matched with the closest one only.
+    #[test]
+    fn two_visits_of_a_world_minutes_apart_stay_two() {
+        let a = vec![stay(W1, "1", 0, Some(100), Source::Vrcx), stay(W1, "2", 120, Some(3_600), Source::Vrcx)];
+        let b = vec![stay(W1, "2", 121, Some(3_600), Source::VrcNext)];
+        let h = merge(vec![(Source::Vrcx, part_of(a, vec![], vec![])), (Source::VrcNext, part_of(b, vec![], vec![]))]);
+        assert_eq!(h.stays.len(), 2, "{:?}", h.stays);
+        assert_eq!(h.stays[1].sources, vec![Source::Vrcx, Source::VrcNext]);
+        assert_eq!(top_worlds(&h, 0, 5)[0].seconds, 100 + 3_601, "the visits' union");
+        // Starts 181 s apart, an hour each, one source each: two visits do not make two hours of one.
+        let far = merge(vec![(Source::Vrcx, part_of(vec![stay(W2, "", 0, Some(3_600), Source::Vrcx)], vec![], vec![])), (Source::VrcNext, part_of(vec![stay(W2, "", 181, Some(3_600), Source::VrcNext)], vec![], vec![]))]);
+        assert_eq!(top_worlds(&far, 0, 5)[0].seconds, play_time(&far, 0).0, "a world's time is its visits' union, as play time");
+    }
+
+    /// Astra #11: video X at 100 and 102 from two sources and Y at 101 between them: X once, Y once.
+    #[test]
+    fn a_video_of_two_sources_is_once_whatever_lies_between() {
+        let w = |at: i64, url: &str| Watched { at, url: url.into(), title: String::new(), world: String::new() };
+        let h = merge(vec![
+            (Source::Vrcx, part_of(vec![], vec![], vec![w(100, "https://youtu.be/x"), w(101, "https://youtu.be/y")])),
+            (Source::VrcNext, part_of(vec![], vec![], vec![w(102, "https://youtu.be/x")])),
+        ]);
+        let mut urls: Vec<&str> = h.watched.iter().map(|w| w.url.as_str()).collect();
+        urls.sort();
+        assert_eq!(urls, vec!["https://youtu.be/x", "https://youtu.be/y"]);
+    }
+
+    /// One source writing the same join again every 10 s for 10 minutes (VRCNext did, on one day of a real database) is
+    /// one visit; the result is the same whatever order the sources come in.
+    #[test]
+    fn a_join_written_again_and_again_is_one_visit_in_any_order() {
+        let mut again: Vec<Stay> = (0..60).map(|k| stay(W1, "5", 1 + k * 10, Some(3), Source::VrcNext)).collect();
+        again.push(stay(W1, "5", 0, None, Source::VrcNext));
+        let vrcx = part_of(vec![stay(W1, "5", 0, Some(605), Source::Vrcx), stay(W3, "", 900, None, Source::Vrcx)], vec![], vec![]);
+        let a = merge(vec![(Source::Vrcx, vrcx.clone()), (Source::VrcNext, part_of(again.clone(), vec![], vec![]))]);
+        again.reverse();
+        let b = merge(vec![(Source::VrcNext, part_of(again, vec![], vec![])), (Source::Vrcx, vrcx)]);
+        assert_eq!(a.stays.len(), 2, "{:?}", a.stays);
+        assert_eq!(a.stays[0].seconds, Some(605));
+        assert_eq!(a.stays, b.stays);
+    }
+
+    /// The real databases: VRCNext wrote a join again in the middle of a visit VRCX recorded whole, minutes after its start
+    /// and with no length: the same visit (one is never in one instance twice at once), whatever the order.
+    #[test]
+    fn a_join_written_again_inside_a_visit_is_that_visit() {
+        let vrcx = part_of(vec![stay(W1, "7", 0, Some(3_600), Source::Vrcx), stay(W1, "8", 3_700, Some(600), Source::Vrcx)], vec![], vec![]);
+        let mut next = vec![stay(W1, "7", 1, Some(3_598), Source::VrcNext), stay(W1, "7", 1_800, None, Source::VrcNext), stay(W1, "7", 2_400, None, Source::VrcNext)];
+        let a = merge(vec![(Source::Vrcx, vrcx.clone()), (Source::VrcNext, part_of(next.clone(), vec![], vec![]))]);
+        next.reverse();
+        let b = merge(vec![(Source::VrcNext, part_of(next, vec![], vec![])), (Source::Vrcx, vrcx)]);
+        assert_eq!(a.stays.len(), 2, "the other instance is another visit: {:?}", a.stays);
+        assert_eq!((a.stays[0].start, a.stays[0].seconds), (0, Some(3_600)));
+        assert_eq!(a.stays, b.stays);
+    }
 }
+

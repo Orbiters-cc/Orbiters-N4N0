@@ -2344,6 +2344,19 @@ impl Panels {
         self.drop_said(tr(DROP_TITLE), why.says());
     }
 
+    /// Play on hand player (batch 1214): greyed on an avatar known without N4N0, where a press opens Unity projects on the dialog
+    /// that adds it, as Add N4N0 does; else Orbiters' window plays it, until the avatar's screen does.
+    fn play_on_hand_player(&mut self, snap: &Snapshot, video_id: &str, title: &str) {
+        let why = crate::hand_player::PlayerWhy::of_status(snap.vrchat.running, &snap.n4n0);
+        if why.greyed() {
+            self.backend.show_page(&crate::backend::add_n4n0_page(snap.n4n0.avatar_id.as_deref()));
+            self.drop_said(tr(panels::OPENED_ON_DESKTOP), why.says());
+        } else {
+            self.backend.show_page(&crate::hand_player::page_asking(video_id, title));
+            self.drop_said(tr("Play on hand player"), tr("Playing in Orbiters' window."));
+        }
+    }
+
     /// What a Drop in world came to, in the caption for a while.
     fn drop_said(&mut self, title: &str, line: &str) {
         self.facts.note = Some((title.to_string(), line.to_string()));
@@ -3969,6 +3982,7 @@ impl Panels {
             // Where a card can be dropped at all: Drop link then does it in one press, copied or not.
             can_drop_playing: menu.can_drop,
             drop_why: panels::DropWhy::of_status(menu.can_drop, &snap.n4n0),
+            player_why: crate::hand_player::PlayerWhy::of_status(snap.vrchat.running, &snap.n4n0),
             playing_link_copied: menu.media.as_ref().and_then(|m| m.video.as_deref()).is_some_and(|v| menu.copied.as_deref() == Some(v)),
             can_light: menu.light.is_some(),
             vr_close: self.sharp > 1.0,
@@ -4058,9 +4072,11 @@ impl Panels {
                     now_day_secs,
                     picture_move: snap.picture_move.clone(),
                     picture_folders: snap.settings.picture_folders.clone(),
-                    move_source: if cfg!(test) { None } else { crate::controller::move_pictures::vrchat_pictures() },
+                    // What the service's look found when Move opened (review C9: no reading of the disk here, on every turn).
+                    move_source: snap.picture_move.source.clone(),
+                    move_ready: snap.picture_move.ready,
                     move_choice,
-                    move_unfinished: snap.picture_move.unfinished || (!cfg!(test) && crate::controller::move_pictures::journal_file().is_file()),
+                    move_unfinished: snap.picture_move.unfinished,
                 }
             } else {
                 Default::default()
@@ -4982,12 +4998,19 @@ impl Panels {
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);
+                if self.free_space_tab == panels::FreeSpaceTab::Move {
+                    self.backend.look_pictures();
+                }
                 if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown {
                     self.backend.quick_clean(crate::parts::quick_clean::Ask::Measure);
                 }
             }
             Action::FreeSpaceTab(tab) => {
                 if self.free_space_tab != tab {
+                    if tab == panels::FreeSpaceTab::Move {
+                        // Looked at once, in the background: where VRChat's pictures are and how many a press moves.
+                        self.backend.look_pictures();
+                    }
                     self.free_space_tab = tab;
                     self.facts.gallery_scroll = 0.0;
                     self.gallery_to = 0.0;
@@ -5031,8 +5054,9 @@ impl Panels {
                 }
             }
             Action::FreeSpaceClean => {
+                // What the sheet showed: the rows that free now, the ages judged at the moment it drew them (review C1, C6).
                 let choice = self.free_space_choice_now(snap);
-                self.backend.quick_clean(crate::parts::quick_clean::Ask::Clean { plan: snap.quick_clean.cache_plan, choice });
+                self.backend.quick_clean(snap.quick_clean.request(&choice, self.facts.free_space.now_day_secs));
             }
             Action::FreeSpaceMovePick(i) => {
                 if i < snap.settings.picture_folders.len() {
@@ -5044,7 +5068,7 @@ impl Panels {
                 let idx = self.free_space_move_choice.filter(|i| *i < snap.settings.picture_folders.len())
                     .or_else(|| (!snap.settings.picture_folders.is_empty()).then_some(0));
                 if let Some(dest) = idx.and_then(|i| snap.settings.picture_folders.get(i)).cloned() {
-                    self.backend.move_pictures(dest);
+                    self.backend.move_pictures(snap.picture_move.source.clone(), dest);
                 }
             }
             Action::StatusPage => self.open_in_browser(crate::controller::vrchat_service::PAGE),
@@ -5597,6 +5621,19 @@ impl Panels {
                 }
             }
             Action::ScrollBar => {}
+            // Play on hand player (batch 1214), on a result or a History row.
+            Action::VideoPlay(i) => {
+                if let Some(video) = self.action_facts().videos.get(i).cloned() {
+                    self.play_on_hand_player(snap, &video.id, &video.title);
+                }
+            }
+            Action::HistoryPlay(i) => {
+                let shown = self.action_facts().history.rows.iter().find(|r| r.index == i).map(|r| r.url.clone());
+                let Some((link, title, _)) = self.history.video(i, shown.as_deref()) else { return };
+                if let Some(id) = orbiters_core::video_history::youtube_id(&link) {
+                    self.play_on_hand_player(snap, &id, &title);
+                }
+            }
             Action::VideoDrop(_) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
             Action::VideoDrop(_) if self.drop_blocked(snap) => {}
             Action::Video(i) | Action::VideoDrop(i) => {

@@ -4,12 +4,11 @@
 //! In the headset and beside VRChat's menus: the colours and the font, never the background. Those panels keep their own
 //! ink (they lie on VRChat's menus), and the accent they follow is the app's unless one was picked for them.
 
-use orbiters_core::locks::*;
-use egui::{Color32, Id, Painter, Rect};
+use egui::{Color32, Painter, Rect};
 use orbiters_core::appearance::{AppearanceSettings, Background, BackgroundColors, Tint, ACCENT};
 use orbiters_core::settings::{OrbitSettings, Settings};
-use orbiters_ui::background::{self, Backdrop, Laid, Scene, Time};
-use orbiters_ui::look::{self, Look, Oklch};
+use orbiters_ui::background::{self, Backdrop, Scene};
+use orbiters_ui::look::{self, Look};
 use orbiters_ui::{anim, faces, theme};
 
 pub fn tint(t: Tint) -> look::Tint {
@@ -128,14 +127,8 @@ pub fn backdrop_in(scene: Scene, colors: BackgroundColors, accent: [u8; 3]) -> B
         BackgroundColors::Ember => palette(0xffab76, [0x201019, 0xb95349, 0xad793f]),
         BackgroundColors::Lagoon => palette(0x64dec3, [0x081b27, 0x246779, 0x457b68]),
         BackgroundColors::Daydream => palette(0xed91be, [0x241527, 0x976080, 0x565aa4]),
-        BackgroundColors::Accent => {
-            let primary = color(accent);
-            let k = Oklch::of(primary);
-            let of = |l: f32, most: f32| Oklch { l, c: k.c.min(most), h: k.h }.color();
-            // As the website's own colours step: near black, a muted middle, the colour itself.
-            let colors = if scene == Scene::WindowLight { [of(0.13, 0.02), of(0.68, 0.15), of(0.25, 0.08)] } else { [of(0.18, 0.025), of(0.58, 0.12), of(0.64, 0.2)] };
-            Backdrop { scene, colors, primary }
-        }
+        // As the website's own colours step: near black, a muted middle, the colour itself (Orbiters - N4N0's own look's, the setup's too).
+        BackgroundColors::Accent => Backdrop::in_accent(scene, color(accent)),
     }
 }
 
@@ -175,80 +168,22 @@ pub fn orbit(settings: &Settings) -> OrbitSettings {
 
 /// Whether the system asks for less motion (Windows' Animation effects off).
 pub fn system_reduces_motion() -> bool {
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    static READ: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-    if cfg!(test) {
-        return false;
-    }
-    let mut read = READ.locked();
-    match *read {
-        Some((at, reduced)) if at.elapsed() < Duration::from_secs(5) => reduced,
-        _ => {
-            let reduced = read_system_motion();
-            *read = Some((Instant::now(), reduced));
-            reduced
-        }
-    }
+    !cfg!(test) && background::system_reduces_motion()
 }
 
-#[cfg(windows)]
-fn read_system_motion() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
-    let mut animates = windows::core::BOOL(1);
-    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL through the pointer given, which lives past the call.
-    let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut animates).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
-    read.is_ok() && !animates.as_bool()
-}
-
-#[cfg(not(windows))]
-fn read_system_motion() -> bool {
-    false
-}
-
-/// What decides whether a background moves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Motion {
-    /// The settings' switches.
-    pub animate: bool,
-    pub while_playing: bool,
-    /// Reduced motion, the app's or the system's.
-    pub reduced: bool,
-    /// The window is in front, to be seen.
-    pub focused: bool,
-    /// VRChat or SteamVR runs.
-    pub playing: bool,
-    /// Nobody touched the window for a while ([`anim::REST_AFTER`]).
-    pub resting: bool,
-}
-
-impl Motion {
-    /// It never moves: it shows its still frame.
-    pub fn still(&self) -> bool {
-        self.reduced || !self.animate
-    }
-
-    pub fn moves(&self) -> bool {
-        !self.still() && self.focused && !self.resting && (!self.playing || self.while_playing)
-    }
-}
+/// What decides whether a background moves: the setup's window follows the same rules.
+pub use orbiters_ui::background::Motion;
 
 /// How long one background takes to come over another (the website's).
-const CROSSFADE: f64 = 0.6;
-/// How fast a scene gets going or comes to rest, instead of stopping dead.
-const EASE: f64 = 0.35;
+const CROSSFADE: f64 = background::CROSSFADE;
 /// A scene that never got to move shows itself as it is by then: some draw themselves in over their first seconds.
-const SHOWN_BY: f64 = 3.0;
+const SHOWN_BY: f64 = background::SHOWN_BY;
 
 /// The window's background: which scene shows and which it came over, and how far each has moved.
 #[derive(Default)]
 pub struct Wallpaper {
-    shown: Option<Layer>,
-    leaving: Option<Layer>,
-    count: u64,
-    /// When it was last painted, and how fast it moves (0 at rest, 1).
-    last: Option<f64>,
-    speed: f64,
+    /// The scene and the one it came over ([`background::Stage`], the setup's too).
+    stage: background::Stage,
     /// What the settings say it is, worked out when they change: the background, its veil, the brightest words lie on.
     worked_out: Option<(AppearanceSettings, (Backdrop, f32, Color32))>,
     /// The person's own picture, while it is chosen or fading out.
@@ -263,14 +198,6 @@ struct Picture {
     peak: Color32,
     /// How much of it shows (it comes over what was there, and goes the same way).
     shown: f32,
-}
-
-struct Layer {
-    backdrop: Backdrop,
-    veil: f32,
-    id: Id,
-    since: f64,
-    moved: f64,
 }
 
 impl Wallpaper {
@@ -290,9 +217,9 @@ impl Wallpaper {
     /// It hides what is under it: nothing else need be drawn behind the pages.
     pub fn covers(&self, a: &AppearanceSettings) -> bool {
         if a.background == Background::Picture {
-            return self.leaving.is_none() && self.picture.as_ref().is_some_and(|p| p.texture.is_some() && p.shown >= 1.0 && a.shown_picture() == Some(p.name.as_str()));
+            return self.stage.settled() && self.picture.as_ref().is_some_and(|p| p.texture.is_some() && p.shown >= 1.0 && a.shown_picture() == Some(p.name.as_str()));
         }
-        a.background != Background::None && self.leaving.is_none() && self.shown.as_ref().is_some_and(|s| s.backdrop.scene == scene(a.background))
+        self.stage.covers(scene(a.background))
     }
 
     /// The veil and the brightest words lie on over the person's own picture, once it is there.
@@ -359,67 +286,7 @@ impl Wallpaper {
 
     /// Paints it over `rect` (the whole window, over its glow). Says whether it moves now.
     fn paint_as(&mut self, painter: &Painter, rect: Rect, wanted: Backdrop, veil: f32, motion: Motion) -> bool {
-        let ctx = painter.ctx();
-        let now = anim::time(ctx);
-        let dt = self.last.map_or(0.0, |l| (now - l).clamp(0.0, 0.1));
-        self.last = Some(now);
-        theme::set_over_background(wanted.scene != Scene::None);
-
-        let fading = if motion.reduced { 0.0 } else { CROSSFADE };
-        if self.shown.as_ref().is_none_or(|s| s.backdrop.scene != wanted.scene) {
-            self.count += 1;
-            // The first is there at once, with the window; the others come over the one before.
-            let since = if self.shown.is_none() { now - CROSSFADE } else { now };
-            let moved = if motion.moves() { 0.0 } else { SHOWN_BY };
-            let next = Layer { backdrop: wanted, veil, id: Id::unique(("orbiters-wallpaper", self.count % 2)), since, moved };
-            self.leaving = self.shown.replace(next);
-        }
-        let Some(shown) = self.shown.as_mut() else { return false };
-        // Its colours may change under way (a palette pressed): the scene goes on.
-        (shown.backdrop, shown.veil) = (wanted, veil);
-
-        // It eases to rest and off again.
-        let moves = motion.moves() && wanted.scene != Scene::None;
-        let goal = if moves { 1.0 } else { 0.0 };
-        self.speed += (goal - self.speed) * (1.0 - (-dt / EASE).exp());
-        if (self.speed - goal).abs() < 0.02 {
-            self.speed = goal;
-        }
-        // Away from the window's eyes it stops at once.
-        if !motion.focused || motion.still() || (motion.playing && !motion.while_playing) {
-            self.speed = 0.0;
-        }
-        shown.moved += dt * self.speed;
-        if self.speed == 0.0 && !moves {
-            shown.moved = shown.moved.max(SHOWN_BY);
-        }
-        let running = self.speed > 0.0;
-
-        let fade = if fading <= 0.0 { 1.0 } else { ((now - shown.since) / fading).clamp(0.0, 1.0) as f32 };
-        // Where the pointer is over the window, for a scene that leans toward it (Aero Shards 2's parallax): only while the
-        // window is in front and the person has not asked for less motion.
-        let lean = ctx
-            .input(|i| i.pointer.hover_pos())
-            .filter(|p| motion.focused && !motion.reduced && rect.contains(*p))
-            .map_or([0.0; 2], |p| [(p.x - rect.left()) / rect.width().max(1.0) - 0.5, (p.y - rect.top()) / rect.height().max(1.0) - 0.5]);
-        let time = |l: &Layer| if motion.still() { Time::STILL } else { Time { moved: l.moved, still: false, lean } };
-        if let Some(l) = &self.leaving {
-            background::paint(painter, l.id, rect, &l.backdrop, time(l), Laid { fade: 1.0 - anim::ease::out_cubic(fade), veil: l.veil, ..Laid::PAGE });
-        }
-        if fade >= 1.0 {
-            self.leaving = None;
-        }
-        let laid = Laid { fade: anim::ease::out_cubic(fade), veil, ..Laid::PAGE };
-        background::paint(painter, shown.id, rect, &wanted, time(shown), laid);
-        if wanted.scene == Scene::None && self.leaving.is_none() {
-            background::tidy(painter, rect);
-        }
-        if self.leaving.is_some() && motion.focused {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 60.0));
-        } else if running {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / wanted.scene.fps()));
-        }
-        running
+        self.stage.paint(painter, rect, wanted, veil, motion)
     }
 }
 
@@ -580,7 +447,7 @@ impl Opening {
         self.t = t.max(self.t);
         let a = self.look.clone();
         let moves_for = opening_moves_for(&a);
-        let moved = self.wallpaper.shown.as_ref().map_or(0.0, |s| s.moved);
+        let moved = self.wallpaper.stage.moved().unwrap_or(0.0);
         // Its last stretch eases it to rest, as the window's does when nobody touches it: past the part that draws itself in, never stopped short of it.
         if self.resting_from.is_none() && moved >= moves_for - 0.15 && !self.still_moves() {
             self.resting_from = Some(self.t);
@@ -589,14 +456,14 @@ impl Opening {
         let motion = Motion { animate: true, while_playing: true, reduced: false, focused: true, playing: false, resting };
         // Its very first frame is drawn twice: the scene's textures are made on the first, which shows the glow alone, and the frame after would
         // jump from that glow to the scene's ground.
-        if self.wallpaper.shown.is_none() {
+        if self.wallpaper.stage.moved().is_none() {
             self.frame(&a, motion)?;
         }
         let image = self.frame(&a, motion)?;
         let (b, _, ground) = self.wallpaper.wanted(&a);
         let ground = if b.scene != Scene::None { Some(ground) } else { self.wallpaper.picture_under(&a).map(|(_, ground)| ground) };
         let rgba = image.pixels.iter().flat_map(|c| c.to_array()).collect();
-        let at_rest = resting && self.wallpaper.speed == 0.0 && self.wallpaper.leaving.is_none();
+        let at_rest = resting && self.wallpaper.stage.at_rest();
         // With no scene, the person's own picture comes over the glow as the window's does, and that is all.
         let done = if scene(a.background) == Scene::None {
             self.t >= CROSSFADE && (a.background != Background::Picture || self.wallpaper.covers(&a))
@@ -785,6 +652,21 @@ mod tests {
         assert_eq!(orbit(&s).accent, [1, 2, 3], "picked before they could follow");
     }
 
+    /// The setup draws in Orbiters - N4N0's own look (`orbiters_ui::own_look`, the owner's of 2026-12-13: "the same font, animated
+    /// background and primary colors as the default theme"): it is exactly what a new install's settings ask for, its colours,
+    /// font, background in its colours and the switches of its motion. A change of the app's default look fails here until the
+    /// setup's follows.
+    #[test]
+    fn a_new_install_s_look_is_the_one_the_setup_draws_in() {
+        use orbiters_ui::own_look;
+        let a = AppearanceSettings::default();
+        assert_eq!(look(&a), own_look::LOOK);
+        assert_eq!(a.font, own_look::FONT);
+        assert_eq!(backdrop(&a), own_look::backdrop());
+        assert_eq!((a.animate, a.animate_while_playing), (own_look::ANIMATE, own_look::ANIMATE_WHILE_PLAYING));
+        assert!(a.is_orbiters());
+    }
+
     fn frame(ctx: &egui::Context, t: f64, focused: bool, mut f: impl FnMut(&Painter) -> bool) -> (bool, Duration) {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
         let mut input = RawInput { time: Some(t), screen_rect: Some(rect), focused, ..Default::default() };
@@ -817,17 +699,17 @@ mod tests {
         let period = Duration::from_secs_f64(1.0 / b.scene.fps());
         assert!(running && delay <= period + Duration::from_millis(2) && delay >= period.mul_f64(0.6), "{delay:?}");
         assert!(Scene::ALL.iter().all(|s| s.fps() <= 30.0));
-        let moved = w.shown.as_ref().unwrap().moved;
+        let moved = w.stage.moved().unwrap();
         assert!((1.0..2.05).contains(&moved), "{moved}");
         // It eases to rest, then asks for nothing.
         let (running, delay) = go(&mut w, Motion { resting: true, ..MOVING }, 4.0);
         assert!(!running && delay > Duration::from_secs(1), "{delay:?}");
         for stop in [Motion { focused: false, ..MOVING }, Motion { playing: true, ..MOVING }, Motion { reduced: true, ..MOVING }] {
             go(&mut w, MOVING, 1.0);
-            let before = w.shown.as_ref().unwrap().moved;
+            let before = w.stage.moved().unwrap();
             let (running, delay) = go(&mut w, stop, 0.5);
             assert!(!running && delay > Duration::from_secs(1), "{stop:?} {delay:?}");
-            assert_eq!(w.shown.as_ref().unwrap().moved, before, "{stop:?}: it stands where it was");
+            assert_eq!(w.stage.moved().unwrap(), before, "{stop:?}: it stands where it was");
         }
         // No background asks for nothing either.
         let (running, delay) = frame(&ctx, 100.0, true, |p| w.paint_as(p, rect, Backdrop::of(Scene::None), 0.0, MOVING));

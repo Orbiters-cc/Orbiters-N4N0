@@ -52,6 +52,8 @@ pub struct FreeSpaceFacts {
     pub picture_move: crate::parts::move_pictures::Status,
     pub picture_folders: Vec<PathBuf>,
     pub move_source: Option<PathBuf>,
+    /// How many of VRChat's pictures a press moves, as the service's look found them (none: not looked yet).
+    pub move_ready: Option<u64>,
     pub move_choice: Option<usize>,
     pub move_unfinished: bool,
 }
@@ -100,8 +102,24 @@ fn clean_button_rect(fs: &FreeSpaceFacts) -> Rect {
     r(1024.0 - X - w, FOOT_TOP, w, FOOT_H)
 }
 
-fn move_button_rect() -> Rect {
-    let w = pill_w(tr("Move"), 17.0, true, 150.0).clamp(150.0, 260.0);
+/// The Move button's words: how many pictures a press moves, as the look found them (review C3).
+fn move_label(fs: &FreeSpaceFacts) -> String {
+    match (fs.move_source.as_ref(), fs.move_ready) {
+        (Some(_), Some(n)) => tr_n("Move {count} picture", "Move {count} pictures", n),
+        _ => tr("Move").to_string(),
+    }
+}
+
+/// Whether a press of Move moves something now.
+fn move_can_go(fs: &FreeSpaceFacts) -> bool {
+    fs.picture_move.state != MoveState::Moving
+        && fs.move_source.is_some()
+        && fs.move_ready.is_some_and(|n| n > 0)
+        && fs.move_choice.is_some_and(|i| i < fs.picture_folders.len())
+}
+
+fn move_button_rect(fs: &FreeSpaceFacts) -> Rect {
+    let w = pill_w(&move_label(fs), 17.0, true, 150.0).clamp(150.0, 300.0);
     r(1024.0 - X - w, FOOT_TOP, w, FOOT_H)
 }
 
@@ -265,10 +283,10 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
                     out.push(Item { action: if moving { Action::Idle } else { Action::FreeSpaceMovePick(i) }, rect: hit_r, look: Look::FreeSpaceFolder(i) });
                 }
             }
-            let can_go = !moving && fs.move_source.is_some() && fs.move_choice.is_some_and(|i| i < fs.picture_folders.len());
+            let can_go = move_can_go(fs);
             out.push(Item {
                 action: if can_go { Action::FreeSpaceMoveGo } else { Action::Idle },
-                rect: move_button_rect(),
+                rect: move_button_rect(fs),
                 look: Look::FreeSpaceButton(FreeSpaceBtn::MoveGo),
             });
         }
@@ -483,13 +501,28 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
             let estimate = fs.status.estimate(&fs.choice, fs.now_day_secs);
             let vrchat_waits = fs.status.vrchat_running && fs.status.rows.iter().any(|r| r.vrchat && fs.choice.ticked.contains(&r.id));
             let foot_room = (btn.left() - X - 16.0).max(80.0);
-            if vrchat_waits {
+            let progress = fs.status.progress();
+            if let (true, Some(fraction)) = (vrchat_waits, progress) {
+                // Review C7: in a world the default choice (VRChat's downloads and the recordings) cleans the recordings while VRChat's
+                // rows wait: both are said, the wait above, the clean's progress below it, as the window's dialog does.
+                let wf = look::font(14.5, weight::SEMIBOLD);
+                bp_or_foot(p, pos2(X, FOOT_TOP + 12.0), tr("VRChat is running: its rows are left until it is closed."), wf, theme::WARN, foot_room);
+                let sf = look::font(14.5, weight::MEDIUM);
+                let words = crate::controller::vrchat_cache::cleaning_words(&fs.status);
+                let words_w = (measure(&words, &sf) + 12.0).min(foot_room * 0.55);
+                bp_or_foot(p, pos2(X, FOOT_TOP + 38.0), &words, sf, look::label(), words_w - 12.0);
+                let track = r(X + words_w, FOOT_TOP + 34.0, (foot_room - words_w).max(24.0), 8.0);
+                p.tile_filled(track, look::radius(4.0), look::tile());
+                if fraction > 0.0 {
+                    p.tile_filled(r(track.left(), track.top(), (track.width() * fraction).max(8.0), 8.0), look::radius(4.0), look::accent());
+                }
+            } else if vrchat_waits {
                 let wf = look::font(14.5, weight::SEMIBOLD);
                 bp_or_foot(p, pos2(X, FOOT_TOP + 14.0), tr("VRChat is running: its rows are left until it is closed."), wf, theme::WARN, foot_room);
                 let line = fs.status.said.clone().unwrap_or_else(|| tr!("{size} to free with your choice", size = bytes_said(estimate)));
                 let sf = look::font(14.5, weight::MEDIUM);
                 bp_or_foot(p, pos2(X, FOOT_TOP + 38.0), &line, sf, if fs.status.cleaned { look::accent() } else { look::muted() }, foot_room);
-            } else if let Some(fraction) = fs.status.progress() {
+            } else if let Some(fraction) = progress {
                 // Batch 1214 (the owner: "a progress bar while cleaning"): what it freed so far, of what it set out to free, over its bar.
                 let sf = look::font(15.0, weight::MEDIUM);
                 bp_or_foot(p, pos2(X, FOOT_TOP + 14.0), &crate::controller::vrchat_cache::cleaning_words(&fs.status), sf, look::label(), foot_room);
@@ -535,10 +568,12 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
         }
         FreeSpaceTab::Move => {
             let moving = fs.picture_move.state == MoveState::Moving;
-            let from = fs
-                .move_source
-                .as_ref()
-                .map_or_else(|| tr("VRChat's picture folder was not found on this computer.").to_string(), |s| tr!("From {folder}", folder = s.display()));
+            let from = match (fs.move_source.as_ref(), fs.move_ready) {
+                (Some(s), _) => tr!("From {folder}", folder = s.display()),
+                // Not looked at yet (the service looks in the background as Move opens).
+                (None, None) => tr("Measuring…").to_string(),
+                (None, Some(_)) => tr("VRChat's picture folder was not found on this computer.").to_string(),
+            };
             let top_y = BODY_TOP - facts.gallery_scroll;
             bp.text(pos2(X, top_y + 16.0), Align2::LEFT_CENTER, fit(&bp, &from, &look::font(15.0, weight::MEDIUM), BODY_W), look::font(15.0, weight::MEDIUM), look::muted());
             let (folders, note_y, _) = move_layout(fs);
@@ -584,8 +619,8 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
                 bp.text(pos2(X, sy + 10.0), Align2::LEFT_CENTER, fit(&bp, tr("An earlier move stopped before it finished: Move finishes it."), &look::font(15.0, weight::SEMIBOLD), BODY_W), look::font(15.0, weight::SEMIBOLD), theme::WARN);
             }
             // Footer: Move button.
-            let btn = move_button_rect();
-            let can_go = !moving && fs.move_source.is_some() && fs.move_choice.is_some_and(|i| i < fs.picture_folders.len());
+            let btn = move_button_rect(fs);
+            let can_go = move_can_go(fs);
             let hov = can_go && is_hovered(Look::FreeSpaceButton(FreeSpaceBtn::MoveGo));
             let prs = can_go && is_pressed(Look::FreeSpaceButton(FreeSpaceBtn::MoveGo));
             let rad = look::radius(btn.height() / 2.0);
@@ -600,7 +635,7 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts, hover: Option<usize>, presse
             };
             p.tile_filled(btn, rad, fill);
             let font = look::font(17.0, weight::BOLD);
-            let text = fit(p, tr("Move"), &font, btn.width() - 52.0);
+            let text = fit(p, &move_label(fs), &font, btn.width() - 52.0);
             let tw = p.layout_no_wrap(text.clone(), font.clone(), ink).size().x;
             let start = btn.center().x - (tw + 28.0) / 2.0;
             widgets::icon(p, pos2(start + 10.0, btn.center().y), icons::FOLDER_OPEN, 20.0, ink);
@@ -667,6 +702,7 @@ mod tests {
                         now_day_secs: now,
                         picture_folders: vec![PathBuf::from("D:/VRChat Pictures"), PathBuf::from("E:/Archive")],
                         move_source: Some(PathBuf::from("C:/Users/Test/Pictures/VRChat")),
+                        move_ready: Some(1_234),
                         move_choice: Some(0),
                         ..Default::default()
                     },

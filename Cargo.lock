@@ -5916,6 +5916,7 @@ dependencies = [
  "serde",
  "skrifa",
  "tiny-skia",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -5963,6 +5964,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

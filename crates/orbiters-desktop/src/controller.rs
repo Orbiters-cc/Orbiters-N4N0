@@ -2662,6 +2662,9 @@ impl Controller {
                 OscEvent::AvatarChanged { id } => {
                     // Public Avatars' "You wore": N4N0's own record of the avatars worn (batch 1201 E).
                     public_avatars::remember_worn(&id);
+                    // The account's history too, with how long it was worn: bound to the log VRChat writes now (batch 1214
+                    // step 3, Astra W2).
+                    social::worn_now(&id, orbiters_core::visited::now() as i64, self.view().vrchat.world.log_file.as_deref());
                     self.world_anchor_avatar_changed();
                     self.invalidate_kit(Some(id.clone()));
                     invalidated = Some(id.clone());
@@ -3164,6 +3167,10 @@ impl Controller {
             self.update_action(crate::ipc::UpdateAction::Check);
         }
         let (osc_changed, sessions_changed) = (previous.osc != settings.osc, previous.sessions_dir != settings.sessions_dir);
+        if sessions_changed {
+            // Quick clean's captures were the last library's (review C2).
+            self.quick_clean_library_moved();
+        }
         if osc_changed || sessions_changed {
             let ctl = self.clone();
             std::thread::spawn(move || {
@@ -3657,7 +3664,9 @@ impl Controller {
         if orbiters_core::bundle::read_manifest(&dir).is_ok_and(|m| m.stats.frames > 0 && m.stats.keyframes == 0) {
             anyhow::bail!("{}", tr("This recording has no keyframes: its frames came without the capture strip, so there is nothing to reconstruct."));
         }
-        self.ensure_frames_kept(&dir)?;
+        // Checked and registered (below, in the snapshot) under the admission lock Quick clean takes too (review C11).
+        let admitted = cleanup::admission();
+        self.ensure_frames_kept(&dir, &admitted)?;
         if self.is_capturing() {
             anyhow::bail!("{}", tr("Finish the capture first: reconstruction takes the whole GPU."));
         }
@@ -3695,6 +3704,7 @@ impl Controller {
             }
             None => s.reconstruction = Some(ReconstructionJob::new(dir.clone(), integrated)),
         });
+        drop(admitted);
         match ReconstructHandle::spawn(&dir, integrated, on_event, on_log, on_exit) {
             Ok(handle) => {
                 *guard = Some(Reconstruction { handle, dir, told: false, integrated, pausing: None, seen: None, freed: false, stopped: false });
@@ -3719,13 +3729,16 @@ impl Controller {
         if !inside(&root, &dir) || !dir.join("manifest.json").is_file() {
             anyhow::bail!("{}", tr("Only sessions inside the sessions folder can be reconstructed."));
         }
-        self.ensure_frames_kept(&dir)?;
+        // Checked and registered in the queue under the admission lock Quick clean takes too (review C11).
+        let admitted = cleanup::admission();
+        self.ensure_frames_kept(&dir, &admitted)?;
         let running = self.running_reconstruction();
         self.change_queue(|q| {
             if !q.contains(&dir) && running.as_ref() != Some(&dir) {
                 q.push_back(dir.clone());
             }
         });
+        drop(admitted);
         self.next_reconstruction();
         Ok(self.running_reconstruction().as_ref() != Some(&dir))
     }
@@ -3983,9 +3996,10 @@ impl Controller {
         self.next_reconstruction();
     }
 
-    /// A session reconstructs from its frames: not one whose capture files were deleted, nor one being cleaned up.
-    fn ensure_frames_kept(&self, dir: &Path) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.cleaning(dir), "{}", tr("Its capture files are being deleted."));
+    /// A session reconstructs from its frames: not one whose capture files were deleted, nor one being cleaned up or whose
+    /// recording Quick clean is freeing (`held`: the admission lock's list, [`cleanup::admission`]).
+    fn ensure_frames_kept(&self, dir: &Path, held: &[PathBuf]) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.cleaning(dir) && !cleanup::reserved_in(held, dir), "{}", tr("Its capture files are being deleted."));
         anyhow::ensure!(
             !(orbiters_core::cleanup::trimmed(dir) && orbiters_core::cleanup::has_view(dir)),
             "{}",
@@ -4006,7 +4020,7 @@ impl Controller {
         if !inside(root, dir) || !dir.join("manifest.json").is_file() {
             anyhow::bail!("{}", tr("Only session folders inside the sessions folder can be removed."));
         }
-        anyhow::ensure!(!self.cleaning(dir), "{}", tr("This session is being cleaned up: try again once that is done."));
+        anyhow::ensure!(!self.cleaning(dir) && !cleanup::reserved_in(&cleanup::admission(), dir), "{}", tr("This session is being cleaned up: try again once that is done."));
         // Waiting or paused, it no longer goes on.
         self.unqueue_reconstruction(dir);
         move_to_bin(dir)?;

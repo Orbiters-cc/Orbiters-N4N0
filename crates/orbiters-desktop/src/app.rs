@@ -1533,6 +1533,12 @@ impl eframe::App for App {
                 // The tray's Restart: here, where what it would interrupt can be asked.
                 let middle = ctx.content_rect().center();
                 self.restart_or_ask(ctx, Rect::from_center_size(middle, vec2(300.0, 200.0)));
+            } else if let Some(asked) = page.strip_prefix(crate::hand_player::PAGE_PREFIX) {
+                // "Play on hand player" in the menus around VRChat (batch 1214): played here until the avatar's screen plays it.
+                let (id, title) = asked.split_once('\t').unwrap_or((asked, ""));
+                self.set_page(Page::Home, anim::time(ctx));
+                self.home.play_on_hand_player(ctx, id, title);
+                bring_to_front(ctx);
             } else if let Some(name) = page.strip_prefix("window:") {
                 // The page a restart comes back on (relaunch.rs).
                 self.go_named(name, anim::time(ctx));

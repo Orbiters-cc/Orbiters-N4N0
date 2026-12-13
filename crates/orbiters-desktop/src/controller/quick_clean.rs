@@ -330,8 +330,11 @@ impl Controller {
             loop {
                 std::thread::sleep(wait);
                 let Some(ctl) = weak.upgrade() else { break };
+                #[cfg(target_os = "macos")]
+                let running = ctl.view().launcher.desktop_game.is_some();
+                #[cfg(not(target_os = "macos"))]
                 let running = ctl.view().vrchat.running;
-                let cost = ctl.quick_clean_live_tick(orbiters_core::paths::vrchat_log_dir().as_deref(), running);
+                let cost = ctl.quick_clean_live_tick(super::vrchat_cache::data_dir().as_deref(), running);
                 wait = live_wait(cost, running);
                 // What it costs, in the log now and then (the first time, then every ten minutes).
                 if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(600)) {
@@ -459,7 +462,7 @@ impl Controller {
                 said = Some(summary(&outcomes));
             }
             // Measured (again, after a clean): VRChat's parts, the captures, Orbiters' own.
-            let (vrchat, cache_plan, running) = match orbiters_core::paths::vrchat_log_dir() {
+            let (vrchat, cache_plan, running) = match super::vrchat_cache::data_dir() {
                 Some(data) => {
                     let (sizes, plan, _) = super::vrchat_cache::measure_every_into_plan(&data);
                     (Some(sizes), plan, super::vrchat_cache::vrchat_runs_now())

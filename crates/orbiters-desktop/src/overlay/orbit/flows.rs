@@ -3632,7 +3632,7 @@ fn hide_persists_across_menu_openings_and_reloads_and_explicit_page_shows() {
 /// opens Sheet::FreeSpace with no head tab lit, hides in hidden mode, and never repaints on idle turns.
 #[test]
 fn free_space_chip_opens_sheet_in_vr_and_desktop_without_idle_repaints() {
-    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if !crate::controller::vrchat_cache::HERE {
         return;
     }
     use crate::parts::quick_clean::{Row, State as CleanState, Status as CleanStatus};
@@ -3740,7 +3740,7 @@ fn free_space_chip_opens_sheet_in_vr_and_desktop_without_idle_repaints() {
 /// VRChat's rows out while it ran: in a world it could only say what Orbiters' own caches held.
 #[test]
 fn the_overlay_s_free_space_amount_follows_what_vrchat_downloads() {
-    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if !crate::controller::vrchat_cache::HERE {
         return;
     }
     use crate::parts::quick_clean::{Row, State as CleanState, Status as CleanStatus};

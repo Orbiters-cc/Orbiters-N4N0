@@ -10090,7 +10090,7 @@ mod squircle_tests {
     /// while keeping the icon, and paints cleanly in rest/hover/active states in both Modern and Retro looks.
     #[test]
     fn free_space_chip_above_page_narrow_fallback_and_active_state() {
-        if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+        if !crate::controller::vrchat_cache::HERE {
             return;
         }
         use orbiters_core::settings::MenuLook;

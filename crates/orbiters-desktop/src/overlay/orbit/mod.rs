@@ -2417,7 +2417,7 @@ impl Panels {
         self.facts.sheet = Some(sheet);
         // Best look: the background plays its opening as a page opens.
         ground::replay();
-        if orbiters_core::osc::VRCHAT_RUNS_HERE {
+        if crate::controller::vrchat_cache::HERE {
             if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown && !self.free_space_measure_asked && !cfg!(test) {
                 self.free_space_measure_asked = true;
                 self.backend.quick_clean(crate::parts::quick_clean::Ask::Measure);
@@ -3619,7 +3619,7 @@ impl Panels {
             self.keep_pose_held = None;
         }
         // Refresh cached Free space chip bytes only when a background measure/clean completes (never per frame).
-        if self.takeover.is_some() && orbiters_core::osc::VRCHAT_RUNS_HERE {
+        if self.takeover.is_some() && crate::controller::vrchat_cache::HERE {
             let kept = if self.facts.sheet == Some(Sheet::FreeSpace) {
                 snap.quick_clean.captures.iter().filter(|c| c.kept).count()
             } else {

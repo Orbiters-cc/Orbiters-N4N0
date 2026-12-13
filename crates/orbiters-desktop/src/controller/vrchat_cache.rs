@@ -369,6 +369,13 @@ pub fn clean_reporting(plan: &Plan, running: &mut dyn FnMut() -> bool, freed: &m
 
 /// Whether VRChat runs now, asked of the system (never the app's own view of it, which can be late).
 pub fn vrchat_runs_now() -> bool {
+    #[cfg(target_os = "macos")]
+    if orbiters_core::paths::others_folders_in_roots().is_none() {
+        let library = orbiters_core::obelisk::library(&orbiters_core::obelisk::home());
+        if super::obelisk_cli::live_session(&library).is_some() {
+            return true;
+        }
+    }
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());

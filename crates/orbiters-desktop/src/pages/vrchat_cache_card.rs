@@ -130,7 +130,7 @@ pub fn title_bar_shortcut(
     base_strip: &crate::chat_bar::layout::Strip,
     right_edge: f32,
 ) -> Option<Rect> {
-    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if !crate::controller::vrchat_cache::HERE {
         return None;
     }
     let ctx = ui.ctx().clone();
@@ -263,7 +263,7 @@ fn clean_panel_desired_height(
 
 /// Anchored popup under the title bar's Free space button, reusing the exact same Quick clean content as Home's modal.
 pub fn title_bar_popup(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state::Snapshot) {
-    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if !crate::controller::vrchat_cache::HERE {
         return;
     }
     let open = title_popup_open(ctx);

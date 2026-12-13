@@ -4506,7 +4506,18 @@ mod tests {
         let color = |k: usize| Target::Color { rgba: &images[k], scene_pixels: px as f32, weight: 1.0, ssim: 0.2, robust: 0.0 };
         gpu.step(&cam, [0.0; 3], color(5), None).expect("step");
         let uploaded = gpu.read_d_pixel().expect("gradients");
-        let held = |gpu: &Gpu| gpu.device.generate_allocator_report().map(|r| r.total_allocated_bytes);
+        let held = |gpu: &Gpu| -> Option<u64> {
+            #[cfg(target_vendor = "apple")]
+            {
+                use objc2_metal::MTLDevice as _;
+                // SAFETY: read-only query of the Metal device's current allocation total.
+                unsafe { gpu.device.as_hal::<wgpu::hal::api::Metal>().map(|hal| hal.raw_device().currentAllocatedSize() as u64) }
+            }
+            #[cfg(not(target_vendor = "apple"))]
+            {
+                gpu.device.generate_allocator_report().map(|r| r.total_allocated_bytes)
+            }
+        };
         let before = held(&gpu);
         gpu.set_keyframes(&images.iter().map(Vec::as_slice).collect::<Vec<_>>());
         for k in 0..64 {

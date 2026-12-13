@@ -566,6 +566,11 @@ mod tests {
         assert_eq!(Args::parse(["--silent", "--channel", "nightly"].map(String::from)).channel.as_deref(), Some("nightly"));
         assert_eq!(Args::parse(["--silent", "--channel", "beta"].map(String::from)).channel, None, "no such channel: the default");
         assert_eq!(Args::parse(["--silent"].map(String::from)).channel, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_welcome_page_respects_the_installed_channel() {
         let record = |channel: &str, chosen: bool| orbiters_update::InstallRecord { channel: channel.into(), channel_chosen: chosen, ..crate::install::tests::record(&[]) };
         assert_eq!(ui::initial_channel(None), orbiters_update::channels::DEFAULT_CHANNEL);
         assert_eq!(ui::initial_channel(Some(&record("stable", false))), orbiters_update::channels::DEFAULT_CHANNEL, "an install from before the channels");

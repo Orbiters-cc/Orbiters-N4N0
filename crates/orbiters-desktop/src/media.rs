@@ -724,12 +724,18 @@ mod platform {
 #[cfg(target_os = "macos")]
 mod platform {
     use super::{Reading, ART_MAX_BYTES};
+    use block2::RcBlock;
+    use objc2::rc::{autoreleasepool, Retained};
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
     use orbiters_n4n0::media::{art, MediaBackend};
     use orbiters_n4n0_core::menu::{Media as Playing, MediaCommand, Volume};
     use orbiters_sound::coreaudio as ca;
     use std::os::raw::{c_int, c_void};
     use std::process::{Command, Output, Stdio};
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant};
 
     /// A player that answers Apple events.
@@ -762,6 +768,14 @@ mod platform {
     const ART_TRIES: u8 = 3;
     /// Between the fields of a reading: never in a title.
     const SEPARATOR: char = '\u{1f}';
+    /// Distributed notifications posted by Music and Spotify whenever playback starts, pauses, stops or changes track.
+    const NOTIFICATIONS: [&str; 2] = [
+        "com.apple.Music.playerInfo",
+        "com.spotify.client.PlaybackStateChanged",
+    ];
+    /// How long a stopped or paused player's last reading is reused while neither a distributed notification nor a
+    /// command from us has arrived (avoids spawning `osascript` every second while a player sits open and idle).
+    const IDLE_RECHECK: Duration = Duration::from_secs(5);
 
     /// The script that reads `app`: nothing when it stopped, else its state, title, artist, album, position and length
     /// in whole seconds (a real number written out would depend on the person's language), and a link to the art.
@@ -868,14 +882,19 @@ end tell"#
         hex.chunks_exact(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()
     }
 
-    /// Whether a player's program is running, by its name and where it is in its bundle. No program is started for this
-    /// and nothing is asked of the person.
-    fn running(app: &App) -> bool {
+    /// Whether each player in `apps` is running, in one scan of the process table (by name and bundle path). No
+    /// program is started for this and nothing is asked of the person.
+    fn running_matching(apps: &[App]) -> Vec<bool> {
         extern "C" {
             fn proc_listallpids(buffer: *mut c_void, size: c_int) -> c_int;
             fn proc_name(pid: c_int, buffer: *mut c_void, size: u32) -> c_int;
             fn proc_pidpath(pid: c_int, buffer: *mut c_void, size: u32) -> c_int;
         }
+        let mut found = vec![false; apps.len()];
+        if apps.is_empty() {
+            return found;
+        }
+        let bundle_ends: Vec<String> = apps.iter().map(|app| format!(".app/Contents/MacOS/{}", app.name)).collect();
         let mut pids = vec![0 as c_int; 4096];
         let size = (pids.len() * std::mem::size_of::<c_int>()) as c_int;
         // SAFETY: the buffers are as long as the sizes given, and the calls write within them and say how much.
@@ -883,15 +902,97 @@ end tell"#
             let count = proc_listallpids(pids.as_mut_ptr().cast(), size);
             let mut name = [0u8; 64];
             let mut path = vec![0u8; 4096];
-            let bundle_end = format!(".app/Contents/MacOS/{}", app.name);
-            pids.iter().take(count.max(0) as usize).any(|pid| {
+            for pid in pids.iter().take(count.max(0) as usize) {
                 let length = proc_name(*pid, name.as_mut_ptr().cast(), name.len() as u32);
-                if length <= 0 || &name[..length as usize] != app.name.as_bytes() {
-                    return false;
+                if length <= 0 {
+                    continue;
                 }
-                let length = proc_pidpath(*pid, path.as_mut_ptr().cast(), path.len() as u32);
-                length > 0 && path[..length as usize].ends_with(bundle_end.as_bytes())
+                let proc_bytes = &name[..length as usize];
+                let mut path_len: Option<usize> = None;
+                for (i, app) in apps.iter().enumerate() {
+                    if found[i] || proc_bytes != app.name.as_bytes() {
+                        continue;
+                    }
+                    let plen = *path_len.get_or_insert_with(|| {
+                        let l = proc_pidpath(*pid, path.as_mut_ptr().cast(), path.len() as u32);
+                        l.max(0) as usize
+                    });
+                    if plen > 0 && path[..plen].ends_with(bundle_ends[i].as_bytes()) {
+                        found[i] = true;
+                    }
+                }
+                if found.iter().all(|&f| f) {
+                    break;
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether a player's program is running, by its name and where it is in its bundle. No program is started for this
+    /// and nothing is asked of the person.
+    fn running(app: &App) -> bool {
+        running_matching(std::slice::from_ref(app))[0]
+    }
+
+    /// Subscribes to Music's and Spotify's distributed notifications on a private `NSOperationQueue` so `notify_gen`
+    /// advances immediately whenever playback state changes, without needing a run loop on the media thread.
+    struct DistributedObservers {
+        queue: Retained<AnyObject>,
+        tokens: Vec<Retained<AnyObject>>,
+    }
+
+    // SAFETY: `NSDistributedNotificationCenter` observer tokens and `NSOperationQueue` are thread-safe to retain and
+    // pass to `removeObserver:` on drop.
+    unsafe impl Send for DistributedObservers {}
+
+    impl DistributedObservers {
+        fn start(notify_gen: Arc<AtomicU64>) -> Self {
+            autoreleasepool(|_| {
+                // SAFETY: Cocoa class queries and thread-safe `NSDistributedNotificationCenter` observer registration.
+                unsafe {
+                    let center: *mut AnyObject = msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
+                    let queue: Retained<AnyObject> = msg_send![class!(NSOperationQueue), new];
+                    let mut tokens = Vec::with_capacity(NOTIFICATIONS.len());
+                    if !center.is_null() {
+                        for name in NOTIFICATIONS {
+                            let notify_gen = Arc::clone(&notify_gen);
+                            let ns_name = NSString::from_str(name);
+                            let block = RcBlock::new(move |_note: *mut AnyObject| {
+                                notify_gen.fetch_add(1, Ordering::Relaxed);
+                            });
+                            let token: Option<Retained<AnyObject>> = msg_send![
+                                center,
+                                addObserverForName: &*ns_name,
+                                object: std::ptr::null::<AnyObject>(),
+                                queue: &*queue,
+                                usingBlock: &*block
+                            ];
+                            if let Some(token) = token {
+                                tokens.push(token);
+                            }
+                        }
+                    }
+                    Self { queue, tokens }
+                }
             })
+        }
+    }
+
+    impl Drop for DistributedObservers {
+        fn drop(&mut self) {
+            autoreleasepool(|_| {
+                // SAFETY: removing tokens previously registered on the default distributed notification center.
+                unsafe {
+                    let center: *mut AnyObject = msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
+                    if !center.is_null() {
+                        for token in self.tokens.drain(..) {
+                            let _: () = msg_send![center, removeObserver: &*token];
+                        }
+                    }
+                    let _: () = msg_send![&*self.queue, cancelAllOperations];
+                }
+            });
         }
     }
 
@@ -940,12 +1041,28 @@ end tell"#
         Answer::Nothing
     }
 
+    /// Cached stopped or paused reading of one player, reused until `IDLE_RECHECK` elapses or a distributed
+    /// notification changes `notify_gen`.
+    struct IdleCache {
+        at: Instant,
+        notify_gen: u64,
+        reading: Option<(Playing, Option<String>)>,
+    }
+
+    impl IdleCache {
+        fn fresh(&self, now: Instant, notify_gen: u64) -> bool {
+            self.notify_gen == notify_gen && now.saturating_duration_since(self.at) < IDLE_RECHECK
+        }
+    }
+
     /// What is known of one player.
     #[derive(Default)]
     struct Player {
-        /// A reading still on its way.
-        waiting: Option<mpsc::Receiver<std::io::Result<Output>>>,
+        /// A reading still on its way, and the notification generation when it was sent.
+        waiting: Option<(mpsc::Receiver<std::io::Result<Output>>, u64)>,
         refused_until: Option<Instant>,
+        /// Last stopped or paused reading, to avoid spawning `osascript` every second while idle.
+        idle_cache: Option<IdleCache>,
         /// An unexpected error of this player was said already.
         said: bool,
     }
@@ -958,28 +1075,39 @@ end tell"#
         /// What the last art was read for (the same song keeps its art), and how many times it was asked for.
         art_for: Option<(String, String, String)>,
         art_tries: u8,
+        /// Bumped by Music's and Spotify's distributed notifications.
+        notify_gen: Arc<AtomicU64>,
+        _observers: DistributedObservers,
     }
 
     impl Media {
         pub fn new() -> Self {
-            Self { players: Default::default(), current: None, reads: 0, art_for: None, art_tries: 0 }
+            let notify_gen = Arc::new(AtomicU64::new(0));
+            let _observers = DistributedObservers::start(Arc::clone(&notify_gen));
+            Self { players: Default::default(), current: None, reads: 0, art_for: None, art_tries: 0, notify_gen, _observers }
         }
 
         /// What `index` plays, unless it is not running, refused, stopped or has not answered yet.
-        fn read_player(&mut self, index: usize) -> Option<(Playing, Option<String>)> {
+        fn read_player(&mut self, index: usize, is_running: bool) -> Option<(Playing, Option<String>)> {
             let app = &APPS[index];
             let player = &mut self.players[index];
-            if player.refused_until.is_some_and(|t| Instant::now() < t) {
+            let now = Instant::now();
+            if player.refused_until.is_some_and(|t| now < t) {
                 return None;
             }
             player.refused_until = None;
             if player.waiting.is_none() {
-                if !running(app) {
+                if !is_running {
+                    player.idle_cache = None;
                     return None;
                 }
-                player.waiting = Some(ask(read_script(app)));
+                let gen_now = self.notify_gen.load(Ordering::Relaxed);
+                if let Some(cache) = player.idle_cache.as_ref().filter(|c| c.fresh(now, gen_now)) {
+                    return cache.reading.clone();
+                }
+                player.waiting = Some((ask(read_script(app)), gen_now));
             }
-            let output = match player.waiting.as_ref()?.recv_timeout(ANSWER_WAIT) {
+            let output = match player.waiting.as_ref()?.0.recv_timeout(ANSWER_WAIT) {
                 Ok(output) => output,
                 Err(mpsc::RecvTimeoutError::Timeout) => return None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -987,14 +1115,26 @@ end tell"#
                     return None;
                 }
             };
-            player.waiting = None;
+            let sent_gen = player.waiting.take().map_or(0, |(_, g)| g);
             match answer(app, output, &mut player.said) {
-                Answer::Text(text) => parse(app, &text),
+                Answer::Text(text) => {
+                    let parsed = parse(app, &text);
+                    if parsed.as_ref().is_none_or(|(m, _)| !m.playing) {
+                        player.idle_cache = Some(IdleCache { at: Instant::now(), notify_gen: sent_gen, reading: parsed.clone() });
+                    } else {
+                        player.idle_cache = None;
+                    }
+                    parsed
+                }
                 Answer::Refused => {
+                    player.idle_cache = None;
                     player.refused_until = Some(Instant::now() + REFUSED_FOR);
                     None
                 }
-                Answer::Nothing => None,
+                Answer::Nothing => {
+                    player.idle_cache = Some(IdleCache { at: Instant::now(), notify_gen: sent_gen, reading: None });
+                    None
+                }
             }
         }
 
@@ -1019,13 +1159,14 @@ end tell"#
         fn read_now(&mut self, previous: &Reading) -> Reading {
             let volume = ca::output_volume().map(|(level, muted)| Volume { percent: (level * 100.0).round().clamp(0.0, 100.0) as u8, muted });
             self.reads = self.reads.wrapping_add(1);
+            let running_now = running_matching(&APPS);
             let mut found: Option<(usize, Playing, Option<String>)> = None;
             let shown_first = self.current.into_iter().chain((0..APPS.len()).filter(|i| Some(*i) != self.current)).collect::<Vec<_>>();
             for index in shown_first {
                 if found.as_ref().is_some_and(|(_, m, _)| m.playing) && !self.reads.is_multiple_of(OTHER_EVERY) {
                     break;
                 }
-                if let Some((media, link)) = self.read_player(index) {
+                if let Some((media, link)) = self.read_player(index, running_now[index]) {
                     if found.as_ref().is_none_or(|(_, m, _)| media.playing && !m.playing) {
                         found = Some((index, media, link));
                     }
@@ -1074,6 +1215,7 @@ end tell"#
                     if self.players[index].refused_until.is_some() || !running(app) {
                         return Ok(());
                     }
+                    self.players[index].idle_cache = None;
                     let Ok(output) = ask(command_script(app, &words)).recv_timeout(COMMAND_WAIT) else {
                         return Err(format!("{} did not answer", app.name)); // i18n: not shown (a refused command is only logged by the media thread)
                     };
@@ -1204,6 +1346,16 @@ return "playing" & separator & my field("Sóng “x”") & separator & my field(
         fn no_process_of_that_name_is_no_player() {
             let nobody = App { id: "cc.orbiters.no-such-player", name: "OrbitersNoSuchPlayer", length_per_second: 1, art_link: false };
             assert!(!running(&nobody));
+            assert_eq!(running_matching(&[nobody]), vec![false]);
+        }
+
+        #[test]
+        fn idle_cache_reuses_until_notification_or_window() {
+            let t0 = Instant::now();
+            let cache = IdleCache { at: t0, notify_gen: 7, reading: None };
+            assert!(cache.fresh(t0 + Duration::from_secs(1), 7), "reused while quiet");
+            assert!(!cache.fresh(t0 + Duration::from_secs(1), 8), "invalidated by a distributed notification");
+            assert!(!cache.fresh(t0 + IDLE_RECHECK, 7), "refreshed after IDLE_RECHECK");
         }
     }
 }

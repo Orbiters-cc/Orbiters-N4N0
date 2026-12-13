@@ -1038,7 +1038,6 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let (root, p) = (temp.path().join("vcc"), temp.path().join("Project"));
             crate::write_json(&root.join("vrc-get/settings.json"), &serde_json::json!({"ignoreOfficialRepository": true, "ignoreCuratedRepository": true})).unwrap();
-            crate::write_json(&root.join("vrc-get/gui-config.json"), &serde_json::json!({"guiHiddenRepositories": []})).unwrap();
             locked_project(&p, &[]);
             let (fake, openings) = (Arc::new(Fake::with(10, &p, Face::Splash)), Arc::new(Openings::default()));
             let change = {

@@ -409,15 +409,34 @@ impl Controller {
             return;
         }
         let weak = std::sync::Arc::downgrade(self);
+        #[cfg(target_os = "macos")]
+        let mailbox = {
+            let m = crate::mailbox::Mailbox::watching(|s| s.launcher.desktop_game.is_some());
+            self.watch_from_now(&m);
+            m
+        };
         let spawned = std::thread::Builder::new().name("quick-clean-live".into()).spawn(move || {
             let mut wait = LIVE_EVERY_IN_GAME;
             let mut said = None::<Instant>;
             loop {
+                #[cfg(target_os = "macos")]
+                let _ = mailbox.wait(Some(wait));
+                #[cfg(not(target_os = "macos"))]
                 std::thread::sleep(wait);
                 let Some(ctl) = weak.upgrade() else { break };
+                #[cfg(target_os = "macos")]
+                if !ctl.shown() {
+                    // No window or overlay connected: skip background disk walks until a surface links.
+                    wait = LIVE_EVERY;
+                    continue;
+                }
+                #[cfg(target_os = "macos")]
+                let running = ctl.view().launcher.desktop_game.is_some();
                 // A VRChat on this computer: one on the network leaves this computer's caches free (review C6).
+                #[cfg(not(target_os = "macos"))]
                 let running = ctl.view().vrchat.runs_here();
-                let cost = ctl.quick_clean_live_tick(orbiters_core::paths::vrchat_log_dir().as_deref(), running);
+                // (`data_dir` is `paths::vrchat_log_dir` everywhere but on a Mac, where it is the engine's prefix.)
+                let cost = ctl.quick_clean_live_tick(super::vrchat_cache::data_dir().as_deref(), running);
                 wait = live_wait(cost, running);
                 // What it costs, in the log now and then (the first time, then every ten minutes).
                 if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(600)) {
@@ -566,7 +585,7 @@ impl Controller {
                 said = Some(summary(&outcomes));
             }
             // Measured (again, after a clean): VRChat's parts, the captures, Orbiters' own.
-            let (vrchat, cache_plan, running) = match orbiters_core::paths::vrchat_log_dir() {
+            let (vrchat, cache_plan, running) = match super::vrchat_cache::data_dir() {
                 Some(data) => {
                     let (sizes, plan, _) = super::vrchat_cache::measure_every_into_plan(&data);
                     (Some(sizes), plan, super::vrchat_cache::vrchat_runs_now())

@@ -22,10 +22,13 @@ use orbiters_addon::AddOn as _;
 use orbiters_i18n::tr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// On macOS, wait longer while idle (nothing running, downloading or enabled), still well below [`SLEPT`].
+#[cfg(target_os = "macos")]
+const IDLE_LOOK_EVERY: Duration = Duration::from_secs(5);
 /// A look this late after the one before: the computer slept (or this process did not run, which is the same to whoever waits).
 const SLEPT: Duration = Duration::from_secs(20);
 /// How soon the manifest route is asked again, where nothing says sooner: what is installed is wanted, and it did not answer.
@@ -211,6 +214,8 @@ pub struct Manager {
     starts: AtomicU64,
     over: AtomicBool,
     me: Weak<Manager>,
+    /// Shared wake signal so `addon-manager` drops `Arc<Manager>` while sleeping.
+    signal: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Manager {
@@ -244,12 +249,60 @@ impl Manager {
         });
         let weak = Arc::downgrade(&manager);
         let _ = std::thread::Builder::new().name("addon-manager".into()).spawn(move || loop {
-            let Some(me) = weak.upgrade().filter(|me| !me.over.load(Ordering::Relaxed)) else { break };
-            me.tick();
-            drop(me);
-            std::thread::sleep(LOOK_EVERY);
+            let (signal, wait) = {
+                let Some(me) = weak.upgrade().filter(|me| !me.over.load(Ordering::Relaxed)) else { break };
+                me.tick();
+                (Arc::clone(&me.signal), me.wait_interval())
+            };
+            Self::sleep_until_wake(&signal, wait);
         });
         manager
+    }
+
+    /// Wakes the manager thread immediately (e.g. account/settings changed).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn wake(&self) {
+        *self.signal.0.locked() = true;
+        self.signal.1.notify_all();
+    }
+
+    fn sleep_until_wake(signal: &(Mutex<bool>, Condvar), wait: Duration) {
+        #[cfg(target_os = "macos")]
+        {
+            let mut nudged = signal.0.locked();
+            if !*nudged {
+                nudged = signal.1.wait_timeout_locked(nudged, wait).0;
+            }
+            *nudged = false;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = signal;
+            std::thread::sleep(wait);
+        }
+    }
+
+    fn wait_interval(&self) -> Duration {
+        #[cfg(target_os = "macos")]
+        {
+            let auth = self.parts.app.authority();
+            let inner = self.lock();
+            let idle = inner.running.is_none()
+                && !inner.starting
+                && inner.getting.is_none()
+                && !inner.asking
+                && !inner.ask_now
+                && inner.fetch_again.is_none()
+                && inner.rest_until.is_none()
+                && inner.ending.load(Ordering::Relaxed) == 0
+                && !inner.wanted
+                && inner.state.installed.is_none()
+                && !(auth.enabled && auth.allowed && auth.epoch.is_some());
+            if idle {
+                return IDLE_LOOK_EVERY;
+            }
+        }
+        LOOK_EVERY
     }
 
     pub fn new(parts: Parts) -> Arc<Self> {
@@ -292,7 +345,7 @@ impl Manager {
             }
         });
         let door = Door::new(parts.keys_file.clone(), parts.clients.clone(), who);
-        let manager = Arc::new_cyclic(|me: &Weak<Self>| Self { door, inner, starts: AtomicU64::new(0), over: AtomicBool::new(false), me: me.clone(), parts });
+        let manager = Arc::new_cyclic(|me: &Weak<Self>| Self { door, inner, starts: AtomicU64::new(0), over: AtomicBool::new(false), me: me.clone(), parts, signal: Arc::new((Mutex::new(false), Condvar::new())) });
         manager.load(&mut manager.lock(), environment);
         manager
     }
@@ -445,7 +498,7 @@ impl Manager {
 
     fn meet(&self, store: &Store, digest: &str, manifest: &Manifest) -> Result<Met, Why> {
         let held = store.held(digest, manifest).ok_or(Why::Files)?;
-        if !run::signed(&held.folder, manifest.mac.as_ref()) {
+        if !self.parts.starts.signed(&held.folder, manifest.mac.as_ref()) {
             return Err(Why::Files);
         }
         if self.over.load(Ordering::SeqCst) {
@@ -573,9 +626,10 @@ impl Manager {
         let staging = inner.store.staging(&pending.package_digest);
         inner.getting = Some(Getting { digest: pending.package_digest.clone(), staging: staging.clone(), version: manifest.version.clone(), of: manifest.files.iter().map(|f| f.size).sum(), got: got.clone(), cancel: cancel.clone() });
         let me = self.me.clone();
+        let starts = self.parts.starts.clone();
         let started = std::thread::Builder::new().name("addon-fetch".into()).spawn(move || {
             let Some(store) = me.upgrade().map(|me| (me.parts.store)(manifest.environment)) else { return };
-            let fetched = fetch_all(&store, &account, &staging, &manifest, &got, &cancel);
+            let fetched = fetch_all(&store, &account, &staging, &manifest, &got, &cancel, starts.as_ref());
             match me.upgrade() {
                 Some(me) => me.fetched(&pending.package_digest, &staging, fetched),
                 None => drop(store.discard(&staging)),
@@ -926,12 +980,16 @@ impl Manages for Manager {
         }
         self.act(command);
         self.tick();
+        #[cfg(target_os = "macos")]
+        self.wake();
     }
 
     /// Ends what runs, and waits (for [`SETTLE_WITHIN`] at most) for a start or an end under way to settle: no start is admitted
     /// once this began (`begun` looks under the same lock), and one under way ends its program itself.
     fn shutdown(&self) {
         self.over.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        self.wake();
         self.door.keep(For::Nobody);
         let until = Instant::now() + SETTLE_WITHIN;
         let running = {
@@ -987,7 +1045,7 @@ impl app::Hears for Hears {
 }
 
 /// Every file of the package, into its staging folder, and then all of it checked.
-fn fetch_all(store: &Store, account: &Account, staging: &Path, manifest: &Manifest, got: &AtomicU64, cancel: &AtomicBool) -> Result<(), NotFetched> {
+fn fetch_all(store: &Store, account: &Account, staging: &Path, manifest: &Manifest, got: &AtomicU64, cancel: &AtomicBool, starts: &dyn Starts) -> Result<(), NotFetched> {
     store.stage(staging).map_err(|_| NotFetched::Unwritable)?;
     for file in &manifest.files {
         let came = |n: u64| {
@@ -1005,7 +1063,7 @@ fn fetch_all(store: &Store, account: &Account, staging: &Path, manifest: &Manife
     if cancel.load(Ordering::SeqCst) {
         return Err(NotFetched::Cancelled);
     }
-    let whole = store::unpack(staging, manifest) && run::signed(staging, manifest.mac.as_ref());
+    let whole = store::unpack(staging, manifest) && starts.signed(staging, manifest.mac.as_ref());
     whole.then_some(()).ok_or(NotFetched::Failed)
 }
 

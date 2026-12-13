@@ -1,0 +1,6 @@
+{
+  "Open VRChat's camera in the game's window: Manual 3D pic is in the tools at its left.": "ゲームのウィンドウでVRChatのカメラを開くと、その左のツールに「手動3D写真」があります。",
+  "Pictures/VRChat and your videos folder are always included. Add the folders that hold your VRChat pictures to keep them in your library.": "Pictures/VRChatフォルダーと動画フォルダーは常に含まれます。VRChatの写真があるフォルダーを追加すると、ライブラリに残せます。",
+  "Moves \"{name}\" to the Trash.": "「{name}」をゴミ箱に移動します。",
+  "Saves a new trimmed video and keeps the original. Re-encoding may slightly reduce quality.": "元の動画を残したまま、トリミングした新しい動画を保存します。再エンコードにより画質がわずかに低下する場合があります。"
+}

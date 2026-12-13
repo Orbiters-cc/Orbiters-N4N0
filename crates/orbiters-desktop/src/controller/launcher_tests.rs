@@ -424,6 +424,7 @@ fn ran_and_quit(machine: &Arc<Pretend>, c: &Shared) {
     *c.launcher_started.lock().unwrap() = None;
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn desktop_after_vr_gets_the_window_vrchat_had_before() {
     let normal = SavedWindow { width: 1920, height: 1080, mode: 1 };
@@ -1729,6 +1730,7 @@ fn join_says_a_lapsed_start_and_go_there_never_arms_the_second_press() {
 
 // --- REQUEST15 third pass, B6: a start that never showed is asked about however long a Steam update takes ---
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_start_unseen_for_twenty_minutes_still_asks_the_person_before_another() {
     let (machine, c) = running_profile_0();

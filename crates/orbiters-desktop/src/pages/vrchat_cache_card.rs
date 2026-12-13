@@ -8,7 +8,7 @@
 //! Photos & captures or another one; nothing of VRChat's pictures is ever deleted from here.
 
 use super::Cx;
-use crate::controller::vrchat_cache::bytes_said;
+use crate::controller::vrchat_cache::{bytes_said, cleaning_words};
 use crate::parts::move_pictures::State as MoveState;
 use crate::parts::quick_clean::{Ask, Choice, State, RECORDINGS};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, Sense, Stroke, Ui};
@@ -72,11 +72,6 @@ pub fn short_amount(snap: &crate::state::Snapshot) -> Option<String> {
     (total > 0).then(|| bytes_said(total))
 }
 
-/// What a clean under way says of itself: what it freed so far, of what it set out to free (batch 1214).
-pub fn cleaning_words(status: &crate::parts::quick_clean::Status) -> String {
-    tr!("Cleaning… {freed} of {total}", freed = bytes_said(status.freed.min(status.to_free)), total = bytes_said(status.to_free))
-}
-
 /// The clean's bar in `rect`: its track, and what it freed so far, sprung between the steps it hears (batch 1214).
 fn clean_bar(ctx: &egui::Context, p: &egui::Painter, rect: Rect, id: Id, fraction: f32) {
     let radius = theme::radius(rect.height() * 0.5);
@@ -130,7 +125,7 @@ pub fn title_bar_shortcut(
     base_strip: &crate::chat_bar::layout::Strip,
     right_edge: f32,
 ) -> Option<Rect> {
-    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if !crate::controller::vrchat_cache::HERE {
         return None;
     }
     let ctx = ui.ctx().clone();
@@ -263,7 +258,7 @@ fn clean_panel_desired_height(
 
 /// Anchored popup under the title bar's Free space button, reusing the exact same Quick clean content as Home's modal.
 pub fn title_bar_popup(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state::Snapshot) {
-    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if !crate::controller::vrchat_cache::HERE {
         return;
     }
     let open = title_popup_open(ctx);

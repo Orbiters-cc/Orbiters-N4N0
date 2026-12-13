@@ -16,21 +16,34 @@ pub struct Own {
     pub heap_committed: f32,
 }
 
-/// This process now (zeros where this is not Windows).
+/// This process now (zeros where neither Windows nor macOS).
 pub fn now() -> Own {
-    let me = std::process::id();
-    let scan = super::scan();
-    let mut own = scan.iter().find(|p| p.pid == me).map_or_else(Own::default, |p| Own {
-        private_working: super::megabytes(p.private_working),
-        commit: super::megabytes(p.private),
-        working: super::megabytes(p.working),
-        ..Own::default()
-    });
-    if let Some((used, committed)) = heap() {
-        own.heap_used = super::megabytes(used);
-        own.heap_committed = super::megabytes(committed);
+    #[cfg(target_os = "macos")]
+    {
+        return orbiters_core::mac_memory::own_memory().map_or_else(Own::default, |m| Own {
+            private_working: super::megabytes(m.phys_footprint),
+            commit: super::megabytes(m.phys_footprint),
+            working: super::megabytes(m.resident),
+            heap_used: super::megabytes(m.heap_used),
+            heap_committed: super::megabytes(m.heap_committed),
+        });
     }
-    own
+    #[cfg(not(target_os = "macos"))]
+    {
+        let me = std::process::id();
+        let scan = super::scan();
+        let mut own = scan.iter().find(|p| p.pid == me).map_or_else(Own::default, |p| Own {
+            private_working: super::megabytes(p.private_working),
+            commit: super::megabytes(p.private),
+            working: super::megabytes(p.working),
+            ..Own::default()
+        });
+        if let Some((used, committed)) = heap() {
+            own.heap_used = super::megabytes(used);
+            own.heap_committed = super::megabytes(committed);
+        }
+        own
+    }
 }
 
 /// The process heap's bytes allocated and committed.
@@ -43,7 +56,7 @@ fn heap() -> Option<(u64, u64)> {
     ok.as_bool().then_some((summary.cbAllocated as u64, summary.cbCommitted as u64))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn heap() -> Option<(u64, u64)> {
     None
 }
@@ -61,7 +74,7 @@ impl std::fmt::Display for Own {
 #[cfg(test)]
 mod tests {
     /// A process has memory of its own, and the heap holds what was just allocated in it.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn this_process_is_measured() {
         // Other tests share this process and move its memory: several tries, one clean reading is enough.

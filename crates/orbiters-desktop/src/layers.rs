@@ -14,7 +14,7 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Batch 1203: starting the app again once it has quit (only `single` and std), and which developer run this is.
         "relaunch", "developer_run", "win_cover",
         // The flight recorder (batch 1209): std and the OpenVR types only.
-        "flight",
+        "flight", "ram_alloc",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
@@ -22,7 +22,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     // What the window and the overlay share.
     ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "presence_heatmap_ui",
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.
-        "dev_input"]),
+        "dev_input", "ground_helper"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.

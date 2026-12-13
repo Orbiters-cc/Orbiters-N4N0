@@ -132,7 +132,7 @@ pub fn row(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, offer: &mut Option<Offer>) {
     }
     #[cfg(target_os = "macos")]
     {
-        widgets::field(ui, tr(TITLE), Some(tr(ABOUT)), 160.0, |ui| {
+        widgets::field(ui, tr(TITLE), Some(tr(ABOUT)), 180.0, |ui| {
             let resp = Button::new(tr(BUTTON)).icon(icons::TRASH).variant(Variant::Secondary).size(Size::Sm).id_salt("uninstall-offer").show(ui);
             if resp.clicked() {
                 *offer = Some(Offer::new(resp.rect, snap));

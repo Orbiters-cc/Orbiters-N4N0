@@ -385,7 +385,7 @@ mod tests {
     use std::cell::RefCell;
 
     fn proc(pid: u32, started: u64, exe: &str) -> Proc {
-        Proc { pid, started, exe: PathBuf::from(exe) }
+        Proc { pid, started, exe: PathBuf::from(exe.replace('\\', std::path::MAIN_SEPARATOR_STR)) }
     }
 
     fn vrchat(pid: u32) -> Proc {

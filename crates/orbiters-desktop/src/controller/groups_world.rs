@@ -23,21 +23,22 @@ pub(crate) const OTHERS_ID: &str = "usr_00000000-0000-4000-8000-0000000000dd";
 pub(crate) struct Hold {
     reached: Mutex<bool>,
     open: Mutex<bool>,
-    cv: Condvar,
+    reached_cv: Condvar,
+    open_cv: Condvar,
 }
 impl Hold {
     fn wait(&self) {
         *self.reached.lock().unwrap() = true;
-        self.cv.notify_all();
-        let _ = self.cv.wait_timeout_while(self.open.lock().unwrap(), Duration::from_secs(90), |o| !*o);
+        self.reached_cv.notify_all();
+        let _ = self.open_cv.wait_timeout_while(self.open.lock().unwrap(), Duration::from_secs(90), |o| !*o);
     }
     pub(crate) fn until_reached(&self) -> bool {
-        let (r, _) = self.cv.wait_timeout_while(self.reached.lock().unwrap(), Duration::from_secs(60), |r| !*r).unwrap();
+        let (r, _) = self.reached_cv.wait_timeout_while(self.reached.lock().unwrap(), Duration::from_secs(60), |r| !*r).unwrap();
         *r
     }
     pub(crate) fn let_go(&self) {
         *self.open.lock().unwrap() = true;
-        self.cv.notify_all();
+        self.open_cv.notify_all();
     }
 }
 

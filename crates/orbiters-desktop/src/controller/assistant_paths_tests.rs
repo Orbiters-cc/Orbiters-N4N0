@@ -1,7 +1,7 @@
 //! What N4N0's assistant sends to Orbiters never holds a path of this computer (ASSISTANT-PATHS, 2026-12-01): "list my
 //! photos" sent up to 12 full paths of the owner's pictures (their folders, the Windows user's name in them) to
 //! `n4n0/assistant/turns`. Through the real request path: the controller as N4N0's host, N4N0's turn, its request to a
-//! stand-in Orbiters on loopback (made-up pictures in the test's own folders, which are under the user's home here).
+//! stand-in Orbiters on loopback (made-up pictures in the test's own temporary folders).
 //! Every request it got is read as sent: no drive-letter path, no home folder, no Windows user name. The answer's card
 //! still opens the picture here: the path is resolved on this computer, from the opaque reference the model had.
 
@@ -58,6 +58,9 @@ fn local_in(sent: &str) -> Option<String> {
             return Some(format!("a drive-letter path: {}", chars[i..(i + 40).min(chars.len())].iter().collect::<String>()));
         }
     }
+    if sent.contains(orbiters_core::paths::roots().unwrap().documents.to_string_lossy().as_ref()) {
+        return Some("the test documents folder".into());
+    }
     let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
     if home.len() > 3 {
         for form in [home.clone(), home.replace('\\', "\\\\"), home.replace('\\', "/")] {
@@ -82,7 +85,6 @@ fn local_in(sent: &str) -> Option<String> {
 
 #[test]
 fn the_assistant_sends_no_path_of_this_computer() {
-    // The test's own folders are under the system's temporary folder, in the user's home: the paths look like the owner's.
     let pictures = orbiters_core::paths::roots().unwrap().documents.join("Pictures").join("VRChat").join("2026-11");
     let shot = |i: u32| pictures.join(format!("VRChat_2026-11-{:02}_21-04-10.123_2560x1440.png", 10 + i));
     let index: serde_json::Map<String, Value> = (0..3)

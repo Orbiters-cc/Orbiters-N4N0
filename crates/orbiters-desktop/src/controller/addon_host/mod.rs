@@ -534,6 +534,21 @@ impl Core {
         }
     }
 
+    /// Whether nothing of the add-on is running or waiting to act (on macOS, lets `addon-host` sleep longer at rest).
+    #[cfg(target_os = "macos")]
+    fn is_idle(&self) -> bool {
+        let authority = self.authority();
+        let inner = self.inner.locked();
+        inner.sessions.is_empty()
+            && inner.games.is_empty()
+            && inner.leases.is_empty()
+            && inner.captures.is_empty()
+            && inner.loan.is_none()
+            && inner.labels.is_empty()
+            && inner.uploads.is_empty()
+            && !(authority.epoch.is_some() && (authority.enabled || inner.grant.due(Instant::now())))
+    }
+
     /// Every second, on every platform: the server is asked, what lapsed ends, the games are looked at.
     pub(super) fn tick(&self) {
         let Some(ctl) = self.ctl.upgrade() else { return };
@@ -941,16 +956,45 @@ impl Controller {
         let pacer = Pacer::for_controller(Arc::downgrade(self));
         let core = Core::new(Arc::downgrade(self), Arc::new(games::Real), Arc::new(outside::Real), Arc::new(outside::Here), pacer, Some(&orbiters_core::paths::config_dir()));
         *self.addon_host.locked() = Some(core.clone());
+        #[cfg(target_os = "macos")]
+        let manager_weak = {
+            let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core: core.clone() }));
+            let weak = Arc::downgrade(&manager);
+            *self.addon.locked() = Some(manager);
+            weak
+        };
         let weak = Arc::downgrade(&core);
+        #[cfg(target_os = "macos")]
+        let mailbox = {
+            let m = crate::mailbox::Mailbox::watching(|s| (s.settings.experimental.vrchat_bridge, s.settings.development, s.n4n0.account_epoch));
+            self.watch_from_now(&m);
+            m
+        };
         let _ = std::thread::Builder::new().name("addon-host".into()).spawn(move || {
             while let Some(core) = weak.upgrade() {
                 core.tick();
-                drop(core);
-                std::thread::sleep(LOOK_EVERY);
+                #[cfg(target_os = "macos")]
+                {
+                    let wait = if core.is_idle() { Duration::from_secs(30) } else { LOOK_EVERY };
+                    drop(core);
+                    if mailbox.wait(Some(wait)) {
+                        if let Some(m) = manager_weak.upgrade() {
+                            m.wake();
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    drop(core);
+                    std::thread::sleep(LOOK_EVERY);
+                }
             }
         });
-        let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core }));
-        *self.addon.locked() = Some(manager);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core }));
+            *self.addon.locked() = Some(manager);
+        }
     }
 
     /// What Settings shows of the add-on, with what is the host's to say: whether the account has it, which VRChats are its, and that

@@ -45,6 +45,9 @@ impl OrbitNeeds {
 /// What the panels around VRChat's menus can do now: for Settings to tell the person.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrbitStatus {
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    pub recording_windows: Option<RecordingWindows>,
     /// What is in the way, in words, none when they can show (desktop: exclusive full screen; VR: no trigger block; a Mac: what macOS does not allow).
     pub note: Option<String>,
     /// On a Mac: what macOS must allow first, which Settings offers to ask for.
@@ -65,6 +68,14 @@ pub struct OrbitStatus {
     /// on its panel): the controller sets `N4N0/Capture/Marks` to it.
     #[serde(default)]
     pub camera_marks: bool,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecordingWindows {
+    pub game: u32,
+    pub owner: u32,
+    pub panels: Vec<u32>,
 }
 
 /// How the parts around VRChat's menus are pointed at on a Mac, which its engine decides.
@@ -1199,6 +1210,16 @@ orbiters_core::parts!(Snapshot {
 });
 
 impl Snapshot {
+    pub fn video_recording(&self) -> bool {
+        orbiters_video::can_record() && (orbiters_core::here::HERE.video_recording || self.launcher.desktop_game.is_some() && self.launcher.camera)
+    }
+
+    /// Whether this computer can ever record a video: its settings (the videos folder, the frame rate) are set before a game runs.
+    /// On a Mac a recording itself still waits for Home's game (`video_recording`).
+    pub fn video_settings(&self) -> bool {
+        orbiters_video::can_record() && (orbiters_core::here::HERE.video_recording || cfg!(target_os = "macos"))
+    }
+
     /// Live worker activity only; imports and the test pattern are excluded by their source flags.
     pub fn live_recording_running(&self) -> bool {
         matches!(self.capture.state, CaptureState::Starting | CaptureState::Recording | CaptureState::Paused)

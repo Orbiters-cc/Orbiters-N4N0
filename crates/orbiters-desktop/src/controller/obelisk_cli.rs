@@ -618,7 +618,7 @@ fn record_lives(record: &obelisk::SessionRecord) -> bool {
 }
 
 /// The VRChat session of the engine's that is not over and whose supervisor or game is there, by its record: whoever started it.
-fn live_session(library: &Path) -> Option<String> {
+pub(super) fn live_session(library: &Path) -> Option<String> {
     obelisk::session_records(library).into_iter().map(|(record, _)| record).find(|record| !record.over() && record_lives(record)).map(|record| record.id)
 }
 

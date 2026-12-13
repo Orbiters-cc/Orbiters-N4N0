@@ -40,6 +40,8 @@ pub mod launcher_seen;
 mod launcher_live;
 pub mod locks;
 #[cfg(target_os = "macos")]
+pub mod mac_memory;
+#[cfg(target_os = "macos")]
 pub mod mac_process;
 pub mod mac_sight;
 pub mod mac_windows;
@@ -97,12 +99,70 @@ pub mod world_feedback;
 use crate::locks::*;
 pub use orbiters_contracts as contracts;
 
+#[cfg(target_os = "macos")]
+fn parent_exited(parent: libc::pid_t, event: libc::kevent) -> bool {
+    event.flags & libc::EV_ERROR == 0 && event.filter == libc::EVFILT_PROC && event.ident == parent as usize && event.fflags & libc::NOTE_EXIT != 0
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_registration_is_not_a_parent_exit() {
+    let mut event = libc::kevent { ident: 42, filter: libc::EVFILT_PROC, flags: libc::EV_ERROR, fflags: libc::NOTE_EXIT, data: libc::EPERM as isize, udata: std::ptr::null_mut() };
+    assert!(!parent_exited(42, event));
+    event.flags = libc::EV_EOF;
+    event.data = 0;
+    assert!(parent_exited(42, event));
+    assert!(!parent_exited(41, event));
+    event.filter = libc::EVFILT_READ;
+    assert!(!parent_exited(42, event));
+    event.filter = libc::EVFILT_PROC;
+    event.fflags = 0;
+    assert!(!parent_exited(42, event));
+}
+
 /// Ends this worker when the service that started it goes, even killed or crashed. On Windows the service's job object
 /// does this; the Mac has no such thing, so a worker watches for it: its
 /// parent changes when the service is gone. A worker left behind would keep the GPU or the microphone. (Linux has `PR_SET_PDEATHSIG`,
 /// which also ends a worker when the *thread* that started it ends, as the service's short ones do: it watches too.)
 pub fn leave_with_parent() {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: getppid takes nothing and cannot fail.
+        let parent = unsafe { libc::getppid() };
+        let _ = std::thread::Builder::new().name("parent".into()).spawn(move || {
+            // SAFETY: kqueue EVFILT_PROC/NOTE_EXIT blocks in the kernel with zero wakeups until the parent exits.
+            let kq = unsafe { libc::kqueue() };
+            if kq >= 0 {
+                let change = libc::kevent {
+                    ident: parent as usize,
+                    filter: libc::EVFILT_PROC,
+                    flags: libc::EV_ADD | libc::EV_ONESHOT,
+                    fflags: libc::NOTE_EXIT,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                };
+                let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
+                let rc = loop {
+                    let n = unsafe { libc::kevent(kq, &change, 1, event.as_mut_ptr(), 1, std::ptr::null()) };
+                    if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    break n;
+                };
+                unsafe { libc::close(kq) };
+                if (rc == 1 && parent_exited(parent, unsafe { event.assume_init() })) || unsafe { libc::getppid() } != parent {
+                    std::process::exit(0);
+                }
+            }
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if unsafe { libc::getppid() } != parent {
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
+    #[cfg(target_os = "linux")]
     {
         extern "C" {
             fn getppid() -> i32;

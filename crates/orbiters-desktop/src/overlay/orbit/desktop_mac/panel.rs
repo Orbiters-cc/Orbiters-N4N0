@@ -5,7 +5,8 @@
 //! **No picture of ours ever covers the game's whole window.** macOS stops showing a window that another covers, and the engine then presents nothing: measured with a panel
 //! whose every pixel was opaque (2026-11-25), at once, whatever the panel says of itself. [`covered`] is asked before anything shows, and what would cover it is left out.
 
-use super::super::zones::Zone;
+use super::super::{desk_shared, zones::Zone};
+use crate::state::{VideoRecState, VideoRecStatus};
 use super::game::Game;
 use egui::{pos2, vec2, Pos2, Rect, Vec2};
 use objc2::rc::Retained;
@@ -218,11 +219,15 @@ impl PanelWindow {
 
     /// Whether the pixel of its picture at `at` (pixels from its corner) is painted: where it is not, the mouse is the game's.
     pub fn painted(&self, at: Pos2) -> bool {
+        Self::painted_at(self.px, &self.pixels, at)
+    }
+
+    fn painted_at(px: [u32; 2], pixels: &[u8], at: Pos2) -> bool {
         let (x, y) = (at.x.floor(), at.y.floor());
-        if x < 0.0 || y < 0.0 || x >= self.px[0] as f32 || y >= self.px[1] as f32 {
+        if x < 0.0 || y < 0.0 || x >= px[0] as f32 || y >= px[1] as f32 {
             return false;
         }
-        self.pixels[(y as usize * self.px[0] as usize + x as usize) * 4 + 3] > 0
+        pixels[(y as usize * px[0] as usize + x as usize) * 4 + 3] > 0
     }
 
     /// Its pixels: premultiplied RGBA rows of its width, from the top.
@@ -254,13 +259,21 @@ impl PanelWindow {
         // SAFETY: Core Graphics' own calls; the data is copied, each object made here is released once, and the layer keeps the picture.
         unsafe {
             let data = CFDataCreate(std::ptr::null(), self.pixels.as_ptr(), self.pixels.len() as isize);
+            if data.is_null() {
+                return;
+            }
             let provider = CGDataProviderCreateWithCFData(data);
             let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
             // Premultiplied RGBA bytes in that order: kCGImageAlphaPremultipliedLast (1), kCGBitmapByteOrder32Big (4 << 12).
-            let image = CGImageCreate(w, h, 8, 32, w * 4, space, 1 | (4 << 12), provider, std::ptr::null(), false, 0);
+            let image = if provider.is_null() || space.is_null() {
+                std::ptr::null()
+            } else {
+                CGImageCreate(w, h, 8, 32, w * 4, space, 1 | (4 << 12), provider, std::ptr::null(), false, 0)
+            };
             let layer: Option<Retained<AnyObject>> = msg_send![&self.view, layer];
             if let Some(layer) = layer.filter(|_| !image.is_null()) {
                 let () = msg_send![&layer, setContents: image.cast::<AnyObject>()];
+                self.stale = false;
             }
             for object in [image, space, provider, data] {
                 if !object.is_null() {
@@ -268,7 +281,6 @@ impl PanelWindow {
                 }
             }
         }
-        self.stale = false;
     }
 
     /// Puts it at `spot` over the game's picture, with its newest pixels (`ask`: macOS is asked where it really is). Says whether it came into view.
@@ -530,6 +542,113 @@ impl Pill {
     }
 }
 
+#[derive(Default)]
+pub struct VideoBadge {
+    window: Option<PanelWindow>,
+    canvas: Option<crate::overlay::Canvas>,
+    scale: f64,
+    rendered: Option<(u64, VideoRecState, u64, bool)>,
+    layer: Option<(Layer, Option<isize>)>,
+}
+
+impl VideoBadge {
+    pub fn rect(game: &Game, status: &VideoRecStatus) -> Option<Rect> {
+        if !status.desktop_badge || status.state == VideoRecState::Idle {
+            return None;
+        }
+        let client = game.client();
+        let zoom = (client.y / 720.0).clamp(0.75, 1.4);
+        let size = (desk_shared::BADGE_SIZE * zoom).ceil();
+        let rect = Rect::from_min_size(pos2(((client.x - size.x) / 2.0).floor(), (14.0 * zoom).floor()), size);
+        Rect::from_min_size(Pos2::ZERO, client).contains_rect(rect).then_some(rect)
+    }
+
+    pub fn hide(&mut self) {
+        if let Some(window) = &mut self.window {
+            window.hide();
+        }
+        self.layer = None;
+    }
+
+    pub fn owns(&self, number: isize) -> bool {
+        self.window.as_ref().is_some_and(|window| window.shown && window.number() == number)
+    }
+
+    pub fn stop_at(&self, point: NSPoint) -> bool {
+        let (Some(window), Some(canvas), Some((_, VideoRecState::Starting | VideoRecState::Recording, _, _))) = (&self.window, &self.canvas, self.rendered) else { return false };
+        let pixel = Self::pixel(point, self.scale, window.px[1]);
+        window.painted(pixel) && Self::on_stop(pixel, canvas.zoom)
+    }
+
+    fn pixel(point: NSPoint, scale: f64, height: u32) -> Pos2 {
+        pos2((point.x * scale) as f32, (f64::from(height) - point.y * scale) as f32)
+    }
+
+    fn on_stop(pixel: Pos2, zoom: f32) -> bool {
+        let at = pixel / zoom;
+        let chip = desk_shared::badge_stop();
+        let radius = chip.height() / 2.0;
+        let middle = chip.shrink(radius);
+        at.distance_sq(middle.clamp(at)) <= radius * radius
+    }
+
+    pub fn show(&mut self, mtm: MainThreadMarker, game: &Game, status: &VideoRecStatus, layer: Layer, above: Option<isize>) {
+        let Some(rect) = Self::rect(game, status) else { return self.hide() };
+        let px = [rect.width() as u32, rect.height() as u32];
+        if self.scale != game.scale || self.window.as_ref().is_none_or(|window| window.px() != px) {
+            self.window = Some(PanelWindow::new(mtm, px, game.scale));
+            let zoom = (game.client().y / 720.0).clamp(0.75, 1.4);
+            self.canvas = Some(crate::overlay::Canvas::zoomed(px[0], px[1], zoom));
+            self.scale = game.scale;
+            self.rendered = None;
+        }
+        let (Some(window), Some(canvas)) = (&mut self.window, &mut self.canvas) else { return };
+        let key = (status.session, status.state, status.seconds, status.mic);
+        if self.rendered != Some(key) {
+            self.rendered = None;
+            window.picture(desk_shared::video_badge(canvas, status), [0, 0, px[0], px[1]]);
+            if !window.stale {
+                return self.hide();
+            }
+        }
+        let came = window.place(game, [rect.left() as i32, rect.top() as i32], 255, false);
+        if window.stale {
+            return self.hide();
+        }
+        self.rendered = Some(key);
+        let local = game.pixel(pointer_at()) - rect.min.to_vec2();
+        window.catch_mouse(status.state != VideoRecState::Stopping && window.painted(local));
+        if came || self.layer != Some((layer, above)) {
+            self.layer = Some((layer, above));
+            match layer {
+                Layer::Above(level) => {
+                    window.panel.setLevel(level + ARROW_RANK + 1);
+                    window.panel.orderFrontRegardless();
+                }
+                Layer::With(id) => {
+                    window.panel.setLevel(0);
+                    window.panel.orderWindow_relativeTo(NSWindowOrderingMode::Above, above.unwrap_or(id as isize));
+                }
+            }
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        if self.rendered.is_none() {
+            return false;
+        }
+        let Some(window) = self.window.as_ref().filter(|window| window.shown && window.panel.isVisible() && !window.stale) else { return false };
+        let Some(list) = orbiters_core::mac_windows::on_screen() else { return false };
+        let Some(badge) = list.iter().find(|item| item.id as isize == window.number()) else { return false };
+        let middle = badge.y + badge.height / 2.0;
+        [0.25, 0.85].into_iter().all(|fraction| {
+            let point = badge.x + badge.width * fraction;
+            list.iter().find(|item| item.alpha != Some(0.0) && (item.x..item.x + item.width).contains(&point)
+                && (item.y..item.y + item.height).contains(&middle)).is_some_and(|item| item.id == badge.id)
+        })
+    }
+}
+
 /// How much of a rest on a tool has passed ([`super::gesture`]): a ring round the arrow that closes as it does.
 #[derive(Default)]
 pub struct RestRing {
@@ -603,6 +722,54 @@ pub fn part_at<'a>(parts: impl Iterator<Item = (&'a Zone, &'a PanelWindow)>, at:
 mod tests {
     use super::super::super::zones::{self, Around};
     use super::*;
+
+    #[test]
+    fn badge_accepts_paint_and_stops_only_inside_the_capsule() {
+        let status = VideoRecStatus { state: VideoRecState::Recording, ..Default::default() };
+        for (scale, zoom) in [(1.0, 1.0_f32), (2.0, 1.4)] {
+            let size = (desk_shared::BADGE_SIZE * zoom).ceil();
+            let px = [size.x as u32, size.y as u32];
+            let mut canvas = crate::overlay::Canvas::zoomed(px[0], px[1], zoom);
+            let pixels = desk_shared::video_badge(&mut canvas, &status);
+            for (at, painted, stop) in [
+                (pos2(220., 21.), true, true), (pos2(220., 8.), true, true),
+                (pos2(188., 8.), true, false), (pos2(220., 5.), true, false),
+                (pos2(220., 37.), true, false), (pos2(90., 21.), true, false),
+                (pos2(258., 21.), true, false), (pos2(263., 1.), false, false),
+                (pos2(1., 41.), false, false), (pos2(265., 21.), false, false),
+            ] {
+                let point = NSPoint::new(f64::from(at.x * zoom) / scale, f64::from(size.y - at.y * zoom) / scale);
+                let pixel = VideoBadge::pixel(point, scale, px[1]);
+                assert!(pixel.distance(at * zoom) < 0.001);
+                assert_eq!(PanelWindow::painted_at(px, pixels, pixel), painted, "{at:?}");
+                assert_eq!(VideoBadge::on_stop(pixel, zoom), stop, "{at:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn recording_badge_fits_the_game_without_a_menu() {
+        let mut game = Game {
+            window: orbiters_core::mac_windows::MacWindow {
+                id: 1, owner: 1, x: 0., y: 0., width: 1280., height: 720., layer: 0, on_screen: true, alpha: Some(1.),
+            },
+            scale: 1., title: 0.,
+        };
+        assert!(VideoBadge::rect(&game, &VideoRecStatus::default()).is_none());
+        let status = VideoRecStatus {
+            desktop_badge: true, state: VideoRecState::Recording, seconds: 42, mic: true, ..Default::default()
+        };
+        let rect = VideoBadge::rect(&game, &status).unwrap();
+        assert_eq!(rect.size(), desk_shared::BADGE_SIZE);
+        assert_eq!(rect.center().x, 640.);
+        game.window.width = 120.;
+        assert!(VideoBadge::rect(&game, &status).is_none());
+        let mut canvas = crate::overlay::Canvas::zoomed(264, 42, 1.);
+        let rgba = desk_shared::video_badge(&mut canvas, &status);
+        let cache = crate::pages::cache_root();
+        std::fs::create_dir_all(&cache).unwrap();
+        image::save_buffer(cache.join("badge.png"), rgba, 264, 42, image::ColorType::Rgba8).unwrap();
+    }
 
     /// The ring round the arrow closes from the top, clockwise.
     #[test]

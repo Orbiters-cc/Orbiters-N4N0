@@ -25,7 +25,7 @@ fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
 }
 
 /// Interactive items inside `Zone::CameraFramingPicker` for a panel of `w x h` units.
-pub fn picker_items(w: f32, h: f32, _facts: &Facts) -> Vec<Item> {
+pub fn picker_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
     let pad = 12.0;
     let wide = w >= 320.0;
     let mut out = vec![Item { action: Action::Idle, rect: r(0.0, 0.0, w, h), look: Look::FramingCard }];
@@ -67,7 +67,7 @@ pub fn picker_items(w: f32, h: f32, _facts: &Facts) -> Vec<Item> {
                 look: Look::FramingChoice(guide),
             });
         }
-        if orbiters_core::here::HERE.video_recording {
+        if facts.camera.can_record() {
             let toggle_y = film_y + card_h + 14.0;
             out.push(Item {
                 action: Action::FramingCropToggle,
@@ -97,7 +97,7 @@ pub fn picker_items(w: f32, h: f32, _facts: &Facts) -> Vec<Item> {
                 look: Look::FramingChoice(guide),
             });
         }
-        if orbiters_core::here::HERE.video_recording {
+        if facts.camera.can_record() {
             let toggle_y = film_y + 2.0 * card_h + gap + 12.0;
             out.push(Item {
                 action: Action::FramingCropToggle,

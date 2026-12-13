@@ -258,7 +258,7 @@ mod tests {
         std::fs::write(dir.join("avtr_a.png"), b"png").unwrap();
         let got = carried(&dir, &project, Some(30));
         let seen: Vec<(&str, u64, &str)> = got.iter().map(|c| (c.avatar_name.as_str(), c.asset_id, c.version.as_str())).collect();
-        if cfg!(windows) {
+        if cfg!(any(windows, target_os = "macos")) {
             assert_eq!(seen, [("Arctic fox", 30, "1.0.20"), ("Fennec", 30, "1.0.24"), ("Fennec", 41, "1.2.0")]);
         } else {
             assert_eq!(seen, [("Fennec", 30, "1.0.24"), ("Fennec", 41, "1.2.0")], "another spelling is another folder here");

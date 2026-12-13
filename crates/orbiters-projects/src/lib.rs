@@ -99,6 +99,10 @@ pub fn editor_log() -> Option<PathBuf> {
     if let Some(roots) = orbiters_core::paths::roots() {
         return Some(roots.local_data.join("Unity/Editor/Editor.log"));
     }
+    system_editor_log()
+}
+
+fn system_editor_log() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         orbiters_home::home_dir().map(|p| p.join("Library/Logs/Unity/Editor.log"))
     } else if cfg!(windows) {
@@ -706,10 +710,12 @@ mod open_tests {
         // Whatever is set in this process, vrc-get-vpm is what ALCOM uses: the same folder.
         if std::env::var_os("ORBITERS_VCC_DIR").is_none() {
             let upstream = vrc_get_vpm::io::DefaultEnvironmentIo::new_default();
-            assert_eq!(vcc_dir(), upstream.resolve(Path::new("")).components().collect::<PathBuf>());
-            assert!(!vcc_dir().starts_with(orbiters_home::data_local_dir().unwrap()), "not in Application Support: ALCOM would list other projects");
+            let system = vcc_parent().join("VRChatCreatorCompanion");
+            assert_eq!(system, upstream.resolve(Path::new("")).components().collect::<PathBuf>());
+            assert!(!system.starts_with(orbiters_home::data_local_dir().unwrap()), "not in Application Support: ALCOM would list other projects");
         }
-        assert!(editor_log().unwrap().ends_with("Library/Logs/Unity/Editor.log"));
+        assert_eq!(vcc_dir(), orbiters_core::paths::test_roots().local_data.join("VCC"));
+        assert!(system_editor_log().unwrap().ends_with("Library/Logs/Unity/Editor.log"));
         assert!(!EDITOR_LOG.contains("LOCALAPPDATA"));
     }
 

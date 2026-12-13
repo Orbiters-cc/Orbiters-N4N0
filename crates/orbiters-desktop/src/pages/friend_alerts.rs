@@ -239,7 +239,12 @@ fn list(ui: &mut Ui, cx: &Cx) {
                 widgets::separator(ui);
             }
         });
-        let how = if crate::system_notice::here() { tr("Told by a notification of this computer, and in the headset.") } else { tr("Told in this window.") };
+        let how = match crate::system_notice::reach() {
+            // A Mac has no headset of ours (Mac round 2).
+            crate::system_notice::Reach::Yes if cfg!(target_os = "macos") => tr("Told by a notification of this computer."),
+            crate::system_notice::Reach::Yes => tr("Told by a notification of this computer, and in the headset."),
+            _ => tr("Told in this window."),
+        };
         widgets::text_truncated(&p, pos2(inner.left(), inner.bottom() - 8.0), Align2::LEFT_CENTER, &Txt::new(how, 12.0).color(theme::fg_3()), inner.width());
     });
     if done || ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (!popup::any_open(&ctx) && pressed_outside(&ctx, pop.rect, opened) && !anchor.contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default())) {

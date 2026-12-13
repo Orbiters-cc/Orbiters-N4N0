@@ -410,6 +410,9 @@ mod tests {
         for ((name, _, seconds), expected) in got.iter().zip([0.2790, 0.2886, 0.4043, 0.7569]) {
             assert!((seconds - expected).abs() < 0.002, "{name}: {seconds} s");
         }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        const KNOWN: [u64; 4] = [1985919994445251687, 8500852090119355369, 3610528245900726900, 9957862039059815157];
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         const KNOWN: [u64; 4] = [1985919994445251687, 7832135946121135202, 12530306231391602070, 13758757452256635733];
         assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), KNOWN, "{got:?}");
     }

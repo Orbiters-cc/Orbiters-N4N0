@@ -171,7 +171,7 @@ impl CameraWeb {
         }
         #[cfg(test)]
         let _ = spare;
-        #[cfg(not(windows))]
+        #[cfg(all(not(windows), not(test)))]
         {
             web.state = WebState::Failed(String::new());
         }

@@ -67,8 +67,10 @@ pub const OPEN: i64 = i64::MAX;
 
 /// The store's schema version (`PRAGMA user_version`). 1: nightly.53's store (presence and four placeholders) and
 /// nightly.54's (import tables), both marked 1; 2: the schema runs again on either, so a .53 store gets the import tables;
-/// 3: the imported tables hold one row per recorder (they held one row with a mask of recorders): [`repair_v2`].
-const VERSION: i64 = 3;
+/// 3: the imported tables hold one row per recorder (they held one row with a mask of recorders): [`repair_v2`];
+/// 4: the full-text table `search` is gone (batch 1214 review: nothing ever wrote or read it; the history's searches read
+/// and merge the rows, 5-160 ms on a whole store of three tools' years).
+const VERSION: i64 = 4;
 
 /// The tables Home's import writes, as version 2 had them (one row, a `source_mask` of the recorders that had it).
 const IMPORT_TABLES: [&str; 6] = ["stays", "met", "watched", "worn", "favorites", "places"]; // i18n: not shown (SQL and the store's own keys)
@@ -130,6 +132,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             }
         }
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch("DROP TABLE IF EXISTS search;")?; // i18n: not shown (SQL)
         if masked {
             let r = repair_v2(conn)?;
             crate::log_info!(

@@ -514,7 +514,11 @@ pub fn merge(parts: Vec<(Source, Part)>) -> History {
     for (source, part) in parts {
         let times: Vec<i64> = part.stays.iter().map(|s| s.start).chain(part.met.iter().map(|m| m.start)).chain(part.watched.iter().map(|w| w.at)).collect();
         if let (Some(first), Some(last)) = (times.iter().min(), times.iter().max()) {
-            h.coverage.push(Coverage { source, first: *first, last: *last });
+            // One source in two parts (this app's files and what it recorded into the history) covers both.
+            match h.coverage.iter_mut().find(|c| c.source == source) {
+                Some(c) => (c.first, c.last) = (c.first.min(*first), c.last.max(*last)),
+                None => h.coverage.push(Coverage { source, first: *first, last: *last }),
+            }
         }
         stays.extend(part.stays.into_iter().map(|s| (s.sources.first().copied().unwrap_or(source), s)));
         met.extend(part.met.into_iter().map(|m| (m.source, m)));
@@ -770,6 +774,14 @@ pub fn read_local(account: Option<&str>, since: i64) -> Vec<(Source, Part)> {
             } else if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
                 out.push((Source::VrcNext, vrcnext(&db, since)));
             }
+        }
+    }
+    // What N4N0 recorded by itself (its logs' stays with their instance and length, the people met, the videos, the
+    // avatars worn with how long: batch 1214 step 3), beside this app's own files.
+    if let Some(conn) = store.as_ref() {
+        let own = crate::history_import::part(conn, Stored::N4n0, since);
+        if !(own.stays.is_empty() && own.met.is_empty() && own.watched.is_empty() && own.worn.is_empty()) {
+            out.push((Source::App, own));
         }
     }
     out

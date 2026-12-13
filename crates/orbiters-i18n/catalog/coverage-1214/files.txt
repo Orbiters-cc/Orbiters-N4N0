@@ -1,0 +1,9 @@
+# Files with only wrapped text that no area listed (batch 1214 review: the coverage test counted unwrapped text only).
+crates/orbiters-desktop/src/overlay/orbit/panels/free_space_sheet.rs
+crates/orbiters-desktop/src/pages/groups/events.rs
+crates/orbiters-desktop/src/parts/public_avatars.rs
+crates/orbiters-desktop/src/parts/vrchat_cache.rs
+crates/orbiters-desktop/src/parts/vrchat_service.rs
+crates/orbiters-desktop/src/shared_marks.rs
+crates/orbiters-desktop/src/states_view.rs
+crates/orbiters-update/src/channels.rs

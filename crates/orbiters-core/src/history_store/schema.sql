@@ -63,7 +63,3 @@ CREATE TABLE IF NOT EXISTS avatars (
     id TEXT NOT NULL, source INTEGER NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (id, source, kind)
 ) WITHOUT ROWID;
-CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5 (
-    kind UNINDEXED, ref UNINDEXED, at UNINDEXED, title, body,
-    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
-);

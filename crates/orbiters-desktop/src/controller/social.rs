@@ -333,20 +333,70 @@ const MIRROR_EVERY: Duration = Duration::from_secs(3600);
 /// The first pass waits this long after the app starts, unless a heatmap needs it.
 const MIRROR_FIRST_AFTER: Duration = Duration::from_secs(45);
 
+/// VRChat's logs are read on this often (N4N0's own recording, [`orbiters_core::history_live`]): what a log says is in the
+/// history a minute later at most, read from where it was (a few kilobytes a minute).
+const LOGS_EVERY: Duration = Duration::from_secs(60);
+/// The first read of the logs waits this long after the app starts (it takes in the logs of the times N4N0 was not running).
+const LOGS_FIRST_AFTER: Duration = Duration::from_secs(20);
+
+/// The own avatar changes (OSC `/avatar/change`) not kept yet, each with the log VRChat was writing then (Astra W2: given
+/// to that log's account at the next read of the logs, never to the account on show then).
+static WORN: std::sync::Mutex<Vec<orbiters_core::history_live::Worn>> = std::sync::Mutex::new(Vec::new());
+
+/// The own avatar changed to `id` at `at` (Unix seconds) while VRChat wrote the log `log` (its file name): kept in that log's
+/// account's history with how long it was worn, at the next read of the logs.
+pub(crate) fn worn_now(id: &str, at: i64, log: Option<&std::path::Path>) {
+    let Some(log) = log.and_then(|l| l.file_name()).map(|n| n.to_string_lossy().into_owned()) else { return };
+    let mut worn = WORN.locked();
+    if worn.len() < 1000 {
+        worn.push(orbiters_core::history_live::Worn { log, avatar: id.to_string(), at });
+    }
+}
+
+enum MirrorAsk {
+    /// The account's pass: at once, or on its schedule.
+    Pass(String, bool),
+    /// Friends' places N4N0 saw for the account (the new ones).
+    Places(String, Vec<(String, social::Visit)>),
+}
+
+/// The account's history held open by the mirror's thread.
+type Held = Option<(String, orbiters_core::history_store::Store)>;
+
+fn hold_history<'a>(held: &'a mut Held, account: &str) -> Option<&'a mut orbiters_core::history_store::Store> {
+    if held.as_ref().is_none_or(|(h, _)| h != account) {
+        *held = orbiters_core::history_store::open_account(account).ok().map(|c| (account.to_string(), c));
+    }
+    held.as_mut().map(|(_, c)| c)
+}
+
+fn keep_places(held: &mut Held, account: &str, visits: &[(String, social::Visit)]) {
+    if let Some(conn) = hold_history(held, account) {
+        if let Err(e) = orbiters_core::history_live::put_places(conn, visits) {
+            orbiters_core::log_warn!("history: friends' places not kept: {e}"); // i18n: not shown (the log)
+        }
+    }
+}
+
 struct HistoryMirror {
-    tx: std::sync::mpsc::Sender<(String, bool)>,
+    tx: std::sync::mpsc::Sender<MirrorAsk>,
 }
 
 impl HistoryMirror {
     fn start() -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<(String, bool)>();
+        let (tx, rx) = std::sync::mpsc::channel::<MirrorAsk>();
         let _ = std::thread::Builder::new().name("history-mirror".into()).spawn(move || {
             lower_priority();
             let mut account: Option<String> = None;
             let mut due = Instant::now() + MIRROR_FIRST_AFTER;
+            let mut logs_due = Instant::now() + LOGS_FIRST_AFTER;
+            let mut held: Held = None;
+            // Avatar changes of logs that named no account yet, kept for a later read.
+            let mut waiting: Vec<orbiters_core::history_live::Worn> = Vec::new();
+            let stop = std::sync::atomic::AtomicBool::new(false);
             loop {
-                match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                    Ok((a, now_please)) => {
+                match rx.recv_timeout(due.min(logs_due).saturating_duration_since(Instant::now())) {
+                    Ok(MirrorAsk::Pass(a, now_please)) => {
                         let changed = account.as_deref() != Some(a.as_str());
                         account = Some(a);
                         if now_please {
@@ -354,21 +404,49 @@ impl HistoryMirror {
                         } else if changed {
                             due = due.min(Instant::now() + MIRROR_FIRST_AFTER);
                         }
-                        if due > Instant::now() {
-                            continue;
-                        }
                     }
+                    Ok(MirrorAsk::Places(a, visits)) => keep_places(&mut held, &a, &visits),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                 }
+                if due.min(logs_due) > Instant::now() {
+                    continue;
+                }
+                let Some(a) = account.clone() else {
+                    due = Instant::now() + MIRROR_EVERY;
+                    logs_due = Instant::now() + LOGS_EVERY;
+                    continue;
+                };
+                if Instant::now() >= logs_due {
+                    logs_due = Instant::now() + LOGS_EVERY;
+                    waiting.append(&mut WORN.locked());
+                    if let (Some(conn), Some(dir)) = (hold_history(&mut held, &a), orbiters_core::paths::vrchat_log_dir()) {
+                        let f = orbiters_core::history_live::follow_logs(conn, &a, &dir, now(), &mut waiting, &stop);
+                        if f.rows > 0 {
+                            orbiters_core::log_info!(
+                                "history: VRChat's logs read on: {logs} logs, {kb} KB, {rows} rows, {ms} ms", // i18n: not shown (the log)
+                                logs = f.logs,
+                                kb = f.bytes / 1024,
+                                rows = f.rows,
+                                ms = f.millis,
+                            );
+                        }
+                    }
+                }
+                if Instant::now() < due {
+                    continue;
+                }
                 // Asks that came meanwhile are covered by this pass.
-                while let Ok((a, _)) = rx.try_recv() {
-                    account = Some(a);
+                while let Ok(ask) = rx.try_recv() {
+                    match ask {
+                        MirrorAsk::Pass(b, _) => account = Some(b),
+                        MirrorAsk::Places(b, visits) => keep_places(&mut held, &b, &visits),
+                    }
                 }
                 due = Instant::now() + MIRROR_EVERY;
                 let Some(a) = account.clone() else { continue };
-                let Ok(mut conn) = orbiters_core::history_store::open_account(&a) else { continue };
-                for r in orbiters_core::history_store::mirror_account(&mut conn, &a, now()) {
+                let Some(conn) = hold_history(&mut held, &a) else { continue };
+                for r in orbiters_core::history_store::mirror_account(conn, &a, now()) {
                     orbiters_core::log_info!(
                         "history: {src} pass {what}: {rows} rows written, {people} people, {ms} ms{copied}", // i18n: not shown (the log)
                         src = r.source.key(),
@@ -502,11 +580,19 @@ fn status_of(log: &Log, history: Option<History>) -> Status {
 /// Looks at a published state: what came in, where friends are, who is in the room, an alert that fired. Returns whether
 /// the conversations changed (the places alone do not show until a history is asked).
 pub fn observe(log: &mut Log, s: &Snapshot, alert_seen: &mut Option<u64>, now: i64) -> (bool, bool) {
-    observe_with(log, s, alert_seen, now, &mut Vec::new())
+    observe_with(log, s, alert_seen, now, &mut Vec::new(), &mut Vec::new())
 }
 
 /// [`observe`], noting in `arrived` what came in new that has a sound (round 8: `notify_sounds`), with whom and when.
-pub fn observe_with(log: &mut Log, s: &Snapshot, alert_seen: &mut Option<u64>, now: i64, arrived: &mut Vec<(String, super::notify_sounds::Cue, i64)>) -> (bool, bool) {
+/// `fresh` gets the places seen for the first time (kept in full in the account's history too, batch 1214 step 3).
+pub fn observe_with(
+    log: &mut Log,
+    s: &Snapshot,
+    alert_seen: &mut Option<u64>,
+    now: i64,
+    arrived: &mut Vec<(String, super::notify_sounds::Cue, i64)>,
+    fresh: &mut Vec<(String, social::Visit)>,
+) -> (bool, bool) {
     let mut entries = false;
     let mut places = false;
     for (person, entry) in social::received(&s.launcher) {
@@ -518,7 +604,10 @@ pub fn observe_with(log: &mut Log, s: &Snapshot, alert_seen: &mut Option<u64>, n
         entries |= added;
     }
     for (person, visit) in social::places(&s.launcher, now) {
-        places |= log.saw(&person, visit);
+        if log.saw(&person, visit.clone()) {
+            places = true;
+            fresh.push((person, visit));
+        }
     }
     let w = &s.vrchat.world;
     if s.vrchat.running && w.in_world && w.arrived {
@@ -528,7 +617,10 @@ pub fn observe_with(log: &mut Log, s: &Snapshot, alert_seen: &mut Option<u64>, n
             // What a world's player plays now, seen with everyone in the room.
             let playing = w.last_video.as_ref().map(|v| SeenVideo { at: v.at.map_or(now, |t| t as i64), url: v.url.clone(), world: name.clone(), exact: true });
             for (person, shown, visit) in social::met(&w.players, world, &name, instance, Some(&account), now) {
-                places |= log.saw(&person, visit);
+                if log.saw(&person, visit.clone()) {
+                    places = true;
+                    fresh.push((person.clone(), visit));
+                }
                 if let Some(video) = &playing {
                     places |= log.watched(&person, video.clone());
                 }
@@ -576,7 +668,12 @@ impl Controller {
             }
             let Runtime { log, alert, .. } = &mut *rt;
             let Some(log) = log.as_mut() else { return };
-            let (entries, places) = observe_with(log, published, alert, now(), &mut arrived);
+            let mut fresh = Vec::new();
+            let (entries, places) = observe_with(log, published, alert, now(), &mut arrived, &mut fresh);
+            if !fresh.is_empty() && !cfg!(test) {
+                let mirror = rt.history_mirror.get_or_insert_with(HistoryMirror::start);
+                let _ = mirror.tx.send(MirrorAsk::Places(account.clone(), fresh));
+            }
             rt.places_dirty |= places;
             let due = rt.written.is_none_or(|t| t.elapsed() >= PLACES_EVERY);
             let write = entries || (rt.places_dirty && due);
@@ -905,7 +1002,7 @@ impl Controller {
         }
         rt.mirror_asked = Some(account.to_string());
         let mirror = rt.history_mirror.get_or_insert_with(HistoryMirror::start);
-        let _ = mirror.tx.send((account.to_string(), now));
+        let _ = mirror.tx.send(MirrorAsk::Pass(account.to_string(), now));
     }
 
     /// Reads `account`'s history ahead again after much was written to it (an import): the next heatmap does not pay for it.

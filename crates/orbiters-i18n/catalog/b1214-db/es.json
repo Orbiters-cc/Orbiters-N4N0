@@ -16,5 +16,11 @@
   "Import database": "Importar base de datos",
   "Importing… {percent}% · {done} of {total} records": "Importando… {percent} % · {done} de {total} registros",
   "{what} and {visits}, {span}": "{what} y {visits}, {span}",
-  "{what} and {visits}": "{what} y {visits}"
+  "{what} and {visits}": "{what} y {visits}",
+  "No friend's past presence is kept on this computer yet, so there is nothing to go on.": "Todavía no se guarda en este ordenador la presencia pasada de tus amigos, así que no hay en qué basarse.",
+  "None of your friends who are offline usually comes online around this time.": "Ninguno de tus amigos desconectados suele conectarse a esta hora.",
+  "{name}: {hour} % within the hour, {three} % within 3 hours (a guess: little seen of them)": "{name}: {hour} % en la próxima hora, {three} % en 3 horas (una suposición: poco visto)",
+  "{name}: {hour} % within the hour, {three} % within 3 hours": "{name}: {hour} % en la próxima hora, {three} % en 3 horas",
+  "Most likely to come online soon, from their past habits: {people}.": "Los más probables de conectarse pronto, según sus costumbres: {people}.",
+  "A chance, never a promise.": "Una probabilidad, nunca una promesa."
 }

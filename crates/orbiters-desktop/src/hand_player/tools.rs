@@ -102,13 +102,42 @@ pub fn ensure(stop: &AtomicBool) -> Result<Installed, String> {
         if !installed_folder(&root.join("quickjs"), &pins.quickjs) {
             install(&agent, &root.join("quickjs"), &pins.quickjs, Kind::Exe("qjs.exe"), stop, &mut |n| set_read(done + n, total))?;
         }
-        installed_in(&root, &pins).ok_or_else(|| "the programs are not where they were put".to_string()) // i18n: not shown (log detail)
+        let done = installed_in(&root, &pins).ok_or_else(|| "the programs are not where they were put".to_string())?; // i18n: not shown (log detail)
+        warm_up(&done.yt_dlp);
+        Ok(done)
     })();
     *readying_state().locked() = match &result {
         Ok(_) => Readying::Idle,
         Err(e) => Readying::Failed(e.clone()),
     };
     result
+}
+
+/// yt-dlp's first start unpacks and is scanned by the antivirus file by file: some 25 s (seen in the release build's window
+/// test, batch 1214), later ones 2-3 s. Started once here, while the player still says it is getting ready, so that the first
+/// video's "Finding the video" takes as long as later ones.
+fn warm_up(yt_dlp: &Path) {
+    let mut command = std::process::Command::new(yt_dlp);
+    command.arg("--version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let started = std::time::Instant::now();
+    if let Ok(mut child) = command.spawn() {
+        // At most a minute: past it, the first resolve simply waits for the rest.
+        while started.elapsed() < Duration::from_secs(60) {
+            if !matches!(child.try_wait(), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        eprintln!("[hand player] yt-dlp's first start took {} ms", started.elapsed().as_millis()); // i18n: not shown (log)
+    }
 }
 
 fn set_read(read: u64, total: u64) {

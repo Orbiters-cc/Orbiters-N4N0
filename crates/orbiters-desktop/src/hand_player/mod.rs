@@ -218,13 +218,24 @@ impl Session {
             return Phase::Playing;
         }
         match tools::readying() {
-            tools::Readying::Downloading { read, total } if tools::installed().is_none() => Phase::Readying { read, total },
+            // Its download, then yt-dlp's first start (`tools::warm_up`).
+            tools::Readying::Downloading { read, total } => Phase::Readying { read, total },
             _ => Phase::Finding,
         }
     }
 
     pub fn state(&self) -> StreamState {
         let mut state = self.stream.as_ref().map(StreamPlayer::state).unwrap_or_default();
+        // Media Foundation gives no length for YouTube's HLS playlists (no end tag read yet, or none): what yt-dlp found
+        // stands in, so that the timeline and the seeks work (seen in the release build's window test, batch 1214).
+        if let Some(found) = self.found.as_ref().filter(|f| !f.live) {
+            if !(state.duration_s.is_finite() && state.duration_s > 0.0) {
+                if let Some(d) = found.duration_s.filter(|d| *d > 0.0) {
+                    state.duration_s = d;
+                    state.live = false;
+                }
+            }
+        }
         if self.stream.is_none() {
             state.position_s = self.last_position;
             state.volume = self.volume;

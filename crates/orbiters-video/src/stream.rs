@@ -411,6 +411,8 @@ mod imp {
         let mut last_pos = -1.0f64;
         let mut last_move = Instant::now();
         let mut was_stalled = false;
+        // An event the wait took off the channel, handled at the next turn.
+        let mut taken: Option<(u32, usize, u32)> = None;
 
         loop {
             // Commands; a closed channel (the player dropped) ends the stream.
@@ -425,8 +427,8 @@ mod imp {
                 }
             }
 
-            // Events.
-            while let Ok((event, param1, param2)) = events.try_recv() {
+            // Events: the one the wait below took first, then the rest.
+            while let Some((event, param1, param2)) = taken.take().or_else(|| events.try_recv().ok()) {
                 changed = true;
                 let event = MF_MEDIA_ENGINE_EVENT(event as i32);
                 match event {
@@ -556,8 +558,10 @@ mod imp {
                     }
                     Err(_) => return Ok(()),
                 },
-                recv(events) -> _ => {
-                    // Re-read at the top: the event is gone from the channel, so mark a change to refresh the state.
+                recv(events) -> event => {
+                    // Handled at the top. Dropped here, a LOADEDMETADATA left the stream never ready: every seek waited for
+                    // it (the window test of batch 1214).
+                    taken = event.ok();
                     changed = true;
                 }
                 default(TICK) => {}
@@ -592,6 +596,7 @@ mod imp {
                     let duration = engine.GetDuration();
                     let to = if duration.is_finite() && duration > 0.0 { to_s.clamp(0.0, (duration - 0.25).max(0.0)) } else { to_s.max(0.0) };
                     if !ready {
+                        eprintln!("[stream] seek to {to:.2} s kept for when the stream is ready"); // i18n: not shown (log detail)
                         *start_at = Some(to);
                     } else {
                         *seeking = true;
@@ -600,7 +605,8 @@ mod imp {
                             Some(ex) => ex.SetCurrentTimeEx(to, mode),
                             None => engine.SetCurrentTime(to),
                         };
-                        if done.is_err() {
+                        if let Err(e) = &done {
+                            eprintln!("[stream] seek to {to:.2} s refused: {e}"); // i18n: not shown (log detail)
                             *seeking = false;
                         }
                     }

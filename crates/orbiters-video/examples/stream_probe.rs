@@ -51,7 +51,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             if pictures == 1 {
-                println!("first picture {}x{} after {} ms (stream {}x{}, live {})", frame.width, frame.height, opened.elapsed().as_millis(), state.native_width, state.native_height, state.live);
+                println!("first picture {}x{} after {} ms (stream {}x{}, live {}, duration {:.1} s, ready {}, sound {})", frame.width, frame.height, opened.elapsed().as_millis(), state.native_width, state.native_height, state.live, state.duration_s, state.ready, state.has_audio);
             }
         }
         if state.playing && !state.buffering && !state.seeking && seek_asked.is_none() {

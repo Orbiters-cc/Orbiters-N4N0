@@ -1,0 +1,676 @@
+//! The hand player's engine: a network stream (YouTube's HLS `.m3u8` or progressive MP4, as the resolver gives it) played
+//! by Windows Media Foundation's media engine (`IMFMediaEngine`) in frame-server mode, the way VRChat's AVPro players open
+//! the same streams.
+//!
+//! - Decoding is the GPU's (DXVA): each new picture is drawn by Media Foundation into a D3D11 texture of ours
+//!   (`TransferVideoFrame`), scaled down there to at most [`StreamOptions::max_width`], and read back once into an RGBA
+//!   picture for whoever shows it ([`StreamPlayer::frame`]).
+//! - The sound is the media engine's own: it plays on Windows' default output, or on the device named by
+//!   [`StreamOptions::audio_endpoint`], at the player's volume. The clock everything is timed by is that sound's.
+//! - Everything runs on one thread of its own; the caller only sends commands and reads a snapshot ([`StreamState`]).
+//!
+//! Elsewhere than Windows it compiles as a stub that refuses to open.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How a stream is opened.
+#[derive(Clone, Debug)]
+pub struct StreamOptions {
+    /// Start playing as soon as it can.
+    pub autoplay: bool,
+    /// Where to start, in seconds (0 = the start; ignored for live streams).
+    pub start_at_s: f64,
+    /// Linear volume, 0..=1.
+    pub volume: f32,
+    /// Widest picture handed out; taller or wider streams are scaled down on the GPU (aspect kept).
+    pub max_width: u32,
+    /// Tallest picture handed out.
+    pub max_height: u32,
+    /// The WASAPI endpoint id of the output to play on (`None`: Windows' default output).
+    pub audio_endpoint: Option<String>,
+    /// The picture size the resolver announced, used until the stream says its own (Media Foundation reports 1920 x 1080
+    /// for every HLS stream until its first picture is decoded).
+    pub announced_size: Option<(u32, u32)>,
+}
+
+impl Default for StreamOptions {
+    fn default() -> Self {
+        Self { autoplay: true, start_at_s: 0.0, volume: 1.0, max_width: 1280, max_height: 720, audio_endpoint: None, announced_size: None }
+    }
+}
+
+/// Why a stream stopped for good.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamError {
+    /// The address could not be read (network, expired address).
+    Network,
+    /// A picture or the sound could not be decoded.
+    Decode,
+    /// The stream's format is not one this computer plays.
+    Unsupported,
+    /// Media Foundation could not start (no GPU device, no media engine).
+    Engine(String),
+    /// Anything else, with Media Foundation's code.
+    Other(String),
+}
+
+/// What the player is doing, read by the page every frame without waiting on the engine.
+#[derive(Clone, Debug, Default)]
+pub struct StreamState {
+    /// Width and height of the pictures handed out.
+    pub width: u32,
+    pub height: u32,
+    /// The stream's own picture size.
+    pub native_width: u32,
+    pub native_height: u32,
+    /// Seconds; `f64::INFINITY` for a live stream, 0 before it is known.
+    pub duration_s: f64,
+    pub position_s: f64,
+    /// The media engine's own state.
+    pub playing: bool,
+    pub paused: bool,
+    /// Waiting for data (after a start or a seek, or when the network is slow).
+    pub buffering: bool,
+    pub seeking: bool,
+    pub ended: bool,
+    /// Metadata arrived: duration and size are known.
+    pub ready: bool,
+    pub has_audio: bool,
+    pub live: bool,
+    pub rate: f64,
+    pub volume: f32,
+    pub error: Option<StreamError>,
+    /// Pictures shown since the start.
+    pub frames: u64,
+    /// When the first picture came, in ms after the open.
+    pub first_frame_ms: Option<u64>,
+}
+
+impl StreamState {
+    /// Whether the stream can be moved in (not live, duration known).
+    pub fn seekable(&self) -> bool {
+        self.ready && !self.live && self.duration_s.is_finite() && self.duration_s > 0.0
+    }
+}
+
+/// One picture, RGBA, top row first.
+pub struct StreamFrame {
+    pub serial: u64,
+    pub width: u32,
+    pub height: u32,
+    /// The stream time it shows, in seconds.
+    pub pts_s: f64,
+    pub rgba: Vec<u8>,
+}
+
+/// What the caller asks of the player.
+#[derive(Clone, Debug)]
+pub enum StreamCommand {
+    Play,
+    Pause,
+    /// Move to this many seconds. `exact` lands on that picture (a sync jump); otherwise the nearest key picture.
+    Seek { to_s: f64, exact: bool },
+    Volume(f32),
+    Muted(bool),
+    /// Playback speed, kept within 0.5..=2 (sync nudges use 0.96..=1.04).
+    Rate(f64),
+}
+
+/// The size pictures are handed out at: the stream's, scaled down to fit `max` with its aspect kept, even numbers.
+pub fn fitted_size(native: (u32, u32), max: (u32, u32)) -> (u32, u32) {
+    let (w, h) = (native.0.max(2) as f64, native.1.max(2) as f64);
+    let scale = (max.0 as f64 / w).min(max.1 as f64 / h).min(1.0);
+    let even = |v: f64| ((v.round() as u32) & !1).max(2);
+    (even(w * scale), even(h * scale))
+}
+
+/// The newest picture, shared with whoever shows it.
+#[derive(Default)]
+struct Mailbox {
+    frame: Mutex<Option<Arc<StreamFrame>>>,
+    serial: AtomicU64,
+}
+
+/// A stream playing on its own thread. Dropping it stops the stream and gives everything back.
+pub struct StreamPlayer {
+    state: Arc<Mutex<StreamState>>,
+    mailbox: Arc<Mailbox>,
+    commands: crossbeam_channel::Sender<StreamCommand>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StreamPlayer {
+    /// Opens `url` and starts the engine's thread. `on_frame` is called (from that thread) when a new picture or a new
+    /// state is there to show: a repaint request.
+    pub fn open(url: String, options: StreamOptions, on_frame: Arc<dyn Fn() + Send + Sync>) -> anyhow::Result<Self> {
+        let state = Arc::new(Mutex::new(StreamState { volume: options.volume, rate: 1.0, ..Default::default() }));
+        let mailbox = Arc::new(Mailbox::default());
+        let (commands, inbox) = crossbeam_channel::unbounded();
+        #[cfg(windows)]
+        let thread = {
+            let (state, mailbox) = (state.clone(), mailbox.clone());
+            Some(
+                std::thread::Builder::new()
+                    .name("hand-player-stream".into())
+                    .spawn(move || imp::run(url, options, inbox, state, mailbox, on_frame))?,
+            )
+        };
+        #[cfg(not(windows))]
+        let thread = {
+            let _ = (url, options, inbox, on_frame);
+            anyhow::bail!("streams play on Windows only"); // i18n: not shown (callers check `SUPPORTED` first)
+            #[allow(unreachable_code)]
+            None
+        };
+        Ok(Self { state, mailbox, commands, thread })
+    }
+
+    pub fn send(&self, command: StreamCommand) {
+        let _ = self.commands.send(command);
+    }
+
+    pub fn state(&self) -> StreamState {
+        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// The newest picture, if newer than `seen` (a serial the caller keeps).
+    pub fn frame_after(&self, seen: u64) -> Option<Arc<StreamFrame>> {
+        if self.mailbox.serial.load(Ordering::Acquire) <= seen {
+            return None;
+        }
+        self.mailbox.frame.lock().ok()?.clone()
+    }
+}
+
+impl Drop for StreamPlayer {
+    fn drop(&mut self) {
+        // The thread sees the channel close and shuts the engine down.
+        let (dead, _) = crossbeam_channel::bounded(0);
+        self.commands = dead;
+        if let Some(thread) = self.thread.take() {
+            // Shutting the media engine down waits on its network reads: never hold the caller (a page) for it.
+            let _ = std::thread::Builder::new().name("hand-player-join".into()).spawn(move || {
+                let _ = thread.join();
+            });
+        }
+    }
+}
+
+/// Whether this computer can play streams here.
+pub const SUPPORTED: bool = cfg!(windows);
+
+/// How often the engine's thread looks for a new picture when nothing else wakes it.
+const TICK: Duration = Duration::from_millis(4);
+/// A clock that has not moved for this long while playing is waiting for data.
+#[cfg(windows)]
+const STALLED_AFTER: Duration = Duration::from_millis(300);
+
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use crate::encoder::create_video_device;
+    use std::time::Instant;
+    use windows::core::{implement, Interface, BSTR, HSTRING};
+    use windows::Win32::Foundation::{RECT, S_OK};
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+    use windows::Win32::Media::MediaFoundation::*;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+
+    /// The media engine's events, passed to the thread that owns it.
+    #[implement(IMFMediaEngineNotify)]
+    struct Notify(crossbeam_channel::Sender<(u32, usize, u32)>, Arc<dyn Fn() + Send + Sync>);
+
+    impl IMFMediaEngineNotify_Impl for Notify_Impl {
+        fn EventNotify(&self, event: u32, param1: usize, param2: u32) -> windows::core::Result<()> {
+            let _ = self.0.send((event, param1, param2));
+            (self.1)();
+            Ok(())
+        }
+    }
+
+    /// `OnVideoStreamTick` says S_FALSE when there is no new picture; the `windows` wrapper turns that into `Ok` too, and
+    /// copying on every call drew the same picture hundreds of times a second (notes-player-tech A.3, trap 1).
+    fn new_picture(engine: &IMFMediaEngine) -> Option<i64> {
+        let mut pts = 0i64;
+        let hr = unsafe { (Interface::vtable(engine).OnVideoStreamTick)(engine.as_raw(), &mut pts) };
+        (hr == S_OK).then_some(pts)
+    }
+
+    struct Com;
+    impl Com {
+        fn init() -> anyhow::Result<Self> {
+            unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+                if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
+                    CoUninitialize();
+                    return Err(e.into());
+                }
+            }
+            Ok(Self)
+        }
+    }
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = MFShutdown();
+                CoUninitialize();
+            }
+        }
+    }
+
+    /// The texture Media Foundation draws into, and the CPU copies read back from it (three, so a read never waits for
+    /// the GPU to finish the copy just asked for).
+    struct Target {
+        width: u32,
+        height: u32,
+        texture: ID3D11Texture2D,
+        staging: [ID3D11Texture2D; 3],
+        next: usize,
+        /// The staging copy written last, and the picture time it holds.
+        pending: Option<(usize, f64)>,
+    }
+
+    impl Target {
+        fn new(device: &ID3D11Device, width: u32, height: u32) -> anyhow::Result<Self> {
+            let mut desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let make = |desc: &D3D11_TEXTURE2D_DESC| -> anyhow::Result<ID3D11Texture2D> {
+                let mut texture = None;
+                unsafe { device.CreateTexture2D(desc, None, Some(&mut texture))? };
+                texture.ok_or_else(|| anyhow::anyhow!("no texture")) // i18n: not shown
+            };
+            let texture = make(&desc)?;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let staging = [make(&desc)?, make(&desc)?, make(&desc)?];
+            Ok(Self { width, height, texture, staging, next: 0, pending: None })
+        }
+    }
+
+    pub(super) fn run(
+        url: String,
+        options: StreamOptions,
+        inbox: crossbeam_channel::Receiver<StreamCommand>,
+        state: Arc<Mutex<StreamState>>,
+        mailbox: Arc<Mailbox>,
+        on_frame: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        let fail = |e: StreamError| {
+            if let Ok(mut s) = state.lock() {
+                s.error = Some(e);
+                s.playing = false;
+                s.buffering = false;
+            }
+            on_frame();
+        };
+        let _com = match Com::init() {
+            Ok(com) => com,
+            Err(e) => return fail(StreamError::Engine(format!("Media Foundation: {e}"))), // i18n: not shown (log detail)
+        };
+        match play(&url, &options, &inbox, &state, &mailbox, &on_frame) {
+            Ok(()) => {}
+            Err(e) => fail(StreamError::Engine(format!("{e:#}"))),
+        }
+    }
+
+    fn play(
+        url: &str,
+        options: &StreamOptions,
+        inbox: &crossbeam_channel::Receiver<StreamCommand>,
+        state: &Mutex<StreamState>,
+        mailbox: &Mailbox,
+        on_frame: &Arc<dyn Fn() + Send + Sync>,
+    ) -> anyhow::Result<()> {
+        let opened = Instant::now();
+        let (device, context) = create_video_device()?;
+        let mut token = 0u32;
+        let mut manager = None;
+        unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager)? };
+        let manager = manager.ok_or_else(|| anyhow::anyhow!("no DXGI device manager"))?; // i18n: not shown
+        unsafe { manager.ResetDevice(&device, token)? };
+
+        let (events_tx, events) = crossbeam_channel::unbounded();
+        let notify: IMFMediaEngineNotify = Notify(events_tx, on_frame.clone()).into();
+        let engine: IMFMediaEngine = unsafe {
+            let factory: IMFMediaEngineClassFactory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
+            let mut attributes = None;
+            MFCreateAttributes(&mut attributes, 3)?;
+            let attributes = attributes.ok_or_else(|| anyhow::anyhow!("no attributes"))?; // i18n: not shown
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &manager)?;
+            attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32)?;
+            factory.CreateInstance(0, &attributes)?
+        };
+        // Everything after this point must end with the engine shut down, or its threads and the network reads stay.
+        let result = drive(&engine, &device, &context, url, options, inbox, &events, state, mailbox, on_frame, opened);
+        unsafe {
+            let _ = engine.Shutdown();
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn drive(
+        engine: &IMFMediaEngine,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        url: &str,
+        options: &StreamOptions,
+        inbox: &crossbeam_channel::Receiver<StreamCommand>,
+        events: &crossbeam_channel::Receiver<(u32, usize, u32)>,
+        state: &Mutex<StreamState>,
+        mailbox: &Mailbox,
+        on_frame: &Arc<dyn Fn() + Send + Sync>,
+        opened: Instant,
+    ) -> anyhow::Result<()> {
+        let ex: Option<IMFMediaEngineEx> = engine.cast().ok();
+        if let (Some(id), Ok(endpoint)) = (options.audio_endpoint.as_deref(), engine.cast::<IMFMediaEngineAudioEndpointId>()) {
+            if let Err(e) = unsafe { endpoint.SetAudioEndpointId(&HSTRING::from(id)) } {
+                eprintln!("[hand player] the sound stays on Windows' default output: {e}"); // i18n: not shown (log)
+            }
+        }
+        let mut volume = options.volume.clamp(0.0, 1.0);
+        let mut muted = false;
+        unsafe {
+            engine.SetVolume(volume as f64)?;
+            engine.SetAutoPlay(options.autoplay)?;
+            engine.SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC)?;
+            engine.SetSource(&BSTR::from(url))?;
+            if options.autoplay {
+                engine.Play()?;
+            }
+        }
+        let mut target: Option<Target> = None;
+        let mut size = options.announced_size.unwrap_or((1280, 720));
+        let mut size_said = options.announced_size.is_some();
+        let mut start_at = (options.start_at_s > 0.05).then_some(options.start_at_s);
+        let mut serial = 0u64;
+        let mut seeking = false;
+        let mut buffering = true;
+        let mut ready = false;
+        let mut error: Option<StreamError> = None;
+        let mut frames = 0u64;
+        let mut first_frame_ms = None;
+        let mut changed = true;
+        // The clock moving is what says it plays: Media Foundation's buffering events are not always paired (a
+        // BUFFERINGSTARTED for HLS read-ahead with no BUFFERINGENDED was seen while it played on).
+        let mut last_pos = -1.0f64;
+        let mut last_move = Instant::now();
+        let mut was_stalled = false;
+        // An event the wait took off the channel, handled at the next turn.
+        let mut taken: Option<(u32, usize, u32)> = None;
+
+        loop {
+            // Commands; a closed channel (the player dropped) ends the stream.
+            loop {
+                match inbox.try_recv() {
+                    Ok(command) => {
+                        changed = true;
+                        apply(command, engine, &ex, &mut volume, &mut muted, &mut seeking, &mut start_at, ready);
+                    }
+                    Err(crossbeam_channel::TryRecvError::Empty) => break,
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => return Ok(()),
+                }
+            }
+
+            // Events: the one the wait below took first, then the rest.
+            while let Some((event, param1, param2)) = taken.take().or_else(|| events.try_recv().ok()) {
+                changed = true;
+                let event = MF_MEDIA_ENGINE_EVENT(event as i32);
+                match event {
+                    MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA => {
+                        ready = true;
+                        if !size_said {
+                            size = native_size(engine).unwrap_or(size);
+                        }
+                        if let Some(at) = start_at.take() {
+                            if unsafe { engine.GetDuration() }.is_finite() {
+                                seeking = true;
+                                let _ = match &ex {
+                                    Some(ex) => unsafe { ex.SetCurrentTimeEx(at, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL) },
+                                    None => unsafe { engine.SetCurrentTime(at) },
+                                };
+                            }
+                        }
+                    }
+                    MF_MEDIA_ENGINE_EVENT_FORMATCHANGE => {
+                        // HLS says 1920 x 1080 until its first picture: the real size comes with this (trap 2).
+                        if let Some(native) = native_size(engine) {
+                            size = native;
+                            size_said = true;
+                        }
+                    }
+                    MF_MEDIA_ENGINE_EVENT_WAITING | MF_MEDIA_ENGINE_EVENT_BUFFERINGSTARTED | MF_MEDIA_ENGINE_EVENT_STALLED => buffering = true,
+                    MF_MEDIA_ENGINE_EVENT_PLAYING | MF_MEDIA_ENGINE_EVENT_BUFFERINGENDED | MF_MEDIA_ENGINE_EVENT_CANPLAY => buffering = false,
+                    MF_MEDIA_ENGINE_EVENT_SEEKED => seeking = false,
+                    MF_MEDIA_ENGINE_EVENT_ERROR => {
+                        let code = param1 as u32;
+                        error = Some(match code {
+                            2 => StreamError::Network,
+                            3 => StreamError::Decode,
+                            4 => StreamError::Unsupported,
+                            _ => StreamError::Other(format!("media engine error {code}, 0x{param2:08x}")), // i18n: not shown (log detail)
+                        });
+                    }
+                    _ => {}
+                }
+            }
+
+            // A new picture.
+            if error.is_none() {
+                if let Some(pts) = new_picture(engine) {
+                    let want = fitted_size(size, (options.max_width, options.max_height));
+                    if target.as_ref().is_none_or(|t| (t.width, t.height) != want) {
+                        target = Some(Target::new(device, want.0, want.1)?);
+                    }
+                    let t = target.as_mut().expect("made above");
+                    let rect = RECT { left: 0, top: 0, right: t.width as i32, bottom: t.height as i32 };
+                    if unsafe { engine.TransferVideoFrame(&t.texture, None, &rect, None) }.is_ok() {
+                        let slot = t.next;
+                        t.next = (t.next + 1) % t.staging.len();
+                        unsafe { context.CopyResource(&t.staging[slot], &t.texture) };
+                        // Read the copy asked for last time: the GPU has had a picture's time to make it.
+                        if let Some((previous, pts_s)) = t.pending.replace((slot, pts as f64 / 1e7)) {
+                            if let Some(rgba) = read_back(context, &t.staging[previous], t.width, t.height) {
+                                serial += 1;
+                                frames += 1;
+                                if first_frame_ms.is_none() {
+                                    first_frame_ms = Some(opened.elapsed().as_millis() as u64);
+                                }
+                                *mailbox.frame.lock().expect("frame lock") = Some(Arc::new(StreamFrame { serial, width: t.width, height: t.height, pts_s, rgba }));
+                                mailbox.serial.store(serial, Ordering::Release);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let (position, running) = unsafe { (engine.GetCurrentTime(), !engine.IsPaused().as_bool() && !engine.IsEnded().as_bool()) };
+            if (position - last_pos).abs() > 1e-4 || !running {
+                last_pos = position;
+                last_move = Instant::now();
+            }
+            let stalled = running && error.is_none() && last_move.elapsed() > STALLED_AFTER;
+            if stalled != was_stalled {
+                was_stalled = stalled;
+                changed = true;
+            }
+            if changed {
+                changed = false;
+                let (duration, position, paused, ended, rate, has_audio) = unsafe {
+                    (engine.GetDuration(), engine.GetCurrentTime(), engine.IsPaused().as_bool(), engine.IsEnded().as_bool(), engine.GetPlaybackRate(), engine.HasAudio().as_bool())
+                };
+                let (w, h) = target.as_ref().map_or(fitted_size(size, (options.max_width, options.max_height)), |t| (t.width, t.height));
+                if let Ok(mut s) = state.lock() {
+                    s.width = w;
+                    s.height = h;
+                    (s.native_width, s.native_height) = size;
+                    s.duration_s = if duration.is_nan() { 0.0 } else { duration };
+                    s.live = duration.is_infinite();
+                    s.position_s = position;
+                    s.paused = paused;
+                    s.playing = !paused && !ended && error.is_none();
+                    s.ended = ended;
+                    s.buffering = (stalled || (buffering && frames == 0)) && !paused && error.is_none();
+                    s.seeking = seeking;
+                    s.ready = ready;
+                    s.rate = rate;
+                    s.has_audio = has_audio;
+                    s.volume = volume;
+                    s.error = error.clone();
+                    s.frames = frames;
+                    s.first_frame_ms = first_frame_ms;
+                }
+                on_frame();
+            } else if let Ok(mut s) = state.lock() {
+                // Position moves every tick; the rest only on events.
+                s.position_s = position;
+            }
+
+            if error.is_some() {
+                // Keep the state readable and wait to be dropped.
+                match inbox.recv() {
+                    Ok(_) => continue,
+                    Err(_) => return Ok(()),
+                }
+            }
+            // Wakes at once for a command; otherwise looks for the next picture after a short wait.
+            crossbeam_channel::select! {
+                recv(inbox) -> command => match command {
+                    Ok(command) => {
+                        apply(command, engine, &ex, &mut volume, &mut muted, &mut seeking, &mut start_at, ready);
+                        changed = true;
+                    }
+                    Err(_) => return Ok(()),
+                },
+                recv(events) -> event => {
+                    // Handled at the top. Dropped here, a LOADEDMETADATA left the stream never ready: every seek waited for
+                    // it (the window test of batch 1214).
+                    taken = event.ok();
+                    changed = true;
+                }
+                default(TICK) => {}
+            }
+        }
+    }
+
+    /// Does what the caller asked.
+    #[allow(clippy::too_many_arguments)]
+    fn apply(
+        command: StreamCommand,
+        engine: &IMFMediaEngine,
+        ex: &Option<IMFMediaEngineEx>,
+        volume: &mut f32,
+        muted: &mut bool,
+        seeking: &mut bool,
+        start_at: &mut Option<f64>,
+        ready: bool,
+    ) {
+        unsafe {
+            match command {
+                StreamCommand::Play => {
+                    if engine.IsEnded().as_bool() {
+                        let _ = engine.SetCurrentTime(0.0);
+                    }
+                    let _ = engine.Play();
+                }
+                StreamCommand::Pause => {
+                    let _ = engine.Pause();
+                }
+                StreamCommand::Seek { to_s, exact } => {
+                    let duration = engine.GetDuration();
+                    let to = if duration.is_finite() && duration > 0.0 { to_s.clamp(0.0, (duration - 0.25).max(0.0)) } else { to_s.max(0.0) };
+                    if !ready {
+                        eprintln!("[stream] seek to {to:.2} s kept for when the stream is ready"); // i18n: not shown (log detail)
+                        *start_at = Some(to);
+                    } else {
+                        *seeking = true;
+                        let mode = if exact { MF_MEDIA_ENGINE_SEEK_MODE_NORMAL } else { MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE };
+                        let done = match ex {
+                            Some(ex) => ex.SetCurrentTimeEx(to, mode),
+                            None => engine.SetCurrentTime(to),
+                        };
+                        if let Err(e) = &done {
+                            eprintln!("[stream] seek to {to:.2} s refused: {e}"); // i18n: not shown (log detail)
+                            *seeking = false;
+                        }
+                    }
+                }
+                StreamCommand::Volume(v) => {
+                    *volume = v.clamp(0.0, 1.0);
+                    let _ = engine.SetVolume(if *muted { 0.0 } else { *volume as f64 });
+                }
+                StreamCommand::Muted(m) => {
+                    *muted = m;
+                    let _ = engine.SetVolume(if *muted { 0.0 } else { *volume as f64 });
+                }
+                StreamCommand::Rate(r) => {
+                    let _ = engine.SetPlaybackRate(r.clamp(0.5, 2.0));
+                }
+            }
+        }
+    }
+
+    fn native_size(engine: &IMFMediaEngine) -> Option<(u32, u32)> {
+        let (mut w, mut h) = (0u32, 0u32);
+        unsafe { engine.GetNativeVideoSize(Some(&mut w), Some(&mut h)).ok()? };
+        (w >= 16 && h >= 16).then_some((w, h))
+    }
+
+    fn read_back(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, width: u32, height: u32) -> Option<Vec<u8>> {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe { context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()? };
+        let row = width as usize * 4;
+        let mut rgba = vec![0u8; row * height as usize];
+        let pitch = mapped.RowPitch as usize;
+        for y in 0..height as usize {
+            let from = unsafe { std::slice::from_raw_parts((mapped.pData as *const u8).add(y * pitch), row) };
+            rgba[y * row..(y + 1) * row].copy_from_slice(from);
+        }
+        unsafe { context.Unmap(staging, 0) };
+        // The engine leaves alpha as it found it in some drivers: a picture is opaque.
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        Some(rgba)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_are_scaled_down_to_fit_with_their_aspect_and_never_up() {
+        assert_eq!(fitted_size((1920, 1080), (1280, 720)), (1280, 720));
+        assert_eq!(fitted_size((1280, 546), (1280, 720)), (1280, 546));
+        assert_eq!(fitted_size((640, 360), (1280, 720)), (640, 360));
+        assert_eq!(fitted_size((1080, 1920), (1280, 720)), (404, 720));
+        assert_eq!(fitted_size((1920, 818), (1280, 720)), (1280, 544));
+    }
+
+    #[test]
+    fn a_live_stream_is_not_seekable_and_neither_is_one_not_ready() {
+        let live = StreamState { ready: true, live: true, duration_s: f64::INFINITY, ..Default::default() };
+        assert!(!live.seekable());
+        let early = StreamState { ready: false, duration_s: 600.0, ..Default::default() };
+        assert!(!early.seekable());
+        let vod = StreamState { ready: true, duration_s: 600.0, ..Default::default() };
+        assert!(vod.seekable());
+    }
+}

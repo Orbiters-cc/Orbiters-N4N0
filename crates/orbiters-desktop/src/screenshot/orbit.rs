@@ -854,7 +854,15 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     .iter()
     .map(|(title, channel, duration)| panels::VideoTile { id: String::new(), title: title.to_string(), channel: channel.to_string(), duration: Some(duration.to_string()), picture: None })
     .collect();
-    qm_scene("orbit-sheet-results", out, hd, &Facts { sheet: Some(Sheet::Results), sheet_title: "YouTube".into(), videos, videos_for: "rain sounds".into(), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Results))?;
+    qm_scene("orbit-sheet-results", out, hd, &Facts { sheet: Some(Sheet::Results), sheet_title: "YouTube".into(), videos: videos.clone(), videos_for: "rain sounds".into(), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Results))?;
+    // Batch 1214: Play on hand player on every result, pointed (its caption), and greyed on an avatar known without N4N0 (Drop hidden).
+    let results = Facts { sheet: Some(Sheet::Results), sheet_title: "YouTube".into(), videos: videos.clone(), videos_for: "rain sounds".into(), beside_wing: true, ..idle.clone() };
+    let play_items = panels::sheet_items(Sheet::Results, &results);
+    let play_at = play_items.iter().position(|i| i.action == panels::Action::VideoPlay(0));
+    qm_scene("orbit-sheet-results-play-pointed", out, hd, &Facts { pointed: Some(panels::Action::VideoPlay(0)), ..results.clone() }, play_at, Some(Sheet::Results))?;
+    let bare = Facts { player_why: crate::hand_player::PlayerWhy::NoN4n0, drop_why: panels::DropWhy::NoN4n0, pointed: Some(panels::Action::VideoPlay(0)), ..results.clone() };
+    let bare_at = panels::sheet_items(Sheet::Results, &bare).iter().position(|i| i.action == panels::Action::VideoPlay(0));
+    qm_scene("orbit-sheet-results-play-no-n4n0", out, hd, &bare, bare_at, Some(Sheet::Results))?;
     results_over_the_game(out, hd, &idle)?;
     round_18_over_the_game(out, &idle)?;
     // Round 18's pre-check: the cell whose second ring is out stays lit while a cell of that ring is pointed (here one this avatar cannot take, with no kit).

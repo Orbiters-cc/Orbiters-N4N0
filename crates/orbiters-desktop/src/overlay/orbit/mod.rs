@@ -2335,6 +2335,19 @@ impl Panels {
         self.drop_said(tr(DROP_TITLE), why.says());
     }
 
+    /// Play on hand player (batch 1214): greyed on an avatar known without N4N0, where a press opens Unity projects on the dialog
+    /// that adds it, as Add N4N0 does; else Orbiters' window plays it, until the avatar's screen does.
+    fn play_on_hand_player(&mut self, snap: &Snapshot, video_id: &str, title: &str) {
+        let why = crate::hand_player::PlayerWhy::of_status(snap.vrchat.running, &snap.n4n0);
+        if why.greyed() {
+            self.backend.show_page(&crate::backend::add_n4n0_page(snap.n4n0.avatar_id.as_deref()));
+            self.drop_said(tr(panels::OPENED_ON_DESKTOP), why.says());
+        } else {
+            self.backend.show_page(&crate::hand_player::page_asking(video_id, title));
+            self.drop_said(tr("Play on hand player"), tr("Playing in Orbiters' window."));
+        }
+    }
+
     /// What a Drop in world came to, in the caption for a while.
     fn drop_said(&mut self, title: &str, line: &str) {
         self.facts.note = Some((title.to_string(), line.to_string()));
@@ -3959,6 +3972,7 @@ impl Panels {
             // Where a card can be dropped at all: Drop link then does it in one press, copied or not.
             can_drop_playing: menu.can_drop,
             drop_why: panels::DropWhy::of_status(menu.can_drop, &snap.n4n0),
+            player_why: crate::hand_player::PlayerWhy::of_status(snap.vrchat.running, &snap.n4n0),
             playing_link_copied: menu.media.as_ref().and_then(|m| m.video.as_deref()).is_some_and(|v| menu.copied.as_deref() == Some(v)),
             can_light: menu.light.is_some(),
             vr_close: self.sharp > 1.0,
@@ -5597,6 +5611,19 @@ impl Panels {
                 }
             }
             Action::ScrollBar => {}
+            // Play on hand player (batch 1214), on a result or a History row.
+            Action::VideoPlay(i) => {
+                if let Some(video) = self.action_facts().videos.get(i).cloned() {
+                    self.play_on_hand_player(snap, &video.id, &video.title);
+                }
+            }
+            Action::HistoryPlay(i) => {
+                let shown = self.action_facts().history.rows.iter().find(|r| r.index == i).map(|r| r.url.clone());
+                let Some((link, title, _)) = self.history.video(i, shown.as_deref()) else { return };
+                if let Some(id) = orbiters_core::video_history::youtube_id(&link) {
+                    self.play_on_hand_player(snap, &id, &title);
+                }
+            }
             Action::VideoDrop(_) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
             Action::VideoDrop(_) if self.drop_blocked(snap) => {}
             Action::Video(i) | Action::VideoDrop(i) => {

@@ -1700,6 +1700,7 @@ pub(crate) mod tests {
         o.test_afk = true;
         o.bot = Some(false);
         o.bot_keeps_menu = true;
+        o.player = true;
         o.test_pictures = true;
         o.desktop_mode = true;
         o.menu_request = 4;

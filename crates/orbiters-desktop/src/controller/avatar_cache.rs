@@ -94,6 +94,12 @@ pub fn measure(cache_root: &std::path::Path) -> Measured {
 /// what it points to; nothing else of the app's cache is touched). Safe at any time: a picture or entry written meanwhile
 /// is just kept. The service forgets what it held with [`Controller::empty_avatar_cache`].
 pub fn empty(cache_root: &std::path::Path) -> Emptied {
+    empty_reporting(cache_root, &mut |_| {})
+}
+
+/// [`empty`], telling `freed` each entry's bytes as it goes (review C7: Quick clean's bar heard the avatar search only once both
+/// folders were empty).
+pub fn empty_reporting(cache_root: &std::path::Path, freed: &mut dyn FnMut(u64)) -> Emptied {
     let mut out = Emptied::default();
     for dir in folders(cache_root) {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -103,6 +109,7 @@ pub fn empty(cache_root: &std::path::Path) -> Emptied {
             let gone = if meta.is_dir() && !is_link(&meta) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path)) };
             if gone.is_ok() {
                 out.freed += bytes;
+                freed(bytes);
                 out.files += u64::from(meta.is_file());
             } else {
                 out.failed += 1;
@@ -121,9 +128,14 @@ impl super::Controller {
     /// Empties it (on the caller's thread: two flat folders), and forgets what the service held of it in memory: the
     /// next search asks VRChat and the databases again.
     pub fn empty_avatar_cache(&self) -> Emptied {
+        self.empty_avatar_cache_reporting(&mut |_| {})
+    }
+
+    /// [`Controller::empty_avatar_cache`], telling `freed` each entry's bytes as it goes.
+    pub fn empty_avatar_cache_reporting(&self, freed: &mut dyn FnMut(u64)) -> Emptied {
         use orbiters_core::locks::Locked as _;
         let mut cache = self.avatar_cache.locked();
-        let out = empty(&orbiters_core::paths::cache_dir());
+        let out = empty_reporting(&orbiters_core::paths::cache_dir(), freed);
         cache.forget();
         out
     }
@@ -320,6 +332,24 @@ mod tests {
         assert_eq!(measure(&root), Measured::default());
         assert!(root.join(FOLDER).is_dir() && root.join(PICTURES).is_dir(), "the folders stay");
         assert!(root.join("worlds").join("wrld_y-1.png").exists(), "nothing else of the app's");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review C7: Quick clean's bar hears the avatar search's entries one by one as they go, adding up to what was freed (it heard
+    /// one figure once both folders were empty).
+    #[test]
+    fn emptying_tells_each_entry_as_it_goes() {
+        let root = std::env::temp_dir().join(format!("orbiters-tests-avatar-cache-progress-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, file, bytes) in [(FOLDER, "a.json", 300), (FOLDER, "b.json", 200), (PICTURES, "avtr_x-1.png", 700)] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join(file), vec![1u8; bytes]).unwrap();
+        }
+        let mut heard = Vec::new();
+        let freed = empty_reporting(&root, &mut |b| heard.push(b));
+        heard.sort_unstable();
+        assert_eq!(heard, [200, 300, 700], "one report per entry removed");
+        assert_eq!(freed.freed, 1_200);
         let _ = std::fs::remove_dir_all(&root);
     }
 

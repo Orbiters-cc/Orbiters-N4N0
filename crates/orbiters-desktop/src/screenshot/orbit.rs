@@ -1150,6 +1150,38 @@ pub(super) fn b1214_clean_shots(out: &Path) -> anyhow::Result<()> {
         qm_scene(&format!("b1214-{tag}-free-space-in-world"), out, hd, &sheet(in_world.clone(), base), None, Some(Sheet::FreeSpace))?;
         qm_scene(&format!("b1214-{tag}-free-space-cleaning"), out, hd, &sheet(cleaning.clone(), base), None, Some(Sheet::FreeSpace))?;
     }
+    // Review fixes (b1214/fix-clean): the default clean in a world, VRChat's rows waiting while the recordings go, with its progress
+    // (C7); a recording removed only in part, said so (C5); Move with how many of VRChat's pictures a press moves (C3).
+    let in_world_cleaning = CleanStatus { state: CleanState::Cleaning, vrchat_running: true, to_free: 1_150_000_000, freed: 430_000_000, ..in_world.clone() };
+    let partly = {
+        let mut st = CleanStatus { vrchat_running: false, cleaned: false, ..in_world.clone() };
+        let said = orbiters_i18n::fill(orbiters_i18n::tr(crate::controller::quick_clean::PARTLY_DONE), &[("size", &"740 MB"), ("count", &1)]);
+        if let Some(r) = st.rows.iter_mut().find(|r| r.id == crate::parts::quick_clean::RECORDINGS) {
+            r.outcome = Some(crate::parts::quick_clean::Outcome { freed: 740_000_000, said: said.clone(), whole: false });
+        }
+        st.said = Some(orbiters_i18n::tr(crate::controller::quick_clean::SOME_LEFT).replace("{size}", "740 MB"));
+        st
+    };
+    let moving = |ready: Option<u64>, source: bool| Facts {
+        sheet: Some(Sheet::FreeSpace),
+        sheet_title: panels::free_space_sheet::TITLE.into(),
+        free_space: FreeSpaceFacts {
+            tab: FreeSpaceTab::Move,
+            status: in_world.clone(),
+            choice: choice.clone(),
+            now_day_secs: now,
+            picture_folders: vec![PathBuf::from("D:/Photos/VRChat archive"), PathBuf::from("E:/Backup/Pictures")],
+            move_source: source.then(|| PathBuf::from("C:/Users/Alex/Pictures")),
+            move_ready: ready,
+            move_choice: Some(0),
+            ..Default::default()
+        },
+        ..vr.clone()
+    };
+    qm_scene("b1214-fix-vr-free-space-cleaning-in-world", out, hd, &sheet(in_world_cleaning, &vr), None, Some(Sheet::FreeSpace))?;
+    qm_scene("b1214-fix-vr-free-space-partly", out, hd, &sheet(partly, &vr), None, Some(Sheet::FreeSpace))?;
+    qm_scene("b1214-fix-vr-free-space-move", out, hd, &moving(Some(37), true), None, Some(Sheet::FreeSpace))?;
+    qm_scene("b1214-fix-vr-free-space-move-looking", out, hd, &moving(None, false), None, Some(Sheet::FreeSpace))?;
     Ok(())
 }
 

@@ -9,9 +9,16 @@
 //! space is looked at: a full disk stops the move with every original still in place. A journal beside the settings names the
 //! picture in flight: after a crash, a half-made copy is removed (its original never went) and the move goes on from there.
 //! Nothing here deletes a picture that is not already safe at its new place.
+//!
+//! Only VRChat's own pictures move (review C3: VRChat's picture folder can be a shared Pictures folder with an album and projects in
+//! it): files named as VRChat names them ([`vrchat_picture`]); anything else stays where it is. The folder is looked at once when a
+//! surface opens Move ([`Controller::look_pictures`]): what it found is what the surface shows (the folder, and how many pictures),
+//! and a press moves exactly those, from that folder, or nothing when VRChat's folder is another one by then. A relative folder or a
+//! drive's root is never taken for VRChat's.
 
 use super::{Controller, Shared};
 use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::Locked as _;
 use orbiters_i18n::{mark, tr};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -33,6 +40,7 @@ pub const RECENT: &str = mark("VRChat may still be saving them: move again in a 
 pub const FAILED: &str = mark("some could not be copied");
 pub const INSIDE: &str = mark("The destination is inside VRChat's picture folder: choose another folder.");
 pub const NO_SOURCE: &str = mark("VRChat's picture folder was not found on this computer.");
+pub const SOURCE_CHANGED: &str = mark("VRChat's picture folder changed since it was shown: nothing was moved. Look at it again, then move.");
 
 /// The journal: the move under way, and the picture in flight.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,10 +73,53 @@ pub fn journal_file() -> PathBuf {
     orbiters_core::paths::config_dir().join("picture-move.json")
 }
 
-/// VRChat's own picture folder: its `picture_output_folder` setting, else `Pictures/VRChat`.
+/// VRChat's own picture folder: its `picture_output_folder` setting, else `Pictures/VRChat`; only a full path to a folder that is
+/// not a drive's root (review C3: "." or "C:\" in VRChat's settings would make any folder VRChat's).
 pub fn vrchat_pictures() -> Option<PathBuf> {
-    orbiters_core::visited::screenshot_dirs_with(&[]).into_iter().find(|p| p.is_dir())
+    orbiters_core::visited::screenshot_dirs_with(&[]).into_iter().find(|p| source_allowed(p))
 }
+
+/// Whether `dir` may be moved from: a full path, not a drive's root, a folder.
+pub fn source_allowed(dir: &Path) -> bool {
+    dir.is_absolute() && dir.parent().is_some() && dir.is_dir()
+}
+
+/// Whether a file's name is one VRChat gives its pictures (`VRChat_2026-10-18_20-37-40.794_3840x2160.png`, the older
+/// `VRChat_1920x1080_2021-05-01_12-00-00.123.png`, a camera layer `…_Environment.png`): `VRChat_`, a date and time as VRChat writes
+/// them, an image's extension. Nothing else in the folder is VRChat's to move.
+pub fn vrchat_picture(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if ![".png", ".jpg", ".jpeg", ".webp"].iter().any(|e| lower.ends_with(e)) {
+        return false;
+    }
+    let Some(rest) = name.strip_prefix("VRChat_") else { return false };
+    // The older names put the size first: `1920x1080_`.
+    let rest = match rest.split_once('_') {
+        Some((size, after)) if size.split_once('x').is_some_and(|(w, h)| !w.is_empty() && !h.is_empty() && (w.to_owned() + h).bytes().all(|b| b.is_ascii_digit())) => after,
+        _ => rest,
+    };
+    // `YYYY-MM-DD_HH-MM-SS`
+    let b = rest.as_bytes();
+    b.len() >= 19
+        && b[..19].iter().enumerate().all(|(i, c)| match i {
+            4 | 7 | 13 | 16 => *c == b'-',
+            10 => *c == b'_',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+/// VRChat's pictures under `root` (no link followed), with their paths below `root`; every other file is left out.
+pub fn pictures(root: &Path) -> Vec<(PathBuf, PathBuf)> {
+    files(root).into_iter().filter(|(path, _)| path.file_name().is_some_and(|n| vrchat_picture(&n.to_string_lossy()))).collect()
+}
+
+/// Of `list`, the pictures settled at `now` (not written in the last [`SETTLE`]).
+fn settled(list: Vec<(PathBuf, PathBuf)>, now: SystemTime) -> Vec<(PathBuf, PathBuf)> {
+    list.into_iter().filter(|(p, _)| std::fs::metadata(p).ok().and_then(|m| m.modified().ok()).and_then(|m| now.duration_since(m).ok()).is_some_and(|age| age >= SETTLE)).collect()
+}
+
+/// What the last look found, for the press that confirms it: the folder, and its pictures.
+static REVIEWED: std::sync::Mutex<Option<(PathBuf, Vec<(PathBuf, PathBuf)>)>> = std::sync::Mutex::new(None);
 
 /// Every file under `root` (no link followed), with its path below `root`.
 fn files(root: &Path) -> Vec<(PathBuf, PathBuf)> {
@@ -162,15 +213,23 @@ pub fn settle(journal: &Journal) {
     }
 }
 
-/// Moves every picture of `source` to `destination` (their folders below kept), the journal at `journal_path`; `progress` hears
-/// (done, total) after each.
-pub fn move_all(source: &Path, destination: &Path, journal_path: &Path, disk: &Disk<'_>, progress: &mut dyn FnMut(u64, u64)) -> Moved {
+/// Moves the pictures `all` of `source` (as [`pictures`] listed them: original, path below `source`) to `destination`, their
+/// folders below kept, the journal at `journal_path`; `progress` hears (done, total) after each. A file of the list that is no
+/// longer one of VRChat's pictures right there is left.
+pub fn move_all(source: &Path, all: Vec<(PathBuf, PathBuf)>, destination: &Path, journal_path: &Path, disk: &Disk<'_>, progress: &mut dyn FnMut(u64, u64)) -> Moved {
     let mut out = Moved::default();
     // A crash before: its picture in flight first.
     if let Some(left) = std::fs::read_to_string(journal_path).ok().and_then(|t| serde_json::from_str::<Journal>(&t).ok()) {
         settle(&left);
     }
-    let all = files(source);
+    let all: Vec<_> = all
+        .into_iter()
+        .filter(|(original, rel)| {
+            *original == source.join(rel)
+                && original.file_name().is_some_and(|n| vrchat_picture(&n.to_string_lossy()))
+                && original.symlink_metadata().is_ok_and(|m| m.is_file())
+        })
+        .collect();
     let total = all.len() as u64;
     let mut journal = Journal { source: source.to_path_buf(), destination: destination.to_path_buf(), current: None };
     for (i, (original, rel)) in all.into_iter().enumerate() {
@@ -247,19 +306,66 @@ pub fn said(m: &Moved, folder: &Path) -> String {
     orbiters_i18n::fill(tr(MOVED_SOME), &[("count", &m.moved), ("folder", &folder), ("left", &(if m.full { left.max(1) } else { left })), ("why", &why)])
 }
 
+/// Looks at VRChat's picture folder `source` at `now`: its pictures a press would move (settled, VRChat's own names), kept for the
+/// press that confirms them.
+fn look_at(source: Option<&Path>, now: SystemTime) -> Option<u64> {
+    let source = source?;
+    let list = settled(pictures(source), now);
+    let count = list.len() as u64;
+    *REVIEWED.locked() = Some((source.to_path_buf(), list));
+    Some(count)
+}
+
+/// The pictures the last look found in `source`, taken for the press (none: no look of that folder).
+fn take_reviewed(source: &Path) -> Option<Vec<(PathBuf, PathBuf)>> {
+    let mut reviewed = REVIEWED.locked();
+    match reviewed.as_ref() {
+        Some((at, _)) if at == source => reviewed.take().map(|(_, list)| list),
+        _ => None,
+    }
+}
+
 impl Controller {
     /// Whether a move stopped before it finished (its journal is there).
     pub fn pictures_move_unfinished(&self) -> bool {
         journal_file().is_file()
     }
 
+    /// Looks at VRChat's picture folder in the background (a surface opened Move): where it is, how many of its pictures a press
+    /// moves, and whether a move stopped before it finished; the surfaces show that, and never read the disk themselves.
+    pub fn look_pictures(self: &Shared) {
+        let ctl = self.clone();
+        let spawned = std::thread::Builder::new().name("look-pictures".into()).spawn(move || {
+            let source = vrchat_pictures();
+            // Looked at even without a folder: "not found" is then what the surfaces say.
+            let ready = look_at(source.as_deref(), SystemTime::now()).or(Some(0));
+            let unfinished = journal_file().is_file();
+            ctl.update(|s| {
+                if s.picture_move.state != State::Moving {
+                    s.picture_move.source = source;
+                    s.picture_move.ready = ready;
+                    s.picture_move.unfinished = unfinished;
+                }
+            });
+        });
+        if let Err(e) = spawned {
+            Err::<(), _>(e).or_log("a thread could not be started");
+        }
+    }
+
     /// Moves VRChat's pictures to `destination` (a folder of Photos & captures, or one the person picked); a destination not among
-    /// the picture folders yet joins them, so the galleries find the pictures at their new place.
-    pub fn move_pictures(self: &Shared, destination: PathBuf) {
+    /// the picture folders yet joins them, so the galleries find the pictures at their new place. `shown`: VRChat's folder as the
+    /// surface showed it (review C3): when VRChat's folder is another one now, nothing moves. Only the pictures the look found go.
+    pub fn move_pictures(self: &Shared, shown: Option<PathBuf>, destination: PathBuf) {
         let Some(source) = vrchat_pictures() else {
             self.update(|s| s.picture_move = Status { state: State::Over, said: Some(tr(NO_SOURCE).to_string()), ..Default::default() });
             return;
         };
+        if shown.as_ref().is_some_and(|shown| *shown != source) {
+            self.update(|s| s.picture_move = Status { state: State::Over, said: Some(tr(SOURCE_CHANGED).to_string()), ..Default::default() });
+            self.look_pictures();
+            return;
+        }
         let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         if canon(&destination).starts_with(canon(&source)) {
             self.update(|s| s.picture_move = Status { state: State::Over, said: Some(tr(INSIDE).to_string()), ..Default::default() });
@@ -285,7 +391,9 @@ impl Controller {
                     s.picture_move.total = total;
                 });
             };
-            let moved = move_all(&source, &destination, &journal_file(), &disk, &mut progress);
+            // The pictures shown (the last look of this folder), else, asked without a look, those found now.
+            let list = take_reviewed(&source).unwrap_or_else(|| settled(pictures(&source), disk.now));
+            let moved = move_all(&source, list, &destination, &journal_file(), &disk, &mut progress);
             let folders = ctl.settings().picture_folders;
             if moved.moved > 0 && !folders.iter().any(|f| canon(f) == canon(&destination)) {
                 let mut folders = folders;
@@ -294,6 +402,8 @@ impl Controller {
             }
             orbiters_core::log_info!("pictures moved: {:?}", moved); // i18n: not shown (a log's line)
             ctl.update(|s| s.picture_move = Status { state: State::Over, said: Some(said(&moved, &destination)), unfinished: false, ..s.picture_move.clone() });
+            // What is left to move now (pictures saved since, those that could not go).
+            ctl.look_pictures();
         });
         if let Err(e) = spawned {
             self.update(|s| s.picture_move.state = State::Idle);
@@ -342,15 +452,15 @@ mod tests {
     fn pictures_move_with_their_folders_and_never_replace() {
         let s = scratch();
         let (src, dst, journal) = (s.0.join("VRChat"), s.0.join("Archive"), s.0.join("picture-move.json"));
-        picture(&src, "2026-11/VRChat_a.png", b"aaa");
-        picture(&src, "2026-12/VRChat_b.png", b"bbbb");
-        picture(&dst, "2026-12/VRChat_b.png", b"older picture of that name");
+        picture(&src, "2026-11/VRChat_2026-12-01_20-37-40.790_3840x2160.png", b"aaa");
+        picture(&src, "2026-12/VRChat_2026-12-02_20-37-40.791_3840x2160.png", b"bbbb");
+        picture(&dst, "2026-12/VRChat_2026-12-02_20-37-40.791_3840x2160.png", b"older picture of that name");
         let disk = Disk { free: &plenty, now: later(), rename_first: true };
-        let m = move_all(&src, &dst, &journal, &disk, &mut |_, _| {});
+        let m = move_all(&src, pictures(&src), &dst, &journal, &disk, &mut |_, _| {});
         assert_eq!((m.moved, m.failed, m.recent, m.full), (2, 0, 0, false));
-        assert_eq!(std::fs::read(dst.join("2026-11/VRChat_a.png")).unwrap(), b"aaa");
-        assert_eq!(std::fs::read(dst.join("2026-12/VRChat_b.png")).unwrap(), b"older picture of that name", "never replaced");
-        assert_eq!(std::fs::read(dst.join("2026-12/VRChat_b (2).png")).unwrap(), b"bbbb", "both kept");
+        assert_eq!(std::fs::read(dst.join("2026-11/VRChat_2026-12-01_20-37-40.790_3840x2160.png")).unwrap(), b"aaa");
+        assert_eq!(std::fs::read(dst.join("2026-12/VRChat_2026-12-02_20-37-40.791_3840x2160.png")).unwrap(), b"older picture of that name", "never replaced");
+        assert_eq!(std::fs::read(dst.join("2026-12/VRChat_2026-12-02_20-37-40.791_3840x2160 (2).png")).unwrap(), b"bbbb", "both kept");
         assert!(files(&src).is_empty() && !journal.exists());
     }
 
@@ -359,11 +469,11 @@ mod tests {
     fn a_picture_being_saved_stays() {
         let s = scratch();
         let (src, dst, journal) = (s.0.join("VRChat"), s.0.join("Archive"), s.0.join("j.json"));
-        picture(&src, "2026-12/VRChat_new.png", b"just taken");
+        picture(&src, "2026-12/VRChat_2026-12-09_21-00-00.000_1920x1080.png", b"just taken");
         let disk = Disk { free: &plenty, now: SystemTime::now(), rename_first: true };
-        let m = move_all(&src, &dst, &journal, &disk, &mut |_, _| {});
+        let m = move_all(&src, pictures(&src), &dst, &journal, &disk, &mut |_, _| {});
         assert_eq!((m.moved, m.recent), (0, 1));
-        assert!(src.join("2026-12/VRChat_new.png").is_file());
+        assert!(src.join("2026-12/VRChat_2026-12-09_21-00-00.000_1920x1080.png").is_file());
         assert!(said(&m, &dst).contains('1'));
     }
 
@@ -374,21 +484,21 @@ mod tests {
         let s = scratch();
         let (src, dst, journal) = (s.0.join("VRChat"), s.0.join("Archive"), s.0.join("j.json"));
         // Cut during the copy: a half copy under its temporary name, the original still there.
-        let original = picture(&src, "2026-12/VRChat_c.png", b"complete picture");
-        let temp = picture(&dst, &format!("2026-12/.VRChat_c.png{TEMP_SUFFIX}"), b"compl");
-        let final_name = dst.join("2026-12/VRChat_c.png");
+        let original = picture(&src, "2026-12/VRChat_2026-12-03_20-37-40.792_3840x2160.png", b"complete picture");
+        let temp = picture(&dst, &format!("2026-12/.VRChat_2026-12-03_20-37-40.792_3840x2160.png{TEMP_SUFFIX}"), b"compl");
+        let final_name = dst.join("2026-12/VRChat_2026-12-03_20-37-40.792_3840x2160.png");
         write_journal(&journal, &Journal { source: src.clone(), destination: dst.clone(), current: Some((original.clone(), temp.clone(), final_name.clone())) }).unwrap();
         let disk = Disk { free: &plenty, now: later(), rename_first: true };
-        let m = move_all(&src, &dst, &journal, &disk, &mut |_, _| {});
+        let m = move_all(&src, pictures(&src), &dst, &journal, &disk, &mut |_, _| {});
         assert_eq!(m.moved, 1);
         assert_eq!(std::fs::read(&final_name).unwrap(), b"complete picture");
         assert!(!temp.exists() && !original.exists() && !journal.exists());
         // Cut after its new name, before the original went: the same file, the original goes, one picture left.
-        let original = picture(&src, "2026-12/VRChat_d.png", b"dddd");
-        let placed = picture(&dst, "2026-12/VRChat_d.png", b"dddd");
+        let original = picture(&src, "2026-12/VRChat_2026-12-04_20-37-40.793_3840x2160.png", b"dddd");
+        let placed = picture(&dst, "2026-12/VRChat_2026-12-04_20-37-40.793_3840x2160.png", b"dddd");
         write_journal(&journal, &Journal { source: src.clone(), destination: dst.clone(), current: Some((original.clone(), dst.join("2026-12/.x"), placed.clone())) }).unwrap();
-        move_all(&src, &dst, &journal, &disk, &mut |_, _| {});
-        assert!(!original.exists() && placed.is_file() && !dst.join("2026-12/VRChat_d (2).png").exists());
+        move_all(&src, pictures(&src), &dst, &journal, &disk, &mut |_, _| {});
+        assert!(!original.exists() && placed.is_file() && !dst.join("2026-12/VRChat_2026-12-04_20-37-40.793_3840x2160 (2).png").exists());
     }
 
     /// Across disks: copied, compared, named, then the original goes; a name taken keeps both. A destination without room stops the
@@ -397,24 +507,93 @@ mod tests {
     fn across_disks_a_copy_is_verified_and_a_full_destination_stops() {
         let s = scratch();
         let (src, dst, journal) = (s.0.join("VRChat"), s.0.join("Archive"), s.0.join("j.json"));
-        picture(&src, "2026-12/VRChat_f.png", b"ffff");
-        picture(&dst, "2026-12/VRChat_f.png", b"someone else's");
+        picture(&src, "2026-12/VRChat_2026-12-05_20-37-40.794_3840x2160.png", b"ffff");
+        picture(&dst, "2026-12/VRChat_2026-12-05_20-37-40.794_3840x2160.png", b"someone else's");
         let other_disk = Disk { free: &plenty, now: later(), rename_first: false };
-        let m = move_all(&src, &dst, &journal, &other_disk, &mut |_, _| {});
+        let m = move_all(&src, pictures(&src), &dst, &journal, &other_disk, &mut |_, _| {});
         assert_eq!((m.moved, m.failed), (1, 0));
-        assert_eq!(std::fs::read(dst.join("2026-12/VRChat_f (2).png")).unwrap(), b"ffff");
-        assert_eq!(std::fs::read(dst.join("2026-12/VRChat_f.png")).unwrap(), b"someone else's");
-        assert!(!src.join("2026-12/VRChat_f.png").exists() && !journal.exists());
+        assert_eq!(std::fs::read(dst.join("2026-12/VRChat_2026-12-05_20-37-40.794_3840x2160 (2).png")).unwrap(), b"ffff");
+        assert_eq!(std::fs::read(dst.join("2026-12/VRChat_2026-12-05_20-37-40.794_3840x2160.png")).unwrap(), b"someone else's");
+        assert!(!src.join("2026-12/VRChat_2026-12-05_20-37-40.794_3840x2160.png").exists() && !journal.exists());
         assert!(files(&dst).iter().all(|(p, _)| !p.to_string_lossy().ends_with(TEMP_SUFFIX)), "no copy left half made");
         // Full: nothing copied, the originals stay.
-        let a = picture(&src, "2026-12/VRChat_g.png", b"gggg");
-        let b = picture(&src, "2026-11/VRChat_h.png", b"hhhh");
+        let a = picture(&src, "2026-12/VRChat_2026-12-06_20-37-40.795_3840x2160.png", b"gggg");
+        let b = picture(&src, "2026-11/VRChat_2026-12-07_20-37-40.796_3840x2160.png", b"hhhh");
         let full = |_: &Path| Some(10);
         let full_disk = Disk { free: &full, now: later(), rename_first: false };
-        let m = move_all(&src, &dst, &journal, &full_disk, &mut |_, _| {});
+        let m = move_all(&src, pictures(&src), &dst, &journal, &full_disk, &mut |_, _| {});
         assert!(m.full && m.moved == 0, "{m:?}");
         assert!(a.is_file() && b.is_file());
         assert!(said(&m, &dst).contains(tr(FULL)));
+    }
+
+    /// Review C3: VRChat's picture folder may be a shared Pictures folder. Only VRChat's own pictures move, on the same disk and
+    /// across disks; an album, a project, a file merely starting with "VRChat_" stay where they are. The count a look shows is the
+    /// count a press moves: a picture saved after the look waits for the next one.
+    #[test]
+    fn only_vrchat_s_pictures_leave_a_shared_folder() {
+        for rename_first in [true, false] {
+            let s = scratch();
+            let (src, dst, journal) = (s.0.join("Pictures"), s.0.join("Archive"), s.0.join("j.json"));
+            let own = [
+                picture(&src, "2026-12/VRChat_2026-12-01_20-37-40.794_3840x2160.png", b"mine"),
+                picture(&src, "VRChat_1920x1080_2021-05-01_12-00-00.123.png", b"older name"),
+                picture(&src, "2026-12/VRChat_2026-12-01_20-37-41.000_3840x2160_Environment.png", b"camera layer"),
+            ];
+            let others = [
+                picture(&src, "Family/beach.jpg", b"album"),
+                picture(&src, "project.psd", b"project"),
+                picture(&src, "VRChat_holiday.png", b"a name like it"),
+                picture(&src, "2026-12/VRChat_2026-12-01_20-37-40.794_3840x2160.txt", b"not a picture"),
+            ];
+            let looked = settled(pictures(&src), later());
+            assert_eq!(looked.len(), own.len(), "the look counts VRChat's pictures only");
+            // Saved after the look: not shown, not moved.
+            let after = picture(&src, "2026-12/VRChat_2026-12-02_09-00-00.000_3840x2160.png", b"new");
+            let disk = Disk { free: &plenty, now: later(), rename_first };
+            let m = move_all(&src, looked, &dst, &journal, &disk, &mut |_, _| {});
+            assert_eq!((m.moved, m.failed), (own.len() as u64, 0), "moved what was shown ({rename_first})");
+            for p in &own {
+                assert!(!p.exists(), "{} moved", p.display());
+            }
+            for p in others.iter().chain([&after]) {
+                assert!(p.is_file(), "{} stays", p.display());
+            }
+            assert_eq!(std::fs::read(dst.join("Family").join("beach.jpg")).ok(), None, "nothing of the album at the destination");
+        }
+        // A relative folder or a drive's root is never VRChat's.
+        assert!(!source_allowed(Path::new(".")) && !source_allowed(Path::new("Pictures")));
+        assert!(!source_allowed(std::env::temp_dir().ancestors().last().unwrap()));
+        assert!(source_allowed(&std::env::temp_dir()));
+        for (name, is) in [
+            ("VRChat_2026-10-18_20-37-40.794_3840x2160.png", true),
+            ("VRChat_2026-10-18_20-37-40.794_3840x2160.jpeg", true),
+            ("VRChat_2026-10-18_20-37-40.png", true),
+            ("vrchat_2026-10-18_20-37-40.794_3840x2160.png", false),
+            ("VRChat_2026-1x-18_20-37-40.png", false),
+            ("VRChat_x1080_2021-05-01_12-00-00.png", false),
+            ("Screenshot 2026-10-18.png", false),
+        ] {
+            assert_eq!(vrchat_picture(name), is, "{name}");
+        }
+    }
+
+    /// The look keeps what it found for the press: taken once, for that folder only.
+    #[test]
+    fn a_press_moves_what_the_look_found_in_that_folder() {
+        let s = scratch();
+        let src = s.0.join("VRChat");
+        picture(&src, "VRChat_2026-12-01_20-37-40.794_3840x2160.png", b"x");
+        picture(&src, "notes.txt", b"y");
+        // Other tests look too (one list per process): what this one took is checked by its folder.
+        assert_eq!(look_at(Some(&src), later()), Some(1));
+        assert_eq!(look_at(None, later()), None);
+        assert_eq!(look_at(Some(&src), later()), Some(1));
+        if let Some(list) = take_reviewed(&src) {
+            assert_eq!(list.len(), 1);
+            assert!(take_reviewed(&src).is_none(), "taken once");
+        }
+        assert!(take_reviewed(&s.0.join("elsewhere")).is_none());
     }
 
     #[test]

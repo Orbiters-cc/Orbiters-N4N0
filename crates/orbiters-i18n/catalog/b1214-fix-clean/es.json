@@ -1,0 +1,8 @@
+{
+  "{size} freed; {count} only partly removed: a file was in use. Clean again to finish them.": "{size} liberados; {count} solo se eliminaron en parte: un archivo estaba en uso. Limpia de nuevo para terminarlos.",
+  "{size} freed; {count} only partly removed (a file was in use), {left} left as they were ({why}).": "{size} liberados; {count} solo se eliminaron en parte (un archivo estaba en uso), {left} quedaron como estaban ({why}).",
+  "Quick clean is freeing its recording": "Limpieza rápida está liberando su grabación",
+  "VRChat's picture folder changed since it was shown: nothing was moved. Look at it again, then move.": "La carpeta de imágenes de VRChat cambió desde que se mostró: no se movió nada. Vuelve a mirarla y luego mueve.",
+  "Move {count} picture": "Mover {count} imagen",
+  "Move {count} pictures": "Mover {count} imágenes"
+}

@@ -155,7 +155,13 @@ pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
         && snap.vrchat.running
         && !snap.vrchat.remote
         && (!snap.steamvr.running || snap.n4n0.desktop_mode)
-        && (snap.settings.orbit.any() || snap.settings.orbit.camera_tiles || desk_translate_reads(&snap.settings.translate))
+        && (snap.settings.orbit.any() || snap.settings.orbit.camera_tiles || desk_translate_reads(&snap.settings.translate) || desktop_badge_wanted(snap))
+}
+
+/// A video recording on the desktop is shown by the floating badge, which only the desktop's panels' process shows: while one
+/// starts or records, that process runs whatever the other settings say, and a recording nobody can show never hangs (REC-07).
+pub fn desktop_badge_wanted(snap: &Snapshot) -> bool {
+    snap.video_rec.desktop_badge && matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
 }
 
 /// Whether the desktop reads VRChat's window for translation ([`desk_translate::reads_window`]); false where there is no desktop process (macOS).
@@ -2090,8 +2096,8 @@ impl Panels {
     fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
         let status = &snap.video_rec;
         // A first-person video is shown by the capsule at the top of the view (`floating::rec`), not by the camera's tile.
-        if status.first_person || status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            if !status.desktop_badge && !status.first_person {
+        if status.first_person || status.capsule || status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if !status.desktop_badge && !status.first_person && !status.capsule {
                 self.video_last_shown = None;
             }
             return;
@@ -3163,7 +3169,7 @@ impl Panels {
             video_mic: snap.video_rec.mic,
             video_window_mode: snap.video_rec.window_mode,
             video_switched_stream: snap.video_rec.switched_stream,
-            video_audio_fallback: snap.video_rec.audio_system_fallback,
+            video_audio_fallback: snap.video_rec.no_game_sound,
             framing: if snap.video_rec.state == crate::state::VideoRecState::Idle { snap.settings.video.framing } else { snap.video_rec.guide },
             crop_to_guide: snap.settings.video.crop_to_guide,
             framing_open: self.camera_framing_open,
@@ -4940,7 +4946,12 @@ impl Panels {
             }
             // A first-person video starts, or the video recording stops (batch 1214); shown in a headset by the capsule at the top
             // of the view, on a screen by the floating badge.
-            Action::RecordView => self.backend.view_video(!self.facts.desktop),
+            // Record starts one, Stop stops the very video it showed: a press never does the other (REC-05).
+            Action::RecordView => match snap.video_rec.state {
+                crate::state::VideoRecState::Idle => self.backend.view_video(!self.facts.desktop),
+                crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording => self.backend.stop_video(snap.video_rec.session),
+                crate::state::VideoRecState::Stopping => out.clicked = false,
+            },
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);
@@ -5290,7 +5301,7 @@ impl Panels {
                         self.camera_dirty();
                     }
                     VideoRecState::Starting | VideoRecState::Recording => {
-                        self.backend.stop_video();
+                        self.backend.stop_video(snap.video_rec.session);
                         self.camera_dirty();
                     }
                     VideoRecState::Stopping => {
@@ -8539,6 +8550,33 @@ mod desktop_wanted_tests {
             snap.settings.translate.enabled = false;
             assert!(!super::wanted_on_desktop(&snap), "nothing wanted");
         }
+    }
+
+    /// REC-07: with every menu, the camera's tiles and translation off, a desktop video's badge still needs the desktop's process:
+    /// it runs while that video starts or records, and not after.
+    #[cfg(windows)]
+    #[test]
+    fn a_desktop_video_keeps_the_process_that_shows_its_badge() {
+        if !orbiters_core::here::HERE.desktop_panels {
+            return;
+        }
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.vrchat.running = true;
+        snap.settings.orbit.camera_tiles = false;
+        snap.settings.orbit.wheel = false;
+        snap.settings.orbit.quick_menu = false;
+        snap.settings.translate.enabled = false;
+        if snap.settings.orbit.any() {
+            return;
+        }
+        assert!(!super::wanted_on_desktop(&snap), "nothing wanted");
+        snap.video_rec.desktop_badge = true;
+        for state in [crate::state::VideoRecState::Starting, crate::state::VideoRecState::Recording] {
+            snap.video_rec.state = state;
+            assert!(super::wanted_on_desktop(&snap), "{state:?}: its badge's process runs");
+        }
+        snap.video_rec.state = crate::state::VideoRecState::Idle;
+        assert!(!super::wanted_on_desktop(&snap), "ended");
     }
 
     /// verify2-r15 S5: the service's request for N4N0's menu has exactly one host whatever runs: VRChat in VR (SteamVR running), the SteamVR

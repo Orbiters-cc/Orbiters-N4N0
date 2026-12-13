@@ -1,23 +1,24 @@
-//! What lies over the game in a first-person video with N4N0's menus (batch 1214).
+//! What of the screen goes into a first-person video with N4N0's menus (batch 1214, REC-02).
 //!
-//! That video is the screen under VRChat's window (its client area, followed every frame), so that N4N0's panels over the
-//! game are in it. Nothing else of the desktop may be: every window of another program that lies over the game (a chat, a
-//! notification, the taskbar, a browser dragged across) is blacked out of the frame where it covers the game, frame by frame.
-//! Kept: the game's own windows and Orbiters - N4N0's (its main window keeps itself out of captures while such a video
-//! records; its panels are what the video is for). Windows that show nothing (hidden, minimized, cloaked, fully transparent)
-//! are not counted, and neither are click-through overlays drawn over games (Discord's, Steam's, the GPU driver's): they
-//! span the whole game, are empty but for what they pop up, and blacking them out would black out the whole video.
-//! Measured 2026-12-12 with Discord running: its overlay window covered VRChat's client area exactly and the video was
-//! black from start to end.
+//! The game itself comes from VRChat's own window capture: nothing over it on screen can be in those pixels. Over it, only
+//! N4N0's own panels are copied in from the capture of the monitor, and only where they are proven to be ours: a region of
+//! one of our topmost windows over the game that no window of another program (a chat, a notification, the taskbar, a game
+//! overlay such as Discord's, whose pop-ups would show through) overlaps. Everything else stays the game.
+//!
+//! The windows are read after a monitor frame is taken, so a layout read later says nothing of that frame by itself: a
+//! monitor frame is used only when the same layout (the game's client area, the monitor, and every window over the game,
+//! in order) was read both before that frame was taken and after it ([`Stability`]). A frame of a moving layout, or one
+//! the layout could not be read for, is the game alone.
 
 use std::collections::HashMap;
 use windows::core::BOOL;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetLayeredWindowAttributes, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    EnumWindows, GetClientRect, GetLayeredWindowAttributes, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED, WS_EX_TOPMOST,
 };
 
 /// A window above the game, as a first-person video with N4N0's menus treats it.
@@ -29,17 +30,72 @@ pub(crate) enum Above {
     Foreign,
 }
 
-/// The parts of `client` (the game's client area, screen coordinates) that `above` (windows over the game, screen
-/// coordinates) cover and that must not be in the video: each foreign window's overlap with the game.
-pub(crate) fn masks(client: RECT, above: &[(RECT, Above)]) -> Vec<RECT> {
-    above
-        .iter()
-        .filter(|(_, kind)| *kind == Above::Foreign)
-        .filter_map(|(r, _)| {
-            let cut = RECT { left: r.left.max(client.left), top: r.top.max(client.top), right: r.right.min(client.right), bottom: r.bottom.min(client.bottom) };
-            (cut.right > cut.left && cut.bottom > cut.top).then_some(cut)
-        })
-        .collect()
+fn intersect(a: RECT, b: RECT) -> Option<RECT> {
+    let cut = RECT { left: a.left.max(b.left), top: a.top.max(b.top), right: a.right.min(b.right), bottom: a.bottom.min(b.bottom) };
+    (cut.right > cut.left && cut.bottom > cut.top).then_some(cut)
+}
+
+/// `a` without `b`: at most four rectangles.
+fn subtract(a: RECT, b: RECT) -> Vec<RECT> {
+    let Some(cut) = intersect(a, b) else { return vec![a] };
+    let mut out = Vec::new();
+    if cut.top > a.top {
+        out.push(RECT { left: a.left, top: a.top, right: a.right, bottom: cut.top });
+    }
+    if cut.bottom < a.bottom {
+        out.push(RECT { left: a.left, top: cut.bottom, right: a.right, bottom: a.bottom });
+    }
+    if cut.left > a.left {
+        out.push(RECT { left: a.left, top: cut.top, right: cut.left, bottom: cut.bottom });
+    }
+    if cut.right < a.right {
+        out.push(RECT { left: cut.right, top: cut.top, right: a.right, bottom: cut.bottom });
+    }
+    out
+}
+
+/// The parts of `client` (the game's client area, screen coordinates) that a video with N4N0's menus takes from the screen:
+/// where a kept window over the game lies, less every place another program's window overlaps (whatever the order, as a
+/// panel of ours lets what is under it show through). The rest of the game is the game's own picture.
+pub(crate) fn kept_regions(client: RECT, above: &[(RECT, Above)]) -> Vec<RECT> {
+    let mut kept: Vec<RECT> = above.iter().filter(|(_, k)| *k == Above::Kept).filter_map(|(r, _)| intersect(*r, client)).collect();
+    for (foreign, _) in above.iter().filter(|(_, k)| *k == Above::Foreign) {
+        kept = kept.into_iter().flat_map(|r| subtract(r, *foreign)).collect();
+    }
+    kept
+}
+
+/// What decides which screen pixels may be in the video: the game's client area and its monitor (screen coordinates), and
+/// every window over the game, top-down.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Layout {
+    pub client: RECT,
+    pub monitor: RECT,
+    pub above: Vec<(RECT, Above)>,
+}
+
+/// Since when the layout read now has been read unchanged (in the capture clock's 100 ns units). A monitor frame taken at
+/// `t` is only used when the same layout was read at or before `t` and still is now: a window that moved, appeared or went
+/// between the frame and the reading cannot be in it unseen.
+#[derive(Default)]
+pub(crate) struct Stability {
+    last: Option<Layout>,
+    since: i64,
+}
+
+impl Stability {
+    /// A reading of the layout at `now`; `None`: it could not be read, and nothing is proven until it is read again.
+    pub(crate) fn observe(&mut self, layout: Option<Layout>, now: i64) {
+        if layout.is_none() || layout != self.last {
+            self.since = now;
+        }
+        self.last = layout;
+    }
+
+    /// The layout a frame taken at `frame_time` was made with, when it is proven.
+    pub(crate) fn proves(&self, frame_time: i64) -> Option<&Layout> {
+        self.last.as_ref().filter(|_| self.since <= frame_time)
+    }
 }
 
 /// Reads the windows over the game, top-down in Z order, and says which are kept.
@@ -78,10 +134,33 @@ impl Cover {
             let Some(rect) = bounds(hwnd) else { continue };
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-            let kept = (pid == game_pid || self.is_ours(pid)) && !test_foreign(hwnd);
+            // Ours: a topmost window of Orbiters - N4N0 (its panels and badges). Its main window is not topmost and is never
+            // copied in, even when keeping it out of captures did not take.
+            let topmost = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+            let kept = (pid == game_pid || (topmost && self.is_ours(pid))) && !test_foreign(hwnd);
             out.push((rect, if kept { Above::Kept } else { Above::Foreign }));
         }
         out
+    }
+
+    /// The layout now: the game's client area and its monitor's rectangle (screen coordinates) and the windows over it.
+    /// `None` when any of it cannot be read (the game minimized, the monitor gone).
+    pub(crate) fn layout(&mut self, game: HWND, monitor: HMONITOR) -> Option<Layout> {
+        if unsafe { IsIconic(game) }.as_bool() {
+            return None;
+        }
+        let mut client = RECT::default();
+        unsafe { GetClientRect(game, &mut client) }.ok()?;
+        let mut corner = POINT::default();
+        if !unsafe { ClientToScreen(game, &mut corner) }.as_bool() {
+            return None;
+        }
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+            return None;
+        }
+        let client = RECT { left: corner.x, top: corner.y, right: corner.x + client.right - client.left, bottom: corner.y + client.bottom - client.top };
+        Some(Layout { client, monitor: info.rcMonitor, above: self.above(game) })
     }
 
     fn is_ours(&mut self, pid: u32) -> bool {
@@ -101,10 +180,8 @@ fn shows_something(hwnd: HWND) -> bool {
     if unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4) }.is_ok() && cloaked != 0 {
         return false;
     }
+    // A click-through overlay over games (Discord's, Steam's) is counted: what it pops up would be in a panel's place.
     let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-    if is_game_overlay(style) {
-        return false;
-    }
     if style & WS_EX_LAYERED.0 != 0 {
         let mut alpha = 255u8;
         let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
@@ -113,12 +190,6 @@ fn shows_something(hwnd: HWND) -> bool {
         }
     }
     true
-}
-
-/// A click-through layered window: an overlay drawn over games, which the mouse passes through to the game under it.
-fn is_game_overlay(ex_style: u32) -> bool {
-    let both = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
-    ex_style & both == both
 }
 
 fn bounds(hwnd: HWND) -> Option<RECT> {
@@ -161,28 +232,52 @@ mod tests {
         RECT { left: l, top: t, right: rr, bottom: b }
     }
 
-    /// Only another program's window is cut out, and only where it covers the game; ours and the game's stay; one beside the
-    /// game takes nothing.
+    /// REC-02: only a window of ours over the game is taken from the screen, and never where another program's window overlaps
+    /// it (above or under it); the rest of the game is its own picture.
     #[test]
-    fn only_another_program_s_window_over_the_game_is_blacked_out() {
+    fn only_our_panels_less_any_other_window_come_from_the_screen() {
         let game = r(100, 100, 1380, 820);
         let above = [
-            (r(0, 0, 400, 300), Above::Foreign),     // a chat window over the game's top-left corner
-            (r(600, 400, 900, 600), Above::Kept),    // an N4N0 panel
+            (r(0, 0, 400, 300), Above::Foreign),       // a chat over the game's top-left corner
+            (r(600, 400, 900, 600), Above::Kept),      // an N4N0 panel
+            (r(850, 550, 1000, 700), Above::Foreign),  // a notification over the panel's corner
+            (r(1300, 700, 1500, 900), Above::Kept),    // a panel half off the game
             (r(1500, 100, 1900, 500), Above::Foreign), // another program beside the game
-            (r(0, 780, 2560, 840), Above::Foreign),  // the taskbar over the game's bottom edge
         ];
-        assert_eq!(masks(game, &above), vec![r(100, 100, 400, 300), r(100, 780, 1380, 820)]);
-        assert!(masks(game, &[(r(600, 400, 900, 600), Above::Kept)]).is_empty());
+        let kept = kept_regions(game, &above);
+        let area: i64 = kept.iter().map(|k| ((k.right - k.left) * (k.bottom - k.top)) as i64).sum();
+        assert_eq!(area, 300 * 200 - 50 * 50 + 80 * 120);
+        for k in &kept {
+            assert!(intersect(*k, game) == Some(*k), "inside the game: {k:?}");
+            for (f, kind) in &above {
+                if *kind == Above::Foreign {
+                    assert!(intersect(*k, *f).is_none(), "{k:?} overlaps another program's {f:?}");
+                }
+            }
+        }
+        assert!(kept_regions(game, &[(r(0, 0, 400, 300), Above::Foreign)]).is_empty(), "no panel: the game alone");
+        // A game overlay over the whole game (Discord's): nothing of the screen is taken.
+        assert!(kept_regions(game, &[(r(600, 400, 900, 600), Above::Kept), (game, Above::Foreign)]).is_empty());
     }
 
-    /// Discord's overlay (ex style 0x2800a8 as measured) lies over the whole game and the mouse goes through it: not
-    /// counted. A layered window that takes clicks (a chat with a translucent background) and a plain one are.
+    /// REC-02: a monitor frame is used only when the layout read before it was taken is still the layout now. A window that
+    /// moved after the frame (a chat dragged 30 px), or a reading that failed, proves nothing until read again unchanged.
     #[test]
-    fn a_click_through_game_overlay_does_not_black_out_the_video() {
-        assert!(is_game_overlay(0x2800a8));
-        assert!(!is_game_overlay(WS_EX_LAYERED.0));
-        assert!(!is_game_overlay(WS_EX_TRANSPARENT.0));
-        assert!(!is_game_overlay(0x100));
+    fn a_frame_is_only_used_with_a_layout_read_before_and_after_it() {
+        let layout = |x: i32| Layout { client: r(0, 0, 800, 600), monitor: r(0, 0, 1920, 1080), above: vec![(r(x, 0, x + 200, 100), Above::Foreign)] };
+        let mut s = Stability::default();
+        assert!(s.proves(10).is_none(), "nothing read yet");
+        s.observe(Some(layout(0)), 100);
+        assert!(s.proves(90).is_none(), "a frame taken before the first reading");
+        assert!(s.proves(150).is_some());
+        s.observe(Some(layout(0)), 200);
+        assert_eq!(s.proves(150), Some(&layout(0)), "read the same before and after the frame");
+        s.observe(Some(layout(30)), 300);
+        assert!(s.proves(250).is_none(), "the chat moved after the frame was taken: its old place is unknown");
+        assert!(s.proves(310).is_some());
+        s.observe(None, 400);
+        assert!(s.proves(450).is_none(), "the windows could not be read");
+        s.observe(Some(layout(30)), 500);
+        assert!(s.proves(450).is_none() && s.proves(520).is_some(), "proven again only from the new reading");
     }
 }

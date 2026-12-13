@@ -30,7 +30,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
@@ -171,7 +171,8 @@ struct Audio {
     packets: crossbeam_channel::Receiver<AudioPacket>,
     stop: Arc<AtomicBool>,
     workers: Vec<std::thread::JoinHandle<anyhow::Result<()>>>,
-    system_fallback: Arc<AtomicBool>,
+    /// Per-process loopback is not available on this Windows: the video has no game sound (never the whole system's).
+    no_game_sound: Arc<AtomicBool>,
     dropped_packets: Arc<AtomicBool>,
 }
 
@@ -183,14 +184,25 @@ fn queue_audio(tx: &crossbeam_channel::Sender<AudioPacket>, dropped: &AtomicBool
     }
 }
 
-impl Audio {
-    fn open(config: &RecordConfig, control: &Arc<RecordingControl>, warn_system_audio: impl FnOnce() + Send + 'static) -> anyhow::Result<Self> {
-        let (tx, packets) = crossbeam_channel::bounded(32);
-        let mut audio = Self { packets, stop: Arc::new(AtomicBool::new(false)), workers: Vec::new(), system_fallback: Arc::default(), dropped_packets: Arc::default() };
+/// Where per-process loopback is missing: says so once (`warn`), marks the video as having no game sound, and holds the game
+/// sound's worker until the recording stops, so the video goes on with its picture and microphone and the missing track is
+/// not taken for a sound that was lost mid-way (REC-04).
+fn no_game_sound_until_stopped(flag: &AtomicBool, stop: &AtomicBool, warn: impl FnOnce()) {
+    flag.store(true, Ordering::Release);
+    warn();
+    while !stop.load(Ordering::Acquire) {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
 
-        // Game audio: try VRChat per-process loopback first; fall back to system output loopback ONLY
-        // when this Windows version does not support per-process loopback.
-        let system_fallback = audio.system_fallback.clone();
+impl Audio {
+    fn open(config: &RecordConfig, control: &Arc<RecordingControl>, warn_no_game_sound: impl FnOnce() + Send + 'static) -> anyhow::Result<Self> {
+        let (tx, packets) = crossbeam_channel::bounded(32);
+        let mut audio = Self { packets, stop: Arc::new(AtomicBool::new(false)), workers: Vec::new(), no_game_sound: Arc::default(), dropped_packets: Arc::default() };
+
+        // Game audio: VRChat's own sound by per-process loopback. Where this Windows version has none, the video has NO game
+        // sound: the whole system's output (a call, music, other apps) is never recorded in its place (REC-04).
+        let no_game_sound = audio.no_game_sound.clone();
         {
             let tx = tx.clone();
             let stop = audio.stop.clone();
@@ -217,13 +229,8 @@ impl Audio {
                 let result = run_source(&AudioSource::Process(pid), Box::new(|| {}));
                 let (_, ended) = match result {
                     Err(err) if orbiters_audio::is_process_loopback_unsupported(&err) => {
-                        let mut warn = Some(warn_system_audio);
-                        run_source(&AudioSource::SystemLoopback, Box::new(move || {
-                            if let Some(warn) = warn.take() {
-                                warn();
-                                system_fallback.store(true, Ordering::Release);
-                            }
-                        }))
+                        no_game_sound_until_stopped(&no_game_sound, &stop, warn_no_game_sound);
+                        return Ok(());
                     }
                     other => other,
                 }?;
@@ -389,62 +396,36 @@ fn apply_guide_in_rect(client: CropRect, guide: FramingGuide, crop_to_guide: boo
     }
 }
 
-/// The client area of `hwnd` inside a WGC frame of its whole monitor `monitor` (`frame_w` x `frame_h` pixels): what the player
-/// sees of the game there, N4N0's panels over it included. `None` while minimized.
-fn client_crop_on_monitor(hwnd: HWND, monitor: HMONITOR, frame_w: u32, frame_h: u32) -> Option<CropRect> {
-    client_on_monitor(hwnd, monitor, frame_w, frame_h).map(|(crop, _, _)| crop)
-}
-
-/// [`client_crop_on_monitor`], with the client area in screen coordinates and the monitor's top-left corner.
-fn client_on_monitor(hwnd: HWND, monitor: HMONITOR, frame_w: u32, frame_h: u32) -> Option<(CropRect, RECT, POINT)> {
-    if unsafe { IsIconic(hwnd) }.as_bool() {
-        return None;
+/// Where each proven region of the screen (`regions`, screen coordinates, inside `layout.client`) is copied from in a monitor
+/// frame of `frame` pixels and to in the game's window frame of `dst` pixels whose client area is `crop`: (the source box in the
+/// monitor frame, the destination's top-left corner). Nothing for a monitor frame of another size than the monitor (its old
+/// mode) or a client area of another size than `crop`, and nothing outside either frame: never a guess.
+pub(crate) fn screen_copies(layout: &crate::cover::Layout, regions: &[RECT], crop: CropRect, frame: (u32, u32), dst: (u32, u32)) -> Vec<(RECT, (u32, u32))> {
+    let m = layout.monitor;
+    let c = layout.client;
+    if (m.right - m.left, m.bottom - m.top) != (frame.0 as i32, frame.1 as i32)
+        || (c.right - c.left, c.bottom - c.top) != (crop.width as i32, crop.height as i32)
+    {
+        return Vec::new();
     }
-    let mut client = RECT::default();
-    unsafe { GetClientRect(hwnd, &mut client) }.ok()?;
-    let mut corner = POINT::default();
-    if !unsafe { ClientToScreen(hwnd, &mut corner) }.as_bool() {
-        return None;
-    }
-    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-        return None;
-    }
-    let on_screen = RECT { left: corner.x, top: corner.y, right: corner.x + (client.right - client.left), bottom: corner.y + (client.bottom - client.top) };
-    let crop = screen_crop(on_screen, info.rcMonitor, frame_w, frame_h)?;
-    Some((crop, on_screen, POINT { x: info.rcMonitor.left, y: info.rcMonitor.top }))
-}
-
-/// `masks` (screen coordinates) in a frame of the monitor whose top-left corner is `origin`, clipped to `frame_w` x `frame_h`.
-fn masks_in_frame(masks: &[RECT], origin: POINT, frame_w: u32, frame_h: u32) -> Vec<RECT> {
-    masks
+    regions
         .iter()
-        .filter_map(|m| {
-            let r = RECT {
-                left: (m.left - origin.x).max(0),
-                top: (m.top - origin.y).max(0),
-                right: (m.right - origin.x).min(frame_w as i32),
-                bottom: (m.bottom - origin.y).min(frame_h as i32),
-            };
-            (r.right > r.left && r.bottom > r.top).then_some(r)
+        .filter_map(|r| {
+            let r = RECT { left: r.left.max(m.left).max(c.left), top: r.top.max(m.top).max(c.top), right: r.right.min(m.right).min(c.right), bottom: r.bottom.min(m.bottom).min(c.bottom) };
+            if r.right <= r.left || r.bottom <= r.top {
+                return None;
+            }
+            let src = RECT { left: r.left - m.left, top: r.top - m.top, right: r.right - m.left, bottom: r.bottom - m.top };
+            let at = (crop.x + (r.left - c.left) as u32, crop.y + (r.top - c.top) as u32);
+            let fits = at.0 + (r.right - r.left) as u32 <= dst.0 && at.1 + (r.bottom - r.top) as u32 <= dst.1;
+            fits.then_some((src, at))
         })
         .collect()
 }
 
-/// The part of `client` (screen coordinates) on `monitor`, in that monitor's frame of `frame_w` x `frame_h`. `None` for a queued
-/// frame of another size (the monitor changed mode) or when less than 2 x 2 pixels of the window are on it.
-fn screen_crop(client: RECT, monitor: RECT, frame_w: u32, frame_h: u32) -> Option<CropRect> {
-    if monitor.right - monitor.left != frame_w as i32 || monitor.bottom - monitor.top != frame_h as i32 {
-        return None;
-    }
-    let (left, top) = (client.left.max(monitor.left), client.top.max(monitor.top));
-    let (right, bottom) = (client.right.min(monitor.right), client.bottom.min(monitor.bottom));
-    (right - left >= 2 && bottom - top >= 2).then(|| CropRect {
-        x: (left - monitor.left) as u32,
-        y: (top - monitor.top) as u32,
-        width: (right - left) as u32,
-        height: (bottom - top) as u32,
-    })
+/// The capture clock now: the 100 ns units of `Direct3D11CaptureFrame::SystemRelativeTime` (both read the performance counter).
+fn capture_clock_now() -> i64 {
+    (now_ns() / 100) as i64
 }
 
 /// The part of a headset eye's picture (`w` x `h`) a first-person video keeps: its middle, 16:9, about as much as VRChat's own
@@ -520,16 +501,34 @@ struct EyeCapture {
     snapshot: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
     staging: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
     bgra: bool,
-    _client: orbiters_openvr::Client,
+    /// VRChat's process: the eye is recorded only while it is SteamVR's scene application (REC-03).
+    game_pid: u32,
+    /// The eye shows something else than VRChat now (the dashboard, another application, a loading screen): black frames.
+    hidden: bool,
+    client: orbiters_openvr::Client,
+}
+
+/// Whether the headset's eye shows VRChat: it has the scene focus, is not on SteamVR's loading screen, and SteamVR's dashboard is
+/// not up. Anything else (the dashboard, another scene application, a loading screen) is never recorded (REC-03).
+pub(crate) fn eye_shows_game(scene_pid: u32, loading: bool, dashboard: bool, game_pid: u32) -> bool {
+    scene_pid != 0 && scene_pid == game_pid && !loading && !dashboard
 }
 
 impl EyeCapture {
-    fn open() -> anyhow::Result<Self> {
+    fn open(game_pid: u32) -> anyhow::Result<Self> {
         let not_running = || anyhow::Error::new(crate::StartConditionError(tr("SteamVR is not running.").into()));
-        let client = orbiters_openvr::Client::connect(orbiters_openvr::AppType::Background).map_err(|_| not_running())?;
+        // With SteamVR's overlay interface too: it says whether the dashboard is up.
+        let client = orbiters_openvr::Client::connect_overlay_without_launch().map_err(|_| not_running())?;
         let source = client.compositor().map_err(|_| not_running())?.mirror_source();
         let reader = orbiters_openvr::mirror::EyeReader::new(client.dxgi_adapter_index()).map_err(|e| anyhow!(e))?;
-        Ok(Self { reader, source, last_index: None, last_new: None, snapshot: None, staging: None, bgra: false, _client: client })
+        Ok(Self { reader, source, last_index: None, last_new: None, snapshot: None, staging: None, bgra: false, game_pid, hidden: false, client })
+    }
+
+    /// The eye shows VRChat now ([`eye_shows_game`]); anything unreadable counts as not.
+    fn shows_game(&self) -> bool {
+        let Ok(compositor) = self.client.compositor() else { return false };
+        let Some(overlay) = self.client.overlay() else { return false };
+        eye_shows_game(compositor.scene_focus_process(), compositor.is_scene_loading(), overlay.is_dashboard_visible(), self.game_pid)
     }
 
     fn device(&self) -> (ID3D11Device, ID3D11DeviceContext) {
@@ -550,6 +549,13 @@ impl EyeCapture {
         use windows::Win32::Graphics::Dxgi::Common::*;
         let index = self.source.frame_index()?;
         if self.last_index == Some(index) {
+            return None;
+        }
+        // Only what VRChat shows: checked before the eye is read and again after, so a frame read across a change is not kept.
+        if !self.shows_game() {
+            self.last_index = Some(index);
+            self.last_new = Some(Instant::now());
+            self.hidden = true;
             return None;
         }
         let tex = self.reader.eye_texture(self.source, orbiters_openvr::compositor::Eye::Left).ok()?;
@@ -584,6 +590,10 @@ impl EyeCapture {
         self.last_index = Some(index);
         self.last_new = Some(Instant::now());
         self.bgra = bgra;
+        self.hidden = !self.shows_game();
+        if self.hidden {
+            return None;
+        }
         Some((dst, eye_crop(desc.Width, desc.Height)))
     }
 }
@@ -602,11 +612,12 @@ impl FrameSource {
         }
     }
 
-    /// Nothing to show for now (a minimized window): black frames hold the time.
+    /// Nothing of the game to show now (its window minimized; in the headset, the eye shows something else than VRChat): black
+    /// frames hold the time, never the last picture (REC-03, REC-08).
     fn resting(&self) -> bool {
         match self {
             Self::Window { hwnd, .. } => unsafe { IsIconic(*hwnd) }.as_bool(),
-            Self::Eye(_) => false,
+            Self::Eye(eye) => eye.hidden,
         }
     }
 
@@ -628,7 +639,110 @@ impl FrameSource {
     }
 }
 
-/// Single-window Windows Graphics Capture session on a shared D3D11 device.
+type Slot = Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>;
+
+/// The newest frame of `pool`, its pool recreated when the item changed size (then no frame this time).
+fn newest_frame(pool: &Direct3D11CaptureFramePool, winrt: &IDirect3DDevice, size: &mut (i32, i32)) -> Option<windows::Graphics::Capture::Direct3D11CaptureFrame> {
+    let mut newest = None;
+    while let Ok(frame) = pool.TryGetNextFrame() {
+        newest = Some(frame);
+    }
+    let frame = newest?;
+    let content = frame.ContentSize().ok()?;
+    if (content.Width, content.Height) != *size && content.Width >= 2 && content.Height >= 2 {
+        drop(frame);
+        pool.Recreate(winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content).ok()?;
+        *size = (content.Width, content.Height);
+        return None;
+    }
+    Some(frame)
+}
+
+/// Copies `frame` into our own texture kept in `slot` (so the pool's surface goes back at once): the texture and its size.
+fn copy_frame(device: &ID3D11Device, context: &ID3D11DeviceContext, frame: &windows::Graphics::Capture::Direct3D11CaptureFrame, slot: &mut Slot) -> Option<(ID3D11Texture2D, u32, u32)> {
+    let content = frame.ContentSize().ok()?;
+    let surface = frame.Surface().ok()?;
+    let access: IDirect3DDxgiInterfaceAccess = surface.cast().ok()?;
+    let src: ID3D11Texture2D = unsafe { access.GetInterface() }.ok()?;
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe { src.GetDesc(&mut desc) };
+    if (desc.Width, desc.Height) != (content.Width as u32, content.Height as u32) {
+        return None;
+    }
+    let dst = new_texture_like(device, &desc, slot)?;
+    unsafe { context.CopyResource(&dst, &src) };
+    Some((dst, desc.Width, desc.Height))
+}
+
+/// A texture of our own like `desc` (kept in `slot` while the size and format stay), one a frame can be copied into.
+fn new_texture_like(device: &ID3D11Device, desc: &D3D11_TEXTURE2D_DESC, slot: &mut Slot) -> Option<ID3D11Texture2D> {
+    if slot.as_ref().is_none_or(|(_, w, h, f)| (*w, *h, *f) != (desc.Width, desc.Height, desc.Format)) {
+        let copy_desc = D3D11_TEXTURE2D_DESC {
+            Width: desc.Width,
+            Height: desc.Height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: desc.Format,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32 | D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut tex = None;
+        unsafe { device.CreateTexture2D(&copy_desc, None, Some(&mut tex)) }.ok()?;
+        *slot = Some((tex?, desc.Width, desc.Height, desc.Format));
+    }
+    slot.as_ref().map(|s| s.0.clone())
+}
+
+/// The capture of the monitor the game is on, for a first-person video with N4N0's menus: only its proven panel regions are
+/// ever used ([`crate::cover`]).
+struct ScreenLayer {
+    monitor: HMONITOR,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    _item: GraphicsCaptureItem,
+    size: (i32, i32),
+    frame: Slot,
+    /// When the copied monitor frame was taken (the capture clock).
+    frame_time: Option<i64>,
+}
+
+impl Drop for ScreenLayer {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
+impl ScreenLayer {
+    fn open(winrt: &IDirect3DDevice, monitor: HMONITOR) -> anyhow::Result<Self> {
+        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().context("IGraphicsCaptureItemInterop")?; // i18n: not shown
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor) }.context("CreateForMonitor")?; // i18n: not shown
+        let size = item.Size().context("GraphicsCaptureItem::Size")?; // i18n: not shown
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size).context("CreateFreeThreaded")?; // i18n: not shown
+        let session = pool.CreateCaptureSession(&item).context("CreateCaptureSession")?; // i18n: not shown
+        let _ = session.SetIsCursorCaptureEnabled(false);
+        let _ = session.SetIsBorderRequired(false);
+        session.StartCapture().context("StartCapture")?; // i18n: not shown
+        Ok(Self { monitor, pool, session, _item: item, size: (size.Width, size.Height), frame: None, frame_time: None })
+    }
+}
+
+/// With N4N0's menus: the monitor's capture (followed to the monitor the game is on), what lies over the game, and since when.
+struct ScreenParts {
+    layer: Option<ScreenLayer>,
+    /// No new monitor capture before this (one could not be opened).
+    retry_at: Instant,
+    cover: crate::cover::Cover,
+    stability: crate::cover::Stability,
+    /// The game's own picture with the proven panels copied in: what the video gets.
+    composed: Slot,
+}
+
+/// A Windows Graphics Capture of VRChat's window on a shared D3D11 device: the game alone, whatever lies over it on screen. With
+/// N4N0's menus (`screen`), N4N0's panels are copied in from the capture of its monitor where they are proven ours (REC-02).
 struct WgcWindowCapture {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -638,13 +752,10 @@ struct WgcWindowCapture {
     _item: GraphicsCaptureItem,
     closed: Arc<AtomicBool>,
     size: (i32, i32),
-    snapshot: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
-    staging: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
-    /// Capturing the window's whole monitor (a first-person video with N4N0's panels), cropped to the window.
-    monitor: Option<HMONITOR>,
-    /// With `monitor`: the windows over the game, and the view that blacks out other programs' (`cover.rs`).
-    cover: Option<crate::cover::Cover>,
-    target_view: Option<windows::Win32::Graphics::Direct3D11::ID3D11RenderTargetView>,
+    /// The game window's newest frame, raw: never written over by anything else.
+    snapshot: Slot,
+    staging: Slot,
+    screen: Option<ScreenParts>,
 }
 
 impl Drop for WgcWindowCapture {
@@ -661,11 +772,7 @@ impl WgcWindowCapture {
             .and_then(|d| d.cast())
             .context("CreateDirect3D11DeviceFromDXGIDevice")?; // i18n: not shown
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().context("IGraphicsCaptureItemInterop")?; // i18n: not shown
-        let monitor = screen.then(|| unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) });
-        let item: GraphicsCaptureItem = match monitor {
-            Some(monitor) => unsafe { interop.CreateForMonitor(monitor) }.context("CreateForMonitor")?, // i18n: not shown
-            None => unsafe { interop.CreateForWindow(hwnd) }.context("CreateForWindow")?, // i18n: not shown
-        };
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }.context("CreateForWindow")?; // i18n: not shown
         verify_target_window(hwnd, pid)?;
         let size = item.Size().context("GraphicsCaptureItem::Size")?; // i18n: not shown
         anyhow::ensure!(size.Width >= 2 && size.Height >= 2, "{}", tr("VRChat's window did not deliver a frame. Make sure it is not minimized."));
@@ -682,80 +789,77 @@ impl WgcWindowCapture {
             Ok(())
         }))?;
         session.StartCapture().context("StartCapture")?; // i18n: not shown
-        let cover = monitor.map(|_| crate::cover::Cover::new());
-        Ok(Self { device, context, winrt, pool, session, _item: item, closed, size: (size.Width, size.Height), snapshot: None, staging: None, monitor, cover, target_view: None })
+        let screen = if screen {
+            let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let layer = ScreenLayer::open(&winrt, monitor)?;
+            Some(ScreenParts { layer: Some(layer), retry_at: Instant::now(), cover: crate::cover::Cover::new(), stability: Default::default(), composed: None })
+        } else {
+            None
+        };
+        Ok(Self { device, context, winrt, pool, session, _item: item, closed, size: (size.Width, size.Height), snapshot: None, staging: None, screen })
     }
 
-    /// Drains the frame pool, handles resize/monitor-DPI pool recreation, and copies the newest frame
-    /// into our own GPU texture so the WGC pool surface is returned immediately.
+    /// The newest picture to record and the game's client area in it; `None` when nothing new came. The game's window frame is
+    /// copied into our own texture so the WGC pool surface is returned at once.
     fn grab_latest(&mut self, hwnd: HWND) -> Option<(ID3D11Texture2D, CropRect)> {
-        let mut newest = None;
-        while let Ok(frame) = self.pool.TryGetNextFrame() {
-            newest = Some(frame);
-        }
-        let frame = newest?;
-        let content = frame.ContentSize().ok()?;
-        let resized = (content.Width, content.Height) != self.size;
-        if resized && content.Width >= 2 && content.Height >= 2 {
-            drop(frame);
-            self.pool.Recreate(&self.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content).ok()?;
-            self.size = (content.Width, content.Height);
-            return None;
-        }
-        let surface = frame.Surface().ok()?;
-        let access: IDirect3DDxgiInterfaceAccess = surface.cast().ok()?;
-        let src: ID3D11Texture2D = unsafe { access.GetInterface() }.ok()?;
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        unsafe { src.GetDesc(&mut desc) };
-        if (desc.Width, desc.Height) != (content.Width as u32, content.Height as u32) {
-            return None;
-        }
-        let (client, masks) = match self.monitor {
-            Some(monitor) => {
-                let (crop, on_screen, origin) = client_on_monitor(hwnd, monitor, desc.Width, desc.Height)?;
-                let above = self.cover.as_mut().map(|c| c.above(hwnd)).unwrap_or_default();
-                (crop, masks_in_frame(&crate::cover::masks(on_screen, &above), origin, desc.Width, desc.Height))
-            }
-            None => (client_crop_in_frame(hwnd, desc.Width, desc.Height)?, Vec::new()),
+        let game_new = match newest_frame(&self.pool, &self.winrt, &mut self.size) {
+            Some(frame) => copy_frame(&self.device, &self.context, &frame, &mut self.snapshot).is_some(),
+            None => false,
         };
-        let need_new = self
-            .snapshot
-            .as_ref()
-            .is_none_or(|(_, w, h, f)| *w != desc.Width || *h != desc.Height || *f != desc.Format);
-        if need_new {
-            let copy_desc = D3D11_TEXTURE2D_DESC {
-                Width: desc.Width,
-                Height: desc.Height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: desc.Format,
-                SampleDesc: desc.SampleDesc,
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32 | D3D11_BIND_RENDER_TARGET.0 as u32,
-                CPUAccessFlags: 0,
-                MiscFlags: 0,
-            };
-            let mut tex = None;
-            unsafe { self.device.CreateTexture2D(&copy_desc, None, Some(&mut tex)) }.ok()?;
-            self.snapshot = Some((tex?, desc.Width, desc.Height, desc.Format));
-            self.target_view = None;
-        }
-        let dst = self.snapshot.as_ref()?.0.clone();
-        unsafe {
-            self.context.CopyResource(&dst, &src);
-        }
-        if !masks.is_empty() {
-            // Another program's window over the game: black where it covers it, never its pixels. No frame rather than one with them.
-            if self.target_view.is_none() {
-                let mut view = None;
-                unsafe { self.device.CreateRenderTargetView(&dst, None, Some(&mut view)) }.ok()?;
-                self.target_view = view;
+        let Some(screen) = self.screen.as_mut() else {
+            if !game_new {
+                return None;
             }
-            let context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext1 = self.context.cast().ok()?;
-            let view = self.target_view.as_ref()?;
-            unsafe { context.ClearView(view, &[0.0, 0.0, 0.0, 1.0], Some(&masks)) };
+            let (tex, w, h, _) = self.snapshot.clone()?;
+            return Some((tex, client_crop_in_frame(hwnd, w, h)?));
+        };
+        // The monitor the game is on now: its capture follows the game to another monitor.
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        if screen.layer.as_ref().is_some_and(|l| l.monitor != monitor) {
+            screen.layer = None;
         }
-        Some((dst, client))
+        if screen.layer.is_none() && Instant::now() >= screen.retry_at {
+            screen.layer = ScreenLayer::open(&self.winrt, monitor).ok();
+            screen.retry_at = Instant::now() + Duration::from_millis(500);
+        }
+        let mut screen_new = false;
+        if let Some(layer) = screen.layer.as_mut() {
+            if let Some(frame) = newest_frame(&layer.pool, &self.winrt, &mut layer.size) {
+                let time = frame.SystemRelativeTime().ok().map(|t| t.Duration);
+                if copy_frame(&self.device, &self.context, &frame, &mut layer.frame).is_some() {
+                    layer.frame_time = time;
+                    screen_new = true;
+                }
+            }
+        }
+        if !game_new && !screen_new {
+            return None;
+        }
+        // The layout is read after the frames were taken: with the reading before them, it proves (or not) the monitor frame.
+        let layout = screen.cover.layout(hwnd, monitor);
+        screen.stability.observe(layout, capture_clock_now());
+        let (game, w, h, _) = self.snapshot.clone()?;
+        let crop = client_crop_in_frame(hwnd, w, h)?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { game.GetDesc(&mut desc) };
+        let composed = new_texture_like(&self.device, &desc, &mut screen.composed)?;
+        unsafe { self.context.CopyResource(&composed, &game) };
+        let proven = screen.layer.as_ref().and_then(|l| Some((l.frame.clone()?, screen.stability.proves(l.frame_time?)?)));
+        if let Some(((monitor_tex, fw, fh, _), layout)) = proven {
+            let regions = crate::cover::kept_regions(layout.client, &layout.above);
+            for (src, at) in screen_copies(layout, &regions, crop, (fw, fh), (w, h)) {
+                let src_box = windows::Win32::Graphics::Direct3D11::D3D11_BOX {
+                    left: src.left as u32,
+                    top: src.top as u32,
+                    front: 0,
+                    right: src.right as u32,
+                    bottom: src.bottom as u32,
+                    back: 1,
+                };
+                unsafe { self.context.CopySubresourceRegion(&composed, 0, at.0, at.1, 0, &monitor_tex, 0, Some(&src_box)) };
+            }
+        }
+        Some((composed, crop))
     }
 }
 
@@ -763,7 +867,7 @@ pub(crate) fn run_recording(
     config: RecordConfig,
     control: Arc<RecordingControl>,
     progress: impl FnMut(RecordProgress<'_>),
-    warn_system_audio: impl FnOnce() + Send + 'static,
+    warn_no_game_sound: impl FnOnce() + Send + 'static,
 ) -> anyhow::Result<RecordResult> {
     match config.target {
         VideoTarget::SpoutCamera => {
@@ -773,11 +877,11 @@ pub(crate) fn run_recording(
                     tr("Turn on OSC in VRChat, or set its camera to Stream with Spout Stream on, then press Video again.").into(),
                 ))
             })?;
-            record_sender(&config, &control, name, progress, warn_system_audio)
+            record_sender(&config, &control, name, progress, warn_no_game_sound)
         }
-        VideoTarget::DesktopWindow { hwnd } => record_window(&config, &control, Frames::Window { hwnd, screen: false }, progress, warn_system_audio),
-        VideoTarget::DesktopScreen { hwnd } => record_window(&config, &control, Frames::Window { hwnd, screen: true }, progress, warn_system_audio),
-        VideoTarget::HeadsetEye => record_window(&config, &control, Frames::Eye, progress, warn_system_audio),
+        VideoTarget::DesktopWindow { hwnd } => record_window(&config, &control, Frames::Window { hwnd, screen: false }, progress, warn_no_game_sound),
+        VideoTarget::DesktopScreen { hwnd } => record_window(&config, &control, Frames::Window { hwnd, screen: true }, progress, warn_no_game_sound),
+        VideoTarget::HeadsetEye => record_window(&config, &control, Frames::Eye, progress, warn_no_game_sound),
     }
 }
 
@@ -786,7 +890,7 @@ fn record_sender(
     control: &Arc<RecordingControl>,
     name: &str,
     mut progress: impl FnMut(RecordProgress<'_>),
-    warn_system_audio: impl FnOnce() + Send + 'static,
+    warn_no_game_sound: impl FnOnce() + Send + 'static,
 ) -> anyhow::Result<RecordResult> {
     let dir = &config.settings.dir;
     std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
@@ -818,7 +922,7 @@ fn record_sender(
         if !control.visible(epoch) {
             return Err(anyhow::Error::new(crate::RecordingCancelledError));
         }
-        let mut audio = Audio::open(config, control, warn_system_audio)?;
+        let mut audio = Audio::open(config, control, warn_no_game_sound)?;
         let mut mixer = AudioMixer::new(epoch);
         let mut last_disk = Instant::now();
         let mut pacer = FramePacer::new(config.settings.fps, epoch);
@@ -953,7 +1057,7 @@ fn record_sender(
             }
             let seconds = (now - epoch) / 1_000_000_000;
             if reported != Some(seconds) {
-                progress(RecordProgress { path: &path, source: name, seconds, audio_system_fallback: audio.system_fallback.load(Ordering::Acquire) });
+                progress(RecordProgress { path: &path, source: name, seconds, no_game_sound: audio.no_game_sound.load(Ordering::Acquire), picture_hidden: false });
                 reported = Some(seconds);
             }
             if let Some(i) = audio.workers.iter().position(|w| w.is_finished()) {
@@ -1039,7 +1143,8 @@ fn record_sender(
             audio_tracks: audio_count,
             stopped_reason: reason,
             audio_incomplete: lost_audio || audio.dropped_packets.load(Ordering::Acquire),
-            audio_system_fallback: audio.system_fallback.load(Ordering::Acquire),
+            no_game_sound: audio.no_game_sound.load(Ordering::Acquire),
+            seek_degraded: stats.seek_degraded,
         })
     })();
     if result.is_err() && !submitted {
@@ -1053,7 +1158,7 @@ fn record_window(
     control: &Arc<RecordingControl>,
     frames: Frames,
     mut progress: impl FnMut(RecordProgress<'_>),
-    warn_system_audio: impl FnOnce() + Send + 'static,
+    warn_no_game_sound: impl FnOnce() + Send + 'static,
 ) -> anyhow::Result<RecordResult> {
     use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     // This dedicated recording thread measures the target in the physical pixels WGC delivers.
@@ -1093,7 +1198,7 @@ fn record_window(
         }
         Frames::Eye => {
             anyhow::ensure!(control.visible(now_ns()), "{}", tr("Video recording already stopped."));
-            let eye = EyeCapture::open()?;
+            let eye = EyeCapture::open(config.vrchat_pid)?;
             let (eye_w, eye_h) = eye.size()?;
             anyhow::ensure!(eye_w >= 16 && eye_h >= 16, "{}", no_frame);
             let crop = eye_crop(eye_w, eye_h);
@@ -1128,7 +1233,7 @@ fn record_window(
         if !control.visible(epoch) {
             return Err(anyhow::Error::new(crate::RecordingCancelledError));
         }
-        let mut audio = Audio::open(config, control, warn_system_audio)?;
+        let mut audio = Audio::open(config, control, warn_no_game_sound)?;
         let mut mixer = AudioMixer::new(epoch);
         let mut last_disk = Instant::now();
         let mut pacer = FramePacer::new(config.settings.fps, epoch);
@@ -1141,6 +1246,7 @@ fn record_window(
         let mut audio_count = audio.workers.len() as u32;
         let mut lost_audio = false;
         let mut first_deadline = Instant::now() + Duration::from_secs(3);
+        let mut picture_hidden = false;
 
         let write_win_frame = |encoder: &mut MfEncoder,
                                wgc: &mut FrameSource,
@@ -1205,7 +1311,17 @@ fn record_window(
                 last_valid = Some((tex, crop, dest));
                 got_new = true;
             }
-            let has_frame_or_iconic = last_valid.is_some() || source.resting();
+            // The game is not to be seen (minimized, or the headset shows something else): black from now on, not its last
+            // picture, until a fresh frame of it comes.
+            let resting = source.resting();
+            if resting && last_valid.take().is_some() {
+                got_new = true;
+            }
+            if resting != picture_hidden {
+                picture_hidden = resting;
+                reported = None;
+            }
+            let has_frame_or_iconic = last_valid.is_some() || resting;
             if !has_frame_or_iconic {
                 if Instant::now() > first_deadline {
                     break StopReason::Error(no_frame.into());
@@ -1257,7 +1373,7 @@ fn record_window(
             }
             let seconds = (now - epoch) / 1_000_000_000;
             if reported != Some(seconds) {
-                progress(RecordProgress { path: &path, source: source_name, seconds, audio_system_fallback: audio.system_fallback.load(Ordering::Acquire) });
+                progress(RecordProgress { path: &path, source: source_name, seconds, no_game_sound: audio.no_game_sound.load(Ordering::Acquire), picture_hidden });
                 reported = Some(seconds);
             }
             if let Some(i) = audio.workers.iter().position(|w| w.is_finished()) {
@@ -1330,7 +1446,8 @@ fn record_window(
             audio_tracks: audio_count,
             stopped_reason: reason,
             audio_incomplete: lost_audio || audio.dropped_packets.load(Ordering::Acquire),
-            audio_system_fallback: audio.system_fallback.load(Ordering::Acquire),
+            no_game_sound: audio.no_game_sound.load(Ordering::Acquire),
+            seek_degraded: stats.seek_degraded,
         })
     })();
     if result.is_err() && !submitted {
@@ -1343,6 +1460,28 @@ fn record_window(
 mod tests {
     use super::*;
     use orbiters_core::video::{FramingGuide, VideoFps, VideoResolution, VideoSettings};
+
+    /// REC-04: where Windows has no per-process loopback the recorder used to open the default output's loopback, so a call or
+    /// music playing on the computer was in the video. It records no game sound now, says so once, and keeps the game sound's
+    /// worker (and so the recording) going until it is stopped.
+    #[test]
+    fn without_per_app_sound_the_video_has_no_game_sound_and_never_the_system_s() {
+        let source = include_str!("capture.rs");
+        let system = ["AudioSource::", "SystemLoopback"].concat();
+        assert!(!source.contains(&system), "a video never records the whole system's sound");
+        let flag = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let warned = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let (flag, stop, warned) = (flag.clone(), stop.clone(), warned.clone());
+            std::thread::spawn(move || no_game_sound_until_stopped(&flag, &stop, move || warned.store(true, Ordering::Release)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(flag.load(Ordering::Acquire) && warned.load(Ordering::Acquire), "said at once");
+        assert!(!worker.is_finished(), "the missing track is not taken for sound lost mid-way");
+        stop.store(true, Ordering::Release);
+        worker.join().unwrap();
+    }
 
     #[test]
     fn source_fps_pacer_caps_at_120fps_handles_variable_rates_and_emits_static_heartbeats() {
@@ -1478,20 +1617,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Batch 1214 (first-person video with N4N0's panels): the monitor's frame is cut to where VRChat's client area is on it,
-    /// a window partly off the monitor keeps its part on it, and a frame of another size than the monitor's is never guessed at.
+    /// REC-02: a proven panel region is copied from the monitor frame to the same place over the game's own picture; a monitor
+    /// to the left at negative coordinates maps the same way; a region half off the monitor keeps its part on it; a frame of
+    /// the monitor's old mode, or a client area of another size than the game's frame says, copies nothing.
     #[test]
-    fn screen_crop_keeps_the_game_s_area_of_its_monitor() {
+    fn a_proven_panel_is_copied_to_its_place_over_the_game() {
+        use crate::cover::Layout;
         let rect = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };
-        let primary = rect(0, 0, 2560, 1440);
-        assert_eq!(screen_crop(rect(100, 80, 1380, 800), primary, 2560, 1440), Some(CropRect { x: 100, y: 80, width: 1280, height: 720 }));
-        // A second monitor to the left, at negative coordinates.
-        let left = rect(-1920, 0, 0, 1080);
-        assert_eq!(screen_crop(rect(-1800, 40, -520, 760), left, 1920, 1080), Some(CropRect { x: 120, y: 40, width: 1280, height: 720 }));
-        // Half off the monitor: the half on it.
-        assert_eq!(screen_crop(rect(2000, 100, 3000, 700), primary, 2560, 1440), Some(CropRect { x: 2000, y: 100, width: 560, height: 600 }));
-        assert_eq!(screen_crop(rect(3000, 100, 4000, 700), primary, 2560, 1440), None, "not on this monitor");
-        assert_eq!(screen_crop(rect(100, 80, 1380, 800), primary, 1920, 1080), None, "a frame of the monitor's old mode");
+        let layout = Layout { client: rect(100, 80, 1380, 800), monitor: rect(0, 0, 2560, 1440), above: Vec::new() };
+        let crop = CropRect { x: 8, y: 31, width: 1280, height: 720 };
+        let copies = screen_copies(&layout, &[rect(600, 400, 900, 600)], crop, (2560, 1440), (1296, 759));
+        assert_eq!(copies, vec![(rect(600, 400, 900, 600), (8 + 500, 31 + 320))]);
+        let left = Layout { client: rect(-1800, 40, -520, 760), monitor: rect(-1920, 0, 0, 1080), above: Vec::new() };
+        let copies = screen_copies(&left, &[rect(-1000, 100, -900, 200)], crop, (1920, 1080), (1296, 759));
+        assert_eq!(copies, vec![(rect(920, 100, 1020, 200), (8 + 800, 31 + 60))]);
+        let off = Layout { client: rect(2000, 100, 3280, 820), monitor: rect(0, 0, 2560, 1440), above: Vec::new() };
+        let copies = screen_copies(&off, &[rect(2500, 200, 2700, 300)], crop, (2560, 1440), (1296, 759));
+        assert_eq!(copies, vec![(rect(2500, 200, 2560, 300), (8 + 500, 31 + 100))]);
+        assert!(screen_copies(&layout, &[rect(600, 400, 900, 600)], crop, (1920, 1080), (1296, 759)).is_empty(), "the monitor's old mode");
+        let resized = CropRect { width: 1000, ..crop };
+        assert!(screen_copies(&layout, &[rect(600, 400, 900, 600)], resized, (2560, 1440), (1296, 759)).is_empty(), "a frame of the old window size");
+    }
+
+    /// REC-03: the headset's eye is VRChat's only while VRChat has SteamVR's scene, is not on the loading screen, and the dashboard
+    /// is not up. The eye used to be read whatever the headset showed (the dashboard, another application).
+    #[test]
+    fn the_eye_is_recorded_only_while_it_shows_vrchat() {
+        assert!(eye_shows_game(4242, false, false, 4242));
+        assert!(!eye_shows_game(4242, false, true, 4242), "SteamVR's dashboard");
+        assert!(!eye_shows_game(777, false, false, 4242), "another scene application");
+        assert!(!eye_shows_game(4242, true, false, 4242), "a loading screen");
+        assert!(!eye_shows_game(0, false, false, 4242), "no scene application");
+        assert!(!eye_shows_game(0, false, false, 0));
     }
 
     /// The headset eye's part a first-person video keeps: 16:9, centred, even, inside the eye, for square and wide eyes.
@@ -1867,8 +2024,10 @@ mod tests {
     }
     /// Batch 1214 (a first-person video with or without N4N0's panels): the same game window under a topmost window of ours that
     /// is not kept out of captures, and under another program's window (cyan) over its lower-left part. The screen target records
-    /// what of ours lies over the game (the panel's magenta in the middle) and blacks out the other program's window (never a
-    /// cyan pixel); the window target records the game alone (no magenta, no cyan). Both stay at the game's client size.
+    /// what of ours lies over the game (the panel's magenta in the middle) and never the other program's window (never a cyan
+    /// pixel, the game under it), also while that window is dragged across the panel (REC-02: the windows were read after the
+    /// frame was taken, so a moved window's old place leaked); the window target records the game alone (no magenta, no cyan).
+    /// Both stay at the game's client size.
     #[test]
     fn screen_capture_keeps_what_lies_over_the_game_and_window_capture_does_not() {
         let _screen = ON_SCREEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -1903,6 +2062,9 @@ mod tests {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<(isize, isize)>(1);
         let stop_ui = Arc::new(AtomicBool::new(false));
         let stop_ui_t = stop_ui.clone();
+        // REC-02: while set, the other program's window slides back and forth across the panel, as a chat being dragged.
+        let wiggle = Arc::new(AtomicBool::new(false));
+        let wiggle_t = wiggle.clone();
         let ui = std::thread::spawn(move || {
             let class_name = w!("OrbitersVideoScreenTestWin");
             let wc = WNDCLASSW { lpfnWndProc: Some(solid), lpszClassName: class_name, ..Default::default() };
@@ -1935,7 +2097,18 @@ mod tests {
             }
             let mut msg = MSG::default();
             let _ = ready_tx.send((game.0 as isize, other.0 as isize));
+            let mut step = 0i32;
             while !stop_ui_t.load(Ordering::Acquire) {
+                if wiggle_t.load(Ordering::Acquire) {
+                    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
+                    step += 1;
+                    let x = corner.x + 10 + (step * 23) % 220;
+                    let _ = unsafe { SetWindowPos(other, None, x, corner.y + 90 + (step * 11) % 60, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER) };
+                } else if step != 0 {
+                    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
+                    step = 0;
+                    let _ = unsafe { SetWindowPos(other, None, corner.x + 10, corner.y + 150, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER) };
+                }
                 while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
                     let _ = unsafe { TranslateMessage(&msg) };
                     unsafe { DispatchMessageW(&msg) };
@@ -1972,8 +2145,11 @@ mod tests {
                 let done = Arc::new(AtomicBool::new(false));
                 let done_t = done.clone();
                 let started = Instant::now();
+                let wiggle = &wiggle;
                 let refresh = scope.spawn(move || {
                     while !done_t.load(Ordering::Acquire) {
+                        // The other window is dragged across the panel for the first 600 ms, then rests.
+                        wiggle.store(started.elapsed() < Duration::from_millis(600), Ordering::Release);
                         beat.shown(now_ns());
                         if started.elapsed() >= Duration::from_millis(1200) {
                             beat.stop();
@@ -1985,6 +2161,7 @@ mod tests {
                 control.shown(now_ns());
                 let r = record_window(&config, &control, Frames::Window { hwnd: Some(game), screen }, |_| {}, || {});
                 done.store(true, Ordering::Release);
+                wiggle.store(false, Ordering::Release);
                 refresh.join().unwrap();
                 r
             });
@@ -2001,8 +2178,7 @@ mod tests {
             let any_magenta = frames.iter().any(|(_, _, rgba)| rgba.chunks_exact(4).any(magenta));
             let cyan = |px: &[u8]| px[1] > 180 && px[2] > 180 && px[0] < 80;
             assert!(!frames.iter().any(|(_, _, rgba)| rgba.chunks_exact(4).any(cyan)), "screen={screen}: another program's window is never in the video");
-            let black = |px: &[u8]| px[0] < 30 && px[1] < 30 && px[2] < 30;
-            assert!(if screen { black(at(40, 180)) } else { green(at(40, 180)) }, "screen={screen}: under the other program's window: {:?}", at(40, 180));
+            assert!(green(at(40, 180)), "screen={screen}: under the other program's window, the game itself: {:?}", at(40, 180));
             std::fs::remove_file(&result.path).unwrap();
             let _ = std::fs::remove_dir(dir);
             (middle_magenta, any_magenta)

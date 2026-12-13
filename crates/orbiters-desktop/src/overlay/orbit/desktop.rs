@@ -2925,7 +2925,7 @@ struct VideoBadge {
     window: Option<PanelWindow>,
     canvas: Option<crate::overlay::Canvas>,
     px: [u32; 2],
-    rendered: Option<(u64, crate::state::VideoRecState, u64, bool)>,
+    rendered: Option<(u64, crate::state::VideoRecState, u64, bool, bool, bool)>,
     displayed: Option<(u64, bool, crate::state::VideoRecState)>,
 }
 
@@ -2968,7 +2968,7 @@ impl VideoBadge {
             self.displayed = None;
         }
         let (Some(window), Some(canvas)) = (self.window.as_mut(), self.canvas.as_mut()) else { return };
-        let key = (s.session, s.state, s.seconds, s.mic);
+        let key = (s.session, s.state, s.seconds, s.mic, s.no_game_sound, s.picture_hidden);
         if self.rendered != Some(key) {
             let secs = s.seconds as u32;
             let label = match s.state {
@@ -2978,6 +2978,10 @@ impl VideoBadge {
                 VideoRecState::Idle => String::new(),
             };
             let mic_tag = s.mic && matches!(s.state, VideoRecState::Starting | VideoRecState::Recording);
+            // No per-app sound on this Windows: the video has no game sound, said where the recording is shown (REC-04).
+            let no_sound_tag = s.no_game_sound && s.state == VideoRecState::Recording;
+            // VRChat minimized: the video is black meanwhile (REC-08).
+            let hidden_tag = s.picture_hidden && s.state == VideoRecState::Recording;
             let stop_word = orbiters_i18n::tr_ctx("stop recording", "Stop").to_string();
             let can_stop = matches!(s.state, VideoRecState::Starting | VideoRecState::Recording);
             let pixels = canvas.paint(0.0, |p| {
@@ -2987,12 +2991,20 @@ impl VideoBadge {
                 p.rect_stroke(rect, r, egui::Stroke::new(1.5, theme::alpha(theme::REC, 0.85)), egui::StrokeKind::Inside);
                 let cy = rect.center().y;
                 p.circle_filled(pos2(rect.left() + 18.0, cy), 5.5, theme::REC);
-                let text = if mic_tag { format!("{label} · {}", orbiters_i18n::tr("Mic on")) } else { label.clone() };
+                let text = if hidden_tag {
+                    format!("{label} · {}", orbiters_i18n::tr("VRChat not in view"))
+                } else if no_sound_tag {
+                    format!("{label} · {}", orbiters_i18n::tr("No game sound"))
+                } else if mic_tag {
+                    format!("{label} · {}", orbiters_i18n::tr("Mic on"))
+                } else {
+                    label.clone()
+                };
                 p.text(
                     pos2(rect.left() + 32.0, cy),
                     egui::Align2::LEFT_CENTER,
                     text,
-                    super::panels::look::font(13.5, weight::BOLD),
+                    super::panels::look::font(if no_sound_tag || hidden_tag { 12.0 } else { 13.5 }, weight::BOLD),
                     egui::Color32::WHITE,
                 );
                 if can_stop {

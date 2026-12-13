@@ -248,12 +248,35 @@ fn remember_video_at(index: &Path, mut meta: VideoMeta) -> anyhow::Result<()> {
             items.remove(pos);
         }
         items.push(meta);
-        if items.len() > 2000 {
-            items.sort_by_key(|m| std::cmp::Reverse(m.taken));
-            items.truncate(2000);
-        }
+        trim_index(items, INDEX_SOFT_CAP);
         Ok(())
     })
+}
+
+/// Above this many entries the index sheds what nobody can miss: see [`trim_index`].
+const INDEX_SOFT_CAP: usize = 2000;
+
+/// Keeps the index near `cap` entries without ever losing what the user wrote. The index is the only store of a
+/// video's note, favourite, world and people, so an entry whose file is still there is never dropped, and neither is
+/// one with a note or a favourite (its file may only have been moved and comes back on the next scan). Only entries of
+/// files that are gone and carry nothing the user wrote are shed, oldest first.
+fn trim_index(items: &mut Vec<VideoMeta>, cap: usize) {
+    if items.len() <= cap {
+        return;
+    }
+    let mut sheddable: Vec<(u64, usize)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.notes.trim().is_empty() && !m.favorite && !m.path.is_file())
+        .map(|(i, m)| (m.taken, i))
+        .collect();
+    sheddable.sort();
+    let excess = items.len() - cap;
+    let mut drop: Vec<usize> = sheddable.into_iter().take(excess).map(|(_, i)| i).collect();
+    drop.sort_unstable_by(|a, b| b.cmp(a));
+    for i in drop {
+        items.remove(i);
+    }
 }
 
 fn meta_for_at(index: &Path, video_path: &Path) -> Option<VideoMeta> {
@@ -723,6 +746,11 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
 
 /// Lists all `.mp4` videos in `dir`, merged with cached metadata (world, duration, dimensions, thumbnail).
 pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
+    // A recording interrupted mid-way (the app or the computer stopped) still plays: it is published under its name first,
+    // so it is listed with the others (REC-06).
+    for recovered in orbiters_video::recover_interrupted_recordings(dir) {
+        log_info!("video recovered after an interruption: {}", recovered.display()); // i18n: not shown (a log's line)
+    }
     let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     scan_videos_at(&index_file(), &cache_root().join("thumbs"), dir)
 }
@@ -804,6 +832,13 @@ fn plan_view(in_vr: bool, with_menus: bool) -> ViewPlan {
     }
 }
 
+/// Why a video started now would have nothing to show it, so it must not start (REC-07): in the headset, the capsule and the
+/// camera's tiles are SteamVR overlays, which the person turned off. On the desktop the badge's process is started for it
+/// ([`crate::overlay::orbit::desktop_badge_wanted`]).
+fn nothing_shows_it(snap: &crate::state::Snapshot, in_vr: bool) -> Option<&'static str> {
+    (in_vr && !snap.settings.steamvr_overlay).then(|| tr("To record in the headset, turn on SteamVR dashboard tab in Settings: it shows the recording there."))
+}
+
 impl Controller {
     /// Emits a user-fixable pre-start notice (never `"Could not save video"`, never error-level),
     /// deduplicating identical rapid repeats within 3 seconds.
@@ -836,6 +871,10 @@ impl Controller {
         // recording's badge, and a recording nobody shows never starts: a press from the window is shown, and counted as
         // seen, in VR, by the camera's Video tile (with the camera closed: the notice to open it, as a press in VR gets).
         let from_vr = from_vr || (snap.steamvr.running && !snap.n4n0.desktop_mode);
+        if let Some(why) = nothing_shows_it(&snap, from_vr) {
+            self.notify_video_start_issue(&mut active, NoticeKind::Info, why);
+            return;
+        }
         let now = orbiters_core::clock::now_ns();
         let desktop_panel_recent = snap.orbit.camera_panel_seen_ns.is_some_and(|seen| now.saturating_sub(seen) < 2_000_000_000);
         let spout_live = has_live_spout_camera(&snap.settings.spout_sender);
@@ -855,6 +894,8 @@ impl Controller {
             guide: snap.settings.video.framing,
             window_mode,
             desktop_badge: window_mode || (!from_vr && from_tools),
+            // In the headset with the camera's tiles off there is no Video tile: the capsule at the top of the view shows it.
+            capsule: from_vr && !snap.settings.orbit.camera_tiles,
             state: VideoRecState::Starting,
             ..Default::default()
         };
@@ -865,11 +906,10 @@ impl Controller {
     /// or, while a video records, its stop (batch 1214). On a screen it is VRChat's window ([`ViewPlan`]); in a headset the
     /// eye. N4N0's menus are in it when the person chose so (`first_person_menus`). It is shown while it records, as every
     /// video is: on a screen by the floating badge, in a headset by the capsule at the top of the view; nothing shows it, it stops.
-    pub fn toggle_view_video(self: &Shared, from_vr: bool) {
-        if self.video_rec.locked().control.is_some() {
-            self.stop_video_recording();
-            return;
-        }
+    ///
+    /// It only ever starts one: a press that arrives while a video records (a stale "Record" from a surface that had not yet
+    /// heard of it) does nothing. Its stop is [`Controller::stop_video_session`], which names the video it stops (REC-05).
+    pub fn start_view_video(self: &Shared, from_vr: bool) {
         let mut active = self.video_rec.locked();
         if !orbiters_video::is_supported() || active.shutdown || active.control.is_some() {
             return;
@@ -886,6 +926,10 @@ impl Controller {
         // In a headset the desktop's panels do not run: what shows the recording is the capsule in the headset, whichever side the
         // press came from (as for VRChat's camera's videos, `start_video_recording`).
         let in_vr = from_vr || (snap.steamvr.running && !snap.n4n0.desktop_mode);
+        if let Some(why) = nothing_shows_it(&snap, in_vr) {
+            self.notify_video_start_issue(&mut active, NoticeKind::Info, why);
+            return;
+        }
         let with_menus = snap.settings.video.first_person_menus;
         let target = match plan_view(in_vr, with_menus) {
             ViewPlan::GameWindow => orbiters_video::VideoTarget::DesktopWindow { hwnd: None },
@@ -925,6 +969,7 @@ impl Controller {
             mic_id: Some(snap.settings.performance.mic_device.clone()).filter(|id| !id.is_empty()),
             target,
         };
+        let start_wait = if status.desktop_badge && !crate::overlay::orbit::wanted_on_desktop(snap) { Duration::from_secs(10) } else { Duration::from_secs(3) };
         let control = Arc::new(orbiters_video::RecordingControl::default());
         active.control = Some(control.clone());
         active.pid = Some(pid);
@@ -949,13 +994,14 @@ impl Controller {
                     });
                 }
 
-                // Capture starts only once the originating overlay has shown Starting.
+                // Capture starts only once the originating overlay has shown Starting (a desktop process that had to start for its
+                // badge gets longer: it starts its window first).
                 let start = Instant::now();
                 while !control.visible(orbiters_core::clock::now_ns()) {
                     if control.stopped() {
                         return Ok(());
                     }
-                    if start.elapsed() >= Duration::from_secs(3) {
+                    if start.elapsed() >= start_wait {
                         return Err(anyhow::Error::new(orbiters_video::StartConditionError(tr("Video recording did not start in time.").into())));
                     }
                     std::thread::sleep(Duration::from_millis(20));
@@ -1024,11 +1070,12 @@ impl Controller {
                             s.video_rec.seconds = p.seconds;
                             s.video_rec.path = Some(p.path.to_owned());
                             s.video_rec.source = Some(p.source.into());
-                            s.video_rec.audio_system_fallback = p.audio_system_fallback;
+                            s.video_rec.no_game_sound = p.no_game_sound;
+                            s.video_rec.picture_hidden = p.picture_hidden;
                         }
                     });
                 }, move || {
-                    audio_ctl.notify(NoticeKind::Warning, tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video."));
+                    audio_ctl.notify(NoticeKind::Warning, tr("Per-app sound isn't available on this Windows version: this video has no game sound."));
                 })?;
                 // Restore VRChat's camera immediately after capture ends (before thumbnail extraction).
                 if stream_guard.active {
@@ -1059,6 +1106,9 @@ impl Controller {
                 use orbiters_video::StopReason;
                 if result.audio_incomplete {
                     ctl.notify(NoticeKind::Warning, tr("Some requested audio was unavailable during this recording."));
+                }
+                if result.seek_degraded {
+                    ctl.notify(NoticeKind::Warning, tr("The video is saved, but jumping to some points in it may land a little off."));
                 }
                 match &result.stopped_reason {
                     StopReason::LowDisk => ctl.notify(NoticeKind::Warning, tr("Disk space is running low: video recording stopped and saved.")),
@@ -1116,6 +1166,24 @@ impl Controller {
             control.stop();
             self.update(|s| s.video_rec.state = VideoRecState::Stopping);
         }
+    }
+
+    /// The Stop a surface showed for the video `session`: it stops that video and nothing else. A Stop pressed after that
+    /// video ended (another surface stopped it first, or it is being saved) does nothing, and never starts a new one (REC-05).
+    pub fn stop_video_session(&self, session: u64) {
+        let active = self.video_rec.locked();
+        let Some(control) = &active.control else {
+            return;
+        };
+        if session == 0 || self.view().video_rec.session != session {
+            return;
+        }
+        control.stop();
+        self.update(|s| {
+            if s.video_rec.session == session {
+                s.video_rec.state = VideoRecState::Stopping;
+            }
+        });
     }
 
     pub(super) fn stop_video_recording_now(&self) {
@@ -1282,7 +1350,7 @@ mod tests {
                 s.vrchat.pid = Some(std::process::id());
                 s.camera_open_said = Some(true);
             });
-            ctl.toggle_view_video(vr);
+            ctl.start_view_video(vr);
             let v = ctl.view().video_rec.clone();
             assert_eq!(v.state, VideoRecState::Starting, "menus={menus} vr={vr}");
             assert!(v.first_person && v.with_menus == menus && v.from_vr == vr, "menus={menus} vr={vr}: {v:?}");
@@ -1291,12 +1359,83 @@ mod tests {
             assert_eq!(crate::app::keeps_out_of_screen_videos(&v), menus && !vr, "menus={menus} vr={vr}: the window keeps out of a screen video");
             assert_eq!(crate::overlay::floating::recording_shown(&v).is_some(), vr, "menus={menus} vr={vr}: the headset's capsule says it in VR");
             assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o), "menus={menus} vr={vr}: VRChat's camera is not touched");
-            ctl.toggle_view_video(vr);
-            assert!(matches!(ctl.view().video_rec.state, VideoRecState::Stopping | VideoRecState::Idle), "menus={menus} vr={vr}: a second press stops it");
+            ctl.start_view_video(vr);
+            assert_eq!(ctl.view().video_rec.session, v.session, "menus={menus} vr={vr}: a second Record changes nothing");
+            assert_eq!(ctl.view().video_rec.state, VideoRecState::Starting);
+            ctl.stop_video_session(v.session);
+            assert!(matches!(ctl.view().video_rec.state, VideoRecState::Stopping | VideoRecState::Idle), "menus={menus} vr={vr}: its Stop stops it");
             ctl.stop_video_recording_now();
             assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// REC-05: the headset's capsule and the desktop's badge both show Stop. One stops the video; the other, pressed before it
+    /// heard, used to send the same toggle and start a fresh recording. A Stop names its video now, and a Stop for a video
+    /// that ended does nothing.
+    #[test]
+    fn a_stale_stop_never_starts_a_recording() {
+        let dir = std::env::temp_dir().join(format!("orbiters-fpv-stale-{}-{}", std::process::id(), orbiters_core::clock::now_ns()));
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.video.dir = dir.clone();
+        let ctl = Controller::new(settings);
+        ctl.update(|s| {
+            s.vrchat.pid = Some(std::process::id());
+            s.camera_open_said = Some(true);
+        });
+        ctl.start_view_video(true);
+        let first = ctl.view().video_rec.session;
+        assert_ne!(first, 0);
+        ctl.stop_video_session(first.wrapping_add(1));
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Starting, "a Stop for another video stops nothing");
+        ctl.stop_video_session(first);
+        let dl = Instant::now() + Duration::from_secs(5);
+        while (ctl.view().video_rec.state != VideoRecState::Idle || ctl.video_rec.locked().control.is_some()) && Instant::now() < dl {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+        // The other surface's Stop, pressed late: nothing starts.
+        ctl.stop_video_session(first);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle, "a late Stop must not start a recording");
+        assert!(ctl.video_rec.locked().control.is_none());
+        ctl.stop_video_recording_now();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// REC-07: in the headset only SteamVR overlays can show a recording. With N4N0 off in SteamVR nothing could, and the press
+    /// waited 3 s for nothing: it is refused at once and says what to turn on. With the camera's tiles off, a video of VRChat's
+    /// camera is shown by the capsule at the top of the view instead of its Video tile.
+    #[test]
+    fn a_headset_video_nothing_could_show_is_refused_and_one_without_tiles_uses_the_capsule() {
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.steamvr_overlay = false;
+        let ctl = Controller::new(settings);
+        ctl.update(|s| {
+            s.vrchat.pid = Some(std::process::id());
+            s.camera_open_said = Some(true);
+            s.steamvr.running = true;
+        });
+        ctl.start_view_video(true);
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+        ctl.start_video_recording(true, false);
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+        let notices = ctl.take_notices();
+        assert!(notices.iter().any(|n| matches!(n, Notice::Toast { message, .. } if message.contains("SteamVR dashboard tab"))), "{notices:?}");
+        ctl.shutdown();
+
+        let (ctl, _) = osc_controller();
+        ctl.update(|s| {
+            s.steamvr.running = true;
+            s.settings.orbit.camera_tiles = false;
+        });
+        ctl.start_video_recording(true, false);
+        let v = ctl.view().video_rec.clone();
+        assert_eq!(v.state, VideoRecState::Starting);
+        assert!(v.capsule && v.from_vr);
+        assert!(crate::overlay::floating::recording_shown(&v).is_some(), "the capsule shows it");
+        ctl.stop_video_recording_now();
+        ctl.shutdown();
     }
 
     #[test]
@@ -2009,5 +2148,67 @@ mod tests {
         assert!(ctl.take_notices().is_empty(), "early user stop before first frame must emit no error notice");
         assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o));
         ctl.shutdown();
+    }
+
+    /// REC-01: the index is the only store of a video's note and favourite. Past 2,000 entries a new recording or an
+    /// edited copy used to sort by date and cut the oldest rows, so the oldest clip's note was gone for good while its
+    /// file stayed. Nothing the user wrote, and no entry of a file still there, is ever shed now.
+    #[test]
+    fn notes_and_favourites_survive_an_index_past_two_thousand_videos() {
+        let root = std::env::temp_dir().join(format!("orbiters-video-index-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vids = root.join("videos");
+        let thumbs = root.join("thumbs");
+        let index = root.join("index.json");
+        std::fs::create_dir_all(&vids).unwrap();
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let mut items = Vec::new();
+        for i in 0..INDEX_SOFT_CAP {
+            let path = vids.join(format!("v{i:05}.mp4"));
+            std::fs::write(&path, format!("clip {i}")).unwrap();
+            items.push(VideoMeta { path, taken: 1_000 + i as u64, world_name: format!("World {i}"), ..Default::default() });
+        }
+        let oldest = items[0].path.clone();
+        items[0].notes = "Keep this one".into();
+        items[0].favorite = true;
+        let second = items[1].path.clone();
+        save_index_at(&index, &items).unwrap();
+
+        // A new recording, then an edited copy of a clip: both insert paths.
+        let new = vids.join("new.mp4");
+        std::fs::write(&new, b"new clip").unwrap();
+        remember_video_at(&index, VideoMeta { path: new.clone(), taken: 99_999, ..Default::default() }).unwrap();
+        let edited = vids.join("new - edited.mp4");
+        std::fs::write(&edited, b"edited clip").unwrap();
+        let result = orbiters_video::edit::VideoEditResult {
+            path: edited.clone(),
+            stream_copied: true,
+            duration_s: 1.0,
+            width: 2,
+            height: 2,
+            frames: 1,
+            hardware_encoder: false,
+            bitrate_bps: 0,
+        };
+        remember_edited_video_at(&index, &thumbs, &new, &result);
+
+        let kept = meta_for_at(&index, &oldest).expect("the oldest clip's entry is kept");
+        assert_eq!(kept.notes, "Keep this one");
+        assert!(kept.favorite);
+        assert_eq!(meta_for_at(&index, &second).unwrap().world_name, "World 1", "an entry of a file still there is kept");
+        let listed = scan_videos_at(&index, &thumbs, &vids);
+        assert_eq!(listed.len(), INDEX_SOFT_CAP + 2);
+        let old = listed.iter().find(|m| m.path == oldest).unwrap();
+        assert_eq!(old.notes, "Keep this one", "a fresh scan still finds the note");
+        assert!(old.favorite);
+
+        // What the index may shed: entries of files that are gone and carry nothing the user wrote, oldest first.
+        std::fs::remove_file(&second).unwrap();
+        std::fs::remove_file(&oldest).unwrap();
+        let mut all = load_index_at(&index);
+        trim_index(&mut all, INDEX_SOFT_CAP);
+        assert!(all.iter().all(|m| m.path != second), "a gone file with nothing written is shed");
+        assert!(all.iter().any(|m| m.path == oldest && m.notes == "Keep this one"), "a noted entry whose file moved is kept");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

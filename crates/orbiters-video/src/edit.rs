@@ -229,7 +229,7 @@ mod imp {
     use crate::mixer::{CHANNELS, SAMPLE_RATE};
     use crate::player::{extract_visible_rgba, read_aperture, read_rotation, VisibleLayout};
     use crate::probe::probe_mp4_header;
-    use crate::{check_disk_space, publish_video, reserve_video};
+    use crate::{check_disk_space, publish_video, reserve_export};
     use anyhow::{anyhow, Context};
     use orbiters_core::video::CropRect;
     use std::path::{Path, PathBuf};
@@ -330,8 +330,9 @@ mod imp {
 
         // Path 1: lossless keyframe stream copy ONLY when no crop/rotation AND start aligns on a keyframe within 5 ms.
         if !has_crop && header.layout.rotation_deg == 0 && options.prefer_stream_copy {
-            let guard = WorkingFileGuard::new(reserve_video(dir, &base)?);
-            match try_trim_stream_copy(source, guard.path(), start_s, end_s, cancel, &mut on_progress, hooks) {
+            let guard = WorkingFileGuard::new(reserve_export(dir, &base)?);
+            let source_end_100ns = (header.duration_s * 10_000_000.0).round() as i64;
+            match try_trim_stream_copy(source, guard.path(), start_s, end_s, source_end_100ns, cancel, &mut on_progress, hooks) {
                 Ok(StreamCopyOutcome::Copied { frames, duration_s }) if frames > 0 => {
                     if let Some(c) = &hooks.cancel_before_publish {
                         c.store(true, Ordering::Release);
@@ -354,7 +355,7 @@ mod imp {
                         bitrate_bps: header.avg_bitrate_bps,
                     });
                 }
-                Ok(StreamCopyOutcome::NotKeyframeAligned) => {
+                Ok(StreamCopyOutcome::NotAligned) => {
                     // Drop guard cleans up working file cleanly, fall through to exact frame-accurate re-encode.
                     drop(guard);
                 }
@@ -374,7 +375,7 @@ mod imp {
 
         // Path 2: exact frame-accurate decode + GPU/MF re-encode with sample-accurate PCM trimming.
         check_cancelled(cancel)?;
-        let guard = WorkingFileGuard::new(reserve_video(dir, &base)?);
+        let guard = WorkingFileGuard::new(reserve_export(dir, &base)?);
         let (width, height, frames, duration_s, hardware_encoder, bitrate_bps) = export_reencode(
             source,
             guard.path(),
@@ -412,16 +413,21 @@ mod imp {
 
     enum StreamCopyOutcome {
         Copied { frames: u64, duration_s: f64 },
-        NotKeyframeAligned,
+        /// The start is not on a keyframe, or a sound packet crosses the start or the end: only the exact path keeps the
+        /// copy to the chosen span.
+        NotAligned,
     }
 
-    /// Copies compressed H.264 + AAC packets directly ONLY when `start_s` lands on a keyframe within 5 ms.
+    /// Copies compressed H.264 + AAC packets directly ONLY when `start_s` lands on a keyframe within 5 ms and no sound
+    /// packet crosses either edge (a packet is whole: copying one that crosses the end would keep sound past it, REC-11).
     /// Audio read/seek/write errors are propagated strictly (never silently producing a mute copy).
+    #[allow(clippy::too_many_arguments)]
     fn try_trim_stream_copy(
         source: &Path,
         dest: &Path,
         start_s: f64,
         end_s: f64,
+        source_end_100ns: i64,
         cancel: Option<&AtomicBool>,
         on_progress: &mut impl FnMut(f32),
         hooks: &TestHooks,
@@ -453,7 +459,7 @@ mod imp {
                 let mut sample = None;
                 reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
                 if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                    return Ok(StreamCopyOutcome::NotKeyframeAligned);
+                    return Ok(StreamCopyOutcome::NotAligned);
                 }
                 let Some(sample) = sample else { continue };
                 let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0);
@@ -461,10 +467,10 @@ mod imp {
                     continue;
                 }
                 if (ts - start_100ns).abs() > KEYFRAME_ALIGN_TOLERANCE_100NS {
-                    return Ok(StreamCopyOutcome::NotKeyframeAligned);
+                    return Ok(StreamCopyOutcome::NotAligned);
                 }
                 if ts >= end_100ns - BOUNDARY_EPS_100NS {
-                    return Ok(StreamCopyOutcome::NotKeyframeAligned);
+                    return Ok(StreamCopyOutcome::NotAligned);
                 }
                 break (ts, sample);
             };
@@ -487,10 +493,13 @@ mod imp {
             let mut frames = 0u64;
             let mut max_end_100ns = 0i64;
 
-            // Write the verified aligned first clean sample.
+            // Write the verified aligned first clean sample, its duration capped at the end like every later one.
             {
-                let dur = first_sample.GetSampleDuration().unwrap_or(0);
+                let dur = first_sample.GetSampleDuration().unwrap_or(0).min((end_100ns - first_ts).max(1));
                 first_sample.SetSampleTime(0)?;
+                if dur > 0 {
+                    let _ = first_sample.SetSampleDuration(dur);
+                }
                 writer.WriteSample(out_v, &first_sample).context("WriteSample passthrough video")?; // i18n: not shown
                 frames += 1;
                 max_end_100ns = max_end_100ns.max(dur);
@@ -541,14 +550,21 @@ mod imp {
                         anyhow::bail!("simulated audio packet failure at {a_pkt_idx}"); // i18n: not shown
                     }
                     a_pkt_idx += 1;
+                    let dur = sample.GetSampleDuration().unwrap_or(0);
                     if ts < actual_base - BOUNDARY_EPS_100NS {
+                        if ts + dur > actual_base + BOUNDARY_EPS_100NS {
+                            return Ok(StreamCopyOutcome::NotAligned);
+                        }
                         continue;
                     }
                     if ts >= end_100ns - BOUNDARY_EPS_100NS {
                         break;
                     }
+                    // The source's own last packet may run a little past its stated length: only a cut end counts.
+                    if ts + dur > end_100ns + BOUNDARY_EPS_100NS && end_100ns < source_end_100ns - BOUNDARY_EPS_100NS {
+                        return Ok(StreamCopyOutcome::NotAligned);
+                    }
                     let new_ts = (ts - actual_base).max(0);
-                    let dur = sample.GetSampleDuration().unwrap_or(0);
                     sample.SetSampleTime(new_ts)?;
                     writer.WriteSample(out_a, &sample).context("WriteSample passthrough audio")?; // i18n: not shown
                     max_end_100ns = max_end_100ns.max(new_ts + dur);
@@ -1431,6 +1447,39 @@ mod tests {
             let (_, tag) = shown(&player, serial);
             assert_eq!(tag, target as u32, "player: seek");
             assert!(player.close_with_timeout(std::time::Duration::from_secs(2)));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// REC-11: a lossless trim copied whole sound packets, so the one crossing the end kept up to 21 ms of sound past
+        /// it (a burst on the first frame after the cut was heard in the copy). The saved copy now holds no sound past
+        /// its end and lasts no longer than the cut.
+        #[test]
+        fn a_trim_from_a_keyframe_keeps_no_sound_past_its_end() {
+            let dir = std::env::temp_dir().join(format!("orbiters-edit-tail-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let pts: Vec<i64> = (0..150).map(|i| i * 10_000_000 / 30).collect();
+            let probe = make_clip(&dir.join("probe.mp4"), 640, 360, 30, pts.clone(), 333_333, vec![]);
+            let near = |a: i64, b: i64| (a - b).abs() < 2_000;
+            let kf = keyframes(&probe.path)
+                .iter()
+                .find_map(|&k| pts.iter().position(|&p| near(p, k)).filter(|&f| f > 0 && f + 20 < 150))
+                .unwrap_or(0);
+            // A burst on the first frame after the cut, which must not be heard.
+            let clip = make_clip(&dir.join("tail.mp4"), 640, 360, 30, pts, 333_333, vec![kf + 20]);
+            let (a, b) = (clip.pts[kf], clip.pts[kf + 20]);
+            let r = export(&clip.path, a, b, FramingGuide::None, true);
+            check_trim(&clip, &r.path, kf, kf + 20, "keyframe trim");
+            let cut = (b - a) as f64 / 1e7;
+            assert!(r.duration_s <= cut + 0.001, "the copy lasts {} s for a {cut} s cut", r.duration_s);
+            let packets = crate::probe::decode_audio_pcm_i16(&r.path).unwrap();
+            // An encoder may pad its last packet with silence; what must never be there is the burst after the cut.
+            for (t, samples) in &packets {
+                for (k, pair) in samples.chunks_exact(2).enumerate() {
+                    let at = t + k as f64 / 48_000.0;
+                    assert!(at < cut || pair[0].unsigned_abs() <= 3000, "sound from after the cut at {at} s in a {cut} s cut");
+                }
+            }
             let _ = std::fs::remove_dir_all(&dir);
         }
 

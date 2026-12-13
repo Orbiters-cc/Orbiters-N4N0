@@ -45,6 +45,9 @@ pub struct EncodeStats {
     pub out_height: u32,
     pub hardware_encoder: bool,
     pub fragmented: bool,
+    /// Some fragments could not be given their start time (the file is kept as Media Foundation wrote it): a jump to a point
+    /// in them may land off (REC-12).
+    pub seek_degraded: bool,
 }
 
 /// RAII guard for `MFStartup` / `MFShutdown`.
@@ -343,9 +346,10 @@ impl MfEncoder {
             None => create_video_device().ok(),
         };
 
-        // Try (D3D + fragmented), then (D3D + standard MP4), then (CPU + fragmented), then (CPU + standard MP4).
+        // Try (D3D + fragmented), then (CPU + fragmented), then (D3D + standard MP4), then (CPU + standard MP4): a fragmented
+        // file still plays after an interruption, a standard one does not (REC-06).
         let attempts: Vec<(bool, bool)> = if config.fragmented {
-            vec![(d3d.is_some(), true), (d3d.is_some(), false), (false, true), (false, false)]
+            vec![(d3d.is_some(), true), (false, true), (d3d.is_some(), false), (false, false)]
         } else {
             vec![(d3d.is_some(), false), (false, false)]
         };
@@ -640,7 +644,7 @@ impl MfEncoder {
         unsafe {
             self.writer.Finalize().context("IMFSinkWriter::Finalize")?; // i18n: not shown
         }
-        self.add_fragment_start_times();
+        let seek_degraded = !self.add_fragment_start_times();
         Ok(EncodeStats {
             path: self.config.path.clone(),
             video_frames: self.video_frames,
@@ -649,15 +653,18 @@ impl MfEncoder {
             out_height: self.config.out_height,
             hardware_encoder: self.hardware_encoder,
             fragmented: self.fragmented,
+            seek_degraded,
         })
     }
 
     /// Media Foundation's own reader mis-times fragments that lack a start time (`crate::fmp4`): written once the
-    /// file is complete. A failure leaves the recording as Media Foundation wrote it, which other players read right.
-    fn add_fragment_start_times(&self) {
-        if self.fragmented {
-            let _ = crate::fmp4::add_fragment_start_times(&self.config.path);
+    /// file is complete, every fragment (REC-12). False when some could not be: the recording stays as Media Foundation
+    /// wrote it, which other players read right.
+    fn add_fragment_start_times(&self) -> bool {
+        if !self.fragmented {
+            return true;
         }
+        crate::fmp4::time_every_fragment(&self.config.path).is_ok_and(|t| t.left == 0)
     }
 
     /// Test-only helper: drops the sink writer WITHOUT calling `Finalize()` to simulate a sudden crash / kill.

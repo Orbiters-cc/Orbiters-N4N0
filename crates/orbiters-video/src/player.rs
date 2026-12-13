@@ -31,6 +31,9 @@ pub trait AudioSink: Send + Sync {
 #[derive(Clone)]
 pub struct DecodedFrame {
     pub serial: u64,
+    /// The last seek ([`VideoPlayer::seek_tagged`]) the decoder had carried out when it decoded this frame: a frame shown for a
+    /// seek is the first one with its tag or a later one.
+    pub seek: u64,
     pub pts_s: f64,
     pub width: u32,
     pub height: u32,
@@ -163,9 +166,7 @@ pub(crate) trait MediaBackend: Send {
 #[cfg(any(windows, test))]
 mod engine {
     use super::{AudioSink, DecodedFrame, MediaBackend, PlayerState, RawVideoFrame};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    #[cfg(test)]
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{mpsc, Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
@@ -176,7 +177,7 @@ mod engine {
         Play,
         Pause,
         Toggle,
-        Seek(f64),
+        Seek(f64, u64),
         Step(i32),
         SetLoop(bool),
         SetVolume(f32),
@@ -191,6 +192,9 @@ mod engine {
         pub(crate) done: Mutex<bool>,
         pub(crate) done_cv: Condvar,
         pub(crate) cancel: AtomicBool,
+        /// The tag of the last seek asked for, and of the last one carried out.
+        pub(crate) seeks_asked: AtomicU64,
+        pub(crate) seek_done: AtomicU64,
         #[cfg(test)]
         pub(crate) loop_iters: AtomicU64,
     }
@@ -218,6 +222,8 @@ mod engine {
                 done: Mutex::new(false),
                 done_cv: Condvar::new(),
                 cancel: AtomicBool::new(false),
+                seeks_asked: AtomicU64::new(0),
+                seek_done: AtomicU64::new(0),
                 #[cfg(test)]
                 loop_iters: AtomicU64::new(0),
             });
@@ -247,7 +253,13 @@ mod engine {
         }
 
         pub(crate) fn seek(&self, seconds: f64) {
-            let _ = self.tx.send(Cmd::Seek(seconds));
+            self.seek_tagged(seconds);
+        }
+
+        pub(crate) fn seek_tagged(&self, seconds: f64) -> u64 {
+            let tag = self.shared.seeks_asked.fetch_add(1, Ordering::AcqRel) + 1;
+            let _ = self.tx.send(Cmd::Seek(seconds, tag));
+            tag
         }
 
         pub(crate) fn step_frame(&self, delta: i32) {
@@ -354,6 +366,34 @@ mod engine {
         (&samples[skip_samples..], actual_pts)
     }
 
+    /// Puts both streams back at `pos_s` (the frame shown) before play resumes after forward steps: stepping reads only
+    /// pictures, so the sound reader was still where the last playback left it, up to 200 ms past the frames stepped over,
+    /// or at its end (REC-10). Returns the first frame after `pos_s` to show next, or `None` at the end of the pictures.
+    fn reposition_after_steps(backend: &mut dyn MediaBackend, pos_s: f64) -> anyhow::Result<Option<RawVideoFrame>> {
+        let mut from = pos_s;
+        for attempt in 0..3 {
+            backend.seek(from)?;
+            let mut first = true;
+            let mut too_late = false;
+            while let Some(f) = backend.read_video()? {
+                // The demuxer landed after the shown frame: start earlier, as the exact seek does.
+                if first && f.pts_s > pos_s + 0.002 && from > 0.0 && attempt < 2 {
+                    too_late = true;
+                    break;
+                }
+                first = false;
+                if f.pts_s > pos_s + 0.0005 {
+                    return Ok(Some(f));
+                }
+            }
+            if !too_late {
+                return Ok(None);
+            }
+            from = if attempt == 0 { (from - 2.0).max(0.0) } else { 0.0 };
+        }
+        Ok(None)
+    }
+
     struct AudioPumpState {
         eof: bool,
         anchor_pts_s: Option<f64>,
@@ -405,7 +445,7 @@ mod engine {
             return true;
         }
         while let Ok(c) = rx.try_recv() {
-            let stop_or_seek = matches!(c, Cmd::Stop | Cmd::Seek(_) | Cmd::Step(_));
+            let stop_or_seek = matches!(c, Cmd::Stop | Cmd::Seek(..) | Cmd::Step(_));
             queued.push(c);
             if stop_or_seek {
                 return true;
@@ -505,7 +545,7 @@ mod engine {
             if !shared.cancel.load(Ordering::Acquire) {
                 {
                     let mut f = shared.frame.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *f = Some(Arc::new(DecodedFrame { serial, pts_s, width: w, height: h, rgba: frame.rgba }));
+                    *f = Some(Arc::new(DecodedFrame { serial, seek: shared.seek_done.load(Ordering::Acquire), pts_s, width: w, height: h, rgba: frame.rgba }));
                 }
                 {
                     let mut s = shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -543,6 +583,8 @@ mod engine {
             last_played_frames: 0,
             last_played_at: Instant::now(),
         };
+        // Set by forward steps: the sound reader is not at the frame shown until both streams are put back (REC-10).
+        let mut sound_behind = false;
 
         if let Some(a) = &audio {
             a.set_paused(!playing);
@@ -765,7 +807,7 @@ mod engine {
                 if matches!(c, Cmd::Stop) {
                     return;
                 }
-                if matches!(c, Cmd::Seek(_)) && matches!(filtered.last(), Some(Cmd::Seek(_))) {
+                if matches!(c, Cmd::Seek(..)) && matches!(filtered.last(), Some(Cmd::Seek(..))) {
                     *filtered.last_mut().unwrap() = c;
                 } else {
                     filtered.push(c);
@@ -795,6 +837,26 @@ mod engine {
                             last_frame_end_s = 0.0;
                             ended = false;
                             audio_st.eof = !info.has_audio;
+                            audio_st.anchor_pts_s = None;
+                            audio_st.max_end_s = 0.0;
+                            audio_st.last_played_frames = 0;
+                            if let Some(a) = &audio {
+                                a.clear();
+                            }
+                        }
+                        if std::mem::take(&mut sound_behind) && info.has_audio && !ended {
+                            match reposition_after_steps(backend.as_mut(), current_pos_s) {
+                                Ok(next) => {
+                                    video_eof = next.is_none();
+                                    pending = next;
+                                }
+                                Err(e) => {
+                                    terminal_error = true;
+                                    sync_state(false, looping, false, current_pos_s, Some(format!("{e:#}")));
+                                    continue;
+                                }
+                            }
+                            audio_st.eof = false;
                             audio_st.anchor_pts_s = None;
                             audio_st.max_end_s = 0.0;
                             audio_st.last_played_frames = 0;
@@ -849,6 +911,26 @@ mod engine {
                                     a.clear();
                                 }
                             }
+                            if std::mem::take(&mut sound_behind) && info.has_audio && !ended {
+                                match reposition_after_steps(backend.as_mut(), current_pos_s) {
+                                    Ok(next) => {
+                                        video_eof = next.is_none();
+                                        pending = next;
+                                    }
+                                    Err(e) => {
+                                        terminal_error = true;
+                                        sync_state(false, looping, false, current_pos_s, Some(format!("{e:#}")));
+                                        continue;
+                                    }
+                                }
+                                audio_st.eof = false;
+                                audio_st.anchor_pts_s = None;
+                                audio_st.max_end_s = 0.0;
+                                audio_st.last_played_frames = 0;
+                                if let Some(a) = &audio {
+                                    a.clear();
+                                }
+                            }
                             playing = true;
                             clock_base = Instant::now();
                             clock_pts_s = current_pos_s;
@@ -859,10 +941,12 @@ mod engine {
                             sync_state(true, looping, false, current_pos_s, None);
                         }
                     }
-                    Cmd::Seek(target_s) => {
+                    Cmd::Seek(target_s, tag) => {
+                        shared.seek_done.store(tag, Ordering::Release);
                         if terminal_error {
                             continue;
                         }
+                        sound_behind = false;
                         let target_s = target_s.clamp(0.0, info.duration_s.max(last_frame_end_s).max(0.0));
                         pending = None;
                         video_eof = false;
@@ -980,6 +1064,7 @@ mod engine {
                         audio_st.last_played_frames = 0;
 
                         if delta > 0 {
+                            sound_behind = true;
                             let mut stepped: Option<RawVideoFrame> = None;
                             let mut err: Option<anyhow::Error> = None;
                             for _ in 0..delta {
@@ -1178,6 +1263,11 @@ mod imp {
 
         pub fn seek(&self, seconds: f64) {
             self.core.seek(seconds);
+        }
+
+        /// [`Self::seek`], returning its tag: the frames shown for it carry it ([`DecodedFrame::seek`]).
+        pub fn seek_tagged(&self, seconds: f64) -> u64 {
+            self.core.seek_tagged(seconds)
         }
 
         pub fn step_frame(&self, delta: i32) {
@@ -1524,7 +1614,9 @@ mod imp {
             let mut pts = 0i64;
             let mut audio_at = 0i64;
             for f in 0..300u32 {
-                let duration = 80_000 + ((f * 7919) % 26) as i64 * 10_000;
+                // REC-12: a static hold in the middle, as a Source-rate recording writes it (four pictures a second): its
+                // fragments hold too few samples for a start time in place.
+                let duration = if (100..140).contains(&f) { 2_500_000 } else { 80_000 + ((f * 7919) % 26) as i64 * 10_000 };
                 let pixels: Vec<u8> = (0..w * h).flat_map(|i| [(i + f * 5) as u8, (i / w + f * 3) as u8, f as u8, 255]).collect();
                 match &device {
                     Some((dev, _)) => enc.write_gpu_frame(&create_synthetic_bgra_texture(dev, w, h, &pixels).unwrap(), crop, pts, duration).unwrap(),
@@ -1538,10 +1630,12 @@ mod imp {
                     audio_at += CHUNK_DURATION_100NS;
                 }
             }
-            enc.finalize().unwrap();
+            let stats = enc.finalize().unwrap();
+            assert!(!stats.seek_degraded, "every fragment was timed");
 
+            // Read only: a second repair pass would hide fragments the first one skipped (REC-12).
             let times = crate::fmp4::add_fragment_start_times(&path).unwrap();
-            assert!(times.present > 3 && times.written == 0, "every fragment has its start time once finished: {times:?}");
+            assert!(times.present > 3 && times.written == 0 && times.skipped == 0, "every fragment has its start time once finished: {times:?}");
             let mut reader = MfReader::open(&path).unwrap();
             let mut read = Vec::new();
             while let Some(frame) = reader.read_video().unwrap() {
@@ -1581,6 +1675,9 @@ mod imp {
         pub fn pause(&self) {}
         pub fn toggle_play(&self) {}
         pub fn seek(&self, _seconds: f64) {}
+        pub fn seek_tagged(&self, _seconds: f64) -> u64 {
+            0
+        }
         pub fn step_frame(&self, _delta: i32) {}
         pub fn set_loop(&self, _looping: bool) {}
         pub fn set_volume(&self, _volume: f32) {}
@@ -1966,6 +2063,57 @@ mod tests {
             seen.push(f.rgba[0]);
         }
         assert_eq!(seen, expected_tags[..15]);
+    }
+
+    /// REC-10: play, pause, step one frame forward, play. Stepping reads only pictures, so the sound resumed from
+    /// where the reader was left (up to 200 ms further on) or, at its end, not at all. It now resumes at the frame shown.
+    #[test]
+    fn sound_resumes_at_the_stepped_frame() {
+        // Pictures every 0.1 s; sound packets of 0.05 s, packet k carrying the value (k + 1) / 100.
+        let run = |packets: usize| {
+            let sink = MockSink::new(false);
+            let audio: Vec<(f64, f64, f32)> = (0..packets).map(|k| (k as f64 * 0.05, 0.05, (k + 1) as f32 / 100.0)).collect();
+            let player = PlayerCore::spawn(false, Some(sink.clone()), Arc::new(|| {}), move |_| {
+                Ok(Box::new(FakeBackend {
+                    frames: (0..20u8).map(|i| (i as f64 * 0.1, 0.1, i + 1)).collect(),
+                    keyframes: vec![0],
+                    audio,
+                    v_idx: 0,
+                    a_idx: 0,
+                    fail_after: None,
+                    eof_after_seek: false,
+                    seeks: 0,
+                    duration_s: 2.0,
+                    dropped_flag: None,
+                }))
+            })
+            .unwrap();
+            let _ = player.wait_ready(Duration::from_secs(2));
+            player.play();
+            std::thread::sleep(Duration::from_millis(20));
+            player.pause();
+            player.step_frame(1);
+            std::thread::sleep(Duration::from_millis(80));
+            // The frame the step shows (0.1 s unless the machine was slow enough for play to pass a frame first).
+            let shown = player.take_latest_frame(0).expect("a frame").pts_s;
+            assert!(shown > 0.05, "the step showed {shown}");
+            player.play();
+            let dl = Instant::now() + Duration::from_secs(2);
+            while sink.buffered_frames() == 0 {
+                assert!(Instant::now() < dl, "no sound after resuming ({packets} packets)");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let first = sink.drain_frames(1)[0];
+            player.pause();
+            // The packet holding the frame shown.
+            (first, ((shown / 0.05 + 1e-6).floor() + 1.0) as f32 / 100.0)
+        };
+        // The reader had read ahead 200 ms: the sound must start at the frame shown (0.03 for 0.1 s).
+        let (got, want) = run(40);
+        assert_eq!(got, want, "sound after the step starts at the frame shown");
+        // All the sound was already read (three packets, to 0.15 s): it must still play from the frame shown.
+        let (got, want) = run(3);
+        assert_eq!(got, want, "sound near its end after the step");
     }
 
     #[test]

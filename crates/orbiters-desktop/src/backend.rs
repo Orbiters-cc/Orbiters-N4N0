@@ -96,8 +96,9 @@ pub trait Backend: Send + Sync {
     fn start_camera_recording(&self) {}
     fn video_indicator(&self, _session: u64, _shown_ns: u64) {}
     fn start_video(&self, _from_vr: bool, _from_tools: bool) {}
-    fn stop_video(&self) {}
-    /// "Record 1st person video": starts one, or stops the video recording (batch 1214).
+    /// Stops the video `session` that the pressed Stop showed; nothing if that video already ended.
+    fn stop_video(&self, _session: u64) {}
+    /// "Record 1st person video": starts one if none records (batch 1214); its stop is [`Backend::stop_video`].
     fn view_video(&self, _from_vr: bool) {}
     fn camera_qr(&self, _active: bool) {}
     fn switch_demo_avatar(&self) {}
@@ -404,8 +405,8 @@ impl Backend for Remote {
     fn start_video(&self, from_vr: bool, from_tools: bool) {
         self.0.send(&ToService::StartVideo { from_vr, from_tools });
     }
-    fn stop_video(&self) {
-        self.0.send(&ToService::StopVideo);
+    fn stop_video(&self, session: u64) {
+        self.0.send(&ToService::StopVideo { session });
     }
     fn view_video(&self, from_vr: bool) {
         self.0.send(&ToService::ViewVideo { from_vr });
@@ -766,11 +767,11 @@ impl Backend for Local {
     fn start_video(&self, from_vr: bool, from_tools: bool) {
         self.ctl.start_video_recording(from_vr, from_tools);
     }
-    fn stop_video(&self) {
-        self.ctl.stop_video_recording();
+    fn stop_video(&self, session: u64) {
+        self.ctl.stop_video_session(session);
     }
     fn view_video(&self, from_vr: bool) {
-        self.ctl.toggle_view_video(from_vr);
+        self.ctl.start_view_video(from_vr);
     }
 
     fn stop_capture(&self) {

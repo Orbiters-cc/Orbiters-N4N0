@@ -1,20 +1,8 @@
 {
-  "from {first} to {last}": "del {first} al {last}",
-  "Needs {size} free on this drive": "Necesita {size} libres en esta unidad",
-  "Waiting for the import before it…": "Esperando a la importación anterior…",
-  "{count} friend's activity": "la actividad de {count} amigo",
-  "{count} friends' activity": "la actividad de {count} amigos",
-  "{count} visit": "{count} visita",
-  "{count} visits": "{count} visitas",
-  "Imported {what} and {visits}, {span}": "Importado: {what} y {visits}, {span}",
-  "Imported {what} and {visits}": "Importado: {what} y {visits}",
-  "Stopped: it needs {size} free on this drive": "Detenido: necesita {size} libres en esta unidad",
-  "Stopped: its database could not be read. Close it, then try again": "Detenido: no se pudo leer su base de datos. Ciérralo y vuelve a intentarlo",
-  "Stopped: the history could not be written. Try again": "Detenido: no se pudo guardar el historial. Vuelve a intentarlo",
-  "{app} imported": "{app} importado",
-  "Import from {app}": "Importar desde {app}",
-  "Import database": "Importar base de datos",
-  "Importing… {percent}% · {done} of {total} records": "Importando… {percent} % · {done} de {total} registros",
-  "{what} and {visits}, {span}": "{what} y {visits}, {span}",
-  "{what} and {visits}": "{what} y {visits}"
+  "No friend's past presence is kept on this computer yet, so there is nothing to go on.": "Todavía no se guarda en este ordenador la presencia pasada de tus amigos, así que no hay en qué basarse.",
+  "None of your friends who are offline usually comes online around this time.": "Ninguno de tus amigos desconectados suele conectarse a esta hora.",
+  "{name}: {hour} % within the hour, {three} % within 3 hours (a guess: little seen of them)": "{name}: {hour} % en la próxima hora, {three} % en 3 horas (una suposición: poco visto)",
+  "{name}: {hour} % within the hour, {three} % within 3 hours": "{name}: {hour} % en la próxima hora, {three} % en 3 horas",
+  "Most likely to come online soon, from their past habits: {people}.": "Los más probables de conectarse pronto, según sus costumbres: {people}.",
+  "A chance, never a promise.": "Una probabilidad, nunca una promesa."
 }

@@ -1,2 +1,2 @@
-# Batch 1214, the account's own history: Home's "Import database" cards.
-crates/orbiters-desktop/src/pages/db_import_card.rs
+# The texts of batch 1214's own history (step 4: who might come online soon, answered by the app), in files of other
+# areas; it adds no file.

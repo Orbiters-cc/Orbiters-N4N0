@@ -24,6 +24,9 @@ use crate::status::{NoticeKind, N4n0Confirmation, N4n0Face, N4n0Light, N4n0Line,
 use crate::voice::VoiceRuntime;
 use crate::Command;
 use orbiters_contracts::avatar::{self, AvatarManifest, Tag};
+
+/// The hand player's synced switch on the avatar (contracts `n4n0::player::OPEN`, batch 1214; here until that is on main).
+pub const PLAYER_OPEN: &str = "N4N0/Player/Open";
 use orbiters_contracts::n4n0::{self as contract, params};
 use orbiters_core::account::{Api, Server};
 use orbiters_core::osc::{OscValue, AVATAR_CHANGE, AVATAR_NAME, CAPTURE_PARAMETERS, PARAMETERS_PREFIX};
@@ -378,6 +381,8 @@ pub(crate) struct N4n0Runtime {
     /// (`N4N0/Screen/Replace`, as VRChat or the manifest says); the bytes of each of its thumbnails
     /// (`N4N0/Screen/ThumbnailBytes`, likewise; 72 when neither says).
     pub(crate) screen_present: bool,
+    /// The avatar's N4N0 has the hand player (batch 1214): `N4N0/Player/Open` is among its parameters.
+    pub(crate) player_present: bool,
     pub(crate) screen_sync: Option<usize>,
     pub(crate) vr_mode: Option<bool>,
     pub(crate) screen_replace: Option<bool>,
@@ -691,6 +696,7 @@ impl N4n0Runtime {
     fn forget_screen(&mut self) {
         self.avatar_read = false;
         self.screen_present = false;
+        self.player_present = false;
         self.screen_sync = None;
         self.screen_replace = None;
         self.screen_thumbnail = None;
@@ -859,6 +865,7 @@ impl N4n0Runtime {
             test_pictures: self.screen.pictures_diagnostics,
             calls: Default::default(),
             screen: self.screen.available,
+            player: self.player_present,
             screen_open: self.screen.menu.open,
             desktop_mode: self.screen.menu.desktop_mode,
             menu_request: self.screen.menu_request,
@@ -2305,6 +2312,7 @@ impl N4n0 {
                 // The projected screen: its local pointer is listed, or the manifest says so. Whether it shows the menu
                 // is VRChat's mode and N4N0/Screen/Replace.
                 rt.screen_present = rt.params.contains(orbiters_n4n0_core::menu::screen::local::POINTER) || manifest_screen;
+                rt.player_present = rt.params.contains(PLAYER_OPEN);
                 rt.screen_sync = sync;
                 rt.screen_replace = replace;
                 rt.screen.menu.pinned = pinned;

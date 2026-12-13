@@ -1,0 +1,14 @@
+{
+  "yt_dlp": {
+    "version": "2026.12.12",
+    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_win.zip",
+    "bytes": 23971608,
+    "sha256": "838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7"
+  },
+  "quickjs": {
+    "version": "0.18.0",
+    "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe",
+    "bytes": 1873152,
+    "sha256": "ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7"
+  }
+}

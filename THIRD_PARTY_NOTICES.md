@@ -124,6 +124,17 @@ SOFTWARE.
 | PaddleOCR PP-OCRv6 small text detector and recogniser (PaddlePaddle, ONNX exports `PaddlePaddle/PP-OCRv6_small_det_onnx`, `PaddlePaddle/PP-OCRv6_small_rec_onnx` on Hugging Face) | Apache-2.0 |
 | PaddleOCR PP-OCRv5 Korean and East Slavic recognisers (`PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx`, `PaddlePaddle/eslav_PP-OCRv5_mobile_rec_onnx`) | Apache-2.0 |
 
+## Programs downloaded the first time a video plays on the hand player, not distributed with the app
+
+Fetched from their publishers' GitHub releases, the version and SHA-256 pinned in `crates/orbiters-desktop/player-tools.json`
+(the app refuses any other file), into `%LOCALAPPDATA%\Orbiters\tools\`. They are run as separate programs and are not linked
+into the app. `scripts/player_tools.py` moves the pin to the publishers' newest release.
+
+| Program | License |
+|---|---|
+| yt-dlp (`yt-dlp_win.zip`, the unpacked Windows build, yt-dlp/yt-dlp): finds a video's stream addresses, as VRChat's own players do | Unlicense (public domain); its bundled Python runtime and libraries keep their own licences, listed in the archive's `_internal` folder |
+| QuickJS-ng (`qjs-windows-x86_64.exe`, quickjs-ng/quickjs): the JavaScript runtime yt-dlp needs for YouTube | MIT (Copyright (c) 2017-2026 Fabrice Bellard, 2017-2024 Charlie Gordon, 2023-2026 Ben Noordhuis, 2023-2026 Saúl Ibarra Corretgé) |
+
 ## Backgrounds
 
 | Component | License |

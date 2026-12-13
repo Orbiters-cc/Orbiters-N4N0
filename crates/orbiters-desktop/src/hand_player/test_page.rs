@@ -1,0 +1,236 @@
+//! `orbiters-desktop --hand-player-test <video id> [--seconds N] [--script] [--at X,Y] [--size W,H]`: the window's hand
+//! player alone, in a window of its own, over folders of its own (the harness's private roots: the player's tools are
+//! downloaded there, unless `ORBITERS_PLAYER_TOOLS` names a folder that has them). What it costs is printed every 10 s:
+//! pictures shown a second, how far the video's clock has gone from the wall's since it last started or moved,
+//! the process's CPU and memory. With `--script` it also does what a person would: a seek, a pause, play again, the
+//! sound lower, 10 s back, and prints how long each took to show.
+//!
+//! It takes no focus and sends no input to anything: a person (or a test) can use its controls with the mouse.
+
+use super::view::View;
+use super::{Phase, Session};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub fn run(args: &[String]) -> anyhow::Result<()> {
+    let id = args.first().filter(|a| !a.starts_with("--")).cloned().ok_or_else(|| anyhow::anyhow!("--hand-player-test needs a video id"))?; // i18n: not shown (a developer's command line)
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    let pair = |flag: &str| value(flag).and_then(|v| v.split_once(',').and_then(|(a, b)| Some([a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?])));
+    let seconds = value("--seconds").and_then(|v| v.parse::<f64>().ok()).unwrap_or(120.0);
+    let script = args.iter().any(|a| a == "--script");
+    let size = pair("--size").unwrap_or([1280.0, 800.0]);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Orbiters - N4N0 hand player test")
+        .with_app_id("orbiters-desktop-hand-player-test")
+        .with_inner_size(size)
+        .with_active(false)
+        .with_icon(crate::app::window_icon());
+    if let Some(at) = pair("--at") {
+        viewport = viewport.with_position(at);
+    }
+    let centered = pair("--at").is_none();
+    let options = eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Wgpu,
+        centered,
+        wgpu_options: crate::gpu::options(Default::default()),
+        system_font_fallback: false,
+        ..Default::default()
+    };
+    println!("pid {}", std::process::id());
+    eframe::run_native(
+        "Orbiters - N4N0 hand player test",
+        options,
+        Box::new(move |cc| {
+            orbiters_ui::install(&cc.egui_ctx);
+            let ctx = cc.egui_ctx.clone();
+            let session = Session::start(&id, "", 0.0, super::volume_of_slider(0.7), Arc::new(move || ctx.request_repaint()));
+            Ok(Box::new(Page::new(session, seconds, script)))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// A step of `--script`: at `at_s` seconds of playing, what is done.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Seek(f64),
+    Pause,
+    Play,
+    Volume(f32),
+    Back10,
+}
+
+const SCRIPT: [(f64, Step); 6] = [(25.0, Step::Seek(120.0)), (35.0, Step::Pause), (40.0, Step::Play), (45.0, Step::Volume(0.15)), (50.0, Step::Back10), (60.0, Step::Seek(30.0))];
+
+struct Page {
+    session: Session,
+    view: View,
+    started: Instant,
+    seconds: f64,
+    script: Vec<(f64, Step)>,
+    /// The moment playing began (first picture), for the script's times.
+    playing_since: Option<Instant>,
+    /// Wall clock and video clock when they were last matched (after a start, a seek, a pause or a stall).
+    anchor: Option<(Instant, f64)>,
+    max_drift_ms: f64,
+    drifts: Vec<f64>,
+    /// A step waiting to be seen done: what, when, and the position it waits for.
+    waiting: Option<(Step, Instant, Option<f64>)>,
+    last_report: Instant,
+    frames_at_report: u64,
+    system: sysinfo::System,
+    pid: sysinfo::Pid,
+    peak_ws_mb: f64,
+    cpu: Vec<f32>,
+}
+
+impl Page {
+    fn new(session: Session, seconds: f64, script: bool) -> Self {
+        let pid = sysinfo::Pid::from_u32(std::process::id());
+        Self {
+            session,
+            view: View::default(),
+            started: Instant::now(),
+            seconds,
+            script: if script { SCRIPT.to_vec() } else { Vec::new() },
+            playing_since: None,
+            anchor: None,
+            max_drift_ms: 0.0,
+            drifts: Vec::new(),
+            waiting: None,
+            last_report: Instant::now(),
+            frames_at_report: 0,
+            system: sysinfo::System::new(),
+            pid,
+            peak_ws_mb: 0.0,
+            cpu: Vec::new(),
+        }
+    }
+
+    fn measure(&mut self) -> (f32, f64) {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+        self.system.refresh_processes_specifics(ProcessesToUpdate::Some(&[self.pid]), true, ProcessRefreshKind::nothing().with_cpu().with_memory());
+        let Some(p) = self.system.process(self.pid) else { return (0.0, 0.0) };
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+        (p.cpu_usage() / cores, p.memory() as f64 / 1_048_576.0)
+    }
+
+    fn tick(&mut self) {
+        let state = self.session.state();
+        let now = Instant::now();
+        if self.playing_since.is_none() && state.frames > 0 {
+            self.playing_since = Some(now);
+            println!("first picture {} ms after start ({}x{})", self.started.elapsed().as_millis(), state.width, state.height);
+        }
+        // The clocks are matched again whenever the video does not simply play on.
+        let steady = state.playing && !state.paused && !state.buffering && !state.seeking && state.frames > 30;
+        match (steady, self.anchor) {
+            (false, _) => self.anchor = None,
+            (true, None) => self.anchor = Some((now, state.position_s)),
+            (true, Some((wall, video))) => {
+                let drift = ((state.position_s - video) - now.duration_since(wall).as_secs_f64()) * 1000.0;
+                // A position read lags its picture by up to a frame: drift is what lasts beyond that.
+                self.max_drift_ms = self.max_drift_ms.max(drift.abs());
+            }
+        }
+        if let Some((step, at, wants)) = self.waiting {
+            let done = match (step, wants) {
+                (Step::Seek(_) | Step::Back10, Some(to)) => !state.seeking && (state.position_s - to).abs() < 1.0 && state.frames > 0,
+                (Step::Pause, _) => state.paused,
+                (Step::Play, _) => !state.paused && state.playing,
+                _ => true,
+            };
+            if done {
+                println!("step {step:?}: shown after {} ms (at {:.2} s)", at.elapsed().as_millis(), state.position_s);
+                self.waiting = None;
+            } else if at.elapsed() > Duration::from_secs(10) {
+                println!("step {step:?}: NOT shown after 10 s");
+                self.waiting = None;
+            }
+        }
+        if let (Some(since), Some(&(at_s, step))) = (self.playing_since, self.script.first()) {
+            if self.waiting.is_none() && since.elapsed().as_secs_f64() >= at_s {
+                self.script.remove(0);
+                let wants = match step {
+                    Step::Seek(to) => {
+                        self.session.seek(to);
+                        Some(to)
+                    }
+                    Step::Back10 => {
+                        let to = (state.position_s - 10.0).max(0.0);
+                        self.session.seek(to);
+                        Some(to)
+                    }
+                    Step::Pause => {
+                        self.session.pause();
+                        None
+                    }
+                    Step::Play => {
+                        self.session.play();
+                        None
+                    }
+                    Step::Volume(v) => {
+                        self.session.set_volume(v);
+                        None
+                    }
+                };
+                self.waiting = Some((step, now, wants));
+            }
+        }
+        if self.last_report.elapsed() >= Duration::from_secs(10) {
+            let fps = (state.frames - self.frames_at_report) as f64 / self.last_report.elapsed().as_secs_f64();
+            let (cpu, ws) = self.measure();
+            self.peak_ws_mb = self.peak_ws_mb.max(ws);
+            if self.playing_since.is_some() {
+                self.cpu.push(cpu);
+            }
+            self.drifts.push(self.max_drift_ms);
+            println!(
+                "t {:>4.0} s  pos {:>7.2} s  {}  fps {:>5.1}  drift max {:>5.1} ms  cpu {:>4.1} %  ws {:>5.0} MB  {}x{}",
+                self.started.elapsed().as_secs_f64(),
+                state.position_s,
+                match self.session.phase() {
+                    Phase::Readying { read, total } => format!("readying {read}/{total}"), // i18n: not shown (a developer's command line)
+                    Phase::Finding => "finding".into(),
+                    Phase::Playing if state.paused => "paused".into(),
+                    Phase::Playing if state.buffering => "buffering".into(),
+                    Phase::Playing => "playing".into(),
+                    Phase::Failed(f) => format!("failed {f:?}"), // i18n: not shown (a developer's command line)
+                },
+                fps,
+                self.max_drift_ms,
+                cpu,
+                ws,
+                state.width,
+                state.height
+            );
+            self.max_drift_ms = 0.0;
+            self.frames_at_report = state.frames;
+            self.last_report = Instant::now();
+        }
+    }
+}
+
+impl eframe::App for Page {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.session.poll();
+        self.tick();
+        if self.started.elapsed().as_secs_f64() >= self.seconds {
+            let worst = self.drifts.iter().copied().fold(0.0, f64::max);
+            let cpu = if self.cpu.is_empty() { 0.0 } else { self.cpu.iter().sum::<f32>() / self.cpu.len() as f32 };
+            println!("SUMMARY drift worst {worst:.1} ms over {} windows, cpu mean {cpu:.1} % of the machine, ws peak {:.0} MB", self.drifts.len(), self.peak_ws_mb);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(orbiters_ui::theme::surface())).show_inside(ui, |ui| {
+            let full = ui.max_rect().shrink(24.0);
+            let w = full.width().min((full.height() - super::view::CONTROLS_H) * 16.0 / 9.0);
+            let rect = egui::Rect::from_center_size(full.center(), egui::vec2(w, w * 9.0 / 16.0 + super::view::CONTROLS_H));
+            if self.view.show(ui, rect, &mut self.session).closed {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    }
+}

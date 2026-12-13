@@ -1095,6 +1095,77 @@ fn run_best_look(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl
 }
 
 
+/// `--mode best-steady`: All tools opened from the Quick Menu and left open (the owner, 2026-12-13: Best look's background keeps moving while a
+/// menu is up). After its opening, `ORBITERS_STUDY_STEADY_S` seconds (30) of turns, read each second: this process's and the helper's CPU (percent
+/// of one core), their GPU (the busiest engine they use, percent), their private working sets, and the sheet's presents. Then closed, and how long the
+/// helper lives after.
+fn run_best_steady(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl, best: bool) -> anyhow::Result<()> {
+    if !crate::overlay::ram_before() {
+        crate::worlds::keep_by_default(crate::overlay::PICTURES_HOLD);
+    }
+    desktop::init_dpi_and_winrt();
+    let scratch = orbiters_core::paths::cache_dir().join("ram-study-desktop");
+    let mut settings = Settings { sessions_dir: scratch.join("sessions"), picture_folders: Vec::new(), ..Settings::default() };
+    settings.appearance = AppearanceSettings::default();
+    settings.orbit.rendering = if best { orbiters_core::settings::MenuRendering::BestLook } else { orbiters_core::settings::MenuRendering::Optimized };
+    let snap = Arc::new(idle(&settings, &[]));
+    ground::follow_settings(&snap.settings);
+    let mut panels = desktop::desktop_panels(backend);
+    panels.recents.lister = Some(study_recents_list);
+    let mut rig = DeskRig { panels, snap, windows: HashMap::new(), gpu: None, hints: Hints::default(), last_work_ms: 0.0 };
+    best_phase(&mut rig, "idle", None, 3.0, Instant::now())?;
+    open_page(&mut rig, Sheet::All, "All tools", 0.5)?;
+    let opening = best_phase(&mut rig, "opening", Some(Around::QuickMenu), 8.0, Instant::now())?;
+    let steady_for = std::env::var("ORBITERS_STUDY_STEADY_S").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(30.0);
+    let own = std::process::id();
+    let mut gpu = crate::perf::gpu::Gpu::open();
+    if let Some(g) = gpu.as_mut() {
+        let _ = g.sample();
+    }
+    let cpu_of = |pid: u32| crate::perf::scan().into_iter().find(|p| p.pid == pid).map(|p| (p.cpu, p.private_working as f64 / 1048576.0));
+    let mut seconds = Vec::new();
+    let from = Instant::now();
+    let mut mark = (Instant::now(), cpu_of(own).map_or(0, |c| c.0), crate::ground_helper::STUDY_PID.load(std::sync::atomic::Ordering::Relaxed), 0u64);
+    mark.3 = cpu_of(mark.2).map_or(0, |c| c.0);
+    let mut presents = 0u32;
+    let mut frames_from = ground::STUDY_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+    let mut work = Vec::new();
+    while from.elapsed().as_secs_f64() < steady_for {
+        if rig.turn(Some(Around::QuickMenu))? {
+            presents += 1;
+            work.push(rig.last_work_ms);
+        }
+        if mark.0.elapsed() >= Duration::from_secs(1) {
+            let wall = mark.0.elapsed().as_secs_f64();
+            let helper = crate::ground_helper::STUDY_PID.load(std::sync::atomic::Ordering::Relaxed);
+            let (own_cpu, own_mb) = cpu_of(own).unwrap_or((mark.1, 0.0));
+            let (helper_cpu, helper_mb) = if helper == mark.2 { cpu_of(helper).unwrap_or((mark.3, 0.0)) } else { (mark.3, 0.0) };
+            let gpu_now = gpu.as_mut().and_then(|g| g.sample());
+            let frames = ground::STUDY_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+            seconds.push(serde_json::json!({
+                "own_cpu_pct_of_core": (own_cpu.saturating_sub(mark.1)) as f64 / 1e7 / wall * 100.0,
+                "helper_cpu_pct_of_core": (helper_cpu.saturating_sub(mark.3)) as f64 / 1e7 / wall * 100.0,
+                "own_gpu_pct": gpu_now.as_ref().map(|g| g.of(&[own]).0),
+                "helper_gpu_pct": gpu_now.as_ref().map(|g| g.of(&[helper]).0),
+                "own_private_working_mb": own_mb,
+                "helper_private_working_mb": helper_mb,
+                "helper_alive": helper != 0 && cpu_of(helper).is_some(),
+                "presents_per_s": presents as f64 / wall,
+                "frames_per_s": (frames - frames_from) as f64 / wall,
+                "present_work_mean_ms": if work.is_empty() { 0.0 } else { work.iter().sum::<f64>() / work.len() as f64 },
+            }));
+            mark = (Instant::now(), own_cpu, helper, helper_cpu);
+            presents = 0;
+            frames_from = frames;
+            work.clear();
+        }
+    }
+    rig.panels.close_sheet();
+    let closed = best_phase(&mut rig, "closed", None, 10.0, Instant::now())?;
+    emitter.checkpoint("steady_done", serde_json::json!({ "best": best, "opening": opening, "steady": seconds, "closed": closed, "helper": helper_now() }));
+    Ok(())
+}
+
 /// `--mode keep-times`: the parts kept after a close ([`super::rests_for`], `ORBITERS_STUDY_RESTS_FOR_S`), Optimized: the menu and a page closed, then opened
 /// again after 5 s and after 75 s; the memory while closed and the time to open again.
 fn run_keep_times(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl) -> anyhow::Result<()> {
@@ -1889,6 +1960,7 @@ pub fn run(args: &[String], idle: Idle, backend: crate::backend::Ctl) -> anyhow:
         "isolate" => run_isolate(&mut emitter, &isolate)?,
         "keep-times" => run_keep_times(&mut emitter, idle, backend)?,
         "best-look" => run_best_look(&mut emitter, idle, backend, rendering != "optimized")?,
+        "best-steady" => run_best_steady(&mut emitter, idle, backend, rendering != "optimized")?,
         other => anyhow::bail!("unknown --mode {other}"),
     }
     emitter.write_out(out.as_deref())?;

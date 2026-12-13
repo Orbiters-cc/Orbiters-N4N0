@@ -1470,6 +1470,7 @@ mod camera_pick;
 use camera_pick::camera_aim;
 mod chip_squeeze;
 mod flight_path;
+mod hand_screen;
 use flight_path::PicturePath;
 
 /// How each of the camera's parts follows where it goes (batch 1206, Enzo: "the buttons all have independent spring effects like the quick menu
@@ -4251,6 +4252,8 @@ pub struct OrbitVr {
     /// The sandbox's history probe ([`Self::camera_history_probe`]): turns counted; and the lab's stall of the overlay (ms, every so many turns).
     camera_history_turns: u32,
     camera_history_devices: [Option<u32>; 2],
+    /// The hand player in the headset (batch 1214).
+    hand: hand_screen::HandScreen,
     camera_lab_stall: Option<[u32; 2]>,
     /// SteamVR's head and hands as it said them, unpredicted, at the last history check, and when.
     camera_history_said: Option<(Instant, [Option<Matrix34>; 3])>,
@@ -4363,6 +4366,7 @@ impl Drop for OrbitVr {
         for watch in &mut self.camera_retired { watch.finish(); }
         if let Some(looker) = self.camera_looker.as_mut() { looker.finish(); }
         for looker in &mut self.camera_lookers_retired { looker.finish(); }
+        self.hand.finish();
     }
 }
 
@@ -4445,6 +4449,7 @@ impl OrbitVr {
             camera_press_trace: None,
             camera_history_turns: 0,
             camera_history_devices: [None; 2],
+            hand: hand_screen::HandScreen::new(),
             camera_lab_stall: None,
             camera_history_said: None,
             camera_worn_marks_said: None,
@@ -4515,6 +4520,7 @@ impl OrbitVr {
             let _ = overlay.destroy(*handle);
         }
         self.lasers.destroy(overlay);
+        self.hand.destroy(overlay);
     }
 
     /// SteamVR's overlay slots are all taken and the 3D view needs some: the overlays of the parts not up now go back (the wheel's, the
@@ -4681,6 +4687,19 @@ impl OrbitVr {
         }
         // A let-go that earned an action runs it at this turn, whatever became of the menus since (verify-vr).
         self.panels.run_pending(cx.snap);
+        // The hand player (batch 1214): asked from the menus, it plays here whether they are up or not.
+        if let Some((id, title)) = self.panels.hand_asked.take() {
+            self.hand.play(&id, &title);
+        }
+        if self.panels.hand_close_asked {
+            self.panels.hand_close_asked = false;
+            self.hand.close(cx.overlay, cx.backend);
+        }
+        if self.hand.playing() {
+            let left = cx.steamvr.controller_index(ControllerRole::LeftHand);
+            let key = self.key.clone();
+            self.hand.turn(&mut cx, &key, left);
+        }
         let dt = now.duration_since(self.last_turn).as_secs_f32();
         self.last_turn = now;
         if self.camera_reopen.context(cx.snap.vrchat.world.world_id.as_deref(),cx.snap.vrchat.world.instance.as_deref(),cx.snap.vrchat.world.in_world && cx.snap.vrchat.running,cx.snap.vrchat.pid) {

@@ -1189,6 +1189,9 @@ struct HiddenMenus {
 /// The parts of whichever menu is open, and what they do. The platform says what is open, where the pointer is and when it presses; it takes the pictures.
 pub struct Panels {
     backend: Ctl,
+    /// Play on hand player in a headset (batch 1214): the video the VR overlay plays next, and a close asked of it.
+    pub(crate) hand_asked: Option<(String, String)>,
+    pub(crate) hand_close_asked: bool,
     /// The egui passes its parts and pages took (here or on the page worker), for the performance record and the idle tests.
     pub drawn: Drawn,
     /// What reads the computer's music for the menu on the sheet: this process's own ([`crate::media::watcher`]), but in a test, which says what plays.
@@ -1551,6 +1554,8 @@ impl Panels {
         let media = std::sync::Arc::new(crate::media::Watcher::new(|| Box::new(orbiters_n4n0::media::NoMedia)));
         Self {
             backend,
+            hand_asked: None,
+            hand_close_asked: false,
             drawn: Drawn::default(),
             stage: Stage::new([1, 1], false, &media),
             media,
@@ -2321,6 +2326,15 @@ impl Panels {
         if why.greyed() {
             self.backend.show_page(&crate::backend::add_n4n0_page(snap.n4n0.avatar_id.as_deref()));
             self.drop_said(tr(panels::OPENED_ON_DESKTOP), why.says());
+        } else if self.worlds_here && snap.n4n0.player && crate::hand_player::SUPPORTED {
+            // In a headset, on an avatar with the hand player: it plays over the avatar's screen. Pressed again on what plays, it closes.
+            if snap.n4n0.hand.as_ref().is_some_and(|h| h.video == video_id) {
+                self.hand_close_asked = true;
+                self.drop_said(tr("Hand player"), tr("Closed."));
+            } else {
+                self.hand_asked = Some((video_id.to_string(), title.to_string()));
+                self.drop_said(tr("Play on hand player"), tr("Playing on your avatar's screen."));
+            }
         } else {
             self.backend.show_page(&crate::hand_player::page_asking(video_id, title));
             self.drop_said(tr("Play on hand player"), tr("Playing in Orbiters' window."));

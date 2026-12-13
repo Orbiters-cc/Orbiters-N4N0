@@ -9,6 +9,9 @@
 
 pub mod quad5;
 pub mod resolve;
+pub mod said;
+pub mod screen_pose;
+pub mod screen_watch;
 pub mod test_page;
 pub mod tools;
 pub mod view;

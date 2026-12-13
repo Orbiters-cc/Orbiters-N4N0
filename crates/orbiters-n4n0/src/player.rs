@@ -1,0 +1,265 @@
+//! The hand player on the avatar (contracts `n4n0::player`, Docs/n4n0.md › Hand player): what the desktop says to it.
+//!
+//! - `N4N0/Player/Open` (synced) shows it 0.5 m before its owner's eyes; off hides it. Said when it changes and again
+//!   whenever an avatar loads (VRChat forgets what was set before).
+//! - Its memory goes through the text channel as the link card's does (clear, then blocks in three steps, the channel's
+//!   pointers right below the place block's): flags (my video or the world's, the size code, the QR sent), the broadcast's
+//!   Quad5 tag and the QR of its join address. While it is open every block goes again in turn every
+//!   [`RESEND`] (with the world's video: the first block alone), for whoever loads the avatar later.
+//! - A new broadcast (another tag) or another mode clears the memory first; a size or the QR arriving only rewrites the
+//!   blocks that differ.
+//! - `N4N0/Player/HeldLeft`, `HeldRight` and `Crossed` are the avatar's own (its latch): read, never set.
+
+use orbiters_contracts::n4n0::player as contract;
+use orbiters_n4n0_core::menu::screen::{CardSender, Send};
+use rosc::OscType;
+use std::time::{Duration, Instant};
+
+/// How often every block of an open player's memory goes again (contracts A4).
+pub const RESEND: Duration = Duration::from_secs(10);
+
+type Message = (String, OscType);
+
+/// What the desktop wants the avatar's hand player to show.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    pub open: bool,
+    /// My video (mode B: the card others find and replace with the video) or the world's (mode A).
+    pub mine: bool,
+    /// The size code, 0..3 (contracts `WIDTHS`).
+    pub size: u8,
+    /// The broadcast's tag id, once the sync service gave one.
+    pub tag: Option<u8>,
+    /// The QR's 625 modules (row-major, `true` dark), once there is a join address.
+    pub qr: Option<Vec<bool>>,
+}
+
+/// The avatar's hand player, as the runtime drives it.
+#[derive(Default)]
+pub struct PlayerOut {
+    /// The worn avatar's N4N0 has the hand player (`N4N0/Player/Open` among its parameters).
+    pub present: bool,
+    pub wanted: Wanted,
+    /// What `Open` was last set to (none: say it again).
+    open_sent: Option<bool>,
+    /// The memory's sender, for the mode and tag it was cleared for.
+    sender: Option<(CardSender, bool, Option<u8>)>,
+    sync: usize,
+    /// The avatar's latch: a hand at each handle, the hands crossed.
+    pub held: [bool; 2],
+    pub crossed: bool,
+}
+
+impl PlayerOut {
+    /// An avatar loaded (or the same one again): whether it has the player, its text channel's values; everything is said
+    /// again, the memory cleared first.
+    pub fn avatar(&mut self, present: bool, sync: Option<usize>) {
+        self.present = present;
+        self.sync = sync.unwrap_or(0);
+        // A loaded avatar's player starts closed: only an open one is said again.
+        self.open_sent = Some(false);
+        self.sender = None;
+        self.held = [false; 2];
+        self.crossed = false;
+    }
+
+    /// Reads one of the avatar's own parameters (`on`: its value, truthy); whether it was the player's.
+    pub fn heard(&mut self, name: &str, on: bool) -> bool {
+        match name {
+            contract::HELD_LEFT => self.held[0] = on,
+            contract::HELD_RIGHT => self.held[1] = on,
+            contract::CROSSED => self.crossed = on,
+            contract::OPEN => {
+                // Opened or closed from N4N0's Action Menu (More › Hand player): what is wanted follows.
+                self.wanted.open = on;
+                self.open_sent = Some(on);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The parameters to set now (`Open` when it changed or an avatar loaded).
+    pub fn parameters(&mut self) -> Vec<Message> {
+        if !self.present || self.open_sent == Some(self.wanted.open) {
+            return Vec::new();
+        }
+        self.open_sent = Some(self.wanted.open);
+        vec![(crate::runtime::parameter(contract::OPEN), OscType::Bool(self.wanted.open))]
+    }
+
+    /// The memory as wanted, for the channel's `sync` values: with the world's video only its first block.
+    fn memory(&self) -> Vec<u8> {
+        let w = &self.wanted;
+        let mut m = contract::memory(self.sync, w.mine, w.size, w.tag.filter(|_| w.mine), w.qr.as_deref().filter(|_| w.mine));
+        if !w.mine {
+            m.truncate(self.sync.min(m.len()));
+        }
+        m
+    }
+
+    /// Whether the memory has a step to send at `now`.
+    pub fn wants(&mut self, now: Instant) -> bool {
+        if !self.present || !self.wanted.open || self.sync == 0 {
+            return false;
+        }
+        self.refresh();
+        self.sender.as_ref().is_some_and(|(s, _, _)| s.wants(now))
+    }
+
+    /// A new sender when the mode or the broadcast changed (cleared first), else the bytes that changed.
+    fn refresh(&mut self) {
+        let (mine, tag) = (self.wanted.mine, self.wanted.tag.filter(|_| self.wanted.mine));
+        let bytes = self.memory();
+        match self.sender.as_mut() {
+            Some((sender, m, t)) if *m == mine && *t == tag => sender.update(bytes),
+            _ => self.sender = Some((CardSender::new(self.sync, bytes).resending_every(RESEND), mine, tag)),
+        }
+    }
+
+    pub fn mid_block(&self) -> bool {
+        self.sender.as_ref().is_some_and(|(s, _, _)| s.mid_block())
+    }
+
+    /// Something else moved the pointer onto a block of its own: the next block rests first.
+    pub fn moved_elsewhere(&mut self) {
+        if let Some((s, _, _)) = self.sender.as_mut() {
+            s.moved_elsewhere();
+        }
+    }
+
+    /// The next step of the memory (call only when [`PlayerOut::wants`]).
+    pub fn step(&mut self, now: Instant) -> Option<Send> {
+        self.sender.as_mut().map(|(s, _, _)| s.step(now))
+    }
+
+    /// A step's messages on the text channel (contracts `n4n0::player::pointers`).
+    pub fn messages(&self, send: &Send) -> Vec<Message> {
+        use orbiters_contracts::n4n0::{params, sync_value};
+        let (clear, first, _) = contract::pointers(self.sync);
+        let pointer = |p: i32| vec![(crate::runtime::parameter(params::TEXT_POINTER), OscType::Int(p))];
+        match send {
+            Send::Rest => pointer(0),
+            Send::Values(_, bytes) => bytes.iter().take(self.sync).enumerate().map(|(i, &b)| (crate::runtime::parameter(&params::text_sync(i)), OscType::Float(sync_value(b)))).collect(),
+            Send::Pointer(block) => pointer(first + *block as i32),
+            Send::Clear => pointer(clear),
+        }
+    }
+}
+
+/// The QR's modules for a join address (`HTTPS://ORBITERS.CC/P/XXXXXXXX`): version 2, error correction M, the matrix only,
+/// row-major from the top-left, `true` dark. `None` when it does not fit version 2 (it always does for the service's
+/// addresses: 38 alphanumeric characters at most).
+pub fn qr_modules(address: &str) -> Option<Vec<bool>> {
+    let code = qrcode::QrCode::with_version(address.as_bytes(), qrcode::Version::Normal(2), qrcode::EcLevel::M).ok()?;
+    (code.width() == contract::QR_SIDE).then(|| code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbiters_contracts::n4n0::params;
+
+    fn pointer_of(out: &[Message]) -> Option<i32> {
+        out.iter().find_map(|(a, v)| if a.ends_with(params::TEXT_POINTER) { if let OscType::Int(p) = v { Some(*p) } else { None } } else { None })
+    }
+
+    /// Every step until the memory is whole, then until `until`: the pointers set, in order.
+    fn run(p: &mut PlayerOut, from: Instant, until: Duration) -> Vec<i32> {
+        let mut pointers = Vec::new();
+        let mut t = from;
+        while t < from + until {
+            if p.wants(t) {
+                let send = p.step(t).unwrap();
+                if let Some(x) = pointer_of(&p.messages(&send)) {
+                    pointers.push(x);
+                }
+            }
+            t += Duration::from_millis(100);
+        }
+        pointers
+    }
+
+    #[test]
+    fn opening_says_open_once_and_again_after_an_avatar_load() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        assert!(p.parameters().is_empty(), "closed: nothing to say before it was ever opened");
+        p.wanted.open = true;
+        assert_eq!(p.parameters(), vec![(crate::runtime::parameter(contract::OPEN), OscType::Bool(true))]);
+        assert!(p.parameters().is_empty(), "once");
+        p.avatar(true, Some(8));
+        assert_eq!(p.parameters().len(), 1, "a loaded avatar hears it again");
+        let mut none = PlayerOut::default();
+        none.avatar(false, Some(8));
+        none.wanted.open = true;
+        assert!(none.parameters().is_empty() && !none.wants(Instant::now()), "nothing for an avatar without the player");
+    }
+
+    #[test]
+    fn my_video_clears_then_writes_every_block_on_the_player_s_pointers_then_resends_every_ten_seconds() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        p.wanted = Wanted { open: true, mine: true, size: 2, tag: Some(42), qr: qr_modules("HTTPS://ORBITERS.CC/P/ABCDEFGH") };
+        assert!(p.wanted.qr.as_ref().is_some_and(|q| q.len() == 625));
+        let t0 = Instant::now();
+        let pointers = run(&mut p, t0, Duration::from_secs(9));
+        let (clear, first, blocks) = contract::pointers(8);
+        assert_eq!((clear, first, blocks), (173, 174, 12));
+        assert_eq!(pointers[0], clear, "cleared first");
+        let written: std::collections::BTreeSet<i32> = pointers.iter().copied().filter(|&x| x >= first).collect();
+        assert_eq!(written, (first..first + blocks as i32).collect(), "every block, on the player's pointers");
+        assert!(pointers.iter().all(|&x| x == 0 || x == clear || (first..first + blocks as i32).contains(&x)), "nothing else: {pointers:?}");
+        // Whole: nothing until ten seconds after, then every block again, without a clear.
+        let later = run(&mut p, t0 + Duration::from_secs(9), Duration::from_secs(12));
+        assert!(later.iter().filter(|&&x| x >= first).count() >= blocks, "a pass of resends: {later:?}");
+        assert!(!later.contains(&clear));
+    }
+
+    #[test]
+    fn the_memory_says_mode_size_tag_and_qr_as_the_contract_does() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        let qr = qr_modules("HTTPS://DEV.ORBITERS.CC/P/ABCDEFGH");
+        p.wanted = Wanted { open: true, mine: true, size: 1, tag: Some(7), qr: qr.clone() };
+        assert_eq!(p.memory(), contract::memory(8, true, 1, Some(7), qr.as_deref()));
+        // The world's video: the first block alone, no tag nor QR.
+        p.wanted.mine = false;
+        assert_eq!(p.memory(), vec![1 << contract::SIZE_SHIFT, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_new_broadcast_clears_first_and_a_size_rewrites_only_the_first_block() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        p.wanted = Wanted { open: true, mine: true, size: 0, tag: Some(3), qr: None };
+        let t0 = Instant::now();
+        run(&mut p, t0, Duration::from_secs(5));
+        let (clear, first, _) = contract::pointers(8);
+        p.wanted.size = 3;
+        let after_size = run(&mut p, t0 + Duration::from_secs(5), Duration::from_secs(2));
+        assert_eq!(after_size.iter().copied().filter(|&x| x != 0).collect::<Vec<_>>(), vec![first], "the flags' block alone");
+        p.wanted.tag = Some(4);
+        let after_tag = run(&mut p, t0 + Duration::from_secs(7), Duration::from_secs(2));
+        assert_eq!(after_tag[0], clear, "another broadcast starts from nothing");
+    }
+
+    #[test]
+    fn the_latch_is_read_and_the_action_menu_s_toggle_is_followed() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        assert!(p.heard(contract::HELD_RIGHT, true));
+        assert_eq!(p.held, [false, true]);
+        assert!(p.heard(contract::OPEN, true));
+        assert!(p.wanted.open && p.parameters().is_empty(), "opened from the avatar: nothing to say back");
+        assert!(!p.heard("N4N0/Screen/Placed", true));
+    }
+
+    #[test]
+    fn the_service_s_addresses_fit_version_2() {
+        for address in ["HTTPS://ORBITERS.CC/P/ABCDEFGH", "HTTPS://DEV.ORBITERS.CC/P/Z2Z2Z2Z2"] {
+            assert_eq!(qr_modules(address).map(|q| q.len()), Some(625), "{address}");
+        }
+        assert_eq!(qr_modules(&"x".repeat(200)), None);
+    }
+}

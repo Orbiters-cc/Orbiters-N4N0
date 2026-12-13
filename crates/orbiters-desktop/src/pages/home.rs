@@ -166,6 +166,8 @@ pub struct State {
     avatars_open: bool,
     /// The hand player playing in the window (YouTube's page), with what it shows.
     player: Option<Box<(crate::hand_player::Session, crate::hand_player::view::View)>>,
+    /// What the hand player said of itself to N4N0 (the avatar's screen and the people around follow it).
+    said: crate::hand_player::said::Said,
 }
 
 impl State {
@@ -329,7 +331,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said } = state;
     let host = wired(&ctx, cx, host, launcher, *holder);
     // The music card names what plays, and the music page shows it: read while one of them shows. The watch keeps
     // the readings coming between frames, and asks for one when what the page shows of them changed.
@@ -515,6 +517,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             }
             Act::ClosePlayer => *player = None,
             Act::Avatars => *avatars_open = true,
+        }
+    }
+    // What plays is said to N4N0, on an avatar whose N4N0 has the hand player: its screen opens, the people around follow.
+    if cx.snap.n4n0.player {
+        let orders = match player.as_deref() {
+            Some((session, _)) => said.orders(&session.video_id, &session.title, &session.state(), std::time::Instant::now()),
+            None => said.close().into_iter().collect(),
+        };
+        for order in orders {
+            cx.ctl.n4n0(N4n0Command::Player { order });
         }
     }
     // It stays open here (nothing closes it): a close goes back to Home. A dropped card is on the avatar's screen: the
@@ -1195,7 +1207,23 @@ fn hand_player_section(ui: &mut Ui, cx: &Cx, player: &mut (crate::hand_player::S
         if view.show(ui, rect, session).closed {
             acts.push(Act::ClosePlayer);
         }
+        if let Some(line) = hand_line(cx.snap.n4n0.hand.as_ref().filter(|h| h.video == session.video_id)) {
+            let (note, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+            let txt = Txt::new(line, 12.5).color(theme::fg_3());
+            widgets::text(ui.painter(), pos2(note.left(), note.center().y), Align2::LEFT_CENTER, &txt);
+        }
     });
+}
+
+/// Under the hand player: where it plays and who watches (the broadcaster sees a count only), or why no one around can.
+fn hand_line(hand: Option<&orbiters_n4n0::hand::HandStatus>) -> Option<String> {
+    let hand = hand?;
+    Some(match (&hand.alone, hand.shared, hand.viewers) {
+        (Some(why), _, _) => why.clone(),
+        (None, true, 0) => tr("On your avatar's screen. No one watches through Orbiters yet.").to_string(),
+        (None, true, n) => orbiters_i18n::tr_n("On your avatar's screen. {count} person watches through Orbiters.", "On your avatar's screen. {count} people watch through Orbiters.", u64::from(n)),
+        (None, false, _) => tr("On your avatar's screen. Connecting to Orbiters…").to_string(),
+    })
 }
 
 fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<TextureId>, copied: Option<&str>, playing: Option<&str>, acts: &mut Vec<Act>) {

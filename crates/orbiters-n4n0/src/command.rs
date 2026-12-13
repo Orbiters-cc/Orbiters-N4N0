@@ -279,6 +279,11 @@ pub enum Command {
         #[serde(default)]
         stamp: Option<Stamp>,
     },
+    /// The overlay's hand player: what it plays, where, how (a press, or where the video is now).
+    Player {
+        #[serde(flatten)]
+        order: crate::hand::PlayerOrder,
+    },
     /// The link card out in the world taken back (as when its time is up): from N4N0's menu, the overlay or the window.
     TakeBack,
     /// Orbiters' VRChat account invites the player to this previous instance (`wrld_…:<instance>`; N4N0's menu, More,
@@ -365,6 +370,7 @@ impl Command {
             | Command::AskRetry
             | Command::Say { .. }
             | Command::HidePanel
+            | Command::Player { .. }
             | Command::SaveVideo
             | Command::RemoveVideo { .. }
             | Command::Photo { .. }

@@ -27,5 +27,14 @@
   "Hand player: needs N4N0 on your avatar": "Player de mão: precisa do N4N0 no seu avatar",
   "Hand player: plays it on your avatar": "Player de mão: toca no seu avatar",
   "Copy a link for the world's player.": "Copie um link para o player do mundo.",
-  "Copy a link for the world's player, play it on your avatar, or drop it in the world.": "Copie um link para o player do mundo, toque no seu avatar ou deixe no mundo."
+  "Copy a link for the world's player, play it on your avatar, or drop it in the world.": "Copie um link para o player do mundo, toque no seu avatar ou deixe no mundo.",
+  "Sign in to Orbiters so that people around can watch with you.": "Entre no Orbiters para que as pessoas ao redor possam assistir com você.",
+  "People around can watch with you once you are in an instance.": "As pessoas ao redor poderão assistir com você quando você estiver em uma instância.",
+  "People around cannot watch with you now: Orbiters cannot be reached.": "As pessoas ao redor não podem assistir com você agora: o Orbiters está inacessível.",
+  "On your avatar's screen. No one watches through Orbiters yet.": "Na tela do seu avatar. Ninguém assiste pelo Orbiters ainda.",
+  "On your avatar's screen. {count} person watches through Orbiters.": "Na tela do seu avatar. {count} pessoa assiste pelo Orbiters.",
+  "On your avatar's screen. {count} people watch through Orbiters.": "Na tela do seu avatar. {count} pessoas assistem pelo Orbiters.",
+  "On your avatar's screen. Connecting to Orbiters…": "Na tela do seu avatar. Conectando ao Orbiters…",
+  "Closed.": "Fechado.",
+  "Playing on your avatar's screen.": "Tocando na tela do seu avatar."
 }

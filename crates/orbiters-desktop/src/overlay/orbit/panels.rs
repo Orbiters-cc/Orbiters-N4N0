@@ -10094,6 +10094,59 @@ mod squircle_tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn mac_camera_tools_fit_the_game_before_the_first_stream_frame() {
+        use crate::overlay::orbit::{desktop_mac::panel, zones};
+        let camera = CameraNow { kit: Some(true), engine_video: true, framing_open: true, ..Default::default() };
+        let facts = Facts { desktop: true, camera, ..Facts::default() };
+        let recorded = vec2(1662., 1080.);
+        let retina = vec2(2940., 1912.);
+        let small = vec2(1280., 720.);
+        let rim = Rect::from_min_max(pos2(656.8, 490.4), pos2(2283.8, 1421.6));
+        for (client, camera) in [
+            (retina, rim),
+            (recorded, Rect::from_min_max(rim.min * (1080. / 1912.), rim.max * (1080. / 1912.))),
+            (recorded * 2., Rect::from_min_max(rim.min * (2160. / 1912.), rim.max * (2160. / 1912.))),
+            (small, Rect::from_min_size(pos2(332., 185.), vec2(616., 350.))),
+            (small, Rect::from_min_size(pos2(5., 185.), vec2(616., 350.))),
+            (small, Rect::from_min_size(pos2(659., 185.), vec2(616., 350.))),
+        ] {
+            let placed = zones::camera_on_screen(camera, client);
+            let mut shown = Vec::new();
+            let mut picture = image::RgbaImage::new(client.x as u32, client.y as u32);
+            for zone in [Zone::CameraVideo, Zone::CameraFraming, Zone::CameraTimer, Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord,
+                Zone::CameraQr, Zone::CameraFramingPicker, Zone::CameraShareDesk, Zone::CameraKitDemo, Zone::CameraKitAdd, Zone::CameraTranslate] {
+                let part = placed.iter().find(|part| part.zone == zone).unwrap_or_else(|| panic!("{zone:?} missing at {camera:?} in {client:?}"));
+                let rect = part.rect;
+                assert!(Rect::from_min_size(Pos2::ZERO, client).contains_rect(rect) && !rect.intersects(camera));
+                if matches!(zone, Zone::CameraVideo | Zone::CameraFraming) {
+                    assert!(needed(zone, &facts));
+                }
+                if !needed(zone, &facts) {
+                    continue;
+                }
+                assert!(shown.iter().all(|other| !rect.intersects(*other)));
+                shown.push(rect);
+                if client == recorded {
+                    let (width, height) = (rect.width() as u32, rect.height() as u32);
+                    let mut canvas = crate::overlay::Canvas::zoomed(width, height, part.unit);
+                    let rgba = canvas.paint(0., |painter| paint(painter, zone, part.logical(), &facts, None, None));
+                    let tile = image::RgbaImage::from_raw(width, height, rgba.to_vec()).unwrap();
+                    image::imageops::overlay(&mut picture, &tile, rect.left() as i64, rect.top() as i64);
+                }
+            }
+            assert!(panel::uncovering(&shown, client).into_iter().all(|kept| kept));
+            if client == recorded {
+                let cache = crate::pages::cache_root();
+                std::fs::create_dir_all(&cache).unwrap();
+                let path = cache.join("mac-camera.png");
+                picture.save(&path).unwrap();
+                println!("{}", path.display());
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn video_tools_for_the_home_game() {
         let camera = CameraNow { kit: Some(true), engine_video: true, framing_open: true, framing: orbiters_core::video::FramingGuide::Ratio9x16, ..Default::default() };
         let corner = Corner { record: Some(RecordPill { recording: false, seconds: 0 }), ..Default::default() };

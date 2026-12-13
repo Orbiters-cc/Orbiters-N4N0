@@ -12,6 +12,12 @@ use std::sync::Arc;
 pub(super) const BADGE_SIZE: Vec2 = egui::vec2(264.0, 42.0);
 
 #[cfg(target_os = "macos")]
+pub(super) fn badge_stop() -> egui::Rect {
+    let rect = egui::Rect::from_min_size(Pos2::ZERO, BADGE_SIZE).shrink(2.0);
+    egui::Rect::from_min_max(egui::pos2(rect.right() - 74.0, rect.top() + 5.0), egui::pos2(rect.right() - 6.0, rect.bottom() - 5.0))
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn video_badge<'canvas>(canvas: &'canvas mut crate::overlay::Canvas, status: &crate::state::VideoRecStatus) -> &'canvas [u8] {
     use crate::state::VideoRecState;
     use egui::pos2;
@@ -42,7 +48,7 @@ pub(super) fn video_badge<'canvas>(canvas: &'canvas mut crate::overlay::Canvas, 
             egui::Color32::WHITE,
         );
         if can_stop {
-            let chip = egui::Rect::from_min_max(pos2(rect.right() - 74.0, rect.top() + 5.0), pos2(rect.right() - 6.0, rect.bottom() - 5.0));
+            let chip = badge_stop();
             painter.rect_filled(chip, chip.height() / 2.0, theme::REC);
             painter.text(
                 chip.center(),

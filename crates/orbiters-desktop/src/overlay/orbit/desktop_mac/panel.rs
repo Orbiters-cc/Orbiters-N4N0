@@ -219,11 +219,15 @@ impl PanelWindow {
 
     /// Whether the pixel of its picture at `at` (pixels from its corner) is painted: where it is not, the mouse is the game's.
     pub fn painted(&self, at: Pos2) -> bool {
+        Self::painted_at(self.px, &self.pixels, at)
+    }
+
+    fn painted_at(px: [u32; 2], pixels: &[u8], at: Pos2) -> bool {
         let (x, y) = (at.x.floor(), at.y.floor());
-        if x < 0.0 || y < 0.0 || x >= self.px[0] as f32 || y >= self.px[1] as f32 {
+        if x < 0.0 || y < 0.0 || x >= px[0] as f32 || y >= px[1] as f32 {
             return false;
         }
-        self.pixels[(y as usize * self.px[0] as usize + x as usize) * 4 + 3] > 0
+        pixels[(y as usize * px[0] as usize + x as usize) * 4 + 3] > 0
     }
 
     /// Its pixels: premultiplied RGBA rows of its width, from the top.
@@ -255,13 +259,21 @@ impl PanelWindow {
         // SAFETY: Core Graphics' own calls; the data is copied, each object made here is released once, and the layer keeps the picture.
         unsafe {
             let data = CFDataCreate(std::ptr::null(), self.pixels.as_ptr(), self.pixels.len() as isize);
+            if data.is_null() {
+                return;
+            }
             let provider = CGDataProviderCreateWithCFData(data);
             let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
             // Premultiplied RGBA bytes in that order: kCGImageAlphaPremultipliedLast (1), kCGBitmapByteOrder32Big (4 << 12).
-            let image = CGImageCreate(w, h, 8, 32, w * 4, space, 1 | (4 << 12), provider, std::ptr::null(), false, 0);
+            let image = if provider.is_null() || space.is_null() {
+                std::ptr::null()
+            } else {
+                CGImageCreate(w, h, 8, 32, w * 4, space, 1 | (4 << 12), provider, std::ptr::null(), false, 0)
+            };
             let layer: Option<Retained<AnyObject>> = msg_send![&self.view, layer];
             if let Some(layer) = layer.filter(|_| !image.is_null()) {
                 let () = msg_send![&layer, setContents: image.cast::<AnyObject>()];
+                self.stale = false;
             }
             for object in [image, space, provider, data] {
                 if !object.is_null() {
@@ -269,7 +281,6 @@ impl PanelWindow {
                 }
             }
         }
-        self.stale = false;
     }
 
     /// Puts it at `spot` over the game's picture, with its newest pixels (`ask`: macOS is asked where it really is). Says whether it came into view.
@@ -564,10 +575,21 @@ impl VideoBadge {
     }
 
     pub fn stop_at(&self, point: NSPoint) -> bool {
-        self.window.as_ref().is_some_and(|window| {
-            let size = window.panel.frame().size;
-            point.x >= size.width * 188.0 / 264.0 && point.x < size.width && (0.0..size.height).contains(&point.y)
-        })
+        let (Some(window), Some(canvas), Some((_, VideoRecState::Starting | VideoRecState::Recording, _, _))) = (&self.window, &self.canvas, self.rendered) else { return false };
+        let pixel = Self::pixel(point, self.scale, window.px[1]);
+        window.painted(pixel) && Self::on_stop(pixel, canvas.zoom)
+    }
+
+    fn pixel(point: NSPoint, scale: f64, height: u32) -> Pos2 {
+        pos2((point.x * scale) as f32, (f64::from(height) - point.y * scale) as f32)
+    }
+
+    fn on_stop(pixel: Pos2, zoom: f32) -> bool {
+        let at = pixel / zoom;
+        let chip = desk_shared::badge_stop();
+        let radius = chip.height() / 2.0;
+        let middle = chip.shrink(radius);
+        at.distance_sq(middle.clamp(at)) <= radius * radius
     }
 
     pub fn show(&mut self, mtm: MainThreadMarker, game: &Game, status: &VideoRecStatus, layer: Layer, above: Option<isize>) {
@@ -583,11 +605,19 @@ impl VideoBadge {
         let (Some(window), Some(canvas)) = (&mut self.window, &mut self.canvas) else { return };
         let key = (status.session, status.state, status.seconds, status.mic);
         if self.rendered != Some(key) {
+            self.rendered = None;
             window.picture(desk_shared::video_badge(canvas, status), [0, 0, px[0], px[1]]);
-            self.rendered = Some(key);
+            if !window.stale {
+                return self.hide();
+            }
         }
         let came = window.place(game, [rect.left() as i32, rect.top() as i32], 255, false);
-        window.catch_mouse(status.state != VideoRecState::Stopping);
+        if window.stale {
+            return self.hide();
+        }
+        self.rendered = Some(key);
+        let local = game.pixel(pointer_at()) - rect.min.to_vec2();
+        window.catch_mouse(status.state != VideoRecState::Stopping && window.painted(local));
         if came || self.layer != Some((layer, above)) {
             self.layer = Some((layer, above));
             match layer {
@@ -604,6 +634,9 @@ impl VideoBadge {
     }
 
     pub fn visible(&self) -> bool {
+        if self.rendered.is_none() {
+            return false;
+        }
         let Some(window) = self.window.as_ref().filter(|window| window.shown && window.panel.isVisible() && !window.stale) else { return false };
         let Some(list) = orbiters_core::mac_windows::on_screen() else { return false };
         let Some(badge) = list.iter().find(|item| item.id as isize == window.number()) else { return false };
@@ -689,6 +722,30 @@ pub fn part_at<'a>(parts: impl Iterator<Item = (&'a Zone, &'a PanelWindow)>, at:
 mod tests {
     use super::super::super::zones::{self, Around};
     use super::*;
+
+    #[test]
+    fn badge_accepts_paint_and_stops_only_inside_the_capsule() {
+        let status = VideoRecStatus { state: VideoRecState::Recording, ..Default::default() };
+        for (scale, zoom) in [(1.0, 1.0_f32), (2.0, 1.4)] {
+            let size = (desk_shared::BADGE_SIZE * zoom).ceil();
+            let px = [size.x as u32, size.y as u32];
+            let mut canvas = crate::overlay::Canvas::zoomed(px[0], px[1], zoom);
+            let pixels = desk_shared::video_badge(&mut canvas, &status);
+            for (at, painted, stop) in [
+                (pos2(220., 21.), true, true), (pos2(220., 8.), true, true),
+                (pos2(188., 8.), true, false), (pos2(220., 5.), true, false),
+                (pos2(220., 37.), true, false), (pos2(90., 21.), true, false),
+                (pos2(258., 21.), true, false), (pos2(263., 1.), false, false),
+                (pos2(1., 41.), false, false), (pos2(265., 21.), false, false),
+            ] {
+                let point = NSPoint::new(f64::from(at.x * zoom) / scale, f64::from(size.y - at.y * zoom) / scale);
+                let pixel = VideoBadge::pixel(point, scale, px[1]);
+                assert!(pixel.distance(at * zoom) < 0.001);
+                assert_eq!(PanelWindow::painted_at(px, pixels, pixel), painted, "{at:?}");
+                assert_eq!(VideoBadge::on_stop(pixel, zoom), stop, "{at:?}");
+            }
+        }
+    }
 
     #[test]
     fn recording_badge_fits_the_game_without_a_menu() {

@@ -1993,7 +1993,7 @@ fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, 
 }
 
 /// The sheets as SteamVR overlays in the VR sandbox, run by hand (`#[ignore]`d): see its comment.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod live;
 
 /// Shared-plane reference for the grazing-angle regression.

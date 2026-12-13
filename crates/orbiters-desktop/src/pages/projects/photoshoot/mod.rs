@@ -76,11 +76,29 @@ impl Photoshoot {
         self.session.is_some()
     }
 
+    /// Opens the studio on `avatar`. One already open with something unsaved or being saved stays, pointing at its Save
+    /// and Discard (ST04).
     pub(super) fn open(&mut self, ctx: &egui::Context, project: Project, avatar: Avatar, origin: Rect) {
+        if self.refuse_leave(ctx) {
+            return;
+        }
         self.close_now();
         let mut s = PhotoshootSession::new_live(ctx, project, avatar, origin);
         s.choose_route(ctx);
         self.session = Some(s);
+    }
+
+    /// The one decision for everything that would take the studio away (ST04: Sign in, another avatar, the window closing
+    /// to the tray, quitting, restarting): refused while something is unsaved or being saved, the studio then pointing at
+    /// its Save and Discard. Returns whether it was refused.
+    pub fn refuse_leave(&mut self, ctx: &egui::Context) -> bool {
+        match self.session.as_mut() {
+            Some(s) if !s.morph.is_closing() && !s.may_leave() => {
+                s.nudge(ctx);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn close_now(&mut self) {
@@ -110,12 +128,19 @@ pub(super) struct PhotoshootSession {
     fixture: bool,
     worker: Option<PhotoshootWorker>,
     pub(super) phase: WorkerPhase,
+    /// When the way to the avatar was last chosen (the loading card's seconds).
     pub(super) opened_at: Instant,
+    /// When the person clicked the avatar: never moved, so the first picture's log line counts every wait (ST09).
+    clicked_at: Instant,
+    /// The first picture's log line was written.
+    first_picture_logged: bool,
     log_path: Option<PathBuf>,
 
     pub(super) catalog: Option<CatalogPayload>,
     pub(super) state: StateDto,
     pub(super) saved_state: StateDto,
+    /// A catalog came: `state` is the person's arrangement from then on, whatever happens to the connection (ST04).
+    has_arrangement: bool,
     canvas: CanvasState,
     style: StyleUiState,
 
@@ -130,8 +155,8 @@ pub(super) struct PhotoshootSession {
 
     seq: u64,
     in_flight_render: bool,
-    capturing: bool,
-    capture_for_vrchat: bool,
+    /// The capture asked and not answered yet (ST01, ST06, ST10).
+    capture: Option<CaptureAsk>,
     save_copy_in_project: bool,
 
     /// External picked image overriding the live studio preview (matching My Avatar's Browse button).
@@ -141,7 +166,7 @@ pub(super) struct PhotoshootSession {
     /// Background file dialogs and package install job.
     pick_pose: Job<Option<PathBuf>>,
     pick_bg: Job<Option<PathBuf>>,
-    pick_custom: Job<Option<(PathBuf, ColorImage)>>,
+    pick_custom: Job<Option<Result<(PathBuf, ColorImage), String>>>,
     install_pkg: Job<Result<(), String>>,
     /// The catalog's text fonts, read from the project for the font cards ([`read_fonts`]).
     font_job: Job<Vec<(String, Vec<u8>)>>,
@@ -149,16 +174,18 @@ pub(super) struct PhotoshootSession {
     /// Status / error / success notices inside the modal.
     banner: Option<(Tone, String)>,
     saved_local_folder: Option<PathBuf>,
-    pub(super) uploading_for: Option<String>,
-    seen_upload_serial: Option<u64>,
+    /// The picture handed to the service for VRChat and not ended yet (ST05).
+    pub(super) upload: Option<UploadAsk>,
+    /// Where renders for uploads go, when not the app's own folder (tests).
+    uploads_dir: Option<PathBuf>,
 
-    /// Save was pressed: the studio closes once the picture is saved (uploaded, for VRChat).
-    close_after_save: bool,
     /// What is said once the studio closed after a save.
     closing_toast: Option<String>,
-    /// Save PNG of the ref sheet: where the person chose to write it, and the dialog asking.
-    png_target: Option<PathBuf>,
-    pick_png: Job<Option<PathBuf>>,
+    /// Save PNG of the ref sheet: the dialog asking where (with what was there when it answered), then the file written
+    /// off the window's thread (ST02), with what the studio said about the arrangement.
+    pick_png: Job<Option<(PathBuf, Option<FileSeen>)>>,
+    png_write: Job<Result<PathBuf, String>>,
+    png_warning: Option<String>,
     /// When Esc or a press beside the studio was refused because something is not saved (the header says so for a moment).
     nudged_at: Option<f64>,
     /// The project has no Library yet: Unity's first import runs before the studio opens.
@@ -175,6 +202,97 @@ pub(super) struct PhotoshootSession {
     editor_looked: Option<Instant>,
     /// The signed-in VRChat account uploaded this avatar (its version on VRChat may be used).
     own_avatar: bool,
+}
+
+/// How long a capture may take before the studio gives the person back their arrangement (ST10): a full-size ref sheet
+/// in a Unity started in the background takes seconds, never minutes.
+const CAPTURE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(90);
+/// How long a picture handed to the service may take to show as its upload before it counts as refused (the service
+/// says why in a notice of its own).
+const UPLOAD_START_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A capture asked of the studio and not answered yet.
+pub(super) struct CaptureAsk {
+    seq: u64,
+    out: CaptureOut,
+    /// The arrangement as it was sent: what is marked saved once the studio says it kept it, whatever changed since (ST06).
+    submitted: StateDto,
+    since: Instant,
+}
+
+/// What a capture is for.
+enum CaptureOut {
+    /// Save: kept as the kind says, the studio closing once all of it is done and nothing else is left to save.
+    Save(SaveKind),
+    /// Save PNG of the ref sheet: written where the person chose; the studio stays open.
+    Png(PathBuf, Option<FileSeen>),
+    /// A developer's script's capture: said, the studio left open.
+    Dev,
+}
+
+/// What was at a chosen file's place when the person chose it: replaced only if it is still that file (ST02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FileSeen {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileSeen {
+    fn at(path: &std::path::Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self { len: meta.len(), modified: meta.modified().ok() })
+    }
+}
+
+/// A picture handed to the service for VRChat, until its upload ended (ST05).
+pub(super) struct UploadAsk {
+    /// The number the service's upload carries.
+    request: u64,
+    since: Instant,
+    /// Everything else asked with it went through (the copy in the project, the arrangement kept): the studio may close
+    /// once VRChat has the picture and nothing new is left unsaved.
+    close: bool,
+    /// What the studio said about the rest (a copy not saved in the project), said again once VRChat answered.
+    warning: Option<String>,
+    /// The picture chosen from the computer that was sent: saved once VRChat has it.
+    custom: Option<PathBuf>,
+}
+
+impl UploadAsk {
+    /// The screenshots' upload under way (`projects-thumbshoot-saving`).
+    pub(super) fn shown_for_screenshots() -> Self {
+        Self { request: 0, since: Instant::now(), close: true, warning: None, custom: None }
+    }
+}
+
+/// A number for one upload, never the same twice, also across windows (the service's record outlives a window).
+fn upload_request_id() -> u64 {
+    uuid::Uuid::new_v4().as_u64_pair().0 | 1
+}
+
+/// Writes `png` at `path` without ever leaving a half-written file there (ST02): a sibling first, flushed, then put in
+/// its place, and only if what is at `path` is still what was there when the person chose it.
+fn write_png_in_place(path: &std::path::Path, png: &[u8], seen: Option<FileSeen>) -> Result<(), String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let part = path.with_file_name(format!(".{name}.{}.part", uuid::Uuid::new_v4().simple()));
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut f = std::fs::File::create(&part)?;
+        f.write_all(png)?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(tr!("Could not write {path}: {error}", path = path.display(), error = e));
+    }
+    if FileSeen::at(path) != seen {
+        let _ = std::fs::remove_file(&part);
+        return Err(tr!("{path} changed while the ref sheet was rendering. It was left as it is.", path = path.display()));
+    }
+    std::fs::rename(&part, path).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        tr!("Could not write {path}: {error}", path = path.display(), error = e)
+    })
 }
 
 /// What the person asked of the no-build card, done where the page's state is at hand.
@@ -218,10 +336,13 @@ impl PhotoshootSession {
             worker: None,
             phase: WorkerPhase::Idle,
             opened_at: Instant::now(),
+            clicked_at: Instant::now(),
+            first_picture_logged: false,
             log_path: None,
             catalog: None,
             state: StateDto::default(),
             saved_state: StateDto::default(),
+            has_arrangement: false,
             canvas: CanvasState::default(),
             style: StyleUiState::default(),
             preview: None,
@@ -234,8 +355,7 @@ impl PhotoshootSession {
             text_bounds: None,
             seq: 0,
             in_flight_render: false,
-            capturing: false,
-            capture_for_vrchat: false,
+            capture: None,
             save_copy_in_project: true,
             custom_image_path: None,
             custom_image_tex: None,
@@ -246,12 +366,12 @@ impl PhotoshootSession {
             font_job: Job::default(),
             banner: None,
             saved_local_folder: None,
-            uploading_for: None,
-            seen_upload_serial: None,
-            close_after_save: false,
+            upload: None,
+            uploads_dir: None,
             closing_toast: None,
-            png_target: None,
             pick_png: Job::default(),
+            png_write: Job::default(),
+            png_warning: None,
             nudged_at: None,
             first_import: false,
             install_unavailable: None,
@@ -272,10 +392,13 @@ impl PhotoshootSession {
             worker: None,
             phase: WorkerPhase::Idle,
             opened_at: Instant::now(),
+            clicked_at: Instant::now(),
+            first_picture_logged: false,
             log_path: None,
             catalog: None,
             state: StateDto::default(),
             saved_state: StateDto::default(),
+            has_arrangement: false,
             canvas: CanvasState::default(),
             style: StyleUiState::default(),
             preview: None,
@@ -288,8 +411,7 @@ impl PhotoshootSession {
             text_bounds: None,
             seq: 0,
             in_flight_render: false,
-            capturing: false,
-            capture_for_vrchat: false,
+            capture: None,
             save_copy_in_project: true,
             custom_image_path: None,
             custom_image_tex: None,
@@ -300,12 +422,12 @@ impl PhotoshootSession {
             font_job: Job::default(),
             banner: None,
             saved_local_folder: None,
-            uploading_for: None,
-            seen_upload_serial: None,
-            close_after_save: false,
+            upload: None,
+            uploads_dir: None,
             closing_toast: None,
-            png_target: None,
             pick_png: Job::default(),
+            png_write: Job::default(),
+            png_warning: None,
             nudged_at: None,
             first_import: false,
             install_unavailable: None,
@@ -417,22 +539,36 @@ impl PhotoshootSession {
         self.start_worker(ctx, target);
     }
 
-    /// Unity went away (crash, lost link, closed): nothing it was asked for will answer, so a capture in progress or a
-    /// "keep & close" waiting on it must not hold the studio open (its Close and Save buttons wait on them).
+    /// Unity went away (crash, lost link, closed): nothing it was asked for will answer, so a capture in progress must not
+    /// hold the studio open (its Close and Save buttons wait on it). The arrangement stays (ST04).
     fn leave_lost_session(&mut self) {
         if matches!(self.phase, WorkerPhase::Ready { .. }) {
             return;
         }
-        self.capturing = false;
-        self.capture_for_vrchat = false;
+        self.capture = None;
         self.in_flight_render = false;
-        self.close_after_save = false;
-        self.png_target = None;
+    }
+
+    /// A capture is under way.
+    pub(super) fn capturing(&self) -> bool {
+        self.capture.is_some()
     }
 
     /// Something not saved: the arrangement changed since it was last kept, or a picture chosen from the computer.
-    fn pending(&self) -> bool {
+    pub(super) fn pending(&self) -> bool {
         self.dirty() || self.custom_image_path.is_some()
+    }
+
+    /// The studio may go away without losing anything: nothing unsaved, nothing being saved (ST04: one decision for Esc,
+    /// Close, Sign in, another avatar, the window closing and quitting).
+    pub(super) fn may_leave(&self) -> bool {
+        !self.pending() && !self.capturing() && self.upload.is_none() && !self.png_write.running()
+    }
+
+    /// Points at Save and Discard for a moment: something would be lost.
+    pub(super) fn nudge(&mut self, ctx: &egui::Context) {
+        self.nudged_at = Some(ctx.input(|i| i.time));
+        ctx.request_repaint();
     }
 
     /// The studio closes (its player or Unity let go).
@@ -461,67 +597,77 @@ impl PhotoshootSession {
         })
     }
 
-    /// Save: the picture captured and kept as `kind` says, the arrangement kept, and the studio closed once that is done.
-    fn save(&mut self, kind: SaveKind, upload_request: &mut Option<(String, PathBuf)>) {
-        if self.fixture {
+    /// Save: the picture captured and kept as `kind` says, the arrangement kept, and the studio closed once all of that
+    /// is done and nothing else is left unsaved (ST01, ST06).
+    fn save(&mut self, kind: SaveKind, upload_request: &mut Option<vrchat_picture::UploadSend>) {
+        if self.fixture || self.capturing() || self.upload.is_some() || self.png_write.running() {
             return;
         }
         self.banner = None;
         if kind == SaveKind::Vrchat {
-            if let Some(ref custom) = self.custom_image_path {
-                self.close_after_save = true;
-                self.uploading_for = Some(self.avatar.id.clone());
-                *upload_request = Some((self.avatar.id.clone(), custom.clone()));
+            if let Some(custom) = self.custom_image_path.clone() {
+                self.send_upload(custom.clone(), false, true, None, Some(custom), upload_request);
                 return;
             }
         }
-        if self.worker.is_none() {
-            return;
-        }
-        let seq = self.next_seq();
-        self.capturing = true;
-        self.close_after_save = true;
-        self.capture_for_vrchat = kind == SaveKind::Vrchat;
         let payload = CapturePayload {
-            seq,
+            seq: 0,
             kind: if kind == SaveKind::RefSheet { "refSheet" } else { "thumbnail" }.into(), // i18n: not shown (protocol key)
             save_to_project: kind != SaveKind::Vrchat || self.save_copy_in_project,
             keep_arrangement: true,
             state: self.state.clone(),
         };
-        if let Some(w) = &self.worker {
-            let _ = w.send(WorkerCommand::Capture(payload));
-        }
+        self.ask_capture(payload, CaptureOut::Save(kind));
     }
 
     /// Save PNG of the ref sheet, to `path`: captured at full size, written there, the studio left open.
-    fn save_png(&mut self, path: PathBuf) {
-        if self.worker.is_none() || self.capturing {
+    fn save_png(&mut self, path: PathBuf, seen: Option<FileSeen>) {
+        if self.capturing() || self.png_write.running() {
             return;
         }
-        let seq = self.next_seq();
-        self.capturing = true;
-        self.capture_for_vrchat = false;
-        self.close_after_save = false;
-        self.png_target = Some(path);
         self.banner = None;
-        let payload = CapturePayload { seq, kind: "refSheet".into(), save_to_project: false, keep_arrangement: true, state: self.state.clone() }; // i18n: not shown (protocol key)
-        if let Some(w) = &self.worker {
-            let _ = w.send(WorkerCommand::Capture(payload));
-        }
+        let payload = CapturePayload { seq: 0, kind: "refSheet".into(), save_to_project: false, keep_arrangement: true, state: self.state.clone() }; // i18n: not shown (protocol key)
+        self.ask_capture(payload, CaptureOut::Png(path, seen));
     }
 
+    /// Sends a capture under its own number, remembering what was sent; a studio that cannot take it says so at once (ST10).
+    fn ask_capture(&mut self, mut payload: CapturePayload, out: CaptureOut) {
+        let Some(worker) = self.worker.as_ref() else { return };
+        let seq = self.seq + 1;
+        payload.seq = seq;
+        let submitted = payload.state.clone();
+        if !worker.send(WorkerCommand::Capture(payload)) {
+            self.banner = Some((Tone::Danger, tr("The studio did not answer. Your changes are kept: try again.").into()));
+            return;
+        }
+        self.seq = seq;
+        self.capture = Some(CaptureAsk { seq, out, submitted, since: Instant::now() });
+    }
+
+    /// A developer's script's capture (`dev_script`): kept in the project, the studio left open.
+    pub(super) fn dev_capture(&mut self, payload: CapturePayload) {
+        self.ask_capture(payload, CaptureOut::Dev);
+    }
+
+    /// Hands `path` to the service for VRChat under a number of its own (ST05).
+    fn send_upload(&mut self, path: PathBuf, generated: bool, close: bool, warning: Option<String>, custom: Option<PathBuf>, upload_request: &mut Option<vrchat_picture::UploadSend>) {
+        let request = upload_request_id();
+        self.upload = Some(UploadAsk { request, since: Instant::now(), close, warning, custom });
+        *upload_request = Some(vrchat_picture::UploadSend { id: self.avatar.id.clone(), path, request, generated });
+    }
+
+    /// The arrangement differs from what was last kept. Not tied to the connection: edits survive a lost renderer and its
+    /// reconnection (ST04).
     fn dirty(&self) -> bool {
-        matches!(self.phase, WorkerPhase::Ready { .. })
+        self.has_arrangement
             && self.custom_image_path.is_none()
             && !(same_arrangement(&self.state, &self.saved_state) && same_sheet(&self.state, &self.saved_state))
     }
 
+    /// Something is being saved: a capture, a picture on its way to VRChat (from the moment it was handed over), a PNG
+    /// being written.
     fn is_busy_saving(&self, cx: &Cx) -> bool {
-        if self.capturing {
-            return true;
-        }
-        self.active_upload(cx).is_some()
+        self.capturing() || self.upload.is_some() || self.png_write.running() || self.active_upload(cx).is_some()
     }
 
     fn active_upload<'a>(&self, cx: &'a Cx) -> Option<&'a crate::controller::vrchat_login::PictureUpload> {
@@ -543,7 +689,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     // Poll worker updates, dialogs, package install, and VRChat upload completion first.
-    let mut upload_request: Option<(String, PathBuf)> = None;
+    let mut upload_request: Option<vrchat_picture::UploadSend> = None;
     let mut go_sign_in = false;
     let mut close_done = false;
     let mut open_folder: Option<PathBuf> = None;
@@ -559,8 +705,8 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         poll_session(&ctx, cx, s, &mut upload_request);
     }
 
-    if let Some((avatar_id, path)) = upload_request.take() {
-        vrchat_picture::upload_file(cx, state, avatar_id, path);
+    if let Some(send) = upload_request.take() {
+        vrchat_picture::upload_file(cx, state, send);
     }
 
     let Some(s) = state.photoshoot.session.as_mut() else { return };
@@ -627,7 +773,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         // Discard say what happens to the picture, and are pointed at for a moment.
         if want_close && !s.is_busy_saving(cx) {
             if s.pending() {
-                s.nudged_at = Some(ctx.input(|i| i.time));
+                s.nudge(&ctx);
             } else {
                 s.close();
             }
@@ -637,8 +783,8 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
     }
 
-    if let Some((avatar_id, path)) = upload_request.take() {
-        vrchat_picture::upload_file(cx, state, avatar_id, path);
+    if let Some(send) = upload_request.take() {
+        vrchat_picture::upload_file(cx, state, send);
     }
 
     match route_ask {
@@ -679,8 +825,11 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 
     if go_sign_in {
-        state.photoshoot.close_now();
-        cx.go = Some(Go::VrchatAccount);
+        // Signing in leaves the studio: only once nothing would be lost (ST04).
+        if !state.photoshoot.refuse_leave(&ctx) {
+            state.photoshoot.close_now();
+            cx.go = Some(Go::VrchatAccount);
+        }
     } else if close_done {
         state.photoshoot.close_now();
     }
@@ -731,16 +880,16 @@ fn poll_session(
     ctx: &egui::Context,
     cx: &Cx,
     s: &mut PhotoshootSession,
-    upload_request: &mut Option<(String, PathBuf)>,
+    upload_request: &mut Option<vrchat_picture::UploadSend>,
 ) {
     poll_route(ctx, s);
     drain_worker(ctx, s, upload_request);
-    after_drain(ctx, cx, s);
+    after_drain(ctx, cx, s, upload_request);
 }
 
 /// What Unity and the card-picture loader sent since the last frame: phase, catalog, frames, card pictures. Returns how
 /// many card pictures came from Unity and how many from the loader (light spheres, backgrounds, pose pictures kept on disk).
-fn drain_worker(ctx: &egui::Context, s: &mut PhotoshootSession, upload_request: &mut Option<(String, PathBuf)>) -> (usize, usize) {
+fn drain_worker(ctx: &egui::Context, s: &mut PhotoshootSession, upload_request: &mut Option<vrchat_picture::UploadSend>) -> (usize, usize) {
     let mut from_unity = 0;
     let mut from_loader = 0;
     // Drain worker updates
@@ -776,7 +925,7 @@ fn drain_worker(ctx: &egui::Context, s: &mut PhotoshootSession, upload_request: 
 }
 
 /// One thing Unity sent, taken in. Returns whether it was a card picture.
-fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, upload_request: &mut Option<(String, PathBuf)>) -> bool {
+fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, upload_request: &mut Option<vrchat_picture::UploadSend>) -> bool {
     match u {
         WorkerUpdate::Phase(phase) => {
             if matches!(phase, WorkerPhase::StartingBatch { .. } | WorkerPhase::Attaching { .. } | WorkerPhase::Connecting { .. } | WorkerPhase::LoadingAvatar { .. }) {
@@ -788,8 +937,15 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
         WorkerUpdate::LogPath(p) => s.log_path = Some(p),
         WorkerUpdate::FirstImport => s.first_import = true,
         WorkerUpdate::Catalog(cat) => {
-            s.state = cat.initial_state.clone();
+            // Reconnected (the renderer went away and Try again reached it again): the person's arrangement stays and is
+            // shown again; only what is kept in the project is read anew (ST04).
+            let draft = s.has_arrangement.then(|| s.state.clone());
             s.saved_state = cat.opened_state.clone();
+            s.state = draft.clone().unwrap_or_else(|| cat.initial_state.clone());
+            s.has_arrangement = true;
+            if draft.is_some() {
+                s.send_render(false, true, false);
+            }
             if let Some(ref missing) = cat.missing_arrangement {
                 s.banner = Some((Tone::Warn, missing.clone()));
             }
@@ -823,10 +979,12 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
                 s.state.ref_sheet_zoom = meta.state.ref_sheet_zoom;
                 s.state.ref_sheet_lift = meta.state.ref_sheet_lift;
             }
-            if s.preview.is_none() && !s.fixture {
+            if !s.first_picture_logged && !s.fixture {
+                s.first_picture_logged = true;
                 let route = if s.build_label.is_some() { "studio player" } else { "Unity" }; // i18n: not shown (a log's line)
                 let cards = s.swatches.len();
-                let ms = s.opened_at.elapsed().as_millis();
+                // From the click, whatever came between (an install, a download, Try again): ST09.
+                let ms = s.clicked_at.elapsed().as_millis();
                 orbiters_core::log_info!("studio: first picture of {name} {ms} ms after opening, through {route}; {cards} card pictures in", name = s.avatar.name, ms = ms); // i18n: not shown (a log's line)
                 dev_click::note(&format!("studio: first picture of {} {ms} ms after opening, through {route}; {cards} card pictures in", s.avatar.name)); // i18n: not shown (a developer's line)
             }
@@ -848,86 +1006,75 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
             if let Some(ppf) = upd.placement_per_frame {
                 s.placement_per_frame = ppf;
             }
-            s.state.pivot = upd.state.pivot;
-            s.saved_state = s.state.clone();
+            // The Toolkit answers every turn's start with its state (`HandleBeginTurn`): only the pivot it set is taken, in
+            // what is shown and in what is kept alike. It keeps nothing, so the person's other changes stay unsaved (ST06:
+            // every drag of the picture used to mark all of them saved).
+            s.state.pivot = upd.state.pivot.clone();
+            s.saved_state.pivot = upd.state.pivot;
         }
         WorkerUpdate::Captured { mut meta, png, image } => {
+            // Only the answer to the capture asked: a late one (after its deadline) or one never asked is left (ST10).
+            let Some(ask) = s.capture.take_if(|a| a.seq == meta.seq) else {
+                orbiters_core::log_info!("studio: a capture answer {seq} nobody waits for is left", seq = meta.seq); // i18n: not shown (a log's line)
+                return false;
+            };
             if s.build_label.is_some() {
                 meta.warning = meta.warning.map(|w| route::player_words(&w));
             }
-            s.capturing = false;
-            // Saved only what was really kept (batch 1213, seen in the running window: after Save PNG the header said Close
-            // and the thumbnail's turn was gone at the next opening). A ref sheet keeps the sheet's own settings only (the
+            // Saved only what was really kept, as it was sent (ST06): a ref sheet keeps the sheet's own settings only (the
             // Toolkit's `KeepArrangement(refSheetOnly)`), a thumbnail all of it; nothing when the arrangement was not kept.
+            // Edits made while it rendered stay unsaved.
+            let ref_sheet = meta.kind.eq_ignore_ascii_case("refSheet");
             if meta.arrangement_saved {
-                if meta.kind.eq_ignore_ascii_case("refSheet") {
-                    keep_sheet(&mut s.saved_state, &s.state);
+                if ref_sheet {
+                    keep_sheet(&mut s.saved_state, &ask.submitted);
                 } else {
-                    s.saved_state = s.state.clone();
+                    s.saved_state = ask.submitted.clone();
                 }
             }
             s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));
             if let Some(ref lp) = meta.local_path {
                 s.saved_local_folder = PathBuf::from(lp).parent().map(PathBuf::from);
             }
-            if let (true, Some(path)) = (meta.kind.eq_ignore_ascii_case("refSheet"), s.png_target.take()) {
-                // Save PNG: the full-size sheet where the person chose.
-                match std::fs::write(&path, &png) {
-                    Ok(()) => {
-                        s.saved_local_folder = path.parent().map(PathBuf::from);
-                        s.banner = Some((Tone::Ok, tr!("Ref sheet saved to {path}", path = path.display())));
-                    }
-                    Err(e) => s.banner = Some((Tone::Danger, tr!("Could not write {path}: {error}", path = path.display(), error = e))),
+            // Everything asked went through: the picture where it was to go, and the arrangement kept.
+            let complete = meta.warning.is_none() && meta.arrangement_saved;
+            match ask.out {
+                CaptureOut::Png(path, seen) => {
+                    // Save PNG: the full-size sheet where the person chose, written off the window's thread (ST02).
+                    s.png_warning = meta.warning.clone();
+                    s.png_write = Job::spawn(ctx, move || write_png_in_place(&path, &png, seen).map(|()| path));
                 }
-            } else if meta.kind.eq_ignore_ascii_case("refSheet") {
-                let msg = match meta.local_path {
-                    Some(ref p) => tr!("Ref sheet saved to {path}", path = p),
-                    None => tr("Ref sheet captured.").into(),
-                };
-                if s.close_after_save && meta.warning.is_none() {
-                    s.close_after_save = false;
-                    s.closing_toast = Some(msg);
-                    s.close();
-                } else {
-                    s.close_after_save = false;
-                    s.banner = Some(match meta.warning {
-                        Some(w) => (Tone::Warn, w),
-                        None => (Tone::Ok, msg),
-                    });
-                }
-            } else if s.capture_for_vrchat {
-                s.capture_for_vrchat = false;
-                let upload_path = meta
-                    .local_path
-                    .as_deref()
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_file())
-                    .or_else(|| write_temp_upload_png(&png));
-                match upload_path {
-                    Some(path) => {
-                        s.uploading_for = Some(s.avatar.id.clone());
-                        s.banner = meta.warning.map(|w| (Tone::Warn, w));
-                        *upload_request = Some((s.avatar.id.clone(), path));
-                    }
-                    None => {
-                        s.close_after_save = false;
-                        s.banner = Some((Tone::Danger, tr("Could not write the captured thumbnail for upload.").into()));
+                CaptureOut::Save(SaveKind::Vrchat) => {
+                    let (upload_path, generated) = match meta.local_path.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
+                        Some(p) => (Some(p), false),
+                        None => (write_temp_upload_png(&uploads_dir(s), &png), true),
+                    };
+                    match upload_path {
+                        Some(path) => {
+                            s.banner = meta.warning.clone().map(|w| (Tone::Warn, w));
+                            s.send_upload(path, generated, complete, meta.warning, None, upload_request);
+                        }
+                        None => {
+                            s.banner = Some((Tone::Danger, tr("Could not write the captured thumbnail for upload.").into()));
+                        }
                     }
                 }
-            } else {
-                let warned = meta.warning.is_some();
-                let msg = match (meta.local_path, meta.warning) {
-                    (Some(p), None) => tr!("Saved a local copy to {path}", path = p),
-                    (_, Some(w)) => w,
-                    (None, None) => tr("Thumbnail captured.").into(),
-                };
-                if s.close_after_save && !warned {
-                    s.close_after_save = false;
-                    s.closing_toast = Some(msg);
-                    s.close();
-                } else {
-                    s.close_after_save = false;
-                    s.banner = Some((if warned { Tone::Warn } else { Tone::Ok }, msg));
+                out @ (CaptureOut::Save(_) | CaptureOut::Dev) => {
+                    let msg = match (ref_sheet, meta.local_path, meta.warning) {
+                        (_, _, Some(w)) => w,
+                        (true, Some(p), None) => tr!("Ref sheet saved to {path}", path = p),
+                        (true, None, None) => tr("Ref sheet captured.").into(),
+                        (false, Some(p), None) => tr!("Saved a local copy to {path}", path = p),
+                        (false, None, None) => tr("Thumbnail captured.").into(),
+                    };
+                    // Closes only when all of it went through and nothing else is left: a thumbnail's turn is not kept by
+                    // a ref sheet, and an edit made while it rendered is not kept either (ST01).
+                    if complete && !s.pending() && matches!(out, CaptureOut::Save(_)) {
+                        s.closing_toast = Some(msg);
+                        s.close();
+                    } else {
+                        s.banner = Some((if complete { Tone::Ok } else { Tone::Warn }, msg));
+                    }
                 }
             }
         }
@@ -935,11 +1082,12 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
             if s.build_label.is_some() {
                 err.message = route::player_words(&err.message);
             }
-            s.capturing = false;
-            s.capture_for_vrchat = false;
+            // The capture's own error (or one about no request, as an unreadable picture or files not put in place) ends its
+            // wait; a render's does not.
+            if s.capture.as_ref().is_some_and(|a| err.seq == 0 || err.seq == a.seq) {
+                s.capture = None;
+            }
             s.in_flight_render = false;
-            s.close_after_save = false;
-            s.png_target = None;
             if err.code == "avatar_not_found" || err.code == "bundle_refused" {
                 s.phase = WorkerPhase::Failed { message: err.message };
             } else {
@@ -968,7 +1116,8 @@ fn read_fonts(project: &std::path::Path, asset_paths: &[String]) -> Vec<(String,
 }
 
 /// The rest of a frame's polling: startup repaints, file pickers, the Toolkit install, the VRChat upload.
-fn after_drain(ctx: &egui::Context, cx: &Cx, s: &mut PhotoshootSession) {
+fn after_drain(ctx: &egui::Context, cx: &Cx, s: &mut PhotoshootSession, upload_request: &mut Option<vrchat_picture::UploadSend>) {
+    let _ = upload_request;
     // Repaint smoothly while waiting for Unity startup so elapsed timer & spinner animate.
     if matches!(
         s.phase,
@@ -991,10 +1140,37 @@ fn after_drain(ctx: &egui::Context, cx: &Cx, s: &mut PhotoshootSession) {
             let _ = w.send(WorkerCommand::AddBackground(PathPayload { path: path.to_string_lossy().into_owned() }));
         }
     }
-    if let Some(Some(path)) = s.pick_png.take() {
-        s.save_png(path);
+    if let Some(Some((path, seen))) = s.pick_png.take() {
+        s.save_png(path, seen);
     }
-    if let Some(Some((path, img))) = s.pick_custom.take() {
+    // A capture that never answers gives the person back the studio, their arrangement as it is (ST10).
+    if s.capture.as_ref().is_some_and(|a| a.since.elapsed() > CAPTURE_DEADLINE) {
+        s.capture = None;
+        s.banner = Some((Tone::Danger, tr("The studio did not answer. Your changes are kept: try again.").into()));
+    } else if s.capturing() {
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    // Save PNG written (ST02): where, and what the studio said about the arrangement.
+    if let Some(done) = s.png_write.take() {
+        let warning = s.png_warning.take();
+        s.banner = Some(match (done, warning) {
+            (Ok(path), None) => {
+                s.saved_local_folder = path.parent().map(PathBuf::from);
+                (Tone::Ok, tr!("Ref sheet saved to {path}", path = path.display()))
+            }
+            (Ok(path), Some(w)) => (Tone::Warn, format!("{} {w}", tr!("Ref sheet saved to {path}", path = path.display()))),
+            (Err(e), _) => (Tone::Danger, e),
+        });
+    }
+    let picked = match s.pick_custom.take() {
+        Some(Some(Err(why))) => {
+            s.banner = Some((Tone::Danger, why));
+            None
+        }
+        Some(Some(Ok(picked))) => Some(picked),
+        _ => None,
+    };
+    if let Some((path, img)) = picked {
         s.custom_image_tex = Some(ctx.load_texture("photoshoot-custom-img", img, TextureOptions::LINEAR));
         s.custom_image_path = Some(path);
         s.banner = None;
@@ -1026,29 +1202,47 @@ fn after_drain(ctx: &egui::Context, cx: &Cx, s: &mut PhotoshootSession) {
         }
     }
 
-    // Watch VRChat upload completion for this avatar
-    if let Some(u) = cx.snap.vrchat_login.upload.as_ref() {
-        if !u.running() && u.id == s.avatar.id && s.uploading_for.as_deref() == Some(s.avatar.id.as_str()) {
-            if s.seen_upload_serial != Some(u.serial) {
-                s.seen_upload_serial = Some(u.serial);
-                s.uploading_for = None;
-                match &u.outcome {
-                    Some(Ok(())) if s.close_after_save => {
-                        s.close_after_save = false;
-                        s.closing_toast = Some(tr("Avatar thumbnail updated on VRChat.").into());
-                        s.close();
-                    }
-                    Some(Ok(())) => {
-                        s.banner = Some((Tone::Ok, tr("Avatar thumbnail updated on VRChat.").into()));
-                    }
-                    Some(Err(e)) => {
-                        s.close_after_save = false;
-                        s.banner = Some((Tone::Danger, e.clone()));
-                    }
-                    None => {}
-                }
+    // The picture handed to the service: its own upload, found by its number (ST05). Until it shows, the studio waits;
+    // one that never shows was refused (the service said why).
+    if let Some(ask) = s.upload.as_ref() {
+        let ours = cx.snap.vrchat_login.upload.as_ref().filter(|u| u.request == ask.request);
+        match ours.map(|u| u.outcome.clone()) {
+            Some(None) => {}
+            Some(Some(outcome)) => {
+                let Some(ask) = s.upload.take() else { return };
+                finish_upload(s, ask, outcome);
+            }
+            None if ask.since.elapsed() > UPLOAD_START_GRACE && cx.snap.vrchat_login.upload.as_ref().is_none_or(|u| !u.running() || u.request != ask.request) => {
+                s.upload = None;
+                s.banner = Some((Tone::Danger, tr("The upload could not start.").into()));
+            }
+            None => ctx.request_repaint_after(std::time::Duration::from_millis(250)),
+        }
+    }
+}
+
+/// The studio's upload ended: said, and the studio closed only if all that was asked went through and nothing new is
+/// left unsaved (ST01, ST05, ST06).
+fn finish_upload(s: &mut PhotoshootSession, ask: UploadAsk, outcome: Result<(), String>) {
+    match outcome {
+        Ok(()) => {
+            // The picture chosen from the computer is saved now, unless another was chosen meanwhile.
+            if ask.custom.is_some() && s.custom_image_path == ask.custom {
+                s.custom_image_path = None;
+                s.custom_image_tex = None;
+            }
+            let said: String = tr("Avatar thumbnail updated on VRChat.").into();
+            if ask.close && !s.pending() {
+                s.closing_toast = Some(said);
+                s.close();
+            } else {
+                s.banner = Some(match ask.warning {
+                    Some(w) => (Tone::Warn, format!("{said} {w}")),
+                    None => (Tone::Ok, said),
+                });
             }
         }
+        Err(e) => s.banner = Some((Tone::Danger, e)),
     }
 }
 
@@ -1080,7 +1274,7 @@ fn draw_modal_contents(
     rect: Rect,
     want_close: &mut bool,
     go_sign_in: &mut bool,
-    upload_request: &mut Option<(String, PathBuf)>,
+    upload_request: &mut Option<vrchat_picture::UploadSend>,
     open_folder: &mut Option<PathBuf>,
     route_ask: &mut Option<RouteAsk>,
 ) {
@@ -1241,10 +1435,13 @@ fn draw_modal_contents(
         if cact.browse_image && !s.fixture {
             start_pick_custom_image(ctx, s);
         }
-        if cact.save_png && !s.fixture && !s.capturing && !s.pick_png.running() {
+        if cact.save_png && !s.fixture && !s.capturing() && !s.png_write.running() && !s.pick_png.running() {
             let name = format!("{}.png", orbiters_core::safe_file_name(&tr!("{avatar} ref sheet", avatar = s.avatar.name)));
             s.pick_png = Job::spawn(ctx, move || {
-                rfd::FileDialog::new().set_title(tr("Save the ref sheet as PNG")).add_filter("PNG", &["png"]) /* i18n: not shown (a format's name, the same in every language) */.set_file_name(&name).save_file()
+                let path = rfd::FileDialog::new().set_title(tr("Save the ref sheet as PNG")).add_filter("PNG", &["png"]) /* i18n: not shown (a format's name, the same in every language) */.set_file_name(&name).save_file()?;
+                // What the person agreed to replace (nothing, for a new name): only that is replaced (ST02).
+                let seen = FileSeen::at(&path);
+                Some((path, seen))
             });
         }
         if cact.clear_custom_image {
@@ -1341,20 +1538,20 @@ enum SaveKind {
 /// The studio's one set of actions, at the header's right where its X was (batch 1213, the owner: "replace the close button of
 /// the modal by the discard / save / close buttons to avoid confusion"): Save keeps the picture and closes; Discard closes without
 /// keeping it, shown only while something is not saved; Close otherwise. Returns the left edge of what it drew.
-fn header_actions(ui: &mut Ui, cx: &Cx, s: &mut PhotoshootSession, header: Rect, want_close: &mut bool, upload_request: &mut Option<(String, PathBuf)>) -> f32 {
+fn header_actions(ui: &mut Ui, cx: &Cx, s: &mut PhotoshootSession, header: Rect, want_close: &mut bool, upload_request: &mut Option<vrchat_picture::UploadSend>) -> f32 {
     let signed_in = cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some();
     let uploading = s.active_upload(cx).is_some();
-    let busy = s.capturing || uploading;
+    let busy = s.capturing() || uploading || s.upload.is_some() || s.png_write.running();
     let (h, y) = (36.0, header.center().y - 18.0);
     let mut right = header.right() - 18.0;
     if let Some(kind) = s.save_kind(signed_in) {
         let (label, tip) = match kind {
-            SaveKind::Vrchat if s.capturing => (tr("Rendering 1200 × 900…"), ""),
-            SaveKind::Vrchat if uploading => (tr("Uploading to VRChat…"), ""),
+            SaveKind::Vrchat if s.capturing() => (tr("Rendering 1200 × 900…"), ""),
+            SaveKind::Vrchat if uploading || s.upload.is_some() => (tr("Uploading to VRChat…"), ""),
             SaveKind::Vrchat => (tr("Save to VRChat"), tr("Uploads this picture as the avatar's thumbnail on VRChat and keeps the studio's arrangement, then closes")),
-            SaveKind::Project if s.capturing => (tr("Saving…"), ""),
+            SaveKind::Project if s.capturing() => (tr("Saving…"), ""),
             SaveKind::Project => (tr("Save to project"), tr("Saves this picture in the project and keeps the studio's arrangement, then closes")),
-            SaveKind::RefSheet if s.capturing => (tr("Rendering ref sheet…"), ""),
+            SaveKind::RefSheet if s.capturing() || s.png_write.running() => (tr("Rendering ref sheet…"), ""),
             SaveKind::RefSheet => (tr("Save ref sheet"), tr("Saves the reference sheet in the project and keeps the studio's arrangement, then closes")),
         };
         let icon = if kind == SaveKind::Vrchat { icons::CLOUD_ARROW_UP } else { icons::FLOPPY_DISK };
@@ -1396,7 +1593,7 @@ fn footer_shown(cx: &Cx, s: &PhotoshootSession) -> bool {
     (matches!(s.phase, WorkerPhase::Ready { .. }) && !s.state.ref_sheet_open)
         || s.custom_image_path.is_some()
         || s.banner.is_some()
-        || s.capturing
+        || s.capturing()
         || s.active_upload(cx).is_some()
 }
 
@@ -1747,7 +1944,7 @@ fn draw_footer(ui: &mut Ui, cx: &Cx, s: &mut PhotoshootSession, footer: Rect, go
         let bar = Rect::from_min_size(pos2(left_r.left(), left_r.bottom() - 8.0), vec2(left_w.min(320.0), 5.0));
         ui.painter().rect_filled(bar, theme::radius(2.5), theme::white(0.08));
         ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * pct).max(8.0), bar.height())), theme::radius(2.5), theme::accent());
-    } else if s.capturing {
+    } else if s.capturing() {
         feedback::spinner(ui.painter(), pos2(left_r.left() + 10.0, left_r.center().y), 6.5, 1.8, theme::accent());
         widgets::text_truncated(
             ui.painter(),
@@ -1809,12 +2006,27 @@ fn start_pick_custom_image(ctx: &egui::Context, s: &mut PhotoshootSession) {
             .set_title(tr("Choose an avatar thumbnail image"))
             .add_filter(tr("Pictures"), &IMAGE_EXTENSIONS)
             .pick_file()?;
-        let bytes = std::fs::read(&path).ok()?;
-        let rgb = crate::controller::vrchat_data::fit_picture(&bytes).ok()?;
-        let small = image::imageops::resize(&rgb, 512, 384, image::imageops::FilterType::Triangle);
-        let img = ColorImage::from_rgb([512, 384], small.as_raw());
-        Some((path, img))
+        Some(read_picked_image(&path).map(|img| (path, img)))
     });
+}
+
+/// A picture chosen from the computer, as the studio shows it: read only if it is no larger than an upload may be (ST13),
+/// else said, as the upload would.
+fn read_picked_image(path: &std::path::Path) -> Result<ColorImage, String> {
+    use std::io::Read as _;
+    let limit = crate::controller::vrchat_data::PICTURE_FILE_LIMIT;
+    let file = std::fs::File::open(path).map_err(|_| tr("The picture file could not be read.").to_string())?;
+    if file.metadata().map(|m| m.len()).unwrap_or(0) > limit {
+        return Err(tr("That picture is over 50 MB. Pick a smaller one.").into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| tr("The picture file could not be read.").to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(tr("That picture is over 50 MB. Pick a smaller one.").into());
+    }
+    let rgb = crate::controller::vrchat_data::fit_picture(&bytes).map_err(|e| e.to_string())?;
+    let small = image::imageops::resize(&rgb, 512, 384, image::imageops::FilterType::Triangle);
+    Ok(ColorImage::from_rgb([512, 384], small.as_raw()))
 }
 
 fn upload_texture(ctx: &egui::Context, name: &str, img: &DecodedImage) -> TextureHandle {
@@ -1822,13 +2034,42 @@ fn upload_texture(ctx: &egui::Context, name: &str, img: &DecodedImage) -> Textur
     ctx.load_texture(name, color, TextureOptions::LINEAR)
 }
 
-fn write_temp_upload_png(png: &[u8]) -> Option<PathBuf> {
-    let dir = orbiters_projects::data_dir().join("Photoshoot");
-    std::fs::create_dir_all(&dir).ok()?;
+/// The studio's render made for one upload (`upload-*.png` in `dir`), deleted once the upload ended and the card read it
+/// (`vrchat_picture::upload_file`, ST14). Renders left by a window that ended first are swept here, a few at a time.
+fn write_temp_upload_png(dir: &std::path::Path, png: &[u8]) -> Option<PathBuf> {
+    std::fs::create_dir_all(dir).ok()?;
+    sweep_stale_uploads(dir, std::time::SystemTime::now());
     let path = dir.join(format!("upload-{}.png", uuid::Uuid::new_v4()));
     std::fs::write(&path, png).ok()?;
     Some(path)
 }
+
+/// How old a render for an upload is when nothing can still be reading it.
+const STALE_UPLOAD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Deletes renders for uploads older than [`STALE_UPLOAD`] in `dir`, looking at 64 entries at most (ST14). Nothing else
+/// in the folder is touched.
+fn sweep_stale_uploads(dir: &std::path::Path, now: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten().take(64) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("upload-") && name.ends_with(".png")) {
+            continue;
+        }
+        let old = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > STALE_UPLOAD);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Where the studio's renders for uploads go.
+fn uploads_dir(s: &PhotoshootSession) -> PathBuf {
+    s.uploads_dir.clone().unwrap_or_else(|| orbiters_projects::data_dir().join("Photoshoot"))
+}
+
+#[cfg(test)]
+mod save_tests;
 
 #[cfg(test)]
 mod swatch_routing_tests {
@@ -2028,39 +2269,8 @@ mod b1213_tests {
         assert_eq!(render_size(false, false), SETTLED_SIZE, "the thumbnail's sizes are as they were");
     }
 
-    /// Seen in the running window (batch 1213): after Save PNG the header went back to Close, and the thumbnail's turn, which
-    /// a ref sheet does not keep, was gone at the next opening. A capture marks saved only what it kept.
-    #[test]
-    fn a_capture_saves_the_changes_only_when_the_arrangement_was_kept() {
-        let ctx = egui::Context::default();
-        let capture = |kind: &str, kept: bool| WorkerUpdate::Captured {
-            meta: orbiters_projects::photoshoot::CapturedMetaPayload {
-                seq: 1,
-                kind: kind.into(),
-                width: 1,
-                height: 1,
-                local_path: None,
-                arrangement_saved: kept,
-                warning: None,
-                staged: Default::default(),
-            },
-            png: Vec::new(),
-            image: orbiters_projects::photoshoot::DecodedImage { width: 1, height: 1, rgba: vec![0; 4] },
-        };
-        let mut s = ready_fixture();
-        s.state.rotation_degrees = -58.0;
-        s.state.ref_sheet_lift = 0.4;
-        absorb(&ctx, &mut s, capture("refSheet", false), &mut None);
-        assert!(s.pending(), "not kept: still Discard beside Save, and Esc nudges");
-        absorb(&ctx, &mut s, capture("refSheet", true), &mut None);
-        assert!(s.pending(), "a ref sheet keeps the sheet only: the thumbnail's turn is still unsaved");
-        assert_eq!(s.saved_state.ref_sheet_lift, 0.4, "the sheet's own settings are kept");
-        s.state.rotation_degrees = 0.0;
-        assert!(!s.pending(), "turned back: nothing left to save");
-        s.state.rotation_degrees = -58.0;
-        absorb(&ctx, &mut s, capture("thumbnail", true), &mut None);
-        assert!(!s.pending(), "a thumbnail keeps all of it: Close");
-    }
+    // `a_capture_saves_the_changes_only_when_the_arrangement_was_kept` injected answers nobody had asked for: the saves
+    // are driven through their real path in `save_tests` now (ST01, ST06).
 
     fn ready_fixture() -> PhotoshootSession {
         let project = Project { name: "Sample".into(), ..Project::default() };

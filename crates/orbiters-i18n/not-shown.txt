@@ -176,3 +176,4 @@ crates/orbiters-desktop/src/ram_alloc.rs
 crates/orbiters-core/src/history_store/tests.rs
 crates/orbiters-core/examples/history_bench.rs
 crates/orbiters-core/src/history_import/tests.rs
+crates/orbiters-desktop/src/pages/projects/photoshoot/save_tests.rs

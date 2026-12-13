@@ -75,6 +75,9 @@ pub struct App {
     rest_card: crate::window_rest::card::Card,
     /// "Restart N4N0?" while it would interrupt something (`crate::restart_ask`).
     restart_ask: Option<crate::restart_ask::Ask>,
+    /// The service asked this window to close (quit, an update): it closes whatever is open (ST04's question is the
+    /// person's closes only).
+    closing_by_service: bool,
     /// Measures the window's own frame work time only while Settings › N4N0 companion's Live graph is visible.
     live_meter: crate::perf::live::LiveMeter,
 }
@@ -170,6 +173,7 @@ impl App {
             #[cfg(windows)]
             rest_card: Default::default(),
             restart_ask: None,
+            closing_by_service: false,
             live_meter: crate::perf::live::LiveMeter::new(std::time::Instant::now()),
         }
     }
@@ -747,11 +751,23 @@ impl App {
         match picked.map(|(_, _, act)| act) {
             Some(Act::Hide) if self.windowed => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
             // Batch 1203 B: the whole app closes and starts again on this page; asked first when it would interrupt something.
-            Some(Act::Restart) => self.restart_or_ask(ui.ctx(), close.rect),
+            // An unsaved thumbnail studio keeps the window first (ST04).
+            Some(Act::Restart) if !self.studio_keeps_window(ui.ctx()) => self.restart_or_ask(ui.ctx(), close.rect),
             // The service closes this window first, then ends everything else (`Service::quit`).
-            Some(Act::Exit) => self.ctl.quit(),
+            Some(Act::Exit) if !self.studio_keeps_window(ui.ctx()) => self.ctl.quit(),
             _ => {}
         }
+    }
+
+    /// The thumbnail studio refuses to be left (`photoshoot::Photoshoot::refuse_leave`): its page is shown and the window
+    /// brought forward. Returns whether it refused.
+    fn studio_keeps_window(&mut self, ctx: &egui::Context) -> bool {
+        if !self.projects.studio_refuses_leave(ctx) {
+            return false;
+        }
+        self.set_page(Page::Projects, ctx.input(|i| i.time));
+        bring_to_front(ctx);
+        true
     }
 
     /// "Restart N4N0": at once when nothing would be cut short, otherwise asked in a dialog that grows from `origin`.
@@ -1556,7 +1572,13 @@ impl eframe::App for App {
         pages::watch::follow_window_as(ctx, shown);
         self.follow_rest(ctx);
         if self.ctl.should_close() {
+            self.closing_by_service = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        // A close the person asked for (the title bar's X, Alt+F4, the taskbar) waits while the thumbnail studio has
+        // something unsaved or being saved: the studio is shown, pointing at its Save and Discard (ST04).
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing_by_service && self.studio_keeps_window(ctx) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         self.drain_notices(ctx);
     }

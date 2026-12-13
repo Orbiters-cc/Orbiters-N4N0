@@ -15,8 +15,7 @@ use anyhow::{bail, Context};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long the player stays with nothing to do.
@@ -53,14 +52,74 @@ struct Running {
 }
 
 static PLAYER: Mutex<Option<Running>> = Mutex::new(None);
-/// A studio is connected: nothing else connects (the player takes one at a time) and nothing stops it.
-static IN_SESSION: AtomicBool = AtomicBool::new(false);
+
+/// The player's one connection, leased (ST15): the player takes one connection at a time, a new one replacing the one
+/// before, so a studio and a readying never both connect. A studio comes first: once one asks, no readying starts, and it
+/// waits for the one under way to end. Studios are counted, so the studio just closed never frees the one just opened.
+pub(crate) struct Lease {
+    state: Mutex<LeaseState>,
+    freed: Condvar,
+}
+
+#[derive(Default)]
+struct LeaseState {
+    sessions: u32,
+    preparing: bool,
+}
+
+impl Lease {
+    pub(crate) const fn new() -> Self {
+        Self { state: Mutex::new(LeaseState { sessions: 0, preparing: false }), freed: Condvar::new() }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, LeaseState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A studio's use of the connection, once no readying holds it (at most `wait`).
+    pub(crate) fn session(&self, wait: Duration) -> SessionGuard<'_> {
+        let mut state = self.lock();
+        state.sessions += 1;
+        let asked = Instant::now();
+        while state.preparing && asked.elapsed() < wait {
+            state = self.freed.wait_timeout(state, Duration::from_millis(100)).map(|(s, _)| s).unwrap_or_else(|e| e.into_inner().0);
+        }
+        SessionGuard(self)
+    }
+
+    /// The connection for a readying, unless a studio has it or asked for it.
+    pub(crate) fn readying(&self) -> Option<ReadyingGuard<'_>> {
+        let mut state = self.lock();
+        if state.sessions > 0 || state.preparing {
+            return None;
+        }
+        state.preparing = true;
+        Some(ReadyingGuard(self))
+    }
+
+    pub(crate) fn in_session(&self) -> bool {
+        self.lock().sessions > 0
+    }
+}
+
+static LEASE: Lease = Lease::new();
 
 /// Marks the studio's use of the player; ends with it.
-pub struct SessionGuard(());
-impl Drop for SessionGuard {
+pub struct SessionGuard<'a>(&'a Lease);
+impl Drop for SessionGuard<'_> {
     fn drop(&mut self) {
-        IN_SESSION.store(false, Ordering::Release);
+        let mut state = self.0.lock();
+        state.sessions = state.sessions.saturating_sub(1);
+        self.0.freed.notify_all();
+    }
+}
+
+/// A readying's use of the player's connection; ends with it.
+pub(crate) struct ReadyingGuard<'a>(&'a Lease);
+impl Drop for ReadyingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock().preparing = false;
+        self.0.freed.notify_all();
     }
 }
 
@@ -100,14 +159,13 @@ pub fn running_since() -> Option<(Duration, u32)> {
     matches!(r.child.try_wait(), Ok(None)).then(|| (r.started.elapsed(), r.child.id()))
 }
 
-/// The studio begins using the player (see [`SessionGuard`]).
-pub fn begin_session() -> SessionGuard {
-    IN_SESSION.store(true, Ordering::Release);
-    SessionGuard(())
+/// The studio begins using the player (see [`Lease`]): a readying under way ends first.
+pub fn begin_session() -> SessionGuard<'static> {
+    LEASE.session(PREPARE_WAIT)
 }
 
 pub fn in_session() -> bool {
-    IN_SESSION.load(Ordering::Acquire)
+    LEASE.in_session()
 }
 
 /// Ends the player unless a studio uses it: asked first, then made to.
@@ -143,9 +201,10 @@ static PREPARING: Mutex<()> = Mutex::new(());
 /// Readies `bundle` in the player (its LZ4 copy made once), starting the player if needed. Not while a studio uses it.
 pub fn prepare(config: &PlayerConfig, bundle: &Path) -> anyhow::Result<PreparedPayload> {
     let _one = PREPARING.lock().unwrap_or_else(|e| e.into_inner());
-    if in_session() {
+    // Checked and taken at once: a studio starting meanwhile waits for this readying instead of losing its connection.
+    let Some(_lease) = LEASE.readying() else {
         bail!("the studio uses the player"); // i18n: not shown (internal)
-    }
+    };
     let endpoint = ensure(config)?;
     let mut stream = connect(&endpoint)?;
     perform_handshake(&mut stream, &endpoint)?;
@@ -240,4 +299,42 @@ fn write_frame(stream: &mut TcpStream, kind: FrameType, token: &str, payload: &i
     stream.write_all(&encode_frame(kind as u8, token, &serde_json::to_vec(payload)?)?)?;
     stream.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// ST15: a readying about to connect holds the connection; a studio starting then waits for it, and no readying starts
+    /// once a studio asked. The studio just closed never frees the one just opened.
+    #[test]
+    fn a_studio_never_shares_the_players_connection_with_a_readying() {
+        let lease: &'static Lease = Box::leak(Box::new(Lease::new()));
+        let readying = lease.readying().expect("free");
+        assert!(lease.readying().is_none(), "one readying at a time");
+        let connected = Arc::new(Mutex::new(false));
+        let studio = std::thread::spawn({
+            let connected = Arc::clone(&connected);
+            move || {
+                let guard = lease.session(Duration::from_secs(10));
+                *connected.lock().unwrap() = true;
+                guard
+            }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!*connected.lock().unwrap(), "the studio connected while a readying held the connection");
+        assert!(lease.in_session(), "the studio's ask stops new readyings at once");
+        drop(readying);
+        let first = studio.join().unwrap();
+        assert!(*connected.lock().unwrap());
+        assert!(lease.readying().is_none(), "no readying while a studio is open");
+        // Reopened at once: the first session's end does not free the second's.
+        let second = lease.session(Duration::from_secs(1));
+        drop(first);
+        assert!(lease.in_session() && lease.readying().is_none());
+        drop(second);
+        assert!(!lease.in_session());
+        assert!(lease.readying().is_some());
+    }
 }

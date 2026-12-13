@@ -839,22 +839,25 @@ impl Collector {
 /// before it was seen is not kept.
 const CONSENT_LOOK: Duration = Duration::from_millis(200);
 
+fn consent_interval(watched: bool) -> Duration {
+    if watched { Duration::from_secs(10) } else { CONSENT_LOOK }
+}
+
+#[test]
+fn consent_is_rechecked_even_without_a_notice() {
+    assert_eq!(consent_interval(true), Duration::from_secs(10));
+    assert_eq!(consent_interval(false), Duration::from_millis(200));
+}
+
 fn work(rx: &Receiver<Note>, collector: &mut Collector, consent_watched: bool) {
     loop {
-        let note = if consent_watched {
-            match rx.recv() {
-                Ok(note) => note,
-                Err(_) => return,
+        let note = match rx.recv_timeout(consent_interval(consent_watched)) {
+            Ok(note) => note,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                collector.consent();
+                continue;
             }
-        } else {
-            match rx.recv_timeout(CONSENT_LOOK) {
-                Ok(note) => note,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    collector.consent();
-                    continue;
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         };
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match note {
             Note::Line(line, made) => collector.line(line, made),

@@ -602,6 +602,11 @@ impl MediaNews {
             }
             None => {}
         }
+        #[cfg(target_os = "macos")]
+        if in_gallery && notices.is_some() && now.duration_since(*self.polled.get_or_insert(now)) >= Duration::from_secs(10) {
+            self.polled = Some(now);
+            self.pending = Some(now.checked_sub(MEDIA_QUIET).unwrap_or(now));
+        }
         in_gallery && self.pending.is_some_and(|t| now.duration_since(t) >= MEDIA_QUIET)
     }
 
@@ -9513,6 +9518,8 @@ mod b1213_media_tests {
         assert!(!news.due(Some(3), false, ms(5000)), "still out of it");
         assert!(news.due(Some(3), true, ms(5010)), "it waited for the gallery");
         news.looked();
+        assert!(!news.due(Some(3), false, ms(10000)));
+        assert_eq!(news.due(Some(3), true, ms(10001)), cfg!(target_os = "macos"));
         let mut polled = MediaNews::default();
         assert!(!polled.due(None, false, ms(0)), "no look out of the gallery");
         assert!(polled.due(None, true, ms(0)), "a look as the gallery shows");

@@ -337,6 +337,11 @@ pub fn watch_media(folders: Vec<PathBuf>) {
         MEDIA_WATCHED.store(*told, std::sync::atomic::Ordering::Release);
         return;
     }
+    #[cfg(target_os = "macos")]
+    if !folders.iter().all(|folder| orbiters_core::folder_watch::local_folder(folder)) {
+        MEDIA_WATCHED.store(false, std::sync::atomic::Ordering::Release);
+        return;
+    }
     let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), || {
         MEDIA_NOTICES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         for ctx in &*PICTURE_WAKE.locked() {

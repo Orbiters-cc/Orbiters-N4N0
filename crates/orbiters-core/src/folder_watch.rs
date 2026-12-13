@@ -6,6 +6,9 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
+pub use macos_watch::local_folder;
+
 /// Calls `changed` whenever a file or folder is made, written, renamed or removed in one of `folders`, for as long as the
 /// process runs; a folder that is not there yet is waited for, and followed once it is, and one moved away, removed or
 /// replaced by another of its name is followed at the one at its path (told then too). It can come several times for one
@@ -179,12 +182,13 @@ mod windows_watch {
 
 #[cfg(target_os = "macos")]
 mod macos_watch {
+    use crate::locks::*;
     use core_foundation::array::CFArray;
     use core_foundation::base::TCFType as _;
     use core_foundation::string::CFString;
     use std::ffi::{c_char, c_void, CStr};
     use std::path::{Path, PathBuf};
-    use std::sync::OnceLock;
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
 
     type FSEventStreamRef = *mut c_void;
     type ConstFSEventStreamRef = *const c_void;
@@ -193,8 +197,14 @@ mod macos_watch {
     type DispatchQueue = *mut c_void;
 
     const SINCE_NOW: FSEventStreamEventId = 0xFFFF_FFFF_FFFF_FFFF;
-    /// kFSEventStreamCreateFlagNoDefer (0x02) | kFSEventStreamCreateFlagFileEvents (0x10).
-    const STREAM_FLAGS: FSEventStreamCreateFlags = 0x02 | 0x10;
+    const STREAM_FLAGS: FSEventStreamCreateFlags = 0x02 | 0x04 | 0x10;
+    const MUST_SCAN_SUBDIRS: u32 = 0x01;
+    const USER_DROPPED: u32 = 0x02;
+    const KERNEL_DROPPED: u32 = 0x04;
+    const ROOT_CHANGED: u32 = 0x20;
+    const MOUNT: u32 = 0x40;
+    const UNMOUNT: u32 = 0x80;
+    const RESCAN: u32 = MUST_SCAN_SUBDIRS | USER_DROPPED | KERNEL_DROPPED | ROOT_CHANGED | MOUNT | UNMOUNT;
     /// Coalescing window (seconds): short enough for responsive UI updates, avoids burst chatter.
     const LATENCY_SECS: f64 = 0.05;
 
@@ -270,14 +280,23 @@ mod macos_watch {
         }
     }
 
+    pub fn local_folder(path: &Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+        let mut stats = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        unsafe { libc::statfs(name.as_ptr(), stats.as_mut_ptr()) == 0 && stats.assume_init().f_flags & libc::MNT_LOCAL as u32 != 0 }
+    }
+
+    static SUBSCRIBERS: Mutex<Vec<Weak<State>>> = Mutex::new(Vec::new());
+
     struct State {
         targets: Vec<PathBuf>,
         tree: bool,
-        changed: Box<dyn Fn() + Send + 'static>,
+        changed: Mutex<Box<dyn Fn() + Send + 'static>>,
     }
 
     fn matches(event: &Path, target: &Path, tree: bool) -> bool {
-        if event == target {
+        if target.starts_with(event) {
             return true;
         }
         if tree {
@@ -292,14 +311,16 @@ mod macos_watch {
         info: *mut c_void,
         num_events: usize,
         event_paths: *mut c_void,
-        _event_flags: *const u32,
+        event_flags: *const u32,
         _event_ids: *const u64,
     ) {
-        if info.is_null() || event_paths.is_null() || num_events == 0 {
+        if info.is_null() || num_events == 0 {
             return;
         }
-        // SAFETY: `info` was boxed in `watch` and lives for the process; `event_paths` is a C array
-        // of `num_events` NUL-terminated UTF-8 path pointers owned by FSEvents for the callback duration.
+        let flags = (!event_flags.is_null()).then(|| unsafe { std::slice::from_raw_parts(event_flags, num_events) });
+        if invalidate_all(&SUBSCRIBERS, flags.filter(|_| !event_paths.is_null())) {
+            return;
+        }
         let state = unsafe { &*(info as *const State) };
         let paths = unsafe { std::slice::from_raw_parts(event_paths as *const *const c_char, num_events) };
         let hit = paths.iter().any(|&p| {
@@ -312,8 +333,19 @@ mod macos_watch {
             state.targets.iter().any(|target| matches(path, target, state.tree))
         });
         if hit {
-            (state.changed)();
+            (state.changed.locked())();
         }
+    }
+
+    fn invalidate_all(subscribers: &Mutex<Vec<Weak<State>>>, flags: Option<&[u32]>) -> bool {
+        if flags.is_some_and(|batch| batch.iter().all(|flag| flag & RESCAN == 0)) {
+            return false;
+        }
+        let live: Vec<_> = subscribers.locked().iter().filter_map(Weak::upgrade).collect();
+        for subscriber in live {
+            (subscriber.changed.locked())();
+        }
+        true
     }
 
     pub fn watch(_name: &str, folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static) -> bool {
@@ -323,31 +355,52 @@ mod macos_watch {
         let Some(targets) = folders.iter().map(|f| canonical_path(f)).collect::<Option<Vec<PathBuf>>>() else {
             return false;
         };
-        let cf_strings: Vec<CFString> = targets.iter().filter_map(|p| p.to_str().map(CFString::new)).collect();
+        let cf_strings: Vec<CFString> = targets.iter().filter_map(|path| {
+            path.ancestors().find(|ancestor| ancestor.is_dir())?.to_str().map(CFString::new)
+        }).collect();
         if cf_strings.len() != targets.len() {
             return false;
         }
         let array = CFArray::from_CFTypes(&cf_strings);
-        let state = Box::into_raw(Box::new(State { targets, tree, changed: Box::new(changed) }));
-        let mut ctx = FSEventStreamContext { version: 0, info: state.cast(), retain: None, release: None, copy_description: None };
+        let state = Arc::new(State { targets, tree, changed: Mutex::new(Box::new(changed)) });
+        let mut ctx = FSEventStreamContext { version: 0, info: Arc::as_ptr(&state).cast_mut().cast(), retain: None, release: None, copy_description: None };
         // SAFETY: `array` is a valid CFArray of CFString paths; `ctx.info` is valid for the stream's lifetime.
         let stream = unsafe { FSEventStreamCreate(std::ptr::null(), on_events, &mut ctx, array.as_concrete_TypeRef().cast(), SINCE_NOW, LATENCY_SECS, STREAM_FLAGS) };
         if stream.is_null() {
-            // SAFETY: stream creation failed, so the callback will never run; reclaim the box.
-            unsafe { drop(Box::from_raw(state)) };
             return false;
         }
+        SUBSCRIBERS.locked().push(Arc::downgrade(&state));
         // SAFETY: stream is valid and attached to our serial dispatch queue before starting.
         unsafe {
             FSEventStreamSetDispatchQueue(stream, queue());
             if FSEventStreamStart(stream) == 0 {
                 FSEventStreamRelease(stream);
-                drop(Box::from_raw(state));
                 return false;
             }
         }
-        // Intentionally kept for the life of the process (matching `folder_watch::watch`'s contract).
+        std::mem::forget(state);
         true
+    }
+
+    #[test]
+    fn rescan_flags_override_path_filters_and_parents_match() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let states = ["/first", "/second"].map(|root| {
+            let sender = sender.clone();
+            Arc::new(State { targets: vec![root.into()], tree: false, changed: Mutex::new(Box::new(move || sender.send(root).unwrap())) })
+        });
+        let subscribers = Mutex::new(states.iter().map(Arc::downgrade).collect());
+        for flag in [1, 2, 4, 32, 64, 128] {
+            assert!(invalidate_all(&subscribers, Some(&[0x100, flag])));
+            assert_eq!(receiver.try_iter().collect::<Vec<_>>(), ["/first", "/second"]);
+        }
+        assert!(!invalidate_all(&subscribers, Some(&[0x100])));
+        assert!(receiver.try_recv().is_err());
+        let target = Path::new("/tmp/gallery/new");
+        assert!(matches(Path::new("/tmp/gallery"), target, false));
+        assert!(!matches(Path::new("/tmp/gallery2"), target, true));
+        assert!(local_folder(&std::env::temp_dir()));
+        assert!(!local_folder(&std::env::temp_dir().join("\0")));
     }
 }
 
@@ -356,8 +409,13 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    #[cfg(target_os = "macos")]
+    static ROOT_CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn what_changes_in_a_folder_is_told_and_nothing_else_is() {
+        #[cfg(target_os = "macos")]
+        let _isolate = ROOT_CHANGES.lock().unwrap();
         let root = std::env::temp_dir().join(format!("orbiters-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (a, b) = (root.join("a"), root.join("later").join("b"));
@@ -396,6 +454,8 @@ mod tests {
     /// folder made after the watch began is told; one folder's watch alone (`watch`) does not see it.
     #[test]
     fn a_tree_is_followed_at_any_depth() {
+        #[cfg(target_os = "macos")]
+        let _isolate = ROOT_CHANGES.lock().unwrap();
         let root = std::env::temp_dir().join(format!("orbiters-watch-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let pictures = root.join("VRChat");
@@ -423,6 +483,8 @@ mod tests {
 
     #[test]
     fn a_folder_replaced_by_another_of_its_name_is_followed_at_the_new_one() {
+        #[cfg(target_os = "macos")]
+        let _isolate = ROOT_CHANGES.lock().unwrap();
         let root = std::env::temp_dir().join(format!("orbiters-watch-replaced-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let requests = root.join("requests");

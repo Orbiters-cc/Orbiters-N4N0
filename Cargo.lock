@@ -5947,7 +5947,10 @@ name = "orbiters-video"
 version = "0.3.12"
 dependencies = [
  "anyhow",
+ "cc",
  "crossbeam-channel",
+ "libc",
+ "objc2 0.6.5",
  "orbiters-audio",
  "orbiters-core",
  "orbiters-i18n",

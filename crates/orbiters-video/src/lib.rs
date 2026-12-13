@@ -10,12 +10,23 @@
 //!    distorted headset eye, and framing guides are never burnt into the output.
 //! The recorder reads the existing camera stream without changing VRChat settings.
 //!
-//! On macOS and Linux, compiles cleanly as a stub (`is_supported() == false`).
+//! On macOS, `can_record` is independent of the gallery and playback capability.
 
 pub mod edit;
 pub mod fmp4;
 pub mod mixer;
 pub mod player;
+
+#[cfg(any(windows, target_os = "macos"))]
+mod encoding;
+#[cfg(any(windows, target_os = "macos", test))]
+mod pacing;
+#[cfg(target_os = "macos")]
+#[path = "mac/capture.rs"]
+pub mod capture;
+#[cfg(target_os = "macos")]
+#[path = "mac/encoder.rs"]
+pub mod encoder;
 
 #[cfg(windows)]
 pub mod capture;
@@ -38,8 +49,15 @@ pub const MIN_START_FREE_BYTES: u64 = 256 << 20;
 /// Minimum free disk space during recording before stopping and finalizing cleanly (128 MiB).
 pub const MIN_LIVE_FREE_BYTES: u64 = 128 << 20;
 
-/// Whether quick video recording is supported on this platform.
+/// Whether the complete video feature set is supported on this platform.
 pub const fn is_supported() -> bool {
+    cfg!(windows)
+}
+
+pub fn can_record() -> bool {
+    #[cfg(target_os = "macos")]
+    return encoder::available();
+    #[cfg(not(target_os = "macos"))]
     cfg!(windows)
 }
 
@@ -58,11 +76,10 @@ pub enum VideoTarget {
     #[default]
     SpoutCamera,
     /// VRChat's own desktop window via Windows Graphics Capture (single window client area only).
-    /// `hwnd` is `None` in production (looks up the visible `UnityWndClass` window owned by `vrchat_pid`),
-    /// or `Some(raw_hwnd)` in tests (still verified to belong to `vrchat_pid`).
+    /// Windows looks up `UnityWndClass` for `None`. On Mac pass `Some(CGWindowID as isize)` and its owner in `vrchat_pid`.
     DesktopWindow { hwnd: Option<isize> },
     /// What the player sees on a screen, N4N0's panels included: the part of VRChat's monitor that VRChat's window's client
-    /// area covers (Windows Graphics Capture of that monitor, cropped), with whatever lies over the game. `hwnd` as above.
+    /// area covers (Windows only). Mac captures that window and only the panels supplied to `capture::record_with_options`. `hwnd` as above.
     DesktopScreen { hwnd: Option<isize> },
     /// What the player sees in a headset, overlays included: SteamVR's picture of the left eye (`GetMirrorTextureD3D11`),
     /// its middle at the 16:9 VRChat's own window shows.
@@ -226,7 +243,7 @@ pub fn check_disk_space(dir: &Path) -> anyhow::Result<u64> {
 }
 
 /// File stem shared by the working file and its published MP4.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn video_base(world_name: &str) -> String {
     let stamp = orbiters_core::now_local_for_names();
     if world_name.trim().is_empty() {
@@ -299,9 +316,9 @@ impl RecordingControl {
 
 /// Runs on the controller's joinable worker. Progress follows submitted video frames.
 pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(RecordProgress<'_>), warn_system_audio: impl FnOnce() + Send + 'static) -> anyhow::Result<RecordResult> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     return capture::run_recording(config, control, progress, warn_system_audio);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (config, control, progress, warn_system_audio);
         anyhow::bail!("{}", tr("Quick video recording is only available on Windows for now."))

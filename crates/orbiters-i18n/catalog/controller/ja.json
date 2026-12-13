@@ -347,5 +347,6 @@
   "VRChat on this Mac": "このMacのVRChat",
   "This version was taken back because of a problem. {why}": "このバージョンは問題のため取り下げられました。{why}",
   "Version {version} is no longer for this install: Orbiters looks for updates again.": "バージョン {version} はこのインストールの対象ではなくなりました。Orbiters がもう一度アップデートを確認します。",
-  "Version {version} is not installed: the settings could not be kept aside first ({error}).": "バージョン {version} はインストールされません。先に設定のコピーを保存できませんでした（{error}）。"
+  "Version {version} is not installed: the settings could not be kept aside first ({error}).": "バージョン {version} はインストールされません。先に設定のコピーを保存できませんでした（{error}）。",
+  "Not every update channel could be checked ({error}). Orbiters - N4N0 looks again in a few minutes.": "一部の更新チャンネルを確認できませんでした（{error}）。Orbiters - N4N0は数分後にもう一度確認します。"
 }

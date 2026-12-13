@@ -31,6 +31,9 @@ const FIRST_LOOK: Duration = Duration::from_secs(5);
 /// builds come one after another while they are being tried.
 const EVERY: Duration = Duration::from_secs(30 * 60);
 const EVERY_DEVELOPMENT: Duration = Duration::from_secs(2 * 60);
+/// After a look that could not read every feed of the channel (review UP-13: a nightly feed down while stable answers):
+/// looked at again this soon, not at the next regular look.
+const RETRY_SOON: Duration = Duration::from_secs(5 * 60);
 /// A restart waiting for the work to end looks this often.
 const IDLE_POLL: Duration = Duration::from_secs(5);
 /// Beside a downloaded setup ([`Ready`]).
@@ -380,8 +383,8 @@ impl Controller {
                     return;
                 }
                 if asked || Instant::now() >= next {
-                    c.look_for_update();
-                    next = Instant::now() + if orbiters_update::development() { EVERY_DEVELOPMENT } else { EVERY };
+                    let looked = c.look_for_update();
+                    next = Instant::now() + next_look(looked, orbiters_update::development());
                 }
                 if c.view().update.restart_when_idle && c.busy_with().is_none() {
                     c.restart_to_update(true);
@@ -468,9 +471,12 @@ impl Controller {
     /// a newer one, or the build the policy names in place of this one when it was withdrawn.
     ///
     /// [`choose`]: orbiters_update::channels::choose
-    fn look_for_update(self: &Shared) {
+    ///
+    /// [`Looked::Incomplete`] when a feed of the channel could not be read: the updates thread looks again soon
+    /// ([`next_look`]), and a look that found nothing newer says it was incomplete instead of "Up to date" (review UP-13).
+    fn look_for_update(self: &Shared) -> Looked {
         use orbiters_update::channels::{self, Choice};
-        let Some(key) = orbiters_update::public_key() else { return };
+        let Some(key) = orbiters_update::public_key() else { return Looked::Complete };
         let ready = matches!(self.snapshot.locked().update.state, UpdateState::Ready { .. });
         if !ready {
             self.update(|s| s.update.state = UpdateState::Checking);
@@ -483,7 +489,7 @@ impl Controller {
                     let message = tr!("Orbiters could not be asked for updates ({error}).", error = why);
                     self.update(|s| s.update.state = UpdateState::Failed { message });
                 }
-                return;
+                return Looked::Incomplete;
             }
         };
         let record = self.updates.locked().record.clone();
@@ -523,9 +529,11 @@ impl Controller {
                     };
                     self.update(|s| s.update.state = UpdateState::Failed { message });
                 }
-                return;
+                return Looked::Incomplete;
             }
         }
+        // Each feed is the channel's own answer: one that could not be read is kept, not covered by another that answered.
+        let looked = if failure.is_some() { Looked::Incomplete } else { Looked::Complete };
         let checked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
         let current = orbiters_core::app_version();
         let releases: Vec<Release> = offered.iter().map(|(r, _)| r.clone()).collect();
@@ -546,7 +554,7 @@ impl Controller {
             }
             Choice::RollbackRefused(_, why) => {
                 self.update(|s| s.update.state = UpdateState::Failed { message: tr!("This version was taken back because of a problem. {why}", why = why) });
-                return;
+                return looked;
             }
             Choice::Stay => {
                 // What is still ready was checked above (a stable chosen on purpose stays); nothing else is. The note is read
@@ -557,23 +565,27 @@ impl Controller {
                         tidy_in(&orbiters_update::updates_dir(), None, &folder.writers);
                     }
                     drop(folder);
+                    // Nothing newer among the feeds that answered; one that did not may have had it: not "up to date".
+                    let after = stayed(failure.as_ref().map(|e| format!("{e:#}")));
                     self.update_if(|s| {
                         let checking = matches!(s.update.state, UpdateState::Checking);
                         if checking {
-                            s.update.state = UpdateState::Idle;
+                            s.update.state = after.clone();
                         }
                         checking
                     });
                 }
-                return;
+                return looked;
             }
         };
+        // A valid offer of a feed that answered is taken even when another feed failed (a newer stable while nightly is down).
         let same = matches!(&self.view().update.state, UpdateState::Ready { version, .. } if *version == release.version);
         if !same {
-            let Some(signed) = signed_of(&release) else { return };
+            let Some(signed) = signed_of(&release) else { return looked };
             orbiters_core::diagnostics::event("update check: a newer version found, downloading", &[orbiters_core::diagnostics::Fact::version("version", &release.version)]); // i18n: not shown (a diagnostics event)
             self.download_update(release, signed, purpose);
         }
+        looked
     }
 
     /// Whether `ready` may be installed now, with the channel chosen in `in_settings`, the environment `development` and
@@ -768,6 +780,35 @@ impl Controller {
             }
             _ => self.notify(NoticeKind::Error, tr("This window cannot restart Orbiters - N4N0 to update.")),
         }
+    }
+}
+
+/// Whether a look read every feed of the channel it follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Looked {
+    Complete,
+    /// A feed could not be read (or the policy): what it may offer is not known yet.
+    Incomplete,
+}
+
+/// When the updates thread looks next after a look that ended `looked`.
+fn next_look(looked: Looked, development: bool) -> Duration {
+    let every = if development { EVERY_DEVELOPMENT } else { EVERY };
+    match looked {
+        Looked::Complete => every,
+        Looked::Incomplete => every.min(RETRY_SOON),
+    }
+}
+
+/// What Settings shows after a look that found nothing newer: up to date, or, when a feed of the channel could not be read
+/// (`failed`, its error), that the look was incomplete (review UP-13: a nightly feed answering 503 while stable answered
+/// read as "Up to date").
+fn stayed(failed: Option<String>) -> UpdateState {
+    match failed {
+        None => UpdateState::Idle,
+        Some(error) => UpdateState::Failed {
+            message: tr!("Not every update channel could be checked ({error}). Orbiters - N4N0 looks again in a few minutes.", error = error),
+        },
     }
 }
 
@@ -1039,5 +1080,42 @@ mod tests {
         let old: Ready = serde_json::from_str(r#"{"version":"1.0.0","sha256":"ab","size":1}"#).unwrap();
         assert!(!old.started, "a note without the field was never started");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review UP-13: on nightly, a nightly feed that fails (a 503, a bad signature) while stable answers with an older
+    /// release is no "up to date": the look says it was incomplete and comes back soon. A newer stable that answered is
+    /// still taken, and a check that read everything stays as it was.
+    #[test]
+    fn a_failed_nightly_feed_beside_a_healthy_stable_is_an_incomplete_look() {
+        use orbiters_update::channels::{self, Choice};
+        let release = |channel: &str, version: &str| Release {
+            product: orbiters_update::PRODUCT.into(),
+            channel: channel.into(),
+            version: version.into(),
+            released: String::new(),
+            commit: String::new(),
+            notes: String::new(),
+            installer: orbiters_update::Artifact { url: format!("{version}/OrbitersSetup-{version}.exe"), sha256: "ab".repeat(32), size: 10 },
+            data_format: channels::DATA_FORMAT,
+        };
+        let policy = channels::Policy::fallback();
+        let current = "0.3.14-nightly.64";
+        // nightly.json failed; stable.json answered with the older stable: nothing to take from what answered.
+        let older_stable = [release("stable", "0.3.13")];
+        assert_eq!(channels::choose("nightly", current, channels::DATA_FORMAT, &older_stable, &policy), Choice::Stay);
+        let after = stayed(Some("nightly.json: 503 Service Unavailable".into()));
+        match &after {
+            UpdateState::Failed { message } => assert!(message.contains("503") && !message.contains("Up to date"), "{message}"),
+            other => panic!("an incomplete look read as {other:?}"),
+        }
+        assert_eq!(next_look(Looked::Incomplete, false), RETRY_SOON, "looked at again soon, not in half an hour");
+        assert!(next_look(Looked::Incomplete, false) < next_look(Looked::Complete, false));
+        assert_eq!(next_look(Looked::Incomplete, true), EVERY_DEVELOPMENT.min(RETRY_SOON), "never later than the regular look");
+        // Every feed read and nothing newer: up to date, at the regular pace.
+        assert_eq!(stayed(None), UpdateState::Idle);
+        assert_eq!(next_look(Looked::Complete, false), EVERY);
+        // A newer stable among what answered is still offered, with nightly down.
+        let newer_stable = [release("stable", "0.3.15")];
+        assert!(matches!(channels::choose("nightly", current, channels::DATA_FORMAT, &newer_stable, &policy), Choice::Update(r) if r.version == "0.3.15"));
     }
 }

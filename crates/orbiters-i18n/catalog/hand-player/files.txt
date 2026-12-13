@@ -1,0 +1,9 @@
+# The hand player (batch 1214, request rows 8-13): a YouTube video played by N4N0 itself, in the window and, with N4N0's
+# hand player on the avatar, over its screen in the world. Its "Play on hand player" buttons in home.rs and the menus are
+# keyed here too, so that areas translated side by side never edit the same file.
+crates/orbiters-desktop/src/hand_player/mod.rs
+crates/orbiters-desktop/src/hand_player/view.rs
+crates/orbiters-desktop/src/hand_player/resolve.rs
+crates/orbiters-desktop/src/hand_player/tools.rs
+crates/orbiters-desktop/src/hand_player/quad5.rs
+crates/orbiters-desktop/src/hand_player/test_page.rs

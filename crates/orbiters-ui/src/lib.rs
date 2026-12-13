@@ -26,6 +26,7 @@ pub mod morph;
 pub mod n4n0_face;
 pub mod n4n0_logo;
 pub mod offscreen;
+pub mod own_look;
 pub mod paint;
 pub mod photo;
 pub mod popup;

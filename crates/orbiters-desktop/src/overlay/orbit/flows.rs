@@ -5654,10 +5654,12 @@ fn drop_in_world_drops_at_once_and_never_says_nothing() {
     person.press(Action::VideoDrop(0));
     assert_eq!(drops(&heard), 0);
     assert_eq!(note(&person).as_deref(), Some(tr("OSC is off in Orbiters")));
-    // No N4N0 on the avatar worn: nothing asked, said why (and the way to add it opens on the computer).
+    // No N4N0 on the avatar worn: no Drop in world at all (batch 1214); Play on hand player, greyed, says why when pressed (and
+    // the way to add it opens on the computer).
     drop(person);
     let (mut person, heard) = on_results(false, true);
-    person.press(Action::VideoDrop(0));
+    assert!(person.find(Action::VideoDrop(0)).is_none(), "no Drop without N4N0");
+    person.press(Action::VideoPlay(0));
     assert_eq!(drops(&heard), 0);
     assert_eq!(person.panels.facts.note.clone().map(|(_, line)| line).as_deref(), Some(tr(crate::drop_link::NEEDS_N4N0)));
 }

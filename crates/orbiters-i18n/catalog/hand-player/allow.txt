@@ -1,0 +1,25 @@
+# yt-dlp's own English messages, matched to tell its refusals apart (resolve.rs `classify`); never shown to people.
+True
+private video
+confirm your age
+age-restricted
+inappropriate for some users
+available in your country
+geo restriction
+blocked it in your country
+members-only
+join this channel
+premieres in
+live event will begin
+this live event will
+not a bot
+sign in to confirm
+video unavailable
+has been removed
+account associated with this video has been terminated
+is not available
+unable to download
+getaddrinfo
+timed out
+connection
+network

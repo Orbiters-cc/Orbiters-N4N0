@@ -279,6 +279,8 @@ pub enum Question {
     PlayedThisWeek,
     /// "Who do I spend the most time with?"
     TopPeople,
+    /// "Who might come online soon?": a chance per friend from their past presence (batch 1214 step 4).
+    OnlineSoon,
 }
 
 /// The sentences of each question, per language (en, fr, es, pt, ja), before their fillers are dropped.
@@ -351,6 +353,21 @@ const TOP_PEOPLE: [&[&str]; 5] = [
     &["誰と一番遊んでる", "誰と一番一緒にいる", "一番一緒に遊んでる人は"],
 ];
 
+const ONLINE_SOON: [&[&str]; 5] = [
+    &[
+        "who might come online soon", "who will come online soon", "who's coming online soon", "who is coming online soon", "who might be online soon",
+        "who will be online soon", "which friends might come online soon", "which friends will come online soon", "who is likely to come online",
+        "who's likely to come online", "who could come online soon", "who usually comes online now", "who comes online soon",
+    ],
+    &[
+        "qui pourrait se connecter bientôt", "qui va se connecter bientôt", "qui va bientôt se connecter", "qui sera en ligne bientôt", "qui va bientôt être en ligne",
+        "quels amis vont se connecter bientôt", "qui risque de se connecter", "qui devrait se connecter bientôt", "qui se connecte bientôt",
+    ],
+    &["quién podría conectarse pronto", "quién se va a conectar pronto", "quién estará en línea pronto", "qué amigos se conectarán pronto", "quién se conecta pronto"],
+    &["quem pode ficar online logo", "quem vai ficar online logo", "quem vai entrar em breve", "quem estará online em breve", "quais amigos vão ficar online em breve", "quem entra em breve"],
+    &["もうすぐオンラインになりそうな人は", "誰がもうすぐインする", "もうすぐ来そうな友達", "もうすぐインしそうな人は", "そろそろインしそうなのは誰"],
+];
+
 fn questions() -> &'static HashMap<String, Question> {
     static TABLE: OnceLock<HashMap<String, Question>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -361,6 +378,7 @@ fn questions() -> &'static HashMap<String, Question> {
             (FAVORITE_WORLD, Question::FavoriteWorld),
             (PLAYED_THIS_WEEK, Question::PlayedThisWeek),
             (TOP_PEOPLE, Question::TopPeople),
+            (ONLINE_SOON, Question::OnlineSoon),
         ] {
             for (lang, list) in sentences.iter().enumerate() {
                 for s in list.iter() {
@@ -407,6 +425,11 @@ mod question_tests {
         for said in ["who do I spend the most time with?", "avec qui je passe le plus de temps ?", "¿Con quién paso más tiempo?", "com quem eu passo mais tempo?", "誰と一番遊んでる？"] {
             assert_eq!(question(said), Some(Question::TopPeople), "{said}");
         }
+        // Batch 1214 step 4.
+        for said in ["who might come online soon?", "Who will be online soon", "qui va se connecter bientôt ?", "¿Quién podría conectarse pronto?", "quem vai ficar online logo?", "もうすぐオンラインになりそうな人は？"] {
+            assert_eq!(question(said), Some(Question::OnlineSoon), "{said}");
+        }
+        assert_eq!(question("will Kira come online soon"), None, "a friend named: the model");
         assert_eq!(question("what's my favorite map in Japan"), None, "more than the question: the model");
         // More than the question: the model.
         for said in ["who is online in Midnight Rooftop", "who's online and invite Kira", "turn on fast walk", "is Kira online", "where am I going tonight"] {

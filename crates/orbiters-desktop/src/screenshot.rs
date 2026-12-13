@@ -1201,9 +1201,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
             library: None,
         },
-        // Batch 1129 D: the avatar worn is known to have no N4N0: Drop greyed beside the copied link; pointed at, why and the way to add it.
+        // Batch 1129 D, 1214: the avatar worn is known to have no N4N0: Play on hand player greyed and Drop hidden; Play pointed at, why and the way to add it.
         Scenario { name: "home-results-drop-no-n4n0", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
-        Scenario { name: "home-results-drop-no-n4n0-hover", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1044.0, 491.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
+        Scenario { name: "home-results-drop-no-n4n0-hover", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1050.0, 473.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
+        Scenario { name: "home-results-play-no-n4n0-tooltip", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1050.0, 355.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
         Scenario {
             name: "home-results-drop",
             page: Page::Home,
@@ -3360,6 +3361,27 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_studio::append(&mut scenarios);
     // Batch 1214, review UP-13: Settings' Updates row after an incomplete look, and after a complete one.
     b1214_updates::append(&mut scenarios);
+    // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
+    if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
+        for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
+            let mut snapshot = base.clone();
+            snapshot.n4n0.synced_bits = Some(bits);
+            scenarios.push(Scenario {
+                name,
+                page: Page::Settings,
+                snapshot,
+                frames: 90,
+                splash: false,
+                open_detail: false,
+                toasts: vec![],
+                pointer: None,
+                scroll: 0.0,
+                world: None,
+                home: None,
+                library: None,
+            });
+        }
+    }
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3605,6 +3627,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1211: the Translation card's Follow mouse turns switch.
             if sc.name == "settings-follow-mouse" {
                 app.open_settings("translate.mouse", t);
+            }
+            // Batch 1214: Settings' N4N0 card, its synced parameter bits line under Show N4N0.
+            if sc.name.starts_with("n4n0-synced-bits") {
+                app.open_settings("n4n0.show-bot", t);
             }
             // Batch 1211: Settings' "Pose across avatars" card.
             if sc.name == "settings-pose-carry" {

@@ -22,7 +22,7 @@ pub const TOP: f32 = 60.0;
 const ROW: f32 = 116.0;
 const ROW_GAP: f32 = 12.0;
 const PICTURE: f32 = 184.0;
-const ACTION_W: f32 = 184.0;
+const ACTION_W: f32 = super::RESULT_ACTION_W;
 /// The page's own way back, at its top left.
 const BACK: Rect = Rect { min: Pos2 { x: 24.0, y: 8.0 }, max: Pos2 { x: 224.0, y: 52.0 } };
 /// History's button on YouTube's results, before the search's field; on YouTube's search, the place N4N0's menu keeps for its
@@ -121,10 +121,13 @@ pub fn items(facts: &Facts) -> Vec<Item> {
             continue;
         }
         out.push(Item { action: Action::HistoryCopy(row.index), rect, look: Look::HistoryRow(row.index) });
-        let x = rect.right() - ACTION_W;
-        let middle = rect.center().y;
-        out.push(Item { action: Action::HistoryCopy(row.index), rect: r(x, middle - 43.0, ACTION_W, 40.0), look: Look::HistoryCopy(row.index) });
-        out.push(Item { action: Action::HistoryDrop(row.index), rect: r(x, middle + 3.0, ACTION_W, 40.0), look: Look::HistoryDrop(row.index) });
+        // YouTube's results' toolbar (batch 1214): Copy link, Play on hand player (YouTube's videos), Drop in world (none on an avatar
+        // known without N4N0).
+        let play = row.youtube && video_history::youtube_id(&row.url).is_some();
+        let [copy, play, drop] = toolbar(rect, play, facts.drop_why != DropWhy::NoN4n0);
+        out.extend(copy.map(|rect| Item { action: Action::HistoryCopy(row.index), rect, look: Look::HistoryCopy(row.index) }));
+        out.extend(play.map(|rect| Item { action: Action::HistoryPlay(row.index), rect, look: Look::HistoryPlay(row.index) }));
+        out.extend(drop.map(|rect| Item { action: Action::HistoryDrop(row.index), rect, look: Look::HistoryDrop(row.index) }));
     }
     out.push(Item { action: Action::Back, rect: BACK, look: Look::HistoryBack });
     out
@@ -234,15 +237,9 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 list.text(rect.center(), Align2::CENTER_CENTER, words, font, theme::mix(look::accent(), Color32::WHITE, 0.25));
             }
         }
-        Look::HistoryDrop(_) => {
-            // Greyed where the avatar is known not to drop a card: pointed at, the caption says why (not known yet, as it is).
-            let can = !facts.drop_why.greyed();
-            let radius = look::radius(rect.height() / 2.0);
-            list.tile_filled(rect, radius, if !can { look::tile() } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
-            list.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if can { 46 } else { 20 })), egui::StrokeKind::Middle);
-            let (words, font) = fitted(p, tr("Drop in world"), 16.0, weight::SEMIBOLD, rect.width() - 24.0, 13.5);
-            list.text(rect.center(), Align2::CENTER_CENTER, words, font, if can { look::label() } else { theme::alpha(look::label(), 0.4) });
-        }
+        Look::HistoryPlay(_) => draw_play_action(&list, rect, facts, hovered, pressed),
+        // Greyed where the avatar is known not to drop a card: pointed at, the caption says why (not known yet, as it is).
+        Look::HistoryDrop(_) => draw_round_action(&list, rect, icons::HAND_DEPOSIT, false, !facts.drop_why.greyed(), hovered, pressed, tr("Drop in world")),
         _ => {}
     }
 }
@@ -400,6 +397,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::VideoHistory => (tr(TITLE).into(), tr(OPEN_WHY).into()),
         Action::HistoryCopy(i) => (row(i).map_or(String::new(), |r| r.title.clone()), tr("Press to copy its link, for the world's video player.").into()),
         Action::HistoryDrop(_) if facts.drop_why != DropWhy::Can => (tr("Drop in world").into(), facts.drop_why.says().into()),
+        Action::HistoryPlay(_) => (tr("Play on hand player").into(), facts.player_why.says().into()),
         Action::HistoryDrop(_) => (tr("Drop in world").into(), tr("Puts a card with the link in front of you, for anyone to grab.").into()),
         _ => return None,
     })

@@ -35,7 +35,7 @@ use super::super::elastic::{Dropped, Intake, Raw, Took};
 use super::{Panels, Scrolled};
 use crate::backend::Ctl;
 use crate::ipc::{Client, Endpoint, Role};
-use crate::state::{OrbitNeeds, OrbitPointing, OrbitStatus, Snapshot};
+use crate::state::{OrbitNeeds, OrbitPointing, OrbitStatus, Snapshot, VideoRecState, VideoRecStatus};
 use anyhow::Context as _;
 use capture::{Answer, Ask, CameraAsk, Looker, Measured, Search, Trouble};
 use channel::{Channel, Pointer};
@@ -249,6 +249,11 @@ struct Windows {
 }
 
 impl Windows {
+    fn badge_due(status: &VideoRecStatus, last: Option<(u64, Instant)>, now: Instant) -> bool {
+        status.desktop_badge && matches!(status.state, VideoRecState::Starting | VideoRecState::Recording)
+            && last.is_none_or(|(session, at)| session != status.session || now.duration_since(at) >= Duration::from_millis(350))
+    }
+
     fn hide_all(&mut self) {
         for w in self.list.values_mut() {
             w.hide();
@@ -267,11 +272,17 @@ impl Windows {
         self.order.iter().filter_map(|z| self.list.get(z)).filter(|w| w.shown()).collect()
     }
 
-    fn badge(&mut self, mtm: MainThreadMarker, panels: &mut Panels, snap: &Snapshot, game: &Game, layer: Layer) {
+    fn badge(&mut self, mtm: MainThreadMarker, panels: &mut Panels, snap: &Snapshot, game: &Game, layer: Layer, due: bool) {
         let above = self.order.last().and_then(|zone| self.list.get(zone)).map(PanelWindow::number);
         self.badge.show(mtm, game, &snap.video_rec, layer, above);
-        if panels.video_last_shown.is_none_or(|(session, at)| session != snap.video_rec.session || at.elapsed() >= Duration::from_millis(350)) {
-            panels.video_badge_visibility(snap, self.badge.visible());
+        if due {
+            let visible = self.badge.visible();
+            if !visible && panels.video_last_shown.is_some_and(|(session, _)| session == snap.video_rec.session) {
+                super::super::vr_log::line(&format!("desk: badge=lost session={} window={} layer={layer:?}", snap.video_rec.session, game.window.id));
+            }
+            panels.video_badge_visibility(snap, visible);
+        } else if !matches!(snap.video_rec.state, VideoRecState::Starting | VideoRecState::Recording) {
+            panels.video_badge_visibility(snap, false);
         }
     }
 
@@ -771,6 +782,10 @@ impl Desk {
         self.windows.prune(&self.panels);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         self.backend.shown(self.settling.turn(snap.n4n0.account_epoch, now), orbiters_n4n0::Surface::Overlay);
+        let badge_due = Windows::badge_due(&snap.video_rec, self.panels.video_last_shown, now);
+        if badge_due {
+            self.front_asked = None;
+        }
         let in_front = self.front(now);
         let front = self.finder.server().is_some_and(|s| in_front == Some(s));
         let holding = self.hold.held();
@@ -784,7 +799,7 @@ impl Desk {
         self.was_front = front;
         let resting = !self.watcher.wants_frames() && self.panels.is_empty() && self.camera.shown().is_none();
         let due = self.asked_window.is_none_or(|t| now.duration_since(t) >= if resting { WINDOW_EVERY } else { WINDOW_EVERY_UP });
-        if due || back || keys.menu.is_some() || keys.unknown {
+        if due || badge_due || back || keys.menu.is_some() || keys.unknown {
             self.asked_window = Some(now);
             self.last = self.finder.find(snap.launcher.desktop_game, self.channel.state().map(|s| (s.window, s.frame)));
         }
@@ -959,7 +974,7 @@ impl Desk {
             self.mouse = false;
             self.follow_wheel(&game, seen, &keys, front, pointer, &moves, None, now);
             self.windows.hide_all();
-            self.windows.badge(self.mtm, &mut self.panels, &snap, &game, layer);
+            self.windows.badge(self.mtm, &mut self.panels, &snap, &game, layer, badge_due);
             self.say(now);
             // What a 3D picture is doing, with no menu up to say it. (Its camera records its own stream, not this window.)
             let words = if front && snap.launcher.camera { self.panels.away_words(&snap) } else { None };
@@ -1032,7 +1047,7 @@ impl Desk {
             self.panels.release();
         }
         self.windows.show(self.mtm, &mut self.panels, &snap, &game, layer, now);
-        self.windows.badge(self.mtm, &mut self.panels, &snap, &game, layer);
+        self.windows.badge(self.mtm, &mut self.panels, &snap, &game, layer, badge_due);
         self.say(now);
         if !self.source.button() {
             self.windows.catch_at((active && pushed.is_none()).then_some(at));

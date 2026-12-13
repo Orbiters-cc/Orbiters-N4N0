@@ -112,7 +112,17 @@ pub struct Session {
     reopened: u8,
     last_position: f64,
     repaint: Arc<dyn Fn() + Send + Sync>,
+    /// The sharper stream (up to [`MAX_HEIGHT`]), asked for once the quick one plays.
+    better: Arc<Mutex<Option<Result<Resolved, ResolveError>>>>,
+    better_asked: bool,
+    /// The sharper stream opened paused a little ahead of the playing one, and where: it takes over when the playing one
+    /// gets there ([`Session::poll`]).
+    upgrade: Option<(StreamPlayer, Resolved, f64)>,
 }
+
+/// How far ahead of the playing stream the sharper one waits, paused, to take over (it opens and finds its place in
+/// 0.5-1.5 s).
+const UPGRADE_LEAD_S: f64 = 2.5;
 
 impl Session {
     /// Starts finding `video_id`'s stream; it plays as soon as it is found, at `start_at` seconds.
@@ -132,6 +142,9 @@ impl Session {
             reopened: 0,
             last_position: start_at.max(0.0),
             repaint,
+            better: Arc::new(Mutex::new(None)),
+            better_asked: false,
+            upgrade: None,
         };
         session.find(false);
         session
@@ -141,7 +154,8 @@ impl Session {
         *self.resolved.locked() = None;
         let (slot, repaint, id) = (self.resolved.clone(), self.repaint.clone(), self.video_id.clone());
         let _ = std::thread::Builder::new().name("hand-player-find".into()).spawn(move || {
-            let result = resolve::resolve(&id, MAX_HEIGHT, fresh);
+            // The quick client first: playing in about 5 s, at 360p; the sharper stream follows (`upgrade`).
+            let result = resolve::resolve(&id, MAX_HEIGHT, fresh, resolve::Speed::Quick);
             *slot.locked() = Some(result);
             repaint();
         });
@@ -162,6 +176,7 @@ impl Session {
             return;
         }
         let state = self.stream.as_ref().map(StreamPlayer::state).unwrap_or_default();
+        self.upgrade(&state);
         if state.ready && !state.seeking {
             self.last_position = state.position_s;
         }
@@ -171,12 +186,90 @@ impl Session {
             if e == StreamError::Network && self.reopened < 2 {
                 self.reopened += 1;
                 self.stream = None;
+                self.upgrade = None;
+                self.better_asked = false;
                 self.start_at = self.last_position;
                 eprintln!("[hand player] {}: the stream stopped, opened again at {:.1} s", self.video_id, self.start_at); // i18n: not shown (log)
                 self.find(true);
             } else {
                 self.failure = Some(Failure::Stream(e));
             }
+        }
+    }
+
+    /// Moves to the sharper stream without a break: asked for once the quick one plays, opened paused a little ahead, then
+    /// played the moment the quick one reaches that place (at once while paused).
+    fn upgrade(&mut self, state: &StreamState) {
+        let Some(found) = self.found.as_ref() else { return };
+        if found.live || !state.ready || state.frames == 0 || found.height >= MAX_HEIGHT {
+            return;
+        }
+        if !self.better_asked {
+            self.better_asked = true;
+            let (slot, id) = (self.better.clone(), self.video_id.clone());
+            let _ = std::thread::Builder::new().name("hand-player-sharper".into()).spawn(move || {
+                *slot.locked() = Some(resolve::resolve(&id, MAX_HEIGHT, false, resolve::Speed::Full));
+            });
+            return;
+        }
+        let duration = state.duration_s.max(found.duration_s.unwrap_or(0.0));
+        if self.upgrade.is_none() {
+            let Some(Ok(better)) = self.better.locked().take() else { return };
+            let at = if self.paused { state.position_s } else { state.position_s + UPGRADE_LEAD_S };
+            if better.height <= found.height || better.live || (duration > 0.0 && at > duration - 5.0) {
+                return;
+            }
+            let options = StreamOptions {
+                autoplay: false,
+                start_at_s: at,
+                volume: 0.0,
+                max_width: MAX_HEIGHT * 16 / 9,
+                max_height: MAX_HEIGHT,
+                audio_endpoint: None,
+                announced_size: (better.width > 0 && better.height > 0).then_some((better.width, better.height)),
+            };
+            match StreamPlayer::open(better.url.clone(), options, self.repaint.clone()) {
+                Ok(player) => self.upgrade = Some((player, better, at)),
+                Err(e) => eprintln!("[hand player] {}: the sharper stream did not open: {e}", self.video_id), // i18n: not shown (log)
+            }
+            return;
+        }
+        let Some((next, _, target)) = self.upgrade.as_mut() else { return };
+        let ready = next.state();
+        if ready.error.is_some() {
+            eprintln!("[hand player] {}: the sharper stream failed: {:?}", self.video_id, ready.error); // i18n: not shown (log)
+            self.upgrade = None;
+            return;
+        }
+        if !ready.ready || ready.seeking {
+            return;
+        }
+        let now = state.position_s;
+        let take = if self.paused {
+            if (ready.position_s - now).abs() > 0.05 {
+                next.send(StreamCommand::Seek { to_s: now, exact: true });
+                *target = now;
+                return;
+            }
+            true
+        } else if now + 0.02 >= *target && now < *target + 0.5 {
+            next.send(StreamCommand::Play);
+            true
+        } else {
+            if now >= *target + 0.5 || now < *target - UPGRADE_LEAD_S - 1.0 {
+                // Moved (a seek) or passed it: wait again, ahead of where it is now.
+                *target = now + UPGRADE_LEAD_S;
+                next.send(StreamCommand::Seek { to_s: *target, exact: true });
+            }
+            false
+        };
+        if take {
+            let (next, better, _) = self.upgrade.take().expect("checked above");
+            next.send(StreamCommand::Volume(self.volume));
+            next.send(StreamCommand::Muted(self.muted));
+            eprintln!("[hand player] {}: moved to format {} {}x{} at {:.2} s", self.video_id, better.format_id, better.width, better.height, now); // i18n: not shown (log)
+            self.stream = Some(next);
+            self.found = Some(better);
         }
     }
 

@@ -67,8 +67,17 @@ pub fn is_video_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// How a stream is asked for. `Quick`: YouTube's VR app's client, which needs no JavaScript challenge solved (about 4 s
+/// instead of 15-25 s with QuickJS, measured in batch 1214) but offers only its 360p stream with sound; `Full`: the web
+/// clients, up to 720p (what the player moves to once found).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Speed {
+    Quick,
+    Full,
+}
+
 /// The arguments given to yt-dlp for `video_id`, at most `max_height` lines tall.
-pub fn arguments(video_id: &str, quickjs: &Path, max_height: u32) -> Vec<String> {
+pub fn arguments(video_id: &str, quickjs: &Path, max_height: u32, speed: Speed) -> Vec<String> {
     vec![
         "--ignore-config".into(),
         "--no-warnings".into(),
@@ -80,7 +89,10 @@ pub fn arguments(video_id: &str, quickjs: &Path, max_height: u32) -> Vec<String>
         "--js-runtimes".into(),
         format!("quickjs:{}", quickjs.display()),
         "--extractor-args".into(),
-        "youtube:player_client=default,web_embedded".into(),
+        match speed {
+            Speed::Quick => "youtube:player_client=android_vr".into(),
+            Speed::Full => "youtube:player_client=default,web_embedded".into(),
+        },
         "-f".into(),
         format!("(mp4/best)[height<=?{max_height}][height>=?64][width>=?64][vcodec!^=av01][vcodec!~='(vp9|vp09)']"),
         "--print".into(),
@@ -152,7 +164,7 @@ enum Entry {
 }
 
 struct Cache {
-    entries: Mutex<HashMap<(String, u32), Entry>>,
+    entries: Mutex<HashMap<(String, u32, Speed), Entry>>,
     changed: Condvar,
 }
 
@@ -175,11 +187,11 @@ fn still_good(result: &Result<Resolved, ResolveError>, at: Instant) -> bool {
 
 /// The stream of `video_id`, at most `max_height` lines tall. Blocking (seconds): call it from a worker. `fresh` asks
 /// again even when an answer is kept (an address that stopped working).
-pub fn resolve(video_id: &str, max_height: u32, fresh: bool) -> Result<Resolved, ResolveError> {
+pub fn resolve(video_id: &str, max_height: u32, fresh: bool, speed: Speed) -> Result<Resolved, ResolveError> {
     if !is_video_id(video_id) {
         return Err(ResolveError::NotAVideo);
     }
-    let key = (video_id.to_string(), max_height);
+    let key = (video_id.to_string(), max_height, speed);
     let cache = cache();
     {
         let mut entries = cache.entries.locked();
@@ -192,7 +204,7 @@ pub fn resolve(video_id: &str, max_height: u32, fresh: bool) -> Result<Resolved,
         }
         entries.insert(key.clone(), Entry::Running);
     }
-    let result = run(video_id, max_height);
+    let result = run(video_id, max_height, speed);
     if let Err(e) = &result {
         eprintln!("[hand player] {video_id}: no stream ({e:?})"); // i18n: not shown (log)
     }
@@ -201,12 +213,12 @@ pub fn resolve(video_id: &str, max_height: u32, fresh: bool) -> Result<Resolved,
     result
 }
 
-fn run(video_id: &str, max_height: u32) -> Result<Resolved, ResolveError> {
+fn run(video_id: &str, max_height: u32, speed: Speed) -> Result<Resolved, ResolveError> {
     let stop = std::sync::atomic::AtomicBool::new(false);
     let tools = super::tools::ensure(&stop).map_err(ResolveError::Tools)?;
     let mut command = Command::new(&tools.yt_dlp);
     command
-        .args(arguments(video_id, &tools.quickjs, max_height))
+        .args(arguments(video_id, &tools.quickjs, max_height, speed))
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
         .stdin(Stdio::null())
@@ -264,12 +276,13 @@ mod tests {
         assert!(!is_video_id("aqz-KE-bpK"));
         assert!(!is_video_id("aqz KE-bpKQ"));
         assert!(!is_video_id("--exec=calc"));
-        assert_eq!(resolve("not a video", 720, false), Err(ResolveError::NotAVideo));
+        assert_eq!(resolve("not a video", 720, false, Speed::Quick), Err(ResolveError::NotAVideo));
     }
 
     #[test]
     fn the_arguments_ask_what_vrchat_s_players_ask_plus_the_challenge_runtime() {
-        let args = arguments("aqz-KE-bpKQ", Path::new("C:/tools/qjs.exe"), 720);
+        assert!(arguments("aqz-KE-bpKQ", Path::new("C:/tools/qjs.exe"), 720, Speed::Quick).join(" ").contains("youtube:player_client=android_vr"));
+        let args = arguments("aqz-KE-bpKQ", Path::new("C:/tools/qjs.exe"), 720, Speed::Full);
         let joined = args.join(" ");
         assert!(joined.contains("(mp4/best)[height<=?720][height>=?64][width>=?64]"));
         assert!(joined.contains("[vcodec!^=av01]"));

@@ -538,6 +538,8 @@ struct Recents {
     /// the disk, which is its own; its place's name is not (the visit history learns it later, VRChat renames a world), and a set matched by it emptied when the list was read again.
     set_members: Vec<PathBuf>,
     seen: Option<(u64, u64)>,
+    /// The folders the list is of (the sessions', the pictures', the videos').
+    listed_for: Option<(PathBuf, Vec<PathBuf>, Option<PathBuf>)>,
     /// When it was last listed, and how long that listing took: a first scan of the pictures says it found more all the time.
     listed: Option<Instant>,
     took: Duration,
@@ -771,8 +773,24 @@ fn list_pictures(sessions: &std::path::Path, folders: &[PathBuf]) -> Vec<LoadedR
 }
 
 impl Recents {
+    /// The folders listed changed: a listing on its way is of the old ones (its answer is dropped), and the list is read again.
+    fn folders_changed(&mut self) {
+        self.rx = None;
+        self.took_rx = None;
+        self.seen = None;
+        self.listed = None;
+    }
+
     /// Takes a new list when one is ready, and asks for one when `version` says there is news. Says whether it changed.
     fn follow(&mut self, version: (u64, u64), sessions: PathBuf, folders: Vec<PathBuf>, videos: Option<PathBuf>) -> bool {
+        // Other folders than those listed (Astra 1214 SOC-07): listed again at once, never the old ones' list kept.
+        let these = (sessions.clone(), folders.clone(), videos.clone());
+        if self.listed_for.as_ref() != Some(&these) {
+            if self.listed_for.is_some() {
+                self.folders_changed();
+            }
+            self.listed_for = Some(these);
+        }
         let mut changed = false;
         if let Some(rx) = &self.rx {
             let fresh = rx.try_recv().ok();
@@ -3512,6 +3530,11 @@ impl Panels {
         let videos = orbiters_core::here::HERE.video_recording.then(|| snap.settings.video.dir.clone());
         let watch_key = (snap.settings.picture_folders.clone(), videos.clone());
         if in_gallery && self.recents.lister.is_none() && self.media_watched.as_ref() != Some(&watch_key) {
+            // Other folders: what was listed of the old ones (or is being listed) goes, and the new ones are walked and listed
+            // now, not at an unrelated change (Astra 1214 SOC-07).
+            if self.media_watched.is_some() {
+                crate::worlds::rescan_pictures_started(&snap.settings.picture_folders);
+            }
             self.media_watched = Some(watch_key);
             let mut watched = orbiters_core::visited::screenshot_dirs_with(&snap.settings.picture_folders);
             watched.extend(videos.clone());
@@ -4168,9 +4191,11 @@ impl Panels {
     /// Every part painted again, in a look that changed. Those kept from menus that closed are of the look before: they go, and are made anew when asked for.
     /// The sheets painted again, and nothing else: their ground changed under them (a frame of the background's opening, Best look). What the sheet
     /// painted keeps its text and its pictures; the frame's new picture repaints the tiles that read it ([`orbiters_ui::software::Software::set_textures`]).
+    ///
+    /// The page asked of the worker stays the one wanted: the sheet's opening (its epoch) is the same, and a picture the worker finishes over the frame
+    /// before is shown while the next is painted. A new epoch at each frame (60 a second) threw away every page the worker finished during an opening,
+    /// and in a headset whose pages the worker paints a page opened then showed nothing new until the opening was over (review of nightly.64, R3).
     fn paint_sheets_again(&mut self) {
-        self.stage.epoch = self.stage.epoch.wrapping_add(1);
-        self.stage.painter.cancel_page(self.stage.epoch);
         self.stage.sheet_picture = None;
         self.stage.retired.append(&mut self.stage.cache);
         if self.stage.retired.len() > 16 { self.stage.retired.drain(..self.stage.retired.len() - 16); }
@@ -9524,5 +9549,37 @@ mod b1213_media_tests {
         assert_eq!(recents.loaded[0].kind(), RecentKind::Video);
         assert!(recents.arrange(GalleryFilter::Captures, Default::default(), None) || recents.shown.is_empty());
         assert!(recents.shown.is_empty(), "videos are not 3D pictures");
+    }
+
+    /// Astra 1214 SOC-07: another picture folder chosen, nothing in either changed: the list is read again for the new folders
+    /// at once (the version alone did not change), and a listing of the old ones still on its way is not taken.
+    #[test]
+    fn other_folders_are_listed_at_once_and_the_old_listing_is_dropped() {
+        fn by_folder(_: &std::path::Path, folders: &[PathBuf]) -> Vec<LoadedRecent> {
+            let name = folders.first().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+            if name == "slow" {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            vec![video(&format!("{name}.mp4"), &name, 1)]
+        }
+        let mut recents = Recents { lister: Some(by_folder), ..Default::default() };
+        let keys = |r: &Recents| r.loaded.iter().map(|l| l.key.clone()).collect::<Vec<_>>();
+        let until = |recents: &mut Recents, folder: &str| {
+            let began = Instant::now();
+            while !recents.follow((0, 0), PathBuf::new(), vec![PathBuf::from(folder)], None) {
+                assert!(began.elapsed() < Duration::from_secs(5), "{folder} was not listed");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut recents, "first");
+        assert_eq!(keys(&recents), [PathBuf::from("first.mp4")]);
+        until(&mut recents, "second");
+        assert_eq!(keys(&recents), [PathBuf::from("second.mp4")], "the new folder's, with the same version");
+        // A slow listing of a folder left at once for another: only the last one's list is taken.
+        recents.follow((0, 0), PathBuf::new(), vec![PathBuf::from("slow")], None);
+        until(&mut recents, "third");
+        std::thread::sleep(Duration::from_millis(500));
+        recents.follow((0, 0), PathBuf::new(), vec![PathBuf::from("third")], None);
+        assert_eq!(keys(&recents), [PathBuf::from("third.mp4")]);
     }
 }

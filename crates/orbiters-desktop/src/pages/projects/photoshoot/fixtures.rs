@@ -122,7 +122,7 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             session.catalog = Some(catalog);
             session.state = state.clone();
             session.saved_state = state;
-            session.uploading_for = Some(avatar.id.clone());
+            session.upload = Some(super::UploadAsk::shown_for_screenshots());
             session.preview = Some(make_preview_texture(ctx, "ps-fix-save", [28, 48, 52], [62, 198, 152], false, false));
         }
         "projects-thumbshoot-signin" => {
@@ -160,6 +160,19 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             if name == "projects-thumbshoot-nudge" {
                 session.nudged_at = Some(0.0);
             }
+        }
+        // Batch 1214 (ST01): the ref sheet saved, the thumbnail's turn changed and not saved: the studio stays open, says what was
+        // saved, and keeps Save and Discard for the rest.
+        "projects-thumbshoot-saved-rest-pending" => {
+            session.phase = WorkerPhase::Ready { mode: WorkerMode::Player };
+            session.swatches = make_swatches(ctx, &catalog);
+            session.catalog = Some(catalog);
+            state.ref_sheet_open = true;
+            session.saved_state = state.clone();
+            state.body_pose_index = 4;
+            session.state = state;
+            session.banner = Some((super::Tone::Ok, orbiters_i18n::tr!("Ref sheet saved to {path}", path = "Assets/Orbiters/RefSheet.png"))); // i18n: not shown (sample path)
+            session.preview = Some(make_refsheet_texture(ctx, "ps-fix-saved-rest"));
         }
         // How the studio reaches the avatar, when it cannot show it yet (appended, batch 1211).
         "projects-thumbshoot-no-build" => {

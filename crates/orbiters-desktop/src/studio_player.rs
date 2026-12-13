@@ -287,14 +287,9 @@ fn policy() -> &'static Policy {
                             continue;
                         }
                         if let Some(config) = config() {
-                            let answer = player::prepare(&config, &bundle);
-                            let said = match answer {
-                                Ok(p) if p.ok => Ok(p.assets),
-                                Ok(p) => Err(p.error),
-                                // Not said by the player (it could not be asked): asked again next time.
-                                Err(_) => continue,
-                            };
-                            kept.locked().insert(key, said);
+                            // Kept in `readied` by the readying itself; one the player could not be asked about is asked
+                            // again next time.
+                            let _ = prepare_shared(&bundle, || ask_player(&config, &bundle));
                         }
                     }
                     _ => {}
@@ -369,16 +364,71 @@ pub fn readied(bundle: &Path) -> Option<Result<Vec<String>, String>> {
 /// Readies `bundle` now, on this thread (the studio opening a build not readied before), and keeps what it said. A
 /// readying of it already under way (the pointer rested on the avatar a moment before the click) is waited for.
 pub fn ready_now(config: &PlayerConfig, bundle: &Path) -> Result<Vec<String>, String> {
-    if let Some(said) = readied(bundle) {
-        return said;
+    match prepare_shared(bundle, || ask_player(config, bundle)) {
+        Ok(said) => said,
+        // The readying waited for could not ask the player (a studio held it then): asked again, now.
+        Err(_) => prepare_shared(bundle, || ask_player(config, bundle)).unwrap_or_else(Err),
     }
-    let said = match player::prepare(config, bundle) {
-        Ok(p) if p.ok => Ok(p.assets),
-        Ok(p) => Err(p.error),
-        Err(e) => return Err(e.to_string()),
+}
+
+/// What readying a build ended with: what the player said (its assets, or why it can't open it), or why the player could
+/// not be asked.
+type Readying = Result<Result<Vec<String>, String>, String>;
+
+fn ask_player(config: &PlayerConfig, bundle: &Path) -> Readying {
+    match player::prepare(config, bundle) {
+        Ok(p) if p.ok => Ok(Ok(p.assets)),
+        Ok(p) => Ok(Err(p.error)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// One readying of a build under way, which others asking for the same build wait for.
+#[derive(Default)]
+struct Flight {
+    done: Mutex<Option<Readying>>,
+    ended: std::sync::Condvar,
+}
+
+/// Readies `bundle` with `ask` once (ST09): what was said before is used; a readying of the same build under way (the
+/// pointer rested on it, or the page showed it, a moment before the click) is waited for and shared instead of repeated.
+/// What the player said is kept in `readied`.
+fn prepare_shared(bundle: &Path, ask: impl FnOnce() -> Readying) -> Readying {
+    static FLIGHTS: Mutex<Option<std::collections::HashMap<BundleKey, Arc<Flight>>>> = Mutex::new(None);
+    let key = bundle_key(bundle);
+    if let Some(said) = readied(bundle) {
+        return Ok(said);
+    }
+    let (flight, mine) = {
+        let mut flights = FLIGHTS.locked();
+        let flights = flights.get_or_insert_with(Default::default);
+        match flights.get(&key) {
+            Some(f) => (Arc::clone(f), false),
+            None => {
+                let f = Arc::new(Flight::default());
+                flights.insert(key.clone(), Arc::clone(&f));
+                (f, true)
+            }
+        }
     };
-    policy().readied.locked().insert(bundle_key(bundle), said.clone());
-    said
+    if !mine {
+        let mut done = flight.done.locked();
+        let asked = Instant::now();
+        while done.is_none() && asked.elapsed() < Duration::from_secs(150) {
+            done = flight.ended.wait_timeout(done, Duration::from_millis(250)).map(|(d, _)| d).unwrap_or_else(|e| e.into_inner().0);
+        }
+        return done.clone().unwrap_or_else(|| Err("the build's readying did not end".into())); // i18n: not shown (internal)
+    }
+    let outcome = ask();
+    if let Ok(said) = &outcome {
+        policy().readied.locked().insert(key.clone(), said.clone());
+    }
+    *flight.done.locked() = Some(outcome.clone());
+    flight.ended.notify_all();
+    if let Some(flights) = FLIGHTS.locked().as_mut() {
+        flights.remove(&key);
+    }
+    outcome
 }
 
 /// The first build found of each avatar the page showed (looked for off the interface's thread, again after a minute).
@@ -452,6 +502,36 @@ mod tests {
         let d = std::env::temp_dir().join(format!("orbiters-studio-player-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&d).unwrap();
         Dir(d)
+    }
+
+    /// ST09: the click's readying of a build the pointer's rest is already readying waits for that one and takes what it
+    /// said, instead of readying the build a second time behind it.
+    #[test]
+    fn a_readying_under_way_is_shared_not_repeated() {
+        let dir = tempdir();
+        let bundle = dir.path().join("a.vrca");
+        std::fs::write(&bundle, b"UnityFS").unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let background = std::thread::spawn({
+            let (bundle, asked) = (bundle.clone(), Arc::clone(&asked));
+            move || {
+                prepare_shared(&bundle, || {
+                    asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(400));
+                    Ok(Ok(vec!["prefab-id-v1_avtr_a".into()]))
+                })
+            }
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let clicked = prepare_shared(&bundle, || {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Ok(vec!["again".into()]))
+        });
+        assert_eq!(clicked, Ok(Ok(vec!["prefab-id-v1_avtr_a".to_string()])));
+        assert_eq!(background.join().unwrap(), clicked);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "the build was readied twice");
+        // Said once: the next ask is answered from what was kept.
+        assert_eq!(prepare_shared(&bundle, || unreachable!()), clicked);
     }
 
     fn zip_with(files: &[(&str, &[u8])]) -> Vec<u8> {

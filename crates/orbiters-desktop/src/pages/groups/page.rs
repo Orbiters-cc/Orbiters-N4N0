@@ -10,6 +10,7 @@ use crate::pages::Cx;
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Ui};
 use orbiters_core::groups::{self as g, Action, Actor, ArtSlot, Authority, Catalogue, FileTag, GroupCard, InventoryFile, Member, Missing, Post, PostDraft, Role, RoleChange, RoleDraft, RoleEdit, Visibility};
 use orbiters_core::vrchat_api::GROUP_PAGE as PAGE;
+use orbiters_core::vrchat_api::GroupFailure;
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -276,6 +277,23 @@ impl Open {
     pub(super) fn kept(&self) -> bool {
         self.kept
     }
+    /// What was kept from a read before goes: the page, its members and posts.
+    fn forget_kept(&mut self) {
+        self.page = None;
+        self.kept = false;
+        self.members = MemberList::default();
+        self.posts = PostList::default();
+        self.events = Default::default();
+    }
+    /// Why the page shown is from a read before: its read again failed (Astra 1214 SOC-05), with when it is tried again.
+    pub(crate) fn stale_text(&self) -> Option<String> {
+        let f = self.failed.filter(|_| self.page.is_some())?;
+        let mut line = format!("{} {}", tr("Showing what was last read."), failure_text(f));
+        if let Some(due) = self.retry_due() {
+            line = format!("{line} {}", orbiters_i18n::tr!("Trying again in {seconds} s.", seconds = due.ceil().max(1.0) as u64));
+        }
+        Some(line)
+    }
     pub(super) fn group_name(&self) -> String {
         self.page.as_ref().map_or_else(|| self.card.name.clone(), |p| p.group.name.clone())
     }
@@ -336,6 +354,11 @@ impl Open {
             (Kind::Open(id), Reply::Failed(f)) if id == self.id => {
                 self.failed = Some(f);
                 self.failed_at = Some(std::time::Instant::now());
+                // The account lost this group (its role, or the group itself): what was kept of it is not shown any more,
+                // its failure is (Astra 1214 SOC-05).
+                if self.kept && matches!(f, Failure::Api(GroupFailure::Forbidden | GroupFailure::NotFound)) {
+                    self.forget_kept();
+                }
             }
             (Kind::Members { group, query, offset }, reply) if group == self.id && query == self.members.asked && offset == self.members.offset => {
                 self.members.loading = false;
@@ -732,6 +755,12 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     }
                 }
                 return;
+            }
+            if let Some(line) = open.stale_text() {
+                note(ui, &line, theme::WARN);
+                if open.retry_due().is_some() {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                }
             }
             picker(ui, cx, state, &scope, &mut acts);
             match tab {

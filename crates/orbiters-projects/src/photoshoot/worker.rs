@@ -135,6 +135,15 @@ impl PhotoshootWorker {
         Self { cmd_tx, update_rx, closed, handle: Some(handle) }
     }
 
+    /// A worker with nothing behind it, for the window's own tests: what the window sends comes out of the receiver, and
+    /// what the test sends in arrives as from a studio. Starts no process and opens no connection.
+    #[doc(hidden)]
+    pub fn loopback() -> (Self, Receiver<WorkerCommand>, Sender<WorkerUpdate>) {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (update_tx, update_rx) = mpsc::channel();
+        (Self { cmd_tx, update_rx, closed: Arc::new(AtomicBool::new(false)), handle: None }, cmd_rx, update_tx)
+    }
+
     /// Connects directly to an already-known loopback endpoint (used by integration tests and harnesses).
     pub fn connect_endpoint(
         endpoint: EndpointInfo,
@@ -284,6 +293,17 @@ impl Drop for TempFiles {
     }
 }
 
+/// What starting the worker on `probe` does. Unity is started hidden only when the person asked for it
+/// (`background_unity`, the studio's "Open Unity in the background" press): an editor that closed between the choice and
+/// the start is said, never replaced by a hidden one (ST07). `None`: the start ends here (the machine says why).
+fn start_action(machine: &mut WorkerMachine, target: &AvatarTarget, probe: ProjectProbe) -> Option<WorkerAction> {
+    if !target.background_unity && probe.open_editor_pid.is_none() && !probe.lock_held && matches!(probe.package, super::lifecycle::PackageStatus::Ready { .. }) {
+        let _ = machine.step(WorkerEvent::Start(ProjectProbe { missing_unity_reason: Some(tr("Unity closed before the studio could use it. Open the project in Unity, then try again.").into()), ..probe }));
+        return None;
+    }
+    Some(machine.step(WorkerEvent::Start(probe)))
+}
+
 fn run_worker(
     target: AvatarTarget,
     cmd_rx: Receiver<WorkerCommand>,
@@ -311,13 +331,10 @@ fn run_worker(
         (probe, editor_program) = probe_project(&target);
     }
     let first_import = !target.project.join("Library").is_dir();
-    // Unity is started hidden only when the person asked for it.
-    if !target.background_unity && probe.open_editor_pid.is_none() && !probe.lock_held && matches!(probe.package, super::lifecycle::PackageStatus::Ready { .. }) {
-        let _ = machine.step(WorkerEvent::Start(ProjectProbe { missing_unity_reason: Some(tr("Unity closed before the studio could use it. Open the project in Unity, then try again.").into()), ..probe }));
+    let Some(action) = start_action(&mut machine, &target, probe) else {
         emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
         return;
-    }
-    let action = machine.step(WorkerEvent::Start(probe));
+    };
     emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
 
     let mut temp = TempFiles { endpoint: None, attach: None, log: None, keep_log: false };
@@ -1029,38 +1046,103 @@ impl StagePlaces {
         path.is_absolute() && !has_parent_steps(&path) && (path.starts_with(&self.cache) || chosen.iter().any(|c| plain(c) == path))
     }
 
-    /// Copies, then removes; stops at the first file that may not go where it is said to, and says which.
+    /// The studio's files as one set (ST03): every copy and removal is checked first; the new files are written beside
+    /// their places under names Unity does not import; then the files they replace and the files to remove are moved
+    /// aside (an asset before its `.meta`, so a `.meta` never goes while its asset stays); the new files go in place;
+    /// and only then is what was moved aside deleted. Anything that fails puts back every file as it was and says which.
     pub(crate) fn apply(&self, staged: &StagedFiles, chosen: &[PathBuf]) -> Result<(), String> {
         for copy in &staged.copy {
             let (from, to) = (Path::new(&copy.from), Path::new(&copy.to));
             if !self.allowed_from(from, chosen) || !self.allowed_to(to) || !from.is_file() {
                 return Err(tr!("The studio left a file N4N0 does not put in place: {path}", path = copy.to));
             }
+        }
+        for remove in &staged.remove {
+            if !self.allowed_to(Path::new(remove)) {
+                return Err(tr!("The studio asked to remove a file N4N0 does not touch: {path}", path = remove));
+            }
+        }
+        let mut set = FileSet::default();
+        for copy in &staged.copy {
+            let (from, to) = (Path::new(&copy.from), Path::new(&copy.to));
+            let part = aside(to, "part");
             let written = (|| -> std::io::Result<()> {
                 if let Some(parent) = to.parent() {
                     crate::disk::create_dir_all(parent)?;
                 }
-                let part = to.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
-                crate::disk::copy(from, &part)?;
-                crate::disk::replace(&part, to).inspect_err(|_| {
-                    let _ = crate::disk::remove_file(&part);
-                })
+                set.parts.push(part.clone());
+                crate::disk::copy(from, &part).map(|_| ())
             })();
             if let Err(e) = written {
+                set.undo();
                 return Err(tr!("Could not save {path}: {why}", path = copy.to, why = e));
             }
         }
+        // What the new files replace, then what is removed, moved aside: each can be put back.
+        let mut targets: Vec<PathBuf> = staged.copy.iter().map(|c| PathBuf::from(&c.to)).collect();
         for remove in &staged.remove {
-            let path = Path::new(remove);
-            if !self.allowed_to(path) {
-                return Err(tr!("The studio asked to remove a file N4N0 does not touch: {path}", path = remove));
-            }
-            if path.is_file() {
-                let _ = crate::disk::remove_file(path);
-                let _ = crate::disk::remove_file(PathBuf::from(format!("{remove}.meta")));
+            let asset = PathBuf::from(remove);
+            if asset.is_file() {
+                targets.push(asset);
+                targets.push(PathBuf::from(format!("{remove}.meta")));
             }
         }
+        for target in targets {
+            if std::fs::symlink_metadata(&target).is_err() || set.moved.iter().any(|(from, _)| *from == target) {
+                continue;
+            }
+            let kept = aside(&target, "keep");
+            if let Err(e) = crate::disk::rename(&target, &kept) {
+                set.undo();
+                return Err(tr!("Could not save {path}: {why}", path = target.display(), why = e));
+            }
+            set.moved.push((target, kept));
+        }
+        for (copy, part) in staged.copy.iter().zip(set.parts.clone()) {
+            let to = PathBuf::from(&copy.to);
+            if let Err(e) = crate::disk::rename(&part, &to) {
+                set.undo();
+                return Err(tr!("Could not save {path}: {why}", path = copy.to, why = e));
+            }
+            set.parts.retain(|p| *p != part);
+            set.placed.push(to);
+        }
+        for (_, kept) in std::mem::take(&mut set.moved) {
+            let _ = crate::disk::remove_file(kept);
+        }
         Ok(())
+    }
+}
+
+/// A sibling of `path` that Unity does not import (a leading dot, a trailing `~`), for a file on its way in (`part`) or
+/// one kept until a set of files is in place (`keep`).
+fn aside(path: &Path, what: &str) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.{}.{what}~", uuid::Uuid::new_v4().simple()))
+}
+
+/// A set of staged files on its way in, which [`FileSet::undo`] puts back as it was.
+#[derive(Default)]
+struct FileSet {
+    /// New files written beside their places.
+    parts: Vec<PathBuf>,
+    /// Files moved aside: where they were, where they are.
+    moved: Vec<(PathBuf, PathBuf)>,
+    /// New files already in place.
+    placed: Vec<PathBuf>,
+}
+
+impl FileSet {
+    fn undo(&mut self) {
+        for placed in self.placed.drain(..) {
+            let _ = crate::disk::remove_file(placed);
+        }
+        for part in self.parts.drain(..) {
+            let _ = crate::disk::remove_file(part);
+        }
+        for (was, kept) in self.moved.drain(..).rev() {
+            let _ = crate::disk::rename(&kept, &was);
+        }
     }
 }
 
@@ -1527,6 +1609,102 @@ mod tests {
         assert!(!outside.exists() && captured[1].local_path.is_none() && captured[1].warning.is_some(), "{:?}", captured[1]);
         drop(sock);
         worker.close_and_wait();
+    }
+
+    /// ST07: nothing the studio does on its own starts Unity. Every probe the opening can meet (an editor open, gone, the
+    /// project locked, the Toolkit missing or old) with no press for Unity in the background spawns no Unity; only that
+    /// press does, and an open editor is attached to, not launched.
+    #[test]
+    fn only_the_persons_press_starts_unity_in_the_background() {
+        use super::super::lifecycle::{PackageStatus, MIN_TOOLKIT_VERSION};
+        let packages = [
+            PackageStatus::Ready { version: MIN_TOOLKIT_VERSION.to_string() },
+            PackageStatus::Missing { required: MIN_TOOLKIT_VERSION },
+            PackageStatus::Outdated { installed: "0.5.0".into(), required: MIN_TOOLKIT_VERSION },
+        ];
+        let target = |background_unity: bool| AvatarTarget { project: PathBuf::from("P"), project_name: "P".into(), blueprint_id: "avtr_a".into(), scene: String::new(), path: String::new(), name: "A".into(), player: None, background_unity };
+        for package in &packages {
+            for editor in [None, Some(4242)] {
+                for lock_held in [false, true] {
+                    let probe = ProjectProbe { package: package.clone(), open_editor_pid: editor, lock_held, missing_unity_reason: None };
+                    let action = start_action(&mut WorkerMachine::default(), &target(false), probe.clone());
+                    assert_ne!(action, Some(WorkerAction::SpawnBatchUnity), "Unity started unasked: {probe:?}");
+                    if editor.is_some() && matches!(package, PackageStatus::Ready { .. }) {
+                        assert_eq!(action, Some(WorkerAction::WriteAttachRequest { editor_pid: 4242 }), "the open editor is used");
+                    }
+                }
+            }
+        }
+        let asked = ProjectProbe { package: packages[0].clone(), open_editor_pid: None, lock_held: false, missing_unity_reason: None };
+        assert_eq!(start_action(&mut WorkerMachine::default(), &target(true), asked), Some(WorkerAction::SpawnBatchUnity));
+    }
+
+    /// Files left in `dir` other than `keep`: the set leaves nothing of its own behind.
+    fn leftovers(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect()
+    }
+
+    /// ST03: a set of staged files where one step fails changes nothing. A second copy that cannot be written leaves the
+    /// first file as it was and no part behind.
+    #[test]
+    fn a_staged_set_that_fails_halfway_leaves_every_file_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, cache, library) = (dir.path().join("P"), dir.path().join("cache"), dir.path().join("lib"));
+        let places = StagePlaces::at(&project, &cache, &library);
+        let thumbs = project.join("Assets/Orbiters/MyAvatar/Thumbnails/A");
+        std::fs::create_dir_all(&thumbs).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let (new1, new2) = (cache.join("1.png"), cache.join("2.png"));
+        std::fs::write(&new1, b"new one").unwrap();
+        std::fs::write(&new2, b"new two").unwrap();
+        let first = thumbs.join("first.png");
+        std::fs::write(&first, b"old one").unwrap();
+        // The second's folder cannot be made: a file has its name.
+        std::fs::write(thumbs.join("blocked"), b"a file").unwrap();
+        let second = thumbs.join("blocked").join("second.png");
+        let copy = |from: &Path, to: &Path| super::super::protocol::StagedCopy { from: from.to_string_lossy().into(), to: to.to_string_lossy().into() };
+        let staged = StagedFiles { copy: vec![copy(&new1, &first), copy(&new2, &second)], remove: vec![] };
+        assert!(places.apply(&staged, &[]).is_err());
+        assert_eq!(std::fs::read(&first).unwrap(), b"old one", "the first file is as it was");
+        assert!(leftovers(&thumbs).is_empty(), "{:?}", leftovers(&thumbs));
+    }
+
+    /// ST03 (Windows: a file held open without delete sharing, as Unity or an image viewer may): the old picture cannot
+    /// go, so its `.meta` stays with it, the new picture does not replace the first, and the studio is told.
+    #[cfg(windows)]
+    #[test]
+    fn a_picture_that_cannot_be_removed_keeps_its_meta_and_the_set_is_undone() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (project, cache, library) = (dir.path().join("P"), dir.path().join("cache"), dir.path().join("lib"));
+        let places = StagePlaces::at(&project, &cache, &library);
+        let thumbs = project.join("Assets/Orbiters/MyAvatar/Thumbnails/A");
+        std::fs::create_dir_all(&thumbs).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let staged_png = cache.join("new.png");
+        std::fs::write(&staged_png, b"new").unwrap();
+        let wanted = thumbs.join("A thumbnail.png");
+        std::fs::write(&wanted, b"previous").unwrap();
+        let old = thumbs.join("photoshoot old.png");
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::write(thumbs.join("photoshoot old.png.meta"), b"guid: 1").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 /* FILE_SHARE_READ only */).open(&old).unwrap();
+        let staged = StagedFiles {
+            copy: vec![super::super::protocol::StagedCopy { from: staged_png.to_string_lossy().into(), to: wanted.to_string_lossy().into() }],
+            remove: vec![old.to_string_lossy().into()],
+        };
+        let said = places.apply(&staged, &[]);
+        drop(held);
+        assert!(said.is_err(), "a removal that failed is said");
+        assert!(old.is_file(), "the old picture is still there");
+        assert_eq!(std::fs::read(thumbs.join("photoshoot old.png.meta")).unwrap(), b"guid: 1", "its .meta stays with it");
+        assert_eq!(std::fs::read(&wanted).unwrap(), b"previous", "nothing of the set went in");
+        assert!(leftovers(&thumbs).is_empty(), "{:?}", leftovers(&thumbs));
+        // Released, the same set goes in whole, the old picture with its .meta.
+        places.apply(&staged, &[]).unwrap();
+        assert_eq!(std::fs::read(&wanted).unwrap(), b"new");
+        assert!(!old.exists() && !thumbs.join("photoshoot old.png.meta").exists());
+        assert!(leftovers(&thumbs).is_empty(), "{:?}", leftovers(&thumbs));
     }
 
     #[test]

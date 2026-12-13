@@ -703,6 +703,9 @@ impl Desk {
         // (scroll events this turn that nothing takes: no game window of VRChat's, until one is found)
         self.drop_why = Dropped::NoGame;
         let snap = self.backend.view();
+        // How the sheets are drawn (Optimized, Best look), each turn: with the game behind another window too, where nothing else follows the settings
+        // and the parts of closed menus are let go of on the keep time of the look chosen now (R5).
+        super::ground::follow_settings(&snap.settings);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         self.backend.shown(self.settling.turn(snap.n4n0.account_epoch, now), orbiters_n4n0::Surface::Overlay);
         let in_front = self.front(now);

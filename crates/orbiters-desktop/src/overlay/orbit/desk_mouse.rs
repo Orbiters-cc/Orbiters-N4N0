@@ -529,6 +529,17 @@ pub(crate) fn bounded_refresh_delay_s(now: f64, shows_at: f64) -> f64 {
     }
 }
 
+/// The longest [`wait_display_refresh`] lets the system hold the menu loop for, in milliseconds: one 60 Hz refresh and a
+/// millisecond of the timer's own slack.
+pub(crate) const REFRESH_WAIT_MAX_MS: u32 = 17;
+
+/// What [`wait_display_refresh`] asks of the system: the timer's due time (100 ns units, negative: relative) and how long
+/// the wait for it may last at most, whatever the compositor said its next refresh is.
+pub(crate) fn refresh_wait_plan(now: f64, shows_at: f64) -> (i64, u32) {
+    let delay = bounded_refresh_delay_s(now, shows_at);
+    (-(delay * 10_000_000.0).round() as i64, REFRESH_WAIT_MAX_MS)
+}
+
 /// Waits up to one display refresh (bounded at 16 ms) using a high-resolution waitable timer so
 /// moving covers redraw smoothly without `DwmFlush` ever blocking unrelated menu work.
 pub(crate) fn wait_display_refresh() {
@@ -542,16 +553,15 @@ pub(crate) fn wait_display_refresh() {
                 .map(|h| OwnedHandle::from_raw_handle(h.0))
         };
     }
-    let delay = bounded_refresh_delay_s(timing::seconds(), timing::shows_at());
+    let (due, most) = refresh_wait_plan(timing::seconds(), timing::shows_at());
     let waited = TIMER.with(|timer| {
         timer.as_ref().is_some_and(|timer| unsafe {
             let handle = HANDLE(timer.as_raw_handle());
-            let due = -(delay * 10_000_000.0).round() as i64;
-            SetWaitableTimer(handle, &due, 0, None, None, false).is_ok() && WaitForSingleObject(handle, 17) != WAIT_FAILED
+            SetWaitableTimer(handle, &due, 0, None, None, false).is_ok() && WaitForSingleObject(handle, most) != WAIT_FAILED
         })
     });
     if !waited {
-        std::thread::sleep(Duration::from_secs_f64(delay));
+        std::thread::sleep(Duration::from_nanos(due.unsigned_abs() * 100));
     }
 }
 
@@ -1030,9 +1040,17 @@ mod tests {
         assert_eq!(bounded_refresh_delay_s(10.0, 25.0), 0.016);
         assert_eq!(bounded_refresh_delay_s(10.0, 9.0), 0.001);
         assert_eq!(bounded_refresh_delay_s(10.0, f64::NAN), 0.008);
-        let began = Instant::now();
+        // What the wait asks of the system, not how long this thread took on a loaded machine (that measured the
+        // scheduler: it failed with ten builds running): the timer is due within one refresh whatever the compositor said
+        // (stalled far ahead, behind, or nonsense), and the wait for it is bounded even if the timer never fires.
+        for shows_at in [10.007, 25.0, 1.0e12, 9.0, f64::NAN, f64::INFINITY] {
+            let (due, most) = refresh_wait_plan(10.0, shows_at);
+            assert!((-160_000..=-10_000).contains(&due), "{shows_at}: due {due}");
+            assert_eq!(most, REFRESH_WAIT_MAX_MS);
+        }
+        assert_eq!(refresh_wait_plan(10.0, 10.007).0, -70_000);
+        // And the real wait returns (its timer set and waited on).
         wait_display_refresh();
-        assert!(began.elapsed() < Duration::from_millis(80), "bounded refresh wait took {:?}", began.elapsed());
     }
 
     #[test]

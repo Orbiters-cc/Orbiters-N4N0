@@ -3442,21 +3442,32 @@ mod tests {
         let mut h = where_signed_in(Vec::new());
         let (permit, wait) = std::sync::mpsc::channel::<()>();
         let wait = Mutex::new(wait);
-        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (counted, rows) = (reads.clone(), vec![visit.clone()]);
+        let (reads, ended) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let (counted, done, rows) = (reads.clone(), ended.clone(), vec![visit.clone()]);
         h.state.launcher_mut().places.previous.stand_in_reader(move || {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             rows.clone()
         });
+        // The reader's thread starts when it gets the processor, and the read ends when it is let: each waited for as it happens,
+        // never for a time a loaded machine may not give (green-main, batch 1214: read at once after the click, it was not begun yet).
+        let reached = |n: &std::sync::atomic::AtomicUsize, what: &str| {
+            let began = std::time::Instant::now();
+            while n.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                assert!(began.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
         click(&mut h, "Previous instances");
+        reached(&reads, "read once the sheet opens");
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1, "read once the sheet opens");
         h.frame(vec![key(Key::Escape)]);
         h.settle();
         assert!(!h.state.launcher_mut().places.previous.is_up());
         // The read ends while the sheet is closed.
         permit.send(()).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
+        reached(&ended, "the read ended");
         click(&mut h, "Previous instances");
         let _ = permit.send(());
         frames_until(&mut h, "the rows after reopening", |h| orbiters_ui::widgets::control(&h.ctx, "Snowy Cabin").is_some());

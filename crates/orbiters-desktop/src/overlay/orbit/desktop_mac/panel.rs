@@ -309,9 +309,11 @@ impl PanelWindow {
 
     pub fn hide(&mut self) {
         if self.shown {
+            self.catch_mouse(false);
+            self.panel.setAlphaValue(0.0);
+            self.at = None;
             self.panel.orderOut(None);
             self.shown = false;
-            self.catch_mouse(false);
         }
     }
 }
@@ -567,7 +569,7 @@ impl VideoBadge {
         if let Some(window) = &mut self.window {
             window.hide();
         }
-        self.layer = None;
+        *self = Self::default();
     }
 
     pub fn owns(&self, number: isize) -> bool {
@@ -744,6 +746,30 @@ mod tests {
                 assert_eq!(PanelWindow::painted_at(px, pixels, pixel), painted, "{at:?}");
                 assert_eq!(VideoBadge::on_stop(pixel, zoom), stop, "{at:?}");
             }
+        }
+    }
+
+    #[test]
+    fn stopping_badge_is_retired_on_finish_or_loss_of_the_game() {
+        let game = Game {
+            window: orbiters_core::mac_windows::MacWindow {
+                id: 5763, owner: 1, x: 0., y: 0., width: 1470., height: 956., layer: 25, on_screen: true, alpha: Some(1.),
+            },
+            scale: 2., title: 0.,
+        };
+        let stopping = VideoRecStatus { session: 20, desktop_badge: true, state: VideoRecState::Stopping, seconds: 264, ..Default::default() };
+        assert!(VideoBadge::rect(&game, &stopping).is_some());
+        for (found, status) in [(Some(game), VideoRecStatus::default()), (None, stopping)] {
+            let mut badge = VideoBadge {
+                rendered: Some((20, VideoRecState::Stopping, 264, false)),
+                layer: Some((Layer::Above(26), None)),
+                scale: 2.,
+                ..Default::default()
+            };
+            assert!(found.and_then(|game| VideoBadge::rect(&game, &status)).is_none());
+            badge.hide();
+            assert!(badge.rendered.is_none() && badge.layer.is_none());
+            assert_eq!(badge.scale, 0.);
         }
     }
 

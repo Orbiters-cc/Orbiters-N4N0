@@ -2146,13 +2146,13 @@ impl Panels {
     fn video_badge_visibility(&mut self, snap: &Snapshot, shown: bool) {
         let status = &snap.video_rec;
         if status.from_vr || !status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            if status.desktop_badge {
+            if status.desktop_badge || status.state == crate::state::VideoRecState::Idle {
                 self.video_last_shown = None;
             }
             return;
         }
         if !shown {
-            if self.video_last_shown.take().is_some() {
+            if self.video_last_shown.take().is_some_and(|(session, _)| session == status.session) {
                 self.backend.video_indicator(status.session, 0);
             }
         } else if self.video_last_shown.is_none_or(|(session, at)| session != status.session || at.elapsed() >= Duration::from_millis(350)) {

@@ -66,7 +66,13 @@ mod platform {
         browser: BrowserLink,
         /// What the browser's address bar showed at the last reading (never shown, logged or sent to the assistant as is).
         candidate: Option<String>,
+        /// When the last command ran: the browser's address bar is not read again for [`QUIET_AFTER_COMMAND`] after it
+        /// (a read can take a browser's UI Automation hundreds of milliseconds, and the next level of a dragged slider would
+        /// wait behind it: batch 1216 [16]).
+        commanded: Option<std::time::Instant>,
     }
+
+    const QUIET_AFTER_COMMAND: std::time::Duration = std::time::Duration::from_secs(3);
 
     /// How long the default speakers found are read before they are looked for again.
     const SPEAKERS_FOR: std::time::Duration = std::time::Duration::from_secs(5);
@@ -78,7 +84,7 @@ mod platform {
         pub fn new() -> Self {
             // SAFETY: this thread's own COM apartment, multithreaded, for the media controls and the speakers.
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            Self { manager: None, apps: AppVolume::new(Sessions::default()), art_for: None, art_tries: 0, speakers: None, browser: BrowserLink::default(), candidate: None }
+            Self { manager: None, apps: AppVolume::new(Sessions::default()), art_for: None, art_tries: 0, speakers: None, browser: BrowserLink::default(), candidate: None, commanded: None }
         }
 
         fn session(&mut self) -> Option<Session> {
@@ -89,6 +95,7 @@ mod platform {
         }
 
         fn run_command(&mut self, command: MediaCommand) -> windows::core::Result<()> {
+            self.commanded = Some(std::time::Instant::now());
             match command {
                 MediaCommand::Volume(percent) => {
                     let speakers = speakers()?;
@@ -157,7 +164,9 @@ mod platform {
             if let Some(m) = media.as_mut() {
                 // A browser's YouTube video by its own address, when its window shows it (else the watcher searches YouTube for it).
                 // Only a candidate: it becomes the link once YouTube shows it public with this title (`Links::fill`).
-                self.candidate = self.browser.video(&m.app, &m.title);
+                if self.commanded.is_none_or(|at| at.elapsed() >= QUIET_AFTER_COMMAND) {
+                    self.candidate = self.browser.video(&m.app, &m.title);
+                }
                 // Read every time: a change in Windows' mixer or in the app shows within a reading.
                 m.sound = match session.SourceAppUserModelId() {
                     Ok(id) => self.apps.read(&id.to_string_lossy()),
@@ -686,6 +695,140 @@ mod platform {
             let changed: Vec<_> = before.iter().filter(|b| !after.contains(b) && after.iter().any(|a| a.0 == b.0 && a.1 == b.1)).collect();
             println!("other sounds before {} after {}; changed: {changed:?}", before.len(), after.len());
             assert!(changed.is_empty(), "another app's sound moved: {changed:?}");
+        }
+
+        /// Batch 1216 [16] ("the sound slider on Now playing didn't work for Chrome or had an insane delay"): the card's
+        /// slider dragged as the window drags it (a command every frame, 60 a second), through the watcher and this
+        /// computer's real mixer, against what Windows' mixer says the playing app's volume is, read on a thread of its
+        /// own every 2 ms. Only a probe page plays (`ORBITERS_PROBE_TITLE`: its title must be what Windows says plays,
+        /// else nothing is set); every sound of the app is put back as it was at the end. Prints the delays
+        /// (`ORBITERS_PROBE_TITLE=... cargo test -p orbiters-desktop the_slider_reaches_the_playing_app -- --ignored --nocapture`).
+        #[test]
+        #[ignore]
+        fn the_slider_reaches_the_playing_app() {
+            use orbiters_n4n0::media::{Links, Watcher};
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::{Arc, Mutex};
+            use std::time::Instant;
+            let title = std::env::var("ORBITERS_PROBE_TITLE").expect("ORBITERS_PROBE_TITLE: the probe page's title");
+            let mut probe = Media::new();
+            let session = probe.session().expect("something tells Windows it plays");
+            let id = session.SourceAppUserModelId().unwrap().to_string_lossy();
+            let shown = playing(&session).map(|m| m.title).unwrap_or_default();
+            assert!(shown.contains(&title), "{shown:?} plays ({id}), not the probe: nothing is set");
+            println!("playing: {id} {shown:?}");
+            // The app's sounds as Windows' mixer has them, read apart from the code measured.
+            fn app_volumes(id: &str) -> (Sessions, Vec<usize>) {
+                let mut mixer = Sessions::default();
+                let sounds = mixer.sounds();
+                let processes = mixer.processes();
+                let pids = app_pids(id, &processes, || Vec::new());
+                let program = orbiters_n4n0::media::app_sound::program_of(id);
+                let mine = sounds.iter().enumerate().filter(|(_, s)| !s.expired && ((s.pid != 0 && pids.contains(&s.pid)) || (s.program.is_some() && s.program == program))).map(|(i, _)| i).collect();
+                (mixer, mine)
+            }
+            let (before_mixer, before) = app_volumes(&id);
+            // SAFETY: reads of sessions' volumes held by `before_mixer`.
+            let kept: Vec<(usize, f32, bool)> = before.iter().map(|i| unsafe { (*i, before_mixer.volumes[*i].GetMasterVolume().unwrap(), before_mixer.volumes[*i].GetMute().unwrap().as_bool()) }).collect();
+            println!("the app's live sounds: {} {:?}", kept.len(), kept);
+            assert!(!kept.is_empty(), "no live sound of {id}");
+            // The reader: Windows' mixer's level of the app (the loudest of its live sounds), its changes timed.
+            let seen: Arc<Mutex<Vec<(Instant, u8)>>> = Arc::default();
+            let stop = Arc::new(AtomicBool::new(false));
+            let reader = {
+                let (seen, stop, id) = (seen.clone(), stop.clone(), id.clone());
+                std::thread::spawn(move || {
+                    // SAFETY: this thread's own apartment.
+                    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                    let (mut mixer, mut mine) = app_volumes(&id);
+                    let mut listed = Instant::now();
+                    while !stop.load(Ordering::Relaxed) {
+                        if listed.elapsed() > Duration::from_millis(300) {
+                            (mixer, mine) = app_volumes(&id);
+                            listed = Instant::now();
+                        }
+                        // SAFETY: reads of sessions' volumes held by `mixer`.
+                        let level = mine.iter().filter_map(|i| unsafe { mixer.volumes[*i].GetMasterVolume().ok() }).fold(0.0f32, f32::max);
+                        let percent = (level * 100.0).round() as u8;
+                        let mut seen = seen.lock().unwrap();
+                        if seen.last().is_none_or(|(_, p)| *p != percent) {
+                            seen.push((Instant::now(), percent));
+                        }
+                        drop(seen);
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                })
+            };
+            let watcher = Watcher::with_links(|| Box::new(Media::new()), Links::new(Arc::new(|_, _| Ok(Vec::new()))));
+            let now_level = || seen.lock().unwrap().last().map(|(_, p)| *p);
+            // The card appears: what it shows against the mixer.
+            let first = watcher.fresh(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(50));
+            println!("card appears: shows {:?}, the mixer has {:?}", first.media.as_ref().map(|m| m.sound), now_level());
+            let mut sent: Vec<(Instant, u8)> = Vec::new();
+            // A drag: 20 → 80 → 20 over two seconds, a command a frame.
+            let began = Instant::now();
+            let mut last = 0;
+            while began.elapsed() < Duration::from_secs(2) {
+                let t = began.elapsed().as_secs_f32();
+                let percent = if t < 1.0 { 20.0 + 60.0 * t } else { 80.0 - 60.0 * (t - 1.0) }.round() as u8;
+                if percent != last {
+                    watcher.command(MediaCommand::AppVolume(percent));
+                    sent.push((Instant::now(), percent));
+                    last = percent;
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            let drag_end = Instant::now();
+            let settle = loop {
+                if now_level() == Some(last) {
+                    break Some(drag_end.elapsed());
+                }
+                if drag_end.elapsed() > Duration::from_secs(60) {
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            // Single steps, held still between them.
+            let mut steps = Vec::new();
+            for percent in [55u8, 35, 65, 45, 50] {
+                std::thread::sleep(Duration::from_millis(400));
+                let at = Instant::now();
+                watcher.command(MediaCommand::AppVolume(percent));
+                while now_level() != Some(percent) && at.elapsed() < Duration::from_secs(30) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                steps.push(at.elapsed().as_millis());
+            }
+            stop.store(true, Ordering::Relaxed);
+            reader.join().unwrap();
+            // While dragging: each level the mixer took, against when the slider was last at it.
+            let seen = seen.lock().unwrap().clone();
+            let mut lags: Vec<u128> = seen
+                .iter()
+                .filter(|(at, _)| *at >= began && *at <= drag_end + Duration::from_secs(60))
+                .filter_map(|(at, p)| sent.iter().rev().find(|(s, q)| q == p && s <= at).map(|(s, _)| (*at - *s).as_millis()))
+                .collect();
+            lags.sort();
+            let pick = |q: f32| lags.get(((lags.len() as f32 - 1.0) * q).round() as usize).copied();
+            println!(
+                "drag: {} commands, the mixer took {} levels; delay median {:?} ms, p95 {:?} ms, max {:?} ms; settled {:?} after the last",
+                sent.len(),
+                lags.len(),
+                pick(0.5),
+                pick(0.95),
+                lags.last(),
+                settle
+            );
+            println!("single steps: {steps:?} ms");
+            // Put back as it was.
+            for (i, level, muted) in kept {
+                // SAFETY: sessions' volumes held by `before_mixer`.
+                unsafe {
+                    let _ = before_mixer.volumes[i].SetMasterVolume(level, std::ptr::null());
+                    let _ = before_mixer.volumes[i].SetMute(muted, std::ptr::null());
+                }
+            }
         }
 
         /// What plays now and which of the mixer's sounds are its, read only: nothing is set

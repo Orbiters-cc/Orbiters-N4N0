@@ -50,8 +50,11 @@ const FETCHERS: usize = 2;
 pub const POINTER_TTL_MS: u64 = 7 * 24 * 3600 * 1000;
 /// What a crash left in the link's blob folder is removed after this long.
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 3600);
-/// "Who was there" kept in memory for this many photos (each photo's own time: review S04).
+/// "Who was there" kept in memory for this many photos (each photo's own time: review S04); past it, the answers the
+/// index keeps go first (it gives them back).
 const PEOPLE_KEPT: usize = 2000;
+/// Photos whose "who was there" is asked of the recorders in one scan, at most (the others: the next scans).
+const PEOPLE_ASKED: usize = 300;
 
 /// What the platform's scan gives: this computer's pictures and captures.
 pub type Scan = Arc<dyn Fn() -> Vec<Found> + Send + Sync>;
@@ -569,31 +572,22 @@ impl Worker {
     /// This computer's pictures into the index (ids from the cache; only new or changed files hashed), and the pointer
     /// when the index moved (or daily).
     fn scan_here(&mut self) {
-        let mut found = (self.scan)();
-        // "Who was there", as this computer recorded it (VRCX's joins) at each photo's own time, at most 300 asked a scan.
-        let mut asked = 0;
-        if self.people.len() > PEOPLE_KEPT {
-            self.people.clear();
-        }
-        for f in &mut found {
-            if !f.people.is_empty() || self.s.stopped() {
-                continue;
-            }
-            let Some(instance) = f.instance.clone() else { continue };
-            let location = format!("{}:{instance}", f.world_id);
-            let key = (location.clone(), f.taken);
-            if !self.people.contains_key(&key) {
-                if asked >= 300 {
-                    continue;
-                }
-                asked += 1;
-                let people = if cfg!(test) { Vec::new() } else { orbiters_core::vrchat_accounts::instance_people(&location, f.taken) };
-                self.people.insert(key.clone(), people);
-            }
-            f.people = self.people.get(&key).cloned().unwrap_or_default();
-        }
-        let scanned = self.hashes.scan(&found);
+        let found = (self.scan)();
+        let mut scanned = self.hashes.scan(&found);
         drop(found);
+        // "Who was there", as this computer recorded it (VRCX's joins) at each photo's own time: each recorder's database
+        // opened once for the whole scan, at its first question (batch 1215).
+        let mut recorders = orbiters_core::vrchat_accounts::RosterReader::new();
+        let mut ask = |location: &str, taken: u64| -> Option<Vec<String>> {
+            if cfg!(test) || !recorders.any() {
+                return None;
+            }
+            Some(recorders.people(location, taken))
+        };
+        let s = self.s.clone();
+        let before = |id: &Id| s.holder.index().get(id);
+        who_was_there(&mut scanned.entries, &mut self.people, &before, &mut ask, &|| s.stopped());
+        drop(recorders);
         if self.s.stopped() {
             return;
         }
@@ -691,6 +685,7 @@ impl Worker {
         }
         self.seen_retry = (!capped && !later.is_empty()).then(|| Instant::now() + Duration::from_secs(1));
         self.seen.extend(later);
+        self.s.thumbs.flush(); // the thumbnails seen this round marked in one write
         if got {
             self.s.view.locked().thumbs_revision += 1;
             self.s.shown(false);
@@ -1159,13 +1154,81 @@ impl Thumbnailer for AppThumbs {
     }
 }
 
+/// Fills in "who was there" for the scan's `entries` that have an instance and no one yet: from `known` (this worker's
+/// answers, by instance and the photo's own time), else from what the index said of the same picture at the same place and
+/// time (`before`), else asked of the recorders (`ask`; `None`: none can be read, nothing kept), at most
+/// [`PEOPLE_ASKED`] a scan. Batch 1215: the answers were all dropped past [`PEOPLE_KEPT`], so with more photos than that
+/// the scans went round from the first again and the last ones were never asked, and answers the index had were lost at
+/// a restart; now `known` keeps only this scan's photos and, past the cap, gives up first what the index keeps.
+fn who_was_there(
+    entries: &mut [(orbiters_pictures::Entry, PathBuf)],
+    known: &mut HashMap<(String, u64), Vec<String>>,
+    before: &dyn Fn(&Id) -> Option<orbiters_pictures::Entry>,
+    ask: &mut dyn FnMut(&str, u64) -> Option<Vec<String>>,
+    stopped: &dyn Fn() -> bool,
+) {
+    let mut asked = 0;
+    let mut readable = true;
+    let mut here: HashSet<(String, u64)> = HashSet::new();
+    for (e, _) in entries.iter_mut() {
+        if stopped() {
+            return;
+        }
+        if !e.people.is_empty() {
+            continue;
+        }
+        let Some(instance) = e.instance.as_ref() else { continue };
+        let key = (format!("{}:{instance}", e.world_id), e.taken);
+        if let Some(people) = known.get(&key) {
+            e.people = people.clone();
+            here.insert(key);
+            continue;
+        }
+        if let Some(had) = before(&e.id).filter(|b| b.world_id == e.world_id && b.instance == e.instance && b.taken == e.taken && !b.people.is_empty()) {
+            e.people = had.people.clone();
+            known.insert(key.clone(), had.people);
+            here.insert(key);
+            continue;
+        }
+        if !readable || asked >= PEOPLE_ASKED {
+            continue;
+        }
+        asked += 1;
+        match ask(&key.0, key.1) {
+            Some(people) => {
+                e.people = people.clone();
+                known.insert(key.clone(), people);
+                here.insert(key);
+            }
+            None => readable = false,
+        }
+    }
+    known.retain(|k, _| here.contains(k));
+    let mut excess = known.len().saturating_sub(PEOPLE_KEPT);
+    if excess > 0 {
+        known.retain(|_, people| {
+            let gone = excess > 0 && !people.is_empty();
+            excess -= usize::from(gone);
+            !gone
+        });
+        known.retain(|_, _| {
+            let gone = excess > 0;
+            excess -= usize::from(gone);
+            !gone
+        });
+    }
+}
+
 /// What the app scans: the pictures and captures Photos & captures lists on this computer (tests give their own).
 #[cfg_attr(test, allow(dead_code))]
 pub fn app_scan() -> Scan {
     Arc::new(|| {
         let settings = orbiters_core::settings::Settings::load();
         let server = if settings.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
-        found_of(crate::controller::shares::local_entries(&settings.sessions_dir, server))
+        // A recording the app or the computer stopped mid-way is still published here as the gallery's listing does
+        // (REC-06), without listing the videos: the synchronization sends none (batch 1215).
+        crate::controller::video_rec::recover_interrupted(&settings.video.dir);
+        found_of(crate::controller::shares::picture_entries(&settings.sessions_dir, server, &settings.picture_folders))
     })
 }
 
@@ -1189,6 +1252,110 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1215: the synchronization's scan lists this computer's pictures and captures as the gallery does, in the same
+    /// order, without listing (and fingerprinting) the videos it would only drop.
+    #[test]
+    fn the_synchronization_s_scan_lists_the_gallery_s_pictures_without_the_videos() {
+        use crate::controller::shares;
+        let dir = std::env::temp_dir().join(format!("orbiters-sync-scan-{}", uuid::Uuid::new_v4().simple()));
+        let (pics, videos, sessions) = (dir.join("pics"), dir.join("videos"), dir.join("sessions"));
+        for d in [&pics, &videos, &sessions] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for n in 1..=3u8 {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, 4, 4);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.write_header().unwrap().write_image_data(&[n; 64]).unwrap();
+            std::fs::write(pics.join(format!("VRChat_2026-12-0{n}_19-00-00.000_1920x1080.png")), bytes).unwrap();
+        }
+        std::fs::write(videos.join("VRChat 2026-12-02 20-00-00.mp4"), vec![0u8; 4096]).unwrap();
+        let server = orbiters_core::account::Server::Production;
+        let folders = std::slice::from_ref(&pics);
+        // The pictures' index is filled by a walk on a thread (the gallery's own): its three are waited for. Only this
+        // test's folder is compared (the index is the process's, other tests' pictures may be in it).
+        let listed = |f: Vec<Found>| f.into_iter().filter(|f| f.path.starts_with(&pics)).map(|f| (f.path, f.taken, f.world_id, f.instance)).collect::<Vec<_>>();
+        let started = Instant::now();
+        let got = loop {
+            crate::worlds::rescan_pictures(folders);
+            let got = listed(found_of(shares::picture_entries(&sessions, server, folders)));
+            if got.len() == 3 || started.elapsed() > Duration::from_secs(30) {
+                break got;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(got.len(), 3, "{got:?}");
+        let all = shares::local_entries_with_folders_and_videos(&sessions, server, folders, &videos);
+        assert!(all.iter().any(|e| matches!(e.local, Some(shares::Local::Video { .. }))), "the gallery lists the video");
+        let pictures = shares::picture_entries(&sessions, server, folders);
+        assert!(pictures.iter().all(|e| !matches!(e.local, Some(shares::Local::Video { .. }))), "the synchronization does not");
+        assert_eq!(listed(found_of(pictures)), listed(found_of(all)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Batch 1215 (round 2, N1): with 2,400 photos of distinct instants, "who was there" reaches every one of them within
+    /// eight scans of 300 questions and then stays put: no photo asked twice, none losing its answer, none changing again
+    /// (all the answers were dropped past 2,000 before: the scans went round from the first and the last 300 never got
+    /// one). After a restart (nothing in memory) the index's answers are kept and nothing is asked again.
+    #[test]
+    fn who_was_there_reaches_the_last_photos_of_a_large_library_and_stays_put() {
+        let entry = |n: u64| orbiters_pictures::Entry {
+            id: { let mut id = [0u8; 32]; id[..8].copy_from_slice(&n.to_le_bytes()); id },
+            kind: Kind::Picture,
+            name: format!("VRChat_{n}.png"),
+            taken: 1_790_000_000 + n,
+            world_id: "wrld_00000000-0000-4000-8000-000000000001".into(),
+            world_name: "Made-up".into(),
+            instance: Some(format!("{}~region(eu)", n % 9)),
+            people: Vec::new(),
+            bytes: 1000,
+            dims: None,
+            thumb: None,
+        };
+        let scan = || (0..2400u64).map(|n| (entry(n), PathBuf::from(format!("C:/p/{n}.png")))).collect::<Vec<_>>();
+        // A third of the instants had no one recorded (confirmed empty).
+        let answer = |location: &str, taken: u64| if taken % 3 == 0 { Vec::new() } else { vec![format!("Kite {location} {taken}")] };
+        let mut index: HashMap<Id, orbiters_pictures::Entry> = HashMap::new();
+        let mut known = HashMap::new();
+        let mut asked: HashMap<(String, u64), usize> = HashMap::new();
+        let mut revisions = Vec::new();
+        for pass in 0..16 {
+            let mut entries = scan();
+            let before = |id: &Id| index.get(id).cloned();
+            let mut ask = |location: &str, taken: u64| {
+                *asked.entry((location.to_string(), taken)).or_default() += 1;
+                Some(answer(location, taken))
+            };
+            who_was_there(&mut entries, &mut known, &before, &mut ask, &|| false);
+            let changed = entries.iter().filter(|(e, _)| index.get(&e.id) != Some(e)).count();
+            revisions.push(changed);
+            index = entries.into_iter().map(|(e, _)| (e.id, e)).collect();
+            assert!(known.len() <= PEOPLE_KEPT, "pass {pass}: {} kept in memory", known.len());
+        }
+        assert_eq!(asked.len(), 2400, "every photo's instant asked");
+        assert!(asked.values().all(|n| *n == 1), "none asked twice: {:?}", asked.values().max());
+        assert!(revisions[8..].iter().all(|c| *c == 0), "stable after eight scans: {revisions:?}");
+        for (id, e) in &index {
+            let n = u64::from_le_bytes(id[..8].try_into().unwrap());
+            assert_eq!(e.people, answer(&format!("{}:{}", e.world_id, e.instance.as_deref().unwrap()), e.taken), "photo {n}");
+        }
+        // A restart: nothing in memory, the index as it was. Every photo keeps its answer; only the confirmed-empty
+        // instants (which the index cannot tell from never asked) are asked again, within the scan's 300.
+        let mut known = HashMap::new();
+        let mut again = 0;
+        let mut entries = scan();
+        let before = |id: &Id| index.get(id).cloned();
+        who_was_there(&mut entries, &mut known, &before, &mut |l, t| { again += 1; Some(answer(l, t)) }, &|| false);
+        assert!(entries.iter().all(|(e, _)| index.get(&e.id) == Some(e)), "nothing lost at a restart");
+        assert_eq!(again, PEOPLE_ASKED);
+        // No recorder readable: nothing is kept as an answer, and it stops asking at once.
+        let mut known = HashMap::new();
+        let mut tries = 0;
+        let mut entries = scan();
+        who_was_there(&mut entries, &mut known, &|_| None, &mut |_, _| { tries += 1; None }, &|| false);
+        assert_eq!((tries, known.len()), (1, 0));
+    }
 
     fn capture(dir: &Path, frames: u64, keyframes: u64, depth: u64) {
         use orbiters_core::contracts::manifest as m;

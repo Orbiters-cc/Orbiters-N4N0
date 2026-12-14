@@ -197,6 +197,12 @@ pub enum Zone {
     /// Quick `.mp4` video recording button (Windows only, hidden where unsupported).
     CameraVideo,
     CameraQr,
+    /// The camera's Links button (batch 1215): in a headset a small round button up beside the QR code's, an icon alone (on the desktop it
+    /// is a chip on the QR code's tile: [`super::panels::link_chip`]). A press reads the text the camera sees once and lists its links.
+    CameraLinks,
+    /// The links the camera read, to pick one: over the camera's top edge in a headset, where a code's page then opens; on a screen right of
+    /// the panel, where the framing picker goes.
+    CameraLinkList,
     /// Framing guide control: opens [`Zone::CameraFramingPicker`].
     CameraFraming,
     /// Framing guide choice panel (Social media + Broadcast and film + Crop video to guide).
@@ -343,7 +349,7 @@ impl Zone {
     ];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 27] = [
+    pub const CAMERA: [Zone; 29] = [
         Zone::CameraScan,
         Zone::CameraGuide,
         Zone::CameraTimer,
@@ -371,6 +377,8 @@ impl Zone {
         Zone::CameraShare,
         Zone::CameraShareDesk,
         Zone::CameraChooser,
+        Zone::CameraLinks,
+        Zone::CameraLinkList,
     ];
 
     pub fn around(around: Around) -> &'static [Zone] {
@@ -441,7 +449,7 @@ impl Zone {
     /// A part that shows only while it has something to do (a recording to stop, a code being looked for, a page opened, a button to offer): it joins the menu's
     /// parts and leaves them as that changes ([`super::Panels::set_open`]).
     pub fn only_while_needed(self) -> bool {
-        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::QmQuit | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraGuide | Zone::CameraFramingPicker | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
+        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::QmQuit | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraGuide | Zone::CameraFramingPicker | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser | Zone::CameraLinkList)
             // The headset's cluster over the camera (batch 1206): each part steps away while a page stands where it is, and Record is the desktop's.
             || self.in_camera_cluster()
             || self == Zone::CameraRecord
@@ -464,6 +472,7 @@ impl Zone {
                 | Zone::CameraTimer
                 | Zone::CameraLength
                 | Zone::CameraQr
+                | Zone::CameraLinks
                 | Zone::CameraVideo
                 | Zone::CameraFraming
                 | Zone::CameraTranslate
@@ -535,6 +544,10 @@ impl Zone {
             // Translation on one baseline, Reposition 14 higher, the keystone of the middle three's arch; mirrored. (Hands 6 higher read as
             // a near miss to both critics.)
             Zone::CameraQr => cluster(-222.0, -102.0, -112.0, 0.0),
+            // Smaller, up beside the QR code's circle toward the middle (batch 1215): clear of the World picture's name over it, of the kit's
+            // buttons and of the length's arc beside it, nearer the QR code than anything else.
+            Zone::CameraLinks => cluster(-148.0, -135.0, -114.0, -103.0),
+            Zone::CameraLinkList => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[1] - super::panels::links_picker::VR_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[1]),
             Zone::CameraVideo => cluster(-336.0, -102.0, -226.0, 0.0),
             Zone::CameraTranslate => cluster(112.0, -102.0, 222.0, 0.0),
             Zone::CameraFraming => cluster(226.0, -102.0, 336.0, 0.0),
@@ -546,8 +559,9 @@ impl Zone {
             Zone::CameraRecord => camera_tile(2),
             // Without the capture kit (batch 1209): between the locked 3D pictures, under the timer's arc, where the length's arc is with
             // the kit (it never shows without: [`super::panels::needed`]); side by side, inside the cluster's width.
-            Zone::CameraKitDemo => cluster(-126.0, -202.0, -6.0, -106.0),
-            Zone::CameraKitAdd => cluster(6.0, -202.0, 126.0, -106.0),
+            // As wide as their names need (their circles are as tall as the part leaves): clear of the Links button by the QR code (batch 1215).
+            Zone::CameraKitDemo => cluster(-110.0, -202.0, -6.0, -106.0),
+            Zone::CameraKitAdd => cluster(6.0, -202.0, 110.0, -106.0),
             // Under VRChat's row of buttons, from the column's outer edge: what the tiles have to say, and a button for it at its end.
             Zone::CameraCaption => r(CAMERA_COLUMN_OUT, CAMERA_UNDER[0], 64.0, CAMERA_UNDER[1]),
             Zone::CameraAct => r(72.0, CAMERA_UNDER[0], 296.0, CAMERA_UNDER[0] + 34.0),
@@ -755,6 +769,7 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
     let framing = timer.translate(outward);
     let share = Rect::from_min_size(picker_at, Zone::CameraShareDesk.units().size() * unit);
     let framing_picker = Rect::from_min_size(picker_at, picker * unit);
+    let link_list = Rect::from_min_size(picker_at, Vec2::from(super::panels::links_picker::DESK_SIZE) * unit);
     [
         (Zone::CameraPeople, tile(0)),
         (Zone::CameraWorld, tile(1)),
@@ -774,6 +789,7 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraFraming, framing),
         (Zone::CameraFramingPicker, framing_picker),
         (Zone::CameraShareDesk, share),
+        (Zone::CameraLinkList, link_list),
     ]
     .into_iter()
     .map(|(zone, rect)| Placed { zone, rect: Rect::from_min_max(rect.min.round(), rect.max.round()), center, unit })
@@ -1393,6 +1409,7 @@ mod tests {
                     }
                     Zone::CameraTimer | Zone::CameraFraming => vec2(CAMERA_TILE[0], CAMERA_TIMER[1]),
                     Zone::CameraFramingPicker => vec2(super::super::panels::framing_picker::DESK_PICKER_SIZE[0], super::super::panels::framing_picker::DESK_PICKER_SIZE[1]),
+                    Zone::CameraLinkList => vec2(super::super::panels::links_picker::DESK_SIZE[0], super::super::panels::links_picker::DESK_SIZE[1]),
                     _ => p.zone.units().size(),
                 };
                 assert!((p.logical() - own).length() < 2.5, "{client:?}: {:?} is drawn at its own size in units", p.zone);

@@ -613,6 +613,10 @@ impl Service {
             ToService::StopVideo { session } => ctl.stop_video_session(session),
             ToService::ViewVideo { from_vr } => ctl.start_view_video(from_vr),
             ToService::CameraQr { active } => ctl.camera_qr(active),
+            ToService::CameraLinks { active } => ctl.camera_links(active),
+            ToService::CameraLinkOpen { url } => {
+                ctl.camera_link_open(&url);
+            }
             ToService::WindowRest { offer } => ctl.window_rest(offer),
             ToService::WindowRestShown { id } => ctl.window_rest_shown(id),
             ToService::KeepWindowOpen { id } => ctl.keep_window_open(id),

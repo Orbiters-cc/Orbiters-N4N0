@@ -1491,6 +1491,14 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-recording", recording.clone(), false),
         ("orbit-camera-starting", Facts { rec_starting: true, capture_busy: true, ..idle.clone() }, false),
         ("orbit-camera-stopping", Facts { rec_stopping: true, capture_busy: true, ..idle.clone() }, false),
+        // Batch 1215: the Links button by the QR code's, pointed, reading, the links it read over the camera (one pointed), none read, and
+        // with the kit's buttons beside it.
+        ("orbit-camera-links-point", Facts { pointed: Some(Action::CameraLinks), ..idle.clone() }, false),
+        ("orbit-camera-links-reading", camera(&|c| c.links = panels::CameraLinks::Reading), false),
+        ("orbit-camera-links-found", Facts { pointed: Some(Action::CameraLinkOpen(1)), ..camera(&|c| c.links = panels::CameraLinks::Found(sample_links())) }, false),
+        ("orbit-camera-links-one", camera(&|c| c.links = panels::CameraLinks::Found(sample_links()[..1].to_vec())), false),
+        ("orbit-camera-links-none", camera(&|c| c.links = panels::CameraLinks::NoLink(0)), false),
+        ("orbit-camera-links-no-kit", Facts { pointed: Some(Action::CameraLinks), ..no_kit(Some(DemoSwitch::Offered)) }, false),
     ];
     let only_translate = std::env::var_os("ORBIT_ONLY_TRANSLATE").is_some();
     for (name, facts, right) in &states {
@@ -1686,6 +1694,11 @@ fn camera_hand_state(name: &str, out: &Path, facts: &Facts, hand: usize) -> anyh
 /// L-desk-camera: the column beside VRChat's camera panel in desktop mode, in each of its states, over real frames of the game with the panel open (the add-on's
 /// Stream camera at 1280 x 720, and a darker one stretched to 1920 x 1080): the panel found on the frame as the desktop finds it ([`detect::camera_panel_in`]),
 /// the parts placed as the desktop places them ([`zones::camera_on_screen`]). `orbit-desk-camera-<state>.png`, `orbit-desk-camera-1080-idle.png`.
+/// The links a poster's text holds, as the camera's Links button lists them (batch 1215).
+fn sample_links() -> Vec<orbiters_n4n0_core::links::ReadLink> {
+    orbiters_n4n0_core::links::links_in(&["Join our Discord: discord.gg/", "orbiters-club", "Website orbiters.cc/w/silent-dawn", "Group vrc.group/ORBT.1234"])
+}
+
 fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
     use crate::overlay::orbit::detect;
     use orbiters_n4n0_core::menu::PhotoMode;
@@ -1712,6 +1725,11 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
         ("no-kit-opened", Facts { note: Some((orbiters_i18n::tr(panels::OPENED_ON_DESKTOP).into(), orbiters_i18n::tr(panels::OPENED_ON_DESKTOP_WHY).into())), ..no_kit.clone() }),
         ("no-kit-demo-busy", Facts { camera: CameraNow { demo: Some(DemoSwitch::Busy), ..no_kit.camera.clone() }, ..no_kit.clone() }),
         ("kit-unknown", Facts { camera: CameraNow { kit: None, ..idle.camera.clone() }, ..idle.clone() }),
+        // Batch 1215: the Links chip on the QR code's tile, pointed, reading, its links listed (one pointed), none read.
+        ("links-point", Facts { pointed: Some(Action::CameraLinks), ..idle.clone() }),
+        ("links-reading", Facts { camera: CameraNow { links: panels::CameraLinks::Reading, ..idle.camera.clone() }, ..idle.clone() }),
+        ("links-found", Facts { pointed: Some(Action::CameraLinkOpen(0)), camera: CameraNow { links: panels::CameraLinks::Found(sample_links()), ..idle.camera.clone() }, ..idle.clone() }),
+        ("links-none", Facts { camera: CameraNow { links: panels::CameraLinks::NoLink(3), ..idle.camera.clone() }, ..idle.clone() }),
     ];
     let shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)> =
         vec![("panel-bright-station.jpg", None, states.clone()), ("panel-corridor.jpg", Some((1920, 1080)), vec![("1080-idle", idle.clone()), ("1080-recording", states[6].1.clone())])];

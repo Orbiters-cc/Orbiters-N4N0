@@ -4189,10 +4189,11 @@ impl Panels {
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
-            social: {
+            social: if self.facts.sheet != Some(Sheet::Social) {
+                panels::social_sheet::preview(snap, &self.social, orbiters_core::launcher_seen::now())
+            } else {
                 let mut s = panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at());
-                if self.facts.sheet == Some(Sheet::Social)
-                    && !snap.settings.reduce_motion
+                if !snap.settings.reduce_motion
                     && (s.play_intent.as_ref().is_some_and(|p| p.brightness > 0.0) || !s.play_grid.is_empty())
                 {
                     s.play_phase = ((orbiters_n4n0::unix_ms() / 125) % (crate::play_intent_ui::OVERLAY_PHASE_STEPS as u64)) as u8;

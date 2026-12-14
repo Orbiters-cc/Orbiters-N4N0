@@ -438,6 +438,7 @@ const SLOT_WAIT: Duration = Duration::from_millis(300);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub id: u64,
+    pub host_features: obelisk::HostFeatures,
     /// The VRChat profile it was made on (0: the default, no `--profile`).
     pub profile: u32,
     /// The engine's launcher of the game, and its Game session (from 0.1.3 the program says it; before, the engine's
@@ -1439,6 +1440,11 @@ impl Play {
         }
         let current = now.launches.last().is_some_and(|l| l.id == id);
         match event {
+            Event::HostFeatures(features) => {
+                if let Some(launch) = now.launch(id).filter(|launch| !launch.running) {
+                    launch.host_features = features;
+                }
+            }
             // Admitted as that session, before its game runs: said at once, for whoever takes the slot if this N4N0 is gone by then.
             Event::Starting { session: Some(session) } => {
                 if let Some(launch) = now.launch(id) {

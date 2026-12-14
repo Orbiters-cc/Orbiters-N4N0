@@ -1206,6 +1206,10 @@ orbiters_core::parts!(Snapshot {
 });
 
 impl Snapshot {
+    pub fn camera_column(&self) -> bool {
+        self.settings.orbit.camera_tiles && (self.launcher.camera || self.settings.orbit.mac_mouse_and_camera && self.launcher.home_features.is_some())
+    }
+
     pub fn video_recording(&self) -> bool {
         orbiters_video::can_record() && (orbiters_core::here::HERE.video_recording || self.launcher.desktop_game.is_some() && self.launcher.camera)
     }

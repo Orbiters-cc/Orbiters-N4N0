@@ -681,6 +681,12 @@ pub enum Phase {
     Game,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HostFeatures {
+    pub free_pointer: bool,
+    pub shared_textures: bool,
+}
+
 /// One line of what the program says (its JSON Lines), as far as N4N0 acts on it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -691,6 +697,7 @@ pub enum Event {
     SignedIn { account: String },
     Progress { phase: Phase, fraction: Option<f32> },
     Installed,
+    HostFeatures(HostFeatures),
     /// The game's supervisor holds it, as this Game session (0.1.10 and later say it).
     Starting { session: Option<String> },
     /// The game runs: the engine's launcher of it, and its Game session (0.1.3 and later say it).
@@ -759,6 +766,7 @@ pub fn event(line: &str) -> Option<Event> {
             fraction: value.get("fraction").and_then(serde_json::Value::as_f64).map(|f| (f as f32).clamp(0.0, 1.0)),
         },
         "installed" => Event::Installed,
+        "host_features" if value["app_id"].as_u64()?.to_string() == STEAM_APP => Event::HostFeatures(serde_json::from_value(value.clone()).ok()?),
         "starting" => Event::Starting { session: value.get("session_id").and_then(serde_json::Value::as_str).map(str::to_owned) },
         "running" => Event::Running {
             pid: value.get("pid").and_then(serde_json::Value::as_u64).and_then(|pid| u32::try_from(pid).ok()),
@@ -1207,6 +1215,7 @@ mod tests {
         assert_eq!(event(r#"{"event":"progress","app_id":438100,"phase":"downloading","bytes_done":5,"bytes_total":0,"fraction":null}"#), Some(Event::Progress { phase: Phase::Game, fraction: None }));
         assert_eq!(event(r#"{"event":"progress","app_id":438100,"phase":"verifying","fraction":7.0}"#), Some(Event::Progress { phase: Phase::Checking, fraction: Some(1.0) }));
         assert_eq!(event(r#"{"event":"installed","app_id":438100}"#), Some(Event::Installed));
+        assert_eq!(event(r#"{"event":"host_features","app_id":438100,"free_pointer":true,"shared_textures":false}"#), Some(Event::HostFeatures(HostFeatures { free_pointer: true, shared_textures: false })));
         assert_eq!(event(r#"{"event":"starting","app_id":438100}"#), Some(Event::Starting { session: None }));
         assert_eq!(event(r#"{"event":"starting","app_id":438100,"session_id":"f2931045-90d3-4302-a8a9-94021747c54f"}"#), Some(Event::Starting { session: Some("f2931045-90d3-4302-a8a9-94021747c54f".into()) }));
         assert_eq!(event(r#"{"event":"running","app_id":438100,"pid":4242}"#), Some(Event::Running { pid: Some(4242), session: None }));

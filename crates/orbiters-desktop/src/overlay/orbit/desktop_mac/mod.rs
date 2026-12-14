@@ -797,7 +797,7 @@ impl Desk {
         }
         let found = self.last;
         // The engine's word of the mouse, of this very game's.
-        let path = snap.launcher.desktop_game.map(|game| {
+        let path = snap.launcher.desktop_game.filter(|_| snap.launcher.home_features.is_none_or(|features| features.free_pointer)).map(|game| {
             let host = self.host.clone().unwrap_or_else(|| orbiters_core::obelisk::host_folder(&orbiters_core::obelisk::user_tmp(), game));
             orbiters_core::obelisk::pointer_channel(&host)
         });
@@ -857,7 +857,7 @@ impl Desk {
         self.drop_why = Dropped::NoMenu;
         // VRChat's camera panel: its window of another size, its panel goes with it now, not two looks later.
         let size = game.client();
-        let camera_wanted = snap.launcher.camera && snap.settings.orbit.camera_tiles && self.allowed.0;
+        let camera_wanted = snap.camera_column() && self.allowed.0;
         if !camera_wanted {
             self.camera.reset();
         }
@@ -946,7 +946,7 @@ impl Desk {
                 }
                 _ => zones::layout_as(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip),
             };
-            places.retain(|p| snap.launcher.camera || !p.zone.needs_the_camera_s_frames());
+            places.retain(|part| snap.launcher.camera || !part.zone.needs_the_camera_s_frames() || part.zone == Zone::CameraCaption && camera_wanted);
             places
         });
         // The page at its size chosen in Settings (batch 1202 round 3).

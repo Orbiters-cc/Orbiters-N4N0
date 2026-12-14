@@ -2227,6 +2227,8 @@ case "$1 $2" in
     fi
     n=$(($(cat "$root/count" 2>/dev/null || echo 0) + 1)); echo $n > "$root/count"; session="5e551011-0000-4000-8000-00000000000$n"
     record() { echo "{\"version\":2,\"id\":\"$session\",\"account_id\":77,\"phase\":\"$1\",\"store\":{\"app_id\":438100},\"played\":{\"seconds\":400,\"frames\":{\"count\":1000,\"measured\":true}},\"revision\":1}" > "$root/writing" && mv "$root/writing" "$root/library/SteamSessions/$session.v2.json"; }
+    if [ -e "$root/features" ]; then echo "$(cat "$root/features")"
+    elif [[ "$*" == *--shared-textures* ]]; then echo '{"event":"host_features","app_id":438100,"free_pointer":true,"shared_textures":true}'; fi
     record Running
     echo "{\"event\":\"running\",\"app_id\":438100,\"pid\":$$,\"session_id\":\"$session\"}"
     while [ ! -e "$root/stop-$session" ]; do sleep 0.05; done
@@ -2307,7 +2309,8 @@ fn home_s_start_asks_for_the_mouse_and_the_camera_of_a_program_that_takes_them()
         }
         let machine = pretend_program(&root);
         machine.set_mouse_and_camera(on);
-        assert_eq!(machine.camera(None), on && options.is_some_and(|o| o.contains("--shared-textures")), "the camera is there when a start asks for it: {options:?}");
+        let available = on && options.is_some_and(|o| o.contains("--shared-textures"));
+        assert_eq!(machine.camera(None).0, available, "the camera is there when a start asks for it: {options:?}");
         let args = ["--no-vr".to_string()];
         match bridge {
             true => machine.start_launch_reserved(&args, None).map(|_| ()).unwrap(),
@@ -2315,13 +2318,12 @@ fn home_s_start_asks_for_the_mouse_and_the_camera_of_a_program_that_takes_them()
         }
         eventually(|| !machine.running().is_empty());
         let game = machine.running()[0].0;
-        assert!(!machine.camera(Some(game)), "a game that runs without publishing anything gives none, whatever the next start asks");
-        let host = orbiters_core::obelisk::host_folder(&orbiters_core::obelisk::user_tmp(), game);
-        std::fs::create_dir_all(host.join("shared")).unwrap();
-        assert!(machine.camera(Some(game)), "one that publishes does, whatever Settings says now");
-        std::fs::remove_dir_all(&host).unwrap();
+        machine.set_mouse_and_camera(!on);
+        let (camera, features) = machine.camera(Some(game));
         std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
         eventually(|| machine.running().is_empty() && !machine.play.starting() && machine.play.attached().is_none());
+        assert_eq!(camera, available && !bridge);
+        assert_eq!(features.map(|features| features.shared_textures), (!bridge).then_some(available));
         let asked = std::fs::read_to_string(root.join("asked")).unwrap();
         let percent = |line: &str| line.split(' ').skip_while(|w| *w != "--render-percent").nth(1).map(str::to_owned);
         let line = asked.lines().find(|l| l.starts_with("steam play")).unwrap().to_owned();
@@ -2347,20 +2349,24 @@ fn the_same_program_sees_a_changed_engine_after_repair_and_before_play() {
     let machine = pretend_program(&root);
     let both = r#", "play_options":["--free-pointer","--shared-textures"]"#;
     let stop = AtomicBool::new(false);
-    assert!(!machine.camera(None));
+    assert!(!machine.camera(None).0);
     std::fs::write(root.join("options"), both).unwrap();
     std::fs::write(root.join("repairs"), "").unwrap();
     machine.repair_engine(&|_| {}, &stop).unwrap();
-    assert!(machine.camera(None));
+    assert!(machine.camera(None).0);
     std::fs::remove_file(root.join("repairs")).unwrap();
     std::fs::remove_file(root.join("options")).unwrap();
     assert!(machine.repair_engine(&|_| {}, &stop).is_err());
-    assert!(!machine.camera(None));
+    assert!(!machine.camera(None).0);
     std::fs::write(root.join("options"), both).unwrap();
+    std::fs::write(root.join("features"), r#"{"event":"host_features","app_id":438100,"free_pointer":true,"shared_textures":false}"#).unwrap();
     machine.start(&[]).unwrap();
     eventually(|| !machine.running().is_empty());
+    let running = machine.camera(Some(machine.running()[0].0));
     std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
     eventually(|| machine.play.attached().is_none());
+    assert_eq!(running, (false, Some(orbiters_core::obelisk::HostFeatures { free_pointer: true, shared_textures: false })));
+    assert!(machine.camera(None).0);
     assert!(std::fs::read_to_string(root.join("asked")).unwrap().contains("--free-pointer --shared-textures"));
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -8,7 +8,8 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   the one on the network (`orbiters_core::lan`). **Its stream camera is the exception**: from obelisk-cli 0.1.15 on the engine
   publishes it to a start that asks (`obelisk::host_options`: Home's, with the setting on and an engine whose `status` names the
   options; with neither, a start is word for word the one of before) (`orbiters-spout`'s `mac.rs`, `docs/photos-and-captures.md`), and what needs it asks `here::camera_frames()`, never
-  the build: with an engine from before all of it is hidden. It reads the session Home started alone, read-only, and connects
+  the build. During a Home session `host_features` decides what was enabled, not the requested flags. With the setting on
+  but no shared textures, only a notice appears beside the camera instead of the video and 3D tools. It reads the session Home started alone, read-only, and connects
   only while something consumes (`tools/mac-spout/check.py` runs it on the engine's own Direct3D with no game). Native code goes behind
   `cfg(target_os = "macos")` beside the `cfg(windows)` path. `cargo xtask` on a Mac makes the Mac's release:
   `target/dist/<version>/Orbiters-N4N0-<version>-macos-arm64.dmg` is the build to give (see `docs/releasing.md`).
@@ -33,7 +34,7 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   (`gesture.rs`: its thresholds keep ordinary use of the wheel from ever picking ours; never let a click confirm). The game keeps its
   keyboard but while a text field of ours is up. Left Option is for an engine from before only. Screen Recording is the one
   permission (Input Monitoring only if macOS hides the keys without it). Hidden there: translation, the corner's cards and
-  mismatch buttons (and 3D pictures and the camera's column with an engine that does not give VRChat's camera). `tools/mac-overlay/check.py` runs it over the engine's real window server
+  mismatch buttons (and the camera tools, but not the notice, when the engine does not give VRChat's camera). `tools/mac-overlay/check.py` runs it over the engine's real window server
   with no game, only while nobody uses the Mac.
 - **Home's Play on a Mac** (`obelisk_cli::Play`, which every start of a game shares): one at a time, none within 80 s
   of an early end (one the player quit, by its own log, picture and exit code, is no failure and its wait is said as closing:

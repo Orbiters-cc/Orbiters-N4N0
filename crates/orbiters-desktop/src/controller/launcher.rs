@@ -183,8 +183,8 @@ pub trait Machine: Send + Sync {
         None
     }
     /// The engine there gives VRChat's stream camera (a Mac's; elsewhere it is VRChat's own Spout); `game`: the process of the person's own VRChat that runs.
-    fn camera(&self, _game: Option<u32>) -> bool {
-        false
+    fn camera(&self, _game: Option<u32>) -> (bool, Option<orbiters_core::obelisk::HostFeatures>) {
+        (false, None)
     }
     /// Why the last start failed after `start` returned, told once.
     fn start_failure(&self) -> Option<String> {
@@ -666,12 +666,17 @@ impl Machine for MacMachine {
         running.iter().copied().find(|pid| !self.agents(*pid) && !(self.play.program() == Some(*pid) && self.newest_is_an_agents()))
     }
 
-    fn camera(&self, game: Option<u32>) -> bool {
-        match game {
-            // The game that runs was started with it, or was not, whatever a next start asks.
-            Some(game) => orbiters_core::obelisk::host_folder(&orbiters_core::obelisk::user_tmp(), game).join("shared").is_dir(),
-            None => self.program().is_some_and(|p| self.host_options(&p, false).contains(&orbiters_core::obelisk::SHARED_TEXTURES)),
+    fn camera(&self, game: Option<u32>) -> (bool, Option<orbiters_core::obelisk::HostFeatures>) {
+        let Some(game) = game else {
+            let available = self.program().is_some_and(|program| self.host_options(&program, false).contains(&orbiters_core::obelisk::SHARED_TEXTURES));
+            return (available, None);
+        };
+        if let Some(launch) = self.play.newest().filter(|launch| launch.running && !launch.over && launch.launcher.or_else(|| self.play.program()) == Some(game)) {
+            if self.home_launch.locked().iter().any(|home| home.id == launch.id) {
+                return (launch.host_features.shared_textures, Some(launch.host_features));
+            }
         }
+        (orbiters_core::obelisk::host_folder(&orbiters_core::obelisk::user_tmp(), game).join("shared").is_dir(), None)
     }
 
     fn newest_launch(&self) -> Option<(u64, Option<u32>)> {
@@ -2184,7 +2189,7 @@ impl Controller {
         let picture_lost = if here { machine.picture_lost() } else { None };
         let desktop_game = if here { machine.desktop_game(&running.iter().map(|(pid, _)| *pid).collect::<Vec<_>>()) } else { None };
         machine.set_mouse_and_camera(view.settings.orbit.mac_mouse_and_camera);
-        let camera = here && machine.camera(desktop_game);
+        let (camera, home_features) = if here { machine.camera(desktop_game) } else { (false, None) };
         orbiters_core::here::engine_gives_camera(camera);
         let repairing = self.launcher.locked().repairing;
         let engine_trouble = if here { machine.engine_problem() } else { None }.map(|p| orbiters_core::launcher::EngineTrouble { paths: p.paths, action: p.action, repairing: repairing.is_some(), percent: repairing.flatten() });
@@ -2274,6 +2279,7 @@ impl Controller {
             m.picture_lost = picture_lost;
             m.desktop_game = desktop_game;
             m.camera = camera;
+            m.home_features = home_features;
             m.engine_trouble = engine_trouble;
             m.unresolved = unresolved;
             m.start_trouble = trouble;

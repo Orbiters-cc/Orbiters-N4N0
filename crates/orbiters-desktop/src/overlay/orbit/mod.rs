@@ -150,7 +150,7 @@ pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
     let here = orbiters_core::here::HERE;
     if cfg!(target_os = "macos") {
         return here.desktop_panels && snap.launcher.desktop_game.is_some() && (!snap.steamvr.running || snap.n4n0.desktop_mode)
-            && (snap.settings.orbit.any() || snap.launcher.camera && snap.settings.orbit.camera_tiles || snap.video_rec.desktop_badge);
+            && (snap.settings.orbit.any() || snap.camera_column() || snap.video_rec.desktop_badge);
     }
     here.desktop_panels
         && snap.vrchat.running
@@ -8593,6 +8593,12 @@ mod desktop_wanted_tests {
         assert!(super::wanted_on_desktop(&snap), "around the Quick Menu");
         snap.settings.orbit.quick_menu = false;
         assert!(!super::wanted_on_desktop(&snap), "both off, the camera's tiles still on");
+        snap.launcher.home_features = Some(Default::default());
+        snap.settings.orbit.mac_mouse_and_camera = true;
+        assert!(super::wanted_on_desktop(&snap), "the camera notice for Home's game");
+        assert!(!snap.video_recording());
+        snap.settings.orbit.mac_mouse_and_camera = false;
+        assert!(!super::wanted_on_desktop(&snap));
         snap.launcher.camera = true;
         assert!(super::wanted_on_desktop(&snap), "and its engine gives VRChat's camera");
         snap.settings.orbit.camera_tiles = false;

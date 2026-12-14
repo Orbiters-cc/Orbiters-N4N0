@@ -95,6 +95,7 @@ pub(super) struct MachineParts {
     pub(super) picture_lost: Option<String>,
     pub(super) desktop_game: Option<u32>,
     pub(super) camera: bool,
+    pub(super) home_features: Option<orbiters_core::obelisk::HostFeatures>,
     pub(super) engine_trouble: Option<EngineTrouble>,
     pub(super) engine_setup: Option<EngineSetup>,
     pub(super) several_profiles: bool,
@@ -112,6 +113,7 @@ impl MachineParts {
             picture_lost: l.picture_lost.clone(),
             desktop_game: l.desktop_game,
             camera: l.camera,
+            home_features: l.home_features,
             engine_trouble: l.engine_trouble.clone(),
             engine_setup: l.engine_setup.clone(),
             several_profiles: l.several_profiles,
@@ -128,6 +130,7 @@ impl MachineParts {
         l.picture_lost = self.picture_lost;
         l.desktop_game = self.desktop_game;
         l.camera = self.camera;
+        l.home_features = self.home_features;
         l.engine_trouble = self.engine_trouble;
         l.engine_setup = self.engine_setup;
         l.several_profiles = self.several_profiles;

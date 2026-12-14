@@ -1451,6 +1451,9 @@ pub enum WebState {
 
 /// Whether a part that shows only while it has something to do has it now ([`Zone::only_while_needed`]).
 pub fn needed(zone: Zone, facts: &Facts) -> bool {
+    if facts.no_camera() && zone.needs_the_camera_s_frames() {
+        return zone == Zone::CameraCaption;
+    }
     if let Some(needed) = camera_cluster::needed(zone, facts) {
         return needed;
     }
@@ -7116,6 +7119,9 @@ fn no_marks_words() -> (String, String) {
 }
 
 pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
+    if facts.no_camera() {
+        return Some((tr("This engine didn't share VRChat's camera").into(), tr("Video and 3D pictures are unavailable for this game.").into()));
+    }
     let camera = &facts.camera;
     // The two tiles beside the 3D pictures are the ways (batch 1209): the line names them.
     let no_kit_words = || (tr("This avatar has no capture kit").to_string(), tr(KIT_WAYS).to_string());
@@ -10090,6 +10096,28 @@ mod squircle_tests {
             let stop_items = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);
             assert_eq!(stop_items[0].action, Action::Idle);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_game_without_shared_textures_shows_the_camera_notice_alone() {
+        let facts = Facts { mac: true, desktop: true, ..Facts::default() };
+        let camera = Rect::from_min_size(pos2(332., 185.), vec2(616., 350.));
+        let placed = super::super::zones::camera_on_screen(camera, vec2(1280., 720.));
+        let shown: Vec<_> = placed.iter().filter(|part| needed(part.zone, &facts)).collect();
+        assert_eq!(shown.iter().map(|part| part.zone).collect::<Vec<_>>(), [Zone::CameraCaption]);
+        assert!(!needed(Zone::CameraVideo, &facts));
+        assert_eq!(camera_words(&facts).unwrap().1, tr("Video and 3D pictures are unavailable for this game."));
+        let part = shown[0];
+        let (width, height) = (part.rect.width().ceil() as u32, part.rect.height().ceil() as u32);
+        let mut canvas = crate::overlay::Canvas::zoomed(width, height, part.unit);
+        let rgba = canvas.paint(0., |painter| paint(painter, part.zone, part.logical(), &facts, None, None));
+        let picture = image::RgbaImage::from_raw(width, height, rgba.to_vec()).unwrap();
+        let cache = crate::pages::cache_root();
+        std::fs::create_dir_all(&cache).unwrap();
+        let path = cache.join("mac-camera-notice.png");
+        picture.save(&path).unwrap();
+        println!("{}", path.display());
     }
 
     #[cfg(target_os = "macos")]

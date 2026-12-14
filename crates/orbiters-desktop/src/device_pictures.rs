@@ -616,6 +616,7 @@ impl Worker {
             }
         }
         self.seen.extend(later);
+        self.s.thumbs.flush(); // the thumbnails seen this round marked in one write
         if got {
             self.s.view.locked().thumbs_revision += 1;
             self.s.shown(false);

@@ -1,0 +1,2 @@
+# Batch 1216: what carrying the pose over an avatar switch came to (crates/orbiters-n4n0/src/status.rs,
+# covered by the n4n0 area): kept, or why not.

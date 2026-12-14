@@ -46,6 +46,15 @@ pub enum TraceKind {
     FailedRollback,
     UnsupportedTarget,
     Timeout,
+    /// A pose press was seen on the worn avatar (`pose_id` is its emote code): it is carried at the next switch.
+    PoseSeen,
+    /// The pose in force ended (`reason`: what ended it, as the add-on itself would).
+    PoseForgotten,
+    /// At a switch the avatar was in a pose N4N0 never saw chosen (taken before it watched): nothing to carry.
+    PoseUnknown,
+    /// A watched parameter as VRChat sent it while a carry waited or played, before any filtering (its order against the
+    /// carry's own steps is what a live check reads).
+    Heard,
 }
 
 /// One privacy-safe pose-carry trace record.
@@ -101,8 +110,14 @@ pub fn default_trace_path() -> PathBuf {
 }
 
 /// Appends one JSONL trace event to `path`, rotating when the file exceeds [`MAX_TRACE_BYTES`].
+///
+/// One writer at a time, each record in one write with its newline: the OSC thread and the tick both trace during a carry,
+/// and two records once came out on one line (live run, batch 1216).
 pub fn append_trace_to(path: &Path, event: &TraceEvent) {
-    let Ok(line) = serde_json::to_string(event) else { return };
+    static ONE_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(mut line) = serde_json::to_string(event) else { return };
+    line.push('\n');
+    let _guard = ONE_WRITER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -112,7 +127,7 @@ pub fn append_trace_to(path: &Path, event: &TraceEvent) {
         let _ = std::fs::rename(path, &old);
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{line}");
+        let _ = f.write_all(line.as_bytes());
     }
 }
 

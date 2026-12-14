@@ -4397,6 +4397,8 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         ..Default::default()
     };
 
+    // Batch 1216: what the last switch's carry came to, when a shot shows it (`None`: the add-on line).
+    let carry: std::cell::RefCell<Option<orbiters_n4n0_core::locomotion::CarryReport>> = Default::default();
     let render_states = |file: &str,
                          rows: Vec<StateRow>,
                          ready: bool,
@@ -4417,7 +4419,13 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         facts.keep_pose = keep_pose;
         // The line exactly as the app makes it: a system id, or "" for an avatar with no add-on N4N0 knows.
         let view = loco.filter(|id| !id.is_empty()).map(|id| crate::state::LocomotionView { system_id: id.into(), ..Default::default() });
-        facts.states_locomotion = loco.map(|_| crate::states_view::locomotion_line(view.as_ref(), true));
+        let states = crate::state::StatesView {
+            avatar_id: Some("avtr_shot".into()),
+            locomotion: view.clone(),
+            pose_carry: carry.borrow().clone(),
+            ..Default::default()
+        };
+        facts.states_locomotion = loco.map(|_| crate::states_view::states_line(&states));
         panels::set_style(&facts.orbit);
 
         let (w, h) = (hd.x as u32, hd.y as u32);
@@ -4465,6 +4473,20 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         MenuLook::Modern,
     )?;
     render_states("avatar-state-overlay-saved-retro.png", sample_rows(), true, Some("gogoloco_1_8_6"), true, MenuLook::Retro)?;
+    // Batch 1216: the line under the switch says what the last switch's carry came to: kept, or why not (en, and the
+    // longest languages).
+    use orbiters_n4n0_core::locomotion::CarryReport;
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        *carry.borrow_mut() = Some(CarryReport::Kept { system_id: "gogoloco_1_8_3".into() });
+        render_states(&format!("avatar-state-overlay-kept-{tag}.png"), vec![], true, Some("gogoloco_1_8_3"), true, MenuLook::Modern)?;
+        *carry.borrow_mut() = Some(CarryReport::UnknownPose);
+        render_states(&format!("avatar-state-overlay-unknown-{tag}.png"), sample_rows(), true, Some("gogoloco_1_8_3"), true, MenuLook::Modern)?;
+        *carry.borrow_mut() = Some(CarryReport::NoAddon);
+        render_states(&format!("avatar-state-overlay-no-addon-{tag}.png"), vec![], true, Some(""), true, MenuLook::Modern)?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    *carry.borrow_mut() = None;
     panels::set_style(&base_idle.orbit);
     Ok(())
 }

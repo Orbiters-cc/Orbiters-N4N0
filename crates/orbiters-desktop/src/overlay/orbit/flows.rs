@@ -520,6 +520,7 @@ fn saved_looks_with_real_looks_answers() {
             saving: false,
             avatars: vec![],
             locomotion: None,
+            pose_carry: None,
         };
         person.snap = Arc::new(snap);
         person.around = Some(Around::QuickMenu);
@@ -5243,6 +5244,7 @@ fn the_avatar_state_sheet_empty_save_and_keep_pose_switch_stay_in_sync() {
                 has_float: true,
                 secondary_systems: vec![],
             }),
+            pose_carry: None,
         };
     }
     person.around = Some(Around::QuickMenu);

@@ -4933,7 +4933,7 @@ fn sample_states(avatar: Option<String>) -> crate::state::StatesView {
         has_float: true,
         secondary_systems: Vec::new(),
     });
-    StatesView { avatar_id: avatar, avatar_name: Some("Rexouium".into()), states, note: None, saving: false, avatars, locomotion }
+    StatesView { avatar_id: avatar, avatar_name: Some("Rexouium".into()), states, note: None, saving: false, avatars, locomotion, pose_carry: None }
 }
 
 fn with_account(base: &Snapshot, state: crate::state::AccountState, error: Option<&str>) -> Snapshot {

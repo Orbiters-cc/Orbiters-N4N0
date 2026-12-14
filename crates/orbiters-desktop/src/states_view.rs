@@ -5,16 +5,7 @@ use orbiters_i18n::tr;
 
 /// The add-on's name as people know it, without its version (`locomotion-systems.json` ids and names).
 fn addon_name(id_or_name: &str) -> &str {
-    let s = id_or_name.to_ascii_lowercase();
-    if s.starts_with("gogoloco") || s.starts_with("gogo loco") {
-        "GoGo Loco" // i18n: not shown (a product's name)
-    } else if s.starts_with("locofix") || s.starts_with("wetcat") {
-        "WetCat's Locomotion" // i18n: not shown (a product's name)
-    } else if s.starts_with("nirvash") {
-        "Nirvash's Lay/Sitting" // i18n: not shown (a product's name)
-    } else {
-        id_or_name
-    }
+    orbiters_n4n0_core::locomotion::addon_display_name(id_or_name)
 }
 
 /// The line under "Keep sitting / laying state across avatar switch", the same on the overlay's sheet, the window's
@@ -34,5 +25,14 @@ pub fn locomotion_line(locomotion: Option<&crate::state::LocomotionView>, avatar
         }
         None if avatar_known => (tr("This avatar has no sitting or lying add-on N4N0 knows").to_string(), false),
         None => (tr("VRChat's avatar is not known yet").to_string(), false),
+    }
+}
+
+/// The Avatar state sheet's and page's line under the switch: what carrying the pose onto the avatar worn came to
+/// (kept, or why not), once a switch carried one, else whether this avatar can keep a pose. `true` when all is well.
+pub fn states_line(states: &crate::state::StatesView) -> (String, bool) {
+    match &states.pose_carry {
+        Some(report) => (orbiters_n4n0::status::pose_report_notice(report).1, report.kept()),
+        None => locomotion_line(states.locomotion.as_ref(), states.avatar_id.is_some()),
     }
 }

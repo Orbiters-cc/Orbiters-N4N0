@@ -2749,6 +2749,10 @@ impl Panel {
                 let band = Rect::from_min_size(pos2(h.left(), h.top() + i as f32 * HOLE_SHADE_BAND), vec2(h.width(), HOLE_SHADE_BAND));
                 p.tile_filled(band, CornerRadius::ZERO, theme::black(hole_shade(i)));
             }
+            // What the person's history knows of it, on the capture too (a headset shows it through the hole): clear of the
+            // frame's corner and of the carousel's neighbours.
+            let inset = if vr && over_edges() { 36.0 } else { 0.0 };
+            history_badges(p, h.min + vec2(36.0 + inset, 14.0), entry, rest);
         } else {
             let hero = if vr { vr_hero() } else { SIDE_HERO };
             let small_back = if vr { vr_small_back() } else { SMALL_BACK };

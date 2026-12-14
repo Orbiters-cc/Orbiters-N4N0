@@ -1173,3 +1173,33 @@ fn moving_never_takes_over_a_gogo_playback() {
     assert!(matches!(outcome, Some(DriverOutcome::Verified { .. })), "{outcome:?}");
     assert!(!traces.iter().any(|t| t.kind == TraceKind::Aborted), "{traces:?}");
 }
+
+#[test]
+fn records_traced_at_once_from_two_threads_each_keep_a_line_of_their_own() {
+    let dir = std::env::temp_dir().join(format!("pose-trace-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let path = dir.join("pose-carry.jsonl");
+    let _ = std::fs::remove_dir_all(&dir);
+    let writers: Vec<_> = (0..4)
+        .map(|w| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for i in 0..200 {
+                    let mut ev = TraceEvent::new(TraceKind::Heard);
+                    ev.params.push(TraceParam::from_osc(&format!("W{w}/P{i}"), &OscValue::Int(i)));
+                    append_trace_to(&path, &ev);
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 800, "one line per record");
+    for line in lines {
+        let ev: TraceEvent = serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));
+        assert_eq!(ev.kind, TraceKind::Heard);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

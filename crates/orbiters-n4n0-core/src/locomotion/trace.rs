@@ -110,8 +110,14 @@ pub fn default_trace_path() -> PathBuf {
 }
 
 /// Appends one JSONL trace event to `path`, rotating when the file exceeds [`MAX_TRACE_BYTES`].
+///
+/// One writer at a time, each record in one write with its newline: the OSC thread and the tick both trace during a carry,
+/// and two records once came out on one line (live run, batch 1216).
 pub fn append_trace_to(path: &Path, event: &TraceEvent) {
-    let Ok(line) = serde_json::to_string(event) else { return };
+    static ONE_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(mut line) = serde_json::to_string(event) else { return };
+    line.push('\n');
+    let _guard = ONE_WRITER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -121,7 +127,7 @@ pub fn append_trace_to(path: &Path, event: &TraceEvent) {
         let _ = std::fs::rename(path, &old);
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{line}");
+        let _ = f.write_all(line.as_bytes());
     }
 }
 

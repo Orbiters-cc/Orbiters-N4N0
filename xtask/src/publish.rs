@@ -614,6 +614,8 @@ pub fn github_expecting(version: &str, notes: &str, unsigned: bool, expected: Op
         let tagged = tagged.lines().filter_map(|l| l.split_whitespace().next()).next_back();
         anyhow::ensure!(tagged == Some(release.commit.as_str()), "{tag} at origin is on {tagged:?}, and the setup was made of {:?}", release.commit);
     }
+    // The English notes: their translations are for the app (`orbiters_update::notes_in`).
+    let notes = orbiters_update::notes_in(notes, "en");
     let mut body = if notes.trim().is_empty() { format!("Orbiters - N4N0 {version}.") } else { notes.trim().to_string() };
     if cfg!(target_os = "macos") {
         body.push_str(&format!(

@@ -519,7 +519,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
     let channel = value(rest, "--channel").unwrap_or_else(|| default_channel.into());
     let notes = || -> anyhow::Result<String> {
         match value(rest, "--notes") {
-            Some(file) => Ok(std::fs::read_to_string(&file).with_context(|| file.clone())?.trim().to_string()),
+            Some(file) => Ok(notes_file(Path::new(&file))?),
             None => Ok(String::new()),
         }
     };
@@ -644,6 +644,25 @@ fn bump(version: &str) -> anyhow::Result<()> {
 }
 
 /// `dist`, on this platform; on one that has no release of its own, nothing.
+/// The release notes in `file` (Markdown, English), with their translations from `<name>.<tag>.md` beside it (`notes.fr.md`,
+/// `notes.pt-BR.md`) when there are: one text, each translation after its marker (`orbiters_update::notes_with`). The app
+/// shows the person's language; GitHub's release the English.
+fn notes_file(file: &Path) -> anyhow::Result<String> {
+    let english = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut translations = Vec::new();
+    // The app's languages but English (orbiters_i18n's tags).
+    for tag in ["es", "fr", "ja", "pt-BR"] {
+        let beside = file.with_file_name(format!("{stem}.{tag}.md"));
+        match std::fs::read_to_string(&beside) {
+            Ok(text) => translations.push((tag.to_string(), text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| beside.display().to_string()),
+        }
+    }
+    Ok(orbiters_update::notes_with(&english, &translations))
+}
+
 fn make(config: &Config, source: &commit::Source, unsigned: bool, channel: &str, notes: String, programs: Option<PathBuf>, profile: Profile) -> anyhow::Result<PathBuf> {
     let channel = channel.to_string();
     if cfg!(target_os = "macos") {
@@ -1096,6 +1115,23 @@ fn promote(nightly: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1216 [6]: `--notes notes.md` takes `notes.fr.md` and the other translations beside it into the one text.
+    #[test]
+    fn release_notes_take_their_translations_from_beside_them() {
+        let at = std::env::temp_dir().join(format!("xtask-notes-{}", std::process::id()));
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("notes.md"), "- **New.** English\n").unwrap();
+        std::fs::write(at.join("notes.fr.md"), "- **Nouveau.** Français\n").unwrap();
+        std::fs::write(at.join("notes.pt-BR.md"), "- Português\n").unwrap();
+        std::fs::write(at.join("other.es.md"), "- not these notes\n").unwrap();
+        let notes = notes_file(&at.join("notes.md")).unwrap();
+        let _ = std::fs::remove_dir_all(&at);
+        assert_eq!(orbiters_update::notes_in(&notes, "en"), "- **New.** English");
+        assert_eq!(orbiters_update::notes_in(&notes, "fr"), "- **Nouveau.** Français");
+        assert_eq!(orbiters_update::notes_in(&notes, "pt-BR"), "- Português");
+        assert_eq!(orbiters_update::notes_in(&notes, "es"), "- **New.** English", "no Spanish beside it");
+    }
 
     /// Review CH-07: a missing value, an unknown or a repeated option stops `channels` before anything is read or written
     /// (`--to` without its folder must never mean production).

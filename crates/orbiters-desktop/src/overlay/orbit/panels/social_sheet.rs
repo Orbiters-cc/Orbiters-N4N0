@@ -254,7 +254,22 @@ impl Laid {
 /// friends list or search and kept between turns: a turn takes only the rows near the view from it, so a list of thousands is never
 /// copied, measured or painted whole on the overlay's turn. The copies of a [`SocialState`] share it.
 #[derive(Clone, Default)]
-pub struct Listing(Arc<Mutex<Option<Laid>>>);
+pub struct Listing {
+    laid: Arc<Mutex<Option<Laid>>>,
+    preview: Arc<Mutex<Option<Preview>>>,
+}
+
+/// The six friends beside the Quick Menu and the eight on All tools. Keep only the
+/// displayed names and face addresses, not another copy of a past conversation or world.
+struct Preview {
+    launcher: std::sync::Weak<LauncherState>,
+    social: std::sync::Weak<crate::parts::social::Status>,
+    world: std::sync::Weak<orbiters_core::vrchat_log::WorldState>,
+    running: bool,
+    services: Arc<orbiters_core::service_accounts::List>,
+    wing: Vec<(SocialKey, String, Face)>,
+    tile: SocialTile,
+}
 
 impl PartialEq for Listing {
     /// What is kept to save work: never what tells two states apart.
@@ -299,7 +314,7 @@ impl Listing {
             }
             h.finish()
         };
-        let mut held = self.0.locked();
+        let mut held = self.laid.locked();
         let fresh = held.as_ref().is_some_and(|l| Arc::ptr_eq(&l.launcher, &launcher) && l.query == query && l.room == room && l.play_sig == play_sig && l.only_sig == only_sig);
         if !fresh {
             let keys = match held.take() {
@@ -641,32 +656,34 @@ fn room(snap: &Snapshot) -> Vec<(String, String)> {
 
 /// The people the list shows after N4N0 and the room, in order: friends in your instance, the ones you talked with lately
 /// (newest first), friends in the game, the rest of those you talked with.
-pub fn people(snap: &Snapshot) -> Vec<String> {
-    let room: Vec<String> = room(snap).into_iter().map(|(id, _)| id).collect();
+pub fn people<'a>(snap: &'a Snapshot) -> Vec<String> {
+    let room: HashSet<String> = room(snap).into_iter().map(|(id, _)| id).collect();
     let friends = &snap.launcher.friends;
-    let mut out: Vec<String> = Vec::new();
-    let push = |id: &str, out: &mut Vec<String>| {
-        if !out.iter().any(|o| o == id) {
+    let recent = &snap.social.recent;
+    let known: HashSet<&str> = if recent.is_empty() { HashSet::new() } else { friends.iter().map(|f| f.id.as_str()).collect() };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut push = |id: &'a str| {
+        if seen.insert(id) {
             out.push(id.to_string());
         }
     };
     for f in friends.iter().filter(|f| room.contains(&f.id)) {
-        push(&f.id, &mut out);
+        push(&f.id);
     }
-    let recent: Vec<&str> = snap.social.recent.iter().map(|(p, _)| p.as_str()).collect();
-    for id in recent.iter().take(12) {
-        if friends.iter().any(|f| f.id == *id) {
-            push(id, &mut out);
+    for (id, _) in recent.iter().take(12) {
+        if known.contains(id.as_str()) {
+            push(id);
         }
     }
     let mut online: Vec<&Friend> = friends.iter().filter(|f| f.presence == Presence::InGame && !orbiters_core::service_accounts::is_service(&f.id)).collect();
-    online.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    online.sort_by_cached_key(|f| f.name.to_lowercase());
     for f in online {
-        push(&f.id, &mut out);
+        push(&f.id);
     }
-    for id in recent.iter().skip(12) {
-        if friends.iter().any(|f| f.id == *id) {
-            push(id, &mut out);
+    for (id, _) in recent.iter().skip(12) {
+        if known.contains(id.as_str()) {
+            push(id);
         }
     }
     out
@@ -707,11 +724,23 @@ fn ago(at: i64, now: i64) -> String {
 }
 
 /// All tools' tile: friends online and in joinable instances, the newest waiting boop or invite, faces of the ones online.
-fn tile(snap: &Snapshot, people: &[String], now: i64) -> SocialTile {
+fn tile(snap: &Snapshot, people: &[String]) -> SocialTile {
     let friends = &snap.launcher.friends;
     // Service accounts (batch 1205) never count as online.
     let online: Vec<&Friend> = friends.iter().filter(|f| f.presence == Presence::InGame && !orbiters_core::service_accounts::is_service(&f.id)).collect();
     let joinable = online.iter().filter(|f| matches!(&f.whereabouts, Whereabouts::World(p) if !p.world_id.is_empty())).count();
+    let faces = people
+        .iter()
+        .filter_map(|id| friend(snap, id))
+        .filter(|f| f.presence == Presence::InGame && !orbiters_core::service_accounts::is_service(&f.id))
+        .take(8)
+        .map(|f| (SocialKey::Person(share_sheet::person_key(&f.id)), f.name.clone(), (f.look.icon.clone(), f.id.clone())))
+        .collect();
+    SocialTile { signed_in: signed_in(snap).is_some(), online: online.len(), joinable, unread: None, faces }
+}
+
+/// Unread words follow the language and clock even if the friends have not changed.
+fn unread(snap: &Snapshot, now: i64) -> Option<(String, SocialKey)> {
     let mut unread: Vec<(i64, String, String)> = snap.launcher.boops.iter().map(|b| (b.received_at, b.from_id.clone(), tr!("{name} booped you", name = b.from_name))).collect();
     unread.extend(snap.launcher.invites.iter().map(|i| {
         let words = match i.kind {
@@ -720,15 +749,35 @@ fn tile(snap: &Snapshot, people: &[String], now: i64) -> SocialTile {
         };
         (i.received_at, i.from_id.clone(), words)
     }));
-    let unread = unread.into_iter().max_by_key(|u| u.0).map(|(at, from, words)| (format!("{words} · {}", ago(at, now)), SocialKey::Person(share_sheet::person_key(&from))));
-    let faces = people
-        .iter()
-        .filter_map(|id| friend(snap, id))
-        .filter(|f| f.presence == Presence::InGame && !orbiters_core::service_accounts::is_service(&f.id))
-        .take(8)
-        .map(|f| (SocialKey::Person(share_sheet::person_key(&f.id)), f.name.clone(), (f.look.icon.clone(), f.id.clone())))
-        .collect();
-    SocialTile { signed_in: signed_in(snap).is_some(), online: online.len(), joinable, unread, faces }
+    unread.into_iter().max_by_key(|u| u.0).map(|(at, from, words)| (format!("{words} · {}", ago(at, now)), SocialKey::Person(share_sheet::person_key(&from))))
+}
+
+/// Only the wing and tile are visible outside Social. The list, conversation, search,
+/// heatmap and play intents are still evaluated on every turn of the open page.
+pub fn preview(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
+    let launcher = Arc::downgrade(&snap.launcher.arc());
+    let social = Arc::downgrade(&snap.social.arc());
+    let world = Arc::downgrade(&snap.vrchat.world.arc());
+    let running = snap.vrchat.running;
+    let services = orbiters_core::service_accounts::current();
+    let (wing, mut tile) = {
+        let mut held = state.listing.preview.locked();
+        let fresh = held.as_ref().is_some_and(|p| {
+            p.launcher.ptr_eq(&launcher) && p.social.ptr_eq(&social) && p.world.ptr_eq(&world)
+                && p.running == running && p.services == services
+        });
+        if !fresh {
+            let people = people(snap);
+            let wing = std::iter::once((SocialKey::N4n0, "N4N0".to_string(), Face::default()))
+                .chain(people.iter().take(6).map(|id| (SocialKey::Person(share_sheet::person_key(id)), friend(snap, id).map_or_else(|| id.clone(), |f| f.name.clone()), face_of(snap, id))))
+                .collect();
+            *held = Some(Preview { launcher, social, world, running, services, wing, tile: tile(snap, &people) });
+        }
+        let p = held.as_ref().expect("preview built above");
+        (p.wing.clone(), p.tile.clone())
+    };
+    tile.unread = unread(snap, now);
+    SocialFacts { wing, tile, ..Default::default() }
 }
 
 /// The page's facts, from the snapshot and what the overlay keeps. `desktop`: the mouse and the computer's keyboard (no keys on the page).
@@ -736,7 +785,6 @@ fn tile(snap: &Snapshot, people: &[String], now: i64) -> SocialTile {
 #[allow(clippy::too_many_arguments)]
 pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyboard: KeyboardLayout, assistant_now: bool, list_at: f32) -> SocialFacts {
     let room = room(snap);
-    let people = people(snap);
     let searching = !state.search.trim().is_empty();
     let only = only_with_n4n0(snap, state);
     let (rows, play_head, play_grid, list_h, list_end, foot, open_friend) = state.listing.with(snap, &state.search, !room.is_empty(), now, only, |laid| {
@@ -847,12 +895,8 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         play_head,
         play_grid,
         play_reduce_motion: snap.settings.reduce_motion,
-        ..Default::default()
+        ..preview(snap, state, now)
     };
-    f.wing = std::iter::once((SocialKey::N4n0, "N4N0".to_string(), Face::default()))
-        .chain(people.iter().take(6).map(|id| (SocialKey::Person(share_sheet::person_key(id)), friend(snap, id).map_or_else(|| id.clone(), |f| f.name.clone()), face_of(snap, id))))
-        .collect();
-    f.tile = tile(snap, &people, now);
     let inside = crate::controller::social::own_instance(snap).is_some();
     let signed = signed_in(snap).is_some();
     match state.open {
@@ -3246,6 +3290,83 @@ mod tests {
         let f = of(&s, &SocialState { open: key, ..Default::default() });
         assert!(!f.social.can_boop && !f.social.can_write);
         assert!(!f.social.tile.signed_in);
+    }
+
+    #[test]
+    fn unchanged_social_turns_do_not_allocate_for_each_online_friend() {
+        let small = crowd(1000, 20, 0);
+        let large = crowd(1000, 1000, 0);
+        let allocations = |s: &Snapshot| {
+            let state = SocialState::default();
+            let first = of(s, &state);
+            let mut next = None;
+            let made = crate::test_alloc::count(|| next = Some(of(s, &state)));
+            assert_eq!(next.unwrap().social, first.social);
+            made
+        };
+        let (few, many) = (allocations(&small), allocations(&large));
+        // Both views have enough online friends to fill the wing, tile and visible list.
+        assert!(many <= few + 32, "unchanged page allocated {few} times with 20 online and {many} with 1000");
+    }
+
+    #[test]
+    fn the_same_wing_tracks_room_recents_sign_in_and_service_changes() {
+        use orbiters_core::service_accounts;
+        let mut s = snap(20, 15);
+        let state = SocialState::default();
+        let id = |i: usize| format!("usr_00000000-0000-4000-8000-{i:012}");
+        let ids = |s: &Snapshot| of(s, &state).social.wing.into_iter().skip(1).map(|(_, _, face)| face.1).collect::<Vec<_>>();
+        let first = ids(&s);
+        assert_eq!(first, (0..6).map(id).collect::<Vec<_>>());
+        s.social.recent = vec![(id(18), 3), (id(9), 2), (id(9), 1)];
+        assert_eq!(ids(&s), [18, 9, 0, 1, 2, 3].map(id));
+        s.vrchat.running = true;
+        s.vrchat.world.in_world = true;
+        s.vrchat.world.players.insert(id(8), "Here".into());
+        assert_eq!(ids(&s), [8, 18, 9, 0, 1, 2].map(id));
+        let tile = of(&s, &state).social.tile;
+        assert_eq!(tile.faces.iter().map(|(_, _, face)| face.1.clone()).collect::<Vec<_>>(), [8, 9, 0, 1, 2, 3, 4, 5].map(id));
+        s.vrchat.running = false;
+        assert_eq!(ids(&s), [18, 9, 0, 1, 2, 3].map(id));
+        service_accounts::set([(id(0), "Service".to_string())].into_iter().collect());
+        assert_eq!(ids(&s), [18, 9, 1, 2, 3, 4].map(id));
+        assert_eq!(of(&s, &state).social.tile.online, 14);
+        service_accounts::reset();
+        assert_eq!(ids(&s), [18, 9, 0, 1, 2, 3].map(id));
+        s.launcher.source = Source::default();
+        assert!(!of(&s, &state).social.tile.signed_in);
+        s.launcher.friends.clear();
+        assert!(ids(&s).is_empty());
+    }
+
+    #[test]
+    fn only_the_social_sheet_builds_the_conversation_but_the_faces_stay_live() {
+        let mut s = snap(12, 9);
+        let mut panels = super::super::super::Panels::new(Arc::new(crate::screenshot::Still), 2.0, false);
+        panels.social.draft = "still here".to_string();
+        for desktop in [false, true] {
+            panels.facts.desktop = desktop;
+            panels.facts.sheet = Some(Sheet::Social);
+            let opened = panels.facts_of(&s).social;
+            assert!(!opened.rows.is_empty());
+            assert_eq!(opened.draft, "still here");
+            for other in [None, Some(Sheet::Settings), Some(Sheet::All)] {
+                panels.facts.sheet = other;
+                let visible = panels.facts_of(&s).social;
+                assert_eq!(visible.wing, opened.wing);
+                assert_eq!(visible.tile, opened.tile);
+                assert!(visible.rows.is_empty() && visible.draft.is_empty());
+            }
+            s.launcher.boops.push(orbiters_core::launcher::Boop {
+                id: "not_1".into(), from_id: "usr_00000000-0000-4000-8000-000000000003".into(),
+                from_name: "Friend 03".into(), from_icon: String::new(), emoji: None, received_at: 20,
+            });
+            assert!(panels.facts_of(&s).social.tile.unread.is_some());
+            let preview = |now| facts(&s, &panels.social, now, desktop, KeyboardLayout::Qwerty, true, 0.0).tile;
+            assert_ne!(preview(21).unread, preview(5000).unread);
+            s.launcher.boops.clear();
+            assert_eq!(panels.facts_of(&s).social.tile, opened.tile);
+        }
     }
 
     #[test]

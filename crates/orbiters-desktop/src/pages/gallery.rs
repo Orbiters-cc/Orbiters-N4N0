@@ -157,7 +157,7 @@ pub struct State {
     error: Option<String>,
     pictures: Option<crate::worlds::Pictures>,
     infos: Option<crate::worlds::Infos>,
-    kept_faces: HashMap<String, Option<TextureHandle>>,
+    kept_faces: KeptFaces<TextureHandle>,
     kept_faces_scope: Option<crate::controller::vrchat_data::Scope>,
     instance_fixture_world: Option<TextureHandle>,
     instance_fixture_people: HashMap<String, TextureHandle>,
@@ -3256,17 +3256,60 @@ fn kept_face(
         state.kept_faces.clear();
         state.kept_faces_scope = Some(scope.clone());
     }
-    if let Some(cached) = state.kept_faces.get(user) {
-        return cached.clone();
-    }
     let copy = match &snap.launcher.source {
         orbiters_core::launcher::Source::Database { account, .. } => Some(account.as_str()),
         _ => None,
     };
-    let tex = crate::worlds::profile_pictures::kept_of(scope.account(), copy, user)
-        .map(|img| ctx.load_texture(format!("instance-kept-face:{user}"), img, egui::TextureOptions::LINEAR));
-    state.kept_faces.insert(user.to_string(), tex.clone());
-    tex
+    state.kept_faces.get_or_read(user, std::time::Instant::now(), || {
+        crate::worlds::profile_pictures::kept_of(scope.account(), copy, user)
+            .map(|img| ctx.load_texture(format!("instance-kept-face:{user}"), img, egui::TextureOptions::LINEAR))
+    })
+}
+
+/// Profile pictures read from the local copy for people without a live one (REC-13): at most [`KEPT_FACES_CAP`] are
+/// kept (the longest unused go first, so opening many videos one after another no longer grows it), and a picture that
+/// was missing is looked for again after [`KEPT_FACE_MISS_RETRY`], so one that arrived later shows.
+const KEPT_FACES_CAP: usize = 48;
+const KEPT_FACE_MISS_RETRY: std::time::Duration = std::time::Duration::from_secs(20);
+
+struct KeptFace<V> {
+    value: Option<V>,
+    read_at: std::time::Instant,
+    used_at: std::time::Instant,
+}
+
+struct KeptFaces<V> {
+    entries: HashMap<String, KeptFace<V>>,
+}
+
+impl<V> Default for KeptFaces<V> {
+    fn default() -> Self {
+        Self { entries: HashMap::new() }
+    }
+}
+
+impl<V: Clone> KeptFaces<V> {
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn get_or_read(&mut self, user: &str, now: std::time::Instant, read: impl FnOnce() -> Option<V>) -> Option<V> {
+        if let Some(kept) = self.entries.get_mut(user) {
+            if kept.value.is_some() || now.saturating_duration_since(kept.read_at) < KEPT_FACE_MISS_RETRY {
+                kept.used_at = now;
+                return kept.value.clone();
+            }
+        }
+        let value = read();
+        self.entries.insert(user.to_string(), KeptFace { value: value.clone(), read_at: now, used_at: now });
+        while self.entries.len() > KEPT_FACES_CAP {
+            let Some(oldest) = self.entries.iter().filter(|(u, _)| u.as_str() != user).min_by_key(|(_, k)| k.used_at).map(|(u, _)| u.clone()) else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        value
+    }
 }
 
 /// The instance a group was taken in, in a popover that grows out of its button.
@@ -3564,6 +3607,32 @@ mod tests {
         assert_eq!((menu, label.as_str(), why), (Menu::StopReconstruct, "Stop reconstruction · 42%", None));
         let (menu, label, _, why) = again_row(Offer::Waiting { hint: "Starts in a moment" }, true).unwrap();
         assert_eq!((menu, label.as_str(), why), (Menu::Unqueue, "Waiting · cancel", None));
+    }
+
+    /// REC-13: every video opened from a new group kept up to six more profile pictures for as long as the gallery lived,
+    /// and a picture missing once stayed missing. The kept set is bounded, and a miss is looked for again later.
+    #[test]
+    fn kept_profile_pictures_of_video_viewers_are_bounded_and_misses_are_looked_for_again() {
+        use super::{KeptFaces, KEPT_FACES_CAP, KEPT_FACE_MISS_RETRY};
+        let mut faces = KeptFaces::<u32>::default();
+        let t0 = std::time::Instant::now();
+        let mut reads = 0;
+        // Two hundred viewers, six people each, all different.
+        for open in 0..200u32 {
+            for p in 0..6u32 {
+                let user = format!("usr_{open}_{p}");
+                assert_eq!(faces.get_or_read(&user, t0 + std::time::Duration::from_millis((open * 6 + p) as u64), || { reads += 1; Some(open) }), Some(open));
+            }
+        }
+        assert_eq!(reads, 1200);
+        assert!(faces.entries.len() <= KEPT_FACES_CAP, "{} pictures kept", faces.entries.len());
+        // The latest viewer's faces are still there without a new read.
+        let late = t0 + std::time::Duration::from_secs(2);
+        assert_eq!(faces.get_or_read("usr_199_0", late, || panic!("read again")), Some(199));
+        // A missing picture: not read again at once, read again once the wait is over, and then shown.
+        assert_eq!(faces.get_or_read("usr_new", late, || None), None);
+        assert_eq!(faces.get_or_read("usr_new", late + std::time::Duration::from_secs(1), || panic!("read again at once")), None);
+        assert_eq!(faces.get_or_read("usr_new", late + KEPT_FACE_MISS_RETRY, || Some(7)), Some(7));
     }
 
     use super::*;

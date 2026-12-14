@@ -7192,7 +7192,7 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
             crate::state::VideoRecState::Recording if camera.video_audio_fallback => {
                 return Some((
                     tr!("Recording · {time}", time = clock(camera.video_seconds as u32)),
-                    tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video.").into(),
+                    tr("Per-app sound isn't available on this Windows version: this video has no game sound.").into(),
                 ));
             }
             crate::state::VideoRecState::Recording if camera.video_switched_stream => {

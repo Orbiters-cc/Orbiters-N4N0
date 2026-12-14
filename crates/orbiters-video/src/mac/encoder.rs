@@ -184,6 +184,7 @@ impl AvEncoder {
             out_height: self.config.out_height,
             hardware_encoder: true,
             fragmented: self.config.fragmented,
+            seek_degraded: false,
         })
     }
 }

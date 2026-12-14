@@ -370,6 +370,10 @@ pub struct OscStatus {
     /// off while VRChat runs, the avatar's buttons (Talk, a hand on N4N0) do not reach Orbiters.
     #[serde(default)]
     pub receiving: bool,
+    /// VRChat sent something within the last few seconds (`controller::OSC_HEARD_LATELY`): what a Drop's "in the world" leans on, where a minute
+    /// says nothing of OSC turned off in VRChat a moment ago (CT5).
+    #[serde(default)]
+    pub heard_lately: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1063,15 +1067,23 @@ pub struct VideoRecStatus {
     /// True when Orbiters switched VRChat's camera to Stream mode for this recording (and will restore it on stop).
     #[serde(default)]
     pub switched_stream: bool,
-    /// True when per-process WASAPI loopback was unsupported on this Windows version and system output loopback is used.
+    /// Per-process loopback is unsupported on this Windows version: the video has no game sound (never the whole system's).
     #[serde(default)]
-    pub audio_system_fallback: bool,
+    pub no_game_sound: bool,
+    /// VRChat is not to be seen now (its window minimized; in the headset, the dashboard or another application): the video is
+    /// black meanwhile, and says so where it is shown (REC-03).
+    #[serde(default)]
+    pub picture_hidden: bool,
     /// A first-person video (what the player sees, "Record 1st person video"), not one of VRChat's camera (batch 1214).
     #[serde(default)]
     pub first_person: bool,
     /// That first-person video keeps N4N0's menus in its picture.
     #[serde(default)]
     pub with_menus: bool,
+    /// A video of VRChat's camera started in the headset while the camera's tiles are off: the capsule at the top of the view
+    /// shows it (and its Stop), as for a first-person video (REC-07).
+    #[serde(default)]
+    pub capsule: bool,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.

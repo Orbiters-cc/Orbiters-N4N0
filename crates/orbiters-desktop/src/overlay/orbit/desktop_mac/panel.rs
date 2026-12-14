@@ -573,6 +573,11 @@ impl VideoBadge {
         *self = Self::default();
     }
 
+    /// The recording the badge shows (its Stop stops that one only, never a later one).
+    pub fn session(&self) -> Option<u64> {
+        self.rendered.map(|(session, ..)| session)
+    }
+
     pub fn owns(&self, number: isize) -> bool {
         self.window.as_ref().is_some_and(|window| window.shown && window.number() == number)
     }

@@ -270,6 +270,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 group_photo_card.raise();
                 want_to_play_card.raise();
                 stop_card.raise();
+                // The recording's badge too: left out, it stayed an ordinary window under VRChat once VRChat took the keyboard
+                // (restored from the taskbar, clicked back into), was seen covered, and the video stopped there (b1214 live, r5).
+                video_badge.raise();
                 pointer.raise();
                 corner.raise();
             }
@@ -2928,7 +2931,7 @@ struct VideoBadge {
     window: Option<PanelWindow>,
     canvas: Option<crate::overlay::Canvas>,
     px: [u32; 2],
-    rendered: Option<(u64, crate::state::VideoRecState, u64, bool)>,
+    rendered: Option<(u64, crate::state::VideoRecState, u64, bool, bool, bool)>,
     displayed: Option<(u64, bool, crate::state::VideoRecState)>,
 }
 
@@ -2945,6 +2948,13 @@ impl VideoBadge {
             window.hide();
         }
         self.displayed = None;
+    }
+
+    /// Laid again with every other window of ours ([`stack`]), in the layer they lie in now.
+    fn raise(&self) {
+        if let Some(w) = self.window.as_ref().filter(|w| w.shown) {
+            w.raise();
+        }
     }
 
     fn presented_for(&self, snap: &Snapshot) -> bool {
@@ -2971,7 +2981,7 @@ impl VideoBadge {
             self.displayed = None;
         }
         let (Some(window), Some(canvas)) = (self.window.as_mut(), self.canvas.as_mut()) else { return };
-        let key = (s.session, s.state, s.seconds, s.mic);
+        let key = (s.session, s.state, s.seconds, s.mic, s.no_game_sound, s.picture_hidden);
         if self.rendered != Some(key) {
             let secs = s.seconds as u32;
             let label = match s.state {
@@ -2981,6 +2991,10 @@ impl VideoBadge {
                 VideoRecState::Idle => String::new(),
             };
             let mic_tag = s.mic && matches!(s.state, VideoRecState::Starting | VideoRecState::Recording);
+            // No per-app sound on this Windows: the video has no game sound, said where the recording is shown (REC-04).
+            let no_sound_tag = s.no_game_sound && s.state == VideoRecState::Recording;
+            // VRChat minimized: the video is black meanwhile (REC-08).
+            let hidden_tag = s.picture_hidden && s.state == VideoRecState::Recording;
             let stop_word = orbiters_i18n::tr_ctx("stop recording", "Stop").to_string();
             let can_stop = matches!(s.state, VideoRecState::Starting | VideoRecState::Recording);
             let pixels = canvas.paint(0.0, |p| {
@@ -2990,12 +3004,20 @@ impl VideoBadge {
                 p.rect_stroke(rect, r, egui::Stroke::new(1.5, theme::alpha(theme::REC, 0.85)), egui::StrokeKind::Inside);
                 let cy = rect.center().y;
                 p.circle_filled(pos2(rect.left() + 18.0, cy), 5.5, theme::REC);
-                let text = if mic_tag { format!("{label} · {}", orbiters_i18n::tr("Mic on")) } else { label.clone() };
+                let text = if hidden_tag {
+                    format!("{label} · {}", orbiters_i18n::tr("VRChat not in view"))
+                } else if no_sound_tag {
+                    format!("{label} · {}", orbiters_i18n::tr("No game sound"))
+                } else if mic_tag {
+                    format!("{label} · {}", orbiters_i18n::tr("Mic on"))
+                } else {
+                    label.clone()
+                };
                 p.text(
                     pos2(rect.left() + 32.0, cy),
                     egui::Align2::LEFT_CENTER,
                     text,
-                    super::panels::look::font(13.5, weight::BOLD),
+                    super::panels::look::font(if no_sound_tag || hidden_tag { 12.0 } else { 13.5 }, weight::BOLD),
                     egui::Color32::WHITE,
                 );
                 if can_stop {
@@ -5038,6 +5060,38 @@ mod tests {
         ours.place(at, 255);
         assert!(!stack::topmost(ours.hwnd));
         assert!(stack::holds(game.0, &[ours.hwnd]), "right above VRChat");
+        stack::set(None);
+    }
+
+    /// b1214 live (r5): a desktop video stopped by itself the moment VRChat was restored from the taskbar. VRChat took the
+    /// keyboard, every window of ours was laid again as topmost, but not the recording's badge: it stayed an ordinary window
+    /// under VRChat, its Stop chip was seen covered, and the recording ended. The badge is laid with the others.
+    #[test]
+    fn the_recording_badge_is_laid_again_when_vrchat_takes_the_keyboard() {
+        use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, SWP_NOMOVE};
+        let _alone = windows_alone();
+        let client = vec2(320.0, 180.0);
+        let at = off_screen(client);
+        let game = StandIn::new(at, client);
+        // Another program has the keyboard: the badge lies right above VRChat.
+        stack::set(Some(game.0));
+        let mut badge = VideoBadge::default();
+        let mut window = clear_window();
+        window.place(at, 255);
+        badge.window = Some(window);
+        let hwnd = badge.window.as_ref().unwrap().hwnd;
+        assert!(stack::holds(game.0, &[hwnd]));
+        // VRChat restored and in front: it lies over the badge, and the layer changes to topmost.
+        // SAFETY: the test's own window.
+        let _ = unsafe { SetWindowPos(game.0, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) };
+        assert_eq!(order(&[hwnd, game.0]), [game.0, hwnd], "VRChat over the badge before ours are laid again");
+        assert!(stack::set(None), "the layer changes");
+        badge.raise();
+        assert!(stack::topmost(hwnd), "the badge is topmost with the others");
+        assert_eq!(order(&[hwnd, game.0]), [hwnd, game.0], "the badge over VRChat again");
+        // A badge that is not shown is not laid (nothing to show).
+        badge.hide();
+        badge.raise();
         stack::set(None);
     }
 

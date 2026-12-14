@@ -311,19 +311,25 @@ pub fn rescan_pictures_started(folders: &[PathBuf]) -> bool {
     scan_pictures(&visited::shot_index_file(), visited::screenshot_dirs_with(folders))
 }
 
-/// How many times the system told of a change in the folders [`watch_media`] follows (batch 1213); `None` while none is followed that way (a
-/// folder on a drive that gives no notice): who shows them looks by itself then.
-pub fn media_notices() -> Option<u64> {
-    MEDIA_WATCHED.load(std::sync::atomic::Ordering::Acquire).then(|| MEDIA_NOTICES.load(std::sync::atomic::Ordering::Acquire))
+/// How many times the system told of a change in `folders`, a set [`watch_media`] follows (batch 1213); `None` while that set is not followed
+/// that way (a folder on a drive that gives no notice, or a set not asked for): who shows them looks by itself then.
+///
+/// Each set counts its own notices: a picture or video written in folders the asker does not show never makes it look again
+/// (b1214: a test recording into its own folder made the gallery of another read its list again and draw at rest).
+pub fn media_notices(folders: &[PathBuf]) -> Option<u64> {
+    MEDIA_FOLLOWED.locked().iter().find(|f| f.folders == folders).and_then(|f| f.told.then(|| f.notices.load(std::sync::atomic::Ordering::Acquire)))
 }
-static MEDIA_NOTICES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static MEDIA_WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Each set of folders followed so far, and whether the system tells of it.
-#[cfg(not(target_os = "macos"))]
-static MEDIA_FOLLOWED: Mutex<Vec<(Vec<PathBuf>, bool)>> = Mutex::new(Vec::new());
+/// A set of folders followed, whether the system tells of it, and how many times it did.
+struct MediaFollowed {
+    folders: Vec<PathBuf>,
+    told: bool,
+    notices: Arc<std::sync::atomic::AtomicU64>,
+}
+/// Each set of folders followed so far (on a Mac, the one followed now).
+static MEDIA_FOLLOWED: Mutex<Vec<MediaFollowed>> = Mutex::new(Vec::new());
 
-fn media_changed() {
-    MEDIA_NOTICES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+fn media_changed(notices: &std::sync::atomic::AtomicU64) {
+    notices.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     for ctx in &*PICTURE_WAKE.locked() {
         orbiters_ui::anim::wake(ctx);
     }
@@ -338,32 +344,31 @@ pub fn watch_media(folders: Vec<PathBuf>) {
         return;
     }
     *current = None;
+    let notices = Arc::new(std::sync::atomic::AtomicU64::new(0));
     if !folders.is_empty() && folders.iter().all(|folder| local_folder(folder)) {
-        *current = subscribe_tree(folders.clone(), media_changed).map(|watch| (folders, watch));
+        let counted = notices.clone();
+        *current = subscribe_tree(folders.clone(), move || media_changed(&counted)).map(|watch| (folders.clone(), watch));
     }
-    MEDIA_WATCHED.store(current.is_some(), std::sync::atomic::Ordering::Release);
+    let told = current.is_some();
+    *MEDIA_FOLLOWED.locked() = vec![MediaFollowed { folders, told, notices }];
 }
 
 /// Has the system tell of every picture or video made, written, renamed or removed in `folders` and below them (VRChat's month folders), from now on
 /// and for as long as the process runs: what shows them learns it at once ([`media_notices`]) instead of at its next look (batch 1213: a picture taken
 /// did not show in the overlay's gallery until something else made it look again). Each set of folders is followed once.
 ///
-/// What [`media_notices`] says is of the set asked for last (Astra 1214 SOC-07): another set the system gives no notice of is
+/// What [`media_notices`] says is of the set asked about (Astra 1214 SOC-07): another set the system gives no notice of is
 /// looked at by whoever shows it, even after an earlier set was followed.
 #[cfg(not(target_os = "macos"))]
 pub fn watch_media(folders: Vec<PathBuf>) {
     let mut followed = MEDIA_FOLLOWED.locked();
-    if folders.is_empty() {
-        MEDIA_WATCHED.store(false, std::sync::atomic::Ordering::Release);
+    if folders.is_empty() || followed.iter().any(|f| f.folders == folders) {
         return;
     }
-    if let Some((_, told)) = followed.iter().find(|(f, _)| *f == folders) {
-        MEDIA_WATCHED.store(*told, std::sync::atomic::Ordering::Release);
-        return;
-    }
-    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), media_changed);
-    followed.push((folders, told));
-    MEDIA_WATCHED.store(told, std::sync::atomic::Ordering::Release);
+    let notices = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let counted = notices.clone();
+    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), move || media_changed(&counted));
+    followed.push(MediaFollowed { folders, told, notices });
 }
 
 /// One walk of `dirs` at a time, on a thread: a walk asked for while one runs is not started (the next one asked sees
@@ -1459,6 +1464,37 @@ pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// b1214: a video written in folders another gallery follows (a test recording into its own folder) is no change of the
+    /// folders this one shows: only the set written in counts it, so nothing else reads its list again and draws at rest.
+    #[cfg(windows)]
+    #[test]
+    fn a_change_in_other_followed_folders_is_no_notice_for_these() {
+        let root = std::env::temp_dir().join(format!("orbiters-media-sets-{}-{}", std::process::id(), orbiters_core::clock::now_ns()));
+        let (shown, other) = (vec![root.join("shown")], vec![root.join("other")]);
+        std::fs::create_dir_all(&shown[0]).unwrap();
+        std::fs::create_dir_all(&other[0]).unwrap();
+        watch_media(shown.clone());
+        watch_media(other.clone());
+        let (before, other_before) = (media_notices(&shown), media_notices(&other));
+        assert!(before.is_some() && other_before.is_some(), "both sets are followed with the system's notices");
+        std::fs::write(other[0].join("video.mp4"), b"not a video").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while media_notices(&other) == other_before && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_ne!(media_notices(&other), other_before, "the set written in is told of it");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(media_notices(&shown), before, "the folders shown were not written in");
+        assert_eq!(media_notices(&[std::env::temp_dir().join("never-followed")]), None, "a set never asked for gives no notices");
+        std::fs::write(shown[0].join("picture.png"), b"not a picture").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while media_notices(&shown) == before && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_ne!(media_notices(&shown), before, "a change in the folders shown is told");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Round 5 (batch 1201 E): an avatar's picture decodes at the size a card shows, quickly (timed: VRChat's thumbnail
     /// and its full picture); the folder of kept pictures stays bounded, the oldest written going first.

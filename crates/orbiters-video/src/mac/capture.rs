@@ -379,7 +379,7 @@ pub fn record_with_options(
                 }
                 let seconds = now.saturating_sub(current.epoch) / 1_000_000_000;
                 if reported != Some(seconds) {
-                    progress(RecordProgress { path: &partial, source: &name, seconds, audio_system_fallback: false });
+                    progress(RecordProgress { path: &partial, source: &name, seconds, no_game_sound: false, picture_hidden: false });
                     reported = Some(seconds);
                 }
             } else if started.elapsed() > Duration::from_secs(4) {
@@ -427,7 +427,8 @@ pub fn record_with_options(
         hardware_encoder: stats.hardware_encoder,
         audio_tracks: tracks,
         audio_incomplete: incomplete,
-        audio_system_fallback: false,
+        no_game_sound: false,
+        seek_degraded: false,
         stopped_reason: reason,
     })
 }

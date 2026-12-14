@@ -214,6 +214,10 @@ pub struct State {
     /// settings change elsewhere.
     layout: GalleryLayout,
     layout_saved: Option<GalleryLayout>,
+    /// How large the cards are (the slider beside the layout picker, batch 1215): as it is dragged, followed when the
+    /// settings change elsewhere, kept in the settings (`photos_card_size`) when let go. `None`: the layout's own size.
+    card_size: Option<f32>,
+    card_size_saved: Option<f32>,
     /// The shape of each picture the listing gave no size for, once its thumbnail is decoded (by entry key).
     aspects: Shapes,
     /// The revision of `shown`: another one each time the list is made.
@@ -466,6 +470,11 @@ impl State {
     /// Screenshots: the groups laid out so.
     pub fn stage_layout(&mut self, layout: GalleryLayout) {
         self.layout = layout;
+    }
+
+    /// Screenshots: the cards at this size (the slider's value).
+    pub fn stage_card_size(&mut self, size: f32) {
+        self.card_size = Some(arrangement::size_of(size));
     }
 
     /// Screenshots: in the open window, a multi-layer picture's layer chosen (None: the picture), then these layers'
@@ -1000,7 +1009,7 @@ fn list_is_stale(looked: Option<(std::time::Instant, u64)>, listed: Option<(std:
 /// moved to two rows and its first picture 48 points down).
 fn row_stacks(head_w: f32, filters_w: f32, requests_w: f32) -> bool {
     let last_words_end = filters_w - (4.0 + 14.0);
-    head_w < 920.0 || head_w < last_words_end + arrangement::PICKER_W + 12.0 + requests_w + 12.0 + 260.0
+    head_w < 920.0 || head_w < last_words_end + arrangement::PICKER_W + 8.0 + arrangement::SIZER_W + 12.0 + requests_w + 12.0 + 260.0
 }
 
 /// The filters over the gallery.
@@ -1171,6 +1180,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         state.layout = saved;
     }
     let layout = state.layout;
+    let saved_size = cx.snap.settings.photos_card_size;
+    if !state.fixture && state.card_size_saved != Some(saved_size) {
+        state.card_size_saved = Some(saved_size);
+        state.card_size = Some(arrangement::size_of(saved_size));
+    }
     let tiles = arrangement::tiles(layout);
     follow_locals(state, ui, cx, server);
     if state.pictures.is_none() {
@@ -1695,7 +1709,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     if state.filter != before_filter {
         state.query_changed = now - 1.0;
     }
-    let picker_w = arrangement::PICKER_W;
+    // The layout picker and, before it, the cards' size (batch 1215).
+    let picker_w = arrangement::PICKER_W + 8.0 + arrangement::SIZER_W;
     let search = if stacked {
         Rect::from_min_size(pos2(controls.left() + picker_w + 12.0, controls.top() + 48.0), vec2(controls.width() - picker_w - 12.0, 40.0))
     } else {
@@ -1712,6 +1727,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         Rect::from_min_size(pos2(request_button.left() - 12.0 - picker_w, controls.top()), vec2(picker_w, 40.0))
     };
     {
+        let (sizer, picker) = (
+            Rect::from_min_size(picker.min, vec2(arrangement::SIZER_W, 40.0)),
+            Rect::from_min_size(pos2(picker.left() + arrangement::SIZER_W + 8.0, picker.top()), vec2(arrangement::PICKER_W, 40.0)),
+        );
+        let mut su = ui.new_child(UiBuilder::new().max_rect(sizer).id_salt("gallery-card-size"));
+        let mut size = state.card_size.unwrap_or(1.0);
+        let moved = arrangement::size_slider(&mut su, sizer, &mut size);
+        state.card_size = Some(size);
+        if moved.settled && !state.fixture {
+            cx.ctl.patch_settings(serde_json::json!({ "photos_card_size": size }));
+        }
         let mut pu = ui.new_child(UiBuilder::new().max_rect(picker).id_salt("gallery-layout"));
         if arrangement::picker(&mut pu, picker, &mut state.layout) && !state.fixture {
             cx.ctl.patch_settings(serde_json::json!({ "photos_layout": state.layout }));
@@ -2568,7 +2594,7 @@ impl State {
     fn places_key(&self, layout: GalleryLayout, width: f32, spacing: f32) -> arrangement::Key {
         // (The communities' galleries decide the headings' heights: the list is made again when they change.)
         let aspects = if arrangement::tiles(layout) { self.aspects.rev } else { 0 };
-        arrangement::Key { entries: self.entries_rev, aspects, layout, width, spacing }
+        arrangement::Key { entries: self.entries_rev, aspects, layout, width, spacing, size: self.card_size.unwrap_or(1.0) }
     }
 
     fn make_places(&mut self, key: arrangement::Key, entries: &[Entry]) -> arrangement::Places {
@@ -4318,7 +4344,7 @@ mod tests {
             let aspect = |i: usize| [1.78f32, 0.5625, 1.0, 1.333, 2.2][i % 5];
             let head = |first: usize| if first == 4 { 116.0 } else { 52.0 };
             let (width, spacing) = (1013.37f32, 3.0f32);
-            let key = arrangement::Key { entries: 1, aspects: 1, layout, width, spacing };
+            let key = arrangement::Key { entries: 1, aspects: 1, layout, width, spacing, size: 1.0 };
             let places = arrangement::Places::make(key, 1, &groups, head, aspect, CARD_MIN, CARD_BODY);
             let ctx = egui::Context::default();
             let (mut heads, mut cells, mut bottom, mut base) = (Vec::new(), Vec::new(), 0.0, egui::Pos2::ZERO);

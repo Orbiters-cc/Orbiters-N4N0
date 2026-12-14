@@ -434,4 +434,21 @@ mod tests {
         e.words.clear();
         assert!(e.commands().is_empty());
     }
+
+    /// b1216/shell [5]: the tab is there exactly when the page has something of the signed-in account to list: nothing,
+    /// another account's alert and a signed-out list are no tab; an alert of the account, on or off, is.
+    #[test]
+    fn the_tab_shows_only_what_the_page_lists() {
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        *snap.launcher = orbiters_core::launcher::sample();
+        let Source::SignedIn { user_id: me, .. } = snap.launcher.source.clone() else { panic!("the sample is signed in") };
+        assert!(!any(&snap), "nothing yet: no tab");
+        let watch = |account: &str, on: bool| Watch { id: 1, account: account.into(), friend: KIRA.into(), name: "Kira".into(), when: When::JoinMe, every: false, made_at: 0, armed: true, fired: 0, contains: None, on, by: Default::default() };
+        snap.friend_watch.watches = vec![watch(MOSS, true)];
+        assert!(!any(&snap), "another account's alert is not listed here");
+        snap.friend_watch.watches = vec![watch(&me, false)];
+        assert!(any(&snap), "the account's alert, even switched off, is listed: the tab shows");
+        snap.launcher.source = Source::Nothing;
+        assert!(!any(&snap), "signed out the page lists nothing");
+    }
 }

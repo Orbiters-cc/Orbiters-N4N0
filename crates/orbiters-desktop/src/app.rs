@@ -711,24 +711,30 @@ impl App {
             Some(fs) => crate::chat_bar::layout::Strip::new(window_rect, TITLE_H, r.right(), fs.left()),
             None => base_strip,
         };
-        // The member's rank (b1216/shell [4]): small, just left of N4N0's bar, past a room that keeps dragging the window;
-        // in a narrow bar it gives way first (`points::top_fit`).
-        let mut words_until = strip.free_until();
-        if let (crate::chat_bar::layout::Bar::Full(bar_rect), Some(chip)) = (strip.bar, pages::launcher::points::chip(snap)) {
-            let top = rect.top() + crate::chat_bar::layout::BAR_TOP;
-            if let Some((at, pressed)) = pages::launcher::points::top_bar(ui, &chip, r.right() + TOP_DRAG_ROOM, bar_rect.left() - 10.0, top) {
-                words_until = at.left() - 12.0;
-                if pressed {
-                    self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), anim::time(&ctx));
-                }
-            }
-        }
         let subtitle = match snap.capture.state {
             CaptureState::Recording => Some(tr("Recording").to_string()),
             CaptureState::Importing => Some(tr("Importing").to_string()),
             _ => snap.vrchat.world.world_name.clone(),
         };
         let sub = subtitle.map(|s| format!("·  {s}")).unwrap_or_default();
+        // The member's rank (b1216/shell [4]): small, just left of N4N0's bar, past a room that keeps dragging the window;
+        // in a narrow bar it gives way first (`points::top_fit`). Beside the whole world's name when its title still fits
+        // there; else the name is cut and the rank takes what is left, down to its points alone.
+        let mut words_until = strip.free_until();
+        if let (crate::chat_bar::layout::Bar::Full(bar_rect), Some(chip)) = (strip.bar, pages::launcher::points::chip(snap)) {
+            let top = rect.top() + crate::chat_bar::layout::BAR_TOP;
+            let drag_min = r.right() + TOP_DRAG_ROOM;
+            let whole_name = r.right() + 8.0 + widgets::text_size(ui, &Txt::new(sub.as_str(), 12.0)).x.min(420.0) + 12.0;
+            let right = bar_rect.left() - 10.0;
+            use pages::launcher::points::{top_bar, TopForm};
+            let placed = top_bar(ui, &chip, whole_name.max(drag_min), right, top, TopForm::Short).or_else(|| top_bar(ui, &chip, drag_min, right, top, TopForm::Points));
+            if let Some((at, pressed)) = placed {
+                words_until = at.left() - 12.0;
+                if pressed {
+                    self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), anim::time(&ctx));
+                }
+            }
+        }
         widgets::sliding_value(
             ui,
             id.with("subtitle"),
@@ -1270,10 +1276,6 @@ impl App {
         // Auto-Accept requests and a friend's boops, opened from a friend's menu wherever its row is (batch 1215).
         pages::auto_accept::show(&mut child, &mut cx);
         pages::boop_picker::show(&mut child, &mut cx, self.home.launcher_mut());
-        // The Notifications list's "All automations" (b1216/shell [5]): the tab, also before it shows in the side.
-        if pages::friend_alerts::take_open_automation(&ctx) {
-            self.set_page(Page::Automation, anim::time(&ctx));
-        }
         if let Some(go) = cx.go {
             match go {
                 pages::Go::FreeSpace => {
@@ -1291,6 +1293,10 @@ impl App {
                     }
                 }
             }
+        }
+        // The Notifications list's "All automations" (b1216/shell [5]): the tab, also before it shows in the side.
+        if pages::friend_alerts::take_open_automation(&ctx) {
+            self.set_page(Page::Automation, anim::time(&ctx));
         }
     }
 }

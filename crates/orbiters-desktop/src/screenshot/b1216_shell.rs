@@ -35,6 +35,21 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     }
 }
 
+/// Before the scene's state is handed to its service: `b1216-automation-tab` is signed in as `b1215-automation` is (the
+/// stand-in Orbiters member its VRChat sign-in is verified for, and its automations' account), else the service blanks
+/// the list and the tab rightly stays away.
+pub(super) fn before(ctl: &crate::controller::Controller, sc: &Scenario) {
+    if sc.name != "b1216-automation-tab" {
+        return;
+    }
+    if let Some(v) = sc.snapshot.vrchat_login.verified_for.as_ref() {
+        ctl.stand_in_vrchat_member(&v.member);
+    }
+    if let Some(account) = sc.snapshot.automations.account.as_ref() {
+        ctl.automations_stand_in(account);
+    }
+}
+
 /// The crawl as the service says it, `next_in` seconds from now, its steps the last minutes'.
 fn crawl(doing: Doing, next_in: i64, steps: &[Did]) -> Crawl {
     let now = crate::controller::unix_ms() as i64 / 1000;
@@ -55,7 +70,9 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &S
         return;
     }
     let names: Vec<String> = snapshot.launcher.friends.iter().map(|f| f.name.clone()).collect();
-    let who = |i: usize| names.get(i).cloned().unwrap_or_default();
+    // The snapshot's friends, else the made-up names the other scenes use.
+    const SAMPLES: [&str; 7] = ["Nova Sample", "Pebble Comet", "Marble Otter", "Velvet Static", "Pixel Fox", "Mochi Byte", "Quiet Lynx"];
+    let who = |i: usize| names.get(i).cloned().unwrap_or_else(|| SAMPLES[i % SAMPLES.len()].to_string());
     let progress = |read: usize| gx::Progress { friends: 223, read, hidden: read / 9 };
     let input = match name {
         "explore-groups-b1216-starting" => Input { progress: progress(0), crawl: crawl(Doing::Starting, 0, &[]), ..Default::default() },

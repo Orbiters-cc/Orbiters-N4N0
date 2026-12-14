@@ -73,15 +73,21 @@ impl Chip {
 
 /// The rank in the window's top bar (b1216/shell [4], owner: "put the explorer points and progress bar on the top bar in
 /// a much smaller compressed element so we still have room to grab the top bar and move the app around"): the title and
-/// the points ("Explorer · 36"), a thin line of the way to the next title under them, the rest in its hover. In a
-/// narrower bar it keeps the points alone, then goes: it gives way before N4N0's bar or the room that drags the window.
+/// the points ("Explorer · 36 points"), a thin line of the way to the next title under them, the rest in its hover. In a
+/// narrower bar it drops the word, then keeps the points alone, then goes: it gives way before N4N0's bar or the room
+/// that drags the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopForm {
-    /// "Explorer · 36".
+    /// "Explorer · 36 points".
     Full,
+    /// "Explorer · 36".
+    Short,
     /// "36" (or, before Orbiters said them, the mark alone).
     Points,
 }
+
+/// The forms from the widest to the narrowest.
+const TOP_FORMS: [TopForm; 3] = [TopForm::Full, TopForm::Short, TopForm::Points];
 
 /// The top bar element's height (N4N0's bar's) and insets.
 const TOP_H: f32 = 28.0;
@@ -92,8 +98,9 @@ const TOP_PAD: f32 = 11.0;
 fn top_words(chip: &Chip, form: TopForm) -> (Option<String>, String) {
     match (chip, form) {
         (Chip::Waiting, _) => (None, String::new()),
-        (Chip::Standing { title: Some(t), count, .. }, TopForm::Full) => (Some(t.clone()), format!(" · {count}")),
-        (Chip::Standing { title: None, points, .. }, TopForm::Full) => (None, points.clone()),
+        (Chip::Standing { title: Some(t), points, .. }, TopForm::Full) => (Some(t.clone()), format!(" · {points}")),
+        (Chip::Standing { title: Some(t), count, .. }, TopForm::Short) => (Some(t.clone()), format!(" · {count}")),
+        (Chip::Standing { title: None, points, .. }, TopForm::Full | TopForm::Short) => (None, points.clone()),
         (Chip::Standing { count, .. }, TopForm::Points) => (None, count.clone()),
     }
 }
@@ -117,22 +124,17 @@ fn top_width(ui: &Ui, chip: &Chip, form: TopForm) -> f32 {
     }
 }
 
-/// The widest form that fits in `room` across: `full` and `points` are the two forms' widths.
-pub fn top_fit(full: f32, points: f32, room: f32) -> Option<TopForm> {
-    if full <= room {
-        Some(TopForm::Full)
-    } else if points <= room {
-        Some(TopForm::Points)
-    } else {
-        None
-    }
+/// The widest form, down to `least`, that fits in `room` across: `widths` are [`TOP_FORMS`]' widths.
+pub fn top_fit(widths: [f32; 3], room: f32, least: TopForm) -> Option<TopForm> {
+    let last = TOP_FORMS.iter().position(|f| *f == least).unwrap_or(TOP_FORMS.len() - 1);
+    TOP_FORMS.into_iter().zip(widths).take(last + 1).find(|(_, w)| *w <= room).map(|(form, _)| form)
 }
 
-/// Draws the element ending at `right` (its top at `top`), in what is left from `left_min`; where it went and whether it
-/// was pressed. Nothing when even the points alone do not fit.
-pub fn top_bar(ui: &mut Ui, chip: &Chip, left_min: f32, right: f32, top: f32) -> Option<(Rect, bool)> {
+/// Draws the element ending at `right` (its top at `top`), in what is left from `left_min`, in a form down to `least`;
+/// where it went and whether it was pressed. Nothing when even that form does not fit.
+pub fn top_bar(ui: &mut Ui, chip: &Chip, left_min: f32, right: f32, top: f32, least: TopForm) -> Option<(Rect, bool)> {
     let ctx = ui.ctx().clone();
-    let form = top_fit(top_width(ui, chip, TopForm::Full), top_width(ui, chip, TopForm::Points), right - left_min)?;
+    let form = top_fit(TOP_FORMS.map(|form| top_width(ui, chip, form)), right - left_min, least)?;
     let w = top_width(ui, chip, form);
     let rect = Rect::from_min_size(pos2(right - w, top), vec2(w, TOP_H));
     let id = Id::unique("top-bar-explorer-points");
@@ -232,18 +234,23 @@ mod tests {
     /// fit, and nothing below that: N4N0's bar and the room that drags the window come first.
     #[test]
     fn the_top_bar_rank_gives_way_before_the_bar_and_the_drag_room() {
-        assert_eq!(top_fit(110.0, 52.0, 140.0), Some(TopForm::Full));
-        assert_eq!(top_fit(110.0, 52.0, 80.0), Some(TopForm::Points));
-        assert_eq!(top_fit(110.0, 52.0, 40.0), None);
+        let w = [150.0, 110.0, 52.0];
+        assert_eq!(top_fit(w, 160.0, TopForm::Points), Some(TopForm::Full));
+        assert_eq!(top_fit(w, 140.0, TopForm::Points), Some(TopForm::Short));
+        assert_eq!(top_fit(w, 80.0, TopForm::Points), Some(TopForm::Points));
+        assert_eq!(top_fit(w, 40.0, TopForm::Points), None);
+        assert_eq!(top_fit(w, 80.0, TopForm::Short), None, "beside the whole world name only a form with the title");
         orbiters_i18n::in_language(orbiters_i18n::Language::En, || {
             let e = Explorer { points: 36.0, title: Some(title("explorer", 10.0)), titles: vec![title("explorer", 10.0), title("navigator", 50.0)], ..Default::default() };
             let c = chip(&snap(AccountState::SignedIn { username: "Sample".into() }, Some(e))).unwrap();
-            assert_eq!(top_words(&c, TopForm::Full), (Some("Explorer".into()), " · 36".into()));
+            assert_eq!(top_words(&c, TopForm::Full), (Some("Explorer".into()), " · 36 points".into()));
+            assert_eq!(top_words(&c, TopForm::Short), (Some("Explorer".into()), " · 36".into()));
             assert_eq!(top_words(&c, TopForm::Points), (None, "36".into()));
             assert!(c.hint().contains("14 to Navigator"), "the detail is in the hover: {}", c.hint());
             let zero = Explorer { points: 0.0, titles: vec![title("explorer", 10.0)], ..Default::default() };
             let z = chip(&snap(AccountState::SignedIn { username: "Sample".into() }, Some(zero))).unwrap();
             assert_eq!(top_words(&z, TopForm::Full), (None, "0 points".into()), "no title yet: the points in words");
+            assert_eq!(top_words(&z, TopForm::Short), (None, "0 points".into()));
             assert_eq!(top_words(&Chip::Waiting, TopForm::Full), (None, String::new()), "waiting: the mark alone");
         });
     }

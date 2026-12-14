@@ -346,17 +346,16 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // How far the crawl is, over the graph's corner while it reads (the empty card says it in its middle).
     if e.view == View::Friends && e.shown.as_ref().is_some_and(|s| !s.graph.nodes.is_empty()) {
         if let Some(input) = e.input.clone().filter(|i| i.crawl.busy()) {
-            let w = (stage.width() - 48.0).min(380.0);
+            let w = (stage.width() - 96.0).min(380.0);
             let h = crawl_height(&input, STEPS_OVER_GRAPH);
-            let block = Rect::from_min_size(pos2(stage.left() + 20.0, stage.bottom() - 18.0 - h), vec2(w, h));
-            // A soft veil of the card under it, so the words read over the nodes: no frame.
-            let veil = Rect::from_min_max(pos2(stage.left(), block.top() - 28.0), pos2(block.right() + 80.0, stage.bottom()));
+            let block = Rect::from_min_size(pos2(stage.left() + 32.0, stage.bottom() - 30.0 - h), vec2(w, h));
+            // A plate under it, so the words read over the nodes (a window's card: no VR frame rule applies here).
+            let plate = block.expand2(vec2(16.0, 13.0));
             let p = ui.painter_at(stage);
-            paint::fill_convex(&p, &paint::squircle_band_points(stage, [theme::squircle(theme::CARD_RADIUS); 4], veil.top(), stage.bottom()), |at| {
-                let up = ((veil.bottom() - at.y) / veil.height()).clamp(0.0, 1.0);
-                let right = ((at.x - block.right()) / 80.0).clamp(0.0, 1.0);
-                theme::alpha(theme::surface(), 0.92 * (1.0 - up * up) * (1.0 - right))
-            });
+            widgets::frame(&p, plate, 14.0, theme::alpha(theme::surface_strong(), 0.95));
+            paint::stroke_squircle(&p, plate, theme::squircle(14.0), theme::hairline());
+            // The plate takes the pointer: no drag of the graph or node hover through it.
+            ui.interact(plate, egui::Id::new("explore-crawl-plate"), Sense::hover());
             crawl_block(ui, cx, &input, block, STEPS_OVER_GRAPH);
         }
     }

@@ -1,0 +1,9 @@
+{
+  "What's new in {version}": "バージョン{version}の新機能",
+  "and {count} version before it": "とそれ以前の{count}バージョン",
+  "and {count} versions before it": "とそれ以前の{count}バージョン",
+  "Read all notes": "リリースノートをすべて見る",
+  "What's new": "新機能",
+  "The changes in version {version}, and in the versions before it kept on this computer.": "バージョン{version}の変更点と、このコンピューターに保存されている以前のバージョンの変更点。",
+  "Read the notes": "リリースノートを見る"
+}

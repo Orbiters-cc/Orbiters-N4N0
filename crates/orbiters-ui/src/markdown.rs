@@ -286,7 +286,14 @@ pub struct Shown {
 
 /// The parse of `text`, kept in the context.
 pub fn cached(ctx: &egui::Context, text: &str) -> Arc<Doc> {
-    let id = Id::new(("orbiters-markdown", text));
+    // By the text's hash: an id keeps what it was made of in a debug build, and notes are long.
+    let hash = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        h.finish()
+    };
+    let id = Id::unique(("orbiters-markdown", hash));
     if let Some(doc) = ctx.data(|d| d.get_temp::<Arc<Doc>>(id)) {
         return doc;
     }

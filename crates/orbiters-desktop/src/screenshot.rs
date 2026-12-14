@@ -82,6 +82,7 @@ mod b1215_misc;
 mod mac_video;
 mod b1215_optim;
 mod b1215_issues;
+mod b1216_changelog;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -407,6 +408,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1215: the camera's Links button and its list, in a headset and on the desktop, in English, French and Japanese.
     if only.as_deref() == Some("b1215-link") {
         return orbit::b1215_link_shots(&out);
+    }
+    // Batch 1216 [11] [12] [13]: the wing's header in a headset, Social's Collapse, the mismatch buttons' X and their place beside VRChat's camera.
+    #[cfg(windows)]
+    if only.as_deref() == Some("b1216-vr") {
+        return orbit::b1216_vr_shots(&out);
     }
     // Batch 1202: All tools, the fused Social screen, the quick menu's row, Settings' FPS booster (made-up people only).
     if only.as_deref() == Some("b1202-overlay") {
@@ -3397,6 +3403,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1215_events::append(&mut scenarios);
     // Batch 1215: Settings' database backup, Photos & captures' card size, the left pane in development mode.
     b1215_misc::append(&mut scenarios);
+    // Batch 1216: release notes in Markdown, What's new at the first start of a new stable version, About's notes.
+    b1216_changelog::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {

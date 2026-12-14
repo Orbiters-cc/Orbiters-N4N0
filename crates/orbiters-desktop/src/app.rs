@@ -68,6 +68,9 @@ pub struct App {
     usage_told: bool,
     /// The diagnostics reports' notice was answered here (the service's settings say so a moment later).
     diagnostics_told: bool,
+    /// What's new (batch 1216 [6]): the dialog up, and whether this window already opened it by itself (once a window).
+    whats_new: Option<pages::whats_new::WhatsNew>,
+    whats_new_at_start: bool,
     /// Minimised for long while VRChat runs: the countdown to closing to the tray (`crate::window_rest`), on its clock.
     #[cfg(target_os = "macos")]
     cover: crate::mac_cover::Cover,
@@ -174,6 +177,8 @@ impl App {
             usage_here: None,
             usage_told: false,
             diagnostics_told: false,
+            whats_new: None,
+            whats_new_at_start: false,
             #[cfg(target_os = "macos")]
             cover: Default::default(),
             #[cfg(target_os = "macos")]
@@ -565,6 +570,20 @@ impl App {
             // The VRChat account played here, once per account (b1203): after the notices, never over them.
             if told && diagnostics_told {
                 pages::vrchat_link_card::popup(ui, &self.ctl, &snap.vrchat_link, page_rect);
+            }
+            // What's new (batch 1216 [6]): the new version's notes once the first-use notices are answered, by itself once a
+            // window and never over another dialog; Settings > About opens it on request.
+            let middle = Rect::from_center_size(page_rect.center(), vec2(96.0, 40.0));
+            if let Some(request) = pages::whats_new::take_request(&ctx) {
+                self.whats_new = pages::whats_new::WhatsNew::on_request(request, &crate::release_notes::running(), middle).or(self.whats_new.take());
+            } else if told && diagnostics_told && !self.whats_new_at_start && self.whats_new.is_none() && !snap.update.whats_new.is_empty() && !self.modal_up(&ctx) {
+                self.whats_new_at_start = true;
+                self.whats_new = pages::whats_new::WhatsNew::at_start(&snap.update.whats_new, middle);
+            }
+            if let Some(dialog) = self.whats_new.as_mut() {
+                if !dialog.show(&ctx, &self.ctl) {
+                    self.whats_new = None;
+                }
             }
         }
         let strip = self.title_bar(ui, &snap, title);

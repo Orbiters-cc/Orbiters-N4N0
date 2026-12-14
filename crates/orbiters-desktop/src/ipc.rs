@@ -562,6 +562,8 @@ pub enum UpdateAction {
     /// Switched to stable on a newer nightly: download the latest stable release now, to install it in place of this
     /// build (refused when it would not read this build's data: `orbiters_update::channels::downgrade`).
     InstallStable,
+    /// The window was closed on What's new (`crate::release_notes`): this version's notes were seen.
+    NotesSeen,
 }
 
 /// What the window and the overlay ask of N4N0 (`orbiters_n4n0::Command`, the phone app's too).

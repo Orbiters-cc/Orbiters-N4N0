@@ -1709,18 +1709,46 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
             }
         }
     });
-    if let UpdateState::Ready { notes, .. } = &u.state {
-        let notes = notes.trim();
-        if !notes.is_empty() {
-            let w = ui.available_width();
-            let mut job = Txt::new(notes, 12.0).color(theme::fg_3()).line_height(18.0).job(w);
-            job.wrap.max_rows = 8;
-            let g = ui.painter().layout_job(job);
-            let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y + 16.0), Sense::hover());
-            ui.painter().galley(r.min, g, theme::fg_3());
+    // The downloaded update's notes (batch 1216 [7]): their first lines in Markdown, all of them in What's new.
+    if let UpdateState::Ready { version, notes, .. } = &u.state {
+        let text = orbiters_update::notes_in(notes, orbiters_i18n::language().tag());
+        if !text.is_empty() {
+            ui.add_space(6.0);
+            let shown = orbiters_ui::markdown::show(ui, text, &orbiters_ui::markdown::Look::quiet(), Some(NOTES_PREVIEW));
+            if let Some(url) = shown.clicked {
+                if let Err(e) = crate::controller::open_url(&url) {
+                    log_warn!("settings: {e}", e = e);
+                }
+            }
+            ui.add_space(6.0);
+            if shown.cut {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                let mut bu = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(egui::Align::Center)));
+                let read = Button::new(tr("Read all notes")).variant(Variant::Ghost).size(Size::Sm).id_salt("update-notes-all").show(&mut bu);
+                if read.clicked() {
+                    let notes = Some(crate::release_notes::Kept { version: version.clone(), released: String::new(), notes: notes.clone() });
+                    super::whats_new::request(ui.ctx(), super::whats_new::Request { origin: Some(read.rect), notes });
+                }
+            }
+            ui.add_space(6.0);
         }
     }
+    // What's new in the version that runs, any time (batch 1216 [6]), once its notes are on this computer.
+    let running = crate::release_notes::running();
+    if super::whats_new::has_notes(ui.ctx(), &running) {
+        widgets::separator(ui);
+        let note = tr!("The changes in version {version}, and in the versions before it kept on this computer.", version = running);
+        widgets::field(ui, tr("What's new"), Some(&note), 140.0, |ui| {
+            let read = Button::new(tr("Read the notes")).size(Size::Sm).id_salt("whats-new-read").show(ui);
+            if read.clicked() {
+                super::whats_new::request(ui.ctx(), super::whats_new::Request { origin: Some(read.rect), notes: None });
+            }
+        });
+    }
 }
+
+/// The blocks (paragraphs, list items) of an update's notes shown under Updates before "Read all notes".
+const NOTES_PREVIEW: usize = 3;
 
 /// The update channel (CHANNELS.md, batch 1203): Nightly or Stable, applied at once with a look. On Stable with a build
 /// newer than the latest stable release, the choice between waiting for Stable to catch up (nothing to do) and

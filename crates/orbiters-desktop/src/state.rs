@@ -827,6 +827,10 @@ pub struct UpdateStatus {
     pub checked: Option<u64>,
     /// The person asked to restart once the running work ends ([`Snapshot::busy_with`]).
     pub restart_when_idle: bool,
+    /// What's new (batch 1216 [6], `crate::release_notes`): the versions whose notes the window shows when it is first
+    /// shown, newest first; emptied once it was closed on them ([`crate::ipc::UpdateAction::NotesSeen`]).
+    #[serde(default)]
+    pub whats_new: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

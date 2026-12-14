@@ -59,6 +59,8 @@ uuid = { workspace = true }
 zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 anyhow = { workspace = true }
 time = { workspace = true }
+# Release notes kept by version, in version order (release_notes): the version orbiters-update reads them with.
+semver = "1"
 egui = { workspace = true }
 eframe = { workspace = true }
 png = { workspace = true }

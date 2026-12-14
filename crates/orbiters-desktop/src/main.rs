@@ -78,6 +78,7 @@ mod camera_links;
 mod reconstruct;
 mod roster;
 mod relaunch;
+mod release_notes;
 mod remove_data;
 mod restart_ask;
 mod screenshot;

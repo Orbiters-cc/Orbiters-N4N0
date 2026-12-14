@@ -1132,14 +1132,14 @@ fn who_was_there(
     let mut excess = known.len().saturating_sub(PEOPLE_KEPT);
     if excess > 0 {
         known.retain(|_, people| {
-            let drop = excess > 0 && !people.is_empty();
-            excess -= usize::from(drop);
-            !drop
+            let gone = excess > 0 && !people.is_empty();
+            excess -= usize::from(gone);
+            !gone
         });
         known.retain(|_, _| {
-            let drop = excess > 0;
-            excess -= usize::from(drop);
-            !drop
+            let gone = excess > 0;
+            excess -= usize::from(gone);
+            !gone
         });
     }
 }

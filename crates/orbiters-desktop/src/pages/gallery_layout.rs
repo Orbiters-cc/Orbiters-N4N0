@@ -38,7 +38,12 @@ fn shape(aspect: f32) -> f32 {
 /// The website's masonry: `ceil((width + gap) / (240 + gap))` columns, each picture (width over height `aspects`) in the
 /// shortest one, the leftmost of equals. Rects from the group's top left, and the group's height.
 pub fn masonry(aspects: &[f32], width: f32) -> (Vec<Rect>, f32) {
-    let columns = (((width + GAP) / (COLUMN_MAX + GAP)).ceil() as usize).max(1);
+    masonry_at(aspects, width, COLUMN_MAX)
+}
+
+/// [`masonry`] with columns at most `column_max` wide (the size slider's).
+fn masonry_at(aspects: &[f32], width: f32, column_max: f32) -> (Vec<Rect>, f32) {
+    let columns = (((width + GAP) / (column_max + GAP)).ceil() as usize).max(1);
     let w = ((width - GAP * (columns - 1) as f32) / columns as f32).max(1.0);
     let mut bottoms = vec![0.0f32; columns];
     let rects = aspects
@@ -58,6 +63,11 @@ pub fn masonry(aspects: &[f32], width: f32) -> (Vec<Rect>, f32) {
 /// exactly (ending it before the picture that overfills it when that keeps it nearer the height); the last row keeps
 /// the height, from the left.
 pub fn rows(aspects: &[f32], width: f32) -> (Vec<Rect>, f32) {
+    rows_at(aspects, width, ROW_HEIGHT)
+}
+
+/// [`rows`] at `row_height` before fitting (the size slider's).
+fn rows_at(aspects: &[f32], width: f32, row_height: f32) -> (Vec<Rect>, f32) {
     let mut rects = Vec::with_capacity(aspects.len());
     let mut y = 0.0;
     let mut row: Vec<f32> = Vec::new();
@@ -73,13 +83,13 @@ pub fn rows(aspects: &[f32], width: f32) -> (Vec<Rect>, f32) {
     };
     for a in aspects.iter().map(|a| shape(*a)) {
         row.push(a);
-        let natural = row.iter().sum::<f32>() * ROW_HEIGHT + GAP * (row.len() - 1) as f32;
+        let natural = row.iter().sum::<f32>() * row_height + GAP * (row.len() - 1) as f32;
         if natural < width {
             continue;
         }
         let with = fill(&row);
         let without = (row.len() > 1).then(|| fill(&row[..row.len() - 1]));
-        match without.filter(|h| (h - ROW_HEIGHT).abs() < (with - ROW_HEIGHT).abs()) {
+        match without.filter(|h| (h - row_height).abs() < (with - row_height).abs()) {
             Some(h) => {
                 place(&row[..row.len() - 1], h, &mut y, &mut rects);
                 row = vec![a];
@@ -92,7 +102,7 @@ pub fn rows(aspects: &[f32], width: f32) -> (Vec<Rect>, f32) {
     }
     if !row.is_empty() {
         // The last row as tall as the others are meant to be, unless that overfills it.
-        let h = ROW_HEIGHT.min(fill(&row));
+        let h = row_height.min(fill(&row));
         place(&row, h, &mut y, &mut rects);
     }
     (rects, (y - if aspects.is_empty() { 0.0 } else { GAP }).max(0.0))
@@ -118,11 +128,24 @@ pub fn tiles(layout: GalleryLayout) -> bool {
 
 /// A group laid out: each picture's rect from its top left, and its height.
 pub fn arrange(layout: GalleryLayout, aspects: &[f32], width: f32, card_min: f32, card_body: f32) -> (Vec<Rect>, f32) {
+    arrange_sized(layout, aspects, width, card_min, card_body, 1.0)
+}
+
+/// [`arrange`] at `size` times the layout's own size (the size slider: Masonry's widest column, Rows' height, the Grid's
+/// narrowest card; a card's text keeps its size).
+pub fn arrange_sized(layout: GalleryLayout, aspects: &[f32], width: f32, card_min: f32, card_body: f32, size: f32) -> (Vec<Rect>, f32) {
+    let size = size_of(size);
     match layout {
-        GalleryLayout::Masonry => masonry(aspects, width),
-        GalleryLayout::Rows => rows(aspects, width),
-        GalleryLayout::Grid => grid(aspects.len(), width, card_min, card_body),
+        GalleryLayout::Masonry => masonry_at(aspects, width, COLUMN_MAX * size),
+        GalleryLayout::Rows => rows_at(aspects, width, ROW_HEIGHT * size),
+        GalleryLayout::Grid => grid(aspects.len(), width, card_min * size, card_body),
     }
+}
+
+/// A size the slider can give (what the settings hold, kept within its ends).
+pub fn size_of(size: f32) -> f32 {
+    let (low, high) = orbiters_core::settings::PHOTOS_CARD_SIZE;
+    if size.is_finite() { size.clamp(low, high) } else { 1.0 }
 }
 
 /// What the places of a list's pictures come from: the same key, the same places.
@@ -136,6 +159,8 @@ pub struct Key {
     pub width: f32,
     /// Between what is stacked in the list (egui's item spacing).
     pub spacing: f32,
+    /// The size slider's size ([`arrange_sized`]).
+    pub size: f32,
 }
 
 /// A group in the list: its entries, its heading's top and height, where it ends and its tallest picture.
@@ -188,7 +213,7 @@ impl Places {
             } else {
                 aspects.resize(entries.len(), 0.0);
             }
-            let (cells, height) = arrange(key.layout, &aspects, key.width, card_min, card_body);
+            let (cells, height) = arrange_sized(key.layout, &aspects, key.width, card_min, card_body, key.size);
             let area = (top + head + key.spacing + UNDER_HEADING).round_ui();
             let tallest = cells.iter().map(Rect::height).fold(0.0, f32::max);
             out.cells.extend(cells.into_iter().map(|c| c.translate(vec2(0.0, area))));
@@ -270,6 +295,69 @@ pub fn picker(ui: &mut Ui, rect: Rect, layout: &mut GalleryLayout) -> bool {
     changed
 }
 
+/// The size slider's width.
+pub const SIZER_W: f32 = 136.0;
+/// One step of the slider's keys.
+const SIZE_STEP: f32 = 0.1;
+
+/// What the size slider did this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sized {
+    /// The size moved (the list lays itself out again: nothing is decoded again).
+    pub changed: bool,
+    /// It was let go, or stepped by a key: the size to keep.
+    pub settled: bool,
+}
+
+/// The cards' size beside the layout picker: a small picture and a large one at either end of a short track, on the
+/// picker's track. Dragged, pressed or stepped with the arrow keys once it has the focus.
+pub fn size_slider(ui: &mut Ui, rect: Rect, size: &mut f32) -> Sized {
+    let id = Id::unique("gallery-card-size");
+    let (low, high) = orbiters_core::settings::PHOTOS_CARD_SIZE;
+    let track = Rect::from_center_size(rect.center(), vec2(SIZER_W, 40.0));
+    let bar = Rect::from_min_max(pos2(track.left() + 30.0, track.center().y - 2.0), pos2(track.right() - 32.0, track.center().y + 2.0));
+    let resp = ui.interact(track, id, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut out = Sized::default();
+    let before = *size;
+    if let (true, Some(p)) = (resp.is_pointer_button_down_on() || resp.dragged(), resp.interact_pointer_pos()) {
+        let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+        // Its own size is a stop: within a few points of it, it is it.
+        let v = low + t * (high - low);
+        *size = if (v - 1.0).abs() < 0.04 { 1.0 } else { (v * 100.0).round() / 100.0 };
+    }
+    if resp.has_focus() {
+        let (less, more) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)));
+        let by = if more { SIZE_STEP } else if less { -SIZE_STEP } else { 0.0 };
+        if by != 0.0 {
+            *size = ((*size + by) * 10.0).round() / 10.0;
+            out.settled = true;
+        }
+    }
+    *size = size_of(*size);
+    out.changed = (*size - before).abs() > f32::EPSILON;
+    out.settled |= resp.drag_stopped() || (resp.clicked() && !resp.dragged());
+    let p = ui.painter().clone();
+    p.rect_filled(track, theme::radius(20.0), theme::surface_soft());
+    let hover = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered() || resp.dragged(), Spring::SNAPPY);
+    let ends = theme::mix(theme::fg_3(), theme::fg_2(), hover);
+    widgets::icon(&p, pos2(track.left() + 17.0, track.center().y), icons::IMAGE, 12.0, ends);
+    widgets::icon(&p, pos2(track.right() - 17.0, track.center().y), icons::IMAGE, 18.0, ends);
+    p.rect_filled(bar, theme::radius(2.0), theme::white(0.1));
+    let t = (*size - low) / (high - low);
+    let shown = anim::value(ui.ctx(), id.with("knob"), t, Spring::SNAPPY).clamp(0.0, 1.0);
+    let knob = pos2(bar.left() + bar.width() * shown, bar.center().y);
+    p.rect_filled(Rect::from_min_max(bar.min, pos2(knob.x, bar.max.y)), theme::radius(2.0), theme::accent());
+    // Where its own size is: a tick under the bar.
+    let own = bar.left() + bar.width() * (1.0 - low) / (high - low);
+    p.circle_filled(pos2(own, bar.bottom() + 5.0), 1.5, theme::fg_4());
+    p.circle_filled(knob, 7.0 + hover, egui::Color32::WHITE);
+    if resp.has_focus() {
+        p.circle_stroke(knob, 10.0, egui::Stroke::new(1.5, theme::accent()));
+    }
+    resp.on_hover_text(tr!("Card size: {percent} %", percent = format!("{:.0}", *size * 100.0)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +419,32 @@ mod tests {
         let (r, _) = masonry(&[f32::NAN, 0.0], 240.0);
         assert!((r[0].width() / r[0].height() - STAND_IN).abs() < 0.01);
         assert!((r[1].width() / r[1].height() - STAND_IN).abs() < 0.01);
+    }
+
+    /// Batch 1215: the size slider makes every layout's cards larger or smaller (more or fewer across), its own size is
+    /// the layout as it was, the size is kept within the slider's ends, and the places are made again for a new size.
+    #[test]
+    fn the_card_size_scales_every_layout_and_its_own_size_is_the_layout_as_it_was() {
+        let aspects: Vec<f32> = (0..40).map(|i| [16.0 / 9.0, 4.0 / 3.0, 9.0 / 16.0][i % 3]).collect();
+        let across = |rects: &[Rect]| rects.iter().filter(|r| r.top() == 0.0).count();
+        for layout in [GalleryLayout::Masonry, GalleryLayout::Rows, GalleryLayout::Grid] {
+            assert_eq!(arrange_sized(layout, &aspects, 1200.0, 270.0, 70.0, 1.0), arrange(layout, &aspects, 1200.0, 270.0, 70.0), "{layout:?}");
+            let (small, _) = arrange_sized(layout, &aspects, 1200.0, 270.0, 70.0, 0.6);
+            let (own, _) = arrange(layout, &aspects, 1200.0, 270.0, 70.0);
+            let (large, _) = arrange_sized(layout, &aspects, 1200.0, 270.0, 70.0, 1.8);
+            assert!(across(&small) > across(&own) && across(&own) > across(&large), "{layout:?}: {} {} {}", across(&small), across(&own), across(&large));
+            for rects in [&small, &large] {
+                assert!(rects.iter().all(|r| r.right() <= 1200.01), "{layout:?}: within the width");
+            }
+        }
+        assert_eq!(size_of(5.0), orbiters_core::settings::PHOTOS_CARD_SIZE.1);
+        assert_eq!(size_of(0.0), orbiters_core::settings::PHOTOS_CARD_SIZE.0);
+        assert_eq!(size_of(f32::NAN), 1.0);
+        let key = |size| Key { entries: 1, aspects: 1, layout: GalleryLayout::Masonry, width: 1200.0, spacing: 8.0, size };
+        let groups = [0..aspects.len()];
+        let made = |size| Places::make(key(size), 1, &groups, |_| 52.0, |i| aspects[i], 270.0, 70.0);
+        assert!(made(1.4).height > made(1.0).height, "larger cards make a longer list");
+        assert_ne!(key(1.4), key(1.0));
     }
 
     #[test]

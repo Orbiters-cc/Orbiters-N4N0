@@ -22,6 +22,7 @@ pub mod icons;
 pub mod layout;
 pub mod logo;
 pub mod look;
+pub mod markdown;
 pub mod morph;
 pub mod n4n0_face;
 pub mod n4n0_logo;

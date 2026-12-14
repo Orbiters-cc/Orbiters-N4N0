@@ -827,6 +827,10 @@ pub struct UpdateStatus {
     pub checked: Option<u64>,
     /// The person asked to restart once the running work ends ([`Snapshot::busy_with`]).
     pub restart_when_idle: bool,
+    /// What's new (batch 1216 [6], `crate::release_notes`): the versions whose notes the window shows when it is first
+    /// shown, newest first; emptied once it was closed on them ([`crate::ipc::UpdateAction::NotesSeen`]).
+    #[serde(default)]
+    pub whats_new: Vec<String>,
     /// Programs of the app Windows would not start in this run (Smart App Control or a policy of the computer: production
     /// 12-14, "capture worker: could not start (os 4551)"), as the update's setup can be: said beside the name in the window
     /// and in Settings, About, until one starts after all ([`crate::children::blocked`]).

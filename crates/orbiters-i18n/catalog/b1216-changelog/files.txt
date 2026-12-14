@@ -1,0 +1,4 @@
+# Batch 2026-12-16: release notes in Markdown, and What's new once a new stable version first starts.
+crates/orbiters-desktop/src/pages/whats_new.rs
+crates/orbiters-desktop/src/release_notes.rs
+crates/orbiters-ui/src/markdown.rs

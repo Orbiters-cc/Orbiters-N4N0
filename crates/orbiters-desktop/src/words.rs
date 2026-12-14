@@ -25,9 +25,15 @@ pub fn local_time(iso: &str) -> String {
     date_time(localized(t))
 }
 
-fn date_time(t: time::OffsetDateTime) -> String {
-    // The whole date is one text, so each language puts day, month and year in its own order (Japanese: 2026年10月20日, 01:55).
-    let month = match t.month() as u8 {
+/// An ISO 8601 time as a local date alone: "20 Oct 2026" (each language's order). `None` when it is not one.
+pub fn local_date(iso: &str) -> Option<String> {
+    use time::format_description::well_known::Rfc3339;
+    let t = localized(time::OffsetDateTime::parse(iso, &Rfc3339).ok()?);
+    Some(tr!("{day} {month} {year}", day = t.day(), month = month_short(t.month() as u8), year = t.year()))
+}
+
+fn month_short(m: u8) -> &'static str {
+    match m {
         1 => tr_ctx("month", "Jan"),
         2 => tr_ctx("month", "Feb"),
         3 => tr_ctx("month", "Mar"),
@@ -40,7 +46,12 @@ fn date_time(t: time::OffsetDateTime) -> String {
         10 => tr_ctx("month", "Oct"),
         11 => tr_ctx("month", "Nov"),
         _ => tr_ctx("month", "Dec"),
-    };
+    }
+}
+
+fn date_time(t: time::OffsetDateTime) -> String {
+    // The whole date is one text, so each language puts day, month and year in its own order (Japanese: 2026年10月20日, 01:55).
+    let month = month_short(t.month() as u8);
     tr!("{day} {month} {year}, {time}", day = t.day(), month = month, year = t.year(), time = clock_text(t))
 }
 

@@ -1154,6 +1154,28 @@ pub fn head_strip(facts: &Facts) -> Option<(Rect, usize, f32)> {
     if !has_heatmap(f) || f.heatmap_expanded {
         return None;
     }
+    head_activity(facts)
+}
+
+/// Collapse, while the activity is expanded: where the collapsed activity was, at least as wide (batch 1216 [12], the owner: "make the collapse
+/// button go at the same place as the compressed activity graph"), so that a second press where the first one was folds it again. It was at the
+/// far end of the periods' row, in the scroll.
+pub fn head_collapse(facts: &Facts) -> Option<Rect> {
+    let f = &facts.social;
+    if !(has_heatmap(f) && f.heatmap_expanded) {
+        return None;
+    }
+    let (strip, _, _) = head_activity(facts)?;
+    let wide = (measure(tr("Collapse"), &look::font(14.0, weight::SEMIBOLD)) + 44.0).ceil().clamp(96.0, 152.0).max(strip.width());
+    Some(r(strip.right() - wide, strip.top(), wide, strip.height()))
+}
+
+/// [`head_strip`]'s place, folded or not: the head's buttons keep the same places either way.
+fn head_activity(facts: &Facts) -> Option<(Rect, usize, f32)> {
+    let f = &facts.social;
+    if !has_heatmap(f) {
+        return None;
+    }
     let right = head_buttons(facts).first().map_or(PANE_R, |(_, _, r)| r.left()) - 10.0;
     let x = PANE_X + 62.0;
     let words = measure(&f.head.0, &look::font(22.0, weight::BOLD)).max(measure(&f.head.1, &look::font(14.5, weight::MEDIUM)));
@@ -1176,7 +1198,6 @@ pub fn head_strip(facts: &Facts) -> Option<(Rect, usize, f32)> {
 
 /// Geometry of the expanded heatmap view inside the single right-pane scroll.
 struct ExpandedGeom {
-    collapse: Rect,
     period_track: Rect,
     periods: [(orbiters_core::presence_history::Period, Rect); 6],
     facts_y: f32,
@@ -1208,17 +1229,14 @@ fn expanded_geom(f: &SocialFacts, offset: f32) -> ExpandedGeom {
     let top = pane_top(f) + 4.0 - offset;
     let w = TALK_R - PANE_X;
 
-    // Row 0: "Activity" title on the left, one segmented period control and normal small Collapse button on the right.
+    // Row 0: "Activity" title on the left, one segmented period control on the right (Collapse is in the head: [`head_collapse`]).
     let title_w = measure(tr("Activity"), &look::font(18.0, weight::BOLD));
-    let collapse_font = look::font(14.0, weight::SEMIBOLD);
-    let collapse_w = (measure(tr("Collapse"), &collapse_font) + 44.0).ceil().clamp(96.0, 152.0);
-    let collapse = r(TALK_R - collapse_w, top + (OV_HM_HEAD_H - BUTTON_H) * 0.5, collapse_w, BUTTON_H);
 
     // Measure the 6 period segments inside one pill track (44 px high segments, laser-sized).
     let seg_font = look::font(13.5, weight::BOLD);
     let pad_x = 12.0;
     let mut seg_ws: [f32; 6] = Period::ALL.map(|per| (measure(ui_hm::period_short(per), &seg_font) + pad_x * 2.0).max(48.0));
-    let max_track_w = (collapse.left() - 8.0 - (PANE_X + title_w + 12.0)).max(240.0);
+    let max_track_w = (TALK_R - (PANE_X + title_w + 12.0)).max(240.0);
     let natural_track = seg_ws.iter().sum::<f32>() + 8.0;
     if natural_track > max_track_w {
         let less = (natural_track - max_track_w).min(6.0 * 2.0 * (pad_x - 5.0)) / 6.0;
@@ -1234,7 +1252,7 @@ fn expanded_geom(f: &SocialFacts, offset: f32) -> ExpandedGeom {
         }
     }
     let track_w = seg_ws.iter().sum::<f32>() + 8.0;
-    let period_track = r(collapse.left() - 8.0 - track_w, top, track_w, OV_HM_HEAD_H);
+    let period_track = r(TALK_R - track_w, top, track_w, OV_HM_HEAD_H);
     let mut sx = period_track.left() + 4.0;
     let mut periods = [(Period::Days7, Rect::NOTHING); 6];
     for (i, per) in Period::ALL.into_iter().enumerate() {
@@ -1325,7 +1343,6 @@ fn expanded_geom(f: &SocialFacts, offset: f32) -> ExpandedGeom {
     };
 
     ExpandedGeom {
-        collapse,
         period_track,
         periods,
         facts_y,
@@ -1620,7 +1637,8 @@ fn head_buttons(facts: &Facts) -> Vec<(Action, SocialButton, Rect)> {
     let worded: f32 = list.iter().map(|(_, b)| measure(&b.words().1, &font) + 50.0).sum::<f32>() + gap * list.len().saturating_sub(1) as f32;
     // With their words where the name keeps at least this much (the window's Social has them so), and the collapsed activity its room beside it; round icons
     // otherwise.
-    let activity = if has_heatmap(f) && !f.heatmap_expanded { head_strip_width(24, HEAD_CELL_LEAST) + 10.0 } else { 0.0 };
+    // Expanded too: Collapse takes the activity's place, and the buttons stay where they were (batch 1216 [12]).
+    let activity = if has_heatmap(f) { head_strip_width(24, HEAD_CELL_LEAST) + 10.0 } else { 0.0 };
     let words = worded <= (PANE_R - PANE_X) - 236.0 - activity;
     let mut x = PANE_R;
     let mut out: Vec<(Action, SocialButton, Rect)> = list
@@ -1642,6 +1660,9 @@ fn head_buttons(facts: &Facts) -> Vec<(Action, SocialButton, Rect)> {
 fn head_name_end(facts: &Facts) -> f32 {
     if let Some((strip, _, _)) = head_strip(facts) {
         return strip.left() - 12.0;
+    }
+    if let Some(collapse) = head_collapse(facts) {
+        return collapse.left() - 12.0;
     }
     head_buttons(facts).first().map_or(PANE_R, |(_, _, r)| r.left() - 12.0)
 }
@@ -2100,7 +2121,8 @@ pub fn items(facts: &Facts) -> Vec<Item> {
         if f.heatmap_expanded {
             let geom = expanded_geom(f, talk_offset(facts));
             let view = talk_view(f);
-            if let Some(rect) = shown_in(geom.collapse, view) {
+            // In the head, where the collapsed activity was: it stays while the activity scrolls.
+            if let Some(rect) = head_collapse(facts) {
                 out.push(Item { action: Action::SocialHeatmapToggle, rect, look: Look::SocialHeatmapCollapse });
             }
             for (period, prect) in geom.periods {
@@ -2650,15 +2672,13 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         }
         Look::SocialHeatmapStrip => draw_heatmap_strip(p, item.rect, facts, hovered, pressed),
         Look::SocialHeatmapCollapse => {
-            let geom = expanded_geom(f, talk_offset(facts));
-            let rect = geom.collapse;
-            let p = p.with_clip_rect(talk_view(f));
+            let rect = item.rect;
             p.tile_filled(rect, look::radius(rect.height() / 2.0), fill(false));
             let font = look::font(14.0, weight::SEMIBOLD);
-            let words = fit(&p, tr("Collapse"), &font, rect.width() - 42.0);
+            let words = fit(p, tr("Collapse"), &font, rect.width() - 42.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x;
             let start = rect.center().x - (wide + 22.0) / 2.0;
-            widgets::icon(&p, pos2(start + 8.0, rect.center().y), icons::CARET_UP, 16.0, look::label());
+            widgets::icon(p, pos2(start + 8.0, rect.center().y), icons::CARET_UP, 16.0, look::label());
             p.text(pos2(start + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
         Look::SocialHeatmapPeriod(period) => {
@@ -3766,6 +3786,49 @@ mod tests {
         // Opened, it is no longer in the head.
         let open = of(&s, &SocialState { open: SocialKey::Person(share_sheet::person_key(&id)), heatmap_expanded: true, ..Default::default() });
         assert!(head_strip(&open).is_none());
+    }
+
+    /// Batch 1216 [12] (the owner's picture: Collapse at the far end of the periods' row, an arrow to where the collapsed activity lies in the head):
+    /// expanded, Collapse is where the collapsed activity was, covering all of it, so a second press where the first was folds it again; the head's
+    /// buttons do not move between the two states, and the periods keep their row. In every language, short and long names, with and without Call.
+    #[test]
+    fn collapse_is_where_the_collapsed_activity_was() {
+        let now = 1_795_000_000;
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for (name, can_call) in [("Friend 00", false), ("Friend 00", true), ("A friend with a very long display name indeed", true)] {
+                    let mut s = snap(3, 2);
+                    let id = s.launcher.friends[0].id.clone();
+                    {
+                        let mut l = (*s.launcher).clone();
+                        l.friends[0].name = name.into();
+                        s.launcher.set(l);
+                        let mut social = (*s.social).clone();
+                        social.heatmap_overlay = Some(orbiters_core::presence_history::sample_heatmap(&id, orbiters_core::presence_history::Period::Days90, now));
+                        s.social.set(social);
+                    }
+                    let key = SocialKey::Person(share_sheet::person_key(&id));
+                    let folded = Facts { can_call, ..of(&s, &SocialState { open: key, ..Default::default() }) };
+                    let open = Facts { can_call, gallery_scroll: 0.0, ..of(&s, &SocialState { open: key, heatmap_expanded: true, scroll_on: SocialList::Talk, ..Default::default() }) };
+                    let said = format!("{language:?}, {name}, call {can_call}");
+                    let strip = items(&folded).into_iter().find(|i| i.look == Look::SocialHeatmapStrip).expect("the collapsed activity").rect;
+                    let laid = items(&open);
+                    let collapse = laid.iter().find(|i| i.look == Look::SocialHeatmapCollapse).expect("Collapse");
+                    assert_eq!(collapse.action, Action::SocialHeatmapToggle);
+                    assert!(collapse.rect.contains_rect(strip), "{said}: Collapse {:?} covers the strip {strip:?}", collapse.rect);
+                    assert!(collapse.rect.top() >= HEAD_TOP && collapse.rect.bottom() <= HEAD_TOP + HEAD_H, "{said}: in the head's row");
+                    let buttons = |f: &Facts| head_buttons(f).into_iter().map(|b| b.2).collect::<Vec<_>>();
+                    assert_eq!(buttons(&folded), buttons(&open), "{said}: the head's buttons stay");
+                    assert!(collapse.rect.right() <= buttons(&open)[0].left() - 8.0, "{said}: clear of the buttons");
+                    assert!(head_name_end(&open) <= collapse.rect.left() - 10.0, "{said}: the name ends before it");
+                    // The periods keep their row, under the head, and nothing lies on Collapse.
+                    let periods: Vec<Rect> = laid.iter().filter(|i| matches!(i.look, Look::SocialHeatmapPeriod(_))).map(|i| i.rect).collect();
+                    assert_eq!(periods.len(), 6, "{said}");
+                    assert!(periods.iter().all(|p| p.top() >= HEAD_TOP + HEAD_H && p.right() <= TALK_R + 0.5), "{said}: {periods:?}");
+                    assert!(laid.iter().filter(|i| i.look != Look::SocialHeatmapCollapse).all(|i| !i.rect.intersects(collapse.rect.shrink(1.0))), "{said}: something lies on Collapse");
+                }
+            });
+        }
     }
 
     /// The owner, nightly.48: "in the friendlist, add a small checkbox to only include people with Orbiters N4N0 and logged in with associated vrchat

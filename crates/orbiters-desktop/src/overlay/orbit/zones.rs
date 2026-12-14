@@ -802,7 +802,7 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
 }
 
 /// The panel's height at 720 tall ([`super::detect::CAMERA_PANEL`]).
-const CAMERA_PANEL_TALL: f32 = 350.0;
+pub(crate) const CAMERA_PANEL_TALL: f32 = 350.0;
 
 /// One of the camera's tiles, from the top: the 3D pictures and Record together, the QR code a little apart, the desktop's Links under it.
 fn camera_tile(row: usize) -> Rect {

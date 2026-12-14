@@ -64,7 +64,7 @@ fn staged(state: &str, signed_in: bool) -> Staged {
 }
 
 /// The window scenes: their names and states.
-const WINDOW: [(&str, &str); 18] = [
+const WINDOW: [(&str, &str); 19] = [
     ("public-avatars", "picked"),
     ("public-avatars-browse", "browse"),
     ("public-avatars-few", "few"),
@@ -85,6 +85,8 @@ const WINDOW: [(&str, &str); 18] = [
     ("public-avatars-undone", "picked"),
     ("public-avatars-favorite", "picked"),
     ("public-avatars-favorite-list", "picked"),
+    // Signed out with an avatar picked: Wear it leads to the sign-in and says so.
+    ("public-avatars-signed-out-picked", "picked"),
 ];
 
 /// The account's avatar favourites as read (made up): four lists, one full, one past what the account may use; the picked
@@ -111,7 +113,7 @@ fn favorites(picked_in: bool) -> Favorites {
 /// The scene's first frame: Home's Public Avatars open, its made-up lists and pictures.
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
     let Some((_, state)) = WINDOW.iter().find(|(n, _)| *n == name) else { return };
-    let staged = staged(state, name != "public-avatars-signed-out");
+    let staged = staged(state, !name.starts_with("public-avatars-signed-out"));
     app.home_mut().open_public_avatars().stage(ctx, staged, &super::orbit::avatar_portrait);
     if name == "public-avatars-favorite-list" {
         orbiters_ui::popup::open(ctx, egui::Id::new(("public-avatar-favorite-list", &picked().0)));
@@ -138,7 +140,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             "public-avatars-worn" => s.public_avatars.equip = equip(EquipState::Worn),
             "public-avatars-other-account" => s.public_avatars.equip = equip(EquipState::Failed(Why::OtherAccount)),
             "public-avatars-not-running" => s.vrchat.running = false,
-            "public-avatars-signed-out" => s.vrchat_login.user = None,
+            "public-avatars-signed-out" | "public-avatars-signed-out-picked" => s.vrchat_login.user = None,
             "public-avatars-not-running-several" => {
                 s.vrchat.running = false;
                 s.settings.launch.profiles.insert(0, "usr_00000000-0000-4000-8000-000000000009".into());

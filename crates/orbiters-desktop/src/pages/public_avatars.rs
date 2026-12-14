@@ -448,7 +448,7 @@ fn card(ui: &Ui, r: Rect, a: &PublicAvatar, picture: Option<TextureId>, hovered:
     if favorite {
         let badge = pos2(pic.left() + 16.0, pic.top() + 16.0);
         p.circle_filled(badge, 12.0, Color32::from_black_alpha(150));
-        widgets::icon(p, badge, icons::STAR, 14.0, theme::WARN);
+        widgets::icon_fill(p, badge, icons::STAR, 14.0, theme::WARN);
     }
     // Its platforms, small, over the picture's foot.
     let mut x = pic.left() + 8.0;
@@ -633,12 +633,15 @@ fn side(ui: &mut Ui, cx: &mut Cx, pane: Rect, selected: Option<(PublicAvatar, Ch
         let refresh = 32.0;
         let row = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width() - refresh - 8.0, 32.0));
         let b = Button::new(&label).icon(icons::STAR).variant(Variant::Secondary).size(Size::Sm).enabled(enabled).id_salt(("public-avatar-favorite", &a.id));
-        let w = b.desired_width(ui).min(row.width());
+        let desired = b.desired_width(ui);
+        let w = desired.min(row.width());
         let at = Rect::from_min_size(row.min, vec2(w, 32.0));
         let resp = b.show_at(ui, at);
         if matches!(star, equip::Star::On { .. }) {
-            // Filled in: the star said in colour over the button's own.
-            widgets::icon(&p, pos2(at.left() + 17.0, at.center().y), icons::STAR, 15.0, theme::WARN);
+            // Filled in, as the worlds' star: over the button's own, where the button centres its icon and words (a small
+            // button's padding 14, its icon 14).
+            let icon_x = at.center().x - (desired - 28.0) / 2.0 + 7.0;
+            widgets::icon_fill(&p, pos2(icon_x, at.center().y), icons::STAR, 14.0, theme::WARN);
         }
         let rows = favorite_rows(favorites, &star);
         let items: Vec<orbiters_ui::popup::Item<'_>> = rows.iter().map(|r| r.item()).collect();

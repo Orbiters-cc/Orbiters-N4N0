@@ -505,6 +505,8 @@ impl Worker {
         let mut found = (self.scan)();
         // "Who was there", as this computer recorded it (VRCX's joins) at each photo's own time, at most 300 asked a scan.
         let mut asked = 0;
+        // Each recorder's database opened once for the whole scan, at its first question (batch 1215).
+        let mut recorders = orbiters_core::vrchat_accounts::RosterReader::new();
         if self.people.len() > PEOPLE_KEPT {
             self.people.clear();
         }
@@ -520,11 +522,12 @@ impl Worker {
                     continue;
                 }
                 asked += 1;
-                let people = if cfg!(test) { Vec::new() } else { orbiters_core::vrchat_accounts::instance_people(&location, f.taken) };
+                let people = if cfg!(test) { Vec::new() } else { recorders.people(&location, f.taken) };
                 self.people.insert(key.clone(), people);
             }
             f.people = self.people.get(&key).cloned().unwrap_or_default();
         }
+        drop(recorders);
         let scanned = self.hashes.scan(&found);
         drop(found);
         if self.s.stopped() {

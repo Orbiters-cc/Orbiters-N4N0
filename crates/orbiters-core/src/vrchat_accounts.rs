@@ -699,10 +699,54 @@ pub fn instance_people(location: &str, taken: u64) -> Vec<String> {
 
 /// [`instance_people`], keeping each person's VRChat `user_id` (`usr_…`) when the database recorded it.
 pub fn instance_roster(location: &str, taken: u64) -> Vec<(Option<String>, String)> {
-    let mut out: Vec<(Option<String>, String)> = Vec::new();
-    for (_, path) in vrcx_dbs() {
-        if let Some(db) = open(&path) {
-            for (id, name) in instance_roster_in(&db, location, taken) {
+    RosterReader::new().roster(location, taken)
+}
+
+/// [`instance_roster`] for many pictures in a row (a picture scan): each recorder's database found and opened once, at the
+/// first question, read where it is or copied as [`open`] does, and its query prepared once (batch 1215: every picture
+/// found and opened each of them again, up to 300 times a scan, and copied each of them again when its app held it). One
+/// that cannot be opened is not tried again by this reader; the next one (the next scan) tries again.
+pub struct RosterReader {
+    paths: Option<Vec<PathBuf>>,
+    dbs: Option<Vec<ReadOnlyDb>>,
+    /// The databases this reader opened (measurements, tests).
+    pub opened: usize,
+}
+
+impl Default for RosterReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RosterReader {
+    /// The recorders installed here, found at the first question.
+    pub fn new() -> Self {
+        Self { paths: None, dbs: None, opened: 0 }
+    }
+
+    /// The recorders' databases at `paths` (tests).
+    pub fn of(paths: Vec<PathBuf>) -> Self {
+        Self { paths: Some(paths), dbs: None, opened: 0 }
+    }
+
+    /// [`instance_people`] through this reader.
+    pub fn people(&mut self, location: &str, taken: u64) -> Vec<String> {
+        let seen: BTreeSet<String> = self.roster(location, taken).into_iter().map(|(_, name)| name).collect();
+        seen.into_iter().collect()
+    }
+
+    /// [`instance_roster`] through this reader.
+    pub fn roster(&mut self, location: &str, taken: u64) -> Vec<(Option<String>, String)> {
+        if self.dbs.is_none() {
+            let paths = self.paths.take().unwrap_or_else(|| vrcx_dbs().into_iter().map(|(_, p)| p).collect());
+            let dbs: Vec<ReadOnlyDb> = paths.iter().filter_map(|p| open(p)).collect();
+            self.opened += dbs.len();
+            self.dbs = Some(dbs);
+        }
+        let mut out: Vec<(Option<String>, String)> = Vec::new();
+        for db in self.dbs.iter().flatten() {
+            for (id, name) in instance_roster_in(db, location, taken) {
                 let same = |o: &(Option<String>, String)| match (&o.0, &id) {
                     (Some(a), Some(b)) => a == b,
                     _ => o.1 == name,
@@ -714,9 +758,9 @@ pub fn instance_roster(location: &str, taken: u64) -> Vec<(Option<String>, Strin
                 }
             }
         }
+        out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.1.cmp(&b.1)));
+        out
     }
-    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.1.cmp(&b.1)));
-    out
 }
 
 /// [`instance_people`] in VRCX's or VRCX-0's database `db`.
@@ -728,7 +772,7 @@ fn instance_people_in(db: &Connection, location: &str, taken: u64) -> Vec<String
 /// [`instance_roster`] in VRCX's or VRCX-0's database `db`: each person's last join or leave there before `taken`
 /// (however many events the instance had before it), those whose last one is a join.
 fn instance_roster_in(db: &Connection, location: &str, taken: u64) -> Vec<(Option<String>, String)> {
-    let Ok(mut q) = db.prepare(
+    let Ok(mut q) = db.prepare_cached(
         "SELECT type,display_name,user_id FROM (SELECT type,display_name,user_id,ROW_NUMBER() OVER (PARTITION BY COALESCE(user_id,display_name) ORDER BY created_at DESC,id DESC) AS latest FROM gamelog_join_leave WHERE location=?1 AND type IN ('OnPlayerJoined','OnPlayerLeft') AND CAST(strftime('%s',created_at) AS INTEGER)<=?2) WHERE latest=1 LIMIT 20000", // i18n: not shown (SQL)
     ) else {
         return Vec::new();
@@ -985,6 +1029,44 @@ mod tests {
         assert_eq!(people, ["Nova", "Wren"]);
         // Before Kite left, Kite was there.
         assert!(instance_people_in(&db, here, late - 1).contains(&"Kite".to_string()));
+    }
+
+    /// Batch 1215: a picture scan's 300 questions open each recorder's database once (it opened every one for each
+    /// picture), with the same answers as a reading of its own.
+    #[test]
+    fn a_roster_reader_opens_each_recorder_once_for_a_whole_scan() {
+        let root = std::env::temp_dir().join(format!("orbiters-roster-reader-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("VRCX.sqlite3");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE gamelog_join_leave (id INTEGER PRIMARY KEY, created_at TEXT, type TEXT, display_name TEXT, location TEXT, user_id TEXT, time INTEGER);").unwrap();
+            let tx = db.unchecked_transaction().unwrap();
+            for i in 0..300u64 {
+                let at = time::OffsetDateTime::from_unix_timestamp(1_790_000_000 + i as i64 * 60).unwrap().format(&time::format_description::well_known::Rfc3339).unwrap();
+                let location = format!("wrld_00000000-0000-4000-8000-000000000001:{}", i % 7);
+                let kind = if i % 5 == 4 { "OnPlayerLeft" } else { "OnPlayerJoined" };
+                tx.execute("INSERT INTO gamelog_join_leave (created_at,type,display_name,location,user_id,time) VALUES (?1,?2,?3,?4,?5,0)", rusqlite::params![at, kind, format!("P{}", i % 40), location, format!("usr_{}", i % 40)]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let mut reader = RosterReader::of(vec![path.clone(), root.join("absent.sqlite3")]);
+        let direct = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut answered = 0;
+        for i in 0..300u64 {
+            let location = format!("wrld_00000000-0000-4000-8000-000000000001:{}", i % 7);
+            let taken = 1_790_000_000 + i * 60 + 30;
+            let mut want = instance_people_in(&direct, &location, taken);
+            want.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+            want.dedup();
+            let got = reader.people(&location, taken);
+            assert_eq!(got.iter().collect::<BTreeSet<_>>(), want.iter().collect::<BTreeSet<_>>(), "picture {i}");
+            answered += usize::from(!got.is_empty());
+        }
+        assert!(answered > 250, "the fixture has people: {answered}");
+        assert_eq!(reader.opened, 1, "one database opened for the 300 pictures, the absent one never");
+        drop((reader, direct));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

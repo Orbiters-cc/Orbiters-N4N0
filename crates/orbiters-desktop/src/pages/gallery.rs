@@ -1042,6 +1042,9 @@ pub(super) enum Announced {
     Failed,
 }
 
+/// The shared items' reads again in the background, failing for a while ([`crate::controller::streak::Quiet::warns`]).
+static SHARED_READ_AGAIN: crate::controller::streak::Quiet = crate::controller::streak::Quiet::new("the shared items could not be read again"); // i18n: not shown (the log)
+
 /// Whether `e` is Orbiters saying the item is not there for this member, for good.
 fn gone(e: &anyhow::Error) -> bool {
     e.downcast_ref::<orbiters_core::account::ApiError>().is_some_and(|a| matches!(a.status, 403 | 404 | 410))
@@ -1053,6 +1056,7 @@ fn gone(e: &anyhow::Error) -> bool {
 fn land_feed(state: &mut State, r: Result<(Feed, Announced), anyhow::Error>, now: f64) {
     match r {
         Ok((page, announced)) => {
+            SHARED_READ_AGAIN.answered();
             let failed = matches!(announced, Announced::Failed);
             let item = match announced {
                 Announced::Found(item) => Some(item),
@@ -1083,7 +1087,14 @@ fn land_feed(state: &mut State, r: Result<(Feed, Announced), anyhow::Error>, now
         // A page read again in the background that fails changes nothing that shows; it is tried again in a while.
         Err(e) if state.refreshing.take().is_some() => {
             state.refresh_retry_at = now + REFRESH_RETRY;
-            log_warn!("the shared items could not be read again: {e:#}", e = e); // i18n: not shown (a log's line)
+            // Signed out of Orbiters meanwhile, offline, a timeout, Orbiters restarting: a state, read again later
+            // (production 12-12..12-13: "not signed in" 19 times as warnings). A warning once that lasted, or for anything else.
+            let signed_out = orbiters_core::app_log::fault_of(&e).is_some_and(|f| f.what == "not signed in"); // i18n: not shown (a log's fault)
+            if !signed_out && SHARED_READ_AGAIN.warns(&e) {
+                log_warn!("the shared items could not be read again: {e:#}", e = e); // i18n: not shown (a log's line)
+            } else {
+                log_info!("the shared items could not be read again: {e:#}", e = e); // i18n: not shown (a log's line)
+            }
         }
         Err(e) => {
             // (Shown, with Try again; the background read again waits its pause meanwhile.)

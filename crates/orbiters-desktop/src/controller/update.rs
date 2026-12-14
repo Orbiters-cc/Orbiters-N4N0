@@ -79,6 +79,40 @@ struct Ready {
     /// The feed it came from (`orbiters_update::feed_of`): an environment switched since drops it.
     #[serde(default)]
     feed: String,
+    /// Windows refused to run its setup ([`blocked_by_windows`]): the app said so, and says it again at each start until
+    /// another release replaces it or a restart into it works.
+    #[serde(default)]
+    blocked: bool,
+}
+
+/// Whether starting a setup failed because Windows would not run it: Application Control (Smart App Control, or a policy
+/// of a managed computer: 4551, production 12-13 "the update could not start: Uncategorized (os 4551)"), Smart App
+/// Control's own verdicts (4580-4583), a group policy (1260), or the antivirus (225). Nothing the app can change: the person
+/// is told what it means.
+pub fn blocked_by_windows(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(4551 | 4580..=4583 | 1260 | 225))
+}
+
+/// What the person is told when Windows blocked the update's setup: at the start that tried it, and at "Restart to update".
+pub(crate) fn blocked_notice(version: &str) -> String {
+    tr!("Windows blocked the update to {version}: Orbiters - N4N0 stays on this version. Settings, About says what can be done.", version = version)
+}
+
+/// A setup that could not start ([`start_setup`]'s error): one Windows blocked is noted so (the next start, Settings and
+/// the update button say it). True when it was blocked.
+pub fn setup_refused(e: &std::io::Error) -> bool {
+    setup_refused_in(&orbiters_update::updates_dir(), e)
+}
+
+fn setup_refused_in(dir: &Path, e: &std::io::Error) -> bool {
+    if !blocked_by_windows(e) {
+        return false;
+    }
+    let _folder = FOLDER.locked();
+    if let Some(ready) = read_ready_in(dir).filter(|r| !r.blocked) {
+        let _ = write_ready_in(dir, &Ready { blocked: true, ..ready });
+    }
+    true
 }
 
 /// What a hand-over to the setup goes by: the release key, where the policy accepted last is kept, the version running,
@@ -126,12 +160,20 @@ fn settings_choice() -> (Option<String>, bool) {
 }
 
 fn read_ready() -> Option<Ready> {
-    serde_json::from_slice(&std::fs::read(orbiters_update::updates_dir().join(READY_FILE)).ok()?).ok()
+    read_ready_in(&orbiters_update::updates_dir())
+}
+
+fn read_ready_in(dir: &Path) -> Option<Ready> {
+    serde_json::from_slice(&std::fs::read(dir.join(READY_FILE)).ok()?).ok()
 }
 
 /// Notes `ready` beside its setup; an error when the note could not be written (then nothing may rely on it).
 fn write_ready(ready: &Ready) -> std::io::Result<()> {
-    let path = orbiters_update::updates_dir().join(READY_FILE);
+    write_ready_in(&orbiters_update::updates_dir(), ready)
+}
+
+fn write_ready_in(dir: &Path, ready: &Ready) -> std::io::Result<()> {
+    let path = dir.join(READY_FILE);
     let written = serde_json::to_vec_pretty(ready).map_err(std::io::Error::other).and_then(|json| orbiters_core::write_atomic(&path, &json));
     if let Err(e) = &written {
         log_warn!("updates: {}: {e}", path.display(), e = e);
@@ -172,6 +214,9 @@ struct Folder {
 }
 
 static FOLDER: Mutex<Folder> = Mutex::new(Folder { writers: Vec::new() });
+
+/// The release feeds' reads, failing for a while ([`super::streak::Quiet::warns`]).
+static UPDATES_FEED: super::streak::Quiet = super::streak::Quiet::new("updates"); // i18n: not shown (the log)
 
 /// The one writer of a version's setup, while it lives.
 struct Writer(String);
@@ -361,6 +406,10 @@ impl Controller {
             s.update.channel = chosen.clone().unwrap_or_else(|| orbiters_update::channels::DEFAULT_CHANNEL.into());
             s.update.chosen = chosen.is_some();
         });
+        // Its setup blocked by Windows at the last restart or at this start (`setup_refused`): said now, before any look.
+        if let Some(ready) = read_ready().filter(|r| keep && r.blocked && verified(&orbiters_update::setup_file(&r.version), r)) {
+            self.show_blocked(ready);
+        }
         let (tx, rx) = mpsc::channel();
         {
             let mut u = self.updates.locked();
@@ -458,8 +507,12 @@ impl Controller {
         let store = orbiters_update::policy_store();
         let feed = orbiters_update::feed();
         let fetched = orbiters_update::net::fetch_policy(key);
-        if let channels::Fetched::Failed(why) = &fetched {
-            log_warn!("updates: the channel policy: {why}", why = why);
+        match &fetched {
+            channels::Fetched::Failed(why) => log_warn!("updates: the channel policy: {why}", why = why),
+            // No answer (offline, a timeout, a restart: production 12-12..12-14 as warnings): the release feeds asked next
+            // say whether that lasts.
+            channels::Fetched::Unreached(why) => log_info!("updates: the channel policy not reached: {why}", why = why),
+            _ => {}
         }
         let (policy, new) = channels::continue_policy(channels::remembered(&store, &feed, key), fetched)?;
         if let Some(bytes) = new {
@@ -512,11 +565,20 @@ impl Controller {
         let mut failure = None;
         for file in channels::feeds_of(&channel) {
             match orbiters_update::net::fetch_signed_release(file, &key) {
-                Ok(both) => offered.push(both),
+                Ok(both) => {
+                    UPDATES_FEED.answered();
+                    offered.push(both)
+                }
                 // Nothing out on this channel yet.
                 Err(e) if orbiters_update::net::none_published(&e) => {}
                 Err(e) => {
-                    log_warn!("updates: {file}: {e:#}", file = file, e = e);
+                    // Offline, a timeout, a restart (production 12-12..12-14: "updates: …: HTTP 503", "os 11001"): a line of
+                    // the log; a warning once that lasted, or for anything else (a signature that does not check out).
+                    if UPDATES_FEED.warns(&e) {
+                        log_warn!("updates: {file}: {e:#}", file = file, e = e);
+                    } else {
+                        log_info!("updates: {file}: {e:#}", file = file, e = e);
+                    }
                     failure.get_or_insert(e);
                 }
             }
@@ -638,6 +700,7 @@ impl Controller {
             purpose,
             signed: Some(signed),
             feed: orbiters_update::feed(),
+            blocked: false,
         };
         // The one writer of this setup, before anything of it is read; a second request joins the first.
         let Some(_writer) = Writer::admit(&version) else {
@@ -703,8 +766,10 @@ impl Controller {
             });
             return;
         }
-        // Noted already (it was started once): kept as it is.
-        if same_note(read_ready(), &ready).is_none() {
+        // Noted already (it was started once): kept as it is, with whether Windows blocked its setup.
+        let noted = same_note(read_ready(), &ready);
+        let blocked = noted.as_ref().is_some_and(|r| r.blocked);
+        if noted.is_none() {
             // Ready only once noted: the restart reads the note, and without it would call the setup damaged.
             if let Err(e) = write_ready(&ready) {
                 drop(folder);
@@ -724,8 +789,48 @@ impl Controller {
         tidy_in(&orbiters_update::updates_dir(), Some(&version), &folder.writers);
         drop(folder);
         orbiters_core::diagnostics::event("update: downloaded and ready", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
-        self.update(|s| s.update.state = UpdateState::Ready { version: version.clone(), notes: release.notes.clone(), older });
-        self.notify(NoticeKind::Info, tr!("Orbiters - N4N0 {version} is ready: restart it to update (Settings, About).", version = version));
+        self.update(|s| s.update.state = UpdateState::Ready { version: version.clone(), notes: release.notes.clone(), older, blocked });
+        // (One Windows blocked was said at the start already.)
+        if !blocked {
+            self.notify(NoticeKind::Info, tr!("Orbiters - N4N0 {version} is ready: restart it to update (Settings, About).", version = version));
+        }
+    }
+
+    /// The setup of the update ready could not start (`e`): Windows blocking it is noted and said with what it means
+    /// (production 12-13, os 4551: the person was told nothing and stayed on the old version); any other failure is said as
+    /// it was.
+    pub fn update_start_failed(&self, e: &std::io::Error) {
+        self.update_start_failed_in(&orbiters_update::updates_dir(), e);
+    }
+
+    fn update_start_failed_in(&self, dir: &Path, e: &std::io::Error) {
+        if !setup_refused_in(dir, e) {
+            self.notify(NoticeKind::Error, tr!("The update could not start: {error}", error = e));
+            return;
+        }
+        self.update_blocked(dir);
+    }
+
+    /// At the start: the update noted `ready` and blocked by Windows shows so, and the person is told.
+    fn show_blocked(&self, ready: Ready) {
+        let version = ready.version.clone();
+        self.update(|s| s.update.state = UpdateState::Ready { version: ready.version, notes: ready.notes, older: ready.older, blocked: true });
+        self.notify(NoticeKind::Warning, blocked_notice(&version));
+    }
+
+    /// The update ready shows as blocked by Windows, and the person is told.
+    fn update_blocked(&self, dir: &Path) {
+        let mut version = None;
+        self.update_if(|s| match &mut s.update.state {
+            UpdateState::Ready { version: v, blocked, .. } => {
+                *blocked = true;
+                version = Some(v.clone());
+                true
+            }
+            _ => false,
+        });
+        let version = version.or_else(|| read_ready_in(dir).map(|r| r.version)).unwrap_or_default();
+        self.notify(NoticeKind::Warning, blocked_notice(&version));
     }
 
     /// Restarts into the downloaded update: at once when nothing would be cut short (or `now`), otherwise once the
@@ -871,6 +976,7 @@ mod tests {
                 purpose: Purpose::Update,
                 signed: None,
                 feed: "test".into(),
+                blocked: false,
             };
             std::fs::write(dir.join(READY_FILE), serde_json::to_vec(&ready).unwrap()).unwrap();
         };
@@ -904,7 +1010,7 @@ mod tests {
             assert_eq!(left(&dir), want, "stable first: {stable_first}");
             let _ = std::fs::remove_dir_all(&dir);
         }
-        let ready = UpdateState::Ready { version: nightly.into(), notes: String::new(), older: false };
+        let ready = UpdateState::Ready { version: nightly.into(), notes: String::new(), older: false, blocked: false };
         assert!(another_ready(&ready, stable), "the Stable download's end leaves the nightly's Ready");
         assert!(!another_ready(&ready, nightly));
         assert!(!another_ready(&UpdateState::Downloading { version: stable.into(), fraction: 0.5 }, stable));
@@ -1120,5 +1226,48 @@ mod tests {
         // A newer stable among what answered is still offered, with nightly down.
         let newer_stable = [release("stable", "0.3.15")];
         assert!(matches!(channels::choose("nightly", current, channels::DATA_FORMAT, &newer_stable, &policy), Choice::Update(r) if r.version == "0.3.15"));
+    }
+
+    /// Production 12-13 (issues cycle 2): "the update could not start: Uncategorized (os 4551)", Windows' Application Control
+    /// refusing the setup; the start that tried it only wrote a line to the log, and the person stayed on the old version
+    /// told nothing. Now the note says it was blocked, the next start shows it and says so, and "Restart to update" failing
+    /// that way says what it means.
+    #[test]
+    fn a_setup_windows_blocks_is_said_at_start_and_at_restart_to_update() {
+        use crate::controller::{Controller, Notice};
+        let refused = std::io::Error::from_raw_os_error(4551);
+        assert!(blocked_by_windows(&refused) && blocked_by_windows(&std::io::Error::from_raw_os_error(1260)));
+        assert!(!blocked_by_windows(&std::io::Error::from_raw_os_error(2)) && !blocked_by_windows(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+        let dir = std::env::temp_dir().join(format!("orbiters-update-blocked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ready = Ready { version: "9.9.9".into(), sha256: "ab".repeat(32), size: 5, notes: "Notes".into(), started: true, ..Default::default() };
+        write_ready_in(&dir, &ready).unwrap();
+        // Any other failure: not noted.
+        assert!(!setup_refused_in(&dir, &std::io::Error::from_raw_os_error(2)));
+        assert!(!read_ready_in(&dir).unwrap().blocked);
+        // At the start that tried it (service.rs, before anything runs): noted, started still.
+        assert!(setup_refused_in(&dir, &refused));
+        let noted = read_ready_in(&dir).unwrap();
+        assert!(noted.blocked && noted.started);
+        // The same release found again by a look keeps its note, blocked too; another release is a new note.
+        assert!(same_note(Some(noted.clone()), &Ready { blocked: false, started: false, ..noted.clone() }).is_some_and(|r| r.blocked));
+        assert!(same_note(Some(noted.clone()), &Ready { version: "9.9.10".into(), ..ready.clone() }).is_none());
+        let notices = |c: &Controller| c.take_notices().into_iter().filter_map(|n| match n { Notice::Toast { kind, message } => Some((kind, message)), _ => None }).collect::<Vec<_>>();
+        // The next start: shown in Settings and said.
+        let c = Controller::new(orbiters_core::settings::Settings::default());
+        c.show_blocked(noted);
+        assert_eq!(c.view().update.state, UpdateState::Ready { version: "9.9.9".into(), notes: "Notes".into(), older: false, blocked: true });
+        assert_eq!(notices(&c), vec![(NoticeKind::Warning, blocked_notice("9.9.9"))]);
+        // "Restart to update" refused the same way: shown and said, not "could not start: Uncategorized".
+        let c = Controller::new(orbiters_core::settings::Settings::default());
+        c.update(|s| s.update.state = UpdateState::Ready { version: "9.9.9".into(), notes: String::new(), older: false, blocked: false });
+        c.update_start_failed_in(&dir, &refused);
+        assert!(matches!(c.view().update.state, UpdateState::Ready { blocked: true, .. }));
+        assert_eq!(notices(&c), vec![(NoticeKind::Warning, blocked_notice("9.9.9"))]);
+        // Any other failure is said as before.
+        c.update_start_failed_in(&dir, &std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(matches!(notices(&c).as_slice(), [(NoticeKind::Error, _)]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

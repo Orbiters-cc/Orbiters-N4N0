@@ -847,6 +847,10 @@ pub enum UpdateState {
         /// Older than this build: the latest stable chosen in its place, or the good build that replaces a withdrawn one.
         #[serde(default)]
         older: bool,
+        /// Windows refused to run its setup (Smart App Control, a policy of the computer): said, and tried again only when
+        /// asked (`controller::update::blocked_by_windows`).
+        #[serde(default)]
+        blocked: bool,
     },
     Failed {
         message: String,

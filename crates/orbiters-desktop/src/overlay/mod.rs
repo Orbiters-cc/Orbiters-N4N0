@@ -835,8 +835,20 @@ pub(crate) fn connect_steamvr() -> anyhow::Result<Option<vr::Client>> {
             return Ok(Some(client));
         }
         Err(e) if e.not_running() => return Ok(None),
-        Err(e) => return Err(anyhow::anyhow!("{e}")),
+        Err(e) => return Err(steamvr_refused(e)),
     }
+}
+
+/// SteamVR's refusal, its words shown as before and its kind and code said to the log (production 12-12, issues cycle 2:
+/// the overlay process ended on "an error of words alone", which `anyhow!("{e}")` of this error was).
+pub(crate) fn steamvr_refused(e: vr::Error) -> anyhow::Error {
+    let (what, code) = match &e {
+        vr::Error::NotInstalled => ("SteamVR: not installed", None), // i18n: not shown (the log)
+        vr::Error::Init(code) => ("SteamVR: refused the connection, EVRInitError", Some(i64::from(*code))), // i18n: not shown (the log)
+        vr::Error::Interface(_, code) => ("SteamVR: an interface is missing, EVRInitError", Some(i64::from(*code))), // i18n: not shown (the log)
+        vr::Error::Load(_) => ("SteamVR: its client could not be loaded", None), // i18n: not shown (the log)
+    };
+    orbiters_core::app_log::fault(what, code, e)
 }
 
 /// SteamVR's server process, watched for its end: it can end without a quit event (a crash), and the service, which
@@ -1839,5 +1851,21 @@ mod tests {
         assert_eq!(after_refusals(2), DEVICE_RETRY * 2);
         assert_eq!(after_refusals(8), Duration::from_secs(640));
         assert_eq!(after_refusals(1000), Duration::from_secs(640), "about ten minutes at most");
+    }
+}
+
+#[cfg(test)]
+mod steamvr_refused_tests {
+    /// Production 12-12 (issues cycle 2): the overlay process ended on "an error of words alone": SteamVR's refusal made
+    /// into words alone. Its kind and code reach the log now; the words shown stay SteamVR's.
+    #[test]
+    fn steamvr_s_refusal_says_its_kind_and_code_to_the_log() {
+        use orbiters_core::app_log::Plain;
+        let refused = orbiters_openvr::Error::Init(108);
+        assert_eq!(anyhow::anyhow!("{refused}").plain(), "an error of words alone", "what the line said");
+        let e = super::steamvr_refused(refused.clone());
+        assert_eq!(e.plain(), "SteamVR: refused the connection, EVRInitError 108");
+        assert_eq!(e.to_string(), refused.to_string());
+        assert_eq!(super::steamvr_refused(orbiters_openvr::Error::NotInstalled).plain(), "SteamVR: not installed");
     }
 }

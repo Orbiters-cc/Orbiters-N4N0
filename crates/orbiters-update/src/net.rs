@@ -61,10 +61,20 @@ fn fetch_release_at(url: &str, channel: &str, key: &[u8; 32]) -> anyhow::Result<
     SignedRelease::open(&bytes, key, channel)
 }
 
+/// Whether a request got no answer from the server itself: the network (offline, a timeout, a connection cut) or a 5xx.
+fn unreached(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::StatusCode(status) => *status >= 500,
+        ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::BodyStalled => true,
+        _ => false,
+    }
+}
+
 /// The feed's channel policy ([`crate::channels::Policy`]: the default channel, the withdrawn versions, its serial), once
 /// its signature checks out against `key`, with the file's bytes; [`Fetched::Missing`](crate::channels::Fetched) for a
-/// feed that has none (404), and [`Fetched::Failed`](crate::channels::Fetched) for anything else: what the install does
-/// then is [`crate::channels::continue_policy`]'s.
+/// feed that has none (404), [`Fetched::Unreached`](crate::channels::Fetched) when no answer came ([`unreached`]), and
+/// [`Fetched::Failed`](crate::channels::Fetched) for anything else: what the install does then is
+/// [`crate::channels::continue_policy`]'s.
 pub fn fetch_policy(key: &[u8; 32]) -> crate::channels::Fetched {
     use crate::channels::Fetched;
     let url = format!("{}/{}", feed().trim_end_matches('/'), crate::channels::POLICY_FILE);
@@ -74,10 +84,12 @@ pub fn fetch_policy(key: &[u8; 32]) -> crate::channels::Fetched {
     let response = match agent().get(&url).header("Cache-Control", "no-cache").call() {
         Ok(response) => response,
         Err(ureq::Error::StatusCode(404)) => return Fetched::Missing,
+        Err(e) if unreached(&e) => return Fetched::Unreached(format!("{url}: {e}")),
         Err(e) => return Fetched::Failed(format!("{url}: {e}")),
     };
     let bytes = match response.into_body().with_config().limit(MAX_RELEASE).read_to_vec() {
         Ok(bytes) => bytes,
+        Err(e) if unreached(&e) => return Fetched::Unreached(format!("{url}: {e}")),
         Err(e) => return Fetched::Failed(format!("{url}: {e}")),
     };
     match crate::channels::SignedPolicy::open(&bytes, key) {
@@ -289,6 +301,16 @@ mod tests {
     use crate::{generate_key, hex, STABLE};
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
+
+    /// Issues cycle 2: the channel policy's read that got no answer (offline, a timeout, a 5xx) is told apart from one that
+    /// did not check out, so that the log need not report it.
+    #[test]
+    fn no_answer_is_told_apart_from_a_refusal() {
+        assert!(unreached(&ureq::Error::StatusCode(503)) && unreached(&ureq::Error::StatusCode(522)));
+        assert!(unreached(&ureq::Error::Io(std::io::Error::from_raw_os_error(11001))) && unreached(&ureq::Error::HostNotFound));
+        assert!(unreached(&ureq::Error::Timeout(ureq::Timeout::Global)));
+        assert!(!unreached(&ureq::Error::StatusCode(403)) && !unreached(&ureq::Error::StatusCode(400)));
+    }
 
     /// A small HTTP server on this computer: each path's body, a part of it for a `Range` request.
     fn serve(routes: Vec<(&'static str, Vec<u8>)>) -> String {

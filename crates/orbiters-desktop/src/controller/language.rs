@@ -47,6 +47,9 @@ pub(super) fn wait(signed_in: Option<bool>, unsent: bool, since_try: Option<Dura
     (signed_in == Some(true)).then(|| every.saturating_sub(since_try.unwrap_or(every)).max(Duration::from_secs(1)))
 }
 
+/// The language's requests to Orbiters, failing for a while ([`super::streak::Quiet::warns`]).
+static LANGUAGE: super::streak::Quiet = super::streak::Quiet::new("language with the account"); // i18n: not shown (the log)
+
 impl Controller {
     pub(super) fn start_language(self: &Shared) {
         let ctl = self.clone();
@@ -89,8 +92,12 @@ impl Controller {
             if self.orbiters_refused(&e, &credential) {
                 return;
             }
-            if !std::mem::replace(told, true) {
+            // Offline, a timeout or Orbiters restarting (production 12-12..12-14: "HTTP: timed out", "HTTP 503", "os 11001" as
+            // warnings): the log's line once a run, a warning once that lasted, or for anything else.
+            if LANGUAGE.warns(&e) {
                 log_warn!("language with the account: {e:#}", e = e);
+            } else if !std::mem::replace(told, true) {
+                log_info!("language with the account: {e:#}", e = e);
             }
         };
         match what {
@@ -98,11 +105,14 @@ impl Controller {
                 *tried = Some(Instant::now());
                 match api.set_language(&credential, language.as_deref()) {
                     // Picked again meanwhile: that one still has to go.
-                    Ok(_) => self.update_settings(|s| {
-                        if s.language == language {
-                            s.language_unsent = false;
-                        }
-                    }),
+                    Ok(_) => {
+                        LANGUAGE.answered();
+                        self.update_settings(|s| {
+                            if s.language == language {
+                                s.language_unsent = false;
+                            }
+                        })
+                    }
                     Err(e) => note(e),
                 }
             }
@@ -110,6 +120,7 @@ impl Controller {
                 *tried = Some(Instant::now());
                 match api.language(&credential) {
                     Ok(answer) => {
+                        LANGUAGE.answered();
                         let answer = answer.map(|l| l.tag().to_string());
                         if answer != language {
                             self.update_settings(|s| {

@@ -235,6 +235,13 @@ impl Controller {
     }
 
     /// When a read of the groups begins: what it gives is kept only if nobody signed out meanwhile.
+    /// The account's store for a moment (Explore groups' records, b1215): `None` when nothing is kept (tests, no folder).
+    pub(super) fn kept_with<T>(&self, account: &Account, f: impl FnOnce(&mut Store) -> T) -> Option<T> {
+        let mut rt = self.kept();
+        let open = rt.open(account)?;
+        Some(f(&mut open.store))
+    }
+
     pub(super) fn kept_turn(&self) -> u64 {
         self.kept().forgets
     }

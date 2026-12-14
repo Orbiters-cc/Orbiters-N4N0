@@ -4,6 +4,7 @@
 //! overlay process runs while SteamVR does.
 
 use orbiters_core::app_log::OrLog as _;
+use orbiters_core::app_log::Word;
 use orbiters_core::locks::*;
 use crate::controller::{self, Controller, NoticeKind};
 use crate::ipc::{self, Endpoint, N4n0Command, Role, ToClient, ToService};
@@ -534,7 +535,11 @@ impl Service {
         let window_open = self.links.locked().iter().any(|l| l.role == Role::Window);
         match controller::update::start_setup(setup, dir, !window_open) {
             Ok(()) => self.quit(),
-            Err(e) => self.ctl.notify(NoticeKind::Error, tr!("The update could not start: {error}", error = e)),
+            Err(e) => {
+                let blocked = orbiters_core::app_log::Word(if controller::update::blocked_by_windows(&e) { "Windows blocked its setup" } else { "its setup" }); // i18n: not shown (the log)
+                log_warn!("the update could not start: {blocked}: {e}", blocked = blocked, e = e);
+                self.ctl.update_start_failed(&e);
+            }
         }
     }
 
@@ -817,12 +822,14 @@ impl Service {
             ToService::AvatarGun { command } => ctl.avatar_gun_command(command),
             ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
+            ToService::Automations { command } => ctl.automations_command(command),
             ToService::SocialNotice { command } => ctl.social_notice_command(command),
             ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
             ToService::VrchatStatus { force } => ctl.vrchat_status_refresh(force),
             ToService::WatchFootprint => ctl.watch_footprint(),
             ToService::WatchTranslation => ctl.watch_translation(),
             ToService::WatchLive => ctl.watch_live(),
+            ToService::WatchQuickClean => ctl.watch_quick_clean(),
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
             ToService::DbImport { ask } => ctl.db_import(ask),
             ToService::VrchatLink { ask } => ctl.vrchat_link(ask),
@@ -1068,7 +1075,7 @@ fn is_atomic_temporary(name: &str) -> bool {
 /// purpose (a file operation, 20 s; the capture worker saving a recording, 30 s; a reconstruction pausing, 10 s).
 const QUIT_LIMIT: Duration = Duration::from_secs(75);
 /// How long a program of the app has to leave once the service is done, before it is ended.
-const LEAVE_WITHIN: Duration = Duration::from_secs(5);
+pub(crate) const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 
 /// A development build's test of the report a crashed run leaves (batch 1214): `ORBITERS_TEST_CRASH_AFTER_S=<s>` raises an
 /// exception nobody handles that many seconds after the start, as a driver's access violation would. A release build never reads it.
@@ -1353,6 +1360,24 @@ fn errors_waited(errors: u32, since: Duration) -> bool {
     since >= (OVERLAY_RETRY * 2u32.saturating_pow(errors - 1).min(64)).min(OVERLAY_ERRORS_WAIT_AT_MOST)
 }
 
+/// Makes the folders recordings and captures are saved in (Settings), and says which could not be made: to the log by its
+/// name and the error's kind, to the person (what is returned) with its place. A folder on a drive that is not there (a
+/// disconnected disk: NotFound) is the person's own state, a line of the log; anything else is a warning. (Production
+/// 12-13, issues cycle 2: "a folder could not be made: NotFound (os 2)", which folder not said, the person told nothing.)
+fn make_capture_folders(folders: &[(Word, &std::path::Path)]) -> Vec<String> {
+    let mut told = Vec::new();
+    for (what, dir) in folders {
+        let Err(e) = std::fs::create_dir_all(dir) else { continue };
+        if matches!(e.kind(), std::io::ErrorKind::NotFound) {
+            log_info!("{what} could not be made: {e}", what = what, e = e);
+        } else {
+            log_warn!("{what} could not be made: {e}", what = what, e = e);
+        }
+        told.push(tr!("The folder {folder} could not be made ({error}): recordings and captures cannot be saved there until it can (Settings).", folder = dir.display(), error = e));
+    }
+    told
+}
+
 /// Lets a process we start or signal take the foreground (Windows keeps background processes from stealing it).
 fn allow_foreground(pid: u32) {
     #[cfg(windows)]
@@ -1400,7 +1425,11 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     if let Some((setup, dir)) = controller::update::pending_setup() {
         match controller::update::start_setup(&setup, &dir, hidden) {
             Ok(()) => return Ok(()),
-            Err(e) => log_warn!("the update could not start: {e}", e = e),
+            // Windows blocking it (production 12-13, os 4551) is noted: the app says so once it runs (controller/update.rs).
+            Err(e) => {
+                let blocked = orbiters_core::app_log::Word(if controller::update::setup_refused(&e) { "Windows blocked its setup" } else { "its setup" }); // i18n: not shown (the log)
+                log_warn!("the update could not start: {blocked}: {e}", blocked = blocked, e = e);
+            }
         }
     }
 
@@ -1414,9 +1443,13 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // Diagnostics turned off and the app ended before the settings were saved: off still (the turn off is kept on disk at
     // once, orbiters_core::diagnostics::spool::veto), until the person turns them on.
     settings.diagnostics.enabled = orbiters_core::diagnostics::enabled_at_start(&orbiters_core::paths::logs_dir(), settings.diagnostics.enabled);
-    std::fs::create_dir_all(&settings.sessions_dir).or_log("a folder could not be made");
-    std::fs::create_dir_all(&settings.raw_captures_dir).or_log("a folder could not be made");
+    let unmade = make_capture_folders(&[(Word("the recordings folder"), &settings.sessions_dir), (Word("the raw captures folder"), &settings.raw_captures_dir)]); // i18n: not shown (the log)
+    // The VR motion recorder readied above writes only if Settings › In the headset says so (off by default).
+    crate::flight::set_wanted(settings.flight_recorder);
     let ctl = Controller::new(settings);
+    for told in unmade {
+        ctl.notify(NoticeKind::Warning, told);
+    }
     // What an earlier run of the FPS booster left comes back before anything else starts.
     if crate::children::sandboxed_service().is_none() {
         ctl.start_booster();
@@ -2216,5 +2249,24 @@ pub(crate) mod tests {
         other.send(&ToService::Usage { steps: vec![step(Kind::Enter, "Home", None)] });
         std::thread::sleep(Duration::from_millis(200));
         assert!(service.usage.waiting().is_empty(), "nothing kept while off");
+    }
+
+    /// Production 12-13 (issues cycle 2): "a folder could not be made: NotFound (os 2)", which folder not said and the
+    /// person told nothing (recording would fail there). The folder that could not be made is named to the person, and
+    /// one that could is not.
+    #[test]
+    fn a_capture_folder_that_cannot_be_made_is_named_to_the_person() {
+        let base = std::env::temp_dir().join(format!("orbiters-capture-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // A file where a folder of the path must go: as a drive that is gone, it cannot be made.
+        std::fs::write(base.join("file"), b"x").unwrap();
+        let good = base.join("sessions");
+        let bad = base.join("file").join("raw");
+        let told = make_capture_folders(&[(Word("the recordings folder"), &good), (Word("the raw captures folder"), &bad)]);
+        assert!(good.is_dir());
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains(&bad.display().to_string()), "{}", told[0]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

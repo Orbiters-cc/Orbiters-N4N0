@@ -225,6 +225,7 @@ pub trait Backend: Send + Sync {
     fn public_avatars(&self, _command: controller::public_avatars::Command) {}
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
+    fn automations(&self, _command: controller::automations::Command) {}
     /// Group photo announcements & "Want to play with you" notifications (controller/social_notice.rs).
     fn social_notice(&self, _command: crate::parts::social_notice::SocialNoticeCommand) {}
     /// VRChat's caches measured, or cleaned while VRChat is closed (Home, All tools: controller/vrchat_cache.rs).
@@ -239,6 +240,8 @@ pub trait Backend: Send + Sync {
     fn watch_live(&self) {}
     /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
     fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
+    /// A surface shows Quick clean's sizes: they are measured again while this keeps coming (controller/quick_clean.rs).
+    fn watch_quick_clean(&self) {}
     /// Home's "Import database" cards: look for the recorders, import one, close a finished card (controller/db_import.rs).
     fn db_import(&self, _ask: crate::parts::db_import::Ask) {}
     /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
@@ -605,6 +608,9 @@ impl Backend for Remote {
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.0.send(&ToService::FriendWatch { command });
     }
+    fn automations(&self, command: controller::automations::Command) {
+        self.0.send(&ToService::Automations { command });
+    }
     fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
         self.0.send(&ToService::SocialNotice { command });
     }
@@ -625,6 +631,9 @@ impl Backend for Remote {
     }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.0.send(&ToService::QuickClean { ask });
+    }
+    fn watch_quick_clean(&self) {
+        self.0.send(&ToService::WatchQuickClean);
     }
     fn db_import(&self, ask: crate::parts::db_import::Ask) {
         self.0.send(&ToService::DbImport { ask });
@@ -956,6 +965,9 @@ impl Backend for Local {
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.ctl.quick_clean(ask);
     }
+    fn watch_quick_clean(&self) {
+        self.ctl.watch_quick_clean();
+    }
     fn db_import(&self, ask: crate::parts::db_import::Ask) {
         self.ctl.db_import(ask);
     }
@@ -976,6 +988,9 @@ impl Backend for Local {
     }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.ctl.friend_watch_command(command);
+    }
+    fn automations(&self, command: controller::automations::Command) {
+        self.ctl.automations_command(command);
     }
     fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
         self.ctl.social_notice_command(command);

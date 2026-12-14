@@ -37,6 +37,12 @@ fn sample(name: &str) -> Value {
             "every" => json!(true),
             "ask" => json!("top_worlds"),
             "days" => json!(30),
+            "minutes" => json!(60),
+            "statuses" => json!(["join_me", "busy"]),
+            "more_than" => json!(1),
+            "fewer_than" => json!(12),
+            "present" => json!(["Sam"]),
+            "absent" => json!(["Kim"]),
             _ => json!("Some text"),
         };
         input.insert(p.to_string(), v);
@@ -638,7 +644,7 @@ fn without_the_switch_nothing_is_done_from_an_account() {
     assert_eq!(
         behind,
         [
-            "accept_invite", "answer_call", "boop", "call", "end_call", "go_to_instance", "go_to_world", "history_drop", "invite_me", "play", "request_invite",
+            "accept_invite", "answer_call", "auto_accept", "boop", "call", "end_call", "go_to_instance", "go_to_world", "history_drop", "invite_me", "play", "request_invite",
             "set_bio", "set_status", "set_status_text", "share_capture", "suggest", "world_comment", "world_label", "world_like", "youtube_drop"
         ]
     );

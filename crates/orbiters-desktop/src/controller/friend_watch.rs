@@ -12,6 +12,7 @@ use orbiters_core::launcher::Source;
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::context::{data, NAME_CHARS};
+use orbiters_n4n0_core::automations::SetBy;
 use orbiters_n4n0_core::watches::{self, Fired, Watch, When};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -483,7 +484,7 @@ impl Controller {
         let account = live_account(&s).ok_or("Friend alerts watch the friends list of the VRChat account signed in in Orbiters - N4N0: none is signed in (Settings, VRChat account).")?.to_string(); // i18n: not shown
         let (id, name) = orbiters_n4n0_core::names::pick(said, s.launcher.friends.iter().map(|f| (f.id.as_str(), f.name.as_str())), |n| orbiters_n4n0_core::context::quoted(n, NAME_CHARS))?;
         let friend = s.launcher.friends.iter().find(|f| f.id == id).ok_or("No such friend.")?; // i18n: not shown
-        let watch = Watch { id: 0, account: account.clone(), friend: id.clone(), name: name.clone(), when, every, made_at: now_s(), armed: true, fired: 0, contains: contains.and_then(|c| watches::cleaned_contains(&c)), on: true };
+        let watch = Watch { by: SetBy::Assistant, id: 0, account: account.clone(), friend: id.clone(), name: name.clone(), when, every, made_at: now_s(), armed: true, fired: 0, contains: contains.and_then(|c| watches::cleaned_contains(&c)), on: true };
         if !watch.asks_something() {
             return Err("watch_friend needs a state or words of the status text.".into()); // i18n: not shown
         }
@@ -521,7 +522,7 @@ impl Controller {
         let s = self.view();
         let account = live_account(&s).ok_or("no VRChat account signed in")?.to_string(); // i18n: not shown (the log)
         let found = s.launcher.friends.iter().find(|f| f.id == friend).ok_or("not on the friends list")?; // i18n: not shown (the log)
-        let mut watch = Watch { id: 0, account: account.clone(), friend: friend.to_string(), name: found.name.clone(), when, every, made_at: now_s(), armed: true, fired: 0, contains, on: true };
+        let mut watch = Watch { by: SetBy::Me, id: 0, account: account.clone(), friend: friend.to_string(), name: found.name.clone(), when, every, made_at: now_s(), armed: true, fired: 0, contains, on: true };
         if !watch.asks_something() {
             return Err("nothing to wait for".into()); // i18n: not shown (the log)
         }

@@ -853,10 +853,19 @@ impl Controller {
                 let _ = reader.tx.send(PresenceAsk { surface, asked, account, person, period, now_ts: now(), friend_online, owner_online, ctl });
             }
             Command::History { person } => {
-                if !orbiters_core::vrchat_accounts::is_user_id(&person) {
+                // The page shows "Reading…" until an answer for this person comes: every ask gets one. A kept copy that no
+                // longer follows VRChat is still its account's history (`any_account_of`; `account_of` is None for it,
+                // which left Instances and Together reading for ever). With no account or no person to read, nothing is
+                // known, and that is the answer.
+                let account = any_account_of(&self.view()).map(str::to_string);
+                let Some(account) = account.filter(|_| orbiters_core::vrchat_accounts::is_user_id(&person)) else {
+                    self.update(|s| {
+                        let mut status = (*s.social).clone();
+                        status.history = Some(History { person: person.clone(), visits: Vec::new(), read: Read::default(), loading: false, videos: Default::default() });
+                        s.social.set(status);
+                    });
                     return;
-                }
-                let Some(account) = account_of(&self.view()).map(str::to_string) else { return };
+                };
                 let (asked, own, seen) = {
                     let mut rt = self.social.locked();
                     rt.asked += 1;
@@ -1301,6 +1310,37 @@ mod tests {
         assert_eq!(account_of(&s), None);
         // Its history (heatmaps, the recorders' pass, Home's import cards) is still that account's.
         assert_eq!(any_account_of(&s), Some(ME));
+    }
+
+    /// Social, a friend's Instances and Together: a list read from a kept copy (VRCX not following VRChat) showed
+    /// "Reading…" for ever, the ask being dropped; and an ask that cannot be read is answered "nothing known".
+    #[test]
+    fn a_friend_s_history_is_answered_from_a_kept_copy_and_never_left_reading() {
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        let answered = |person: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let h = ctl.view().social.history.clone();
+                if let Some(h) = h.filter(|h| h.person == person && !h.loading) {
+                    return Some(h);
+                }
+                if Instant::now() > deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+        ctl.update(|s| {
+            let l = orbiters_core::launcher::LauncherState { source: Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following: false, account: ME.into() }, ..Default::default() };
+            s.launcher.set(l);
+        });
+        ctl.social_command(Command::History { person: A.into() });
+        assert!(answered(A).is_some(), "a kept copy's friend: Instances and Together read, then stop reading");
+        // No VRChat account on show at all: answered, nothing known.
+        ctl.update(|s| s.launcher.set(orbiters_core::launcher::LauncherState::default()));
+        ctl.social_command(Command::History { person: STRANGER.into() });
+        let h = answered(STRANGER).expect("no account: answered at once, not left reading");
+        assert!(h.visits.is_empty());
     }
 
     #[test]

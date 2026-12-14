@@ -506,6 +506,12 @@ impl State {
         self.places.from_n4n0 = Some((visit, new));
     }
 
+    /// An instance of a group's event chosen in its window (batch 1215): Where takes it at its next frame, as a friend's
+    /// instance chosen with Select is.
+    pub fn choose_from_event(&mut self, visit: previous::Visit, title: String, picture: Option<String>) {
+        self.places.from_event = Some((visit, selection::Origin::Event { title, picture }));
+    }
+
     /// Whether there is anything to show: what the controller read, or VRChat to start. Until then (a Mac, the
     /// service not yet started) Home is as it was.
     pub fn shown(&self) -> bool {
@@ -538,6 +544,11 @@ impl State {
                 _ => {}
             }
         }
+    }
+
+    /// The boop's state for `friend` (the boop choice, batch 1215): as the profile's own boop button says it.
+    pub(in crate::pages) fn boop_reach(&self, friend: &orbiters_core::launcher::Friend, clock: f64) -> states::Reach {
+        states::boop(&self.data, friend, self.booped.get(&friend.id).map(|b| b.0), clock, self.now())
     }
 
     /// Sends `action` and shows it at once.

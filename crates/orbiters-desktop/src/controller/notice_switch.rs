@@ -271,7 +271,7 @@ mod tests {
     }
 
     fn notice() -> WorldNotice {
-        WorldNotice { id: 3, world_id: "wrld_x".into(), world_name: String::new(), earns: None, until_ms: now_ms() + NOTICE_MS, for_ms: NOTICE_MS, switch: None }
+        WorldNotice { id: 3, world_id: "wrld_x".into(), world_name: String::new(), earns: None, until_ms: now_ms() + NOTICE_MS, for_ms: NOTICE_MS, switch: None, off: false }
     }
 
     /// The switch shows only while the avatar worn is known without the kit; not known, or with it, the notice is as before.

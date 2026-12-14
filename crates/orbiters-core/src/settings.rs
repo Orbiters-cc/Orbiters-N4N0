@@ -169,7 +169,18 @@ pub struct Settings {
     /// Quick video recording and camera framing guides (batch 1210).
     #[serde(default)]
     pub video: crate::video::VideoSettings,
+    /// How large Photos & captures draws its cards (its slider beside the layout picker): 1 is the layout's own size,
+    /// from [`PHOTOS_CARD_SIZE`]'s first to its last (batch 1215).
+    pub photos_card_size: f32,
+    /// Where Settings' database backups go; `None`: Documents › Orbiters › Database backups (batch 1215).
+    pub db_backup_dir: Option<PathBuf>,
+    /// The VR motion recorder (the desktop app's `flight.rs`, `<logs>/flight`): the headset's, controllers' and VRChat camera's
+    /// movements for looking into a VR problem. Off unless turned on in Settings (owner's decision 2026-12-14), existing installs too.
+    pub flight_recorder: bool,
 }
+
+/// The sizes Photos & captures' card slider goes between (times the layout's own).
+pub const PHOTOS_CARD_SIZE: (f32, f32) = (0.6, 1.8);
 
 /// The Events tab (batch 1202).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1266,6 +1277,8 @@ impl Default for Settings {
             orbit: OrbitSettings::default(),
             dolly_streams: false,
             photos_layout: GalleryLayout::default(),
+            photos_card_size: 1.0,
+            db_backup_dir: None,
             picture_folders: Vec::new(),
             status_details_open: false,
             sounds: SoundSettings::default(),
@@ -1281,6 +1294,7 @@ impl Default for Settings {
             devices: DevicesSettings::default(),
             events: EventsSettings::default(),
             video: crate::video::VideoSettings::default(),
+            flight_recorder: false,
         }
     }
 }

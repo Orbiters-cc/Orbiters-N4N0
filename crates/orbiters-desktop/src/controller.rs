@@ -306,6 +306,8 @@ pub struct Controller {
     friend_watch: Mutex<friend_watch::Runtime>,
     /// Shared social notifications (group photo announcements, want-to-play alerts, auto-invite session).
     social_notice: Mutex<social_notice::Runtime>,
+    /// The Automation tab's rules (controller/automations.rs): the account's store, the requests dealt with.
+    automations: Mutex<automations::Runtime>,
     /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
     self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
@@ -725,6 +727,7 @@ mod worker_retry;
 mod cleanup;
 mod dolly;
 pub mod friend_watch;
+pub mod automations;
 pub mod social_notice;
 pub mod social;
 pub mod social_messages;
@@ -918,6 +921,7 @@ impl Controller {
             avatar_cache: Mutex::new(avatar_cache::AvatarCache::here()),
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
             social_notice: Mutex::new(social_notice::Runtime::default()),
+            automations: Mutex::new(automations::Runtime::default()),
             self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
@@ -1034,6 +1038,7 @@ impl Controller {
         self.start_language();
         self.start_vrchat_login();
         self.start_vrchat_kept();
+        self.start_groups_explore();
         self.start_launcher();
         self.start_n4n0();
         self.start_perf();
@@ -1186,6 +1191,8 @@ impl Controller {
         // Friend alerts (batch 1130 K): looked at when the friends list or the owner's place changed, from what was published.
         if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world)) {
             self.friend_watch_observe(&s);
+            // The Automation tab's rules (batch 1215): invite requests that came, the account's place.
+            self.automations_observe(&s);
         }
         // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired,
         // and local VRChat runs (owner presence identity).
@@ -2634,7 +2641,7 @@ impl Controller {
                 }
             }
             // The flight recorder (batch 1207): VRChat's camera, tracking, motion and N4N0's anchor, as they came.
-            if crate::flight::in_vr() {
+            if crate::flight::on() && crate::flight::in_vr() {
                 let number = |v: &OscValue| match v { OscValue::Float(f) => Some(*f), OscValue::Int(i) => Some(*i as f32), OscValue::Bool(b) => Some(f32::from(u8::from(*b))), _ => None };
                 match &event {
                     OscEvent::Parameter { name, value } => crate::flight::parameter(at_ns, name, number(value)),
@@ -3048,6 +3055,10 @@ impl Controller {
             // (orbiters_core::diagnostics::spool's consent; a turn off or on starts a new generation).
             if previous.diagnostics != s.settings.diagnostics {
                 orbiters_core::diagnostics::setting_applied(s.settings.diagnostics.enabled, s.settings.diagnostics.told);
+            }
+            // The VR motion recorder follows its switch at once: turned off, nothing more is written (flight.rs).
+            if previous.flight_recorder != s.settings.flight_recorder {
+                crate::flight::set_wanted(s.settings.flight_recorder);
             }
             if previous.booster.level != s.settings.booster.level && s.settings.booster.level == orbiters_booster::Level::Off {
                 self.booster.cancel_work();

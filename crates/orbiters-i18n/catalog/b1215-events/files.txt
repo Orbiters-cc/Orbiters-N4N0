@@ -1,0 +1,3 @@
+# Batch 1215 events (b1215/events): an event's live instances (its window), Select for launch, the Events tab's Can join now
+# filter. Kept here so that areas translated side by side never edit the same file.
+crates/orbiters-desktop/src/pages/event_instances.rs

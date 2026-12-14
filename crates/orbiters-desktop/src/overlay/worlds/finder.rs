@@ -257,22 +257,46 @@ pub type VisitedWorld = (String, String, u64, usize);
 #[derive(Clone, Default)]
 pub struct Visited {
     state: Arc<Mutex<(Option<Instant>, Vec<VisitedWorld>, bool, u64)>>,
+    /// Every world entered and every world looked at (batch 1215), read with them.
+    known: Arc<Mutex<Known>>,
+}
+
+/// The worlds (ids, lower case) the person entered: VRChat's logs as the tray service keeps them, and the local history
+/// (N4N0's own stays and what Home imported from VRCX, VRCX-0 and VRCNext); and the worlds whose details they looked at,
+/// from the local history of `account`.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    pub entered: HashSet<String>,
+    pub seen: HashSet<String>,
+    pub account: Option<String>,
+}
+
+/// What the local history of `account` knows (nothing without an account or a history yet).
+fn history_known(account: Option<&str>) -> (HashSet<String>, HashSet<String>) {
+    let Some(conn) = account.and_then(|a| orbiters_core::history_store::open_reader(&orbiters_core::history_store::file(a))) else { return Default::default() };
+    // A history not yet brought to the version that has `seen_worlds` (the service brings it there when it opens it): none seen.
+    (orbiters_core::history_store::visited_worlds(&conn).unwrap_or_default(), orbiters_core::history_store::seen_worlds(&conn).unwrap_or_default())
 }
 
 /// Visited worlds the panel lists at most.
 const VISITED_MAX: usize = 240;
 
 impl Visited {
-    pub fn refresh(&self) {
+    /// Read again when half a minute old, or at once for another `account` (whose local history says what was seen).
+    pub fn refresh(&self, account: Option<&str>) {
         let mut s = self.state.locked();
-        if s.2 || s.0.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+        let other = self.known.locked().account.as_deref() != account;
+        if s.2 || !other && s.0.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
             return;
         }
         s.2 = true;
-        let state = self.state.clone();
+        let (state, known, account) = (self.state.clone(), self.known.clone(), account.map(str::to_string));
         let started = std::thread::Builder::new().name("3d-worlds-visited".into()).spawn(move || {
             let history = orbiters_core::visited::History::load(&orbiters_core::visited::history_file());
             let worlds = visited_worlds(&history);
+            let (mut entered, seen) = history_known(account.as_deref());
+            entered.extend(history.worlds.keys().map(|w| w.to_ascii_lowercase()));
+            *known.locked() = Known { entered, seen, account };
             let mut s = state.locked();
             *s = (Some(Instant::now()), worlds, false, s.3 + 1);
         });
@@ -285,6 +309,29 @@ impl Visited {
     pub fn worlds(&self) -> (Vec<VisitedWorld>, bool, u64) {
         let s = self.state.locked();
         (s.1.clone(), s.2 || s.0.is_none(), s.3)
+    }
+
+    /// The worlds entered and looked at, as last read.
+    pub fn known(&self) -> std::sync::MutexGuard<'_, Known> {
+        self.known.locked()
+    }
+
+    /// `world` was looked at now: kept in the local history of the account read (one row a world), and known at once.
+    pub fn mark_seen(&self, world: &str) {
+        let world = world.to_ascii_lowercase();
+        let account = {
+            let mut k = self.known.locked();
+            k.seen.insert(world.clone());
+            k.account.clone()
+        };
+        let Some(account) = account else { return };
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let _ = std::thread::Builder::new().name("3d-worlds-seen".into()).spawn(move || {
+            let kept = orbiters_core::history_store::open(&orbiters_core::history_store::file(&account)).and_then(|conn| orbiters_core::history_store::mark_seen(&conn, &world, at));
+            if let Err(e) = kept {
+                orbiters_core::log_warn!("Worlds in 3D: a world seen could not be kept in the history ({e})", e = e); // i18n: not shown (the log)
+            }
+        });
     }
 
     /// [`Visited::worlds`] without the worlds (asked every turn).

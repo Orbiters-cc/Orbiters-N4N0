@@ -119,6 +119,9 @@ pub enum Fetched {
     Missing,
     /// It could not be read, or did not check out.
     Failed(String),
+    /// No answer came (this computer offline, a timeout, the server restarting: a 5xx): what to do is [`Fetched::Failed`]'s,
+    /// and the log need not report it (production 12-12..12-14: "updates: the channel policy: …" as warnings).
+    Unreached(String),
 }
 
 /// The policy an install goes by after asking the feed, from the one it accepted last (`remembered`, its own copy) and
@@ -140,9 +143,9 @@ pub fn continue_policy(remembered: Option<Policy>, fetched: Fetched) -> Result<(
             }
         }
         (None, Fetched::Signed { policy, bytes }) => Ok((policy, Some(bytes))),
-        (Some(known), Fetched::Missing | Fetched::Failed(_)) => Ok((known, None)),
+        (Some(known), Fetched::Missing | Fetched::Failed(_) | Fetched::Unreached(_)) => Ok((known, None)),
         (None, Fetched::Missing) => Ok((Policy::fallback(), None)),
-        (None, Fetched::Failed(why)) => Err(why),
+        (None, Fetched::Failed(why) | Fetched::Unreached(why)) => Err(why),
     }
 }
 
@@ -561,6 +564,9 @@ mod tests {
         // Unreadable or gone: the remembered one, withdrawals and default included (not the built-in nightly).
         assert_eq!(continue_policy(Some(first.clone()), Fetched::Failed("timeout".into())).unwrap().0, first);
         assert_eq!(continue_policy(Some(first.clone()), Fetched::Missing).unwrap().0, first);
+        // No answer (offline, a 503): the same as unreadable; only the log differs (issues cycle 2).
+        assert_eq!(continue_policy(Some(first.clone()), Fetched::Unreached("timeout".into())).unwrap(), (first.clone(), None));
+        assert!(continue_policy(None, Fetched::Unreached("timeout".into())).is_err());
         // Never read one: a feed without a policy is the fallback; one that cannot be read is no answer at all.
         assert_eq!(continue_policy(None, Fetched::Missing).unwrap().0, Policy::fallback());
         assert!(continue_policy(None, Fetched::Failed("signature".into())).is_err());

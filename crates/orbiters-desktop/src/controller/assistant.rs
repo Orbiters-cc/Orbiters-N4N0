@@ -444,6 +444,10 @@ impl Controller {
             Intent::WatchFriend { friend, when, every, contains } => self.friend_watch_add(friend, *when, *every, contains.clone()),
             Intent::Watches => Ok(self.friend_watch_list()),
             Intent::StopWatching { friend } => self.friend_watch_stop(friend.as_deref()),
+            // Automations (batch 1215, controller/automations.rs): the Automation tab's own rules, set by the assistant.
+            Intent::AutoAccept { .. } => self.automations_assistant_add(intent),
+            Intent::Automations => Ok(self.automations_list()),
+            Intent::StopAutomation { index } => self.automations_stop(*index),
             // The owner's own history on this computer (batch 1201 A3: "what's my favourite map?").
             Intent::MyHistory { ask, days, subject } => Ok(self.assistant_history(*ask, *days, subject.as_deref())),
             // The last VRChat run, start to close (batch 1130 K: "in which world was I this session?").

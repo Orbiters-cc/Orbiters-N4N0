@@ -39,6 +39,9 @@ const IDLE_POLL: Duration = Duration::from_secs(5);
 /// Beside a downloaded setup ([`Ready`]).
 const READY_FILE: &str = "ready.json";
 
+/// One writer of the release notes kept ([`crate::release_notes::FILE`]) at a time.
+static RELEASE_NOTES: Mutex<()> = Mutex::new(());
+
 /// What restarts the app into a setup (the service: it starts the setup, then quits).
 pub type Restarter = Box<dyn Fn(&Path, &Path) + Send + Sync>;
 
@@ -448,6 +451,69 @@ impl Controller {
         }
     }
 
+    /// What's new (batch 1216 [6], [`crate::release_notes`]): at the start, before [`Self::start_updates`] tidies the updates
+    /// folder, the notes of the update that installed this version are kept from its downloaded note, and the versions
+    /// whose notes the window shows are put in the state. Nothing is asked of the network.
+    pub(super) fn start_release_notes(self: &Shared) {
+        let running = crate::release_notes::running();
+        let _write = RELEASE_NOTES.locked();
+        let path = crate::release_notes::file();
+        let mut store = crate::release_notes::read_at(&path);
+        let mut changed = false;
+        // The downloaded update this start installed: its note is still there, started, of this very version.
+        let installed = if sandboxed() { None } else { read_ready().filter(|r| r.started && r.version == running) };
+        if let Some(ready) = &installed {
+            let released = ready.signed.as_ref().and_then(|s| serde_json::from_str::<Release>(&s.release).ok()).map(|r| r.released).unwrap_or_default();
+            changed |= store.keep(&ready.version, &released, &ready.notes);
+        }
+        let show = crate::release_notes::to_show(&running, &store, installed.is_some());
+        if show.is_empty() {
+            changed |= store.mark_seen(&running);
+        }
+        if changed {
+            if let Err(e) = crate::release_notes::write_at(&path, &store) {
+                log_warn!("release notes: {}: {e}", path.display(), e = e);
+            }
+        }
+        let versions: Vec<String> = show.into_iter().map(|k| k.version).collect();
+        if !versions.is_empty() {
+            // i18n: not shown (a log's line)
+            log_info!("release notes: What's new shows {versions:?} when the window is first shown", versions = versions);
+        }
+        self.update(|s| s.update.whats_new = versions);
+    }
+
+    /// Keeps the notes of `releases` the feed offered that are this version or one to download ([`crate::release_notes`]).
+    fn keep_release_notes<'a>(&self, releases: impl IntoIterator<Item = &'a Release>) {
+        let _write = RELEASE_NOTES.locked();
+        let path = crate::release_notes::file();
+        let mut store = crate::release_notes::read_at(&path);
+        let mut changed = false;
+        for r in releases {
+            changed |= store.keep(&r.version, &r.released, &r.notes);
+        }
+        if changed {
+            if let Err(e) = crate::release_notes::write_at(&path, &store) {
+                log_warn!("release notes: {}: {e}", path.display(), e = e);
+            }
+        }
+    }
+
+    /// The window was closed on What's new: this version's notes were seen.
+    fn release_notes_seen(&self) {
+        {
+            let _write = RELEASE_NOTES.locked();
+            let path = crate::release_notes::file();
+            let mut store = crate::release_notes::read_at(&path);
+            if store.mark_seen(&crate::release_notes::running()) {
+                if let Err(e) = crate::release_notes::write_at(&path, &store) {
+                    log_warn!("release notes: {}: {e}", path.display(), e = e);
+                }
+            }
+        }
+        self.update_if(|s| !std::mem::take(&mut s.update.whats_new).is_empty());
+    }
+
     /// Lets the service restart the app into a setup.
     pub fn set_restarter(&self, restarter: Restarter) {
         self.updates.locked().restarter = Some(restarter);
@@ -460,9 +526,14 @@ impl Controller {
 
     pub fn update_action(self: &Shared, action: UpdateAction) {
         if sandboxed() {
+            // What's new is the app's own notes, not an update: in a sandbox too.
+            if action == UpdateAction::NotesSeen {
+                self.release_notes_seen();
+            }
             return;
         }
         match action {
+            UpdateAction::NotesSeen => self.release_notes_seen(),
             UpdateAction::Check => {
                 if let Some(wake) = &self.updates.locked().wake {
                     let _ = wake.send(());
@@ -602,6 +673,8 @@ impl Controller {
         let checked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
         let current = orbiters_core::app_version();
         let releases: Vec<Release> = offered.iter().map(|(r, _)| r.clone()).collect();
+        // This very version on the feed: its notes, for About's What's new (a fresh install has none yet).
+        self.keep_release_notes(releases.iter().filter(|r| r.version == current));
         let signed_of = |release: &Release| offered.iter().find(|(r, _)| r == release).map(|(_, s)| s.clone());
         // On stable with a newer (nightly) build: the latest stable, for "Install Stable now", and why not when it cannot.
         // (Never a withdrawn one: the button installs what it shows, checked again at the hand-over, CH-04.)
@@ -647,6 +720,8 @@ impl Controller {
         let same = matches!(&self.view().update.state, UpdateState::Ready { version, .. } if *version == release.version);
         if !same {
             let Some(signed) = signed_of(&release) else { return looked };
+            // Its notes are kept now: shown at its first start, also when a newer download replaces it before a restart.
+            self.keep_release_notes([&release]);
             orbiters_core::diagnostics::event("update check: a newer version found, downloading", &[orbiters_core::diagnostics::Fact::version("version", &release.version)]); // i18n: not shown (a diagnostics event)
             self.download_update(release, signed, purpose);
         }

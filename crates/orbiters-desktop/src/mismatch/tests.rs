@@ -1,5 +1,26 @@
 use super::*;
 
+/// Batch 1216 [13]: the X closes the buttons for this VRChat session, the switch left on; another VRChat, or the switch off and on, brings them
+/// back.
+#[test]
+fn closed_by_their_x_they_stay_away_for_this_vrchat_session_only() {
+    let mut c = Closed::default();
+    assert!(c.shown(true, Some(10)), "on: shown");
+    assert!(!c.shown(false, Some(10)), "off: never");
+    c.close(Some(10));
+    assert!(!c.shown(true, Some(10)), "closed: away while the same VRChat runs");
+    assert!(!c.shown(true, Some(10)), "and stays away");
+    assert!(c.shown(true, Some(11)), "another VRChat: back");
+    c.close(Some(11));
+    assert!(c.shown(true, None), "VRChat quit: back (it would legitimately show again)");
+    c.close(None);
+    assert!(!c.shown(true, None), "closed with no VRChat running: away until one runs");
+    assert!(c.shown(true, Some(12)), "a VRChat started: back");
+    c.close(Some(12));
+    assert!(!c.shown(false, Some(12)), "the switch turned off");
+    assert!(c.shown(true, Some(12)), "and on again: back, same VRChat");
+}
+
 #[test]
 fn the_ring_keeps_the_last_forty_seconds_and_never_grows_past_its_bound() {
     let mut ring = Ring::default();

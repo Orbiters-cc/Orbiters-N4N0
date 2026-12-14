@@ -1060,6 +1060,7 @@ impl Controller {
         // Every end of a VRChat session told to the diagnostics, whatever the switches say (sync 1130 S).
         self.start_vrchat_diagnostics();
         self.start_shared_view();
+        self.start_release_notes();
         self.start_updates();
         self.start_vrchat_service();
     }

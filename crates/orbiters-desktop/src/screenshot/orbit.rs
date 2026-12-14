@@ -984,7 +984,7 @@ pub(super) fn mismatch_shots(out: &Path) -> anyhow::Result<()> {
     ] {
         let mut canvas = Canvas::new(strip::PX[0], strip::PX[1]);
         for _ in 0..2 {
-            canvas.paint(0.0, |p| strip::paint(p, hover, noted));
+            canvas.paint(0.0, |p| strip::paint(p, hover.map(strip::Hit::Row), noted));
         }
         let path = out.join(format!("{name}.png"));
         save_png(&path, &over_ground(canvas.pixels(), strip::PX[0], strip::PX[1]))?;
@@ -5096,5 +5096,91 @@ pub(super) fn b1213_social_media_shots(out: &Path) -> anyhow::Result<()> {
             Ok(())
         })?;
     }
+    Ok(())
+}
+
+/// `--only b1216-vr` (batch 1216 [11] [12] [13]), in `en` and `fr`: in a headset, the wing over the Quick Menu with nothing running, recording, a 3D
+/// picture at 45 % and done, and its tiles hidden (`b1216-vr-wing-*`); the Social sheets with a friend's activity collapsed and expanded (`orbit-sheet-social-*`,
+/// [`social_shots`] with a headset's facts); the mismatch strip with its X at rest and under a laser (`b1216-vr-strip-*`); on the desktop, the mismatch
+/// corner with VRChat's camera open over a real frame of the game, clear of the column (`b1216-desk-camera-corner`), and over the Quick Menu.
+#[cfg(windows)]
+pub(super) fn b1216_vr_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::mismatch::Kind;
+    use crate::overlay::floating::strip;
+    use crate::overlay::orbit::desktop::{camera_keep_off, paint_corner, Corner};
+    use crate::overlay::orbit::detect;
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
+        orbiters_i18n::set_language(lang);
+        let dir = out.join(tag);
+        std::fs::create_dir_all(&dir)?;
+        let hd = vec2(1280.0, 720.0);
+        let desk = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("Debate night - the full panel".into(), false)), ..Default::default() };
+        let vr = Facts { desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, ..desk.clone() };
+        // [11]: what runs is said after the beta chip, the wing's name pill whole.
+        // As a headset lays the wing (`vr::quick_menu_places`), seen straight on.
+        for (name, facts) in [
+            ("b1216-vr-wing-idle", vr.clone()),
+            ("b1216-vr-wing-recording", Facts { recording: true, recording_seconds: Some(3_723), capture_busy: true, ..vr.clone() }),
+            ("b1216-vr-wing-3d", Facts { reconstructing: Some(0.45), ..vr.clone() }),
+            ("b1216-vr-wing-3d-done", Facts { reconstructing: Some(1.0), ..vr.clone() }),
+            ("b1216-vr-wing-hidden-3d", Facts { reconstructing: Some(0.45), hidden: true, ..vr.clone() }),
+        ] {
+            vr_wing_flat(name, &dir, &facts, |_, _| None)?;
+        }
+        // [12]: Collapse where the collapsed activity was.
+        social_shots(&dir, hd, &vr)?;
+        // [13]: the strip's X.
+        for (name, hover) in [("b1216-vr-strip", None), ("b1216-vr-strip-x-laser", Some(strip::Hit::Close)), ("b1216-vr-strip-row-laser", Some(strip::Hit::Row(Kind::WheelShouldBeOn)))] {
+            let mut canvas = Canvas::new(strip::PX[0], strip::PX[1]);
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| strip::paint(p, hover, None));
+            }
+            let path = dir.join(format!("{name}.png"));
+            save_png(&path, &over_ground(canvas.pixels(), strip::PX[0], strip::PX[1]))?;
+            println!("{}", path.display());
+        }
+        // [13]: the desktop corner, with VRChat's camera open (the column as the desktop lays it) and over the Quick Menu.
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+        let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
+        let (w, h) = frame.dimensions();
+        let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        let panel = detect::camera_panel_in(&bgra, w, h).ok_or_else(|| anyhow::anyhow!("no camera panel found"))?;
+        let client = vec2(w as f32, h as f32);
+        let camera = Facts { camera: panels::CameraNow { kit: Some(true), ..Default::default() }, ..desk.clone() };
+        let mut image = frame.as_raw().clone();
+        for placed in zones::camera_on_screen(panel, client) {
+            if (placed.zone.only_while_needed() && !panels::needed(placed.zone, &camera)) || (placed.zone == Zone::CameraCaption && panels::camera_words(&camera).is_none()) {
+                continue;
+            }
+            let (pixels, px) = picture(&placed, &camera, None, None);
+            blit(&mut image, w, &pixels, px, placed.rect.min);
+        }
+        let corner_at = |image: &mut Vec<u8>, w: u32, rect: egui::Rect, zoom: f32| {
+            let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
+            let mut corner = Canvas::zoomed(px[0], px[1], zoom);
+            for _ in 0..2 {
+                corner.paint(0.0, |p| paint_corner(p, None));
+            }
+            blit(image, w, corner.pixels(), px, rect.min);
+        };
+        let (rect, zoom) = Corner::place(client, &camera_keep_off(panel, client, |_| false));
+        corner_at(&mut image, w, rect, zoom);
+        let path = dir.join("b1216-desk-camera-corner.png");
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}: the corner at {rect:?}", path.display());
+        let mut ground = Canvas::new(hd.x as u32, hd.y as u32);
+        stand_in_menu(Around::QuickMenu, hd, &mut ground);
+        let mut image = ground.pixels().to_vec();
+        for placed in zones::layout_as(Around::QuickMenu, hd, false) {
+            let (pixels, px) = picture(&placed, &desk, None, None);
+            blit(&mut image, hd.x as u32, &pixels, px, placed.rect.min);
+        }
+        let (rect, zoom) = Corner::rect(hd);
+        corner_at(&mut image, hd.x as u32, rect, zoom);
+        let path = dir.join("b1216-desk-qm-corner.png");
+        save_png(&path, &over_ground(&image, hd.x as u32, hd.y as u32))?;
+        println!("{}", path.display());
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())
 }

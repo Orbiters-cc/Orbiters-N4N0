@@ -196,6 +196,42 @@ pub fn switches(settings: &orbiters_core::settings::Settings) -> orbiters_core::
     settings.mismatch
 }
 
+/// The buttons closed by their X (batch 1216 [13]): for the VRChat session they were closed in, with the switch left on. A new VRChat (another
+/// process, or none and then one), or the switch turned off and on again, shows them again; closing reports nothing and keeps the ring going.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Closed {
+    /// Closed while this VRChat ran (its process id; `None`, while none ran).
+    during: Option<Option<u32>>,
+}
+
+impl Closed {
+    /// The X pressed while `vrchat` runs.
+    pub fn close(&mut self, vrchat: Option<u32>) {
+        self.during = Some(vrchat);
+    }
+
+    /// Whether the buttons show, the switch `on` and `vrchat` running: off, or another VRChat, forgets the close.
+    pub fn shown(&mut self, on: bool, vrchat: Option<u32>) -> bool {
+        if !on || self.during.is_some_and(|d| d != vrchat) {
+            self.during = None;
+        }
+        on && self.during.is_none()
+    }
+}
+
+static CLOSED: Mutex<Closed> = Mutex::new(Closed { during: None });
+
+/// Closes the buttons for this VRChat session ([`Closed`]), on the desktop and in VR alike (one process draws both).
+pub fn close(vrchat: Option<u32>) {
+    CLOSED.locked().close(vrchat);
+    note("press", || "closed by its X".to_owned()); // i18n: not shown (a menu mismatch report's line)
+}
+
+/// Whether the buttons show now: their switch `on`, not closed while `vrchat` runs ([`Closed::shown`]).
+pub fn shown(on: bool, vrchat: Option<u32>) -> bool {
+    CLOSED.locked().shown(on, vrchat)
+}
+
 /// Whether the buttons are on, as this process last heard.
 pub fn on() -> bool {
     ON.load(Ordering::Relaxed)

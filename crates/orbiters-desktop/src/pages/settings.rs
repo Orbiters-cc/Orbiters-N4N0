@@ -39,6 +39,8 @@ pub struct State {
     texts: Texts,
     log_open: bool,
     picker: Option<(Folder, Job<Option<PathBuf>>)>,
+    /// The database backup card (batch 1215).
+    db_backup: super::db_backup_card::State,
     mic: MicTest,
     /// The microphone N4N0 listens to, tested.
     ears_mic: MicTest,
@@ -935,6 +937,7 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 apply |= place(&mut m, c, 4, mark("Performance"), |ui| performance_card(ui, cx, 4, draft, &mut state.mic));
             }
             apply |= place(&mut m, c, 5, mark("Storage"), |ui| storage_card(ui, cx, 5, &ctx, draft, state, asked));
+            apply |= place(&mut m, c, 6, mark("Database backup"), |ui| super::db_backup_card::card(ui, cx, 6, &mut state.db_backup, draft));
         }
         Group::Vrchat => {
             if here.steam_vr {

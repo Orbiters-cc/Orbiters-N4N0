@@ -33,6 +33,8 @@ pub struct Editor {
     pub at: Pos2,
     /// The frame it opened on: the press that opened it does not close it.
     pub opened: u64,
+    /// The alert it edits (the Automation tab's Edit, batch 1215): put away when the edited one is kept.
+    pub replace: Option<u64>,
 }
 
 /// The states the editor offers, in their order: none, then VRChat's own, then a joinable instance.
@@ -78,7 +80,14 @@ fn list_id() -> Id {
 
 /// Opens the editor for `friend`, where the right press was.
 pub fn open_editor(ctx: &egui::Context, friend: &Friend, at: Pos2) {
-    let editor = Editor { friend: friend.id.clone(), name: friend.name.clone(), when: When::Online, words: String::new(), every: true, at, opened: ctx.cumulative_pass_nr() };
+    let editor = Editor { friend: friend.id.clone(), name: friend.name.clone(), when: When::Online, words: String::new(), every: true, at, opened: ctx.cumulative_pass_nr(), replace: None };
+    ctx.data_mut(|d| d.insert_temp(editor_id(), Some(editor)));
+}
+
+/// Opens the editor on an alert as kept (the Automation tab's Edit): Save keeps the edited one in its place.
+pub fn open_edit(ctx: &egui::Context, watch: &watches::Watch, at: Pos2) {
+    let opened = ctx.cumulative_pass_nr();
+    let editor = Editor { friend: watch.friend.clone(), name: watch.name.clone(), when: watch.when, words: watch.contains.clone().unwrap_or_default(), every: watch.every, at, opened, replace: Some(watch.id) };
     ctx.data_mut(|d| d.insert_temp(editor_id(), Some(editor)));
 }
 
@@ -181,6 +190,10 @@ fn editor(ui: &mut Ui, cx: &Cx) {
     let dropdown_open = popup::any_open(&ctx);
     if save.is_some() || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (!dropdown_open && pressed_outside(&ctx, rect, e.opened)) {
         if let Some(command) = save {
+            // The edited alert goes first: the new one may take its number.
+            if let Some(id) = e.replace {
+                cx.ctl.friend_watch(Command::Remove { id });
+            }
             cx.ctl.friend_watch(command);
         }
         ctx.data_mut(|d| d.insert_temp(editor_id(), None::<Editor>));
@@ -272,7 +285,7 @@ mod tests {
     /// The editor sends a state, words, or both, once or every time; it asks for something, or Save stays off.
     #[test]
     fn the_editor_asks_for_a_state_or_words() {
-        let base = Editor { friend: "usr_pebble".into(), name: "Pebble".into(), when: When::JoinMe, words: String::new(), every: true, at: Pos2::ZERO, opened: 0 };
+        let base = Editor { friend: "usr_pebble".into(), name: "Pebble".into(), when: When::JoinMe, words: String::new(), every: true, at: Pos2::ZERO, opened: 0, replace: None };
         assert_eq!(command_of(&base), Some(Command::Watch { friend: "usr_pebble".into(), when: When::JoinMe, contains: None, every: true }));
         let words = Editor { when: When::Any, words: "  late  gaming ".into(), every: false, ..base.clone() };
         assert_eq!(command_of(&words), Some(Command::Watch { friend: "usr_pebble".into(), when: When::Any, contains: Some("late gaming".into()), every: false }));

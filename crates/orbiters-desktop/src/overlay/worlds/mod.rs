@@ -151,6 +151,20 @@ fn pane_kind(e: &Entry, vrchat: bool) -> small_pane::Kind {
 /// What the bar shows: when it changes, it is painted again.
 type BarLook = (Option<Target>, Option<Target>, Option<u64>, bool, bool, Quality, Option<u16>, Option<String>, Option<String>);
 
+/// How long a world's details show before it is Seen (batch 1215, the owner's 2 seconds).
+const SEEN_AFTER: Duration = Duration::from_secs(2);
+
+/// The world whose details show (its id, lower case), since when, whether it was seen before, and whether this look was kept.
+#[derive(Clone, Debug)]
+struct Look {
+    /// The entry looked at (its world found once, not on every frame).
+    id: u64,
+    world: String,
+    since: Instant,
+    before: bool,
+    kept: bool,
+}
+
 pub struct Worlds {
     paint_fixture: Option<paint_snapshot::PaintFixture>,
     snapshot_mode: bool,
@@ -230,6 +244,10 @@ pub struct Worlds {
     /// VRChat's worlds in general: lists' pages read lately, the worlds visited.
     finder: finder::Finder,
     visited: finder::Visited,
+    /// The VRChat account whose local history says what was entered and looked at (batch 1215).
+    history_account: Option<String>,
+    /// The world whose details show now: what makes it Seen (batch 1215).
+    look: Option<Look>,
     /// What the finder and the panel showed last (a change paints again).
     found_seen: (u64, u64),
     /// The tray service (VRChat's requests go through it), the account and session they are made for, signed in to
@@ -401,6 +419,8 @@ impl Worlds {
             live_progress: None,
             live_entry: None,
             on_sheet: false,
+            history_account: None,
+            look: None,
             live_frame: None,
             live_texture: None,
             live_pointer: None,
@@ -528,6 +548,8 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             live_progress: None,
             live_entry: None,
             on_sheet: false,
+            history_account: None,
+            look: None,
             live_frame: None,
             live_texture: None,
             live_pointer: None,
@@ -635,6 +657,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             self.backend = Some(backend.clone());
         }
         self.follow_login(snap);
+        self.follow_history();
         self.revalidate();
         self.region = finder::region(snap.vrchat.world.instance.as_deref());
         self.go_arrived(&snap.vrchat.world);
@@ -1431,6 +1454,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             self.me = me;
             self.panel.dirty = true;
         }
+        self.history_account = crate::controller::social::any_account_of(snap).map(str::to_string);
         let scope = Scope::of(snap);
         if self.scope.as_ref() == Some(&scope) {
             return;
@@ -1449,6 +1473,34 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.panel.dirty = true;
     }
 
+    /// The local history this panel reads, and the world whose details show (batch 1215): a world whose details showed for
+    /// [`SEEN_AFTER`] is kept as seen, once a look, as that time passes or when the look ends.
+    fn follow_history(&mut self) {
+        let showing = self.open || self.on_sheet;
+        if showing {
+            self.visited.refresh(self.history_account.as_deref());
+        }
+        let selected = if showing && self.panel.page == panel::Page::Detail { self.panel.selected } else { None };
+        let world = match (selected, &self.look) {
+            (Some(id), Some(l)) if l.id == id => Some(l.world.clone()),
+            (Some(id), _) => {
+                let entries = self.listed();
+                entries.iter().find(|e| e.id == id).or(self.picked()).map(|e| e.world_id.to_ascii_lowercase())
+            }
+            (None, _) => None,
+        }
+        .filter(|w| orbiters_core::vrchat_log::is_world_id(w));
+        let now = Instant::now();
+        if let Some(l) = self.look.as_mut().filter(|l| !l.kept && now.duration_since(l.since) >= SEEN_AFTER) {
+            l.kept = true;
+            self.visited.mark_seen(&l.world);
+        }
+        if self.look.as_ref().map(|l| &l.world) != world.as_ref() {
+            self.look = world.zip(selected).map(|(world, id)| Look { before: self.visited.known().seen.contains(&world), id, world, since: now, kept: false });
+            self.panel.dirty = true;
+        }
+    }
+
     /// The world whose page is open goes, with what turns on its side panel and its kept copy: back to the list.
     fn forget_shown_world(&mut self) {
         self.stop_live();
@@ -1465,9 +1517,25 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.panel.dirty = true;
     }
 
-    /// What the panel lists: the list shown, its worlds that have captures as their captures ([`finder::merge`]).
+    /// What the panel lists, with what the local history knows of each world: entered, looked at before (batch 1215; the
+    /// world looked at now is Seen if it was before this look).
     fn entries(&self) -> Vec<Entry> {
         if let Some(fixture) = &self.paint_fixture { return fixture.entries.clone(); }
+        let mut out = self.listed();
+        let known = self.visited.known();
+        for e in &mut out {
+            let w = e.world_id.to_ascii_lowercase();
+            e.entered = e.visited.is_some() || known.entered.contains(&w);
+            e.seen = match &self.look {
+                Some(l) if l.world == w => l.before,
+                _ => known.seen.contains(&w),
+            };
+        }
+        out
+    }
+
+    /// What the panel lists: the list shown, its worlds that have captures as their captures ([`finder::merge`]).
+    fn listed(&self) -> Vec<Entry> {
         let captures = self.captures();
         let feedback = |w: &str| self.catalog.feedback(w);
         match self.shown() {
@@ -1573,7 +1641,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         };
         match shown {
             Shown::Captures => {}
-            Shown::Visited => self.visited.refresh(),
+            Shown::Visited => self.visited.refresh(self.history_account.as_deref()),
             Shown::List(list) => {
                 if !self.askable(&list) {
                     return;
@@ -2175,6 +2243,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             self.backend = Some(backend.clone());
         }
         self.follow_login(snap);
+        self.follow_history();
         self.revalidate();
         self.region = finder::region(snap.vrchat.world.instance.as_deref());
         self.go_arrived(&snap.vrchat.world);

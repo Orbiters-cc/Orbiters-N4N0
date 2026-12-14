@@ -306,6 +306,8 @@ pub struct Controller {
     friend_watch: Mutex<friend_watch::Runtime>,
     /// Shared social notifications (group photo announcements, want-to-play alerts, auto-invite session).
     social_notice: Mutex<social_notice::Runtime>,
+    /// The Automation tab's rules (controller/automations.rs): the account's store, the requests dealt with.
+    automations: Mutex<automations::Runtime>,
     /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
     self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
@@ -725,6 +727,7 @@ mod worker_retry;
 mod cleanup;
 mod dolly;
 pub mod friend_watch;
+pub mod automations;
 pub mod social_notice;
 pub mod social;
 pub mod social_messages;
@@ -918,6 +921,7 @@ impl Controller {
             avatar_cache: Mutex::new(avatar_cache::AvatarCache::here()),
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
             social_notice: Mutex::new(social_notice::Runtime::default()),
+            automations: Mutex::new(automations::Runtime::default()),
             self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
@@ -1187,6 +1191,8 @@ impl Controller {
         // Friend alerts (batch 1130 K): looked at when the friends list or the owner's place changed, from what was published.
         if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world)) {
             self.friend_watch_observe(&s);
+            // The Automation tab's rules (batch 1215): invite requests that came, the account's place.
+            self.automations_observe(&s);
         }
         // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired,
         // and local VRChat runs (owner presence identity).

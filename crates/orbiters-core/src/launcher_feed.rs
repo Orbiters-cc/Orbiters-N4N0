@@ -491,19 +491,107 @@ pub fn group_announcement(v: &Value) -> Option<GroupAnnouncement> {
     })
 }
 
-/// The boop emojis offered: a few of VRChat's default emoji ids (`DefaultEmojiID` in the spec) with a Unicode stand-in.
+/// The boop emojis every account has: VRChat's default emoji ids ([`DEFAULT_EMOJIS`]) with a Unicode stand-in.
 pub fn boop_emojis() -> Vec<BoopEmoji> {
-    [
-        ("default_hand_wave", "👋"),
-        ("default_heart", "❤️"),
-        ("default_smile", "😊"),
-        ("default_laugh", "😂"),
-        ("default_confetti", "🎉"),
-        ("default_music_note", "🎵"),
-    ]
-    .into_iter()
-    .map(|(id, glyph)| BoopEmoji { id: id.into(), picture: String::new(), glyph: glyph.into() })
-    .collect()
+    DEFAULT_EMOJIS.iter().map(|(id, glyph)| BoopEmoji { id: (*id).into(), picture: String::new(), glyph: (*glyph).into() }).collect()
+}
+
+/// Every emoji VRChat offers every account for a boop (the API's `DefaultEmojiID`, batch 1215), each with a Unicode
+/// stand-in: VRChat's own pictures of them are not reachable from here. The six first as before (the profile's row shows
+/// those it has room for).
+pub const DEFAULT_EMOJIS: [(&str, &str); 65] = [
+    ("default_hand_wave", "👋"),
+    ("default_heart", "❤"),
+    ("default_smile", "😊"),
+    ("default_laugh", "😂"),
+    ("default_confetti", "🎉"),
+    ("default_music_note", "🎵"),
+    ("default_angry", "😠"),
+    ("default_arrowpoint", "👉"),
+    ("default_bats", "🦇"),
+    ("default_beachball", "🏐"),
+    ("default_beer", "🍺"),
+    ("default_blushing", "☺"),
+    ("default_boo", "😱"),
+    ("default_broken_heart", "💔"),
+    ("default_candy", "🍬"),
+    ("default_candy_cane", "🍭"),
+    ("default_candy_corn", "🌽"),
+    ("default_cantsee", "🙈"),
+    ("default_champagne", "🍾"),
+    ("default_cloud", "☁"),
+    ("default_coal", "⚫"),
+    ("default_crying", "😢"),
+    ("default_drink", "🍹"),
+    ("default_exclamation", "❗"),
+    ("default_fire", "🔥"),
+    ("default_frown", "☹"),
+    ("default_gift", "🎁"),
+    ("default_gifts", "🎀"),
+    ("default_gingerbread", "🍪"),
+    ("default_go", "🚦"),
+    ("default_hang_ten", "🤙"),
+    ("default_hourglass", "⏳"),
+    ("default_ice_cream", "🍦"),
+    ("default_in_love", "😍"),
+    ("default_jack_o_lantern", "🎃"),
+    ("default_keyboard", "⌨"),
+    ("default_kiss", "😘"),
+    ("default_life_ring", "🆘"),
+    ("default_mistletoe", "🌿"),
+    ("default_money", "💰"),
+    ("default_neon_shades", "🕶"),
+    ("default_noheadphones", "🎧"),
+    ("default_nomic", "🎤"),
+    ("default_pineapple", "🍍"),
+    ("default_pizza", "🍕"),
+    ("default_portal", "🌀"),
+    ("default_question", "❓"),
+    ("default_shush", "🤐"),
+    ("default_skull", "💀"),
+    ("default_snow_fall", "🌨"),
+    ("default_snowball", "⛄"),
+    ("default_splash", "💦"),
+    ("default_spooky_ghost", "👻"),
+    ("default_stoic", "😐"),
+    ("default_stop", "🛑"),
+    ("default_sun_lotion", "🌞"),
+    ("default_sunglasses", "😎"),
+    ("default_thinking", "🤔"),
+    ("default_thumbs_down", "👎"),
+    ("default_thumbs_up", "👍"),
+    ("default_tomato", "🍅"),
+    ("default_tongue_out", "😛"),
+    ("default_web", "🕸"),
+    ("default_wow", "😮"),
+    ("default_zzz", "💤"),
+];
+
+/// The account's own emojis a boop can carry (batch 1215): its uploaded VRChat+ emojis (`getFiles` with `tag=emoji`: sent
+/// as `emojiId` with the latest `emojiVersion`, written `file_…@version`) and those of its inventory (`getInventory` with
+/// `types=emoji`: sent as `inventoryItemId`, `inv_…`), each with its picture. At most 100 of each; nothing else taken.
+pub fn account_emojis(files: &[Value], inventory: &[Value]) -> Vec<BoopEmoji> {
+    let mut out = Vec::new();
+    for f in files.iter().take(100) {
+        let id = text(f, "id");
+        let tagged = f.get("tags").and_then(Value::as_array).is_some_and(|t| t.iter().any(|t| t.as_str() == Some("emoji")));
+        let latest = f.get("versions").and_then(Value::as_array).and_then(|v| v.iter().rev().find(|x| x.get("file").and_then(|f| f.get("url")).and_then(Value::as_str).is_some()));
+        let (Some(latest), true) = (latest, tagged) else { continue };
+        let version = latest.get("version").and_then(Value::as_u64).unwrap_or(0);
+        let url = latest.get("file").and_then(|f| f.get("url")).and_then(Value::as_str).unwrap_or_default();
+        let wire = format!("{id}@{version}");
+        if version > 0 && url.starts_with("https://") && crate::vrchat_api::boop_body(Some(&wire)).is_ok() {
+            out.push(BoopEmoji { id: wire, picture: url.to_string(), glyph: String::new() });
+        }
+    }
+    for item in inventory.iter().take(100) {
+        let id = text(item, "id");
+        let url = text(item, "imageUrl");
+        if text(item, "itemType") == "emoji" && url.starts_with("https://") && crate::vrchat_api::boop_body(Some(&id)).is_ok() && !out.iter().any(|e| e.id == id) {
+            out.push(BoopEmoji { id, picture: url, glyph: String::new() });
+        }
+    }
+    out
 }
 
 /// The profile modal's details: `profile` is `/profile/{id}` (`PublicProfile`), `user` is `/users/{id}` (`User`: note,

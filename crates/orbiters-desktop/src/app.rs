@@ -51,6 +51,8 @@ pub struct App {
     worlds: pages::worlds::State,
     events: pages::events::State,
     videos: pages::videos::State,
+    /// The Automation tab (batch 1215).
+    automation: pages::automation::State,
     settings: pages::settings::State,
     /// Social (batch 1201 D): its conversation, what is typed; the friends list beside it is Home's.
     social: pages::social::State,
@@ -160,6 +162,7 @@ impl App {
             worlds: Default::default(),
             events: Default::default(),
             videos: Default::default(),
+            automation: Default::default(),
             settings: Default::default(),
             social: Default::default(),
             chat: Default::default(),
@@ -360,6 +363,11 @@ impl App {
 
     pub fn social_mut(&mut self) -> &mut pages::social::State {
         &mut self.social
+    }
+
+    /// The Automation tab's state (screenshots stage its dialog).
+    pub fn automation_mut(&mut self) -> &mut pages::automation::State {
+        &mut self.automation
     }
 
     pub fn home_mut(&mut self) -> &mut pages::home::State {
@@ -887,7 +895,13 @@ impl App {
             &Txt::new("N4N0", 17.0).weight(weight::SEMIBOLD).tracking(0.02),
         );
         widgets::text(p, pos2(logo_rect.right() + 12.0, logo_rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new("Orbiters", 11.5).color(theme::fg_3()));
-        let name_wide = widgets::text_size(ui, &Txt::new("N4N0", 17.0).weight(weight::SEMIBOLD).tracking(0.02)).x.max(widgets::text_size(ui, &Txt::new("Orbiters", 11.5)).x);
+        let title_w = widgets::text_size(ui, &Txt::new("N4N0", 17.0).weight(weight::SEMIBOLD).tracking(0.02)).x;
+        let mut name_wide = title_w.max(widgets::text_size(ui, &Txt::new("Orbiters", 11.5)).x);
+        // The development environment (batch 1215): a chip beside the name, as the Unity tools have one beside the account.
+        if snap.settings.development {
+            let chip = dev_chip(ui, pos2(logo_rect.right() + 12.0 + title_w + 8.0, logo_rect.center().y - 8.0), id.with("dev"));
+            name_wide = name_wide.max(chip.right() - logo_rect.right() - 12.0);
+        }
         self.update_button(ui, snap, pos2(inner.right(), logo_rect.center().y), logo_rect.right() + 12.0 + name_wide + 8.0, id.with("update"));
 
         // Navigation with a pill that slides to the active page.
@@ -900,6 +914,7 @@ impl App {
             (Page::Worlds, tr("Visited worlds"), icons::GLOBE),
             (Page::Events, tr("Events"), icons::CALENDAR_DOTS),
             (Page::Videos, tr("Video history"), icons::FILM_STRIP),
+            (Page::Automation, tr("Automation"), icons::MAGIC_WAND),
             (Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL),
         ];
         let item_rect = |i: usize| Rect::from_min_size(pos2(inner.left(), nav_top + i as f32 * 48.0), vec2(inner.width(), 44.0));
@@ -975,11 +990,15 @@ impl App {
             }
         }
 
-        // Status at the bottom: the version, and the development environment when it is the one in use.
+        // Status at the bottom: the version, and the development environment when it is the one in use; over it, Orbiters'
+        // Discord server (batch 1215), under the statuses.
         let bottom = inner.bottom() - 16.0;
         let version = if snap.settings.development { tr!("v{version} · development", version = snap.version) } else { format!("v{}", snap.version) };
         let version = Txt::new(version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
         widgets::text(ui.painter(), pos2(inner.left() + 8.0, bottom - 6.0), Align2::LEFT_CENTER, &version);
+        discord_row(ui, Rect::from_min_size(pos2(inner.left(), bottom - 6.0 - 12.0 - DISCORD_ROW_H), vec2(inner.width(), DISCORD_ROW_H)), id.with("discord"));
+        // The statuses, over it.
+        let bottom = bottom - DISCORD_ROW_H - 4.0;
         let osc = &snap.osc;
         let osc_tone = if osc.listening {
             if osc.advertising {
@@ -1169,7 +1188,7 @@ impl App {
             Page::Worlds => pages::worlds::prepare(ui, &cx, &mut self.worlds),
             Page::Events => pages::events::prepare(ui, &cx, &mut self.events),
             Page::Videos => pages::videos::prepare(ui, &cx, &mut self.videos),
-            Page::Social | Page::Settings => {}
+            Page::Social | Page::Automation | Page::Settings => {}
         }
     }
 
@@ -1213,8 +1232,12 @@ impl App {
             Page::Worlds => pages::worlds::show(&mut child, &mut cx, &mut self.worlds),
             Page::Events => pages::events::show(&mut child, &mut cx, &mut self.events),
             Page::Videos => pages::videos::show(&mut child, &mut cx, &mut self.videos),
+            Page::Automation => pages::automation::show(&mut child, &mut cx, &mut self.automation),
             Page::Settings => pages::settings::show(&mut child, &mut cx, &mut self.settings),
         }
+        // Auto-Accept requests and a friend's boops, opened from a friend's menu wherever its row is (batch 1215).
+        pages::auto_accept::show(&mut child, &mut cx);
+        pages::boop_picker::show(&mut child, &mut cx, self.home.launcher_mut());
         if let Some(go) = cx.go {
             match go {
                 pages::Go::FreeSpace => {
@@ -1265,6 +1288,49 @@ fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: wid
     widgets::status_dot(p, pos2(row.left() + 15.0, row.center().y), tone, tone == widgets::Tone::Ok);
     widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y - 8.0), Align2::LEFT_CENTER, &Txt::new(label, 12.0).weight(weight::MEDIUM).color(theme::fg_3()), width - 40.0);
     widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y + 8.0), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2()), width - 40.0);
+}
+
+/// The Discord row's height, at the foot of the side under the statuses.
+const DISCORD_ROW_H: f32 = 30.0;
+
+/// Orbiters' Discord server, the invite the website gives (`server/frontend/src/components/shared/orbitersDiscord.js`).
+pub const ORBITERS_DISCORD: &str = "https://discord.gg/orbiters";
+
+/// The way to Orbiters' Discord server: its mark and its name, a press opens the invite in the browser.
+fn discord_row(ui: &mut Ui, row: Rect, id: Id) {
+    let resp = ui.interact(row, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(ORBITERS_DISCORD);
+    let ctx = ui.ctx().clone();
+    let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SNAPPY);
+    let p = ui.painter();
+    if hover > 0.0 {
+        p.rect_filled(row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04 * hover));
+    }
+    let tint = theme::mix(theme::fg_3(), theme::fg(), hover);
+    orbiters_ui::discord_logo::glyph(p, pos2(row.left() + 15.0, row.center().y), 15.0, theme::mix(tint, DISCORD_BLURPLE, 0.35 + 0.65 * hover));
+    let words = widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Orbiters on Discord"), 12.0).weight(weight::MEDIUM).color(tint), row.width() - 52.0);
+    widgets::icon(p, pos2(words.right() + 10.0, row.center().y), icons::ARROW_SQUARE_OUT, 12.0, theme::alpha(tint, 0.5 + 0.5 * hover));
+    if widgets::pressed(&resp) {
+        if let Err(e) = crate::controller::open_url(ORBITERS_DISCORD) {
+            orbiters_core::log_warn!("the Discord invite could not be opened: {e}", e = e); // i18n: not shown (the log)
+        }
+    }
+}
+
+/// Discord's own colour, for its mark.
+const DISCORD_BLURPLE: egui::Color32 = egui::Color32::from_rgb(0x58, 0x65, 0xF2);
+
+/// "dev mode" beside the app's name while the development environment is on: the warning colour, outlined over a tint of
+/// it, and what it means under the pointer. Its rect.
+fn dev_chip(ui: &mut Ui, left_center: egui::Pos2, id: Id) -> Rect {
+    let txt = Txt::new(tr("dev mode"), 10.5).weight(weight::SEMIBOLD).color(theme::WARN);
+    let w = widgets::text_size(ui, &txt).x + 14.0;
+    let chip = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(w, 18.0));
+    let p = ui.painter();
+    p.rect_filled(chip, theme::radius(9.0), theme::alpha(theme::WARN, 0.14));
+    p.rect_stroke(chip, theme::radius(9.0), egui::Stroke::new(1.0, theme::alpha(theme::WARN, 0.75)), egui::StrokeKind::Inside);
+    widgets::text(p, chip.center(), Align2::CENTER_CENTER, &txt);
+    ui.interact(chip, id, Sense::hover()).on_hover_text(tr("Development environment: the Orbiters server on this computer, not orbiters.cc. Settings › App & updates › About turns it off."));
+    chip
 }
 
 /// Opening moment: the mark draws itself in with its signal echoes, the name rises, then everything lifts away.
@@ -1860,7 +1926,7 @@ fn page_named(name: &str) -> Option<Page> {
 }
 
 /// The window's pages, in the sidebar's order.
-const PAGES: [Page; 8] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::Worlds, Page::Events, Page::Videos, Page::Settings];
+const PAGES: [Page; 9] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::Worlds, Page::Events, Page::Videos, Page::Automation, Page::Settings];
 
 /// Shows the window and gives it focus (a second launch or the tray asked for it).
 fn bring_to_front(ctx: &egui::Context) {

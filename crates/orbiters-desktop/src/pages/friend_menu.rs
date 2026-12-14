@@ -25,6 +25,10 @@ pub enum Pick {
     Notifications,
     /// Shown dim: why nothing can be kept now.
     SignInFirst,
+    /// The Auto-Accept requests dialog, this friend chosen (batch 1215).
+    AutoAccept,
+    /// The choice of every boop the account can send (batch 1215).
+    Boop,
     /// Their link, name or ID to the clipboard.
     Copy(super::copy_menu::Copy),
 }
@@ -41,6 +45,8 @@ pub fn rows(snap: &crate::state::Snapshot, friend: &Friend) -> Vec<Pick> {
         if friend_watch::watched(snap, &friend.id) > 0 {
             out.push(Pick::Notifications);
         }
+        out.push(Pick::AutoAccept);
+        out.push(Pick::Boop);
     }
     out.extend(copy_menu::picks(&target(friend)).into_iter().map(Pick::Copy));
     out
@@ -55,6 +61,8 @@ fn item<'a>(friend: &Friend, pick: &'a Pick) -> popup::Item<'a> {
         Pick::NotifyWhen => popup::Item::new(tr("Notify when…")).icon(icons::BELL),
         Pick::Notifications => popup::Item::new(tr("Notifications")).icon(icons::BELL),
         Pick::SignInFirst => popup::Item::new(tr("Notify when…")).icon(icons::BELL).detail(tr("Sign in to VRChat first")).disabled(),
+        Pick::AutoAccept => popup::Item::new(tr("Auto-Accept requests…")).icon(icons::USER_PLUS),
+        Pick::Boop => popup::Item::new(tr("Boop…")).icon(icons::HAND_WAVING),
         Pick::Copy(what) => copy_menu::item(&target(friend), *what),
     }
 }
@@ -67,6 +75,8 @@ pub fn attach(ui: &egui::Ui, _ctl: &crate::backend::Ctl, snap: &crate::state::Sn
             Pick::NotifyWhen => super::friend_alerts::open_editor(ui.ctx(), friend, at),
             Pick::Notifications => super::friend_alerts::open_list(ui.ctx(), egui::Rect::from_center_size(at, egui::vec2(2.0, 2.0))),
             Pick::SignInFirst => {}
+            Pick::AutoAccept => super::auto_accept::open_for(ui.ctx(), friend, egui::Rect::from_center_size(at, egui::vec2(2.0, 2.0))),
+            Pick::Boop => super::boop_picker::open(ui.ctx(), friend, at),
             Pick::Copy(what) => copy_menu::copy(ui.ctx(), &target(friend), what),
         }
     }
@@ -90,9 +100,9 @@ mod tests {
         assert_eq!(rows(&snap, &friend), with(&[Pick::SignInFirst]));
         snap.launcher.source = Source::SignedIn { user_id: "usr_me".into(), name: String::new() };
         snap.launcher.friends = vec![friend.clone()];
-        assert_eq!(rows(&snap, &friend), with(&[Pick::NotifyWhen]));
-        snap.friend_watch.watches = vec![Watch { id: 1, account: "usr_me".into(), friend: "usr_pebble".into(), name: "Pebble".into(), when: When::Online, every: true, made_at: 0, armed: true, fired: 0, contains: None, on: false }];
-        assert_eq!(rows(&snap, &friend), with(&[Pick::NotifyWhen, Pick::Notifications]), "an alert switched off still lists");
+        assert_eq!(rows(&snap, &friend), with(&[Pick::NotifyWhen, Pick::AutoAccept, Pick::Boop]));
+        snap.friend_watch.watches = vec![Watch { by: Default::default(), id: 1, account: "usr_me".into(), friend: "usr_pebble".into(), name: "Pebble".into(), when: When::Online, every: true, made_at: 0, armed: true, fired: 0, contains: None, on: false }];
+        assert_eq!(rows(&snap, &friend), with(&[Pick::NotifyWhen, Pick::Notifications, Pick::AutoAccept, Pick::Boop]), "an alert switched off still lists");
         assert_eq!(friend_watch::pending(&snap), 0, "off: not counted on the bell");
         // A service account (batch 1205): copied like anyone, never watched.
         let bot = Friend { id: orbiters_core::service_accounts::BUILT_IN[0].0.into(), name: "Orbiters".into(), ..Default::default() };

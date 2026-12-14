@@ -550,8 +550,13 @@ fn boop_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Frien
         widgets::text(&p, pos2(x, c.y), Align2::LEFT_CENTER, &Txt::new(tr("or with"), 12.0).color(theme::fg_4()));
         x += 52.0;
         let emojis = state.data.boop_emojis.clone();
+        // Every emoji the account can send (batch 1215): the choice, at the row's end.
+        let more = Rect::from_center_size(pos2(r.right() - 17.0, c.y), vec2(34.0, 34.0));
+        if widgets::activated(&widgets::IconButton::new(icons::DOTS_THREE, orbiters_i18n::mark("Boop…")).size(34.0, 16.0).backdrop(theme::white(0.06)).id_salt(("launcher-modal-boop-more", friend.id.as_str())).show_at(ui, more)) {
+            crate::pages::boop_picker::open(ui.ctx(), friend, more.left_bottom());
+        }
         for e in emojis {
-            if x + 36.0 > r.right() {
+            if x + 36.0 > more.left() - 4.0 {
                 break;
             }
             let er = Rect::from_center_size(pos2(x + 17.0, c.y), vec2(34.0, 34.0));

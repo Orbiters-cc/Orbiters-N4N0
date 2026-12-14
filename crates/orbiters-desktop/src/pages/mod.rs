@@ -18,6 +18,9 @@ pub mod event_instances;
 pub mod events;
 pub mod experimental;
 pub mod form;
+pub mod auto_accept;
+pub mod automation;
+pub mod boop_picker;
 pub mod friend_alerts;
 pub mod copy_menu;
 pub mod friend_menu;
@@ -61,6 +64,7 @@ pub mod diagnostics_notice;
 pub mod video_viewer;
 pub mod videos;
 pub mod vrchat_cache_card;
+pub mod db_backup_card;
 pub mod db_import_card;
 pub mod vrchat_link_card;
 pub mod sign_in_words;
@@ -93,6 +97,8 @@ pub enum Page {
     Events,
     /// The videos the worlds played, and the bookmark lists.
     Videos,
+    /// Every automation in one place: what the person or the assistant set to act on its own (batch 1215).
+    Automation,
     Settings,
 }
 

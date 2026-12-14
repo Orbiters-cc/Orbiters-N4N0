@@ -1254,10 +1254,16 @@ mod tests {
         let _one = RAW_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
         // The isolated test process has no game window. All real input fails the foreground gate.
         assert!(registered().is_empty());
+        // The listener's thread acts on the change when it runs: waited for (what is checked is the registration that follows,
+        // not how soon a loaded computer ran the thread; 60 s is a hang guard). Said when it took long (batch 1214: 3 s were
+        // not enough in the gate beside other test processes).
         let wait_for = |want: bool| {
             let start = Instant::now();
-            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(3) {
+            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_millis(5));
+            }
+            if start.elapsed() > Duration::from_secs(1) {
+                eprintln!("raw registration: {want} took {:?}", start.elapsed());
             }
         };
         for _ in 0..3 {

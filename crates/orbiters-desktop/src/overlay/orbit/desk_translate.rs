@@ -3012,7 +3012,8 @@ mod tests {
         let before = still(&fusion);
         let wait_for = |want: bool| {
             let start = Instant::now();
-            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(3) {
+            // A hang guard, not a measure: the listener's thread acts when a loaded computer runs it (`desk_mouse`'s review test).
+            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_millis(5));
             }
         };

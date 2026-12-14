@@ -1,0 +1,1 @@
+# Batch 2026-12-16, production issues cycle 3: parts of the app Windows blocks (texts in files other areas cover).

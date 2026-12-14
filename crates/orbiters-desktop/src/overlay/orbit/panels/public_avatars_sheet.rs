@@ -39,7 +39,7 @@ const DONE: Rect = Rect { min: Pos2 { x: 404.0, y: 10.0 }, max: Pos2 { x: 1000.0
 
 pub const OPEN_WHY: &str = mark("Find a public avatar and wear it in VRChat.");
 pub const TILE_LINE: &str = mark("Find an avatar and wear it");
-pub const HOW: &str = mark("Press an avatar, then Equip to wear it in VRChat.");
+pub const HOW: &str = mark("Press an avatar, then Wear it to put it on in VRChat.");
 
 fn tile_w() -> f32 {
     (GRID_W - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32
@@ -276,6 +276,8 @@ pub fn items(facts: &Facts) -> Vec<Item> {
         }
         if view.sign_in {
             out.push(Item { action: Action::ConnectVrchat, rect: sign_in, look: Look::PublicAvatarButton });
+        } else if view.undo.is_some() {
+            out.push(Item { action: Action::PublicAvatarUndo, rect: sign_in, look: Look::PublicAvatarButton });
         }
     } else if f.sections.iter().any(|s| matches!(s.load, Load::Off(_)) && s.kind != Kind::Found) && f.scope.as_ref().is_some_and(|s| !s.signed_in()) {
         out.push(Item { action: Action::ConnectVrchat, rect: r(PANE.left() + 24.0, PANE.center().y + 60.0, PANE.width() - 48.0, BUTTON_H), look: Look::PublicAvatarButton });
@@ -300,7 +302,7 @@ fn pane_buttons(f: &AvatarsFacts) -> (Rect, Rect) {
 fn pane_details_top(f: &AvatarsFacts) -> f32 {
     let (equip, sign_in) = pane_buttons(f);
     let view = f.equip.as_ref();
-    if view.is_some_and(|v| v.sign_in) {
+    if view.is_some_and(|v| v.sign_in || v.undo.is_some()) {
         sign_in.bottom() + 12.0
     } else if view.is_some_and(|v| v.line.is_some()) {
         equip.bottom() + 8.0 + 46.0
@@ -635,6 +637,10 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                     Some(v) => (v.glyph, v.label.to_string(), true, v.enabled),
                     None => return,
                 },
+                Action::PublicAvatarUndo => match f.equip.as_ref().and_then(|v| v.undo.clone()) {
+                    Some(words) => (icons::ARROW_COUNTER_CLOCKWISE, words, false, true),
+                    None => return,
+                },
                 _ => return,
             };
             let radius = look::radius(rect.height() / 2.0);
@@ -679,6 +685,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::PublicAvatarMakerClear => (f.author.as_ref().map(|a| a.name.clone()).unwrap_or_default(), tr(mark("Press to see every list again.")).into()),
         Action::PublicAvatarRank => (rank_words(f.filters.at_least), tr(mark("Press for the next rank: only avatars ranked this well or better show.")).into()),
+        Action::PublicAvatarUndo => (f.equip.as_ref().and_then(|v| v.undo.clone())?, tr(mark("Press to put back the avatar you wore before.")).into()),
         Action::PublicAvatarEquip => {
             let (a, _, _) = f.selected.as_ref()?;
             (a.name.clone(), f.equip.as_ref().and_then(|v| v.line.as_ref().map(|(w, _)| w.clone())).unwrap_or_else(|| tr(mark("Press to wear it in VRChat.")).into()))
@@ -772,8 +779,9 @@ mod tests {
         let f = Facts { sheet: Some(Sheet::PublicAvatars), public_avatars: super::facts(&g, &snap, false, KeyboardLayout::Qwerty), ..Facts::default() };
         let laid = items(&f);
         assert!(laid.iter().any(|i| i.action == Action::PublicAvatarEquip && i.rect.left() >= PANE.left()));
-        assert!(laid.iter().any(|i| i.action == Action::ConnectVrchat), "signed out: Sign in to VRChat beside what it says");
-        assert!(!f.public_avatars.equip.as_ref().unwrap().enabled);
+        let equip = f.public_avatars.equip.as_ref().unwrap();
+        assert!(equip.enabled && equip.press == gallery::EquipPress::SignIn && equip.label == tr(gallery::WEAR_SIGN_IN), "signed out: the button itself signs in, and says so: {equip:?}");
+        assert!(!laid.iter().any(|i| i.action == Action::ConnectVrchat), "no second sign-in button beside it");
         assert!(f.public_avatars.tiles[0].selected);
         assert!(laid.iter().any(|i| i.action == Action::PublicAvatarMaker && i.rect.left() >= PANE.left()), "the maker: their avatars");
         for chip in [Action::PublicAvatarPlatform, Action::PublicAvatarRank, Action::PublicAvatarWithin, Action::PublicAvatarSort] {

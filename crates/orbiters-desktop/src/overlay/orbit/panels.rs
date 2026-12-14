@@ -427,6 +427,8 @@ pub enum Action {
     PublicAvatarMaker,
     PublicAvatarMakerClear,
     PublicAvatarEquip,
+    /// Undo after Equip: the avatar worn before put back (batch 1216 [14]).
+    PublicAvatarUndo,
     /// Live translation's sheet.
     Translate,
     /// The sheet of settings for these menus, and something chosen on it.
@@ -4352,7 +4354,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) | Action::HistoryPlay(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
-        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
+        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip | Action::PublicAvatarUndo => return public_avatars_sheet::caption(action, facts),
         // A key, a list's buttons: their words say it.
         Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
         // The keys of Social's page say nothing: the field shows what they type.

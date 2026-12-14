@@ -11,11 +11,17 @@
 //!
 //! What a program of ours starts in turn (a browser, Unity, VRChat itself) is not ours to end: it is never in this list.
 
+use crate::state::BlockedPart;
 use orbiters_core::app_log::Word;
 use orbiters_core::locks::*;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// A program Windows refused to start ([`crate::controller::update::blocked_by_windows`]) is not asked of Windows again
+/// before this: what asks it meanwhile gets the same refusal at once (no start tried at every tick, production 12-14).
+pub const BLOCKED_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// Windows' creation flags for a worker program of the app that is a console program (`orbiters-capture`, `-call`, `-voice`,
 /// `-reconstruct`), talking over its piped standard input and output: DETACHED_PROCESS, no console at all. With
@@ -48,10 +54,12 @@ struct Known {
 struct Members {
     quitting: bool,
     known: Vec<Known>,
+    /// The parts Windows refused to start, with that refusal's code and when it came; a part that starts after all leaves.
+    blocked: Vec<(BlockedPart, i32, Instant)>,
 }
 
 /// A list of programs and its Quit: the app's own ([`start`], [`end_all`]…), or a test's.
-pub struct Family(Mutex<Members>);
+pub struct Family(Mutex<Members>, AtomicU64);
 
 static APP: Family = Family::new();
 
@@ -83,6 +91,16 @@ pub fn count(child: &Child, what: &'static str) {
     }
 }
 
+/// The parts of the app Windows refused to start and that have not started since, in the order found.
+pub fn blocked() -> Vec<BlockedPart> {
+    APP.blocked()
+}
+
+/// A number that changes each time [`blocked`] does: the service looks at it every second.
+pub fn blocked_revision() -> u64 {
+    APP.1.load(Ordering::Acquire)
+}
+
 /// From now on nothing of the app is started ([`start`] refuses). Whether it was already so.
 pub fn begin_quit() -> bool {
     APP.begin_quit()
@@ -96,7 +114,7 @@ pub fn end_all(grace: Duration) -> Vec<(u32, &'static str)> {
 
 impl Family {
     pub const fn new() -> Self {
-        Self(Mutex::new(Members { quitting: false, known: Vec::new() }))
+        Self(Mutex::new(Members { quitting: false, known: Vec::new(), blocked: Vec::new() }), AtomicU64::new(0))
     }
 
     pub fn start(&self, cmd: &mut Command, what: &'static str, tie: Tie) -> std::io::Result<Child> {
@@ -106,7 +124,28 @@ impl Family {
             return Err(std::io::Error::other(format!("{what} was not started: the app is quitting"))); // i18n: not shown (a log's line)
         }
         family.known.retain(Known::alive);
-        let child = cmd.spawn()?;
+        let part = BlockedPart::of_program(cmd.get_program());
+        // Refused by Windows a moment ago: the same answer, without asking again.
+        if let Some((_, code, _)) = family.blocked.iter().find(|(p, _, at)| Some(*p) == part && at.elapsed() < BLOCKED_AGAIN_AFTER) {
+            return Err(std::io::Error::from_raw_os_error(*code));
+        }
+        let child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                if let Some(part) = part {
+                    self.refused(&mut family, part, &e);
+                }
+                return Err(e);
+            }
+        };
+        if let Some(part) = part {
+            let before = family.blocked.len();
+            family.blocked.retain(|(p, ..)| *p != part);
+            if family.blocked.len() != before {
+                self.1.fetch_add(1, Ordering::AcqRel);
+                log_info!("{what}: started after all, Windows no longer blocks it", what = Word(what)); // i18n: not shown (a log's line)
+            }
+        }
         if tie == Tie::Job {
             crate::worker::keep_with_service(&child);
         }
@@ -116,6 +155,33 @@ impl Family {
             Err(e) => log_warn!("{what} (process {}) is not in the app's list: {e}", child.id(), what = Word(what), e = e), // i18n: not shown (a log's line)
         }
         Ok(child)
+    }
+
+    /// `part` could not start with `e`: one Windows blocked is noted (for [`BLOCKED_AGAIN_AFTER`], and for the person until it
+    /// starts), and said in the log once a run: the one report of it, whatever starts it again later.
+    fn refused(&self, family: &mut Members, part: BlockedPart, e: &std::io::Error) {
+        if !crate::controller::update::blocked_by_windows(e) {
+            return;
+        }
+        let code = e.raw_os_error().unwrap_or_default();
+        match family.blocked.iter_mut().find(|(p, ..)| *p == part) {
+            Some(noted) => noted.2 = Instant::now(),
+            None => {
+                family.blocked.push((part, code, Instant::now()));
+                self.1.fetch_add(1, Ordering::AcqRel);
+                static SAID: Mutex<Vec<BlockedPart>> = Mutex::new(Vec::new());
+                let mut said = SAID.locked();
+                if !said.contains(&part) {
+                    said.push(part);
+                    log_warn!("Windows blocked {program}: {e}; what needs it is off until it starts", program = Word(part.file()), e = e); // i18n: not shown (a log's line)
+                }
+            }
+        }
+    }
+
+    /// The parts Windows refused to start, in the order found.
+    pub fn blocked(&self) -> Vec<BlockedPart> {
+        self.0.locked().blocked.iter().map(|(p, ..)| *p).collect()
     }
 
     pub fn begin_quit(&self) -> bool {
@@ -365,6 +431,50 @@ mod tests {
         let family = Family::new();
         family.0.locked().known.push(known);
         assert!(family.end_all(Duration::ZERO).is_empty());
+    }
+
+    /// Production 12-14 (issues cycle 3, item 1): "capture worker: could not start (os 4551)", Windows' Application Control
+    /// refusing a program inside the install. With Windows' very refusal faked: the part is noted (the window and Settings say
+    /// it), not asked of Windows again for a while (what asks meanwhile gets the same answer at once), and it leaves the list
+    /// once it starts after all. Any other failure is not Windows blocking it.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_windows_blocks_is_noted_not_asked_again_and_cleared_once_it_starts() {
+        let family = Family::new();
+        let revision = || family.1.load(Ordering::Acquire);
+        let dir = std::env::temp_dir().join(format!("orbiters-blocked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("orbiters-capture.exe");
+        let capture = || {
+            let mut cmd = Command::new(&program);
+            cmd.args(["/C", "exit 0"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            cmd
+        };
+        // Not Windows' doing: nothing noted.
+        family.refused(&mut family.0.locked(), BlockedPart::Capture, &std::io::Error::from_raw_os_error(2));
+        assert!(family.blocked().is_empty() && revision() == 0);
+        // Windows' refusal, as `Command::spawn` returns it.
+        family.refused(&mut family.0.locked(), BlockedPart::Capture, &std::io::Error::from_raw_os_error(4551));
+        assert_eq!(family.blocked(), vec![BlockedPart::Capture]);
+        let noted = revision();
+        assert_eq!(noted, 1);
+        // Asked again at once (the next tick, a press of record): the same answer, and Windows is not asked (the program is
+        // not even there: asking would have said "not found").
+        let again = family.start(&mut capture(), "capture worker", Tie::Own).unwrap_err();
+        assert_eq!(again.raw_os_error(), Some(4551));
+        assert!(crate::controller::update::blocked_by_windows(&again));
+        assert_eq!(revision(), noted, "nothing new to say");
+        // Its wait over, it is asked again: there now (allowed), it starts and leaves the list.
+        family.0.locked().blocked[0].2 = Instant::now() - BLOCKED_AGAIN_AFTER - Duration::from_secs(1);
+        std::fs::copy(std::path::Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe"), &program).unwrap();
+        let mut child = family.start(&mut capture(), "capture worker", Tie::Own).unwrap();
+        child.wait().unwrap();
+        assert!(family.blocked().is_empty());
+        assert_eq!(revision(), noted + 1, "the window is told");
+        // Another program of the app (not one of the parts) is never noted.
+        assert_eq!(BlockedPart::of_program(std::ffi::OsStr::new("C:/x/orbiters-desktop.exe")), None);
+        assert_eq!(BlockedPart::of_program(std::ffi::OsStr::new("C:/x/Orbiters-Voice.EXE")), Some(BlockedPart::Voice));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One that leaves by itself within its moment is not ended; one that ended long ago is not touched (its number may be

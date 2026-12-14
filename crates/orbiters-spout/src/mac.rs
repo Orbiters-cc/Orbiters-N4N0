@@ -67,8 +67,9 @@ const ASK_EVERY: Duration = Duration::from_secs(10);
 /// How often the rows of a slot written meanwhile are taken anew before this frame is given up.
 const TRIES: u32 = 4;
 
-fn platform(context: &str, e: impl std::fmt::Display) -> SpoutError {
-    SpoutError::Platform(format!("{context}: {e}"))
+/// `step` failed with `e`: the step for the log, both for the person.
+fn platform(step: &'static str, e: impl std::fmt::Display) -> SpoutError {
+    SpoutError::at(step, format!("{step}: {e}"))
 }
 
 // ---------------------------------------------------------------------------------------------- the socket
@@ -605,10 +606,10 @@ impl Receiver {
             };
             let (w, h) = (texture.width, texture.height);
             if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
-                return Err(SpoutError::Platform(tr!("the sender's picture is {width}×{height}: Orbiters reads pictures up to 8K (7680×4320)", width = w, height = h)));
+                return Err(SpoutError::at("picture over 8K", tr!("the sender's picture is {width}×{height}: Orbiters reads pictures up to 8K (7680×4320)", width = w, height = h))); // i18n: not shown (a step named in the log)
             }
             if (texture.stride as usize) < w as usize * bytes_per_pixel {
-                return Err(SpoutError::Platform(orbiters_i18n::tr("the mapped frame is smaller than the picture").into()));
+                return Err(SpoutError::at("mapped frame too small", orbiters_i18n::tr("the mapped frame is smaller than the picture"))); // i18n: not shown (a step named in the log)
             }
             let memory = Memory::map(*texture, fd)?;
             let info = SenderInfo { width: w, height: h, format: texture.format, share_handle: texture.token, ..found.info };
@@ -621,7 +622,7 @@ impl Receiver {
 
     /// Makes sure the sender is there with the texture it had; opened again when it was made anew (another size).
     fn ensure_connected(&mut self) -> Result<()> {
-        let Some(conn) = self.conn.as_mut() else { return Err(SpoutError::Platform(orbiters_i18n::tr("not connected").into())) };
+        let Some(conn) = self.conn.as_mut() else { return Err(SpoutError::at("not connected", orbiters_i18n::tr("not connected"))) }; // i18n: not shown (a step named in the log)
         conn.link.hear();
         let there = !conn.link.over && !conn.memory.closed() && conn.link.textures.iter().any(|(t, _)| t.token == conn.memory.texture.token);
         if there && session().as_ref() == Some(&conn.session) {
@@ -725,7 +726,7 @@ impl FrameReader<'_> {
     /// The frame with at least these ranges of rows (top-down as stored, ends excluded). Only those rows are this frame's.
     pub fn rows(&mut self, ranges: &[(u32, u32)]) -> Result<Frame<'_>> {
         let rx = &mut *self.receiver;
-        let Some(conn) = rx.conn.as_mut() else { return Err(SpoutError::Platform(orbiters_i18n::tr("not connected").into())) };
+        let Some(conn) = rx.conn.as_mut() else { return Err(SpoutError::at("not connected", orbiters_i18n::tr("not connected"))) }; // i18n: not shown (a step named in the log)
         let (w, h, format, bpp, stride) = (conn.info.width, conn.info.height, conn.info.format, conn.bytes_per_pixel, conn.memory.texture.stride as usize);
         let wanted: Vec<(u32, u32)> = ranges.iter().map(|&(a, b)| (a.min(h), b.min(h))).filter(|(a, b)| a < b).collect();
         rx.pixels.resize(stride * h as usize, 0);
@@ -743,7 +744,7 @@ impl FrameReader<'_> {
             tries += 1;
             let next = if self.fresh.is_empty() && tries < TRIES { conn.memory.latest() } else { None };
             let Some((frame, slot)) = next else {
-                return Err(SpoutError::Platform(orbiters_i18n::tr("the frame was gone before it was read").into()));
+                return Err(SpoutError::at("frame gone", orbiters_i18n::tr("the frame was gone before it was read"))); // i18n: not shown (a step named in the log)
             };
             (self.frame, self.slot, self.frame_count, conn.last) = (frame, slot, Some(frame as i64), frame);
         }

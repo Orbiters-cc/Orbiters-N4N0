@@ -3,7 +3,7 @@
 //! N4N0's menus or VRChat's do, since the moments it is for are the ones where those are wrong; it rides its controller as the watch does,
 //! is pressed as the watch is (the other hand's laser on it, or its fingertip, and a pull of its trigger), and says "Noted" on the row
 //! pressed for a moment. A press reports; "Menu should be off" and "Wrong menu showing" then also put it right ([`crate::mismatch::Kind::helps`]).
-//! An X over its top right corner, pressed as a row, closes it for this VRChat session (batch 1216 [13], [`crate::mismatch::Closed`]).
+//! An X centred over its rows (where Enzo drew it, img 08), pressed as a row, closes it for this VRChat session (batch 1216 [13], [`crate::mismatch::Closed`]).
 //!
 //! Why the wrist and not "a corner of the screen" as on the desktop: a headset has no corner that stays out of the way, a band fixed in
 //! the view would be over the world all the time and in the way of VRChat's own menus, which open in front; the wrist is always one glance
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 /// 95 pixels each, as many rows as kinds), under the band of its X ([`CLOSE`]).
 pub const WIDTH_M: f32 = 0.18;
 pub const PX: [u32; 2] = [560, 2 * PAD as u32 + CLOSE as u32 + ROW as u32 * Kind::ALL.len() as u32];
-/// A row's height, and the band over the rows that holds the X at its right (in pixels: the X's round is 2 cm across, taken in a square of the
+/// A row's height, and the band over the rows that holds the X in its middle (in pixels: the X's round is 2 cm across, taken in a square of the
 /// band's height and a little more, as a row is).
 const ROW: f32 = 95.0;
 pub const CLOSE: f32 = 64.0;
@@ -72,9 +72,9 @@ pub fn row_middle(i: usize) -> f32 {
     (PAD + CLOSE + (i as f32 + 0.5) * ROW) / PX[1] as f32
 }
 
-/// Where its X is pressed, in its pixels: the band's right end (wider than the X's round, for a laser held at arm's length).
+/// Where its X is pressed, in its pixels: the band's middle (wider than the X's round, for a laser held at arm's length).
 pub fn close_rect() -> Rect {
-    Rect::from_min_size(pos2(PX[0] as f32 - PAD - CLOSE_W, 0.0), vec2(CLOSE_W + PAD, PAD + CLOSE))
+    Rect::from_min_size(pos2((PX[0] as f32 - CLOSE_W) / 2.0, 0.0), vec2(CLOSE_W, PAD + CLOSE))
 }
 
 /// Its X's middle, as (u, v).
@@ -85,7 +85,7 @@ pub fn close_middle() -> [f32; 2] {
 }
 
 fn close_dot() -> egui::Pos2 {
-    pos2(PX[0] as f32 - PAD - CLOSE / 2.0, PAD + CLOSE / 2.0 - 4.0)
+    pos2(PX[0] as f32 / 2.0, PAD + CLOSE / 2.0 - 4.0)
 }
 
 /// What lies at `uv`: a row, its X, or nothing.
@@ -179,7 +179,7 @@ impl Strip {
     }
 }
 
-/// The strip's face: its X over the top right, then a row a kind, the hovered one lighter, the one just pressed saying Noted with a tick. No
+/// The strip's face: its X centred over the rows, then a row a kind, the hovered one lighter, the one just pressed saying Noted with a tick. No
 /// frame round them: each is its own round shape over the world.
 pub fn paint(p: &egui::Painter, hover: Option<Hit>, noted: Option<Kind>) {
     let all = Rect::from_min_size(pos2(0.0, 0.0), vec2(PX[0] as f32, PX[1] as f32));
@@ -262,12 +262,12 @@ mod tests {
             assert!(alpha(PX[0] / 2, (v * PX[1] as f32) as u32) > 200, "row {i} painted at its middle");
         }
         assert_eq!(alpha(2, 2), 0, "clear in its corner");
-        // Batch 1216 [13]: the X over the top right, painted where it is pressed, apart from the first row; the rest of its band is clear (no frame).
+        // Batch 1216 [13]: the X centred over the rows, painted where it is pressed, apart from the first row; the rest of its band is clear (no frame).
         let [u, v] = close_middle();
         assert_eq!(hit_at([u, v]), Some(Hit::Close));
         assert!(alpha((u * PX[0] as f32) as u32, (v * PX[1] as f32) as u32) > 200, "the X painted at its middle");
-        assert_eq!(alpha(PX[0] / 2, (PAD + CLOSE / 2.0) as u32), 0, "nothing but the X over the rows");
-        assert_eq!(hit_at([0.5, (PAD + CLOSE / 2.0) / PX[1] as f32]), None, "the band left of the X is nothing");
+        assert_eq!(alpha(PX[0] / 4, (PAD + CLOSE / 2.0) as u32), 0, "nothing but the X over the rows");
+        assert_eq!(hit_at([0.25, (PAD + CLOSE / 2.0) / PX[1] as f32]), None, "the band beside the X is nothing");
         assert!(close_rect().max.y <= PAD + CLOSE && row_at(close_rect().max.y / PX[1] as f32 - 0.001).is_none(), "the X's place is not the first row's");
         // As large as a row is tall at least, for a laser: the round 2 cm across, its place wider.
         let mm = |px: f32| px * WIDTH_M / PX[0] as f32 * 1000.0;

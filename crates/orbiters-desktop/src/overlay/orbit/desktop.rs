@@ -2611,7 +2611,7 @@ fn on_screen(game: HWND) -> bool {
 /// The beta's menu mismatch buttons on the desktop ([`crate::mismatch`]): four rows in the bottom left corner of VRChat's window (VRChat's own hints are in its top
 /// corners), above every window of ours, each pressed with a plain click or with Left Alt and its function key, which also works while VRChat's wheel holds the
 /// pointer at its window's centre. Only its rows take the mouse; a press says Noted on its row for a moment and reports, and two of them put it right
-/// ([`crate::mismatch::Kind::helps`]). An X over its top right closes it for this VRChat session (batch 1216 [13], [`crate::mismatch::Closed`]).
+/// ([`crate::mismatch::Kind::helps`]). An X centred over its rows closes it for this VRChat session (batch 1216 [13], [`crate::mismatch::Closed`]).
 #[derive(Default)]
 pub(crate) struct Corner {
     window: Option<PanelWindow>,
@@ -2633,13 +2633,13 @@ impl Corner {
     const ROW: f32 = 30.0;
     const GAP: f32 = 5.0;
     pub(super) const MARGIN: f32 = 14.0;
-    /// The band over the rows that holds the X at its right (batch 1216 [13]), and the X's round.
+    /// The band over the rows that holds the X in its middle (batch 1216 [13], where Enzo drew it), and the X's round.
     const TOP: f32 = 30.0;
     const CLOSE_R: f32 = 12.0;
 
     /// The X's middle in its units.
     pub(crate) fn close_middle() -> Pos2 {
-        pos2(Self::SIZE.x - Self::CLOSE_R, Self::CLOSE_R)
+        pos2(Self::SIZE.x / 2.0, Self::CLOSE_R)
     }
 
     /// Row `i`'s middle in its units.
@@ -2665,13 +2665,17 @@ impl Corner {
         let size = Self::SIZE * zoom;
         let (left, right) = (Self::MARGIN * zoom, (client.x - Self::MARGIN * zoom - size.x).max(Self::MARGIN * zoom));
         let first = egui::Rect::from_min_size(pos2(left, client.y - Self::MARGIN * zoom - size.y), size);
-        let parts: Vec<egui::Rect> = [zones::layout_as(Around::QuickMenu, client, true), zones::layout(Around::QuickMenu, client), zones::layout(Around::Wheel, client)]
-            .concat()
-            .into_iter()
-            .chain(zones::place(Zone::SheetHint, client))
-            .map(|p| p.rect)
-            .chain(keep_off.iter().copied())
-            .collect();
+        // The menus' layouts while none of VRChat's camera is followed (none of them shows with it: the camera's parts take their place).
+        let parts: Vec<egui::Rect> = if keep_off.is_empty() {
+            [zones::layout_as(Around::QuickMenu, client, true), zones::layout(Around::QuickMenu, client), zones::layout(Around::Wheel, client)]
+                .concat()
+                .into_iter()
+                .chain(zones::place(Zone::SheetHint, client))
+                .map(|p| p.rect)
+                .collect()
+        } else {
+            keep_off.to_vec()
+        };
         // The lowest place in a column that lies on none of them, no higher than 30 % of the window (VRChat's hints are in its top corners): the
         // left one first, then the right one, then any between them.
         let covered = |r: &egui::Rect| parts.iter().map(|p| p.intersect(r.expand(4.0 * zoom))).filter(|i| i.is_positive()).map(|i| i.area()).sum::<f32>();
@@ -2823,7 +2827,7 @@ pub(super) fn feedback(kind: crate::mismatch::Kind, open: Option<Around>, seen: 
     }
 }
 
-/// The corner's picture in its units: its X over the top right, then a row a kind, its words and its keys, the one just pressed saying Noted. No
+/// The corner's picture in its units: its X centred over the rows, then a row a kind, its words and its keys, the one just pressed saying Noted. No
 /// frame round them.
 pub(crate) fn paint_corner(p: &egui::Painter, noted: Option<crate::mismatch::Kind>) {
     use orbiters_ui::theme::{self, weight, Txt};

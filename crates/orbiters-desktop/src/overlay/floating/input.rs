@@ -721,7 +721,7 @@ mod tests {
         i.step(&head(), [None, Some(poke(false))], &t);
         let out = i.step(&head(), [None, Some(poke(true))], &t);
         assert_eq!(out.strip_press.and_then(|uv| strip::row_at(uv[1])), Some(crate::mismatch::Kind::MenuShouldBeOff));
-        // Batch 1216 [13]: its X, over its top right, by the other hand's laser as a row.
+        // Batch 1216 [13]: its X, centred over its rows, by the other hand's laser as a row.
         let [u, v] = strip::close_middle();
         let x = space::apply(&band.transform, [(u - 0.5) * band.width, (0.5 - v) * band.height, 0.0]);
         let mut i = Interaction::default();

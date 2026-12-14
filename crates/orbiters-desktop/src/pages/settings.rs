@@ -1653,6 +1653,7 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
     let u = &snap.update;
     if !u.enabled {
         widgets::field(ui, tr("Updates"), Some(tr("This copy was not installed by Orbiters - N4N0's setup: it does not update itself.")), 0.0, |_| {});
+        whats_new_row(ui);
         return;
     }
     let busy = snap.busy_with();
@@ -1733,7 +1734,12 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
             ui.add_space(6.0);
         }
     }
-    // What's new in the version that runs, any time (batch 1216 [6]), once its notes are on this computer.
+    whats_new_row(ui);
+}
+
+/// What's new in the version that runs, any time (batch 1216 [6]), once its notes are on this computer: a copy that does not
+/// update itself too (they were kept by an installed one, or this one met its version on the feed).
+fn whats_new_row(ui: &mut Ui) {
     let running = crate::release_notes::running();
     if super::whats_new::has_notes(ui.ctx(), &running) {
         widgets::separator(ui);

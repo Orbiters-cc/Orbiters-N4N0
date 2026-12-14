@@ -5100,7 +5100,7 @@ pub(super) fn b1213_social_media_shots(out: &Path) -> anyhow::Result<()> {
 }
 
 /// `--only b1216-vr` (batch 1216 [11] [12] [13]), in `en` and `fr`: in a headset, the wing over the Quick Menu with nothing running, recording, a 3D
-/// picture at 45 %, and its tiles hidden (`b1216-vr-wing-*`); the Social sheets with a friend's activity collapsed and expanded (`orbit-sheet-social-*`,
+/// picture at 45 % and done, and its tiles hidden (`b1216-vr-wing-*`); the Social sheets with a friend's activity collapsed and expanded (`orbit-sheet-social-*`,
 /// [`social_shots`] with a headset's facts); the mismatch strip with its X at rest and under a laser (`b1216-vr-strip-*`); on the desktop, the mismatch
 /// corner with VRChat's camera open over a real frame of the game, clear of the column (`b1216-desk-camera-corner`), and over the Quick Menu.
 #[cfg(windows)]
@@ -5117,10 +5117,16 @@ pub(super) fn b1216_vr_shots(out: &Path) -> anyhow::Result<()> {
         let desk = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("Debate night - the full panel".into(), false)), ..Default::default() };
         let vr = Facts { desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, ..desk.clone() };
         // [11]: what runs is said after the beta chip, the wing's name pill whole.
-        qm_scene("b1216-vr-wing-idle", &dir, hd, &vr, None, None)?;
-        qm_scene("b1216-vr-wing-recording", &dir, hd, &Facts { recording: true, recording_seconds: Some(3_723), capture_busy: true, ..vr.clone() }, None, None)?;
-        qm_scene("b1216-vr-wing-3d", &dir, hd, &Facts { reconstructing: Some(0.45), ..vr.clone() }, None, None)?;
-        qm_scene("b1216-vr-wing-hidden-3d", &dir, hd, &Facts { reconstructing: Some(0.45), hidden: true, ..vr.clone() }, None, None)?;
+        // As a headset lays the wing (`vr::quick_menu_places`), seen straight on.
+        for (name, facts) in [
+            ("b1216-vr-wing-idle", vr.clone()),
+            ("b1216-vr-wing-recording", Facts { recording: true, recording_seconds: Some(3_723), capture_busy: true, ..vr.clone() }),
+            ("b1216-vr-wing-3d", Facts { reconstructing: Some(0.45), ..vr.clone() }),
+            ("b1216-vr-wing-3d-done", Facts { reconstructing: Some(1.0), ..vr.clone() }),
+            ("b1216-vr-wing-hidden-3d", Facts { reconstructing: Some(0.45), hidden: true, ..vr.clone() }),
+        ] {
+            vr_wing_flat(name, &dir, &facts, |_, _| None)?;
+        }
         // [12]: Collapse where the collapsed activity was.
         social_shots(&dir, hd, &vr)?;
         // [13]: the strip's X.

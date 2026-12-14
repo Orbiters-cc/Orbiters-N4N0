@@ -1699,6 +1699,32 @@ fn sample_links() -> Vec<orbiters_n4n0_core::links::ReadLink> {
     orbiters_n4n0_core::links::links_in(&["Join our Discord: discord.gg/", "orbiters-club", "Website orbiters.cc/w/silent-dawn", "Group vrc.group/ORBT.1234"])
 }
 
+/// `--only b1215-link` (batch 1215): the camera's Links button pointed, reading, getting the reader, its links listed and none
+/// read, in a headset (`orbit-camera-links-*`) and beside the desktop camera (`orbit-desk-camera-*`), in `en`, `fr` and `ja`.
+pub(super) fn b1215_link_shots(out: &Path) -> anyhow::Result<()> {
+    use panels::{Action, CameraLinks, CameraNow};
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        let dir = out.join(tag);
+        std::fs::create_dir_all(&dir)?;
+        let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Default::default() };
+        let links = |links: CameraLinks| Facts { camera: CameraNow { links, ..idle.camera.clone() }, ..idle.clone() };
+        let states = [
+            ("orbit-camera-links-point", Facts { pointed: Some(Action::CameraLinks), ..idle.clone() }),
+            ("orbit-camera-links-downloading", links(CameraLinks::Downloading(0.4))),
+            ("orbit-camera-links-reading", links(CameraLinks::Reading)),
+            ("orbit-camera-links-found", Facts { pointed: Some(Action::CameraLinkOpen(1)), ..links(CameraLinks::Found(sample_links())) }),
+            ("orbit-camera-links-none", links(CameraLinks::NoLink(3))),
+        ];
+        for (name, facts) in &states {
+            camera_state(name, &dir, facts, false)?;
+        }
+        desk_camera_shots(&dir)?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
 fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
     use crate::overlay::orbit::detect;
     use orbiters_n4n0_core::menu::PhotoMode;

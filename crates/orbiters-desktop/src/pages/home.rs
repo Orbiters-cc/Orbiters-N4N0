@@ -3267,21 +3267,31 @@ mod tests {
     #[test]
     fn home_shows_an_update_and_a_repair_before_play_on_a_mac() {
         use orbiters_core::launcher::{EngineSetup, EngineTrouble, Game};
+        orbiters_ui::widgets::watch_controls();
         let mut home = where_signed_in(Vec::new());
         let mut data = (*home.state.launcher_mut().data_for_tests()).clone();
         data.invites.clear();
         data.game = Game::NotRunning;
         let cache = crate::pages::cache_root();
         std::fs::create_dir_all(&cache).unwrap();
-        for (name, words) in [("update", "Getting what runs VRChat on a Mac: 43 %"), ("repair", "Repairing what runs VRChat: 50 %")] {
+        for (name, words) in [("update", "Getting what runs VRChat on a Mac: 43 %"), ("preparing", "Repairing what runs VRChat…"), ("repair", "Repairing what runs VRChat: 50 %")] {
             data.engine_setup = (name == "update").then_some(EngineSetup::Downloading { percent: 43 });
-            data.engine_trouble = (name == "repair").then_some(EngineTrouble {
-                action: orbiters_core::obelisk::EngineAction::Repair, paths: Vec::new(), repairing: true, percent: Some(50),
+            data.engine_trouble = (name != "update").then_some(EngineTrouble {
+                action: orbiters_core::obelisk::EngineAction::Repair, paths: Vec::new(), repairing: true, percent: (name == "repair").then_some(50),
             });
             home.state.launcher_mut().set_data(Arc::new(data.clone()));
             home.settle();
             let texts = home.texts();
             assert!(texts.contains(words), "{texts}");
+            if name != "update" {
+                assert!(!texts.contains("Play VRChat"), "{texts}");
+                let (button, enabled) = orbiters_ui::widgets::control(&home.ctx, "Play VRChat").unwrap();
+                assert!(!enabled);
+                let sent = home.recorder.launcher.lock().unwrap().len();
+                home.press(button.center());
+                home.release(button.center());
+                assert_eq!(sent, home.recorder.launcher.lock().unwrap().len());
+            }
             let mut canvas = crate::overlay::Canvas::new(1048, 780);
             let mut draw = |ui: &mut egui::Ui| {
                 ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);

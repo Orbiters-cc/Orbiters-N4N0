@@ -1656,6 +1656,23 @@ fn sandbox_press_asked() -> Option<String> {
     Some(String::from_utf8_lossy(&buf[..n]).trim().to_owned())
 }
 
+/// The VR sandbox's `notice <part>` (batch 1215): what a press on that part of the world notice up now asks, sent as the band sends it.
+fn sandbox_notice(part: &str, snap: &Snapshot, backend: &crate::backend::Ctl) {
+    use crate::world_notice::Part;
+    let part = match part {
+        "take" => Part::Take,
+        "off" => Part::Off,
+        "close" => Part::Close,
+        _ => return super::super::vr_log::line(&format!("sandbox press: notice {part} not understood (take, off, close)")), // i18n: not shown (a log's line)
+    };
+    let now = crate::controller::explorer::now_ms();
+    let command = snap.explorer.notice.as_ref().filter(|n| n.up(now)).and_then(|n| crate::world_notice::command(n, Some(part)));
+    super::super::vr_log::line(&format!("sandbox press: notice {part:?} {command:?}")); // i18n: not shown (a log's line)
+    if let Some(command) = command {
+        backend.explorer(command);
+    }
+}
+
 fn parts_line_every() -> Duration {
     static SANDBOX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *SANDBOX.get_or_init(crate::steamvr_start::sandbox_test_app) { PARTS_LINE_EVERY_SANDBOX } else { PARTS_LINE_EVERY }
@@ -2867,7 +2884,8 @@ impl OrbitVr {
                 if let Some(short) = self.camera_reposition.tally().and_then(|t| t.short()) {
                     super::super::vr_log::line(&format!("camera reposition: {number} ended {short}")); // i18n: not shown (diagnostics)
                 }
-                if let Some(mut trace) = self.camera_press_trace.take().filter(|_| !was_burst) {
+                // Kept only while the VR motion recorder is on in Settings (off by default).
+                if let Some(mut trace) = self.camera_press_trace.take().filter(|_| !was_burst && crate::flight::on()) {
                     trace.push(serde_json::json!({ "kind": "outcome", "ns": orbiters_core::clock::now_ns(), "outcome": format!("{outcome:?}"), "votes": self.camera_reposition.tally_record(), "took_ms": self.camera_reposition.took(now).as_millis() as u64, "hands_now": hands.map(|h| h.map(|p| p.m)), "copy_now": frame.map(|f| f.m) }));
                     trace.write(orbiters_core::paths::logs_dir().join("flight"));
                 }
@@ -2945,7 +2963,9 @@ impl OrbitVr {
                     if !burst {
                         self.camera_reposition.say_missed(now, why);
                         // The flight record of a press that missed: its last failed look's eye crops and geometry.
-                        if let Some(looker) = self.camera_looker.as_ref() {
+                        // Its eye crops are pictures of what the headset showed: kept in the VR sandbox only, never by the motion
+                        // recorder of Settings, which keeps motion alone (batch 1215).
+                        if let Some(looker) = self.camera_looker.as_ref().filter(|_| sandbox) {
                             let stem = format!("{}-reposition-{number}", crate::controller::unix_ms());
                             if looker.write_failed(&orbiters_core::paths::logs_dir().join("flight"), &stem) {
                                 super::super::vr_log::line(&format!("camera reposition: press {number}'s last failed look being written as flight/{stem}")); // i18n: not shown (diagnostics)
@@ -4881,7 +4901,14 @@ impl OrbitVr {
         // The VR sandbox's press inlet while Orbiters' menus are down (with them up, their turn reads it).
         if !self.last_shown {
             if let Some(name) = sandbox_press_asked() {
-                self.sandbox_press(&name, cx.snap);
+                // `notice <part>` (batch 1215): the world notice's `take`, `off` ("Don't show again") or `close`, as a laser let go on it
+                // asks; the sandbox's laser cannot press the band either.
+                match name.strip_prefix("notice ") {
+                    Some(part) => sandbox_notice(part, cx.snap, cx.backend),
+                    None => {
+                        self.sandbox_press(&name, cx.snap);
+                    }
+                }
             }
         }
         let mut aims: Vec<(u8, f32)> = self.hand.aim(cx.snap).into_iter().collect();

@@ -598,10 +598,13 @@ impl Floating {
         }
         if let Some(id) = notice_release(&mut self.notice_down, shown, outcome.prompt_press, held, outcome.prompt_hover, cx.input_read) {
             clicked = true;
-            if let Some(command) = notice.as_ref().filter(|n| n.id == id).and_then(|n| notice_command(n, outcome.prompt_at)) {
+            let command = notice.as_ref().filter(|n| n.id == id).and_then(|n| notice_command(n, outcome.prompt_at));
+            // "Don't show again" keeps the band: it says there, for a moment, where to turn these cards back on (batch 1215).
+            let stays = matches!(command, Some(crate::controller::explorer::Command::NoticeOff { .. }));
+            if let Some(command) = command {
                 cx.backend.explorer(command);
             }
-            if let Some(p) = self.prompt.as_mut() {
+            if let Some(p) = self.prompt.as_mut().filter(|_| !stays) {
                 p.pressed(cx.overlay, BandOffer::Notice(id).id());
             }
         }
@@ -758,14 +761,13 @@ impl Floating {
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             // No line of time on it: its picture changes only with the laser; it fades out at SteamVR's alpha.
             let tall = n.switch.is_some();
-            let on = outcome.prompt_at.and_then(|uv| crate::world_notice::part_at_uv_in(uv, tall));
-            match n.switch.as_ref() {
-                // With its avatar switch (batch 1129 D): painted with its words.
-                Some(sw) => {
-                    let look = prompt::look_of((n.id, sw.label(), on, n.earns == Some(1.0), orbiters_i18n::language()));
-                    p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::world_notice::paint_vr_with(painter, n.earns == Some(1.0), Some(sw), on));
-                }
-                None => p.paint(cx.overlay, cx.presenter, prompt::Face::World { earns_one: n.earns == Some(1.0), on, tall }, outcome.prompt_hover, 0.0),
+            let on = outcome.prompt_at.and_then(|uv| crate::world_notice::part_of_uv(n, uv));
+            if tall || n.off {
+                // With its avatar switch (batch 1129 D), or saying where to turn these cards back on (batch 1215): painted with its words.
+                let look = prompt::look_of((n.id, n.switch.as_ref().map(|sw| sw.label()), n.off, on, n.earns == Some(1.0), orbiters_i18n::language()));
+                p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::world_notice::paint_vr_notice(painter, n, on));
+            } else {
+                p.paint(cx.overlay, cx.presenter, prompt::Face::World { earns_one: n.earns == Some(1.0), on, tall }, outcome.prompt_hover, 0.0);
             }
             p.fade(cx.overlay, crate::world_notice::opacity(n, crate::controller::explorer::now_ms()));
         } else if let (Some(p), Some(a)) = (self.prompt.as_mut(), alert.as_ref()) {
@@ -846,8 +848,7 @@ pub fn notice_release(down: &mut Option<u64>, shown: Option<u64>, pulled: bool, 
 /// world is not told again), its avatar switch's row puts that avatar on (batch 1129 D), anywhere else takes a 3D picture
 /// (Request20).
 fn notice_command(notice: &crate::controller::explorer::WorldNotice, at: Option<[f32; 2]>) -> Option<crate::controller::explorer::Command> {
-    let tall = notice.switch.is_some();
-    crate::world_notice::command(notice, at.and_then(|uv| crate::world_notice::part_at_uv_in(uv, tall)))
+    crate::world_notice::command(notice, at.and_then(|uv| crate::world_notice::part_of_uv(notice, uv)))
 }
 
 /// Which of the floating pieces show a picture of their current layout ([`crate::overlay::presented::Presented::current`]).
@@ -1068,20 +1069,30 @@ mod tests {
     fn the_notice_s_cross_closes_it_and_the_rest_takes_a_picture() {
         use crate::controller::explorer::{Command, WorldNotice};
         use crate::controller::notice_switch::{Switch, SwitchState};
-        let mut n = WorldNotice { id: 3, world_id: "wrld_x".into(), world_name: String::new(), earns: None, until_ms: u64::MAX, for_ms: 1, switch: None };
+        let mut n = WorldNotice { id: 3, world_id: "wrld_x".into(), world_name: String::new(), earns: None, until_ms: u64::MAX, for_ms: 1, switch: None, off: false };
         let pressed = |n: &WorldNotice, at| notice_command(n, at).unwrap();
         assert_eq!(pressed(&n, Some([0.97, 0.5])), Command::NoticeDismiss { id: 3 });
         assert_eq!(pressed(&n, Some([0.86, 0.05])), Command::NoticeDismiss { id: 3 }, "the cross's part is the card's whole height");
-        assert_eq!(pressed(&n, Some([0.4, 0.7])), Command::NoticeTake { id: 3 });
+        assert_eq!(pressed(&n, Some([0.4, 0.5])), Command::NoticeTake { id: 3 });
         assert_eq!(pressed(&n, Some([0.05, 0.1])), Command::NoticeTake { id: 3 });
         assert_eq!(pressed(&n, None), Command::NoticeTake { id: 3 }, "on it with no place (its edge): the card's own action");
-        // Batch 1129 D: with its avatar switch, the third row (left of the cross) switches; the rest as before.
+        // Batch 1215: its last row, left of the cross, is "Don't show again"; the cross beside it still closes only this card.
+        assert_eq!(pressed(&n, Some([0.3, 0.8])), Command::NoticeOff { id: 3 });
+        assert_eq!(pressed(&n, Some([0.97, 0.8])), Command::NoticeDismiss { id: 3 });
+        // Batch 1129 D: with its avatar switch, the row under the action (left of the cross) switches, "Don't show again" under it.
         n.switch = Some(Switch { avatar_id: "avtr_x".into(), name: None, state: SwitchState::Offered });
-        assert_eq!(pressed(&n, Some([0.3, 0.85])), Command::NoticeSwitch { id: 3 });
-        assert_eq!(pressed(&n, Some([0.3, 0.4])), Command::NoticeTake { id: 3 });
+        assert_eq!(pressed(&n, Some([0.3, 0.6])), Command::NoticeSwitch { id: 3 });
+        assert_eq!(pressed(&n, Some([0.3, 0.3])), Command::NoticeTake { id: 3 });
+        assert_eq!(pressed(&n, Some([0.3, 0.9])), Command::NoticeOff { id: 3 });
         assert_eq!(pressed(&n, Some([0.97, 0.85])), Command::NoticeDismiss { id: 3 });
         n.switch.as_mut().unwrap().state = SwitchState::Switching;
-        assert_eq!(notice_command(&n, Some([0.3, 0.85])), None, "under way: nothing");
+        assert_eq!(notice_command(&n, Some([0.3, 0.6])), None, "under way: nothing");
+        // Once pressed, it only says where to turn them back on: a press anywhere on it closes it, nothing else.
+        n.switch = None;
+        n.off = true;
+        for at in [[0.3, 0.8], [0.3, 0.3], [0.97, 0.5]] {
+            assert_eq!(pressed(&n, Some(at)), Command::NoticeDismiss { id: 3 }, "{at:?}");
+        }
     }
 
     /// Night3, SWEEP-7 and -8: what the band says of the window's offer follows what it shows, both ways, every time:

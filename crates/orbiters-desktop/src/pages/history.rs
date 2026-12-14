@@ -1108,6 +1108,14 @@ mod tests {
         let t = timeline(&visits, &videos, false, Filter::Videos, "beta", n);
         assert_eq!(shown(&t), ["day Today", "video Rain sounds"], "a video is found by its world's name");
         assert!(timeline(&visits, &videos, false, Filter::All, "zeppelin", n).items.is_empty());
+        // A link with no title, channel or world (a stream, a site no title was found for) shows when nothing is searched.
+        let bare = [played("https://stream.vrcdn.live/live/x.live.ts", n - H, None, "")].map(|mut p| {
+            p.title = None;
+            p.world = None;
+            p
+        });
+        let t = timeline(&visits_of(&[], &[]), &bare, false, Filter::Videos, "", n);
+        assert_eq!(t.items.len(), 2, "its day and itself");
     }
 
     /// The days: Today, Yesterday, then the weekdays, then dates (with their year a year back), the newest first.

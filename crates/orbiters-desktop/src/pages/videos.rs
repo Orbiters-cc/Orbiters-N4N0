@@ -95,6 +95,10 @@ impl Row {
     /// Whether the search `q` (lowercase) finds it: its title, channel or world however they are written
     /// ([`orbiters_core::search`]), or its link.
     pub(super) fn matches(&self, q: &str) -> bool {
+        // No search finds them all, a link alone too (a stream or a site with no title found for it).
+        if q.trim().is_empty() {
+            return true;
+        }
         let find = orbiters_core::search::Query::new(q);
         find.matches_any([self.title.as_deref(), self.channel.as_deref(), self.world.as_deref()].into_iter().flatten())
             || (!q.trim().is_empty() && self.url.to_lowercase().contains(q.trim()))

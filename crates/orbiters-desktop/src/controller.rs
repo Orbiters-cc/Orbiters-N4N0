@@ -61,6 +61,10 @@ struct OscValues {
     camera_received: Option<bool>,
     camera_closed_at: Option<u64>,
     camera_choice_epoch: u64,
+    #[cfg(target_os = "macos")]
+    camera_close_choice: Option<u64>,
+    #[cfg(target_os = "macos")]
+    video_after_close: Option<CameraState>,
     camera_read_since: u64,
     camera_command: Option<(i32,u64)>,
     /// The camera modes the app wrote on this connection, with when it last wrote each: a Mode received within
@@ -2267,12 +2271,21 @@ impl Controller {
         if owners.iter().any(|on| *on) { return; }
         self.unquiet_other_streams();
         let Some(before) = self.camera_before.locked().take() else { return };
-        if before.video && !self.same_stream_camera(&before, &self.osc_values.locked()) { return; }
+        if before.video {
+            let evidence = self.osc_values.locked();
+            if !self.same_stream_camera(&before, &evidence) {
+                #[cfg(target_os = "macos")]
+                self.defer_video_camera(before, evidence);
+                return;
+            }
+        }
         let current = if before.video { self.camera_values() } else { Vec::new() };
         let query_mode = current.iter().find(|(p, _)| p == CAMERA_MODE).map(|(_, v)| v);
         let put_back = || {
             let mut evidence = self.osc_values.locked();
             if !self.same_stream_camera(&before, &evidence) || self.received_camera_closed(&evidence) {
+                #[cfg(target_os = "macos")]
+                self.defer_video_camera(before, evidence);
                 return;
             }
             // Video only restores while the same camera is still in Stream. Accept a fresh
@@ -2321,6 +2334,10 @@ impl Controller {
         self.update(|s| {
             s.orbit.set(status);
         });
+        #[cfg(target_os = "macos")]
+        if self.view().orbit.camera_panel_seen_ns.is_some() {
+            self.finish_video_camera_return(&mut self.osc_values.locked());
+        }
         self.want_camera_marks(marks);
     }
 
@@ -2787,6 +2804,10 @@ impl Controller {
         let mut interrupted = None;
         for (address, values) in messages {
             if address == CAMERA_MODE && matches!(values.first(), Some(OscValue::Int(m)) if *m != STREAM_MODE) {
+                #[cfg(target_os = "macos")]
+                if matches!(values.first(), Some(OscValue::Int(0))) {
+                    osc.camera_close_choice = Some(osc.camera_choice_epoch);
+                }
                 osc.camera_choice_epoch = osc.camera_choice_epoch.wrapping_add(1);
                 if matches!(values.first(), Some(OscValue::Int(0))) { osc.camera_read_since = at_ns; }
                 let snap = self.view();
@@ -2802,6 +2823,10 @@ impl Controller {
                 osc.pending.extend(samples);
             }
             osc.latest.record(address, values, at_ns);
+        }
+        #[cfg(target_os = "macos")]
+        if camera == Some(true) {
+            self.finish_video_camera_return(&mut osc);
         }
         if osc.forwarding && osc.last_flush.is_none_or(|t| t.elapsed() >= Duration::from_millis(50)) {
             self.flush_osc(&mut osc);

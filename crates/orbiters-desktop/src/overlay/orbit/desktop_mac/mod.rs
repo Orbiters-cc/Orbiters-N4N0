@@ -439,6 +439,7 @@ pub struct Desk {
     source: Box<dyn Source>,
     finder: Finder,
     in_front: Option<u32>,
+    n4n0_in_front: bool,
     front_asked: Option<Instant>,
     asked_window: Option<Instant>,
     last: Option<Game>,
@@ -532,6 +533,7 @@ impl Desk {
             source,
             finder: Finder::default(),
             in_front: None,
+            n4n0_in_front: false,
             front_asked: None,
             asked_window: None,
             last: None,
@@ -655,6 +657,8 @@ impl Desk {
         if FRONT_CHANGED.swap(false, Ordering::AcqRel) || due {
             self.front_asked = Some(now);
             self.in_front = NSWorkspace::sharedWorkspace().frontmostApplication().and_then(|a| u32::try_from(a.processIdentifier()).ok());
+            self.n4n0_in_front = self.in_front.and_then(orbiters_core::mac_process::executable)
+                .is_some_and(|path| std::env::current_exe().is_ok_and(|ours| ours == std::path::Path::new(&path)));
         }
         self.in_front
     }
@@ -960,6 +964,7 @@ impl Desk {
         self.panels.serve_assistant(&snap);
         self.panels.follow_note(&snap);
         let layer = if front { Layer::Above(panel::level(&game, true)) } else { Layer::With(game.window.id) };
+        let badge_layer = layer.for_badge(&game, self.n4n0_in_front);
         if self.panels.is_empty() {
             self.pointing.turn(Turn::default());
             if holding {
@@ -968,7 +973,7 @@ impl Desk {
             self.mouse = false;
             self.follow_wheel(&game, seen, &keys, front, pointer, &moves, None, now);
             self.windows.hide_all();
-            self.windows.badge(self.mtm, &mut self.panels, &snap, &game, layer, badge_due);
+            self.windows.badge(self.mtm, &mut self.panels, &snap, &game, badge_layer, badge_due);
             self.say(now);
             // What a 3D picture is doing, with no menu up to say it. (Its camera records its own stream, not this window.)
             let words = if front && snap.launcher.camera { self.panels.away_words(&snap) } else { None };
@@ -1041,7 +1046,7 @@ impl Desk {
             self.panels.release();
         }
         self.windows.show(self.mtm, &mut self.panels, &snap, &game, layer, now);
-        self.windows.badge(self.mtm, &mut self.panels, &snap, &game, layer, badge_due);
+        self.windows.badge(self.mtm, &mut self.panels, &snap, &game, badge_layer, badge_due);
         self.say(now);
         if !self.source.button() {
             self.windows.catch_at((active && pushed.is_none()).then_some(at));

@@ -1,0 +1,389 @@
+//! VR play's favourite headset and the programs that start with VRChat ([`orbiters_core::vr_start`], batch 1216): what
+//! the service does with them. SteamVR's files are written by the service alone, only while SteamVR is closed and never
+//! from a sandboxed app or a test; while SteamVR runs, its startup switches are told through its own API by whoever holds
+//! the SteamVR connection (the overlay, or the service when the overlay is off).
+
+use crate::controller::Shared;
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
+use orbiters_core::vr_start::{self as core, HeadsetSeen, SteamFiles, Switch, VrStartSettings};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// A sandboxed app (a live check's) may be shown a real SteamVR's files, read only: the `openvrpaths.vrpath` named here.
+pub const VRPATH_VARIABLE: &str = "ORBITERS_VR_START_VRPATH";
+
+/// An app that is not the person's own: a sandboxed one (its own account folders), a harness's or a test's.
+fn sandboxed() -> bool {
+    std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some() || crate::children::sandboxed_service().is_some() || orbiters_core::paths::roots().is_some()
+}
+
+/// SteamVR's files: the person's own; in a sandboxed app only those [`VRPATH_VARIABLE`] names (read only); none in a test.
+pub fn files() -> Option<SteamFiles> {
+    if cfg!(test) {
+        return None;
+    }
+    if sandboxed() {
+        let named = std::env::var_os(VRPATH_VARIABLE)?;
+        return SteamFiles::from_vrpath(&std::fs::read_to_string(named).ok()?);
+    }
+    SteamFiles::for_user()
+}
+
+/// Whether SteamVR's files may be written here: the person's own app, SteamVR closed, and not the developer VR sandbox's
+/// SteamVR (which restores its own copy of the files).
+fn may_write() -> bool {
+    !cfg!(test) && !sandboxed() && !orbiters_openvr::server_running() && !crate::steamvr_start::sandbox_runs()
+}
+
+/// The copy of `steamvr.vrsettings` as it was before N4N0's last change to it.
+fn backup_path() -> PathBuf {
+    orbiters_core::paths::platform_settings_file().with_file_name("steamvr.vrsettings.before-n4n0")
+}
+
+/// Whether SteamVR's files owe the settings something: the favourite not the one written, or switches waiting.
+pub fn owed(vr: &VrStartSettings) -> bool {
+    vr.favourite.as_deref() != vr.applied.as_ref().map(|a| a.driver.as_str()) || !vr.steamvr_pending.is_empty()
+}
+
+/// What was tried last while something stayed owed (the favourite and the file's time): not read again every turn.
+static TRIED: Mutex<Option<(Option<String>, usize, Option<std::time::SystemTime>)>> = Mutex::new(None);
+
+/// SteamVR's files told what the settings say, while SteamVR is closed: the favourite's key (or its undo) and the
+/// startup switches waiting. `always`: right before a VR start, the file is read again whatever was done before (a
+/// restored copy gets the key back: H7). Never blocks long: one small file read and written.
+pub fn settle(ctl: &Shared, always: bool) {
+    let vr = ctl.view().settings.vr_start.clone();
+    tell_if_not_the_favourite(ctl, &vr);
+    if !(always || owed(&vr)) || !may_write() {
+        return;
+    }
+    let Some(files) = files() else { return };
+    let modified = std::fs::metadata(files.settings()).and_then(|m| m.modified()).ok();
+    let attempt = (vr.favourite.clone(), vr.steamvr_pending.len(), modified);
+    if !always && TRIED.locked().as_ref() == Some(&attempt) {
+        return;
+    }
+    *TRIED.locked() = Some(attempt);
+    let mut applied = vr.applied.clone();
+    if vr.favourite.is_some() || vr.applied.is_some() {
+        match core::reconcile_file(&files.settings(), &backup_path(), vr.favourite.as_deref(), vr.applied.as_ref()) {
+            Ok(done) => {
+                if done.text.is_some() {
+                    log_info!("VR play's headset: SteamVR's settings now {what} (copy of before: {copy})", what = describe(done.applied.as_ref(), vr.favourite.as_deref()), copy = backup_path().display()); // i18n: not shown (a log's line)
+                }
+                if let Some(hold) = &done.hold {
+                    log_info!("VR play's headset: {hold:?} holds the favourite; nothing written"); // i18n: not shown (a log's line)
+                }
+                applied = done.applied;
+            }
+            Err(e) => log_warn!("VR play's headset: SteamVR's settings were left as they are: {e}"), // i18n: not shown (a log's line)
+        }
+    }
+    let mut told: Vec<Switch> = Vec::new();
+    for switch in &vr.steamvr_pending {
+        match core::set_autolaunch_in(&files.vrappconfig(), &switch.key, switch.on) {
+            Ok(()) => told.push(switch.clone()),
+            Err(e) => log_warn!("VR play's tools: SteamVR's start of {key} was not changed: {e}", key = switch.key), // i18n: not shown (a log's line)
+        }
+    }
+    if applied != vr.applied || !told.is_empty() {
+        ctl.update_settings(|s| {
+            s.vr_start.applied = applied;
+            // A switch chosen again meanwhile stays waiting.
+            s.vr_start.steamvr_pending.retain(|w| !told.contains(w));
+        });
+    }
+}
+
+fn describe(applied: Option<&core::Applied>, favourite: Option<&str>) -> String {
+    match (applied, favourite) {
+        (Some(a), _) => format!("load driver {} first (loadPriority {} over {:?})", a.driver, a.wrote, a.previous),
+        (None, Some(f)) => format!("leave driver {f} as the person set it"),
+        (None, None) => "as before the favourite".into(),
+    }
+}
+
+/// With SteamVR running and connected (`client`): the headset it uses added to N4N0's record, and the startup switches
+/// waiting told to it. The settings' new `vr_start` when something changed.
+pub fn on_steamvr(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> Option<VrStartSettings> {
+    let mut next = vr.clone();
+    if client.device_class(0) == orbiters_openvr::DeviceClass::Hmd {
+        // Prop_TrackingSystemName, Prop_ManufacturerName, Prop_ModelNumber, Prop_SerialNumber.
+        let text = |property: i32| client.string_property(0, property).unwrap_or_default();
+        let seen = HeadsetSeen { driver: core::driver_name(&text(1000)), manufacturer: text(1005), model: text(1001), serial: text(1002), last_used: now() };
+        if !seen.driver.is_empty() && seen.driver != "orbiters_sandbox" {
+            next.headsets = core::record_seen(&vr.headsets, seen);
+        }
+    }
+    if let Some(left) = on_steamvr_switches(client, vr) {
+        next.steamvr_pending = left;
+    }
+    (next != *vr).then_some(next)
+}
+
+/// The startup switches waiting, told to the SteamVR that runs: the ones still waiting after, when any was told.
+pub fn on_steamvr_switches(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> Option<Vec<Switch>> {
+    let mut left = vr.steamvr_pending.clone();
+    left.retain(|switch| match client.set_application_auto_launch(&switch.key, switch.on) {
+        Ok(()) => false,
+        Err(code) => {
+            log_warn!("VR play's tools: SteamVR did not change the start of {key} (error {code})", key = switch.key); // i18n: not shown (a log's line)
+            true
+        }
+    });
+    (left != vr.steamvr_pending).then_some(left)
+}
+
+/// The headset SteamVR uses now, when it is not the favourite: what to tell the person (in their words), once per
+/// SteamVR session.
+pub fn not_the_favourite(vr: &VrStartSettings) -> Option<(String, String)> {
+    let favourite = vr.favourite.as_deref()?;
+    let now = vr.headsets.first()?;
+    (now.driver != favourite).then(|| {
+        let maker = core::Maker::of(&now.manufacturer, &now.model, &now.driver);
+        (favourite.to_string(), core::model_name(&now.manufacturer, &now.model, maker))
+    })
+}
+
+/// The SteamVR session last told about (its record's time).
+static TOLD: Mutex<Option<i64>> = Mutex::new(None);
+
+/// H8: SteamVR started on another headset than the favourite (it was not connected): said once, for a session recorded in
+/// the last ten minutes.
+fn tell_if_not_the_favourite(ctl: &Shared, vr: &VrStartSettings) {
+    let Some(latest) = vr.headsets.first() else { return };
+    if now() - latest.last_used > 600 || *TOLD.locked() == Some(latest.last_used) {
+        return;
+    }
+    *TOLD.locked() = Some(latest.last_used);
+    if let Some((favourite, used)) = not_the_favourite(vr) {
+        let wanted = vr
+            .headsets
+            .iter()
+            .find(|h| h.driver == favourite)
+            .map(|h| core::model_name(&h.manufacturer, &h.model, core::Maker::of(&h.manufacturer, &h.model, &h.driver)))
+            .unwrap_or_else(|| core::model_name("", "", core::Maker::of("", "", &favourite)));
+        let words = if wanted.is_empty() {
+            orbiters_i18n::tr!("Your favourite headset was not found as SteamVR started: it runs on {used}.", used = used)
+        } else {
+            orbiters_i18n::tr!("{wanted} was not found as SteamVR started: it runs on {used}.", wanted = wanted, used = used)
+        };
+        ctl.notify(crate::controller::NoticeKind::Info, words);
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+// ------------------------------------------------------------------------------------------------------------- the tools
+
+/// The programs N4N0 started with the VRChat now running, to close with it when they ask to.
+static STARTED: Mutex<Vec<(u32, PathBuf)>> = Mutex::new(Vec::new());
+
+/// The programs that run here, by their path.
+fn running_programs() -> Vec<PathBuf> {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet));
+    system.processes().values().filter_map(|p| p.exe().map(Path::to_path_buf)).collect()
+}
+
+/// What starts with a play in that mode: N4N0's own tools, and for Desktop play the SteamVR applications it also starts
+/// there (their own program; with VR, SteamVR starts those itself).
+fn due_now(vr: &VrStartSettings, desktop: bool) -> Vec<(String, PathBuf, Vec<String>, bool)> {
+    let mut out: Vec<(String, PathBuf, Vec<String>, bool)> = core::due(&vr.tools, desktop).into_iter().map(|t| (t.name.clone(), t.path.clone(), t.args.clone(), t.close_with_vrchat)).collect();
+    if desktop && !vr.desktop_too.is_empty() {
+        if let Some(files) = files() {
+            let appconfig = std::fs::read_to_string(files.config.join("appconfig.json")).unwrap_or_default();
+            let apps = core::steamvr_apps(&appconfig, |p| std::fs::read_to_string(p).ok(), |_| false);
+            for app in apps.into_iter().filter(|a| vr.desktop_too.iter().any(|k| k.eq_ignore_ascii_case(&a.key))) {
+                if let Some(binary) = app.binary {
+                    let args = app.arguments.split_whitespace().map(str::to_owned).collect();
+                    out.push((app.name, binary, args, false));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Right after VRChat's start was handed off (`desktop`: Play in Desktop): the programs due started, on a thread of their
+/// own, each once (one that runs already is left), never holding the game's start. Not in a test.
+pub fn after_start(ctl: &Shared, desktop: bool) {
+    if cfg!(test) {
+        return;
+    }
+    let due = due_now(&ctl.view().settings.vr_start, desktop);
+    if due.is_empty() {
+        return;
+    }
+    let ctl = ctl.clone();
+    std::thread::Builder::new()
+        .name("vr-start-tools".into())
+        .spawn(move || {
+            let running = running_programs();
+            let mut failed = Vec::new();
+            for (name, path, args, close) in due {
+                if core::already_running(&path, &running) {
+                    log_info!("VR play's tools: {name} runs already"); // i18n: not shown (a log's line)
+                    continue;
+                }
+                match start(&path, &args) {
+                    Ok(pid) => {
+                        log_info!("VR play's tools: started {name} ({path})", path = path.display()); // i18n: not shown (a log's line)
+                        if close {
+                            STARTED.locked().push((pid, path));
+                        }
+                    }
+                    Err(e) => {
+                        log_warn!("VR play's tools: {name} did not start: {e}"); // i18n: not shown (a log's line)
+                        failed.push(name);
+                    }
+                }
+            }
+            if !failed.is_empty() {
+                ctl.notify(crate::controller::NoticeKind::Error, orbiters_i18n::tr!("Did not start with VRChat: {names}", names = failed.join(", ")));
+            }
+        })
+        .or_log("a thread could not be started");
+}
+
+/// Starts a program as the person would: in its own folder, no window of ours, not tied to this app.
+fn start(path: &Path, args: &[String]) -> std::io::Result<u32> {
+    let mut command = std::process::Command::new(path);
+    command.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    if let Some(dir) = path.parent() {
+        command.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB: it outlives the app; without the breakaway where a job refuses it.
+        command.creation_flags(0x0000_0200 | 0x0100_0000);
+        match command.spawn() {
+            Ok(child) => return Ok(child.id()),
+            Err(_) => {
+                command.creation_flags(0x0000_0200);
+            }
+        }
+    }
+    command.spawn().map(|c| c.id())
+}
+
+/// VRChat ended: the programs started with it that ask to close with it are closed (only the very process started, while
+/// it is still that program).
+pub fn vrchat_ended() {
+    let started = std::mem::take(&mut *STARTED.locked());
+    if started.is_empty() {
+        return;
+    }
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet));
+    for (pid, path) in started {
+        if let Some(p) = system.process(sysinfo::Pid::from_u32(pid)).filter(|p| p.exe().is_some_and(|e| core::tool_id(e) == core::tool_id(&path))) {
+            let _ = p.kill();
+            log_info!("VR play's tools: closed {path} with VRChat", path = path.display()); // i18n: not shown (a log's line)
+        }
+    }
+}
+
+/// A program chosen with "+": a shortcut is read for the program it opens and its arguments.
+pub fn tool_from(path: &Path) -> Option<core::OwnTool> {
+    let is_link = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    let (target, args) = if is_link { shortcut_target(path)? } else { (path.to_path_buf(), Vec::new()) };
+    if !target.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        return None;
+    }
+    let mut tool = core::OwnTool::at(&target, args);
+    if is_link {
+        if let Some(stem) = path.file_stem() {
+            tool.name = stem.to_string_lossy().into_owned();
+        }
+    }
+    Some(tool)
+}
+
+#[cfg(windows)]
+fn shortcut_target(link: &Path) -> Option<(PathBuf, Vec<String>)> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    // SAFETY: COM on this thread, a shell link read from the file, buffers of the size passed.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        shell.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(link.as_os_str()), STGM_READ).ok()?;
+        let mut target = [0u16; 1024];
+        shell.GetPath(&mut target, std::ptr::null_mut(), 0).ok()?;
+        let mut args = [0u16; 2048];
+        let _ = shell.GetArguments(&mut args);
+        let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]);
+        let target = PathBuf::from(text(&target));
+        let args = text(&args).split_whitespace().map(str::to_owned).collect();
+        (!target.as_os_str().is_empty()).then_some((target, args))
+    }
+}
+
+#[cfg(not(windows))]
+fn shortcut_target(_link: &Path) -> Option<(PathBuf, Vec<String>)> {
+    None
+}
+
+/// VRCFaceTracking in a Steam library when SteamVR does not list it among its applications: offered as one of N4N0's own
+/// tools (switched off until chosen).
+pub fn face_tracking(files: &SteamFiles, steamvr_lists_it: bool, tools: &[core::OwnTool]) -> Option<core::OwnTool> {
+    if steamvr_lists_it {
+        return None;
+    }
+    let steam = files.steam()?;
+    let vdf = std::fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")).ok()?;
+    let mut libraries = orbiters_core::vrchat_launch::libraries(&vdf);
+    libraries.push(steam.to_path_buf());
+    let path = core::face_tracking_in(&libraries)?;
+    (!tools.iter().any(|t| t.id == core::tool_id(&path))).then(|| core::OwnTool { off: true, ..core::OwnTool::at(&path, Vec::new()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbiters_core::vr_start::Applied;
+
+    #[test]
+    fn h4_tests_and_sandboxed_apps_never_reach_steamvrs_files() {
+        assert!(files().is_none());
+        assert!(!may_write());
+    }
+
+    #[test]
+    fn h7_owed_is_a_favourite_not_written_or_a_switch_waiting() {
+        let mut vr = VrStartSettings::default();
+        assert!(!owed(&vr));
+        vr.favourite = Some("oculus".into());
+        assert!(owed(&vr));
+        vr.applied = Some(Applied { driver: "oculus".into(), previous: None, wrote: core::FAVOURITE_PRIORITY });
+        assert!(!owed(&vr));
+        vr.favourite = None;
+        assert!(owed(&vr), "cleared: the key is owed back");
+        vr.applied = None;
+        vr.steamvr_pending = core::with_switch(&[], "benaclejames.vrcft", true);
+        assert!(owed(&vr));
+    }
+
+    #[test]
+    fn h8_a_headset_other_than_the_favourite_is_said() {
+        let mut vr = VrStartSettings { favourite: Some("oculus".into()), ..Default::default() };
+        assert_eq!(not_the_favourite(&vr), None, "nothing seen yet");
+        vr.headsets = vec![HeadsetSeen { driver: "lighthouse".into(), manufacturer: "Valve".into(), model: "Index".into(), ..Default::default() }];
+        assert_eq!(not_the_favourite(&vr), Some(("oculus".into(), "Valve Index".into())));
+        vr.headsets[0].driver = "oculus".into();
+        assert_eq!(not_the_favourite(&vr), None);
+    }
+
+    #[test]
+    fn t2_a_chosen_program_is_an_exe() {
+        let tool = tool_from(Path::new("C:\\Tools\\VRCFaceTracking.exe")).unwrap();
+        assert_eq!((tool.name.as_str(), tool.vr, tool.desktop, tool.off), ("VRCFaceTracking", true, true, false));
+        assert!(tool_from(Path::new("C:\\Tools\\readme.txt")).is_none());
+    }
+}

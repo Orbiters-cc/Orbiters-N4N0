@@ -981,6 +981,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {
         client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"startup": startup}) });
     }
+    // The headset SteamVR uses, recorded; SteamVR's startup switches chosen while it ran, told (batch 1216).
+    let mut vr_start_seen = backend.view().settings.vr_start.steamvr_pending.clone();
+    if let Some(vr) = crate::vr_start::on_steamvr(&steamvr, &backend.view().settings.vr_start) {
+        client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"vr_start": {"headsets": vr.headsets, "steamvr_pending": vr.steamvr_pending}}) });
+    }
     // A background connection is known to SteamVR by its program's name, not as the application: the bindings it then
     // reads are that name's, an old save without the menus' buttons (0.3.5-dev.42 and dev.43: no menu ever opened in VR).
     crate::startup::keep_known(&steamvr);
@@ -1154,6 +1159,17 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         sounds.countdown(snap.n4n0.photo_countdown);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         backend.shown(settling.turn(snap.n4n0.account_epoch, Instant::now()), orbiters_n4n0::Surface::Overlay);
+        if snap.settings.vr_start.steamvr_pending != vr_start_seen {
+            vr_start_seen = snap.settings.vr_start.steamvr_pending.clone();
+            if !vr_start_seen.is_empty() {
+                let mut vr = snap.settings.vr_start.clone();
+                // Only the switches: the headset was recorded as the session began.
+                vr.headsets.clear();
+                if let Some(told) = crate::vr_start::on_steamvr_switches(&steamvr, &vr) {
+                    client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"vr_start": {"steamvr_pending": told}}) });
+                }
+            }
+        }
         if snap.settings.startup != startup_seen {
             startup_seen = snap.settings.startup.clone();
             if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {

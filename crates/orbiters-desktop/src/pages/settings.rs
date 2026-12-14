@@ -1556,6 +1556,9 @@ fn start_card(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, ctx: &egui:
                 state.steamvr_job = Some((steamvr, Job::spawn(ctx, move || crate::startup::set_start_with_steamvr(steamvr))));
             }
         });
+        // The favourite headset and the programs that start with VRChat: Home's row under the Play buttons, as a list.
+        widgets::separator(ui);
+        super::launcher::vr_start::settings_list(ui, cx);
     });
 }
 

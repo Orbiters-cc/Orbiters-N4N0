@@ -86,6 +86,7 @@ mod single;
 mod splat_export;
 mod startup;
 mod steamvr_start;
+mod vr_start;
 mod state;
 mod streams;
 mod tracking;

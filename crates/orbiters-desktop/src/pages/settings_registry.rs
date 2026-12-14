@@ -267,6 +267,10 @@ fn every_nightly_unmet(s: &crate::state::Snapshot) -> Option<&'static str> {
     }
 }
 
+/// The VR motion recorder's switch (flight.rs), off by default (owner's decision 2026-12-14): what it keeps, where, and how much.
+pub const FLIGHT_RECORDER: &str = mark("Record VR motion");
+pub const FLIGHT_RECORDER_ABOUT: &str = mark("To look into a problem in VR: the movements of your headset, controllers and VRChat's camera, the buttons you press and the movement messages VRChat sends. Motion only: no pictures, sound or text, and nothing leaves this computer. Kept in the flight folder of Orbiters' logs, at most 96 MB (about 1 MB a minute in VR), the oldest removed first. Turned off, recording stops at once.");
+
 const fn e(id: &'static str, group: Group, card: &'static str, title: &'static str, about: &'static str, keywords: &'static str) -> Entry {
     Entry { id, group, card, title, rows: &[], about, keywords, context: "", gate: Gate::Always, whole: false, controls: &[], needs: None }
 }
@@ -493,6 +497,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.walk-driver", Vr, CARD_HEADSET, mark("Through SteamVR's driver"), mark("Use the driver for new steps. Distance already in the play space can still be lost when OVR Advanced Settings moves it or Orbiters closes."), mark("driver OVR Advanced Settings play space"))
         .gate(Gate::SteamVr)
         .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Walk boost is on"))).controls(&["walk-through-driver"]),
+    e("vr.flight-recorder", Vr, CARD_HEADSET, FLIGHT_RECORDER, FLIGHT_RECORDER_ABOUT, mark("flight recorder motion log troubleshooting diagnostics disk record")).gate(Gate::SteamVr).controls(&["flight-recorder"]),
     e("vr.audio-output", Vr, mark("When SteamVR starts"), mark("Output in VR"), mark("The speakers or headphones Windows makes every app's default when SteamVR starts, set again over its first seconds as Virtual Desktop and SteamVR put their own."), mark("headphones speakers sound audio device")).gate(Gate::VrSound).controls(&["vr-audio-output", mark("Test"), mark("Playing…")]),
     e("vr.audio-input", Vr, mark("When SteamVR starts"), mark("Input in VR"), "", mark("microphone mic sound audio device")).gate(Gate::VrSound).controls(&["vr-audio-input"]),
     e("vr.audio-restore", Vr, mark("When SteamVR starts"), mark("Put back the devices before"), mark("When SteamVR closes, the output and input Windows had before it started come back."), mark("restore sound audio device")).gate(Gate::VrSound).controls(&["vr-audio-restore"]),

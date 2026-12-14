@@ -126,6 +126,9 @@ pub(super) struct Runtime {
     /// Fallback SSE stream when `/n4n0/messages` is off so play intents still arrive live.
     play_streaming: Option<u64>,
     play_stream_retry_at: Option<Instant>,
+    /// The last turn stopped for VRChat: no account on show in Social, or its friends list not given in this run. Nothing of the
+    /// account's runs until that changes (the rest watches it) or the gate is due (batch 1215: it turned every 2 s meanwhile).
+    for_vrchat: bool,
     /// Tests: the Orbiters and credential used instead of the account's, and the key's folder.
     #[cfg(test)]
     test_api: Option<(Api, String)>,
@@ -455,7 +458,7 @@ impl super::Controller {
     /// Starts the messages' thread (it does nothing while nobody is signed in or Orbiters does not carry them).
     pub(super) fn start_social_messages(self: &Shared) {
         let ctl = self.clone();
-        let rest = self.rest(LOOP, |s| (Part::of(&s.account), super::social::account_of(s).map(str::to_string), s.launcher.friends.len(), s.launcher.loading));
+        let rest = self.rest(LOOP, |s| (Part::of(&s.account), super::social::account_of(s).map(str::to_string), s.launcher.friends.len(), s.launcher.loading, s.launcher.kept.is_none()));
         std::thread::Builder::new()
             .name(LOOP.into())
             .spawn(move || loop {
@@ -474,7 +477,9 @@ impl super::Controller {
         // Signed out: nothing until the account changes (the rest watches it).
         rt.identity.as_ref()?;
         let mut due = Some(rt.gate_due.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now())));
-        if rt.open == Some(true) {
+        if rt.for_vrchat {
+            // Waiting for VRChat (no account, its list not read in this run): only the gate and what is on its way are due.
+        } else if rt.open == Some(true) {
             due = sooner(due, Some(rt.report_due.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));
             if rt.reported.is_some() && rt.reported == rt.current {
                 let every = if rt.streaming.is_some() { INBOX_ANYWAY } else { INBOX_EVERY };
@@ -490,7 +495,14 @@ impl super::Controller {
                 due = sooner(due, Some(rt.play_stream_retry_at.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));
             }
         }
-        if rt.play_open != Some(false) && rt.current.is_some() {
+        // The sync runs only for an account Orbiters took (by the messages' report, or the "Want to play with you" one alone): a
+        // refused one (not linked) waits for its next report, not for a 2 s turn (batch 1215).
+        let registered = match rt.open {
+            Some(true) => rt.reported.is_some() && rt.reported == rt.current,
+            Some(false) => rt.play_reported.is_some() && rt.play_reported == rt.current,
+            None => false,
+        };
+        if !rt.for_vrchat && registered && rt.play_open != Some(false) && rt.current.is_some() {
             let live_stream = rt.streaming.is_some() || rt.play_streaming.is_some();
             let every = if live_stream { INBOX_ANYWAY } else { INBOX_EVERY };
             due = sooner(due, Some(if rt.play_sync_now { Duration::ZERO } else { until(rt.play_sync_at, every) }));
@@ -717,7 +729,11 @@ impl super::Controller {
         let account = super::social::account_of(&view).map(str::to_string);
         self.social_messages.locked().current = account.clone();
         let Some(account) = account else {
-            self.social_messages.locked().contacts.clear();
+            {
+                let mut rt = self.social_messages.locked();
+                rt.contacts.clear();
+                rt.for_vrchat = true;
+            }
             self.messages_settle(tr("Sign in to VRChat to send it."));
             self.messages_publish();
             return;
@@ -727,6 +743,7 @@ impl super::Controller {
         let live = view.launcher.kept.is_none() && !(view.launcher.friends.is_empty() && view.launcher.loading);
         let friends: BTreeSet<String> = view.launcher.friends.iter().map(|f| f.id.clone()).filter(|id| id != &account).collect();
         drop(view);
+        self.social_messages.locked().for_vrchat = !live;
         if !live {
             self.social_messages.locked().contacts.clear();
             self.messages_settle(tr("Your VRChat friends list is still loading. Try again in a moment."));
@@ -1446,6 +1463,35 @@ pub(super) mod tests {
         assert_eq!(accept(&finch, &envelope(&finch, WREN, FINCH, "\u{202e}\u{7}  "), FINCH, &friends, &none, at).unwrap_err(), Dropped::Empty);
         // A clock ahead of now is now.
         assert_eq!(accept(&finch, &e, FINCH, &friends, &none, at - 100).unwrap().1.at, at - 100);
+    }
+
+    /// Batch 1215 item 3: signed in to Orbiters with no VRChat account on show (or its friends list not read in this run), or with an
+    /// account Orbiters refused (not linked), the thread sleeps until something is due instead of turning every [`TURN`] for ever.
+    #[test]
+    fn the_thread_sleeps_while_nothing_of_the_account_can_run() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let rests = || ctl.messages_rests().expect("signed in: something is due some time");
+        {
+            let mut rt = ctl.social_messages.locked();
+            rt.identity = Some(("http://127.0.0.1:9/".into(), "token".into()));
+            rt.open = Some(true);
+            rt.gate_due = Some(Instant::now() + GATE_EVERY);
+            // As the turn leaves it with no VRChat account on show.
+            rt.for_vrchat = true;
+        }
+        assert!(rests() > Duration::from_secs(500), "no VRChat account: until the gate, {:?}", rests());
+        {
+            // An account Orbiters refused: its report again in REPORT_EVERY, the play sync never before it is taken.
+            let mut rt = ctl.social_messages.locked();
+            rt.for_vrchat = false;
+            rt.current = Some(WREN.into());
+            rt.reported = None;
+            rt.report_due = Some(Instant::now() + REPORT_EVERY);
+        }
+        assert!(rests() > TURN + Duration::from_millis(500), "not linked: until its next report, {:?}", rests());
+        // Taken: the inbox and the play sync are read at once (a turn at the most).
+        ctl.social_messages.locked().reported = Some(WREN.into());
+        assert_eq!(rests(), TURN);
     }
 
     #[test]

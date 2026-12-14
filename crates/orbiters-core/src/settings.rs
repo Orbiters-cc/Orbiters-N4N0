@@ -174,6 +174,9 @@ pub struct Settings {
     pub photos_card_size: f32,
     /// Where Settings' database backups go; `None`: Documents › Orbiters › Database backups (batch 1215).
     pub db_backup_dir: Option<PathBuf>,
+    /// The VR motion recorder (the desktop app's `flight.rs`, `<logs>/flight`): the headset's, controllers' and VRChat camera's
+    /// movements for looking into a VR problem. Off unless turned on in Settings (owner's decision 2026-12-14), existing installs too.
+    pub flight_recorder: bool,
 }
 
 /// The sizes Photos & captures' card slider goes between (times the layout's own).
@@ -1291,6 +1294,7 @@ impl Default for Settings {
             devices: DevicesSettings::default(),
             events: EventsSettings::default(),
             video: crate::video::VideoSettings::default(),
+            flight_recorder: false,
         }
     }
 }

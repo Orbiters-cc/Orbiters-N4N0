@@ -282,6 +282,7 @@ mod tests {
 
     /// Batch 1216 ([24]): our video over the card, a hole left at each corner mark. Its tag hidden, the card is followed from
     /// where it was last placed (3 cm and 4° off) and placed again where it is, within 1.5 cm; with no prior it is not found.
+    /// A look-alike of the fifth mark in the video does not bend it (it did in the sandbox: no sighting but in peeks).
     #[test]
     fn under_our_video_a_card_followed_is_placed_again_by_its_corners() {
         let (size, raw) = (1600usize, [-1.2f32, 1.2, -1.2, 1.2]);
@@ -310,6 +311,11 @@ mod tests {
                 let hole = card::MARKS[..4].iter().any(|m| ((u - f64::from(m[0])) * f64::from(card::ASPECT)).hypot(v - f64::from(m[1])) < f64::from(MARK_HOLE));
                 if !hole {
                     picture.pixels[y * size + x] = ((x / 9 + y / 13) % 7 * 36) as u8;
+                    // In the video, a bright spot ringed by dark a little below the fifth mark: it looks like the mark.
+                    let lookalike = ((u - f64::from(card::MARKS[4][0])) * f64::from(card::ASPECT)).hypot(v - f64::from(card::MARKS[4][1]) - 0.12);
+                    if lookalike < f64::from(card::MOAT_R) {
+                        picture.pixels[y * size + x] = if lookalike < f64::from(card::MARK_R) { 235 } else { 8 };
+                    }
                 }
             }
         }

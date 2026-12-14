@@ -39,7 +39,8 @@ const MOST_NUDGE: f64 = 0.08;
 const SETTLES: Duration = Duration::from_millis(1500);
 /// Seeks take about this long to show the picture: a jump aims that far ahead while it plays.
 const SEEK_LEAD_S: f64 = 0.3;
-const SORT_ORDER: u32 = 38;
+/// Under our own hand player (`hand_screen`), and so under every menu.
+const SORT_ORDER: u32 = 4;
 
 /// What keeps a video in time with its owner's: a jump, and the speed to play at.
 #[derive(Clone, Copy, Debug, PartialEq)]

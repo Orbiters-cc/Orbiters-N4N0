@@ -578,6 +578,20 @@ pub fn track(picture: &Luma, prior: &Homography, id: u8, reach_px: f32) -> Optio
     if marks[..4].iter().any(Option::is_none) {
         return None;
     }
+    // The fifth lies under the video: what looks like it there (a bright spot ringed by dark, 155 px off in the sandbox's
+    // eye) would bend the card. It counts only where the four corners put it, within a third of its disc.
+    let corners: Vec<[f64; 2]> = (0..4).map(|m| card::MARKS[m].map(|x| x as f64)).collect();
+    let at: Vec<[f64; 2]> = marks[..4].iter().flatten().map(|p| [p[0] as f64, p[1] as f64]).collect();
+    let by_corners = Homography::from_points(&corners, &at)?;
+    if let Some(p) = marks[4] {
+        let [u, v] = card::MARKS[4].map(|x| x as f64);
+        let q = by_corners.apply([u, v]);
+        let up = by_corners.apply([u, v - 0.05]);
+        let disc_px = (q[0] - up[0]).hypot(q[1] - up[1]) / 0.05 * f64::from(card::MARK_R);
+        if (q[0] - f64::from(p[0])).hypot(q[1] - f64::from(p[1])) > disc_px / 3.0 {
+            marks[4] = None;
+        }
+    }
     let found: Vec<(usize, [f32; 2])> = marks.iter().enumerate().filter_map(|(m, p)| p.map(|p| (m, p))).collect();
     let from: Vec<[f64; 2]> = found.iter().map(|(m, _)| card::MARKS[*m].map(|x| x as f64)).collect();
     let to: Vec<[f64; 2]> = found.iter().map(|(_, p)| [p[0] as f64, p[1] as f64]).collect();
@@ -604,14 +618,18 @@ fn refine_mark_within(picture: &Luma, at: [f32; 2], height_px: f32, within: f32)
     // holds a disc `within` away.
     let (within, reach) = if within <= moat { (moat, (moat * 1.4).ceil() as i32) } else { (within, (within + moat * 1.2).ceil() as i32) };
     let (cx, cy) = (at[0].round() as i32, at[1].round() as i32);
-    if cx - reach < 1 || cy - reach < 1 || cx + reach >= picture.width as i32 - 1 || cy + reach >= picture.height as i32 - 1 {
+    // The window, cut at the picture's sides (a card near the eye's side: its corner marks were never followed there, as a
+    // window past the side was refused, batch 1216); a disc cut by a side touches the window's border and is not taken.
+    let (x0, y0) = ((cx - reach).max(1), (cy - reach).max(1));
+    let (x1, y1) = ((cx + reach).min(picture.width as i32 - 2), (cy + reach).min(picture.height as i32 - 2));
+    if x1 - x0 < 2 * (moat as i32) || y1 - y0 < 2 * (moat as i32) {
         return None;
     }
-    let side = (2 * reach + 1) as usize;
-    let get = |x: i32, y: i32| picture.at((cx + x) as usize, (cy + y) as usize);
+    let (wide, tall) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
+    let get = |x: usize, y: usize| picture.at(x0 as usize + x, y0 as usize + y);
     let (mut lo, mut hi) = (255u8, 0u8);
-    for y in -reach..=reach {
-        for x in -reach..=reach {
+    for y in 0..tall {
+        for x in 0..wide {
             let v = get(x, y);
             lo = lo.min(v);
             hi = hi.max(v);
@@ -622,14 +640,14 @@ fn refine_mark_within(picture: &Luma, at: [f32; 2], height_px: f32, within: f32)
     }
     let thr = (lo as f32 + hi as f32) / 2.0;
     // Light blobs of the window; the one not touching its border, of a disc's size, nearest the prediction.
-    let mut label = vec![0u32; side * side];
+    let mut label = vec![0u32; wide * tall];
     let mut candidates: Vec<(f32, [f32; 2])> = Vec::new();
     let mut next = 0u32;
     let mut stack = Vec::new();
-    for sy in 0..side {
-        for sx in 0..side {
-            let i = sy * side + sx;
-            if label[i] != 0 || (get(sx as i32 - reach, sy as i32 - reach) as f32) <= thr {
+    for sy in 0..tall {
+        for sx in 0..wide {
+            let i = sy * wide + sx;
+            if label[i] != 0 || (get(sx, sy) as f32) <= thr {
                 continue;
             }
             next += 1;
@@ -637,19 +655,19 @@ fn refine_mark_within(picture: &Luma, at: [f32; 2], height_px: f32, within: f32)
             stack.push(i);
             let (mut n, mut wsum, mut xs, mut ys, mut border) = (0usize, 0f32, 0f32, 0f32, false);
             while let Some(j) = stack.pop() {
-                let (x, y) = (j % side, j / side);
-                let v = get(x as i32 - reach, y as i32 - reach) as f32 - thr;
+                let (x, y) = (j % wide, j / wide);
+                let v = get(x, y) as f32 - thr;
                 n += 1;
                 wsum += v;
                 xs += v * x as f32;
                 ys += v * y as f32;
-                if x == 0 || y == 0 || x + 1 == side || y + 1 == side {
+                if x == 0 || y == 0 || x + 1 == wide || y + 1 == tall {
                     border = true;
                 }
                 for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
-                    if nx < side && ny < side {
-                        let k = ny * side + nx;
-                        if label[k] == 0 && (get(nx as i32 - reach, ny as i32 - reach) as f32) > thr {
+                    if nx < wide && ny < tall {
+                        let k = ny * wide + nx;
+                        if label[k] == 0 && (get(nx, ny) as f32) > thr {
                             label[k] = next;
                             stack.push(k);
                         }
@@ -660,7 +678,7 @@ fn refine_mark_within(picture: &Luma, at: [f32; 2], height_px: f32, within: f32)
             if border || wsum <= 0.0 || (n as f32) < expected * 0.3 || (n as f32) > expected * 3.0 {
                 continue;
             }
-            let c = [cx as f32 - reach as f32 + xs / wsum, cy as f32 - reach as f32 + ys / wsum];
+            let c = [x0 as f32 + xs / wsum, y0 as f32 + ys / wsum];
             let d = (c[0] - at[0]).hypot(c[1] - at[1]);
             if d < within {
                 candidates.push((d, c));
@@ -921,9 +939,9 @@ mod tests {
     #[test]
     fn under_our_video_the_corner_marks_alone_keep_following_it() {
         let truth = place(980.0, 540.0, 560.0, 18.0, 7.0);
-        let covered = |hole_over: [bool; 4]| {
+        let covered_at = |truth: &Homography, hole_over: [bool; 4]| {
             let mut pic = world(1920, 1080, 21);
-            draw_card(&mut pic, &truth, Some(42), None);
+            draw_card(&mut pic, truth, Some(42), None);
             // The video: busy, bright and dark, over the card's whole face but for a hole of 0.11 card heights round each corner mark.
             let video = world(1920, 1080, 77);
             let back = Homography::from_points(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|c| truth.apply(c)), &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]).unwrap();
@@ -941,6 +959,7 @@ mod tests {
             }
             pic
         };
+        let covered = |hole_over: [bool; 4]| covered_at(&truth, hole_over);
         let pic = covered([false; 4]);
         assert!(find_near_or_far(&pic, 4, 4).is_empty(), "the tag is under the video");
         // Where it was a moment ago: 40 px off and turned a little.
@@ -953,6 +972,11 @@ mod tests {
         assert!(track(&pic, &place(1400.0, 300.0, 545.0, 14.0, 4.0), 42, 90.0).is_none_or(|f| corner_error(&f, &truth) < 1.5));
         // A corner covered: nothing placed.
         assert!(track(&covered([false, false, true, false]), &prior, 42, 90.0).is_none());
+        // Near the eye's side, its right marks 60 px from it (a reach past the side was refused: in the sandbox the right
+        // corners were never followed, only the peeks placed it).
+        let side = place(1607.0, 540.0, 560.0, 0.0, 0.0);
+        let found = track(&covered_at(&side, [false; 4]), &place(1597.0, 545.0, 560.0, 2.0, 1.0), 42, 90.0).expect("followed by the side");
+        assert!(corner_error(&found, &side) < 1.5, "{:.2} px", corner_error(&found, &side));
     }
 
     #[test]

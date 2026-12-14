@@ -48,7 +48,9 @@ const GAP_LOGGED_EVERY: Duration = Duration::from_millis(500);
 const IN_VIEW_DEG: f32 = 45.0;
 /// The card that says the world shares no picture, last seen this recently: the message shows.
 const NO_WORLD_HOLDS: Duration = Duration::from_secs(3);
-const SORT_ORDER: u32 = 40;
+/// Under Orbiters' menus (10 to 16), floating parts (12) and lasers (30): a screen in the room never covers a menu opened
+/// in front of it (its YouTube button opens one where the screen often is, batch 1216); over the small view (2, 3).
+const SORT_ORDER: u32 = 5;
 
 /// Where it rests on the left hand: above the controller, facing the eyes when the palm is turned up a little.
 fn on_hand(width: f32) -> Matrix34 {

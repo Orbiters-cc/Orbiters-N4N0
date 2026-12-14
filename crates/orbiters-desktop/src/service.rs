@@ -1416,6 +1416,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     settings.diagnostics.enabled = orbiters_core::diagnostics::enabled_at_start(&orbiters_core::paths::logs_dir(), settings.diagnostics.enabled);
     std::fs::create_dir_all(&settings.sessions_dir).or_log("a folder could not be made");
     std::fs::create_dir_all(&settings.raw_captures_dir).or_log("a folder could not be made");
+    // The VR motion recorder readied above writes only if Settings › In the headset says so (off by default).
+    crate::flight::set_wanted(settings.flight_recorder);
     let ctl = Controller::new(settings);
     // What an earlier run of the FPS booster left comes back before anything else starts.
     if crate::children::sandboxed_service().is_none() {

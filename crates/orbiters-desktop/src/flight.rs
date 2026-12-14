@@ -4,6 +4,8 @@
 //! Camera poses are the predictions used by the overlay; the horizon is in pr.
 //! Poses, buttons and decisions only: never a picture of what the headset shows, never text the avatar or VRChat chose (an OSC
 //! address is kept only when it is one of the known camera, tracking, motion or anchor fields).
+//! Off unless the person turns on Settings › In the headset › "Record VR motion" (`Settings::flight_recorder`, owner's decision
+//! 2026-12-14): until then no writer thread runs and nothing is pushed; turned off, pushes stop at once and the open file closes.
 
 use orbiters_openvr::Matrix34;
 use std::io::Write as _;
@@ -123,15 +125,43 @@ static RECORDER: OnceLock<Shared> = OnceLock::new();
 /// Whether a VR session runs (the service records only then; the overlay runs only then).
 static IN_VR: AtomicBool = AtomicBool::new(false);
 
-/// Starts this process's recorder writing into `<logs>/flight` (once; later calls do nothing). `note`: what the start line says (the
-/// version, the headset's rate).
+/// The Settings switch as this process last heard it (off by default, for existing installs too).
+static WANTED: AtomicBool = AtomicBool::new(false);
+/// What [`start`] was told, kept until the switch is on: the writer begins only then.
+static PENDING: OnceLock<(&'static str, String, PathBuf)> = OnceLock::new();
+
+/// Readies this process's recorder for `<logs>/flight` (once; later calls do nothing). It writes only while the Settings switch is on
+/// ([`set_wanted`]). `note`: what the start line says (the version, the headset's rate).
 pub fn start(process: &'static str, note: String) {
     let logs = orbiters_core::paths::logs_dir();
-    // A test switch: `flight-off` in the logs folder keeps the recorder from starting (the sandbox's A/B of its cost).
+    // A test switch: `flight-off` in the logs folder keeps the recorder from starting, whatever Settings say (the sandbox's A/B of
+    // its cost).
     if logs.join(OFF_SWITCH).exists() {
         return;
     }
-    start_in(process, note, logs.join("flight"));
+    let _ = PENDING.set((process, note, logs.join("flight")));
+    if wanted() {
+        begin_pending();
+    }
+}
+
+/// The Settings switch (`Settings::flight_recorder`): on, the recorder [`start`] readied begins; off, nothing more is pushed and the
+/// writer closes its file. Cheap to call every turn.
+pub fn set_wanted(on: bool) {
+    WANTED.store(on, Ordering::Relaxed);
+    if on && RECORDER.get().is_none() {
+        begin_pending();
+    }
+}
+
+fn wanted() -> bool {
+    WANTED.load(Ordering::Relaxed)
+}
+
+fn begin_pending() {
+    if let Some((process, note, dir)) = PENDING.get() {
+        start_in(*process, note.clone(), dir.clone());
+    }
 }
 
 /// The file in the logs folder that keeps the recorder off.
@@ -183,9 +213,9 @@ pub fn start_in(process: &'static str, note: String, dir: PathBuf) {
     push(Rec::Start { process, note });
 }
 
-/// Whether this process records.
+/// Whether this process records (its recorder began and the Settings switch is on).
 pub fn on() -> bool {
-    RECORDER.get().is_some()
+    wanted() && RECORDER.get().is_some()
 }
 
 /// The service says whether SteamVR runs (it records OSC only then).
@@ -199,6 +229,9 @@ pub fn in_vr() -> bool {
 
 /// Hands a record to the writer: never waits.
 pub fn push(rec: Rec) {
+    if !wanted() {
+        return;
+    }
     let Some(shared) = RECORDER.get() else { return };
     let began = Instant::now();
     if let Rec::Turn(turn) = &rec {
@@ -220,6 +253,9 @@ pub fn push(rec: Rec) {
 /// Both producers run on the overlay turn. An old mapping expires when camera
 /// turns stop; other tracked devices are outside the camera recording.
 pub fn tracking(poses: &[orbiters_openvr::Pose], sticks: Option<[[f32; 2]; 2]>) {
+    if !wanted() {
+        return;
+    }
     let Some(shared) = RECORDER.get() else { return };
     let t = now();
     let sampled = shared.camera_at.load(Ordering::Acquire);
@@ -308,7 +344,7 @@ pub fn osc(t: u64, out: bool, address: &str, values: impl Iterator<Item = Option
 }
 
 pub fn parameter(t: u64, name: &str, value: Option<f32>) {
-    if in_vr() && parameter_kept(name) {
+    if on() && in_vr() && parameter_kept(name) {
         record_osc(t, false, "/avatar/parameters/", name, std::iter::once(value));
     }
 }
@@ -362,6 +398,13 @@ fn write_loop(process: &'static str, dir: PathBuf, rx: Receiver<Rec>) {
         };
         if let Some(Rec::Start { note, .. }) = &rec {
             start_note = Some(note.clone());
+        }
+        // Turned off in Settings: what was still queued is dropped and the file closes now, not at the minute's end.
+        let rec = rec.filter(|_| wanted());
+        if !wanted() {
+            if let Some(s) = segment.take() {
+                close(s);
+            }
         }
         let due = segment.as_ref().is_some_and(|s| s.began.elapsed() >= SEGMENT);
         if due {
@@ -765,6 +808,7 @@ mod tests {
     /// known address next to it is written as itself.
     #[test]
     fn a_made_up_osc_address_never_reaches_the_disk() {
+        let _one = recorder_turn(true);
         let dir = shared_test_dir();
         start_in("test", "osc".into(), dir.clone());
         set_in_vr(true);
@@ -896,6 +940,7 @@ mod tests {
     /// one the first test to start it chose.)
     #[test]
     fn camera_events_leave_no_picture() {
+        let _one = recorder_turn(true);
         start_in("test", "events".into(), shared_test_dir());
         for what in ["taken", "let_go", "closed", "reposition", "translate_on", "qr_on"] {
             event(what, Some(0), None, None);
@@ -915,6 +960,59 @@ mod tests {
         }
     }
 
+    /// The process's one recorder, one test at a time, with the Settings switch as the test wants it.
+    fn recorder_turn(on: bool) -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        set_wanted(on);
+        turn
+    }
+
+    /// Every file of the folder with its size.
+    fn sizes(dir: &Path) -> Vec<(String, u64)> {
+        names(dir).into_iter().map(|n| { let len = std::fs::metadata(dir.join(&n)).map_or(0, |m| m.len()); (n, len) }).collect()
+    }
+
+    /// The Settings switch is off by default (new and existing installs: a settings file without it reads off). Off, a VR session's
+    /// tracked OSC, avatar motion, the overlay's turns, tracking and events write nothing; turned off while a file is open, the file
+    /// closes at once and grows no more.
+    #[test]
+    fn nothing_is_written_while_the_switch_is_off() {
+        assert!(!orbiters_core::settings::Settings::default().flight_recorder, "off by default");
+        let old: orbiters_core::settings::Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.flight_recorder, "an existing install's settings read off");
+        let _one = recorder_turn(true);
+        let dir = shared_test_dir();
+        start_in("test", "switch".into(), dir.clone());
+        set_in_vr(true);
+        osc(now(), false, "/usercamera/Zoom", [Some(31.5)].into_iter());
+        let all = || names(&dir).iter().filter_map(|n| std::fs::read_to_string(dir.join(n)).ok()).collect::<String>();
+        let waited = Instant::now();
+        while !all().contains("31.5") && waited.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(all().contains("31.5"), "on, it records");
+        set_wanted(false);
+        assert!(!on(), "off at once");
+        // The writer closes its file within its next turn (half a second).
+        std::thread::sleep(Duration::from_millis(1200));
+        let before = sizes(&dir);
+        let d = Device { pose: turned(0.3, [0.1, 1.0, -0.2]), ..Default::default() };
+        let tracked = [orbiters_openvr::Pose { pose_is_valid: true, device_to_absolute: d.pose, ..Default::default() }; 3];
+        for i in 0..500 {
+            osc(now(), false, "/usercamera/Pose", [Some(i as f32); 6].into_iter());
+            osc(now(), false, "/tracking/vrsystem/head/pose", [Some(1.0); 6].into_iter());
+            osc_sent("/usercamera/Zoom", &[rosc::OscType::Float(77.25)]);
+            parameter(now(), "VelocityX", Some(2.0));
+            push(Rec::Turn(Turn { t: now(), head: Some(d), hands: [Some(d), Some(d)], devices: [Some(1), Some(2)], ..Default::default() }));
+            tracking(&tracked, None);
+            event("taken", Some(0), None, None);
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(sizes(&dir), before, "nothing written or opened while off");
+        assert!(!all().contains("77.25"));
+    }
+
     fn shared_test_dir() -> PathBuf {
         static DIR: OnceLock<PathBuf> = OnceLock::new();
         DIR.get_or_init(|| temp_dir("recorder")).clone()
@@ -924,6 +1022,7 @@ mod tests {
     /// folder). The mean must stay a few microseconds.
     #[test]
     fn a_push_costs_the_loop_microseconds() {
+        let _one = recorder_turn(true);
         let dir = shared_test_dir();
         start_in("test", "cost".into(), dir.clone());
         let d = Device { pose: turned(0.3, [0.1, 1.0, -0.2]), velocity: [1.0, 0.0, 0.0], angular: [0.0, 3.0, 0.0] };

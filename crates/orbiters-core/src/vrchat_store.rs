@@ -60,6 +60,11 @@ pub mod kind {
     pub const TOLD: &str = "events-on-orbiters";
     /// When the list was last live.
     pub const SEEN: &str = "seen";
+    /// Explore groups (b1215/groups, `group_explore`): the groups a friend shows, by the friend's id, with when they were
+    /// read; each group seen there once, by its id; the account's own groups and whether the crawl was asked for (`list`).
+    pub const FRIEND_GROUPS: &str = "friend-groups";
+    pub const SEEN_GROUP: &str = "seen-group";
+    pub const EXPLORE: &str = "explore";
 }
 /// The id of a record there is one of.
 pub const ONLY: &str = "list";

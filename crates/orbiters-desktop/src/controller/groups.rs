@@ -596,14 +596,20 @@ fn read_failure_line(what: &'static str, failure: Failure, took: Duration, refus
     ReadFailed { what, cause: failure_name(failure), ms: took.as_millis(), refused }
 }
 
+/// The reads of a group's card (its name and picture) for a list: Home's memberships, the groups friends are in, the groups of
+/// the time view. A group VRChat no longer has, or will not show this account, is a state there, handled where it is read: the
+/// card stays unnamed, the explored group is kept so it is not asked again.
+const CARD_READS: [&str; 3] = ["group card", "explored group", "friend's groups"]; // i18n: not shown (the log)
+
 /// A read failure that is a state of the session, not a problem: signed out, another account or a change of what shows
-/// (the window asks again with what shows now), or VRChat's rate limit or its servers' own trouble, waited out. A line of
-/// the log, not a report.
-fn expected_read_failure(failure: Failure) -> bool {
+/// (the window asks again with what shows now), or VRChat's rate limit or its servers' own trouble, waited out; and for a
+/// card's read ([`CARD_READS`]), a group VRChat does not have or will not show (production 12-14, issues cycle 3: "the
+/// group read gave VRChat: not found"). A line of the log, not a report.
+fn expected_read_failure(what: &str, failure: Failure) -> bool {
     matches!(
         failure,
         Failure::SignedOut | Failure::AccountChanged | Failure::Offline | Failure::Api(GroupFailure::SignedOut | GroupFailure::RateLimited(_) | GroupFailure::Unavailable)
-    )
+    ) || (CARD_READS.contains(&what) && matches!(failure, Failure::Api(GroupFailure::NotFound | GroupFailure::Forbidden)))
 }
 
 /// Each card asked, or why it could not be read.
@@ -1008,7 +1014,7 @@ impl Controller {
                 // Both named (production 12-13..12-14, 5 accounts: "the … read gave … after 0 ms", a `&str` being `…` in
                 // the log), with what refused it before any request when nothing was asked of VRChat.
                 let line = read_failure_line(what, failure, started.elapsed(), || source.refusal(&user, || self.groups_live(scope)));
-                if expected_read_failure(failure) {
+                if expected_read_failure(what, failure) {
                     orbiters_core::log_info!("VRChat groups: {line}", line = line); // i18n: not shown (the log)
                 } else {
                     orbiters_core::log_warn!("VRChat groups: {line}", line = line); // i18n: not shown (the log)
@@ -1046,7 +1052,7 @@ impl Controller {
         // view; every one is listed (Major 7).
         // Within the list's own wait: what is left unnamed then is read as its card comes into view.
         for card in cards.iter_mut().filter(|c| !c.named).take(HYDRATE_MAX) {
-            match self.groups_read_until(scope, deadline, "group", |c| c.group(&card.id)) { // i18n: not shown (the log)
+            match self.groups_read_until(scope, deadline, "group card", |c| c.group(&card.id)) { // i18n: not shown (the log)
                 Ok(group) => fill_card(card, &group, &me),
                 Err(Failure::TimedOut | Failure::AccountChanged | Failure::SignedOut) => break,
                 Err(_) => {}
@@ -1066,7 +1072,7 @@ impl Controller {
         Ok(ids
             .into_iter()
             .map(|id| {
-                let card = self.groups_read(scope, |c| c.group(&id)).map(|group| {
+                let card = self.groups_read_within(scope, READ_WAIT, "group card", |c| c.group(&id)).map(|group| { // i18n: not shown (the log)
                     let mut card = GroupCard { id: id.clone(), ..Default::default() };
                     card.permissions = group.my_member.as_ref().map(|m| m.permissions.clone()).unwrap_or_default();
                     fill_card(&mut card, &group, &me);

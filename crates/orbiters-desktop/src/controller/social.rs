@@ -370,11 +370,74 @@ fn hold_history<'a>(held: &'a mut Held, account: &str) -> Option<&'a mut orbiter
     held.as_mut().map(|(_, c)| c)
 }
 
-fn keep_places(held: &mut Held, account: &str, visits: &[(String, social::Visit)]) {
-    if let Some(conn) = hold_history(held, account) {
-        if let Err(e) = orbiters_core::history_live::put_places(conn, visits) {
-            orbiters_core::log_warn!("history: friends' places not kept: {e}"); // i18n: not shown (the log)
+/// The most of friends' places kept waiting for an account whose history would not take them (the oldest go first).
+const PLACES_WAITING_MOST: usize = 5000;
+
+/// Friends' places not written yet: a write the history refused (production 12-14, issues cycle 3: "friends' places not
+/// kept", a busy database most likely) keeps its batch, written first at the next pass (the next batch, or the next read of
+/// VRChat's logs a minute later). The failure is said once until a write works again.
+#[derive(Default)]
+struct Places {
+    waiting: std::collections::BTreeMap<String, Vec<(String, social::Visit)>>,
+    failing: bool,
+}
+
+impl Places {
+    /// `visits` seen for `account`, written with those still waiting.
+    fn keep(&mut self, account: &str, visits: Vec<(String, social::Visit)>, put: &mut dyn FnMut(&str, &[(String, social::Visit)]) -> Result<(), PlacesNotKept>) {
+        let list = self.waiting.entry(account.to_string()).or_default();
+        list.extend(visits);
+        let over = list.len().saturating_sub(PLACES_WAITING_MOST);
+        list.drain(..over);
+        self.write(put);
+    }
+
+    /// Writes what waits, each account's in one go; what is refused waits on.
+    fn write(&mut self, put: &mut dyn FnMut(&str, &[(String, social::Visit)]) -> Result<(), PlacesNotKept>) {
+        let mut refused = None;
+        self.waiting.retain(|account, list| match put(account, list) {
+            Ok(()) => false,
+            Err(e) => {
+                refused.get_or_insert(e);
+                true
+            }
+        });
+        match refused {
+            Some(e) if !self.failing => {
+                self.failing = true;
+                let waiting = self.waiting.values().map(Vec::len).sum::<usize>();
+                orbiters_core::log_warn!("history: friends' places not kept: {e}; {waiting} wait for the next pass", e = e, waiting = waiting); // i18n: not shown (the log)
+            }
+            None if self.failing => {
+                self.failing = false;
+                orbiters_core::log_info!("history: friends' places kept again"); // i18n: not shown (the log)
+            }
+            _ => {}
         }
+    }
+
+    fn any(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+}
+
+/// Why the history did not take friends' places, in plain words only (the database's kind and code, [`Plain`]).
+///
+/// [`Plain`]: orbiters_core::app_log::Plain
+#[derive(Debug)]
+struct PlacesNotKept(String);
+
+impl orbiters_core::app_log::Plain for PlacesNotKept {
+    fn plain(&self) -> String {
+        self.0.clone()
+    }
+}
+
+/// [`Places`]' writer on the account's history held open by the mirror's thread.
+fn put_places(held: &mut Held) -> impl FnMut(&str, &[(String, social::Visit)]) -> Result<(), PlacesNotKept> + '_ {
+    move |account: &str, visits: &[(String, social::Visit)]| {
+        let conn = hold_history(held, account).ok_or_else(|| PlacesNotKept("the account's history could not be opened".into()))?; // i18n: not shown (the log)
+        orbiters_core::history_live::put_places(conn, visits).map_err(|e| PlacesNotKept(orbiters_core::app_log::Plain::plain(&e)))
     }
 }
 
@@ -391,6 +454,7 @@ impl HistoryMirror {
             let mut due = Instant::now() + MIRROR_FIRST_AFTER;
             let mut logs_due = Instant::now() + LOGS_FIRST_AFTER;
             let mut held: Held = None;
+            let mut places = Places::default();
             // Avatar changes of logs that named no account yet, kept for a later read.
             let mut waiting: Vec<orbiters_core::history_live::Worn> = Vec::new();
             let stop = std::sync::atomic::AtomicBool::new(false);
@@ -405,7 +469,7 @@ impl HistoryMirror {
                             due = due.min(Instant::now() + MIRROR_FIRST_AFTER);
                         }
                     }
-                    Ok(MirrorAsk::Places(a, visits)) => keep_places(&mut held, &a, &visits),
+                    Ok(MirrorAsk::Places(a, visits)) => places.keep(&a, visits, &mut put_places(&mut held)),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                 }
@@ -419,6 +483,10 @@ impl HistoryMirror {
                 };
                 if Instant::now() >= logs_due {
                     logs_due = Instant::now() + LOGS_EVERY;
+                    // Places a write refused earlier: written now.
+                    if places.any() {
+                        places.write(&mut put_places(&mut held));
+                    }
                     waiting.append(&mut WORN.locked());
                     if let (Some(conn), Some(dir)) = (hold_history(&mut held, &a), orbiters_core::paths::vrchat_log_dir()) {
                         let f = orbiters_core::history_live::follow_logs(conn, &a, &dir, now(), &mut waiting, &stop);
@@ -440,7 +508,7 @@ impl HistoryMirror {
                 while let Ok(ask) = rx.try_recv() {
                     match ask {
                         MirrorAsk::Pass(b, _) => account = Some(b),
-                        MirrorAsk::Places(b, visits) => keep_places(&mut held, &b, &visits),
+                        MirrorAsk::Places(b, visits) => places.keep(&b, visits, &mut put_places(&mut held)),
                     }
                 }
                 due = Instant::now() + MIRROR_EVERY;
@@ -1167,6 +1235,44 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Production 12-14 (issues cycle 3, item 2): "history: friends' places not kept: …", and the batch was gone. A batch the
+    /// history refuses now waits and is written at the next pass, with those seen meanwhile; the refusal is said once, with
+    /// its cause.
+    #[test]
+    fn places_a_write_refused_are_written_at_the_next_pass() {
+        let visit = |n: i64| {
+            let place = orbiters_core::launcher_feed::place("wrld_11111111-1111-1111-1111-111111111111:123~region(eu)", "A world").unwrap();
+            (format!("usr_{n}"), social::Visit { at: n, place, together: false, seen: social::Seen::List })
+        };
+        let mut places = Places::default();
+        let mut refuse = 2;
+        let mut written: Vec<(String, Vec<i64>)> = Vec::new();
+        let mut put = |account: &str, visits: &[(String, social::Visit)]| {
+            if refuse > 0 {
+                refuse -= 1;
+                return Err(PlacesNotKept("SqliteFailure(DatabaseBusy) (code 5)".into()));
+            }
+            written.push((account.to_string(), visits.iter().map(|(_, v)| v.at).collect()));
+            Ok(())
+        };
+        places.keep("usr_me", vec![visit(1), visit(2)], &mut put);
+        assert!(places.any() && places.failing, "the first batch waits");
+        places.keep("usr_me", vec![visit(3)], &mut put);
+        assert!(places.any(), "still refused: both wait");
+        // The next pass (a minute later, the logs' read).
+        places.write(&mut put);
+        assert!(!places.any() && !places.failing);
+        assert_eq!(written, vec![("usr_me".to_string(), vec![1, 2, 3])], "nothing lost, in order, one write");
+        // The cause is said, by its kind and code.
+        use orbiters_core::app_log::{Arg, ByError as _, ByNothing as _, ByPlain as _};
+        assert_eq!((&&&Arg(&PlacesNotKept("SqliteFailure(DatabaseBusy) (code 5)".into()))).shown(), "SqliteFailure(DatabaseBusy) (code 5)");
+        // A history that never takes them keeps the newest few thousand only.
+        let mut never = |_: &str, _: &[(String, social::Visit)]| Err(PlacesNotKept("x".into()));
+        places.keep("usr_me", (0..PLACES_WAITING_MOST as i64 + 10).map(visit).collect(), &mut never);
+        assert_eq!(places.waiting["usr_me"].len(), PLACES_WAITING_MOST);
+        assert_eq!(places.waiting["usr_me"][0].1.at, 10, "the oldest went first");
+    }
 
     #[test]
     fn a_heatmap_after_the_first_pass_reads_the_store_at_once() {

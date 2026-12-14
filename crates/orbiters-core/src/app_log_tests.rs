@@ -280,3 +280,63 @@ fn orbiters_refusal_says_its_status_and_code_and_never_its_message() {
     let e = refused(Some("Mira Vale"));
     assert_eq!(kept!("shared view presence: {e:#}", e = e), "controller::shares:12 shared view presence: HTTP 403");
 }
+
+/// Production 12-14 (issues cycle 3, item 2): "history: friends' places not kept: …". A value written inside the text
+/// (`{e}`) is not one the macros were given, so the line keeps `…` in its place: the cause was lost. (A `macro_rules!` macro
+/// cannot read the names out of its text, so the macros cannot take them by themselves.) Every value of every log line of
+/// the app is given by name or in order, never only inside the text.
+#[test]
+fn every_value_of_a_log_line_is_given_to_the_macro() {
+    use crate::source::{files, tokens, Kind};
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the crates' folder").to_path_buf();
+    let mut lost = Vec::new();
+    let mut lines = 0;
+    for dir in std::fs::read_dir(&crates).expect("the crates' folder").flatten() {
+        let src = dir.path().join("src");
+        if !src.is_dir() {
+            continue;
+        }
+        for file in files(&src) {
+            let text = &file.text;
+            let t = tokens(text);
+            let at = |i: usize| t.get(i).map_or("", |k| &text[k.at.clone()]);
+            for i in 0..t.len() {
+                if !(matches!(at(i), "log_warn" | "log_error" | "log_info") && at(i + 1) == "!" && at(i + 2) == "(") {
+                    continue;
+                }
+                let Some(literal) = t.get(i + 3).filter(|k| k.kind == Kind::Text).map(|k| &text[k.at.clone()]) else { continue };
+                lines += 1;
+                let inside = &literal[literal.find('"').map_or(0, |q| q + 1)..literal.rfind('"').unwrap_or(literal.len())];
+                // The names given: `name = value` at the call's own depth.
+                let (mut named, mut depth, mut j) = (Vec::new(), 1, i + 4);
+                while depth > 0 && j < t.len() {
+                    match at(j) {
+                        "(" | "[" | "{" => depth += 1,
+                        ")" | "]" | "}" => depth -= 1,
+                        "," if depth == 1 && t.get(j + 1).is_some_and(|k| k.kind == Kind::Word) && at(j + 2) == "=" && at(j + 3) != "=" => named.push(at(j + 1)),
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                let plain = inside.replace("{{", "").replace("}}", "");
+                for place in plain.split('{').skip(1) {
+                    let name = place.split(['}', ':']).next().unwrap_or_default().trim();
+                    if !name.is_empty() && !name.chars().all(|c| c.is_ascii_digit()) && !named.contains(&name) {
+                        let line = text[..t[i].at.start].matches('\n').count() + 1;
+                        lost.push(format!("{}:{line}: {{{name}}}", file.path.strip_prefix(&crates).unwrap_or(&file.path).display()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(lines > 1000, "only {lines} log lines read: the reading is broken");
+    assert!(lost.is_empty(), "values written inside a log line's text, logged as `…` (give them as `name = name`):\n{}", lost.join("\n"));
+}
+
+/// The defect the test above finds, in the macros' own words: a value only inside the text is `…`.
+#[test]
+fn a_value_only_inside_the_text_is_lost_and_one_given_is_kept() {
+    let e = std::io::Error::from_raw_os_error(5);
+    assert_eq!(kept!("places not kept: {e}"), "controller::shares:12 places not kept: …");
+    assert_eq!(kept!("places not kept: {e}", e = e), "controller::shares:12 places not kept: PermissionDenied (os 5)");
+}

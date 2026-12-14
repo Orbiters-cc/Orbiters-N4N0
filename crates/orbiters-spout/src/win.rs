@@ -47,8 +47,9 @@ const QUIET_MOST: Duration = Duration::from_secs(1);
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 7680 * 4320;
 
-fn platform(context: &str, e: impl std::fmt::Display) -> SpoutError {
-    SpoutError::Platform(format!("{context}: {e}"))
+/// The graphics or system call `step` failed with `e`: its code kept for the log, its words for the person.
+fn platform(step: &'static str, e: windows::core::Error) -> SpoutError {
+    SpoutError::Platform { step, code: Some(e.code().0), message: format!("{step}: {e}") }
 }
 
 #[link(name = "kernel32")]
@@ -192,7 +193,7 @@ impl SharedMemory {
         // Read before anything else can set it.
         let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         let memory = Self::from_mapping(OwnedHandle(h), FILE_MAP_ALL_ACCESS)
-            .ok_or_else(|| SpoutError::Platform(format!("MapViewOfFile failed for {}", decode_name(raw))))?; // i18n: not shown (a graphics or Windows call named in an error detail)
+            .ok_or_else(|| SpoutError::at("MapViewOfFile returned nothing", format!("MapViewOfFile failed for {}", decode_name(raw))))?; // i18n: not shown (a graphics or Windows call named in an error detail)
         Ok((memory, existed))
     }
 
@@ -362,7 +363,7 @@ fn create_device(adapter: Option<&IDXGIAdapter>, video: bool) -> Result<(ID3D11D
     }
     match (device, context) {
         (Some(device), Some(context)) => Ok((device, context)),
-        _ => Err(SpoutError::Platform("D3D11CreateDevice returned nothing".into())), // i18n: not shown (a graphics call named in an error detail)
+        _ => Err(SpoutError::at("D3D11CreateDevice returned nothing", "D3D11CreateDevice returned nothing")), // i18n: not shown (a graphics call named in an error detail)
     }
 }
 
@@ -521,7 +522,7 @@ impl Connection {
             let hr = unsafe { (Interface::vtable(k).AcquireSync)(Interface::as_raw(k), 0, ACCESS_TIMEOUT_MS) };
             return match hr.0 {
                 0 => Ok(true),
-                0x80 => Err(SpoutError::Platform(orbiters_i18n::tr("the sender's texture was abandoned (its program closed or its GPU reset)").into())),
+                0x80 => Err(SpoutError::at("texture abandoned", orbiters_i18n::tr("the sender's texture was abandoned (its program closed or its GPU reset)"))), // i18n: not shown (a step named in the log)
                 _ if hr.is_err() => Err(platform("AcquireSync", windows::core::Error::from(hr))),
                 _ => Ok(false),
             };
@@ -560,7 +561,7 @@ pub struct Receiver {
     last_look: Option<Instant>,
     convert: Vec<u8>,
     /// Why the last copy or mapping failed: the next receive opens the sender again.
-    broken: Option<String>,
+    broken: Option<SpoutError>,
 }
 
 unsafe impl Send for Receiver {}
@@ -617,13 +618,13 @@ impl Receiver {
     fn texture(&self, desc: &D3D11_TEXTURE2D_DESC, what: &str) -> Result<ID3D11Resource> {
         let mut texture: Option<ID3D11Texture2D> = None;
         unsafe { self.device.CreateTexture2D(desc, None, Some(&mut texture)) }.map_err(|e| platform(&format!("CreateTexture2D ({what})"), e))?;
-        texture.ok_or_else(|| SpoutError::Platform(format!("CreateTexture2D ({what}) returned nothing")))?.cast().map_err(|e| platform("cast", e)) // i18n: not shown (a graphics or Windows call named in an error detail)
+        texture.ok_or_else(|| SpoutError::at("CreateTexture2D returned nothing", format!("CreateTexture2D ({what}) returned nothing")))?.cast().map_err(|e| platform("cast", e)) // i18n: not shown (a graphics or Windows call named in an error detail)
     }
 
     fn open_shared(&self, handle: HANDLE) -> Result<ID3D11Texture2D> {
         let mut shared: Option<ID3D11Texture2D> = None;
         unsafe { self.device.OpenSharedResource(handle, &mut shared) }.map_err(|e| platform("OpenSharedResource", e))?;
-        shared.ok_or_else(|| SpoutError::Platform("OpenSharedResource returned nothing".into())) // i18n: not shown (a graphics or Windows call named in an error detail)
+        shared.ok_or_else(|| SpoutError::at("OpenSharedResource returned nothing", "OpenSharedResource returned nothing")) // i18n: not shown (a graphics or Windows call named in an error detail)
     }
 
     /// Legacy share handles open only on the adapter that made them: with VRChat on a laptop's discrete GPU and this
@@ -674,7 +675,7 @@ impl Receiver {
         }
         let (w, h) = (desc.Width, desc.Height);
         if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PIXELS {
-            return Err(SpoutError::Platform(orbiters_i18n::tr!("the sender's picture is {width}×{height}: Orbiters reads pictures up to 8K (7680×4320)", width = w, height = h)));
+            return Err(SpoutError::at("picture over 8K", orbiters_i18n::tr!("the sender's picture is {width}×{height}: Orbiters reads pictures up to 8K (7680×4320)", width = w, height = h))); // i18n: not shown (a step named in the log)
         }
         let keyed = if desc.MiscFlags & (D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0 as u32) != 0 { shared.cast::<IDXGIKeyedMutex>().ok() } else { None };
         // Mip levels and array slices are left out (the copies take the first subresource); samples are resolved.
@@ -745,11 +746,11 @@ impl Receiver {
     fn ensure_connected(&mut self) -> Result<()> {
         if let Some(why) = self.broken.take() {
             // The last copy or mapping failed (a GPU reset, a texture gone): everything is opened again.
-            let Some(name) = self.conn.as_ref().map(|c| c.info.name.clone()) else { return Err(SpoutError::Platform(why)) };
+            let Some(name) = self.conn.as_ref().map(|c| c.info.name.clone()) else { return Err(why) };
             eprintln!("spout: {why}; opening \"{name}\" again");
             return self.connect(&name).map(|_| ());
         }
-        let Some(conn) = self.conn.as_mut() else { return Err(SpoutError::Platform(orbiters_i18n::tr("not connected").into())) };
+        let Some(conn) = self.conn.as_mut() else { return Err(SpoutError::at("not connected", orbiters_i18n::tr("not connected"))) }; // i18n: not shown (a step named in the log)
         if conn.present_checked.elapsed() >= PRESENCE_EVERY {
             conn.present_checked = Instant::now();
             // Let go first: held, the block would outlive its sender.
@@ -780,7 +781,7 @@ impl Receiver {
                 Ok(()) => return Ok(mapped),
                 Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
                     if start.elapsed() >= COPY_LIMIT {
-                        return Err(SpoutError::Platform(orbiters_i18n::tr("the GPU did not finish copying the frame").into()));
+                        return Err(SpoutError::at("copy not finished in time", orbiters_i18n::tr("the GPU did not finish copying the frame"))); // i18n: not shown (a step named in the log)
                     }
                     std::thread::sleep(Duration::from_micros(250));
                 }
@@ -917,7 +918,7 @@ impl Receiver {
         let found = match self.wait_for_frame(deadline) {
             Ok(found) => found,
             Err(e) => {
-                self.broken = Some(e.to_string());
+                self.broken = Some(e.clone());
                 return Err(e);
             }
         };
@@ -927,7 +928,7 @@ impl Receiver {
             Ok(true) => {}
             Ok(false) => return Ok(None),
             Err(e) => {
-                self.broken = Some(e.to_string());
+                self.broken = Some(e.clone());
                 return Err(e);
             }
         }
@@ -1144,7 +1145,7 @@ impl FrameReader<'_> {
     /// are this frame's: the others may still hold an older one.
     pub fn rows(&mut self, ranges: &[(u32, u32)]) -> Result<Frame<'_>> {
         let rx = &mut *self.receiver;
-        let Some(conn) = rx.conn.as_ref() else { return Err(SpoutError::Platform(orbiters_i18n::tr("not connected").into())) };
+        let Some(conn) = rx.conn.as_ref() else { return Err(SpoutError::at("not connected", orbiters_i18n::tr("not connected"))) }; // i18n: not shown (a step named in the log)
         let (w, h, format, bpp) = (conn.info.width, conn.info.height, conn.info.format, conn.bytes_per_pixel);
         let wanted: Vec<(u32, u32)> = ranges.iter().map(|&(a, b)| (a.min(h), b.min(h))).filter(|(a, b)| a < b).collect();
         let missing: Vec<(u32, u32)> = wanted.iter().flat_map(|&r| missing_rows(r, &self.fresh)).collect();
@@ -1167,7 +1168,7 @@ impl FrameReader<'_> {
             match rx.map(&conn.staging) {
                 Ok(m) => self.mapped = Some(m),
                 Err(e) => {
-                    rx.broken = Some(e.to_string());
+                    rx.broken = Some(e.clone());
                     return Err(e);
                 }
             }
@@ -1177,7 +1178,7 @@ impl FrameReader<'_> {
         // `height` rows `stride` apart, the last one only as long as the picture is wide.
         let len = stride * (h as usize - 1) + w as usize * bpp;
         if stride < w as usize * bpp || (m.DepthPitch != 0 && (m.DepthPitch as usize) < len) {
-            return Err(SpoutError::Platform(orbiters_i18n::tr("the mapped frame is smaller than the picture").into()));
+            return Err(SpoutError::at("mapped frame too small", orbiters_i18n::tr("the mapped frame is smaller than the picture"))); // i18n: not shown (a step named in the log)
         }
         // SAFETY: the staging texture stays mapped until this reader unmaps it, and `len` bytes lie within it.
         let raw = unsafe { std::slice::from_raw_parts(m.pData as *const u8, len) };
@@ -1266,7 +1267,7 @@ impl Sender {
         if existed && registered(&raw) {
             // Another program sends under this name: taking its info block over would redirect its receivers. (A
             // block that outlived its sender, held by a receiver, is taken over: that is how a sender restarts.)
-            return Err(SpoutError::Platform(orbiters_i18n::tr!("a Spout sender named \"{name}\" already exists", name = name)));
+            return Err(SpoutError::at("sender name taken", orbiters_i18n::tr!("a Spout sender named \"{name}\" already exists", name = name))); // i18n: not shown (a step named in the log)
         }
         {
             let mut b = [0u8; INFO_SIZE];
@@ -1331,7 +1332,7 @@ impl Sender {
     pub fn send_rgba(&mut self, rgba: &[u8]) -> Result<()> {
         let n = self.width as usize * self.height as usize * 4;
         if rgba.len() < n {
-            return Err(SpoutError::Platform(orbiters_i18n::tr("frame smaller than the sender").into()));
+            return Err(SpoutError::at("frame smaller than the sender", orbiters_i18n::tr("frame smaller than the sender"))); // i18n: not shown (a step named in the log)
         }
         self.bgra.resize(n, 0);
         for (dst, src) in self.bgra.as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {

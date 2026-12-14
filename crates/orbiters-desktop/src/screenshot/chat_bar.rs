@@ -156,10 +156,10 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale:
     let english = tag.is_empty();
 
     // The bar at rest, on three pages (one with a world's name beside the app's), and at narrower widths.
-    let pages: &[(Page, &str)] = if english { &[(Page::Home, "home"), (Page::Worlds, "worlds"), (Page::Settings, "settings")] } else { &[(Page::Home, "home")] };
+    let pages: &[(Page, &str)] = if english { &[(Page::Home, "home"), (Page::History, "history"), (Page::Settings, "settings")] } else { &[(Page::Home, "home")] };
     for (page, name) in pages {
         let mut snap = base.clone();
-        if *page == Page::Worlds {
+        if *page == Page::History {
             snap.vrchat.world.world_name = Some("Lantern Garden".into());
         }
         let mut s = Shot::new(gpu, snap, *page, wide, scale);

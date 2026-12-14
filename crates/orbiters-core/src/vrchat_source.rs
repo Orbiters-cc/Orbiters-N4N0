@@ -31,6 +31,24 @@ impl Source {
         if !current() { return Err(Error::Disabled); }
         result
     }
+    /// Which of [`Self::personal_until`]'s checks refuses a read of `user` now, without waiting for the client: the
+    /// source's words for the log (never an id), "" when none does. Asked after a read refused within milliseconds, so
+    /// that the report says why (production 12-13..12-14: "VRChat groups: the … read gave … after 0 ms").
+    pub fn refusal(&self, user: &str, current: impl Fn() -> bool) -> &'static str {
+        let Some(direct) = self.direct.as_ref() else { return "no VRChat session granted to this Orbiters account" }; // i18n: not shown (the log)
+        let Some(operation) = self.operation else { return "no operation" }; // i18n: not shown (the log)
+        let Some(client) = direct.try_locked() else { return "the client is busy" }; // i18n: not shown (the log)
+        if let Some(why) = client.refused_now(operation) {
+            return why;
+        }
+        if client.signed_in_user_id() != Some(user) {
+            return "another VRChat account is signed in"; // i18n: not shown (the log)
+        }
+        if !current() {
+            return "what the window asked for is no longer what shows"; // i18n: not shown (the log)
+        }
+        "nothing refuses it" // i18n: not shown (the log)
+    }
     pub fn direct_available(&self) -> bool {
         self.direct.as_ref().is_some_and(|c| c.locked().signed_in())
     }

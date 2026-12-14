@@ -79,6 +79,7 @@ mod b1214_studio;
 mod b1214_updates;
 mod mac_video;
 mod b1215_optim;
+mod b1215_issues;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -1119,7 +1120,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 let mut s = home.clone();
                 s.settings.development = true;
                 s.update.enabled = true;
-                s.update.state = crate::state::UpdateState::Ready { version: "0.3.2-dev.2".into(), notes: "Development build 0.3.2-dev.2".into(), older: false };
+                s.update.state = crate::state::UpdateState::Ready { version: "0.3.2-dev.2".into(), notes: "Development build 0.3.2-dev.2".into(), older: false, blocked: false };
                 s
             },
             frames: 90,
@@ -3382,6 +3383,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1215_optim::append(&mut scenarios);
     // Batch 1215: Explore groups, from Home's Groups title, on a large made-up graph.
     b1215_groups::append(&mut scenarios);
+    // Batch 1215, issues cycle 2: Settings' Updates row when Windows blocked the update's setup, and as usual.
+    b1215_issues::append(&mut scenarios);
     // Batch 1215: an event's live instances, Join now, Create event's rounded preview corner.
     b1215_events::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
@@ -3767,7 +3770,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if sc.name.starts_with("settings-uninstall") && f == 10 {
             app.open_settings("app.uninstall", t);
         }
-        if sc.name.starts_with("b1214-updates-") && f == 10 {
+        if (sc.name.starts_with("b1214-updates-") || sc.name.starts_with("b1215-update-")) && f == 10 {
             app.open_settings("app.updates", t);
         }
         if sc.name.starts_with("settings-every-nightly") && f == 10 {

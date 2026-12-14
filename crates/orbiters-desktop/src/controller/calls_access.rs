@@ -160,14 +160,26 @@ fn write_file(path: &PathBuf, all: &BTreeMap<String, Known>) -> anyhow::Result<(
     Ok(())
 }
 
+/// The looks at calls' access, failing for a while ([`super::streak::Quiet::warns`]).
+static CALLS_ACCESS: super::streak::Quiet = super::streak::Quiet::new("calls access"); // i18n: not shown (the log)
+
 /// What a look at `/features/mine` decides: yes, no (the credential refused too), or nothing (`None`: out of reach, or
 /// the server could not read its rules, 503): calls then keep what they had.
 fn refresh_outcome(answer: anyhow::Result<bool>) -> Option<bool> {
     match answer {
-        Ok(allowed) => Some(allowed),
+        Ok(allowed) => {
+            CALLS_ACCESS.answered();
+            Some(allowed)
+        }
         Err(e) if e.downcast_ref::<ApiError>().is_some_and(|a| matches!(a.status, 401 | 403 | 404 | 425)) => Some(false),
         Err(e) => {
-            log_warn!("calls access: {e:#}", e = e);
+            // Offline, a timeout, Orbiters restarting (production 12-13: "calls access: HTTP 503", "os 11001"): a warning
+            // once that lasted, or for anything else.
+            if CALLS_ACCESS.warns(&e) {
+                log_warn!("calls access: {e:#}", e = e);
+            } else {
+                log_info!("calls access: {e:#}", e = e);
+            }
             None
         }
     }

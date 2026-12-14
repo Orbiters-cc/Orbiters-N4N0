@@ -14,7 +14,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let eye = if args.iter().any(|a| a == "--right") { Eye::Right } else { Eye::Left };
     let client = super::connect_steamvr()?.context("SteamVR is not running")?; // i18n: not shown (a developer's command line, printed on a terminal in English like its usage line)
     let reader = EyeReader::new(client.dxgi_adapter_index()).map_err(anyhow::Error::msg)?;
-    let compositor = client.compositor().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let compositor = client.compositor().map_err(super::steamvr_refused)?;
     let start = Instant::now();
     let picture = reader.read(&compositor, eye).map_err(anyhow::Error::msg)?;
     println!("{:?} eye: {} × {} read in {} ms", eye, picture.width, picture.height, start.elapsed().as_millis());

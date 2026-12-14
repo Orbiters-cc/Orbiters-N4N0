@@ -4397,6 +4397,8 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         ..Default::default()
     };
 
+    // Batch 1216: what the last switch's carry came to, when a shot shows it (`None`: the add-on line).
+    let carry: std::cell::RefCell<Option<orbiters_n4n0_core::locomotion::CarryReport>> = Default::default();
     let render_states = |file: &str,
                          rows: Vec<StateRow>,
                          ready: bool,
@@ -4417,7 +4419,13 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         facts.keep_pose = keep_pose;
         // The line exactly as the app makes it: a system id, or "" for an avatar with no add-on N4N0 knows.
         let view = loco.filter(|id| !id.is_empty()).map(|id| crate::state::LocomotionView { system_id: id.into(), ..Default::default() });
-        facts.states_locomotion = loco.map(|_| crate::states_view::locomotion_line(view.as_ref(), true));
+        let states = crate::state::StatesView {
+            avatar_id: Some("avtr_shot".into()),
+            locomotion: view.clone(),
+            pose_carry: carry.borrow().clone(),
+            ..Default::default()
+        };
+        facts.states_locomotion = loco.map(|_| crate::states_view::states_line(&states));
         panels::set_style(&facts.orbit);
 
         let (w, h) = (hd.x as u32, hd.y as u32);
@@ -4465,6 +4473,20 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         MenuLook::Modern,
     )?;
     render_states("avatar-state-overlay-saved-retro.png", sample_rows(), true, Some("gogoloco_1_8_6"), true, MenuLook::Retro)?;
+    // Batch 1216: the line under the switch says what the last switch's carry came to: kept, or why not (en, and the
+    // longest languages).
+    use orbiters_n4n0_core::locomotion::CarryReport;
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ja, "ja")] {
+        orbiters_i18n::set_language(lang);
+        *carry.borrow_mut() = Some(CarryReport::Kept { system_id: "gogoloco_1_8_3".into() });
+        render_states(&format!("avatar-state-overlay-kept-{tag}.png"), vec![], true, Some("gogoloco_1_8_3"), true, MenuLook::Modern)?;
+        *carry.borrow_mut() = Some(CarryReport::UnknownPose);
+        render_states(&format!("avatar-state-overlay-unknown-{tag}.png"), sample_rows(), true, Some("gogoloco_1_8_3"), true, MenuLook::Modern)?;
+        *carry.borrow_mut() = Some(CarryReport::NoAddon);
+        render_states(&format!("avatar-state-overlay-no-addon-{tag}.png"), vec![], true, Some(""), true, MenuLook::Modern)?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    *carry.borrow_mut() = None;
     panels::set_style(&base_idle.orbit);
     Ok(())
 }
@@ -5180,6 +5202,70 @@ pub(super) fn b1216_vr_shots(out: &Path) -> anyhow::Result<()> {
         let path = dir.join("b1216-desk-qm-corner.png");
         save_png(&path, &over_ground(&image, hd.x as u32, hd.y as u32))?;
         println!("{}", path.display());
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
+/// `--only b1216-player` (batch 1216): the hand player's screen in a headset as its own pictures: the bar with N4N0's YouTube
+/// button at rest and pointed, the world's video mode, the bar when the world shares no picture, and the message the screen
+/// shows then (the world played something, or nothing), over the screen, in the five languages.
+pub(super) fn b1216_player_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::vr::hand_controls::{self as hc, ControlAt, Shows};
+    let [sw, sh] = hc::MESSAGE_PX;
+    let [bw, bh] = hc::PX;
+    let mine = Shows { position_s: 74.0, duration_s: 212.0, playing: true, mine: true, volume: 0.6, can_smaller: true, can_larger: true, ..Default::default() };
+    let world = Shows { mine: false, volume: 0.6, can_smaller: true, can_larger: true, ..Default::default() };
+    let langs = [
+        (orbiters_i18n::Language::En, "en"),
+        (orbiters_i18n::Language::Fr, "fr"),
+        (orbiters_i18n::Language::Es, "es"),
+        (orbiters_i18n::Language::PtBr, "pt-BR"),
+        (orbiters_i18n::Language::Ja, "ja"),
+    ];
+    for (lang, tag) in langs {
+        orbiters_i18n::set_language(lang);
+        let states: [(&str, Shows, Option<bool>); 5] = [
+            ("mine", mine.clone(), None),
+            ("mine-youtube-pointed", Shows { pointed: Some(ControlAt::YouTube), ..mine.clone() }, None),
+            ("world", world.clone(), None),
+            ("world-no-picture-played", Shows { no_world_picture: true, ..world.clone() }, Some(true)),
+            ("world-no-picture-none", Shows { no_world_picture: true, pointed: Some(ControlAt::YouTube), ..world.clone() }, Some(false)),
+        ];
+        for (name, shows, message) in states {
+            // The screen: a dusk stand-in for a video, or the message.
+            let mut screen: Vec<u8> = match message {
+                Some(played) => {
+                    let mut canvas = Canvas::new(sw, sh);
+                    for _ in 0..2 {
+                        canvas.paint(0.0, |p| hc::paint_no_world_picture(p, played));
+                    }
+                    canvas.pixels().to_vec()
+                }
+                None => {
+                    let img = stand_in(3);
+                    scaled_premultiplied(img.as_raw(), [img.size[0] as u32, img.size[1] as u32], [sw, sh])
+                }
+            };
+            let mut bar = Canvas::new(bw, bh);
+            for _ in 0..2 {
+                bar.paint(0.0, |p| hc::paint(p, &shows));
+            }
+            // The bar over the bottom of the screen, as SteamVR draws it (premultiplied over).
+            let scaled = scaled_premultiplied(bar.pixels(), [bw, bh], [sw, sw * bh / bw]);
+            let top = sh - sw * bh / bw;
+            for (i, px) in scaled.chunks_exact(4).enumerate() {
+                let at = ((top as usize + i / sw as usize) * sw as usize + i % sw as usize) * 4;
+                let a = px[3] as u32;
+                for k in 0..3 {
+                    screen[at + k] = (px[k] as u32 + screen[at + k] as u32 * (255 - a) / 255).min(255) as u8;
+                }
+                screen[at + 3] = 255;
+            }
+            let path = out.join(format!("b1216-player-{name}-{tag}.png"));
+            save_png(&path, &ColorImage::from_rgba_premultiplied([sw as usize, sh as usize], &screen))?;
+            println!("{}", path.display());
+        }
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())

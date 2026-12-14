@@ -1,0 +1,7 @@
+{
+  "Pose kept ({addon})": "Pose mantenida ({addon})",
+  "Pose not kept: this avatar has no sitting or lying add-on N4N0 knows": "Pose no mantenida: este avatar no tiene ningún complemento para sentarse o tumbarse que N4N0 conozca",
+  "Pose not kept: {addon} on this avatar has no pose like it": "Pose no mantenida: {addon} en este avatar no tiene ninguna pose parecida",
+  "Pose not kept: chosen before N4N0 was watching. Choose it again to keep it next time": "Pose no mantenida: elegida antes de que N4N0 estuviera atento. Elígela de nuevo para mantenerla la próxima vez",
+  "Pose not kept: the new avatar did not answer in time": "Pose no mantenida: el nuevo avatar no respondió a tiempo"
+}

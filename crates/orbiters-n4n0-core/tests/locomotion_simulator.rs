@@ -10,9 +10,9 @@
 
 use orbiters_core::osc::OscValue;
 use orbiters_n4n0_core::locomotion::{
-    AvatarParamSchema, AvatarSchema, CarryAction, Catalog, DriverOutcome, ExactOrigin, Facing,
+    AvatarParamSchema, AvatarSchema, CarryAction, CarryReport, Catalog, DriverOutcome, ExactOrigin, Facing,
     NeutralPose, ParamType, PoseCarryMachine, PoseDef, PoseKind, PosePlayback, PosePlan,
-    PoseSelector, PostureSlot, SystemDef,
+    PoseSelector, PostureSlot, SystemDef, TraceEvent,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -412,6 +412,15 @@ impl AnimatorSim {
             self.pending_echoes.push((ext_param.to_string(), echoed));
         }
         changed
+    }
+
+    /// Lists an animator parameter among the avatar's OSC parameters (as VRCFury or an older GoGo Loco install lists
+    /// `Go/Pose`: 173 of 184 GoGo Loco OSC config files on this computer do), so its changes are sent.
+    fn expose(&mut self, anim: &str, param_type: ParamType) {
+        self.expr_params.insert(anim.to_string());
+        self.expr_param_types.insert(anim.to_string(), param_type);
+        self.osc_to_anim.insert(anim.to_string(), anim.to_string());
+        self.anim_to_osc.insert(anim.to_string(), anim.to_string());
     }
 
     fn set_builtin(&mut self, name: &str, val: Val) {
@@ -1692,7 +1701,7 @@ fn nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms: u64, in_vr: bool) -> (u6
         now += Duration::from_millis(frame_ms);
         let mut echoes = sim_b.drain_echoes();
         // In a headset the head moves all the time: VRChat sends `Upright` (a built-in) every frame from the switch on,
-        // so the carry starts from the config file and these, before the app's OSCQuery read.
+        // which alone start nothing (the avatar's own GoGo values or the app's OSCQuery read do).
         if in_vr {
             let wobble = 0.97 + 0.01 * ((now.saturating_duration_since(switched_at).as_millis() / frame_ms as u128) % 3) as f32;
             echoes.push(("Upright".to_string(), OscValue::Float(wobble)));
@@ -1746,13 +1755,119 @@ fn nominal_gogo_to_gogo_carry_works_first_time_at_60_and_30_fps_with_only_what_v
     assert!(ms60 <= 4000 && ms30 <= 4000, "too slow: {ms60} / {ms30} ms");
 }
 
-/// The same in a headset, where VRChat's built-ins flow from the first frame: the carry starts before OSCQuery is read,
-/// knowing only what VRChat sent. Values it carries that the new avatar already has (`Go/Stationary = false`) are never
-/// echoed, and must not make the carry fail.
+/// The same in a headset, where VRChat's built-ins flow from the first frame. They are no sign of the add-on (batch 1216
+/// H3: VRChat's config file may be an older upload's), so the carry starts once the avatar shows it: its own GoGo values
+/// or the OSCQuery read. Values it carries that the new avatar already has (`Go/Stationary = false`) are never echoed,
+/// and must not make the carry fail.
 #[test]
 fn nominal_gogo_to_gogo_carry_works_first_time_in_vr_before_oscquery() {
     let (ms90, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(11, true);
     let (ms30, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(33, true);
     println!("VR: carry finished {ms90} ms (90 fps) / {ms30} ms (30 fps) after /avatar/change");
     assert!(ms90 <= 3000 && ms30 <= 3000, "too slow: {ms90} / {ms30} ms");
+}
+
+/// Batch 1216 review, High 1 and 2, end to end on GoGo Loco 1.8.6's own controllers in a headset: the wearer sits (246)
+/// through the menu's button at human pace and keeps moving (`VelocityMagnitude` 0.4..1.3, `Go/Stationary` off) from
+/// before the switch to well after it, every frame. The next GoGo Loco avatar gets a real press and release, holds the pose
+/// in its animator, says `Go/Pose` on (which the carry waits for), and the wearer is told once: kept.
+#[test]
+fn a_moving_headset_wearer_keeps_the_pose_through_a_real_press_and_release() {
+    let root = fixture();
+    let frame_ms = 11u64;
+    let speed = |i: u64| OscValue::Float(0.4 + (i % 7) as f32 * 0.15);
+    let mut sim_a = gogo_sim_for(&root, "gogoloco_1_8_6", true, BTreeMap::new());
+    sim_a.expose("Go/Pose", ParamType::Bool);
+    let mut machine = PoseCarryMachine::default();
+    let mut now = Instant::now();
+    let schema_a = sim_a.osc_schema();
+    let _ = machine.on_avatar_parameters(Some("avtr_a"), &schema_a.writable_names(), &sim_a.osc_values(), now);
+    let _ = machine.confirm_avatar("avtr_a", now);
+    assert_eq!(machine.current_system().map(|s| s.id.as_str()), Some("gogoloco_1_8_6"));
+    let mut frame = 0u64;
+    for (value, hold_ms) in [(246, 300u64), (0, 1500)] {
+        sim_a.receive_osc("VRCEmote", &OscValue::Int(value));
+        let mut left = hold_ms;
+        while left > 0 {
+            sim_a.step(frame_ms as f32 / 1000.0);
+            now += Duration::from_millis(frame_ms);
+            left = left.saturating_sub(frame_ms);
+            frame += 1;
+            for (p, v) in sim_a.drain_echoes() {
+                let _ = machine.on_incoming_parameter(&p, &v, now);
+            }
+            let _ = machine.on_incoming_parameter("VelocityMagnitude", &speed(frame), now);
+        }
+    }
+    assert!(active_gogo_pose_state(&sim_a), "the source avatar sits");
+    assert_eq!(machine.last_pose_emote(), Some(246), "moving never ended it");
+
+    now += Duration::from_millis(frame_ms);
+    let switched_at = now;
+    machine.on_avatar_switch("avtr_b", true, now);
+    let mut sim_b = AnimatorSim::load(&root, fixture_id_for("gogoloco_1_8_6"), true, 1.5);
+    sim_b.expose("Go/Pose", ParamType::Bool);
+    let mut playback = PosePlayback::default();
+    let mut traces: Vec<TraceEvent> = machine.drain_traces();
+    let mut plan_flag = None;
+    let mut started = false;
+    let mut outcome = None;
+    let mut read = false;
+    let mut start = |plan: PosePlan, playback: &mut PosePlayback, machine: &PoseCarryMachine, now: Instant| {
+        plan_flag = Some(plan.pose_flag.clone());
+        playback.start_with_values(&plan, machine.live_values(), now);
+    };
+    while now < switched_at + Duration::from_secs(8) {
+        sim_b.step(frame_ms as f32 / 1000.0);
+        now += Duration::from_millis(frame_ms);
+        frame += 1;
+        let mut heard = sim_b.drain_echoes();
+        heard.push(("VelocityMagnitude".to_string(), speed(frame)));
+        heard.push(("Upright".to_string(), OscValue::Float(0.98)));
+        for (p, v) in heard {
+            playback.observe_at(&p, &v, now);
+            if let CarryAction::Apply(plan) = machine.on_incoming_parameter(&p, &v, now) {
+                start(plan, &mut playback, &machine, now);
+                started = true;
+            }
+        }
+        if !read && now >= switched_at + Duration::from_millis(1500) {
+            read = true;
+            let schema = sim_b.osc_schema();
+            let a = machine.on_avatar_parameters(Some("avtr_b"), &schema.writable_names(), &sim_b.osc_values(), now);
+            let b = machine.confirm_avatar("avtr_b", now);
+            for action in [a, b] {
+                if let CarryAction::Apply(plan) = action {
+                    start(plan, &mut playback, &machine, now);
+                    started = true;
+                }
+            }
+        }
+        if let CarryAction::Apply(plan) = machine.tick(now) {
+            start(plan, &mut playback, &machine, now);
+            started = true;
+        }
+        let tick = playback.step_with_events(now);
+        traces.extend(tick.traces);
+        traces.extend(machine.drain_traces());
+        for m in tick.messages {
+            sim_b.receive_osc(&m.param, &m.value);
+        }
+        if started && !playback.is_active() {
+            machine.playback_ended();
+        }
+        if let Some(o) = tick.outcome {
+            outcome = Some(o);
+            break;
+        }
+    }
+    assert!(matches!(outcome, Some(DriverOutcome::Verified { .. })), "outcome {outcome:?}: {traces:?}");
+    assert_eq!(plan_flag, Some(Some("Go/Pose".to_string())), "the carry waited for the avatar's own word");
+    assert!(traces.iter().any(|t| t.step.as_deref() == Some("emote_press_246")), "a real press");
+    assert!(traces.iter().any(|t| t.step.as_deref() == Some("emote_release_246")), "and its release");
+    sim_b.advance_ms(600);
+    assert!(active_gogo_pose_state(&sim_b), "the new avatar holds the pose: {}", sim_b.layer_state_name("Poses"));
+    assert_eq!(sim_b.param_i32("VRCEmote"), 0, "no button left held");
+    let reports: Vec<CarryReport> = traces.iter().filter_map(CarryReport::from_trace).collect();
+    assert_eq!(reports, vec![CarryReport::Kept { system_id: "gogoloco_1_8_6".into() }], "told once: {traces:?}");
 }

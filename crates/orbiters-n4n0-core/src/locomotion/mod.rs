@@ -190,9 +190,29 @@ pub struct PosePlan {
     pub entry_radial: Option<f32>,
     /// Whether the target pose keeps locomotion stationary (ignores small velocity blips).
     pub stationary_target: bool,
+    /// GoGo Loco's own `Go/Pose` on the target, where it says it: a pose press counts as taken only once it says `true`
+    /// after the press, and still says so once the button is let go (batch 1216: the button's echo alone is no pose).
+    pub pose_flag: Option<String>,
 }
 
 impl PosePlan {
+    /// Makes the pose press wait for GoGo Loco's `Go/Pose` (`flag`, as the target names it): the press step is done by
+    /// the button's echo or the flag rising, and the carry is verified only with the flag on at the end.
+    pub fn require_pose_flag(&mut self, flag: String) {
+        let mut pressed = false;
+        for step in self.steps.iter_mut().filter(|s| s.label.starts_with("emote_press_")) {
+            pressed = true;
+            step.expect = Some(match step.expect.take() {
+                Some(echo) => ReadbackCond::AnyOf(vec![echo, ReadbackCond::eq_bool(flag.clone(), true)]),
+                None => ReadbackCond::eq_bool(flag.clone(), true),
+            });
+        }
+        if pressed {
+            self.verify.push(ReadbackCond::eq_bool(flag.clone(), true));
+            self.pose_flag = Some(flag);
+        }
+    }
+
     /// Adds an extra non-catalog parameter write (e.g. a user-configured carry parameter like `Go/Horizon`)
     /// to both Step 0 and the flat timeline.
     pub fn push_extra_param(&mut self, param: String, value: OscValue) {
@@ -1340,10 +1360,14 @@ impl Catalog {
                         verify.push(ReadbackCond::eq_bool(p, true));
                     }
                 }
-                if pose.no_locomotion {
-                    if let Some(p) = resolve_writable("Go/Locomotion") {
-                        persistent.push((p, OscValue::Bool(true)));
-                    }
+                // Saved by VRChat for the avatar: with a pose press, written only once the pose took (batch 1216 M6).
+                let loco_write = pose
+                    .no_locomotion
+                    .then(|| resolve_writable("Go/Locomotion"))
+                    .flatten()
+                    .map(|p| (p, OscValue::Bool(true)));
+                if !matches!(chosen.selector, PoseSelector::Emote { .. }) {
+                    persistent.extend(loco_write.clone());
                 }
                 let mut emote_pulsed = false;
                 let mut base_raw = target.height.as_ref().map(|h| h.neutral_raw).unwrap_or(0.25);
@@ -1441,6 +1465,20 @@ impl Catalog {
                         } else {
                             limitations.push(Limitation::NoFloatOnTarget);
                         }
+                    }
+                }
+
+                if matches!(chosen.selector, PoseSelector::Emote { .. }) {
+                    if let Some(write) = loco_write {
+                        steps.push(CarryStep {
+                            label: "saved_prefs".into(),
+                            sends: vec![write],
+                            holds_button: None,
+                            min_hold_ms: 40,
+                            expect: None,
+                            expect_timeout_ms: 0,
+                            max_retries: 0,
+                        });
                     }
                 }
 
@@ -1659,6 +1697,7 @@ impl Catalog {
             entry_float,
             entry_radial,
             stationary_target,
+            pose_flag: None,
         })
     }
 
@@ -1684,6 +1723,9 @@ impl Catalog {
                 let emote_actual = resolve_writable("VRCEmote");
                 emote_param_out = emote_actual.clone();
                 let mut persistent = Vec::new();
+                // What VRChat saves for the avatar (`Go/Locomotion`) is written only once the pose took: a carry that
+                // fails or that the wearer takes over leaves the avatar's own saved setting as it was (batch 1216 M6).
+                let mut saved_writes = Vec::new();
 
                 // Carry unsaved active controls (Go/Stationary) and explicit non-default Go/Locomotion.
                 // Do NOT clobber target avatar's saved idle preferences when carrying an emote pose or flying!
@@ -1714,7 +1756,11 @@ impl Catalog {
                             if p.role == ParamRole::Stationary {
                                 verify.push(ReadbackCond::eq_bool(actual.clone(), val.truthy()));
                             }
-                            persistent.push((actual, val.clone()));
+                            if p.saved && !carrying_idle {
+                                saved_writes.push((actual, val.clone()));
+                            } else {
+                                persistent.push((actual, val.clone()));
+                            }
                         }
                     }
                 }
@@ -1831,6 +1877,17 @@ impl Catalog {
                             }
                         }
                     }
+                }
+                if !saved_writes.is_empty() {
+                    steps.push(CarryStep {
+                        label: "saved_prefs".into(),
+                        sends: saved_writes,
+                        holds_button: None,
+                        min_hold_ms: 40,
+                        expect: None,
+                        expect_timeout_ms: 0,
+                        max_retries: 0,
+                    });
                 }
 
                 rollback = build_gogo_rollback(
@@ -2021,6 +2078,7 @@ impl Catalog {
             entry_float,
             entry_radial,
             stationary_target,
+            pose_flag: None,
         }
     }
 }
@@ -2049,6 +2107,8 @@ fn push_gogo_float_steps(
             0.0
         };
         press_sends.push((ha.to_string(), OscValue::Float(high_val)));
+        // The height above Go/Float's range is the wearer's too: checked as Go/Float is (batch 1216 H2).
+        verify.push(ReadbackCond::eq_float(ha.to_string(), high_val, 0.03));
     }
     steps.push(CarryStep {
         label: "gogo_float_press".into(),
@@ -2285,6 +2345,65 @@ pub enum CarryAction {
     Done,
 }
 
+/// What carrying the pose over an avatar switch came to, for the wearer: a notice and the Avatar state sheet's line.
+/// Read off the carry's own trace (one per ending), so every path that ends a carry says it the same way.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+pub enum CarryReport {
+    /// The new avatar took the pose (`system_id`: its add-on).
+    Kept { system_id: String },
+    /// The new avatar took only part of it (it did not answer every step).
+    NotFullyRestored { system_id: String },
+    /// The new avatar has no sitting or lying add-on N4N0 knows.
+    NoAddon,
+    /// The new avatar's add-on has no pose close to the one held.
+    NoMatchingPose { system_id: String },
+    /// The pose held was taken before N4N0 watched: which one it is, nothing says.
+    UnknownPose,
+    /// The new avatar never said its parameters in time.
+    NoAnswer,
+}
+
+impl CarryReport {
+    /// The report a carry trace ends with, if it is an ending the wearer is told of. A carry the wearer took over
+    /// (a press of their own while it waited or played) ends silently: they chose.
+    pub fn from_trace(ev: &TraceEvent) -> Option<Self> {
+        match ev.kind {
+            TraceKind::Verified => Some(Self::Kept { system_id: ev.target_system.clone().unwrap_or_default() }),
+            TraceKind::FailedRollback => {
+                Some(Self::NotFullyRestored { system_id: ev.target_system.clone().unwrap_or_default() })
+            }
+            TraceKind::UnsupportedTarget => Some(match &ev.target_system {
+                Some(id) => Self::NoMatchingPose { system_id: id.clone() },
+                None => Self::NoAddon,
+            }),
+            TraceKind::PoseUnknown => Some(Self::UnknownPose),
+            TraceKind::Timeout => Some(Self::NoAnswer),
+            _ => None,
+        }
+    }
+
+    /// Whether the pose was kept.
+    pub fn kept(&self) -> bool {
+        matches!(self, Self::Kept { .. })
+    }
+}
+
+/// An add-on's name as people know it, without its version, from a catalog id or name (`gogoloco_1_8_3`,
+/// `GoGo Loco 1.8.6`): what the wearer reads.
+pub fn addon_display_name(id_or_name: &str) -> &str {
+    let s = id_or_name.to_ascii_lowercase();
+    if s.starts_with("gogoloco") || s.starts_with("gogo loco") {
+        "GoGo Loco" // i18n: not shown (a product's name)
+    } else if s.starts_with("locofix") || s.starts_with("wetcat") {
+        "WetCat's Locomotion" // i18n: not shown (a product's name)
+    } else if s.starts_with("nirvash") {
+        "Nirvash's Lay/Sitting" // i18n: not shown (a product's name)
+    } else {
+        id_or_name
+    }
+}
+
 #[derive(Clone, Debug)]
 struct PendingCarry {
     pose: NeutralPose,
@@ -2310,8 +2429,15 @@ pub struct PoseCarryMachine {
     schema: AvatarSchema,
     /// Continuously updated live parameter values from startup / last avatar change.
     values: BTreeMap<String, OscValue>,
+    /// The GoGo Loco pose last chosen from the menu (its `VRCEmote` code), until the add-on itself would leave it.
     last_pose_emote: Option<i32>,
     active_fly_emote: Option<i32>,
+    /// GoGo Loco's own `Go/Pose` as the avatar last said it (`None`: this avatar never said it, older GoGo Loco).
+    /// While it says `false` no pose is in force, whatever was pressed.
+    go_pose: Option<bool>,
+    /// A pose press came after `Go/Pose` last rose: when the old pose's `Go/Pose` falls next, it is the old pose ending
+    /// for this new one, which stays.
+    press_pending: bool,
     /// Preserved across avatar switches so VR mode isn't lost if VRChat doesn't resend `VRMode`.
     vr_mode: bool,
     eye_height_m: Option<f32>,
@@ -2322,6 +2448,19 @@ pub struct PoseCarryMachine {
     /// Pending diagnostic traces to be flushed by the runtime.
     traces: Vec<TraceEvent>,
     phase: CarryPhase,
+    /// The carry dispatched to the avatar worn and still playing (with when): an avatar switch before that avatar took
+    /// the pose carries this pose on, not the half-loaded avatar's (batch 1216 M7).
+    in_flight: Option<(PendingCarry, Instant)>,
+    /// How many times OSCQuery showed this avatar loaded, and when first: a first read may be partial, so an avatar is
+    /// said to have no add-on only after a second one (batch 1216 M5).
+    looks: u8,
+    last_look_at: Option<Instant>,
+    first_look_at: Option<Instant>,
+    /// The avatar worn sent a locomotion add-on's own parameter itself (not VRChat's built-ins alone): with no OSCQuery
+    /// read, that is what lets a carry press anything (VRChat's OSC config file may be an older upload's, batch 1216 H3).
+    addon_evidence: bool,
+    /// Parameter names this avatar sent itself since it loaded (kept when an OSCQuery read replaces the schema).
+    live_names: BTreeSet<String>,
 }
 
 impl Default for PoseCarryMachine {
@@ -2340,12 +2479,20 @@ impl PoseCarryMachine {
             values: BTreeMap::new(),
             last_pose_emote: None,
             active_fly_emote: None,
+            go_pose: None,
+            press_pending: false,
             vr_mode: false,
             eye_height_m: None,
             oscquery_confirmed: false,
             first_param_at: None,
             traces: Vec::new(),
             phase: CarryPhase::Idle,
+            in_flight: None,
+            looks: 0,
+            last_look_at: None,
+            first_look_at: None,
+            addon_evidence: false,
+            live_names: BTreeSet::new(),
         }
     }
 
@@ -2369,8 +2516,14 @@ impl PoseCarryMachine {
         &self.values
     }
 
+    /// The GoGo Loco pose in force (its emote code), as far as N4N0 saw it chosen: `None` once the add-on left it.
     pub fn last_pose_emote(&self) -> Option<i32> {
-        self.last_pose_emote
+        self.last_pose_emote.filter(|_| self.go_pose != Some(false))
+    }
+
+    /// The avatar says it is in a GoGo Loco pose (`Go/Pose`) that N4N0 never saw chosen (taken before it watched).
+    pub fn pose_unknown(&self) -> bool {
+        self.go_pose == Some(true) && self.last_pose_emote.is_none() && self.active_fly_emote.is_none()
     }
 
     pub fn drain_traces(&mut self) -> Vec<TraceEvent> {
@@ -2378,6 +2531,7 @@ impl PoseCarryMachine {
     }
 
     pub fn cancel(&mut self) {
+        self.in_flight = None;
         if matches!(self.phase, CarryPhase::WaitingForParams(_)) {
             let mut tr = TraceEvent::new(TraceKind::Aborted);
             tr.reason = Some("cancelled_while_waiting".into());
@@ -2404,7 +2558,7 @@ impl PoseCarryMachine {
         };
         let timeout = p.started_at + PARAM_WAIT_TIMEOUT;
         if let Some(target) = self.pick_target_system(&p.pose) {
-            if self.oscquery_confirmed || self.first_param_at.is_some() {
+            if self.evidence() && (self.oscquery_confirmed || self.first_param_at.is_some()) {
                 let settle_ms = self
                     .catalog
                     .system(&target.id)
@@ -2414,6 +2568,10 @@ impl PoseCarryMachine {
                 let ready_at = anchor + Duration::from_millis(settle_ms);
                 return Some(ready_at.min(timeout));
             }
+        } else if let Some(first) = self.first_look_at.filter(|_| self.looks >= 2) {
+            // A loaded avatar with no add-on N4N0 knows, read twice: said once it settled, not when the wait runs out
+            // (which would read as "did not answer").
+            return Some((first + UNSUPPORTED_SETTLE).min(timeout));
         }
         Some(timeout)
     }
@@ -2430,7 +2588,7 @@ impl PoseCarryMachine {
             if let Some(pose) = self.catalog.read_pose_detected(
                 sys,
                 &self.values,
-                self.last_pose_emote,
+                self.last_pose_emote(),
                 self.active_fly_emote,
                 self.vr_mode,
                 self.eye_height_m,
@@ -2475,37 +2633,31 @@ impl PoseCarryMachine {
     /// Called when VRChat switches to `new_avatar_id` (via `/avatar/change`).
     pub fn on_avatar_switch(&mut self, new_avatar_id: &str, keep_pose: bool, now: Instant) {
         let changed = self.current_avatar.as_deref() != Some(new_avatar_id);
-        let pending = if changed && keep_pose {
-            match &self.phase {
-                // Rapid A -> B -> C switch: preserve the original pose from A if B never finished settling.
-                CarryPhase::WaitingForParams(prev) => Some(PendingCarry {
-                    pose: prev.pose.clone(),
-                    target_avatar: new_avatar_id.to_string(),
-                    started_at: now,
-                }),
-                _ => {
-                    let captured = self.read_active_source_pose().and_then(|(sys, pose)| {
-                        let worth_carrying = pose.kind != PoseKind::Stand
-                            || pose.flying
-                            || (sys.family != "nirvash" && pose.height_custom);
-                        worth_carrying.then(|| (sys.id.clone(), pose))
-                    });
-                    captured.map(|(source_id, pose)| {
-                        let mut tr = TraceEvent::new(TraceKind::SwitchSnapshot);
-                        tr.source_system = Some(source_id);
-                        tr.pose_id = pose.exact.as_ref().and_then(|e| e.pose_id.clone());
-                        self.traces.push(tr);
-                        PendingCarry {
-                            pose,
-                            target_avatar: new_avatar_id.to_string(),
-                            started_at: now,
-                        }
-                    })
-                }
-            }
+        let in_flight = self
+            .in_flight
+            .take()
+            .filter(|(_, at)| now.saturating_duration_since(*at) < PARAM_WAIT_TIMEOUT)
+            .map(|(carry, _)| carry);
+        let pose = if !keep_pose {
+            None
+        } else if let CarryPhase::WaitingForParams(prev) = &self.phase {
+            // A switch (or the same avatar's load said again) before the last avatar settled: the pose held before it
+            // goes on.
+            Some(prev.pose.clone())
+        } else if let Some(prev) = in_flight {
+            // The last avatar was being given the pose and had not taken it yet: that pose goes on, not what the
+            // half-loaded avatar showed (batch 1216 M7).
+            let mut tr = TraceEvent::new(TraceKind::SwitchSnapshot);
+            tr.pose_id = prev.pose.exact.as_ref().and_then(|e| e.pose_id.clone());
+            tr.reason = Some("carried_on_from_playback".into());
+            self.traces.push(tr);
+            Some(prev.pose)
+        } else if changed {
+            self.capture_source_pose()
         } else {
             None
         };
+        let pending = pose.map(|pose| PendingCarry { pose, target_avatar: new_avatar_id.to_string(), started_at: now });
 
         self.current_avatar = Some(new_avatar_id.to_string());
         self.detected_systems.clear();
@@ -2513,13 +2665,74 @@ impl PoseCarryMachine {
         // Preserve vr_mode across switches: VRChat doesn't always resend VRMode on every avatar load.
         self.last_pose_emote = None;
         self.active_fly_emote = None;
+        self.go_pose = None;
+        self.press_pending = false;
         self.values.clear();
         self.oscquery_confirmed = false;
         self.first_param_at = None;
+        self.looks = 0;
+        self.last_look_at = None;
+        self.first_look_at = None;
+        self.addon_evidence = false;
+        self.live_names.clear();
         self.phase = match pending {
             Some(p) => CarryPhase::WaitingForParams(p),
             None => CarryPhase::Idle,
         };
+    }
+
+    /// The pose held on the avatar being left, if one is worth carrying (a snapshot trace says so).
+    fn capture_source_pose(&mut self) -> Option<NeutralPose> {
+        // In a GoGo Loco pose (`Go/Pose`) N4N0 never saw chosen: which one, nothing says. No guess from its floor height
+        // or saved idles (a stand at a lowered height, batch 1216 M4): the wearer is told to choose it again.
+        if self.pose_unknown() {
+            let mut tr = TraceEvent::new(TraceKind::PoseUnknown);
+            tr.source_system = self.detected_systems.first().map(|s| s.id.clone());
+            tr.reason = Some("go_pose_on_press_unseen".into());
+            self.traces.push(tr);
+            return None;
+        }
+        let (source_id, pose) = self.read_active_source_pose().and_then(|(sys, pose)| {
+            let worth_carrying =
+                pose.kind != PoseKind::Stand || pose.flying || (sys.family != "nirvash" && pose.height_custom);
+            worth_carrying.then(|| (sys.id.clone(), pose))
+        })?;
+        let mut tr = TraceEvent::new(TraceKind::SwitchSnapshot);
+        tr.source_system = Some(source_id);
+        tr.pose_id = pose.exact.as_ref().and_then(|e| e.pose_id.clone());
+        self.traces.push(tr);
+        Some(pose)
+    }
+
+    /// The carry handed to the runtime has ended on that avatar (taken, failed or taken over): nothing goes on from it.
+    pub fn playback_ended(&mut self) {
+        self.in_flight = None;
+    }
+
+    /// Whether the avatar worn showed its add-on live: an OSCQuery read of it, or a parameter of an add-on it sent.
+    fn evidence(&self) -> bool {
+        self.looks > 0 || self.addon_evidence
+    }
+
+    /// One OSCQuery read of the avatar worn (several calls for one read share its time).
+    fn note_look(&mut self, now: Instant) {
+        if self.last_look_at != Some(now) {
+            self.looks = self.looks.saturating_add(1);
+            self.last_look_at = Some(now);
+        }
+        self.first_look_at.get_or_insert(now);
+        self.oscquery_confirmed = true;
+        if self.first_param_at.is_none() {
+            self.first_param_at = Some(now);
+        }
+    }
+
+    /// A carry waits on an avatar OSCQuery showed once with no add-on N4N0 knows: read it again before saying so.
+    pub fn wants_another_look(&self) -> bool {
+        match &self.phase {
+            CarryPhase::WaitingForParams(p) => self.looks == 1 && self.pick_target_system(&p.pose).is_none(),
+            CarryPhase::Idle => false,
+        }
     }
 
     /// Feeds the parameter schema read from VRChat's local OSC config JSON (`<avtr_id>.json`).
@@ -2531,8 +2744,11 @@ impl PoseCarryMachine {
         } else if self.current_avatar.as_deref() != Some(avatar_id) {
             return CarryAction::None;
         }
-        self.schema.merge(config, false);
-        self.recompute_detection();
+        // VRChat's file may be an older upload's: once OSCQuery read the avatar itself, the file adds nothing.
+        if self.looks == 0 {
+            self.schema.merge(config, false);
+            self.recompute_detection();
+        }
         self.try_dispatch(now)
     }
 
@@ -2580,14 +2796,29 @@ impl PoseCarryMachine {
         }
 
         if !merged.is_empty() {
-            self.schema.merge(&merged, true);
-            self.oscquery_confirmed = true;
-            if self.first_param_at.is_none() {
-                self.first_param_at = Some(now);
+            // The avatar as it is now replaces what VRChat's file said (an older upload's names go, batch 1216 H3); what
+            // the avatar sent itself stays.
+            let mut schema = merged;
+            for name in &self.live_names {
+                if let Some(entry) = self.schema.get(name).filter(|_| !schema.contains(name)) {
+                    schema.insert(entry.clone());
+                }
             }
+            self.schema = schema;
+            self.note_look(now);
             self.recompute_detection();
         }
 
+        self.try_dispatch(now)
+    }
+
+    /// OSCQuery showed `avatar_id` worn with its parameters (whichever they are, a locomotion add-on's or not): the
+    /// avatar is loaded, so an avatar with no add-on N4N0 knows is said so once it settled, not when the wait runs out.
+    pub fn confirm_avatar(&mut self, avatar_id: &str, now: Instant) -> CarryAction {
+        if self.current_avatar.as_deref() != Some(avatar_id) {
+            return CarryAction::None;
+        }
+        self.note_look(now);
         self.try_dispatch(now)
     }
 
@@ -2604,10 +2835,11 @@ impl PoseCarryMachine {
             let is_emote = name == "VRCEmote"
                 || name == "Go/VRCEmote"
                 || strip_vrcfury_prefix(name).is_some_and(|s| s == "VRCEmote" || s == "Go/VRCEmote");
-            let user_took_over = ((is_emote
+            // Moving is no choice of the wearer's: in a headset the avatar moves under the head, and the loading
+            // avatar snaps to it (batch 1216). Only a press is.
+            let user_took_over = (is_emote
                 || matches!(name, "SittingAnim" | "LocoFix/VRPoseMode" | "ResetPose"))
-                && value.truthy())
-                || (name == "VelocityMagnitude" && osc_as_f32(Some(value)).is_some_and(|v| v > 0.25));
+                && value.truthy();
             if user_took_over {
                 let mut tr = TraceEvent::new(TraceKind::Aborted);
                 tr.reason = Some(format!("user_input_while_waiting:{name}"));
@@ -2619,6 +2851,13 @@ impl PoseCarryMachine {
         // Always keep live values updated and learn unknown parameter schemas from live OSC!
         if self.schema.learn_from_osc(name, value) {
             self.recompute_detection();
+        }
+        if self.current_avatar.is_some() {
+            self.live_names.insert(name.to_string());
+            // An add-on's own parameter (stock `VRCEmote` and VRChat's built-ins are every avatar's).
+            if name != "VRCEmote" && self.catalog.is_pose_parameter(name) {
+                self.addon_evidence = true;
+            }
         }
         self.update_live_value(name, value);
         self.try_dispatch(now)
@@ -2641,20 +2880,29 @@ impl PoseCarryMachine {
 
         if now.saturating_duration_since(pending.started_at) >= PARAM_WAIT_TIMEOUT {
             self.phase = CarryPhase::Idle;
+            if self.looks > 0 && self.pick_target_system(&pending.pose).is_none() {
+                // OSCQuery read it and no add-on is among its parameters: that is the reason.
+                let mut tr = TraceEvent::new(TraceKind::UnsupportedTarget);
+                tr.elapsed_ms = Some(now.saturating_duration_since(pending.started_at).as_millis() as u64);
+                tr.reason = Some("no_addon_at_timeout".into());
+                self.traces.push(tr);
+                return CarryAction::UnsupportedTarget;
+            }
             let mut tr = TraceEvent::new(TraceKind::Timeout);
             tr.elapsed_ms = Some(now.saturating_duration_since(pending.started_at).as_millis() as u64);
             self.traces.push(tr);
             return CarryAction::Done;
         }
 
-        if self.schema.is_empty() {
+        // Nothing known of it yet; once OSCQuery confirmed it loaded, an empty locomotion schema means no add-on.
+        if self.schema.is_empty() && !self.oscquery_confirmed {
             return CarryAction::None;
         }
 
         let Some(target) = self.pick_target_system(&pending.pose).cloned() else {
-            // Only declare unsupported once OSCQuery confirmed a populated avatar and past transient loading placeholder.
-            if self.oscquery_confirmed
-                && now.saturating_duration_since(pending.started_at) >= UNSUPPORTED_SETTLE
+            // Only once OSCQuery read it twice (a first read may be partial) and it settled since the first.
+            if self.looks >= 2
+                && self.first_look_at.is_some_and(|first| now.saturating_duration_since(first) >= UNSUPPORTED_SETTLE)
             {
                 self.phase = CarryPhase::Idle;
                 let mut tr = TraceEvent::new(TraceKind::UnsupportedTarget);
@@ -2665,6 +2913,11 @@ impl PoseCarryMachine {
             return CarryAction::None;
         };
 
+        // Nothing is pressed on what VRChat's file alone says: the avatar itself must show its add-on (an OSCQuery read,
+        // or a parameter of it sent live), batch 1216 H3.
+        if !self.evidence() {
+            return CarryAction::None;
+        }
         // Wait until the new avatar's animator has actually initialized (either OSCQuery confirmed or live OSC arrived)
         // AND the system's startup settle delay has elapsed (GoGo Local init / LocoFix reinitialize / Nirvash init).
         if !self.oscquery_confirmed && self.first_param_at.is_none() {
@@ -2699,7 +2952,7 @@ impl PoseCarryMachine {
             }
         }
 
-        let Some(plan) =
+        let Some(mut plan) =
             self.catalog
                 .plan_pose_for_detected(&target, &self.schema, &pending.pose, self.vr_mode, self.eye_height_m)
         else {
@@ -2710,7 +2963,21 @@ impl PoseCarryMachine {
             return CarryAction::UnsupportedTarget;
         };
 
+        // Where the avatar says GoGo Loco's `Go/Pose`, a press counts only once it says the pose is in force.
+        if target.family == "gogoloco" {
+            let flag = self
+                .schema
+                .iter()
+                .find(|(name, entry)| {
+                    entry.readable && (name.as_str() == "Go/Pose" || strip_vrcfury_prefix(name) == Some("Go/Pose"))
+                })
+                .map(|(name, _)| name.clone());
+            if let Some(flag) = flag {
+                plan.require_pose_flag(flag);
+            }
+        }
         self.phase = CarryPhase::Idle;
+        self.in_flight = Some((pending, now));
         CarryAction::Apply(plan)
     }
 
@@ -2734,13 +3001,19 @@ impl PoseCarryMachine {
             if !shadowed_by_go {
                 if let Some(code) = osc_as_i32(Some(value)) {
                     if (203..=253).contains(&code) && code != 214 {
+                        if self.last_pose_emote != Some(code) || !self.press_pending {
+                            let mut tr = TraceEvent::new(TraceKind::PoseSeen);
+                            tr.pose_id = Some(format!("emote_{code}"));
+                            self.traces.push(tr);
+                        }
                         self.last_pose_emote = Some(code);
+                        self.press_pending = true;
                         self.active_fly_emote = None;
                     } else if (121..=124).contains(&code) {
+                        self.forget_pose("fly");
                         self.active_fly_emote = Some(code);
-                        self.last_pose_emote = None;
                     } else if code == 255 || (1..=101).contains(&code) || code == 214 {
-                        self.last_pose_emote = None;
+                        self.forget_pose(if code == 255 { "reset" } else { "other_emote" });
                         self.active_fly_emote = None;
                     } else if code == 0 {
                         // Button release: keeps last_pose_emote, clears fly toggle.
@@ -2749,21 +3022,42 @@ impl PoseCarryMachine {
                 }
             }
         }
-        if name == "VelocityMagnitude" {
-            if let Some(speed) = osc_as_f32(Some(value)) {
-                let stat_name = self
-                    .detected_systems
-                    .iter()
-                    .find(|s| s.family == "gogoloco")
-                    .map(|s| s.resolve("Go/Stationary").to_string())
-                    .unwrap_or_else(|| "Go/Stationary".to_string());
-                let stationary = matches!(self.values.get(&stat_name), Some(OscValue::Bool(true)));
-                if speed > 0.25 && !stationary {
-                    self.last_pose_emote = None;
+        // GoGo Loco's own word on whether a pose is in force (its pose states set it, their exits clear it). Moving
+        // never ends a GoGo Loco pose: its controller leaves one only on a new press, the reset, `Go/Pose` off or a
+        // station (batch 1216: the old rule on `VelocityMagnitude` dropped every pose in a headset).
+        if name == "Go/Pose" || strip_vrcfury_prefix(name) == Some("Go/Pose") {
+            let on = value.truthy();
+            let was = self.go_pose.replace(on);
+            if on {
+                self.press_pending = false;
+            } else if was == Some(true) {
+                if self.press_pending {
+                    // The old pose ending for the new one just pressed: that one stays known.
+                    self.press_pending = false;
+                } else {
+                    self.forget_pose("go_pose_off");
                 }
             }
         }
+        // A station: GoGo Loco 1.8.6 leaves a held pose when VRChat seats the avatar (`Seated`), 1.8.3 in any station
+        // (`InStation`). Where the avatar says `Go/Pose`, that says it already: its exit sets it off (batch 1216 M9).
+        if value.truthy() && self.go_pose.is_none() && matches!(name, "Seated" | "InStation") {
+            let v186 = self.detected_systems.first().is_some_and(|s| s.id.starts_with("gogoloco_1_8_6"));
+            if (name == "Seated") == v186 {
+                self.forget_pose(if name == "Seated" { "seated" } else { "in_station" });
+            }
+        }
         self.values.insert(name.to_string(), value.clone());
+    }
+
+    fn forget_pose(&mut self, reason: &str) {
+        if let Some(code) = self.last_pose_emote.take() {
+            let mut tr = TraceEvent::new(TraceKind::PoseForgotten);
+            tr.pose_id = Some(format!("emote_{code}"));
+            tr.reason = Some(reason.to_string());
+            self.traces.push(tr);
+        }
+        self.press_pending = false;
     }
 }
 

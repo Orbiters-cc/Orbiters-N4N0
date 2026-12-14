@@ -2,8 +2,10 @@
 //! those of the people around who play one ([`super::hand_watch`]). It reads only while there is a card to look for, and
 //! ends after a while without any.
 
-use orbiters_openvr::Matrix34;
-use std::time::{Duration, Instant};
+pub(super) use crate::hand_player::screen_watch::{Aim, Sighting};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 /// A sighting older than this is forgotten.
 const KEPT: Duration = Duration::from_secs(60);
@@ -16,8 +18,8 @@ pub(super) struct Eyes {
     watch: Option<crate::hand_player::screen_watch::ScreenWatch>,
     #[cfg(windows)]
     idle_since: Option<Instant>,
-    /// Each card's last place in the room, and when the eye saw it there.
-    seen: Vec<(u8, Matrix34, Instant)>,
+    /// Each card's last sighting (its key: a broadcast's tag, or `screen_watch::NO_WORLD_VIDEO`).
+    seen: Vec<(u16, Sighting)>,
 }
 
 impl Eyes {
@@ -31,13 +33,13 @@ impl Eyes {
         }
     }
 
-    /// A turn: the cards in `aims` (tag, screen width in meters) are looked for; what the reader saw since is taken.
-    pub(super) fn turn(&mut self, cx: &super::Cx<'_, '_>, aims: &[(u8, f32)]) {
+    /// A turn: the cards in `aims` are looked for; what the reader saw since is taken.
+    pub(super) fn turn(&mut self, cx: &super::Cx<'_, '_>, aims: &[Aim]) {
         #[cfg(windows)]
         {
             use orbiters_openvr as vr;
             if aims.is_empty() {
-                let since = *self.idle_since.get_or_insert_with(Instant::now);
+                let since = *self.idle_since.get_or_insert_with(std::time::Instant::now);
                 if since.elapsed() > IDLE_ENDS {
                     self.finish();
                 }
@@ -56,21 +58,27 @@ impl Eyes {
                 }
             }
             if let Some(w) = &self.watch {
-                w.aim(aims);
-                for (tag, s) in w.take() {
-                    self.seen.retain(|(t, ..)| *t != tag);
-                    self.seen.push((tag, s.world, s.at));
+                let hand = |role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < vr::MAX_DEVICES);
+                w.aim(aims, [hand(vr::ControllerRole::LeftHand), hand(vr::ControllerRole::RightHand)]);
+                for (key, s) in w.take() {
+                    self.seen.retain(|(k, _)| *k != key);
+                    self.seen.push((key, s));
                 }
             }
         }
         #[cfg(not(windows))]
         let _ = (cx, aims);
-        self.seen.retain(|(.., at)| at.elapsed() < KEPT);
+        self.seen.retain(|(_, s)| s.at.elapsed() < KEPT);
     }
 
-    /// Where card `tag` was last seen in the room, and when.
-    pub(super) fn seen(&self, tag: u8) -> Option<(Matrix34, Instant)> {
-        self.seen.iter().find(|(t, ..)| *t == tag).map(|(_, pose, at)| (*pose, *at))
+    /// Where broadcast `tag`'s card was last seen in the room, and when.
+    pub(super) fn seen(&self, tag: u8) -> Option<(orbiters_openvr::Matrix34, std::time::Instant)> {
+        self.sighting(u16::from(tag)).map(|s| (s.world, s.at))
+    }
+
+    /// The last sighting of the card with `key`.
+    pub(super) fn sighting(&self, key: u16) -> Option<Sighting> {
+        self.seen.iter().find(|(k, _)| *k == key).map(|(_, s)| *s)
     }
 
     /// The reader ends (at teardown, before the borrowed SteamVR client dies, or after a while without cards).

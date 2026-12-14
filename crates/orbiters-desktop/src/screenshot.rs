@@ -82,6 +82,7 @@ mod b1215_misc;
 mod mac_video;
 mod b1215_optim;
 mod b1215_issues;
+mod b1216_headset;
 mod b1216_shell;
 mod b1216_issues;
 mod b1216_changelog;
@@ -415,6 +416,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     #[cfg(windows)]
     if only.as_deref() == Some("b1216-vr") {
         return orbit::b1216_vr_shots(&out);
+    }
+    // Batch 1216: the hand player's bar with N4N0's YouTube button, and the message when the world shares no video picture.
+    if only.as_deref() == Some("b1216-player") {
+        return orbit::b1216_player_shots(&out);
     }
     // Batch 1202: All tools, the fused Social screen, the quick menu's row, Settings' FPS booster (made-up people only).
     if only.as_deref() == Some("b1202-overlay") {
@@ -3401,6 +3406,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1215_groups::append(&mut scenarios);
     // Batch 1215, issues cycle 2: Settings' Updates row when Windows blocked the update's setup, and as usual.
     b1215_issues::append(&mut scenarios);
+    // Batch 1216: the favourite headset and the programs that start with VRChat, under Home's Play buttons and in Settings.
+    b1216_headset::append(&mut scenarios);
     // Batch 1215: an event's live instances, Join now, Create event's rounded preview corner.
     b1215_events::append(&mut scenarios);
     // Batch 1215: Settings' database backup, Photos & captures' card size, the left pane in development mode.
@@ -3617,6 +3624,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     let ctl = Controller::new(sc.snapshot.settings.clone());
     vrchat_kept::member(&ctl, sc);
     b1215_auto::before(&ctl, sc);
+    crate::pages::launcher::vr_start::set_fixture(b1216_headset::fixture(sc.name));
     b1216_shell::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
@@ -3730,7 +3738,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.open_capture(part, t);
             }
             if sc.page == Page::Settings {
-                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t);
+                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t);
             }
             if sc.name.starts_with("usage-live") {
                 usage_live::stage(&ctx, &mut app, sc.name);
@@ -4925,7 +4933,7 @@ fn sample_states(avatar: Option<String>) -> crate::state::StatesView {
         has_float: true,
         secondary_systems: Vec::new(),
     });
-    StatesView { avatar_id: avatar, avatar_name: Some("Rexouium".into()), states, note: None, saving: false, avatars, locomotion }
+    StatesView { avatar_id: avatar, avatar_name: Some("Rexouium".into()), states, note: None, saving: false, avatars, locomotion, pose_carry: None }
 }
 
 fn with_account(base: &Snapshot, state: crate::state::AccountState, error: Option<&str>) -> Snapshot {

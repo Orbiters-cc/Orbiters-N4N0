@@ -597,6 +597,20 @@ impl HeadPoseSource {
         unsafe { entry::<F>(self.system, 12)(Universe::Standing as i32, 0.0, &mut head, 1) };
         head.pose_is_valid.then_some(head.device_to_absolute)
     }
+
+    /// Every device's pose `seconds` from now (negative: as it was, from SteamVR's own pose history), standing universe.
+    /// False when SteamVR is gone.
+    pub fn poses_at(&self, seconds: f32, out: &mut [Pose; MAX_DEVICES]) -> bool {
+        let Ok(connected) = self.connected.lock() else { return false };
+        if !*connected || self.system.is_null() {
+            return false;
+        }
+        type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
+        // SAFETY: IVRSystem_026 entry 12 (GetDeviceToAbsoluteTrackingPose) fills `MAX_DEVICES` poses. The guard keeps the
+        // table alive.
+        unsafe { entry::<F>(self.system, 12)(Universe::Standing as i32, seconds, out.as_mut_ptr(), MAX_DEVICES as u32) };
+        true
+    }
 }
 
 /// A connection to SteamVR. Dropping it disconnects (`IVRClientCore::Cleanup`) and unloads the client.

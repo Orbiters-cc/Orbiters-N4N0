@@ -711,6 +711,18 @@ impl App {
             Some(fs) => crate::chat_bar::layout::Strip::new(window_rect, TITLE_H, r.right(), fs.left()),
             None => base_strip,
         };
+        // The member's rank (b1216/shell [4]): small, just left of N4N0's bar, past a room that keeps dragging the window;
+        // in a narrow bar it gives way first (`points::top_fit`).
+        let mut words_until = strip.free_until();
+        if let (crate::chat_bar::layout::Bar::Full(bar_rect), Some(chip)) = (strip.bar, pages::launcher::points::chip(snap)) {
+            let top = rect.top() + crate::chat_bar::layout::BAR_TOP;
+            if let Some((at, pressed)) = pages::launcher::points::top_bar(ui, &chip, r.right() + TOP_DRAG_ROOM, bar_rect.left() - 10.0, top) {
+                words_until = at.left() - 12.0;
+                if pressed {
+                    self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), anim::time(&ctx));
+                }
+            }
+        }
         let subtitle = match snap.capture.state {
             CaptureState::Recording => Some(tr("Recording").to_string()),
             CaptureState::Importing => Some(tr("Importing").to_string()),
@@ -724,8 +736,8 @@ impl App {
             Align2::LEFT_CENTER,
             &sub,
             &Txt::new("", 12.0).color(theme::fg_3()),
-            // The world's name stops before N4N0's bar.
-            (strip.free_until() - r.right() - 8.0).clamp(0.0, 420.0),
+            // The world's name stops before the rank, or N4N0's bar.
+            (words_until - r.right() - 8.0).clamp(0.0, 420.0),
         );
 
         if live && widgets::activated(&stop.show_at(ui, stop_at)) {
@@ -934,43 +946,39 @@ impl App {
             (Page::Automation, tr("Automation"), icons::MAGIC_WAND),
             (Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL),
         ];
+        // Settings stands apart, under the statuses (b1216/shell [2]): the list holds the places gone to often. Automation
+        // is in it once the person has one, or while its page shows (b1216/shell [5]).
+        let settings_entry = items.iter().copied().find(|(pg, _, _)| *pg == Page::Settings);
+        let shows_automation = self.page == Page::Automation || pages::automation::any(snap);
+        let items: Vec<_> = items.into_iter().filter(|(pg, _, _)| *pg != Page::Settings && (*pg != Page::Automation || shows_automation)).collect();
         let item_rect = |i: usize| Rect::from_min_size(pos2(inner.left(), nav_top + i as f32 * 48.0), vec2(inner.width(), 44.0));
-        let active = items.iter().position(|(pg, _, _)| *pg == self.page).unwrap_or(0);
-        let pill_y = anim::value(&ctx, id.with("pill"), (item_rect(active).top() - nav_top) as f32, Spring::BOUNCY);
-        let pill = Rect::from_min_size(pos2(inner.left(), nav_top + pill_y), vec2(inner.width(), 44.0));
+        // At the foot: the version with Orbiters' Discord on its line (b1216/shell [3]), Settings over them.
+        let version_y = inner.bottom() - 22.0;
+        let settings_rect = Rect::from_min_size(pos2(inner.left(), version_y - 16.0 - 44.0), vec2(inner.width(), 44.0));
+        // The pill slides along the list, and crosses over to Settings (it never slides over the statuses).
+        let active = items.iter().position(|(pg, _, _)| *pg == self.page);
+        let last = ctx.data(|d| d.get_temp::<usize>(id.with("pill-last"))).unwrap_or(0).min(items.len().saturating_sub(1));
+        if let Some(i) = active {
+            ctx.data_mut(|d| d.insert_temp(id.with("pill-last"), i));
+        }
+        let in_list = anim::toggle(&ctx, id.with("pill-in-list"), active.is_some() || self.page != Page::Settings, Spring::SNAPPY);
+        let pill_y = anim::value(&ctx, id.with("pill"), (item_rect(active.unwrap_or(last)).top() - nav_top) as f32, Spring::BOUNCY);
         let p = ui.painter();
-        p.rect_filled(pill, theme::radius(14.0), theme::white(0.07));
-        let bar = Rect::from_center_size(pos2(pill.left() + 1.5, pill.center().y), vec2(3.0, 20.0));
-        p.rect_filled(bar, theme::radius(1.5), theme::accent());
+        for (pill, alpha) in [(Rect::from_min_size(pos2(inner.left(), nav_top + pill_y), vec2(inner.width(), 44.0)), in_list), (settings_rect, 1.0 - in_list)] {
+            if alpha > 0.01 {
+                p.rect_filled(pill, theme::radius(14.0), theme::white(0.07 * alpha));
+                let bar = Rect::from_center_size(pos2(pill.left() + 1.5, pill.center().y), vec2(3.0, 20.0));
+                p.rect_filled(bar, theme::radius(1.5), theme::alpha(theme::accent(), alpha));
+            }
+        }
 
         let capturing = snap.is_capturing();
-        for (i, (page, label, glyph)) in items.into_iter().enumerate() {
+        for (i, (page, label, glyph)) in items.iter().copied().enumerate() {
             let (alpha, dx) = nav_entrance(ui, id.with(("enter", i)), since, i);
-            let r = item_rect(i).translate(vec2(dx, 0.0));
-            let resp = ui.interact(item_rect(i), id.with(("item", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let (resp, p, x, r, label_rect) = nav_entry(ui, id.with(("item", page as u8)), item_rect(i), dx, alpha, label, glyph, page == self.page);
             if widgets::pressed(&resp) {
                 self.set_page(page, now);
             }
-            let is_active = page == self.page;
-            let press = anim::toggle(&ctx, id.with(("press", i)), resp.is_pointer_button_down_on(), Spring::SNAPPY);
-            let target = if is_active {
-                egui::Color32::WHITE
-            } else if resp.hovered() {
-                theme::fg_2()
-            } else {
-                theme::fg_3()
-            };
-            let fg = anim::color(&ctx, id.with(("fg", i)), target, Spring::SNAPPY);
-            let icon_c = anim::color(&ctx, id.with(("ic", i)), if is_active { theme::accent() } else { target }, Spring::SNAPPY);
-            let mut p = ui.painter().clone();
-            p.multiply_opacity(alpha);
-            let x = r.left() + 14.0 + 2.0 * press;
-            if is_active {
-                widgets::icon_fill(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
-            } else {
-                widgets::icon(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
-            }
-            let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.0).weight(weight::MEDIUM).color(fg));
             // Photos & captures: how many captures it holds, and on its icon the dot of one under way (the Capture tab's,
             // which it took in).
             if page == Page::Sessions && capturing {
@@ -1007,15 +1015,22 @@ impl App {
             }
         }
 
-        // Status at the bottom: the version, and the development environment when it is the one in use; over it, Orbiters'
-        // Discord server (batch 1215), under the statuses.
-        let bottom = inner.bottom() - 16.0;
+        // Status at the bottom: the version, and the development environment when it is the one in use; at the right of its
+        // line, Orbiters' Discord server (batch 1215; b1216/shell [3]); Settings over them, under the statuses.
+        let discord = discord_link(ui, pos2(inner.right() - 4.0, version_y), id.with("discord"));
         let version = if snap.settings.development { tr!("v{version} · development", version = snap.version) } else { format!("v{}", snap.version) };
-        let version = Txt::new(version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
-        widgets::text(ui.painter(), pos2(inner.left() + 8.0, bottom - 6.0), Align2::LEFT_CENTER, &version);
-        discord_row(ui, Rect::from_min_size(pos2(inner.left(), bottom - 6.0 - 12.0 - DISCORD_ROW_H), vec2(inner.width(), DISCORD_ROW_H)), id.with("discord"));
+        let version_txt = Txt::new(&version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
+        let shown = widgets::text_truncated(ui.painter(), pos2(inner.left() + 8.0, version_y), Align2::LEFT_CENTER, &version_txt, discord.left() - 10.0 - inner.left() - 8.0);
+        ui.interact(shown, id.with("version"), Sense::hover()).on_hover_text(version);
+        if let Some((page, label, glyph)) = settings_entry {
+            let (alpha, dx) = nav_entrance(ui, id.with(("enter", "settings")), since, items.len());
+            let (resp, ..) = nav_entry(ui, id.with(("item", page as u8)), settings_rect, dx, alpha, label, glyph, page == self.page);
+            if widgets::pressed(&resp) {
+                self.set_page(page, now);
+            }
+        }
         // The statuses, over it.
-        let bottom = bottom - DISCORD_ROW_H - 4.0;
+        let bottom = settings_rect.top() + 32.0;
         let osc = &snap.osc;
         let osc_tone = if osc.listening {
             if osc.advertising {
@@ -1083,7 +1098,7 @@ impl App {
         // VRChat's servers as status.vrchat.com says (batch 1201 C), over the rest: a press opens that page. Only where the window is tall enough to leave
         // it clear of the navigation.
         let service_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 176.0), vec2(inner.width(), 40.0));
-        let nav_bottom = nav_top + 8.0 * 48.0;
+        let nav_bottom = nav_top + items.len() as f32 * 48.0;
         if service_row.top() > nav_bottom + 8.0 {
             let service = &snap.vrchat_service;
             let resp = ui.interact(service_row, Id::unique("side-vrchat-service"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -1255,6 +1270,10 @@ impl App {
         // Auto-Accept requests and a friend's boops, opened from a friend's menu wherever its row is (batch 1215).
         pages::auto_accept::show(&mut child, &mut cx);
         pages::boop_picker::show(&mut child, &mut cx, self.home.launcher_mut());
+        // The Notifications list's "All automations" (b1216/shell [5]): the tab, also before it shows in the side.
+        if pages::friend_alerts::take_open_automation(&ctx) {
+            self.set_page(Page::Automation, anim::time(&ctx));
+        }
         if let Some(go) = cx.go {
             match go {
                 pages::Go::FreeSpace => {
@@ -1299,6 +1318,35 @@ fn nav_entrance(ui: &Ui, id: Id, since: f64, i: usize) -> (f32, f32) {
     (v.clamp(0.0, 1.0), -12.0 * (1.0 - v))
 }
 
+/// A page's entry in the side, drawn in `rect` moved by `dx` at `alpha`: its response, the painter it used, where its icon
+/// starts, where it is drawn and its label's rect (for a count beside it).
+#[allow(clippy::too_many_arguments)]
+fn nav_entry(ui: &Ui, id: Id, rect: Rect, dx: f32, alpha: f32, label: &str, glyph: &str, is_active: bool) -> (egui::Response, egui::Painter, f32, Rect, Rect) {
+    let ctx = ui.ctx().clone();
+    let r = rect.translate(vec2(dx, 0.0));
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let press = anim::toggle(&ctx, id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
+    let target = if is_active {
+        egui::Color32::WHITE
+    } else if resp.hovered() {
+        theme::fg_2()
+    } else {
+        theme::fg_3()
+    };
+    let fg = anim::color(&ctx, id.with("fg"), target, Spring::SNAPPY);
+    let icon_c = anim::color(&ctx, id.with("ic"), if is_active { theme::accent() } else { target }, Spring::SNAPPY);
+    let mut p = ui.painter().clone();
+    p.multiply_opacity(alpha);
+    let x = r.left() + 14.0 + 2.0 * press;
+    if is_active {
+        widgets::icon_fill(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
+    } else {
+        widgets::icon(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
+    }
+    let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.0).weight(weight::MEDIUM).color(fg));
+    (resp, p, x, r, label_rect)
+}
+
 fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: widgets::Tone, width: f32) {
     let p = ui.painter();
     let row = Rect::from_min_size(top_left, vec2(width, 40.0));
@@ -1307,30 +1355,35 @@ fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: wid
     widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y + 8.0), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2()), width - 40.0);
 }
 
-/// The Discord row's height, at the foot of the side under the statuses.
-const DISCORD_ROW_H: f32 = 30.0;
+/// The top bar's room kept free to drag the window between the app's name (and its BETA chip) and the rank (b1216/shell [4]).
+const TOP_DRAG_ROOM: f32 = 72.0;
 
 /// Orbiters' Discord server, the invite the website gives (`server/frontend/src/components/shared/orbitersDiscord.js`).
 pub const ORBITERS_DISCORD: &str = "https://discord.gg/orbiters";
 
-/// The way to Orbiters' Discord server: its mark and its name, a press opens the invite in the browser.
-fn discord_row(ui: &mut Ui, row: Rect, id: Id) {
-    let resp = ui.interact(row, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(ORBITERS_DISCORD);
+/// The way to Orbiters' Discord server, on the version's line, its right end at `right_center`: its mark and "Discord" (a
+/// name the same in every language, never cut), a press opens the invite in the browser. Where it went.
+fn discord_link(ui: &mut Ui, right_center: egui::Pos2, id: Id) -> Rect {
     let ctx = ui.ctx().clone();
+    let words = Txt::new(tr("Discord"), 11.5).weight(weight::MEDIUM);
+    let w = 8.0 + 14.0 + 6.0 + widgets::text_size(ui, &words).x + 8.0;
+    let row = Rect::from_min_size(pos2(right_center.x - w, right_center.y - 12.0), vec2(w, 24.0));
+    let resp = ui.interact(row, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{}\n{ORBITERS_DISCORD}", tr("Orbiters on Discord")));
+    widgets::note_control(&ctx, tr("Orbiters on Discord"), row, true);
     let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SNAPPY);
     let p = ui.painter();
     if hover > 0.0 {
-        p.rect_filled(row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04 * hover));
+        p.rect_filled(row, theme::radius(12.0), theme::white(0.05 * hover));
     }
     let tint = theme::mix(theme::fg_3(), theme::fg(), hover);
-    orbiters_ui::discord_logo::glyph(p, pos2(row.left() + 15.0, row.center().y), 15.0, theme::mix(tint, DISCORD_BLURPLE, 0.35 + 0.65 * hover));
-    let words = widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Orbiters on Discord"), 12.0).weight(weight::MEDIUM).color(tint), row.width() - 52.0);
-    widgets::icon(p, pos2(words.right() + 10.0, row.center().y), icons::ARROW_SQUARE_OUT, 12.0, theme::alpha(tint, 0.5 + 0.5 * hover));
+    orbiters_ui::discord_logo::glyph(p, pos2(row.left() + 15.0, row.center().y), 14.0, theme::mix(tint, DISCORD_BLURPLE, 0.35 + 0.65 * hover));
+    widgets::text(p, pos2(row.left() + 28.0, row.center().y), Align2::LEFT_CENTER, &words.color(tint));
     if widgets::pressed(&resp) {
         if let Err(e) = crate::controller::open_url(ORBITERS_DISCORD) {
             orbiters_core::log_warn!("the Discord invite could not be opened: {e}", e = e); // i18n: not shown (the log)
         }
     }
+    row
 }
 
 /// Discord's own colour, for its mark.

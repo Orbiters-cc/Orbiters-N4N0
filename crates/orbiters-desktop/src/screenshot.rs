@@ -82,6 +82,7 @@ mod b1215_misc;
 mod mac_video;
 mod b1215_optim;
 mod b1215_issues;
+mod b1216_shell;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -3397,6 +3398,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1215_events::append(&mut scenarios);
     // Batch 1215: Settings' database backup, Photos & captures' card size, the left pane in development mode.
     b1215_misc::append(&mut scenarios);
+    // Batch 1216 (shell): Settings under the side's statuses, Automation in the side once there is one, Explore's crawl.
+    b1216_shell::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3719,6 +3722,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1215_groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        b1216_shell::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1214_events::stage(&mut app, sc.name, f);
         b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);

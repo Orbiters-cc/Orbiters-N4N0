@@ -27,6 +27,13 @@ use std::sync::{mpsc, Arc};
 /// The graph's input is asked again this often while the page shows (the crawl adds friends): nothing is drawn when it did
 /// not change.
 const ASK_AGAIN: f64 = 30.0;
+/// While the crawl reads, asked this often: its words, its bar and its last steps come with each answer (b1216/shell [9]).
+const ASK_WHILE_READING: f64 = 10.0;
+/// The graph is built again at most this often while the crawl adds friends: it eases into place each time.
+const REBUILD_EVERY: f64 = 30.0;
+/// The crawl's last steps shown: on the empty card, and over the graph's corner.
+const STEPS_SHOWN: usize = 5;
+const STEPS_OVER_GRAPH: usize = 3;
 /// The ease from the last positions to the new ones.
 const EASE: f64 = 0.45;
 const PANE_W: f32 = 340.0;
@@ -100,11 +107,14 @@ pub(crate) struct Explore {
     said: Option<String>,
     /// The screenshot review: made up, built at once, nothing asked. Said so on the page.
     staged: bool,
+    /// The input changed since the graph was built, and when it was built last (the crawl adds friends every few seconds).
+    stale: bool,
+    rebuilt: f64,
 }
 
 impl Default for Explore {
     fn default() -> Self {
-        Self { view: View::Friends, input: None, asked: None, failed: None, shown: None, building: None, serial: 0, center: Vec2::ZERO, zoom: 1.0, fitted: false, selected: None, hover: None, focus: None, details: HashMap::new(), joining: None, said: None, staged: false }
+        Self { view: View::Friends, input: None, asked: None, failed: None, shown: None, building: None, serial: 0, center: Vec2::ZERO, zoom: 1.0, fitted: false, selected: None, hover: None, focus: None, details: HashMap::new(), joining: None, said: None, staged: false, stale: false, rebuilt: f64::NEG_INFINITY }
     }
 }
 
@@ -114,11 +124,13 @@ impl Explore {
         match (kind, reply) {
             (Kind::Explore, Reply::Explore(input)) => {
                 self.failed = None;
-                let changed = self.input.as_deref().is_none_or(|old| old != &*input);
-                if changed {
-                    self.input = Some(Arc::new(*input));
-                    self.rebuild(ctx);
+                // What the crawl says comes with every answer; the graph is built again only when what it is of changed
+                // (b1216/shell: the "next in" seconds alone rebuilt and re-settled it at every ask).
+                if self.input.as_deref().is_none_or(|old| !same_graph(old, &input)) {
+                    self.stale = true;
                 }
+                self.input = Some(Arc::new(*input));
+                self.rebuild_if_due(ctx);
             }
             (Kind::Explore, Reply::Failed(f)) => self.failed = Some(f),
             (Kind::ExploreGroup(id), Reply::Found(found)) => {
@@ -143,9 +155,26 @@ impl Explore {
         }
     }
 
+    /// Builds the graph again when its input changed: at once while nothing (or an empty graph) shows, otherwise at most
+    /// every [`REBUILD_EVERY`].
+    fn rebuild_if_due(&mut self, ctx: &egui::Context) {
+        if !self.stale {
+            return;
+        }
+        let now = anim::time(ctx);
+        let empty = self.shown.as_ref().is_none_or(|s| s.graph.nodes.is_empty());
+        if empty || self.staged || now - self.rebuilt >= REBUILD_EVERY {
+            self.rebuild(ctx);
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(REBUILD_EVERY - (now - self.rebuilt)));
+        }
+    }
+
     /// Builds the graph of the view on a thread of its own (at once when staged).
     fn rebuild(&mut self, ctx: &egui::Context) {
         let Some(input) = self.input.clone() else { return };
+        self.stale = false;
+        self.rebuilt = anim::time(ctx);
         self.serial += 1;
         let (serial, view) = (self.serial, self.view);
         // The same groups keep their places.
@@ -240,6 +269,11 @@ pub(super) fn stage(ctx: &egui::Context, state: &mut State, input: Input, view: 
     state.explore = Some(e);
 }
 
+/// Whether two inputs make the same graph (what the crawl says aside).
+fn same_graph(a: &Input, b: &Input) -> bool {
+    a.groups == b.groups && a.friends == b.friends && a.mine == b.mine && a.time == b.time
+}
+
 /// Seconds as hours and minutes, short.
 fn duration(seconds: i64) -> String {
     let m = (seconds / 60).max(1);
@@ -263,13 +297,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     };
     let now = anim::time(&ctx);
     // Asked when opened and again now and then while it shows (what the crawl added since).
-    if !e.staged && !state.held && e.asked.is_none_or(|at| now - at >= ASK_AGAIN) && !state.jobs.running(&Kind::Explore) {
+    let again = if e.input.as_ref().is_some_and(|i| i.crawl.busy()) { ASK_WHILE_READING } else { ASK_AGAIN };
+    if !e.staged && !state.held && e.asked.is_none_or(|at| now - at >= again) && !state.jobs.running(&Kind::Explore) {
         e.asked = Some(now);
         state.jobs.ask(&ctx, cx.ctl, &scope, Kind::Explore, Request::Explore);
     }
     if !e.staged {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(ASK_AGAIN));
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(again));
     }
+    e.rebuild_if_due(&ctx);
     if let Some((serial, rx)) = &e.building {
         if let Ok(b) = rx.try_recv() {
             let _ = serial;
@@ -307,6 +343,23 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let pane = e.selected.is_some() && e.shown.is_some();
     let stage = if pane { Rect::from_min_max(body.min, pos2(body.right() - PANE_W - 16.0, body.bottom())) } else { body };
     graph(ui, cx, &mut e, stage, now);
+    // How far the crawl is, over the graph's corner while it reads (the empty card says it in its middle).
+    if e.view == View::Friends && e.shown.as_ref().is_some_and(|s| !s.graph.nodes.is_empty()) {
+        if let Some(input) = e.input.clone().filter(|i| i.crawl.busy()) {
+            let w = (stage.width() - 48.0).min(380.0);
+            let h = crawl_height(&input, STEPS_OVER_GRAPH);
+            let block = Rect::from_min_size(pos2(stage.left() + 20.0, stage.bottom() - 18.0 - h), vec2(w, h));
+            // A soft veil of the card under it, so the words read over the nodes: no frame.
+            let veil = Rect::from_min_max(pos2(stage.left(), block.top() - 28.0), pos2(block.right() + 80.0, stage.bottom()));
+            let p = ui.painter_at(stage);
+            paint::fill_convex(&p, &paint::squircle_band_points(stage, [theme::squircle(theme::CARD_RADIUS); 4], veil.top(), stage.bottom()), |at| {
+                let up = ((veil.bottom() - at.y) / veil.height()).clamp(0.0, 1.0);
+                let right = ((at.x - block.right()) / 80.0).clamp(0.0, 1.0);
+                theme::alpha(theme::surface(), 0.92 * (1.0 - up * up) * (1.0 - right))
+            });
+            crawl_block(ui, cx, &input, block, STEPS_OVER_GRAPH);
+        }
+    }
     if pane {
         let rect = Rect::from_min_max(pos2(stage.right() + 16.0, body.top()), body.max);
         details(ui, cx, state, &mut e, &scope, rect);
@@ -334,9 +387,6 @@ fn status_line(e: &Explore) -> String {
                 parts.push(orbiters_i18n::tr!("All {total} friends read", total = thousands(p.friends)));
             } else {
                 parts.push(orbiters_i18n::tr!("{read} of {total} friends read", read = thousands(p.read), total = thousands(p.friends)));
-            }
-            if let Some(s) = input.next_in.filter(|_| p.read < p.friends) {
-                parts.push(orbiters_i18n::tr!("one more every few seconds, next in {seconds} s", seconds = s.max(1)));
             }
             if p.hidden > 0 {
                 parts.push(orbiters_i18n::tr!("{n} show no groups", n = thousands(p.hidden)));
@@ -415,6 +465,18 @@ fn graph(ui: &mut Ui, cx: &mut Cx, e: &mut Explore, stage: Rect, now: f64) {
         return;
     };
     let empty = e.shown.as_ref().is_some_and(|s| s.graph.nodes.is_empty());
+    // Nothing read yet while the crawl works: what it does, how far it is and its last steps, in the card's middle
+    // (b1216/shell [9]: "0 of 223 friends read" over an empty card looked dead).
+    if empty && e.view == View::Friends {
+        if let Some(input) = e.input.clone().filter(|i| i.crawl.busy()) {
+            let w = (stage.width() - 80.0).min(460.0);
+            let h = 34.0 + crawl_height(&input, STEPS_SHOWN);
+            let block = Rect::from_center_size(stage.center(), vec2(w, h));
+            widgets::text(&p, pos2(block.left(), block.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Reading your friends' groups"), 16.0).weight(weight::SEMIBOLD));
+            crawl_block(ui, cx, &input, Rect::from_min_max(pos2(block.left(), block.top() + 34.0), block.max), STEPS_SHOWN);
+            return;
+        }
+    }
     if empty {
         let text = match e.view {
             View::Friends => tr("No friend's groups are read yet. N4N0 reads them slowly, a friend every few seconds, while it runs: the graph grows here."),
@@ -830,5 +892,125 @@ mod tests {
     #[test]
     fn numbers_read_with_thousands() {
         assert_eq!((thousands(7), thousands(1104), thousands(1_234_567)), ("7".to_string(), "1,104".to_string(), "1,234,567".to_string()));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// What the crawl does (b1216/shell [9], owner: "I would like to have more feedbacks on what is happening with a loading bar
+// and / or some logging of what it's doing exactly"): the service's own state, never a guess of the window's.
+
+/// The crawl block's height with `steps` of its last steps at most.
+fn crawl_height(input: &Input, steps: usize) -> f32 {
+    let shown = input.crawl.steps.len().min(steps) as f32;
+    let button = if signed_out(&input.crawl) { 44.0 } else { 0.0 };
+    6.0 + 22.0 + 24.0 + button + if shown > 0.0 { 10.0 + shown * 19.0 } else { 0.0 }
+}
+
+fn signed_out(c: &gx::Crawl) -> bool {
+    matches!(c.doing, gx::Doing::SignedOut | gx::Doing::Paused(gx::Pause::Session))
+}
+
+/// Seconds until the crawl looks again, by this computer's clock (the service's `next_at` is on the same clock).
+fn seconds_to(next_at: i64) -> i64 {
+    if next_at <= 0 {
+        return 0;
+    }
+    (next_at - crate::controller::unix_ms() as i64 / 1000).max(0)
+}
+
+/// A wait in words: "12 s", "14 min", "2 h".
+fn wait_words(seconds: i64) -> String {
+    if seconds < 60 {
+        orbiters_i18n::tr!("{seconds} s", seconds = seconds.max(1))
+    } else {
+        duration(seconds)
+    }
+}
+
+/// What the crawl does now, in words.
+pub(crate) fn doing_words(c: &gx::Crawl, next_in: i64) -> String {
+    use gx::{Doing, Pause};
+    let wait = wait_words(next_in);
+    match c.doing {
+        Doing::Off => String::new(),
+        Doing::Starting => tr("Starting: the first friend is read in a moment").to_string(),
+        Doing::Friends if next_in <= 0 => tr("Reading the next friend…").to_string(),
+        Doing::Friends => orbiters_i18n::tr!("Next friend in {wait}", wait = wait),
+        Doing::Paused(Pause::RateLimited) => orbiters_i18n::tr!("VRChat asked to slow down: reading again in {wait}", wait = wait),
+        Doing::Paused(Pause::Unavailable) => orbiters_i18n::tr!("VRChat's servers are having trouble: trying again in {wait}", wait = wait),
+        Doing::Paused(Pause::Offline) => orbiters_i18n::tr!("No connection to VRChat: trying again in {wait}", wait = wait),
+        Doing::Paused(Pause::Busy | Pause::Error) => orbiters_i18n::tr!("VRChat gave an error: trying again in {wait}", wait = wait),
+        Doing::Paused(Pause::Session) | Doing::SignedOut => tr("Not signed in to VRChat in N4N0: sign in to go on").to_string(),
+        Doing::Naming => tr("Every friend read: naming the groups of your time spent").to_string(),
+        Doing::Done => tr("Every friend read").to_string(),
+    }
+}
+
+/// One of the crawl's steps, in words.
+pub(crate) fn step_words(did: &gx::Did) -> String {
+    use gx::{Did, Pause};
+    let who = |w: &str| if w.is_empty() { tr("A friend").to_string() } else { w.to_string() };
+    match did {
+        Did::Read { who: w, groups } => orbiters_i18n::tr_n("{who}: {count} group", "{who}: {count} groups", u64::from(*groups)).replace("{who}", &who(w)),
+        Did::Hidden { who: w } => orbiters_i18n::tr!("{who}: groups not shown, tried again in two days", who = who(w)),
+        Did::Paused(Pause::RateLimited) => tr("VRChat asked to slow down").to_string(),
+        Did::Paused(Pause::Unavailable) => tr("VRChat's servers had trouble").to_string(),
+        Did::Paused(Pause::Session) => tr("VRChat's sign-in was not usable").to_string(),
+        Did::Paused(Pause::Offline) => tr("No connection to VRChat").to_string(),
+        Did::Paused(Pause::Busy) => tr("The connection to VRChat was busy: tried again").to_string(),
+        Did::Paused(Pause::Error) => tr("VRChat gave an error").to_string(),
+        Did::Named { group } if group.is_empty() => tr("A group without a name").to_string(),
+        Did::Named { group } => orbiters_i18n::tr!("Named “{group}”", group = group),
+    }
+}
+
+/// "84 of 223 friends read · about 28 min left".
+pub(crate) fn progress_words(input: &Input, next_in: i64) -> String {
+    let p = input.progress;
+    let mut words = orbiters_i18n::tr!("{read} of {total} friends read", read = thousands(p.read), total = thousands(p.friends));
+    let left = gx::time_left(p, next_in, &gx::BUDGET);
+    if left > 0 && !signed_out(&input.crawl) {
+        words = format!("{words} · {}", orbiters_i18n::tr!("about {time} left", time = wait_words(left)));
+    }
+    words
+}
+
+/// The crawl's bar, how far it is, what it does now and its last `steps` (newest first), in `rect`.
+fn crawl_block(ui: &mut Ui, cx: &mut Cx, input: &Input, rect: Rect, steps: usize) {
+    let c = &input.crawl;
+    let next_in = seconds_to(c.next_at);
+    // The countdown goes on between two answers.
+    if next_in > 0 {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    let p = ui.painter().clone();
+    let p_ = input.progress;
+    let track = Rect::from_min_size(pos2(rect.left(), rect.top() + 4.0), vec2(rect.width(), 6.0));
+    p.rect_filled(track, theme::radius(3.0), theme::white(0.08));
+    let done = if p_.friends == 0 { 0.0 } else { (p_.read as f32 / p_.friends as f32).clamp(0.0, 1.0) };
+    if done > 0.0 {
+        p.rect_filled(Rect::from_min_size(track.min, vec2((track.width() * done).max(6.0), track.height())), theme::radius(3.0), theme::accent());
+    }
+    let mut y = track.bottom() + 15.0;
+    widgets::text_truncated(&p, pos2(rect.left(), y), Align2::LEFT_CENTER, &Txt::new(progress_words(input, next_in), 13.0).color(theme::fg_2()), rect.width());
+    y += 24.0;
+    // What it does now: a live dot while it reads, the warning colour while it is stopped.
+    let live = !matches!(c.doing, gx::Doing::Paused(_) | gx::Doing::SignedOut);
+    widgets::status_dot(&p, pos2(rect.left() + 5.0, y), if live { widgets::Tone::Ok } else { widgets::Tone::Warn }, live);
+    widgets::text_truncated(&p, pos2(rect.left() + 18.0, y), Align2::LEFT_CENTER, &Txt::new(doing_words(c, next_in), 13.0).weight(weight::MEDIUM).color(theme::fg()), rect.width() - 18.0);
+    if signed_out(c) {
+        let b = widgets::Button::new(tr("Sign in to VRChat")).icon(icons::SIGN_IN).variant(widgets::Variant::Primary).size(widgets::Size::Sm).id_salt("explore-sign-in");
+        let w = b.desired_width(ui);
+        if widgets::activated(&b.show_at(ui, Rect::from_min_size(pos2(rect.left(), y + 16.0), vec2(w, 32.0)))) {
+            cx.go = Some(crate::pages::Go::VrchatAccount);
+        }
+        y += 44.0;
+    }
+    y += 10.0;
+    for step in c.steps.iter().rev().take(steps) {
+        y += 19.0;
+        let at = crate::words::local_clock(step.at.max(0) as u64);
+        let t = widgets::text(&p, pos2(rect.left(), y - 9.5), Align2::LEFT_CENTER, &Txt::new(at, 12.0).color(theme::fg_4()));
+        widgets::text_truncated(&p, pos2(t.right() + 10.0, y - 9.5), Align2::LEFT_CENTER, &Txt::new(step_words(&step.what), 12.0).color(theme::fg_3()), rect.right() - t.right() - 10.0);
     }
 }

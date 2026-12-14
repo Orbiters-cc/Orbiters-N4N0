@@ -169,6 +169,19 @@ fn alert_meta(w: &Watch) -> String {
     [w.by.says().to_string(), if w.every { tr("Every time").to_string() } else { tr("Once").to_string() }, told].join(" · ")
 }
 
+/// Whether the tab has something to list (b1216/shell [5], owner: "Only display the automation tab when there are
+/// automations"): an auto-accept rule or a friend alert of the VRChat account signed in, on or paused, the group photo's
+/// auto-invite while it runs, or automations that could not be read. Read from each frame's snapshot: the tab appears with
+/// the first one, wherever it was made (a friend's menu, the assistant, the Notifications list).
+pub fn any(snap: &crate::state::Snapshot) -> bool {
+    let Source::SignedIn { user_id, .. } = &snap.launcher.source else { return false };
+    let now = crate::controller::unix_ms();
+    snap.automations.problem.is_some()
+        || snap.automations.rules.iter().any(|r| r.account == *user_id)
+        || snap.friend_watch.watches.iter().any(|w| w.account == *user_id)
+        || snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(now))
+}
+
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     let page = ui.max_rect();

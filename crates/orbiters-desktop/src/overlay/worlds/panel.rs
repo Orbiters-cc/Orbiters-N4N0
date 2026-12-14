@@ -185,6 +185,8 @@ pub enum Target {
     FilterOfficial,
     /// Only the worlds with a 3D capture.
     Has3d,
+    /// Only the worlds the person never entered (batch 1215: to discover new ones).
+    Unvisited,
     /// A list to browse.
     Section(Section),
     ClearFilters,
@@ -589,6 +591,8 @@ pub struct Panel {
     pub labels: Vec<String>,
     pub official: bool,
     pub has_3d: bool,
+    /// The worlds the person entered left out (batch 1215).
+    pub unvisited: bool,
     /// What a compose page typed, and the focused text field's caret.
     pub draft: String,
     pub cursor: FieldCursor,
@@ -1040,7 +1044,11 @@ impl Panel {
             .entries
             .iter()
             .filter(|e| {
-                e.matches_query(&q, &self.query) && (!self.official || e.official) && (!self.has_3d || e.capture) && self.labels.iter().all(|l| d.label_count(e, l) > 0)
+                e.matches_query(&q, &self.query)
+                    && (!self.official || e.official)
+                    && (!self.has_3d || e.capture)
+                    && (!self.unvisited || !e.entered)
+                    && self.labels.iter().all(|l| d.label_count(e, l) > 0)
             })
             .collect();
         match self.sort {
@@ -1057,7 +1065,7 @@ impl Panel {
     }
 
     fn filtered(&self) -> bool {
-        self.official || self.has_3d || !self.labels.is_empty()
+        self.official || self.has_3d || self.unvisited || !self.labels.is_empty()
     }
 
     /// Pages of `n` results: one more while the list has more to read (its next page is read once there).
@@ -2106,10 +2114,16 @@ impl Panel {
                 self.to_the_top();
                 Vec::new()
             }
+            Target::Unvisited => {
+                self.unvisited = !self.unvisited;
+                self.to_the_top();
+                Vec::new()
+            }
             Target::ClearFilters => {
                 self.labels.clear();
                 self.official = false;
                 self.has_3d = false;
+                self.unvisited = false;
                 self.to_the_top();
                 self.page_at = time;
                 Vec::new()
@@ -2535,6 +2549,9 @@ impl Panel {
             if self.official {
                 names.insert(0, tr("By its author"));
             }
+            if self.unvisited {
+                names.insert(0, tr("Not visited yet"));
+            }
             if self.has_3d && !self.searching(d) {
                 names.insert(0, tr("3D only"));
             }
@@ -2546,7 +2563,7 @@ impl Panel {
         } else {
             tr("Filter by label").to_string()
         };
-        let lit = !self.labels.is_empty() || self.official || self.has_3d && !self.searching(d);
+        let lit = !self.labels.is_empty() || self.official || self.unvisited || self.has_3d && !self.searching(d);
         let (bg, fg) = if lit { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { raised() } else { surface() }, theme::fg_2()) };
         if side {
             chip_button(p, SIDE_FILTER, icons::TAG, "", bg, fg, pr, 1.0);
@@ -2750,6 +2767,8 @@ impl Panel {
                     draw_full_button(p, full_button(hero), false, self.hover == Some(Target::FullView), self.pressed == Some(Target::FullView));
                 }
             }
+            let inset = if vr && over_edges() { 36.0 } else { 0.0 };
+            history_badges(p, hero.min + vec2(12.0 + inset, 12.0), entry, rest);
             let foot = Rect::from_min_max(pos2(hero.min.x, hero.max.y - 44.0), hero.max);
             if current || !entry.capture {
                 p.tile_filled(foot, CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }, fade(theme::black(0.62), rest));
@@ -3424,7 +3443,7 @@ pub fn short_count(n: u64) -> String {
 }
 
 /// A badge on a picture's corner: an icon and a number or a word.
-fn badge(p: &Painter, at: Pos2, right: bool, glyph: &str, filled: bool, label: &str, tint: Color32, alpha: f32) {
+fn badge(p: &Painter, at: Pos2, right: bool, glyph: &str, filled: bool, label: &str, tint: Color32, alpha: f32) -> f32 {
     let galley = p.layout_job(orbit_look::txt(label, 14.0).weight(weight::SEMIBOLD).color(fade(theme::fg(), alpha)).job(f32::INFINITY));
     let w = galley.size().x + 36.0;
     let rect = if right { Rect::from_min_size(pos2(at.x - w, at.y), vec2(w, 26.0)) } else { Rect::from_min_size(at, vec2(w, 26.0)) };
@@ -3436,6 +3455,19 @@ fn badge(p: &Painter, at: Pos2, right: bool, glyph: &str, filled: bool, label: &
         widgets::icon(p, c, glyph, 15.0, fade(tint, alpha));
     }
     p.galley(pos2(rect.min.x + 28.0, rect.center().y - galley.size().y / 2.0), galley, theme::fg());
+    rect.width()
+}
+
+/// Over a world's picture on its side panel (batch 1215): Visited, the person entered an instance of it; Seen, they looked
+/// at its details before. From the picture's top left.
+fn history_badges(p: &Painter, at: Pos2, entry: &Entry, alpha: f32) {
+    let mut x = at.x;
+    if entry.entered {
+        x += badge(p, pos2(x, at.y), false, icons::CHECK_CIRCLE, true, tr_ctx("world", "Visited"), orbit_look::accent(), alpha) + 8.0;
+    }
+    if entry.seen {
+        badge(p, pos2(x, at.y), false, icons::EYE, false, tr_ctx("world", "Seen"), theme::fg_2(), alpha);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

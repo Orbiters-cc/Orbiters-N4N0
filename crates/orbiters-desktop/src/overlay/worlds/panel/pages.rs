@@ -17,6 +17,8 @@ fn filter_label_rect(i: usize) -> Rect {
 
 const OFFICIAL: Rect = Rect { min: Pos2 { x: 32.0, y: 100.0 }, max: Pos2 { x: 336.0, y: 150.0 } };
 const HAS_3D: Rect = Rect { min: Pos2 { x: 360.0, y: 100.0 }, max: Pos2 { x: 664.0, y: 150.0 } };
+/// Not visited yet (batch 1215), the third of the row.
+const UNVISITED: Rect = Rect { min: Pos2 { x: 688.0, y: 100.0 }, max: Pos2 { x: 992.0, y: 150.0 } };
 const HEADER_LEFT: Rect = Rect { min: Pos2 { x: 744.0, y: 24.0 }, max: Pos2 { x: 864.0, y: 80.0 } };
 const HEADER_RIGHT: Rect = Rect { min: Pos2 { x: 872.0, y: 24.0 }, max: Pos2 { x: 992.0, y: 80.0 } };
 const WRITE: Rect = Rect { min: Pos2 { x: 744.0, y: 24.0 }, max: Pos2 { x: 992.0, y: 80.0 } };
@@ -68,6 +70,7 @@ impl Panel {
                 out.push((Target::Done, HEADER_RIGHT));
                 out.push((Target::FilterOfficial, OFFICIAL));
                 out.push((Target::Has3d, HAS_3D));
+                out.push((Target::Unvisited, UNVISITED));
                 for i in 0..contract::labels().len() {
                     out.push((Target::FilterLabel(i as u8), filter_label_rect(i)));
                 }
@@ -151,6 +154,10 @@ impl Panel {
                         Target::Has3d => {
                             let n = d.entries.iter().filter(|e| e.capture).count() as u32;
                             label_chip(p, *rect, tr("Has a 3D capture"), Some(n), self.has_3d, h, pr, shown);
+                        }
+                        Target::Unvisited => {
+                            let n = d.entries.iter().filter(|e| !e.entered).count() as u32;
+                            label_chip(p, *rect, tr("Not visited yet"), Some(n), self.unvisited, h, pr, shown);
                         }
                         Target::FilterLabel(i) => {
                             let Some(l) = contract::labels().get(i as usize) else { continue };

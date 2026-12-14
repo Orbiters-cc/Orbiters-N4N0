@@ -2658,13 +2658,11 @@ impl Corner {
     /// menus' layouts puts there (the strip under the Quick Menu in a squarish window), so that it stays in one place for a window's size and covers none of
     /// them. Only a page of ours, open, may lie under it, and it stays above that. `keep_off` is what more it must leave free: with VRChat's camera open,
     /// its panel and the column of tiles beside it, which fills that side from top to foot ([`camera_keep_off`], batch 1216 [13]): then it goes to the
-    /// bottom right, or wherever the bottom part of the window has room, and with no room anywhere, where it covers the least.
+    /// bottom right, or wherever the bottom part of the window has room, smaller if it must (no smaller than in the smallest window), and with no room
+    /// anywhere, where it covers the least.
     pub(crate) fn place(client: Vec2, keep_off: &[egui::Rect]) -> (egui::Rect, f32) {
         // By the window's height, and by its width in a squarish window, where the wheel's second ring and caption leave a narrower column.
         let zoom = (client.y / 720.0).min(client.x / 1050.0).clamp(0.75, 2.0);
-        let size = Self::SIZE * zoom;
-        let (left, right) = (Self::MARGIN * zoom, (client.x - Self::MARGIN * zoom - size.x).max(Self::MARGIN * zoom));
-        let first = egui::Rect::from_min_size(pos2(left, client.y - Self::MARGIN * zoom - size.y), size);
         // The menus' layouts while none of VRChat's camera is followed (none of them shows with it: the camera's parts take their place).
         let parts: Vec<egui::Rect> = if keep_off.is_empty() {
             [zones::layout_as(Around::QuickMenu, client, true), zones::layout(Around::QuickMenu, client), zones::layout(Around::Wheel, client)]
@@ -2676,22 +2674,52 @@ impl Corner {
         } else {
             keep_off.to_vec()
         };
-        // The lowest place in a column that lies on none of them, no higher than 30 % of the window (VRChat's hints are in its top corners): the
-        // left one first, then the right one, then any between them.
-        let covered = |r: &egui::Rect| parts.iter().map(|p| p.intersect(r.expand(4.0 * zoom))).filter(|i| i.is_positive()).map(|i| i.area()).sum::<f32>();
-        let step = 4.0 * zoom;
-        let column = |x: f32| (0..).map(move |i| first.translate(vec2(x - left, -(i as f32) * step))).take_while(move |r| r.top() >= client.y * 0.3);
-        let across = (right - left) / (16.0 * zoom);
-        let xs: Vec<f32> = [left, right].into_iter().chain((1..across.ceil() as usize).map(|k| left + k as f32 * 16.0 * zoom)).collect();
-        if let Some(r) = xs.iter().flat_map(|&x| column(x)).find(|r| covered(r) == 0.0) {
-            return (r, zoom);
+        // With no room at its size (VRChat's camera in a 16:10 window leaves the bottom right a narrower strip beside the panel than the rows are wide), smaller,
+        // no smaller than in the smallest window, before it lies on anything.
+        let mut z = zoom;
+        loop {
+            if let Some(r) = Self::free_at(client, &parts, z) {
+                return (r, z);
+            }
+            if z <= 0.75 {
+                break;
+            }
+            z = (z - 0.05).max(0.75);
         }
         // No room: where it covers the least (at the bottom left with nothing to keep off).
-        let r = xs.iter().flat_map(|&x| column(x)).fold((first, covered(&first)), |best, r| {
+        let (first, places) = Self::places(client, zoom);
+        let covered = Self::covered(&parts, zoom);
+        let r = places.fold((first, covered(&first)), |best, r| {
             let c = covered(&r);
             if c < best.1 { (r, c) } else { best }
         });
         (r.0, zoom)
+    }
+
+    /// How much of `parts` a place covers, a margin round it included.
+    fn covered(parts: &[egui::Rect], zoom: f32) -> impl Fn(&egui::Rect) -> f32 + '_ {
+        move |r| parts.iter().map(|p| p.intersect(r.expand(4.0 * zoom))).filter(|i| i.is_positive()).map(|i| i.area()).sum::<f32>()
+    }
+
+    /// The places tried at `zoom`, the bottom left one first: the lowest in a column, up to 30 % of the window (VRChat's hints are in its top corners), the
+    /// left one, then the right one, then any between them.
+    fn places(client: Vec2, zoom: f32) -> (egui::Rect, impl Iterator<Item = egui::Rect>) {
+        let size = Self::SIZE * zoom;
+        let (left, right) = (Self::MARGIN * zoom, (client.x - Self::MARGIN * zoom - size.x).max(Self::MARGIN * zoom));
+        let first = egui::Rect::from_min_size(pos2(left, client.y - Self::MARGIN * zoom - size.y), size);
+        let step = 4.0 * zoom;
+        let across = (right - left) / (16.0 * zoom);
+        let xs: Vec<f32> = [left, right].into_iter().chain((1..across.ceil() as usize).map(|k| left + k as f32 * 16.0 * zoom)).collect();
+        let places = xs.into_iter().flat_map(move |x| {
+            (0..).map(move |i| first.translate(vec2(x - left, -(i as f32) * step))).take_while(move |r| r.top() >= client.y * 0.3)
+        });
+        (first, places)
+    }
+
+    /// The first place at `zoom` that lies on none of `parts`.
+    fn free_at(client: Vec2, parts: &[egui::Rect], zoom: f32) -> Option<egui::Rect> {
+        let covered = Self::covered(parts, zoom);
+        Self::places(client, zoom).1.find(|r| covered(r) == 0.0)
     }
 
     /// [`Corner::place`], laid again only when the window's size or what it keeps off changed.

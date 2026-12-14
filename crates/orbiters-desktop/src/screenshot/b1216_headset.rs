@@ -37,7 +37,9 @@ pub(super) fn fixture(name: &str) -> Option<Read> {
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
-    let base = scenarios[0].snapshot.clone();
+    let mut base = scenarios[0].snapshot.clone();
+    // Home with its Play buttons: the launcher's made-up list (as the Where scenes have it).
+    *base.launcher = super::launcher::data("launcher-where");
     let mut chosen = base.clone();
     chosen.settings.vr_start.favourite = Some("oculus".into());
     let mut added = OwnTool::at(Path::new("C:\\made-up\\Body Tracker.exe"), vec![]);

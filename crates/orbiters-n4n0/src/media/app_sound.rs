@@ -267,11 +267,24 @@ impl<M: Mixer> AppVolume<M> {
     }
 
     fn set(&mut self, id: &str, level: Option<f32>, muted: Option<bool>) -> Result<(), String> {
-        if !self.sounds_of(id).is_empty() {
+        // One look at the mixer per change (batch 1216 [16]: three per change, each listing every device's sessions, made
+        // a dragged slider fall behind).
+        let sounds = self.sounds_of(id);
+        if !sounds.is_empty() {
             self.pending.remove(id);
-            let done = self.set_now(id, level, muted);
-            // What is remembered follows what was set.
-            let _ = self.read(id);
+            let done = self.set_these(&sounds, level, muted);
+            // What is remembered follows what was set (the next reading says what the mixer has).
+            let after: Vec<Sound> = sounds
+                .into_iter()
+                .map(|(_, mut s)| {
+                    s.level = level.unwrap_or(s.level);
+                    s.muted = muted.unwrap_or(s.muted);
+                    s
+                })
+                .collect();
+            if let (Some(volume), false) = (level_of(after.iter()), id.trim().is_empty()) {
+                self.remembered.insert(id.to_string(), volume);
+            }
             return done;
         }
         // No sound now, but one seen before (paused): kept, shown at once, set when the sound is back.
@@ -294,13 +307,17 @@ impl<M: Mixer> AppVolume<M> {
         if sounds.is_empty() {
             return Err(format!("no sound of {id} in the mixer")); // i18n: not shown (logged by the media thread)
         }
+        self.set_these(&sounds, level, muted)
+    }
+
+    fn set_these(&mut self, sounds: &[(usize, Sound)], level: Option<f32>, muted: Option<bool>) -> Result<(), String> {
         let mut failed = None;
         for (index, sound) in sounds {
             // Unchanged ones are left alone (an unmute with nothing muted sets nothing).
             let level = level.filter(|l| (l - sound.level).abs() > 0.000_5);
             let muted = muted.filter(|m| *m != sound.muted);
             if level.is_some() || muted.is_some() {
-                if let Err(e) = self.mixer.set(index, level, muted) {
+                if let Err(e) = self.mixer.set(*index, level, muted) {
                     failed = Some(e);
                 }
             }

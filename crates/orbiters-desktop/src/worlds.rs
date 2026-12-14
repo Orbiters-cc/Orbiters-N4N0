@@ -411,16 +411,18 @@ struct MediaFollowed {
     folders: Vec<PathBuf>,
     told: bool,
     notices: Arc<std::sync::atomic::AtomicU64>,
+    /// Whose pages hear of it: the news scopes ([`news`]) that asked to follow it (the app's only one, 0, is everyone's).
+    scopes: Arc<Mutex<Vec<u64>>>,
 }
 /// Each set of folders followed so far (on a Mac, the one followed now).
 static MEDIA_FOLLOWED: Mutex<Vec<MediaFollowed>> = Mutex::new(Vec::new());
 
-fn media_changed(notices: &std::sync::atomic::AtomicU64) {
+fn media_changed(notices: &std::sync::atomic::AtomicU64, scopes: &Mutex<Vec<u64>>) {
     notices.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    // (Every page's: a set of folders followed is the app's, whichever test started it.)
-    for (ctx, _) in &*PICTURE_WAKE.locked() {
-        orbiters_ui::anim::wake(ctx);
-    }
+    // The pages of whoever follows the set: in the app every page (scope 0). In the tests, those of the tests that asked for
+    // it (batch 1214: a recording test's folder notices woke the gallery test beside it while it checked for no frame).
+    let scopes = scopes.locked().clone();
+    wake_pictures_of(&scopes);
 }
 
 #[cfg(target_os = "macos")]
@@ -433,12 +435,13 @@ pub fn watch_media(folders: Vec<PathBuf>) {
     }
     *current = None;
     let notices = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let scopes = Arc::new(Mutex::new(vec![news::listener()]));
     if !folders.is_empty() && folders.iter().all(|folder| local_folder(folder)) {
-        let counted = notices.clone();
-        *current = subscribe_tree(folders.clone(), move || media_changed(&counted)).map(|watch| (folders.clone(), watch));
+        let (counted, heard) = (notices.clone(), scopes.clone());
+        *current = subscribe_tree(folders.clone(), move || media_changed(&counted, &heard)).map(|watch| (folders.clone(), watch));
     }
     let told = current.is_some();
-    *MEDIA_FOLLOWED.locked() = vec![MediaFollowed { folders, told, notices }];
+    *MEDIA_FOLLOWED.locked() = vec![MediaFollowed { folders, told, notices, scopes }];
 }
 
 /// Has the system tell of every picture or video made, written, renamed or removed in `folders` and below them (VRChat's month folders), from now on
@@ -450,13 +453,23 @@ pub fn watch_media(folders: Vec<PathBuf>) {
 #[cfg(not(target_os = "macos"))]
 pub fn watch_media(folders: Vec<PathBuf>) {
     let mut followed = MEDIA_FOLLOWED.locked();
-    if folders.is_empty() || followed.iter().any(|f| f.folders == folders) {
+    // The asker's scope, as a page's (`wake_on_pictures`): a test that follows folders only wakes its own pages.
+    let scope = news::listener();
+    if let Some(f) = followed.iter().find(|f| f.folders == folders) {
+        let mut scopes = f.scopes.locked();
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+        return;
+    }
+    if folders.is_empty() {
         return;
     }
     let notices = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let counted = notices.clone();
-    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), move || media_changed(&counted));
-    followed.push(MediaFollowed { folders, told, notices });
+    let scopes = Arc::new(Mutex::new(vec![scope]));
+    let (counted, heard) = (notices.clone(), scopes.clone());
+    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), move || media_changed(&counted, &heard));
+    followed.push(MediaFollowed { folders, told, notices, scopes });
 }
 
 /// One walk of `dirs` at a time, on a thread: a walk asked for while one runs is not started (the next one asked sees

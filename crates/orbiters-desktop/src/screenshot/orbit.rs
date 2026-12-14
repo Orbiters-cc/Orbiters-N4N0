@@ -5180,6 +5180,11 @@ pub(super) fn b1216_vr_shots(out: &Path) -> anyhow::Result<()> {
         let path = dir.join("b1216-desk-qm-corner.png");
         save_png(&path, &over_ground(&image, hd.x as u32, hd.y as u32))?;
         println!("{}", path.display());
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
 /// `--only b1216-player` (batch 1216): the hand player's screen in a headset as its own pictures: the bar with N4N0's YouTube
 /// button at rest and pointed, the world's video mode, the bar when the world shares no picture, and the message the screen
 /// shows then (the world played something, or nothing), over the screen, in the five languages.

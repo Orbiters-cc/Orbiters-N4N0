@@ -2329,13 +2329,39 @@ fn home_s_start_asks_for_the_mouse_and_the_camera_of_a_program_that_takes_them()
     };
     const BEFORE: &str = "steam play 438100 --no-saved-arguments -- --no-vr";
     let both = r#","play_options":["--steam-id","--render-percent","--no-saved-arguments","--free-pointer","--shared-textures"]"#;
-    assert_eq!(plays(Some(both), true, false), ("steam play 438100 --no-saved-arguments --free-pointer --shared-textures -- --no-vr".into(), 1), "asked once for the release");
+    assert_eq!(plays(Some(both), true, false), ("steam play 438100 --no-saved-arguments --free-pointer --shared-textures -- --no-vr".into(), 2), "Play checks again after the idle look");
     assert_eq!(plays(Some(r#","play_options":["--free-pointer"]"#), true, false).0, "steam play 438100 --no-saved-arguments --free-pointer -- --no-vr");
     assert_eq!(plays(None, true, false).0, BEFORE, "an older program says nothing of them");
-    assert_eq!(plays(Some(both), false, false), (BEFORE.into(), 0), "off in Settings: not even asked about");
+    assert_eq!(plays(Some(both), false, false), (BEFORE.into(), 1), "Play checks the engine even with the options off");
     assert_eq!(plays(Some(both), true, true).0, BEFORE, "the bridge's");
     // One that gives no answer starts the game as before.
     assert_eq!(plays(Some("no JSON"), true, false).0, BEFORE);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_same_program_sees_a_changed_engine_after_repair_and_before_play() {
+    let root = std::env::temp_dir().join(format!("orbiters-host-refresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let machine = pretend_program(&root);
+    let both = r#", "play_options":["--free-pointer","--shared-textures"]"#;
+    let stop = AtomicBool::new(false);
+    assert!(!machine.camera(None));
+    std::fs::write(root.join("options"), both).unwrap();
+    std::fs::write(root.join("repairs"), "").unwrap();
+    machine.repair_engine(&|_| {}, &stop).unwrap();
+    assert!(machine.camera(None));
+    std::fs::remove_file(root.join("repairs")).unwrap();
+    std::fs::remove_file(root.join("options")).unwrap();
+    assert!(machine.repair_engine(&|_| {}, &stop).is_err());
+    assert!(!machine.camera(None));
+    std::fs::write(root.join("options"), both).unwrap();
+    machine.start(&[]).unwrap();
+    eventually(|| !machine.running().is_empty());
+    std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
+    eventually(|| machine.play.attached().is_none());
+    assert!(std::fs::read_to_string(root.join("asked")).unwrap().contains("--free-pointer --shared-textures"));
     let _ = std::fs::remove_dir_all(&root);
 }
 

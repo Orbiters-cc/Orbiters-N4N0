@@ -321,8 +321,7 @@ pub struct MacMachine {
     render: std::sync::atomic::AtomicU32,
     /// Home's next Play asks the engine for the mouse and the camera (Settings, `OrbitSettings::mac_mouse_and_camera`).
     mouse_and_camera: AtomicBool,
-    /// What each program said it takes of them, or when it last gave no answer. Asked once for each release.
-    host_options: std::sync::Mutex<Option<(std::path::PathBuf, Result<Vec<&'static str>, Instant>)>>,
+    host_options: std::sync::Mutex<Option<(std::path::PathBuf, Instant, Vec<&'static str>)>>,
     /// The session being quit and started again: one at a time.
     restarting: std::sync::Mutex<Option<String>>,
     repairing: AtomicBool,
@@ -564,24 +563,20 @@ impl MacMachine {
         #[cfg(not(target_os = "macos"))]
         let sizes: Option<((u32, u32), (u32, u32))> = None;
         let percent = sizes.map(|(backing, panel)| orbiters_core::obelisk::render_percent(render, backing.0, panel.0));
-        self.play.start_rendered(&program, &self.library, args, percent, steam, &self.host_options(&program))
+        self.play.start_rendered(&program, &self.library, args, percent, steam, &self.host_options(&program, true))
     }
 
-    /// What a start of Home's asks the engine for: what Settings lets it and `program` says it takes. One that does not answer is
-    /// asked nothing, and again a minute later.
-    fn host_options(&self, program: &std::path::Path) -> Vec<&'static str> {
-        if !self.mouse_and_camera.load(Ordering::Relaxed) {
+    fn host_options(&self, program: &std::path::Path, fresh: bool) -> Vec<&'static str> {
+        if !fresh && !self.mouse_and_camera.load(Ordering::Relaxed) {
             return Vec::new();
         }
         let mut said = self.host_options.locked();
-        match said.as_ref().filter(|(of, _)| of == program) {
-            Some((_, Ok(options))) => return options.clone(),
-            Some((_, Err(at))) if at.elapsed() < Duration::from_secs(60) => return Vec::new(),
-            _ => {}
+        if let Some((_, _, options)) = said.as_ref().filter(|(of, at, _)| !fresh && of == program && at.elapsed() < Duration::from_secs(60)) {
+            return options.clone();
         }
-        let options = super::obelisk_cli::host_options(program);
-        *said = Some((program.to_path_buf(), options.clone().map_err(|_| Instant::now())));
-        options.unwrap_or_default()
+        let options = super::obelisk_cli::host_options(program).unwrap_or_default();
+        *said = Some((program.to_path_buf(), Instant::now(), options.clone()));
+        if self.mouse_and_camera.load(Ordering::Relaxed) { options } else { Vec::new() }
     }
 
     /// The same, with a reservation's `token` (`Play::reserve`).
@@ -665,7 +660,7 @@ impl Machine for MacMachine {
         match game {
             // The game that runs was started with it, or was not, whatever a next start asks.
             Some(game) => orbiters_core::obelisk::host_folder(&orbiters_core::obelisk::user_tmp(), game).join("shared").is_dir(),
-            None => self.program().is_some_and(|p| self.host_options(&p).contains(&orbiters_core::obelisk::SHARED_TEXTURES)),
+            None => self.program().is_some_and(|p| self.host_options(&p, false).contains(&orbiters_core::obelisk::SHARED_TEXTURES)),
         }
     }
 
@@ -720,7 +715,9 @@ impl Machine for MacMachine {
         }
         self.newest_program();
         let done = self.program_to_start().map_err(|refused| refused.words()).and_then(|program| {
-            self.play.repair(&program, stop, progress).map_err(|failure| match failure.code.as_str() {
+            let result = self.play.repair(&program, stop, progress);
+            self.host_options(&program, true);
+            result.map_err(|failure| match failure.code.as_str() {
                 "busy" => tr("A game runs on what runs VRChat: quit it, then press Repair.").to_string(),
                 "voile_failed" => tr("What runs VRChat could not be downloaded again. Check the connection and the free space, and try again: nothing was changed.").to_string(),
                 _ => failure.words,
@@ -1843,6 +1840,19 @@ impl Controller {
         // immediately instead of polling every GAME_EVERY (5 s) while idle.
         #[cfg(target_os = "macos")]
         let sessions_watched = {
+            let machine = self.launcher_machine_now();
+            if let Some(mac) = machine.as_mac() {
+                let weak = Arc::downgrade(self);
+                orbiters_core::folder_watch::watch_tree("obelisk-engine", vec![mac.library.join("Voile"), mac.tools.clone()], move || {
+                    if let Some(ctl) = weak.upgrade() {
+                        if let Some(mac) = ctl.launcher_machine_now().as_mac() {
+                            *mac.host_options.locked() = None;
+                        }
+                        ctl.launcher.locked().game_checked = None;
+                        ctl.rests.wake("launcher");
+                    }
+                });
+            }
             let w = Arc::downgrade(self);
             let dir = self.launcher_machine_now().as_mac().map(|m| orbiters_core::obelisk::sessions_dir(m.library()));
             dir.is_some_and(|dir| {

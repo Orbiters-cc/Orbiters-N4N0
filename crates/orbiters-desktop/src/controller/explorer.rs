@@ -118,6 +118,15 @@ pub const EXPLORER_POINTS: &str = mark("Explorer points");
 pub const NOTICES_SWITCH: &str = mark("Worlds without a 3D picture");
 pub const NOTICES_SWITCH_WHY: &str = mark("When you arrive in a world that has no public 3D picture yet, N4N0 says so once, so you can take the first one.");
 pub const NOT_NOW: &str = mark("Not now");
+/// Batch 1215 (Enzo, 2026-12-14: 'add a button "don't show again"'): the card's own row, apart from its cross (which closes this
+/// one card only). It turns [`NOTICES_SWITCH`] off: no more of these cards, in any world, from that moment.
+pub const DONT_SHOW: &str = mark("Don't show again");
+pub const DONT_SHOW_WHY: &str = mark("No more of these cards, in any world. Settings › Orbiters account turns them back on.");
+/// What the card says, for a moment, once "Don't show again" was pressed.
+pub const OFF_DONE: &str = mark("You won't see these cards again");
+pub const OFF_WHERE: &str = mark("Turn them back on in Settings › Orbiters account › Worlds without a 3D picture.");
+/// How long the card says so before it goes.
+pub const OFF_SAID_MS: u64 = 5_000;
 
 /// The time now, Unix ms.
 pub fn now_ms() -> u64 {
@@ -214,6 +223,10 @@ pub struct WorldNotice {
     /// The avatar worn cannot take a 3D picture (no capture kit): one to switch to (batch 1129 D, [`super::notice_switch`]).
     #[serde(default)]
     pub switch: Option<super::notice_switch::Switch>,
+    /// "Don't show again" was pressed on it (batch 1215): these cards are off, and for [`OFF_SAID_MS`] it only says where to turn
+    /// them back on; any press on it then closes it.
+    #[serde(default)]
+    pub off: bool,
 }
 
 impl WorldNotice {
@@ -221,10 +234,18 @@ impl WorldNotice {
         now_ms < self.until_ms
     }
 
+    /// "Don't show again" pressed at `now_ms`: it says so for [`OFF_SAID_MS`] from now, whole at once (its fade in where it was).
+    pub fn turned_off(&mut self, now_ms: u64) {
+        let came = self.until_ms.saturating_sub(self.for_ms).min(now_ms);
+        self.off = true;
+        self.until_ms = now_ms + OFF_SAID_MS;
+        self.for_ms = self.until_ms - came;
+    }
+
     /// Pointed at, at `now_ms` (batch 1201 B): it stays its whole time from now, its fade in where it was (it shows whole at
     /// once, even half way through its fade out), never less than it had. Says whether that changed anything.
     pub fn pointed(&mut self, now_ms: u64) -> bool {
-        if !self.up(now_ms) {
+        if !self.up(now_ms) || self.off {
             return false;
         }
         let until = now_ms + NOTICE_MS;
@@ -361,6 +382,8 @@ pub enum Command {
     NoticeTake { id: u64 },
     /// Its close.
     NoticeDismiss { id: u64 },
+    /// Its "Don't show again" (batch 1215): these cards off for every world, at once (the settings' switch turned off).
+    NoticeOff { id: u64 },
     /// Its avatar switch (batch 1129 D): the avatar it names put on.
     NoticeSwitch { id: u64 },
     /// It could not show: a menu is up. It waits (a little).
@@ -653,6 +676,7 @@ impl super::Controller {
                             until_ms: now_ms() + NOTICE_MS,
                             for_ms: NOTICE_MS,
                             switch: None,
+                            off: false,
                         };
                         s.candidate = None;
                         s.held = None;
@@ -670,7 +694,8 @@ impl super::Controller {
         // A notice whose time is over goes; one for another world than this one too.
         let status = self.explorer_status();
         if let Some(n) = status.notice.as_ref() {
-            if !n.up(now_ms()) || s.here.as_ref().is_none_or(|h| h.world != n.world_id || h.arrived.is_none()) {
+            // Turned off in Settings while it is up (not by its own "Don't show again", which says so for a moment): it goes at once.
+            if !n.up(now_ms()) || (!on && !n.off) || s.here.as_ref().is_none_or(|h| h.world != n.world_id || h.arrived.is_none()) {
                 self.update(|st| st.explorer.notice = None);
             } else {
                 // Its avatar switch, as VRChat says the avatar worn is (batch 1129 D).
@@ -810,11 +835,13 @@ impl super::Controller {
                     self.n4n0_command(crate::ipc::N4n0Command::Photo3DWhenCamera { seconds: 3 });
                 }
             }
+            Command::NoticeOff { id } => self.notice_off(id),
             Command::NoticeSwitch { id } => self.notice_switch(id),
             Command::NoticePointed { id } => {
                 let now = now_ms();
                 self.update_if(|st| st.explorer.notice.as_mut().filter(|n| n.id == id).is_some_and(|n| n.pointed(now)));
             }
+            Command::NoticeHeld { id } if status.notice.as_ref().is_some_and(|n| n.id == id && n.off) => {}
             Command::NoticeHeld { id } => {
                 // Held behind a menu: its time starts again, up to HOLD_MAX after it came.
                 let mut s = self.explorer.locked();
@@ -1248,6 +1275,36 @@ pub fn result_words(done: &Done) -> String {
     words.join(" · ")
 }
 
+/// "Don't show again" on the notice `up` (batch 1215, tested alone): when it is the notice pressed (`id`), these cards go off in
+/// `settings` (the one value Settings' "Worlds without a 3D picture" switch shows and edits) and the card says where to turn them
+/// back on, from `now_ms`. Says whether it was that notice.
+pub fn turn_notices_off(settings: &mut orbiters_core::settings::Settings, up: Option<&mut WorldNotice>, id: u64, now_ms: u64) -> bool {
+    let Some(notice) = up.filter(|n| n.id == id && !n.off) else { return false };
+    settings.explorer.world_notices = false;
+    notice.turned_off(now_ms);
+    true
+}
+
+impl super::Controller {
+    /// "Don't show again" pressed on notice `id`: the settings' switch off (written as any change of it is), the card saying so.
+    pub(super) fn notice_off(self: &Shared, id: u64) {
+        let mut pressed = None;
+        self.update_if(|st| match st.explorer.notice.clone() {
+            Some(mut n) if n.id == id && !n.off => {
+                n.turned_off(now_ms());
+                pressed = Some(n.world_id.clone());
+                st.explorer.notice = Some(n);
+                true
+            }
+            _ => false,
+        });
+        if pressed.is_some() {
+            self.update_settings(|s| s.explorer.world_notices = false);
+            log_info!("world notices turned off by the card's Don't show again"); // i18n: not shown (a log's line)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1384,7 +1441,7 @@ mod tests {
     fn closing_the_notice_keeps_that_world_quiet_and_only_that_world() {
         let dir = std::env::temp_dir().join(format!("orbiters-explorer-{}", uuid::Uuid::new_v4().simple()));
         let path = dir.join("explorer-worlds.json");
-        let notice = WorldNotice { id: 4, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: u64::MAX, for_ms: NOTICE_MS, switch: None };
+        let notice = WorldNotice { id: 4, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: u64::MAX, for_ms: NOTICE_MS, switch: None, off: false };
         let mut told = Told::read(&path);
         assert_eq!(notice_pressed(&Command::NoticeDismiss { id: 3 }, Some(&notice), &mut told, "ada"), Pressed::Nothing, "another notice's cross");
         assert_eq!(notice_pressed(&Command::NoticeDismiss { id: 4 }, None, &mut told, "ada"), Pressed::Nothing, "it went already");
@@ -1404,7 +1461,7 @@ mod tests {
     /// waits for VRChat's camera); a press for a notice no longer up does not.
     #[test]
     fn the_press_on_the_notice_takes_a_3d_picture() {
-        let notice = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: NOTICE_MS, switch: None };
+        let notice = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: NOTICE_MS, switch: None, off: false };
         let mut told = Told::default();
         assert_eq!(notice_pressed(&Command::NoticeTake { id: 9 }, Some(&notice), &mut told, "ada"), Pressed::Take);
         assert_eq!(notice_pressed(&Command::NoticeTake { id: 8 }, Some(&notice), &mut told, "ada"), Pressed::Nothing);
@@ -1419,7 +1476,7 @@ mod tests {
     #[test]
     fn pointing_at_the_notice_gives_it_its_whole_time_again() {
         let came = 1_000_000;
-        let mut n = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: came + NOTICE_MS, for_ms: NOTICE_MS, switch: None };
+        let mut n = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: came + NOTICE_MS, for_ms: NOTICE_MS, switch: None, off: false };
         // Half way through its fade out, pointed at.
         let late = came + NOTICE_MS - crate::world_notice::FADE_OUT_MS / 2;
         assert!(crate::world_notice::opacity(&n, late) < 0.6);
@@ -1441,6 +1498,40 @@ mod tests {
         let mut told = Told::default();
         assert_eq!(notice_pressed(&Command::NoticePointed { id: 9 }, Some(&n), &mut told, "ada"), Pressed::Nothing);
         assert!(!told.has("ada", "wrld_a"));
+    }
+
+    /// Batch 1215 (Enzo: 'add a button "don't show again"'): its press turns these cards off with the very value Settings' switch shows
+    /// and edits, written with the settings (it survives a restart), and from then nothing more comes, in any world; the switch
+    /// turned back on brings them back. A press for another card, or a second one, changes nothing.
+    #[test]
+    fn dont_show_again_turns_the_cards_off_for_good() {
+        use orbiters_core::settings::Settings;
+        let mut settings = Settings::default();
+        assert!(settings.explorer.world_notices, "on by default");
+        let mut n = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: 1_000 + NOTICE_MS, for_ms: NOTICE_MS, switch: None, off: false };
+        assert!(!turn_notices_off(&mut settings, Some(&mut n), 8, 2_000), "another card's press");
+        assert!(!turn_notices_off(&mut settings, None, 9, 2_000), "gone already");
+        assert!(settings.explorer.world_notices);
+        assert!(turn_notices_off(&mut settings, Some(&mut n), 9, 2_000));
+        assert!(!settings.explorer.world_notices && n.off && n.until_ms == 2_000 + OFF_SAID_MS);
+        assert!(!turn_notices_off(&mut settings, Some(&mut n), 9, 2_500), "pressed twice: once");
+        // Written and read back, as at the next start.
+        let dir = std::env::temp_dir().join(format!("orbiters-notices-off-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        settings.save_to(&path).unwrap();
+        let again = Settings::load_from(&path);
+        assert!(!again.explorer.world_notices, "still off after a restart");
+        // Nothing comes any more, in any world, whatever else allows it.
+        for told in [false, true] {
+            assert_eq!(decide(again.explorer.world_notices, told, SETTLE * 10, None, InTheWay::default(), Duration::ZERO), Decision::Drop);
+        }
+        // Settings' switch is the same value: turned back on there, they come again.
+        let (back, rejected) = again.patched(&serde_json::json!({ "explorer": { "world_notices": true } }));
+        assert!(rejected.is_empty() && back.explorer.world_notices);
+        assert_eq!(decide(back.explorer.world_notices, false, SETTLE * 10, None, InTheWay::default(), Duration::ZERO), Decision::Show);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn item(id: u64, public: bool, grants: &[&str]) -> Item {

@@ -124,6 +124,10 @@ struct Stream {
     size: (u32, u32),
 }
 
+struct OpenedPanels(Vec<Stream>);
+
+unsafe impl Send for OpenedPanels {}
+
 impl Stream {
     fn open(window: MacWindow, batch: Option<&PanelBatch<'_>>) -> Result<Self> {
         let size = dimensions(&window)?;
@@ -158,6 +162,7 @@ pub(super) struct Window {
     control: Arc<RecordingControl>,
     options: Option<RecordingOptions>,
     panels: Vec<Stream>,
+    opening: Option<std::thread::JoinHandle<OpenedPanels>>,
     title: f64,
     checked: Instant,
     started: bool,
@@ -169,7 +174,7 @@ impl Window {
         ensure!(mac_windows::screen_recording() == Some(true), "{}", tr("Allow screen recording"));
         ensure!(id != 0 && owner != 0, "{}", tr("VRChat's window was not found."));
         let game = Stream::open(geometry(id, owner)?, None)?;
-        let mut source = Self { game, control, options, panels: Vec::new(), title: 0., checked: Instant::now(), started: false, hidden: None };
+        let mut source = Self { game, control, options, panels: Vec::new(), opening: None, title: 0., checked: Instant::now(), started: false, hidden: None };
         source.refresh()?;
         Ok(source)
     }
@@ -188,6 +193,13 @@ impl Window {
             let batch = PanelBatch { control: &self.control, until: self.checked + Duration::from_secs(2) };
             let requested = options.panels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
             let mut previous = std::mem::take(&mut self.panels);
+            if self.opening.as_ref().is_some_and(|worker| worker.is_finished()) {
+                if let Ok(opened) = self.opening.take().unwrap().join() {
+                    previous.extend(opened.0);
+                    changed = true;
+                }
+            }
+            let mut missing = Vec::new();
             for panel in requested {
                 if self.control.stopped() {
                     break;
@@ -203,12 +215,25 @@ impl Window {
                     let mut stream = previous.remove(index);
                     changed |= stream.update(info)? || index != 0;
                     self.panels.push(stream);
+                } else if self.started {
+                    missing.push(info);
                 } else if let Some(stream) = batch.open(|| Stream::open(info, Some(&batch))) {
                     self.panels.push(stream);
                     changed = true;
                 }
             }
             changed |= !previous.is_empty();
+            if !missing.is_empty() && self.opening.is_none() {
+                let control = self.control.clone();
+                let until = batch.until;
+                self.opening = std::thread::Builder::new().name("video-panels".into()).spawn(move || {
+                    let batch = PanelBatch { control: &control, until };
+                    let streams = missing.into_iter().filter_map(|info| {
+                        batch.open(|| autoreleasepool(|_| Stream::open(info, Some(&batch))))
+                    }).collect();
+                    OpenedPanels(streams)
+                }).ok();
+            }
         }
         Ok(changed)
     }
@@ -258,5 +283,13 @@ impl Window {
         let pixels = unsafe { std::slice::from_raw_parts(data, stride * height as usize) };
         consume(Picture { pixels: &pixels[stride * rows as usize..], width, height: height - rows, stride, bgra: true, at: arrival.unwrap_or_else(now_ns) })?;
         Ok(true)
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        if let Some(worker) = self.opening.take() {
+            let _ = worker.join();
+        }
     }
 }

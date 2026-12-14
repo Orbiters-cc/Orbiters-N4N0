@@ -3788,6 +3788,13 @@ impl Panels {
         }
         // Refresh cached Free space chip bytes only when a background measure/clean completes (never per frame).
         if self.takeover.is_some() && crate::controller::vrchat_cache::HERE {
+            // The chip and the Free space page show Quick clean's sizes: measured again while the menus show (batch 1215).
+            static ASKED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let now = crate::controller::unix_ms();
+            if now.saturating_sub(ASKED_MS.load(std::sync::atomic::Ordering::Relaxed)) >= 2_000 {
+                ASKED_MS.store(now, std::sync::atomic::Ordering::Relaxed);
+                self.backend.watch_quick_clean();
+            }
             let kept = if self.facts.sheet == Some(Sheet::FreeSpace) {
                 snap.quick_clean.captures.iter().filter(|c| c.kept).count()
             } else {

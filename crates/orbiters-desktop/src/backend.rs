@@ -243,6 +243,8 @@ pub trait Backend: Send + Sync {
     fn watch_live(&self) {}
     /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
     fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
+    /// A surface shows Quick clean's sizes: they are measured again while this keeps coming (controller/quick_clean.rs).
+    fn watch_quick_clean(&self) {}
     /// Home's "Import database" cards: look for the recorders, import one, close a finished card (controller/db_import.rs).
     fn db_import(&self, _ask: crate::parts::db_import::Ask) {}
     /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
@@ -632,6 +634,9 @@ impl Backend for Remote {
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.0.send(&ToService::QuickClean { ask });
     }
+    fn watch_quick_clean(&self) {
+        self.0.send(&ToService::WatchQuickClean);
+    }
     fn db_import(&self, ask: crate::parts::db_import::Ask) {
         self.0.send(&ToService::DbImport { ask });
     }
@@ -965,6 +970,9 @@ impl Backend for Local {
     }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.ctl.quick_clean(ask);
+    }
+    fn watch_quick_clean(&self) {
+        self.ctl.watch_quick_clean();
     }
     fn db_import(&self, ask: crate::parts::db_import::Ask) {
         self.ctl.db_import(ask);

@@ -94,6 +94,39 @@ struct Harness {
     time: f64,
     size: Vec2,
     go: Option<super::super::Go>,
+    notice: Option<fn(&mut egui::Ui, Rect)>,
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_notices_leave_settings_scroll_and_search_working() {
+    for diagnostics in [false, true] {
+        let mut harness = Harness::new();
+        harness.notice = Some(if diagnostics {
+            |ui, page| {
+                crate::pages::diagnostics_notice::show(ui, page, false);
+            }
+        } else {
+            |ui, page| {
+                crate::pages::usage_notice::show(ui, page, false);
+            }
+        });
+        harness.open("capture");
+        let before = harness.row("Frame rate").center();
+        harness.frame(vec![Event::PointerMoved(before)]);
+        harness.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        harness.settle();
+        assert!(harness.row("Frame rate").center().y < before.y - 80.0);
+        harness.press(pos2(1000.0, 70.0));
+        harness.frame(vec![Event::Text("fps".into())]);
+        assert_eq!(harness.state.query, "fps");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -154,7 +187,7 @@ impl Harness {
         snap.n4n0.calls.link = crate::state::CallLink::Off;
         // The add-on listening: its address, token, controls and recent actions show.
         snap.bridge.listening = true;
-        Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None }
+        Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None, notice: None }
     }
 
     fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
@@ -164,6 +197,9 @@ impl Harness {
         let mut output = ctx.run_ui(input, |ui| {
             let mut cx = Cx { ctl, snap, toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
             show(ui, &mut cx, state);
+            if let Some(notice) = self.notice {
+                notice(ui, ui.max_rect());
+            }
             *go = cx.go;
         });
         // Nothing paints these frames.
@@ -1205,6 +1241,8 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("appearance.rs"),
         // About's Uninstall row (batch 1203 A).
         include_str!("uninstall_offer.rs"),
+        // Database backup (batch 1215).
+        include_str!("db_backup_card.rs"),
     ]
     .concat();
     let named = ENTRIES.iter().flat_map(|e| e.controls.iter().copied()).chain(registry::ACTIONS.iter().map(|(_, k)| *k));

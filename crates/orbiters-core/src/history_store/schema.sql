@@ -63,3 +63,14 @@ CREATE TABLE IF NOT EXISTS avatars (
     id TEXT NOT NULL, source INTEGER NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (id, source, kind)
 ) WITHOUT ROWID;
+-- Store version 5 (b1215/optim-db): a recorder's rows read by time, its avatars newest first and the memberships still
+-- open come from an index, not a scan of the whole table. `met` has none on purpose: on a long history it doubled an
+-- import's time and grew the file by a third, for a read only the assistant makes.
+CREATE INDEX IF NOT EXISTS worn_source_at ON worn (source, at);
+CREATE INDEX IF NOT EXISTS avatars_source_kind_at ON avatars (source, kind, at);
+CREATE INDEX IF NOT EXISTS members_open ON members (source) WHERE end_at = 9223372036854775807;
+-- Worlds in 3D: the worlds whose details the person looked at for 2 s or more, one row per world (store version 6,
+-- b1215/misc). Ids in lower case.
+CREATE TABLE IF NOT EXISTS seen_worlds (
+    world TEXT PRIMARY KEY, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, looks INTEGER NOT NULL DEFAULT 1
+) WITHOUT ROWID;

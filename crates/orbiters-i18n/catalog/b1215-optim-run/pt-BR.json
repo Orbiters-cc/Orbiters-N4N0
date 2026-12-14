@@ -1,0 +1,5 @@
+{
+  "Record VR motion": "Gravar o movimento em VR",
+  "To look into a problem in VR: the movements of your headset, controllers and VRChat's camera, the buttons you press and the movement messages VRChat sends. Motion only: no pictures, sound or text, and nothing leaves this computer. Kept in the flight folder of Orbiters' logs, at most 96 MB (about 1 MB a minute in VR), the oldest removed first. Turned off, recording stops at once.": "Para investigar um problema em VR: os movimentos do seu headset, dos controles e da câmera do VRChat, os botões que você aperta e as mensagens de movimento que o VRChat envia. Só movimento: nada de imagens, som ou texto, e nada sai deste computador. Guardado na pasta flight dos logs do Orbiters, no máximo 96 MB (cerca de 1 MB por minuto em VR), os mais antigos apagados primeiro. Desligado, a gravação para na hora.",
+  "flight recorder motion log troubleshooting diagnostics disk record": "gravador voo movimento log solução problemas diagnóstico disco gravar"
+}

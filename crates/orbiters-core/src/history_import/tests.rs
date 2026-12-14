@@ -411,7 +411,7 @@ fn a_version_2_store_is_repaired_once_and_loses_nothing() {
         .unwrap();
     }
     let conn = hs::open(&store).unwrap();
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), crate::history_store::VERSION);
     let rows = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     assert_eq!(rows("SELECT COUNT(*) FROM stays"), 3, "VRCX's, VRCX-0's and VRCNext's");
     assert_eq!(rows("SELECT seconds FROM stays WHERE source = 1 AND world LIKE 'wrld_%0001'"), 2_400, "VRCX's twice: once, with its length");
@@ -518,7 +518,7 @@ fn a_version_3_store_loses_the_unused_search_table_and_keeps_its_rows() {
         conn.execute("INSERT INTO stays (start_at, world, source, seconds, name) VALUES (1770000000, ?1, 1, 600, 'Midnight Rooftop')", [W1]).unwrap();
     }
     let conn = hs::open(&store).unwrap();
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), crate::history_store::VERSION);
     let left: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name LIKE 'search%'", [], |r| r.get(0)).unwrap();
     assert_eq!(left, 0, "the table and its shadow tables are gone");
     let kept: i64 = conn.query_row("SELECT seconds FROM stays", [], |r| r.get(0)).unwrap();
@@ -536,7 +536,7 @@ fn a_store_of_either_earlier_nightly_is_migrated_and_takes_an_import() {
         let store = fx.dir.join("history.sqlite3");
         old_store(&store, schema);
         let mut conn = hs::open(&store).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 4, "{name}");
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), crate::history_store::VERSION, "{name}");
         assert_eq!(tables(&conn), wanted, "{name}: today's tables, no more, no fewer");
         let kept: (i64, i64) = conn.query_row("SELECT start_at, end_at FROM sessions", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(kept, (1_770_000_000, 1_770_003_600), "{name}: the session stays");
@@ -565,4 +565,41 @@ fn a_database_read_in_part_is_not_imported() {
     assert!(matches!(got, Err(Failed::Unreadable(_))), "{got:?}");
     assert!(imported(&conn, Source::Vrcx).is_none());
     assert_eq!(conn.query_row("SELECT COUNT(*) FROM stays", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+/// Batch 1215 (store version 5): a recorder's worn avatars by time, its avatars newest first and the memberships still
+/// open are read from an index, not a scan of the whole table; the rows come back in the order they did (the worn ones
+/// by avatar then time, the avatars by time then id), ties included.
+#[test]
+fn the_history_s_reads_by_recorder_use_their_indexes_in_the_same_order() {
+    let fx = Fixture::new("v5-indexes");
+    let conn = fx.store();
+    let plan = |sql: &str| -> String {
+        let mut q = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let rows: Vec<String> = q.query_map(params![1, 0], |r| r.get::<_, String>(3)).unwrap().flatten().collect();
+        rows.join(" | ")
+    };
+    for (sql, index) in [
+        ("SELECT avatar, name, at, seconds FROM worn WHERE source = ?1 AND at >= ?2 ORDER BY avatar, at", "worn_source_at"),
+        ("SELECT at, data FROM avatars WHERE source = ?1 AND kind = ?2 ORDER BY at DESC, id", "avatars_source_kind_at"),
+        ("SELECT m.user_idx, u.vrc_id, m.start_at FROM members m JOIN users u ON u.id = m.user_idx WHERE m.source = ?1 AND m.end_at = 9223372036854775807 AND ?2 = 0", "members_open"),
+    ] {
+        let p = plan(sql);
+        assert!(p.contains(index) && !p.contains("SCAN"), "{sql}: {p}");
+    }
+    // Rows written out of order, with ties: read back as the scans gave them.
+    for (avatar, at) in [("avtr_b", 30), ("avtr_a", 20), ("avtr_b", 10), ("avtr_a", 40), ("avtr_c", 20)] {
+        conn.execute("INSERT INTO worn (avatar, at, source, seconds, name) VALUES (?1, ?2, 1, 60, '')", params![avatar, at]).unwrap();
+    }
+    let worn: Vec<(String, i64)> = part(&conn, Source::Vrcx, 0).worn.into_iter().map(|w| (w.avatar_id, w.at)).collect();
+    let mut want = worn.clone();
+    want.sort();
+    assert_eq!(worn, want);
+    for (id, at) in [("avtr_z", 50), ("avtr_m", 70), ("avtr_a", 50), ("avtr_q", 50), ("avtr_b", 10)] {
+        let data = serde_json::json!({ "id": id, "name": id }).to_string();
+        conn.execute("INSERT INTO avatars (id, source, kind, at, data) VALUES (?1, 1, 0, ?2, ?3)", params![id, at, data]).unwrap();
+    }
+    let order: Vec<(i64, String)> = avatars_worn(&conn, Source::Vrcx).into_iter().map(|(at, a)| (at, a.id)).collect();
+    let ids: Vec<(i64, &str)> = order.iter().map(|(at, id)| (*at, id.as_str())).collect();
+    assert_eq!(ids, [(70, "avtr_m"), (50, "avtr_a"), (50, "avtr_q"), (50, "avtr_z"), (10, "avtr_b")]);
 }

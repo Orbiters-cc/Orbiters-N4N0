@@ -77,6 +77,10 @@ pub struct Entry {
     pub preview: bool,
     /// Unix seconds of the person's latest visit, and how many visits (the Visited list).
     pub visited: Option<(u64, usize)>,
+    /// The person entered an instance of it: VRChat's logs here or the local history (N4N0's and what Home imported), batch 1215.
+    pub entered: bool,
+    /// The person looked at its details for 2 s or more before (Worlds in 3D, the local history), batch 1215.
+    pub seen: bool,
     /// The search (lower case) that found it: it stays a result of that search whatever its name.
     pub found_by: Option<String>,
     /// What VRC Search adds (its themes, languages, numbers), through Orbiters, when it was had (batch 1202 round 2).
@@ -148,6 +152,8 @@ impl Entry {
             performance: w.performance.clone().filter(|p| p.fps > 0),
             preview: found.preview,
             visited: None,
+            entered: false,
+            seen: false,
             found_by: found_by.map(|q| q.trim().to_lowercase()),
             vrc_search: found.vrc_search.clone(),
             search,
@@ -187,6 +193,8 @@ impl Entry {
             performance: None,
             preview: false,
             visited: None,
+            entered: false,
+            seen: false,
             found_by: None,
             vrc_search: None,
             local: Some(dir),
@@ -347,6 +355,8 @@ pub fn parse(json: &str) -> anyhow::Result<Vec<Entry>> {
                 performance: None,
                 preview: true,
                 visited: None,
+                entered: false,
+                seen: false,
                 found_by: None,
                 vrc_search: None,
                 search,

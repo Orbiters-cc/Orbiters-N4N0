@@ -16,6 +16,7 @@
 //! happened; what it cannot tell, and what VRChat does not show, are the person's to decide (verify3 Blocker 2, Major 3).
 pub mod art;
 mod events;
+mod explore;
 mod page;
 mod studio;
 pub(crate) use page::{Composer, Picker, RoleEditor, Tab};
@@ -77,6 +78,10 @@ pub(crate) enum Kind {
     SetAside,
     /// What moved beside a write is seen to.
     SeenTo(String),
+    /// Explore groups (b1215): the graph's input, a group's details, Join.
+    Explore,
+    ExploreGroup(String),
+    Join(String),
 }
 
 pub(crate) struct Answer {
@@ -402,6 +407,8 @@ pub struct State {
     pub(crate) creator: Option<crate::pages::event_create::Creator>,
     /// Screenshots: Create event is pressed at the next frame.
     pub(crate) stage_create: bool,
+    /// Explore groups, open in Home's place (b1215).
+    pub(crate) explore: Option<explore::Explore>,
 }
 
 impl Default for State {
@@ -439,6 +446,7 @@ impl Default for State {
             drafts: Drafts::default(),
             said: None,
             reveal: false,
+            explore: None,
         }
     }
 }
@@ -478,7 +486,7 @@ impl State {
     }
     /// A group's page or the studio is open in Home's place.
     pub fn page_open(&self) -> bool {
-        self.open.is_some() || self.studio.is_some()
+        self.open.is_some() || self.studio.is_some() || self.explore.is_some()
     }
     /// A confirmation, the studio, or an editor of a page owns the keyboard: the chat stands aside (J5).
     pub fn holds(&self) -> bool {
@@ -516,6 +524,7 @@ impl State {
         self.keep_drafts();
         self.open = None;
         self.studio = None;
+        self.explore = None;
         // Home's own reads (its list, its cards' names) are Home's, which stays: they go on (Astra 1214 SOC-02).
         self.jobs.reset_keeping(|k| matches!(k, Kind::Discover | Kind::Hydrate));
         self.pictures.forget_unread();
@@ -732,6 +741,11 @@ impl State {
                     }
                 }
                 (Kind::Commit(op), reply) => self.committed(ctx, cx, op, reply),
+                (kind @ (Kind::Explore | Kind::ExploreGroup(_) | Kind::Join(_)), reply) => {
+                    if let Some(e) = self.explore.as_mut() {
+                        e.answer(ctx, kind, reply);
+                    }
+                }
                 (kind, reply) => {
                     if let Some(open) = self.open.as_mut() {
                         open.answer(kind.clone(), reply.clone());
@@ -1550,7 +1564,10 @@ pub fn home_section(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     match &state.discovery {
         Discovery::Ready(cards, _) if !cards.is_empty() => {
             let count = cards.len();
-            caption(ui, w, &orbiters_i18n::tr!("Your groups · {n}", n = count));
+            if caption(ui, w, &orbiters_i18n::tr!("Your groups · {n}", n = count)) {
+                explore::open(state);
+                return;
+            }
             ui.add_space(-8.0);
             let cols = (((w + GAP) / (CARD_MIN_W + GAP)).floor() as usize).clamp(1, 3);
             let card_w = (w - GAP * (cols - 1) as f32) / cols as f32;
@@ -1602,7 +1619,10 @@ pub fn home_section(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
         // Asked and not answered yet: said so, never an empty space for as long as VRChat takes.
         Discovery::Loading => {
-            caption(ui, w, tr("Your groups"));
+            if caption(ui, w, tr("Your groups")) {
+                explore::open(state);
+                return;
+            }
             ui.add_space(-8.0);
             let (rect, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
             let p = ui.painter().clone();
@@ -1612,7 +1632,10 @@ pub fn home_section(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
         Discovery::Failed(f, at) => {
             let (f, at) = (*f, *at);
-            caption(ui, w, tr("Your groups"));
+            if caption(ui, w, tr("Your groups")) {
+                explore::open(state);
+                return;
+            }
             ui.add_space(-8.0);
             let (rect, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
             let p = ui.painter().clone();
@@ -1633,14 +1656,27 @@ pub fn home_section(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 state.jobs.ask(&ctx, cx.ctl, &scope, Kind::Discover, Request::Discover);
             }
         }
+        // None run here: the title stays, for Explore (b1215), with what shows here.
+        Discovery::Ready(..) => {
+            if caption(ui, w, tr("Your groups")) {
+                explore::open(state);
+                return;
+            }
+            ui.add_space(-12.0);
+            page::note(ui, tr("Groups you own or help run show here. Explore finds groups your friends are in."), theme::fg_3());
+        }
         _ => {}
     }
 }
 
-fn caption(ui: &mut Ui, w: f32, text: &str) {
+/// The section's title, and Explore at its right (b1215): whether Explore was pressed.
+fn caption(ui: &mut Ui, w: f32, text: &str) -> bool {
     let p = ui.painter().clone();
-    let (cap, _) = ui.allocate_exact_size(vec2(w, 14.0), Sense::hover());
+    let (cap, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
     widgets::text(&p, pos2(cap.left() + 2.0, cap.center().y), Align2::LEFT_CENTER, &Txt::caps(text));
+    let b = widgets::Button::new(tr("Explore")).icon(icons::COMPASS).variant(widgets::Variant::Secondary).size(widgets::Size::Sm).id_salt("groups-explore");
+    let bw = b.desired_width(ui);
+    b.width(bw).show_at(ui, Rect::from_min_size(pos2(cap.right() - bw, cap.top()), vec2(bw, 30.0))).clicked()
 }
 
 enum CardPress {
@@ -1765,6 +1801,9 @@ pub fn show_page(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     if state.studio.is_some() {
         studio::show(ui, cx, state);
+    } else if state.explore.is_some() {
+        explore::show(ui, cx, state);
+        return;
     } else if state.open.is_some() {
         page::show(ui, cx, state);
     }
@@ -1851,6 +1890,10 @@ pub(crate) fn stage_upload(png: &[u8]) -> std::io::Result<crate::controller::gro
 /// The screenshot review: made-up groups, members and art only, nothing asked of the service.
 pub mod stage {
     use super::*;
+    /// Explore groups on a made-up graph (said so on the page), `selected` open with `found`.
+    pub fn explore(ctx: &egui::Context, state: &mut State, input: orbiters_core::group_explore::Input, view: orbiters_core::group_explore::View, selected: Option<&str>, found: Option<orbiters_core::group_explore::Found>) {
+        super::explore::stage(ctx, state, input, view, selected, found);
+    }
     pub fn groups(state: &mut State, cards: Vec<GroupCard>) {
         state.staged = true;
         state.discovery = Discovery::Ready(cards, 1.0e9);

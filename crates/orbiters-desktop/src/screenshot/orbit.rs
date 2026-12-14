@@ -2762,12 +2762,14 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
         }
     }
     // The band before the eyes.
-    let notice = WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 1, switch: None };
-    let [bw, bh] = crate::world_notice::VR_PX;
-    for (state, hover) in [("rest", false), ("laser", true)] {
+    let notice = WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 1, switch: None, off: false };
+    let [bw, bh] = crate::world_notice::VR_TALL_PX;
+    // Batch 1215: its "Don't show again" under a laser, and what it says once pressed.
+    let said = WorldNotice { off: true, ..notice.clone() };
+    for (state, n, hover) in [("rest", &notice, None), ("laser", &notice, Some(crate::world_notice::Part::Take)), ("laser-off", &notice, Some(crate::world_notice::Part::Off)), ("said", &said, None)] {
         let mut canvas = Canvas::new(bw, bh);
         for _ in 0..2 {
-            canvas.paint(0.0, |p| crate::world_notice::paint_vr(p, notice.earns == Some(1.0), hover.then_some(crate::world_notice::Part::Take)));
+            canvas.paint(0.0, |p| crate::world_notice::paint_vr_notice(p, n, hover));
         }
         let path = out.join(format!("explorer-band-{lang}-{state}.png"));
         save_png(&path, &over_ground(canvas.pixels(), bw, bh))?;
@@ -2804,7 +2806,7 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     // Batch 1129 D: the band with its avatar switch (the taller picture): offered, pointed at by a laser, under way, failed.
     {
         use crate::controller::notice_switch::{Switch, SwitchState, DEMO_AVATAR_ID};
-        let [tw, th] = crate::world_notice::VR_TALL_PX;
+        let [tw, th] = crate::world_notice::VR_TALLER_PX;
         let own = Switch { avatar_id: "avtr_00000000-0000-4000-8000-000000000001".into(), name: Some("Moss Golem".into()), state: SwitchState::Offered };
         let demo = Switch { avatar_id: DEMO_AVATAR_ID.into(), name: None, state: SwitchState::Offered };
         let cases = [

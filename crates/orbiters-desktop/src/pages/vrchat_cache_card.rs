@@ -53,6 +53,15 @@ pub fn ensure_measured(ctx: &egui::Context, ctl: &crate::backend::Ctl, status: &
         ctx.data_mut(|d| d.insert_temp(asked, true));
         ctl.quick_clean(Ask::Measure);
     }
+    // While the window shows the sizes, they are measured again (every two seconds an ask holds them up: batch 1215).
+    if crate::win_cover::is_shown(ctx) {
+        let id = Id::new("quick-clean-watch-asked");
+        let now = ctx.input(|i| i.time);
+        if ctx.data(|d| d.get_temp::<f64>(id)).is_none_or(|t| now - t >= 2.0 || now < t) {
+            ctx.data_mut(|d| d.insert_temp(id, now));
+            ctl.watch_quick_clean();
+        }
+    }
 }
 
 /// The person's choice: theirs from the settings, else the rows ticked by default.

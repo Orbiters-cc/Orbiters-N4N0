@@ -730,6 +730,21 @@ impl RosterReader {
         Self { paths: Some(paths), dbs: None, opened: 0 }
     }
 
+    /// Whether a recorder's database could be opened (none: nothing it says is an answer).
+    pub fn any(&mut self) -> bool {
+        self.open_all();
+        self.dbs.as_ref().is_some_and(|d| !d.is_empty())
+    }
+
+    fn open_all(&mut self) {
+        if self.dbs.is_none() {
+            let paths = self.paths.take().unwrap_or_else(|| vrcx_dbs().into_iter().map(|(_, p)| p).collect());
+            let dbs: Vec<ReadOnlyDb> = paths.iter().filter_map(|p| open(p)).collect();
+            self.opened += dbs.len();
+            self.dbs = Some(dbs);
+        }
+    }
+
     /// [`instance_people`] through this reader.
     pub fn people(&mut self, location: &str, taken: u64) -> Vec<String> {
         let seen: BTreeSet<String> = self.roster(location, taken).into_iter().map(|(_, name)| name).collect();
@@ -738,12 +753,7 @@ impl RosterReader {
 
     /// [`instance_roster`] through this reader.
     pub fn roster(&mut self, location: &str, taken: u64) -> Vec<(Option<String>, String)> {
-        if self.dbs.is_none() {
-            let paths = self.paths.take().unwrap_or_else(|| vrcx_dbs().into_iter().map(|(_, p)| p).collect());
-            let dbs: Vec<ReadOnlyDb> = paths.iter().filter_map(|p| open(p)).collect();
-            self.opened += dbs.len();
-            self.dbs = Some(dbs);
-        }
+        self.open_all();
         let mut out: Vec<(Option<String>, String)> = Vec::new();
         for db in self.dbs.iter().flatten() {
             for (id, name) in instance_roster_in(db, location, taken) {

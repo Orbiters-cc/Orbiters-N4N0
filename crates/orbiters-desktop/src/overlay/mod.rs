@@ -1151,6 +1151,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // The language the settings ask for, for the dashboard tab too, whether or not the menus around VRChat are on.
         crate::language::follow(&snap.settings);
         orbit::ground::follow_settings(&snap.settings);
+        // The VR motion recorder writes only while its Settings switch is on (off by default), and stops at once when it goes off.
+        crate::flight::set_wanted(snap.settings.flight_recorder);
         // SteamVR's server can end without a quit event: its process is watched here, and by the service.
         if snap.steamvr.running {
             steamvr_seen = Instant::now();

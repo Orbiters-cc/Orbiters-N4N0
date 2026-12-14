@@ -92,6 +92,38 @@ pub const LIVE_SHARE: u32 = 100;
 pub const LIVE_EVERY_IN_GAME: Duration = Duration::from_secs(5);
 pub const LIVE_EVERY: Duration = Duration::from_secs(30);
 
+/// Until when (Unix ms) a surface that shows Quick clean's sizes asked for them: the window's Free space shortcut, its popup and Home's
+/// card while the window shows, the overlay's Free space chip and page while its menus show. Nothing else shows them, so nothing
+/// else has VRChat's caches walked (batch 1215: the walk ran every 5 s in a game and every 30 s at rest, for ever, the window closed).
+static LIVE_WATCHED_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// How long one ask holds the sizes up (the surfaces ask again every two seconds while they show).
+const LIVE_LEASE_MS: u64 = 6_000;
+/// While no surface shows the sizes, the thread only looks once a minute whether its controller is gone.
+const LIVE_IDLE: Duration = Duration::from_secs(60);
+/// The live estimate's thread (its wake-ups are counted under this name).
+const LIVE_LOOP: &str = "quick-clean-live";
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn live_watched() -> bool {
+    LIVE_WATCHED_UNTIL.load(Ordering::Relaxed) > now_ms()
+}
+
+/// The live estimate's loop: `turn(watched)` measures (or not) and says the next wait, `None` once its controller is gone. Asleep
+/// while no surface shows the sizes; a surface that begins to show them wakes it at once ([`Controller::watch_quick_clean`]).
+fn live_loop(rest: &super::rest::Rest, mut turn: impl FnMut(bool) -> Option<Duration>) {
+    let mut wait = LIVE_EVERY_IN_GAME;
+    loop {
+        rest.wait(Some(if live_watched() { wait } else { LIVE_IDLE }));
+        match turn(live_watched()) {
+            Some(next) => wait = next,
+            None => break,
+        }
+    }
+}
+
 /// How long the live estimate waits after a measure that took `cost`.
 pub fn live_wait(cost: Duration, vrchat_runs: bool) -> Duration {
     let least = if vrchat_runs { LIVE_EVERY_IN_GAME } else { LIVE_EVERY };
@@ -403,6 +435,16 @@ fn made_at(created_utc: &str) -> i64 {
 }
 
 impl Controller {
+    /// A surface shows Quick clean's sizes (the window's Free space shortcut, popup or card; the overlay's Free space chip or page):
+    /// they are measured again while these keep coming, at once when one comes after none (batch 1215).
+    pub fn watch_quick_clean(&self) {
+        let was = live_watched();
+        LIVE_WATCHED_UNTIL.store(now_ms() + LIVE_LEASE_MS, Ordering::Relaxed);
+        if !was {
+            self.rests.wake(LIVE_LOOP);
+        }
+    }
+
     /// Starts the live estimate once a surface asked for Quick clean (one thread per process; it ends with the controller).
     fn keep_live(self: &Shared) {
         if cfg!(test) || LIVE.swap(true, Ordering::SeqCst) {
@@ -410,25 +452,16 @@ impl Controller {
         }
         let weak = std::sync::Arc::downgrade(self);
         #[cfg(target_os = "macos")]
-        let mailbox = {
-            let m = crate::mailbox::Mailbox::watching(|s| s.launcher.desktop_game.is_some());
-            self.watch_from_now(&m);
-            m
-        };
-        let spawned = std::thread::Builder::new().name("quick-clean-live".into()).spawn(move || {
-            let mut wait = LIVE_EVERY_IN_GAME;
+        let rest = self.rest(LIVE_LOOP, |s| s.launcher.desktop_game.is_some());
+        #[cfg(not(target_os = "macos"))]
+        let rest = self.rest(LIVE_LOOP, |_| ());
+        let spawned = std::thread::Builder::new().name(LIVE_LOOP.into()).spawn(move || {
             let mut said = None::<Instant>;
-            loop {
-                #[cfg(target_os = "macos")]
-                let _ = mailbox.wait(Some(wait));
-                #[cfg(not(target_os = "macos"))]
-                std::thread::sleep(wait);
-                let Some(ctl) = weak.upgrade() else { break };
-                #[cfg(target_os = "macos")]
-                if !ctl.shown() {
-                    // No window or overlay connected: skip background disk walks until a surface links.
-                    wait = LIVE_EVERY;
-                    continue;
+            live_loop(&rest, |watched| {
+                let ctl = weak.upgrade()?;
+                if !watched {
+                    // Nothing shows the sizes: no walk of the caches until a surface asks again.
+                    return Some(LIVE_EVERY_IN_GAME);
                 }
                 #[cfg(target_os = "macos")]
                 let running = ctl.view().launcher.desktop_game.is_some();
@@ -437,13 +470,14 @@ impl Controller {
                 let running = ctl.view().vrchat.runs_here();
                 // (`data_dir` is `paths::vrchat_log_dir` everywhere but on a Mac, where it is the engine's prefix.)
                 let cost = ctl.quick_clean_live_tick(super::vrchat_cache::data_dir().as_deref(), running);
-                wait = live_wait(cost, running);
+                let wait = live_wait(cost, running);
                 // What it costs, in the log now and then (the first time, then every ten minutes).
                 if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(600)) {
                     said = Some(Instant::now());
                     log_info!("quick clean: measured again in {ms:.1} ms, next in {next} s (VRChat running: {running})", ms = cost.as_secs_f64() * 1000.0, next = wait.as_secs()); // i18n: not shown (a log's line)
                 }
-            }
+                Some(wait)
+            });
             LIVE.store(false, Ordering::SeqCst);
         });
         if let Err(e) = spawned {
@@ -627,6 +661,67 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Batch 1215 item 4: the live estimate walks nothing while no surface shows the sizes (before: every 5 s while VRChat ran,
+    /// every 30 s otherwise, for ever, the window closed); a surface that begins to show them has them measured at once, and again
+    /// at the live pace while it keeps asking. In its own process: the lease is the process's.
+    #[test]
+    fn the_live_estimate_walks_only_while_a_surface_shows_the_sizes() {
+        const CHILD: &str = "ORBITERS_QUICK_CLEAN_LIVE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "controller::quick_clean::tests::the_live_estimate_walks_only_while_a_surface_shows_the_sizes", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            println!("{}", String::from_utf8_lossy(&result.stdout));
+            assert!(result.status.success(), "{} {}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+            return;
+        }
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let rest = ctl.rest(LIVE_LOOP, |_| ());
+        let walks = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Instant>::new()));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (walks, stop) = (walks.clone(), stop.clone());
+            std::thread::spawn(move || {
+                live_loop(&rest, |watched| {
+                    if stop.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    if watched {
+                        walks.lock().unwrap().push(Instant::now());
+                        // A measure of 10 ms: the next one at the live pace (VRChat running).
+                        return Some(live_wait(Duration::from_millis(10), true));
+                    }
+                    Some(LIVE_EVERY_IN_GAME)
+                })
+            })
+        };
+        std::thread::sleep(Duration::from_secs(8));
+        let idle = walks.lock().unwrap().len();
+        println!("no surface: {idle} walks in 8 s (before: one every {} s in a game)", LIVE_EVERY_IN_GAME.as_secs());
+        assert_eq!(idle, 0, "no walk while nothing shows the sizes");
+        let asked = Instant::now();
+        ctl.watch_quick_clean();
+        while walks.lock().unwrap().is_empty() && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let first = walks.lock().unwrap().first().map(|t| t.duration_since(asked));
+        println!("a surface asked: first walk after {first:?}");
+        assert!(first.is_some_and(|d| d < Duration::from_millis(500)), "measured at once: {first:?}");
+        // Kept up while it asks every two seconds: the live pace.
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_secs(2));
+            ctl.watch_quick_clean();
+        }
+        let shown = walks.lock().unwrap().len();
+        println!("asked for 8 s: {shown} walks");
+        assert!(shown >= 2, "{shown} walks while a surface shows the sizes");
+        stop.store(true, Ordering::SeqCst);
+        ctl.rests.wake(LIVE_LOOP);
+        thread.join().unwrap();
     }
 
     fn scratch() -> Scratch {

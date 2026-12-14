@@ -2884,7 +2884,8 @@ impl OrbitVr {
                 if let Some(short) = self.camera_reposition.tally().and_then(|t| t.short()) {
                     super::super::vr_log::line(&format!("camera reposition: {number} ended {short}")); // i18n: not shown (diagnostics)
                 }
-                if let Some(mut trace) = self.camera_press_trace.take().filter(|_| !was_burst) {
+                // Kept only while the VR motion recorder is on in Settings (off by default).
+                if let Some(mut trace) = self.camera_press_trace.take().filter(|_| !was_burst && crate::flight::on()) {
                     trace.push(serde_json::json!({ "kind": "outcome", "ns": orbiters_core::clock::now_ns(), "outcome": format!("{outcome:?}"), "votes": self.camera_reposition.tally_record(), "took_ms": self.camera_reposition.took(now).as_millis() as u64, "hands_now": hands.map(|h| h.map(|p| p.m)), "copy_now": frame.map(|f| f.m) }));
                     trace.write(orbiters_core::paths::logs_dir().join("flight"));
                 }
@@ -2962,7 +2963,9 @@ impl OrbitVr {
                     if !burst {
                         self.camera_reposition.say_missed(now, why);
                         // The flight record of a press that missed: its last failed look's eye crops and geometry.
-                        if let Some(looker) = self.camera_looker.as_ref() {
+                        // Its eye crops are pictures of what the headset showed: kept in the VR sandbox only, never by the motion
+                        // recorder of Settings, which keeps motion alone (batch 1215).
+                        if let Some(looker) = self.camera_looker.as_ref().filter(|_| sandbox) {
                             let stem = format!("{}-reposition-{number}", crate::controller::unix_ms());
                             if looker.write_failed(&orbiters_core::paths::logs_dir().join("flight"), &stem) {
                                 super::super::vr_log::line(&format!("camera reposition: press {number}'s last failed look being written as flight/{stem}")); // i18n: not shown (diagnostics)

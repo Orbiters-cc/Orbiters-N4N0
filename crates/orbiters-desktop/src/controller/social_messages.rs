@@ -29,6 +29,11 @@ use std::time::{Duration, Instant};
 
 /// Its failures said only when they last (batch 1209).
 static MESSAGES_EVENTS: super::streak::Quiet = super::streak::Quiet::new("messages events"); // i18n: not shown (the log)
+/// The other requests' failures: no answer (0), a timeout or Orbiters restarting are lines of the log until they last
+/// (production 12-12..12-14, 21 reports: "messages: … (0)"; [`super::streak::Quiet::warns_status`]).
+static MESSAGES_GATE: super::streak::Quiet = super::streak::Quiet::new("messages gate"); // i18n: not shown (the log)
+static MESSAGES_REPORT: super::streak::Quiet = super::streak::Quiet::new("messages report"); // i18n: not shown (the log)
+static MESSAGES_INBOX: super::streak::Quiet = super::streak::Quiet::new("messages inbox"); // i18n: not shown (the log)
 
 /// The shortest rest of the thread (tests: shorter, and the waits below too, so that a test takes seconds).
 const TURN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 2 });
@@ -581,8 +586,10 @@ impl super::Controller {
                 let api = Api::at(&base);
                 // Messages off on the server answer 404 there: the "Want to play with you" route removes it then.
                 let gone = forget(&api, &token, &device).or_else(|r| if r.status == 404 { play_forget(&api, &token, &device) } else { Err(r) });
-                if let Err(r) = gone {
-                    orbiters_core::log_warn!("messages: Orbiters could not be told this app left ({status})", status = r.status); // i18n: not shown (the log)
+                match gone {
+                    Err(r) if super::streak::passing_status(r.status) => orbiters_core::log_info!("messages: Orbiters could not be told this app left ({status})", status = r.status), // i18n: not shown (the log)
+                    Err(r) => orbiters_core::log_warn!("messages: Orbiters could not be told this app left ({status})", status = r.status), // i18n: not shown (the log)
+                    Ok(_) => {}
                 }
             })
             .or_log("a thread could not be started");
@@ -678,13 +685,18 @@ impl super::Controller {
             let mut rt = self.social_messages.locked();
             match answer {
                 Ok(open) => {
+                    MESSAGES_GATE.answered();
                     rt.open = Some(open);
                     rt.gate_due = Some(Instant::now() + GATE_EVERY);
                 }
                 Err(r) => {
                     // A refused credential is the account's one path (batch 1209), not this feature's warning.
                     if r.status != 401 {
-                        orbiters_core::log_warn!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)
+                        if MESSAGES_GATE.warns_status(r.status) {
+                            orbiters_core::log_warn!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)
+                        } else {
+                            orbiters_core::log_info!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)
+                        }
                     }
                     rt.gate_due = Some(Instant::now() + GATE_RETRY);
                     drop(rt);
@@ -782,6 +794,7 @@ impl super::Controller {
         let failures = std::mem::take(&mut rt.report_failures);
         match answer {
             Ok(r) => {
+                MESSAGES_REPORT.answered();
                 if failures > 0 {
                     orbiters_core::log_info!("messages: the report went through again"); // i18n: not shown (the log)
                 }
@@ -819,8 +832,10 @@ impl super::Controller {
             Err(r) => {
                 // Tried again after a pause doubling at each failure in a row; said once per run of failures.
                 rt.report_failures = failures.saturating_add(1);
-                if rt.report_failures == 1 {
+                if MESSAGES_REPORT.warns_status(r.status) {
                     orbiters_core::log_warn!("messages: the report did not go through ({status}); trying again with longer pauses", status = r.status); // i18n: not shown (the log)
+                } else if rt.report_failures == 1 {
+                    orbiters_core::log_info!("messages: the report did not go through ({status}); trying again with longer pauses", status = r.status); // i18n: not shown (the log)
                 }
                 rt.report_due = Some(Instant::now() + REPORT_RETRY.saturating_mul(1 << (rt.report_failures - 1).min(8)).min(REPORT_RETRY_MOST));
             }
@@ -915,12 +930,17 @@ impl super::Controller {
                 return;
             }
             let (envelopes, cursor, more) = match page {
-                Ok(page) => page,
+                Ok(page) => {
+                    MESSAGES_INBOX.answered();
+                    page
+                }
                 Err(r) => {
                     if r.status == 401 {
                         self.credential_refused(token, Instant::now());
-                    } else {
+                    } else if MESSAGES_INBOX.warns_status(r.status) {
                         orbiters_core::log_warn!("messages: the inbox could not be read ({status})", status = r.status); // i18n: not shown (the log)
+                    } else {
+                        orbiters_core::log_info!("messages: the inbox could not be read ({status})", status = r.status); // i18n: not shown (the log)
                     }
                     return;
                 }
@@ -957,7 +977,11 @@ impl super::Controller {
                 arrived.extend(added);
             }
             if let Err(r) = ack(api, token, &keys.device, &done) {
-                orbiters_core::log_warn!("messages: Orbiters could not be told what was kept ({status})", status = r.status); // i18n: not shown (the log)
+                if super::streak::passing_status(r.status) {
+                    orbiters_core::log_info!("messages: Orbiters could not be told what was kept ({status})", status = r.status); // i18n: not shown (the log)
+                } else {
+                    orbiters_core::log_warn!("messages: Orbiters could not be told what was kept ({status})", status = r.status); // i18n: not shown (the log)
+                }
                 break;
             }
             if !more || cursor.is_none() {

@@ -451,7 +451,7 @@ fn shared_withdraw_as(stamp: &str) {
     std::thread::Builder::new().name("shared-view-leave".into()).spawn(move || {
         let api = Api::at(&base);
         let agent = orbiters_core::http_agent(Some(Duration::from_secs(3)), Some(Duration::from_secs(5)));
-        agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call().or_log("Orbiters could not be told");
+        super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call(), "Orbiters could not be told");
     }).or_log("a thread could not be started");
 }
 
@@ -529,7 +529,7 @@ impl Controller {
             let owed = ctl.shared_view.locked().withdraw();
             if let (Some(_), Some((api, token))) = (owed, ctl.account_api()) {
                 let agent = orbiters_core::http_agent(Some(Duration::from_secs(3)), Some(Duration::from_secs(5)));
-                agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call().or_log("Orbiters could not be told");
+                super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call(), "Orbiters could not be told");
             }
         }).or_log("a thread could not be started");
     }
@@ -808,7 +808,7 @@ impl Controller {
                 }
                 Request::Withdraw => {
                     let agent = orbiters_core::http_agent(Some(Duration::from_secs(5)), Some(Duration::from_secs(10)));
-                    agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call().or_log("Orbiters could not be told");
+                    super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call(), "Orbiters could not be told");
                 }
                 Request::Offer { number, contact, capture, state } => {
                     let body = json!({ "v": sv::VERSION, "contact": contact, "capture": { "type": "capture", "id": capture.id, "revision": capture.revision }, "state": state });

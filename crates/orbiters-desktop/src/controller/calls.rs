@@ -33,6 +33,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 static CALLS_EVENTS: super::streak::Quiet = super::streak::Quiet::new("calls events"); // i18n: not shown (the log)
 /// Its failures said only when they last (batch 1209).
 static CALLS_PRESENCE: super::streak::Quiet = super::streak::Quiet::new("calls presence"); // i18n: not shown (the log)
+/// The reads of the call contacts, failing for a while ([`super::streak::Quiet::warns`]).
+static CALLS_CONTACTS: super::streak::Quiet = super::streak::Quiet::new("calls contacts"); // i18n: not shown (the log)
 
 const PRESENCE_EVERY: Duration = Duration::from_secs(60);
 const CONTACTS_EVERY: Duration = Duration::from_secs(30);
@@ -662,10 +664,10 @@ fn old_server_leaves(api: Api, token: String, closing: Option<(String, bool)>, a
         let auth = format!("Bearer {token}"); // i18n: not shown
         if let Some((id, decline)) = closing {
             let path = format!("n4n0/calls/{id}/{}", if decline { "decline" } else { "end" });
-            agent.post(&api.url(&path)).header("Authorization", &auth).send_json(json!({})).or_log("Orbiters could not be told");
+            super::streak::or_log_unless_passing(agent.post(&api.url(&path)).header("Authorization", &auth).send_json(json!({})), "Orbiters could not be told");
         }
         if available {
-            agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &auth).call().or_log("Orbiters could not be told");
+            super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &auth).call(), "Orbiters could not be told");
         }
     }).or_log("a thread could not be started");
 }
@@ -824,10 +826,10 @@ impl super::Controller {
             let agent = orbiters_core::http_agent(Some(Duration::from_secs(2)), Some(Duration::from_secs(3)));
             let auth = format!("Bearer {token}"); // i18n: not shown
             if let Some(id) = call_id {
-                agent.post(&api.url(&format!("n4n0/calls/{id}/end"))).header("Authorization", &auth).send_json(json!({})).or_log("Orbiters could not be told");
+                super::streak::or_log_unless_passing(agent.post(&api.url(&format!("n4n0/calls/{id}/end"))).header("Authorization", &auth).send_json(json!({})), "Orbiters could not be told");
             }
             if was_on {
-                agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &auth).call().or_log("Orbiters could not be told");
+                super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &auth).call(), "Orbiters could not be told");
             }
             let _ = done.send(());
         }).or_log("a thread could not be started");
@@ -975,7 +977,7 @@ impl super::Controller {
             if was {
                 if let Some((api, token)) = self.account_api() {
                     let agent = orbiters_core::http_agent(Some(Duration::from_secs(5)), Some(Duration::from_secs(10)));
-                    agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &format!("Bearer {token}")).call().or_log("Orbiters could not be told");
+                    super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &format!("Bearer {token}")).call(), "Orbiters could not be told");
                 }
             }
             let link = if !open {
@@ -1109,6 +1111,7 @@ impl super::Controller {
                         .as_array()
                         .map(|a| a.iter().filter_map(|c| Some(CallContact { id: c["id"].as_str()?.to_string(), name: c["name"].as_str()?.to_string() })).collect())
                         .unwrap_or_default();
+                    CALLS_CONTACTS.answered();
                     if !self.calls_take_contacts(&stamp, contacts) {
                         return;
                     }
@@ -1120,7 +1123,12 @@ impl super::Controller {
                         self.calls_access_denied(&token);
                         return;
                     }
-                    log_warn!("calls contacts: {e:#}", e = e);
+                    // Offline, a timeout, Orbiters restarting (production 12-13): a warning once that lasted, or for anything else.
+                    if CALLS_CONTACTS.warns(&e) {
+                        log_warn!("calls contacts: {e:#}", e = e);
+                    } else {
+                        log_info!("calls contacts: {e:#}", e = e);
+                    }
                 }
             }
         }

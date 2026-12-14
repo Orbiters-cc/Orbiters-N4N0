@@ -332,6 +332,12 @@ pub enum Layer {
     With(u32),
 }
 
+impl Layer {
+    pub fn for_badge(self, game: &Game, n4n0_in_front: bool) -> Self {
+        if n4n0_in_front { Self::Above(level(game, true)) } else { self }
+    }
+}
+
 /// How many levels above the parts of a menu the part in `zone` lies. **A click on a window raises it above the others of its level** (macOS does, whatever becomes of the
 /// click: a page whose head was clicked had its back over it, plain grey, until the page itself was clicked: the owner's first session, 2026-11-25). What lies over one
 /// another is at levels of its own, and no click changes that.
@@ -347,6 +353,7 @@ fn rank(zone: Zone) -> isize {
 
 /// How many levels above the first the arrow is.
 const ARROW_RANK: isize = 5;
+const DOCK_LEVEL: isize = 20;
 
 /// Lays the windows `ours` (bottom first) where `layer` says, in that order.
 pub fn lay(ours: &[(Zone, &PanelWindow)], layer: Layer) {
@@ -554,6 +561,10 @@ pub struct VideoBadge {
 }
 
 impl VideoBadge {
+    fn raised_level(base: isize) -> isize {
+        (base + ARROW_RANK + 1).max(DOCK_LEVEL + 1)
+    }
+
     pub fn rect(game: &Game, status: &VideoRecStatus) -> Option<Rect> {
         if !status.desktop_badge || status.state == VideoRecState::Idle {
             return None;
@@ -630,7 +641,7 @@ impl VideoBadge {
             self.layer = Some((layer, above));
             match layer {
                 Layer::Above(level) => {
-                    window.panel.setLevel(level + ARROW_RANK + 1);
+                    window.panel.setLevel(Self::raised_level(level));
                     window.panel.orderFrontRegardless();
                 }
                 Layer::With(id) => {
@@ -760,6 +771,23 @@ mod tests {
     }
 
     #[test]
+    fn recording_from_our_window_raises_only_the_badge() {
+        use orbiters_core::mac_windows::MacWindow;
+        let window = MacWindow { id: 1, owner: 2, x: 0., y: 0., width: 1470., height: 956., layer: 0, on_screen: true, alpha: Some(1.) };
+        let game = Game { window, scale: 2., title: 0. };
+        let cover = MacWindow { id: 3, owner: 4, x: 95., y: 46., width: 1280., height: 820., ..window };
+        let badge = MacWindow { id: 5, owner: 6, x: 642., y: 40., width: 185., height: 30., ..window };
+        let behind = Layer::With(window.id);
+        assert_eq!(behind.for_badge(&game, false), behind);
+        assert!(!VideoBadge::unobscured(&[cover, badge, window], 5));
+        let Layer::Above(base) = behind.for_badge(&game, true) else { panic!() };
+        let dock = MacWindow { id: 7, layer: 20, ..window };
+        let raised = MacWindow { layer: VideoBadge::raised_level(base) as i64, ..badge };
+        assert!(raised.layer > dock.layer);
+        assert!(VideoBadge::unobscured(&[raised, dock, cover, window], 5));
+    }
+
+    #[test]
     fn first_badge_check_as_the_game_returns_to_full_screen() {
         use std::time::{Duration, Instant};
         use orbiters_core::mac_windows::MacWindow;
@@ -778,7 +806,7 @@ mod tests {
             game.window.layer = 25;
             assert!(!VideoBadge::unobscured(&[game.window, badge], 5874));
             assert!(super::super::Windows::badge_due(&status, last, start + Duration::from_millis(350)));
-            let raised = MacWindow { layer: (level(&game, true) + ARROW_RANK + 1) as i64, ..badge };
+            let raised = MacWindow { layer: VideoBadge::raised_level(level(&game, true)) as i64, ..badge };
             assert!(raised.layer > game.window.layer);
             assert!(VideoBadge::unobscured(&[raised, game.window], 5874));
             assert!(!VideoBadge::unobscured(&[window, raised, game.window], 5874));

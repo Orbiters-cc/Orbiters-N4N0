@@ -1,8 +1,10 @@
 use super::{camera_pid, Controller, Shared, Snapshot, VideoGame};
+use crate::controller::{CameraState, OscValues, CAMERA_MODE, CAMERA_STREAMING, STREAM_MODE};
 use crate::mac_display as game;
 use crate::state::{OrbitNeeds, OrbitStatus};
 use orbiters_core::locks::*;
 use orbiters_core::mac_windows;
+use orbiters_core::osc::OscValue;
 use orbiters_video::capture::{PanelWindow, RecordingOptions};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -63,6 +65,39 @@ impl VideoGame {
 }
 
 impl Controller {
+    pub(in crate::controller) fn defer_video_camera(&self, before: CameraState, mut evidence: std::sync::MutexGuard<'_, OscValues>) {
+        if before.video && evidence.camera_close_choice == Some(before.choice_epoch) && evidence.camera_read_since >= before.started {
+            evidence.video_after_close = Some(before);
+            self.finish_video_camera_return(&mut evidence);
+        }
+    }
+
+    pub(in crate::controller) fn finish_video_camera_return(&self, evidence: &mut OscValues) {
+        let Some(before) = evidence.video_after_close else { return };
+        let snap = self.view();
+        if before.route != self.camera_route.load(Ordering::Acquire) || before.pid != camera_pid(&snap) || !local_camera(self, &snap) {
+            evidence.video_after_close = None;
+            return;
+        }
+        if self.received_camera_closed(evidence) { return; }
+        let Some((args, at)) = evidence.latest.get(CAMERA_MODE) else { return };
+        let Some(&OscValue::Int(mode)) = args.first() else { return };
+        if mode == 0 || *at < evidence.camera_read_since { return; }
+        evidence.video_after_close = None;
+        let _ = self.with_osc(|osc| {
+            if !before.streaming {
+                osc.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(false)])?;
+            }
+            if mode == STREAM_MODE && before.mode != STREAM_MODE {
+                let now = orbiters_core::clock::now_ns();
+                evidence.camera_command = Some((before.mode, now));
+                evidence.camera_commanded.insert(before.mode, now);
+                osc.send(CAMERA_MODE, vec![rosc::OscType::Int(before.mode)])?;
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+    }
+
     pub(in crate::controller) fn video_panels(&self, status: &OrbitStatus) {
         if let Some(game) = &self.video_rec.locked().game {
             game.panels(status);
@@ -111,6 +146,40 @@ mod tests {
         });
         refused(&ctl);
         assert!(recv_osc(&responder, Duration::from_millis(100)).is_empty());
+        ctl.shutdown();
+    }
+
+    #[test]
+    fn a_closed_camera_returns_only_our_changes_on_the_same_route_once() {
+        let (ctl, responder) = osc_controller();
+        ctl.test_camera_host(std::process::id());
+        let mode = |value| ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(value)])], now_ns());
+        let sent = || recv_osc(&responder, Duration::from_millis(80));
+        for (streaming, reopen, change_route, reopen_first) in [
+            (false, 1, false, false), (false, 4, false, false), (false, 3, true, false),
+            (true, 4, false, false), (false, 4, false, true),
+        ] {
+            let values = [(CAMERA_MODE.into(), OscValue::Int(1)), (CAMERA_STREAMING.into(), OscValue::Bool(streaming))];
+            assert!(ctl.acquire_camera_stream_status(super::super::STREAM_OWNER_VIDEO, &values).switched);
+            mode(2);
+            ctl.assert_camera_streaming();
+            assert!(sent().contains(&(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))));
+            mode(0);
+            if change_route { ctl.camera_route_changed(); }
+            if reopen_first { mode(reopen); }
+            ctl.release_camera_stream(super::super::STREAM_OWNER_VIDEO);
+            if !reopen_first {
+                assert!(sent().is_empty());
+                mode(reopen);
+            }
+            if streaming || change_route {
+                assert!(sent().is_empty());
+            } else {
+                assert_eq!(sent(), [(CAMERA_STREAMING.into(), rosc::OscType::Bool(false))]);
+            }
+            mode(reopen);
+            assert!(sent().is_empty());
+        }
         ctl.shutdown();
     }
 
@@ -187,10 +256,10 @@ mod tests {
         ]), "{sent:?}");
     }
 
-    fn probe(ctl: &Shared, menus: bool) -> orbiters_video::Mp4Info {
+    fn probe(ctl: &Shared, menus: bool, interrupted: bool) -> orbiters_video::Mp4Info {
         let notices = ctl.take_notices();
         let path = notices.iter().find_map(|notice| match notice {
-            Notice::VideoSaved { path, .. } => Some(path), _ => None,
+            Notice::VideoSaved { path, interrupted: early, duration_s } if *early == interrupted && *duration_s > 0 => Some(path), _ => None,
         }).unwrap_or_else(|| panic!("{notices:?}"));
         let info = orbiters_video::probe_mp4(path).unwrap();
         eprintln!("{} {info:?}", path.display());
@@ -251,14 +320,26 @@ mod tests {
         assert!(ctl.take_notices().iter().any(|notice| matches!(notice, Notice::Toast { kind: super::super::NoticeKind::Error, .. })));
         ctl.update(|snap| snap.settings.video.dir = dir.clone());
         begin(&ctl, &socket);
-        let (mut sender, ready) = Helper::start(Command::new("python3").arg(proof.join("sender.py")).arg(shared));
+        let (mut sender, ready) = Helper::start(Command::new("python3").arg(proof.join("sender.py")).arg(&shared));
         assert_eq!(ready.trim(), "ready");
         until(&ctl, true, |status| status.seconds >= 2);
         ctl.stop_video_recording();
         restored(&ctl, &socket);
-        let info = probe(&ctl, false);
+        let info = probe(&ctl, false, false);
         assert_eq!((info.width, info.height), (360, 360));
         assert!(sender.0.wait().unwrap().success());
+
+        begin(&ctl, &socket);
+        let (mut sender, ready) = Helper::start(Command::new("python3").arg(proof.join("sender.py")).arg(&shared));
+        assert_eq!(ready.trim(), "ready");
+        until(&ctl, true, |status| status.seconds >= 2);
+        ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(0)])], now_ns());
+        until(&ctl, false, |status| status.state == VideoRecState::Idle);
+        probe(&ctl, false, true);
+        assert!(sender.0.wait().unwrap().success());
+        assert!(recv_osc(&socket, Duration::from_millis(100)).is_empty());
+        ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(2)])], now_ns());
+        restored(&ctl, &socket);
 
         if mac_windows::screen_recording() == Some(true) {
             for menus in [false, true] {
@@ -282,7 +363,7 @@ mod tests {
                     ctl.video_indicator(ctl.view().video_rec.session, now_ns());
                 }
                 until(&ctl, false, |status| status.state == VideoRecState::Idle);
-                probe(&ctl, menus);
+                probe(&ctl, menus, true);
             }
         } else {
             eprintln!("No existing Screen Recording permission; skipped window recordings");

@@ -71,6 +71,8 @@ pub struct App {
     /// Minimised for long while VRChat runs: the countdown to closing to the tray (`crate::window_rest`), on its clock.
     #[cfg(target_os = "macos")]
     cover: crate::mac_cover::Cover,
+    #[cfg(target_os = "macos")]
+    interrupted_videos: Vec<Notice>,
     /// What was last told of the service's state that the window shows.
     #[cfg(target_os = "macos")]
     told: Option<Told>,
@@ -174,6 +176,8 @@ impl App {
             diagnostics_told: false,
             #[cfg(target_os = "macos")]
             cover: Default::default(),
+            #[cfg(target_os = "macos")]
+            interrupted_videos: Vec::new(),
             #[cfg(target_os = "macos")]
             told: None,
             rest: Default::default(),
@@ -414,9 +418,22 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn notices_for_focus(&mut self, mut notices: Vec<Notice>, focused: bool) -> Vec<Notice> {
+        if focused {
+            notices.append(&mut self.interrupted_videos);
+        } else {
+            self.interrupted_videos.extend(notices.extract_if(.., |notice| matches!(notice, Notice::VideoSaved { interrupted: true, .. })));
+        }
+        notices
+    }
+
     /// Notices from the controller become toasts.
     fn drain_notices(&mut self, ctx: &egui::Context) {
-        for n in self.ctl.take_notices() {
+        let notices = self.ctl.take_notices();
+        #[cfg(target_os = "macos")]
+        let notices = self.notices_for_focus(notices, !self.windowed || ctx.input(|input| input.viewport().focused.unwrap_or(true)));
+        for n in notices {
             // Shown at once, however the window is held (mac_cover.rs).
             #[cfg(target_os = "macos")]
             {
@@ -1948,6 +1965,32 @@ impl App {
 mod tests {
     use super::*;
     use pages::capture::Part;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn interrupted_video_waits_for_the_window_to_return() {
+        let mut app = App::offline(Arc::new(pages::capture::tests::Recorder::default()));
+        let saved = |interrupted| Notice::VideoSaved { path: "video.mp4".into(), duration_s: 2, interrupted };
+        let immediate = app.notices_for_focus(vec![saved(true), saved(false)], false);
+        assert!(matches!(immediate.as_slice(), [Notice::VideoSaved { interrupted: false, .. }]));
+        assert!(app.notices_for_focus(vec![], false).is_empty());
+        assert_eq!(app.interrupted_videos.len(), 1);
+        let mut canvas = crate::overlay::Canvas::zoomed(480, 180, 1.);
+        for frame in 0..15 {
+            let rgba = canvas.paint_ui(frame as f64 / 30., |ui| {
+                app.drain_notices(ui.ctx());
+                app.toasts.show(ui.ctx());
+            });
+            if frame == 14 {
+                assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] > 128));
+                let cache = crate::pages::cache_root();
+                std::fs::create_dir_all(&cache).unwrap();
+                image::save_buffer(cache.join("interrupted-video.png"), rgba, 480, 180, image::ColorType::Rgba8).unwrap();
+            }
+        }
+        assert!(app.interrupted_videos.is_empty());
+        assert!(app.notices_for_focus(vec![], true).is_empty());
+    }
 
     /// Ninth verification: a window macOS alone put back from the Dock (its picture there pressed) is told to eframe, which holds
     /// it minimized for ever otherwise, and drawn at once where it is held hidden too; a change of what it shows as well.

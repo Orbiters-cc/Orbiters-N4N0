@@ -108,6 +108,8 @@ pub struct VideoMeta {
 #[derive(Default)]
 pub(super) struct ActiveVideo {
     control: Option<Arc<orbiters_video::RecordingControl>>,
+    #[cfg(target_os = "macos")]
+    interrupted: bool,
     worker: Option<std::thread::JoinHandle<()>>,
     shutdown: bool,
     game: Option<VideoGame>,
@@ -122,6 +124,8 @@ impl Drop for VideoSessionGuard {
     fn drop(&mut self) {
         let mut active = self.0.video_rec.locked();
         active.control = None;
+        #[cfg(target_os = "macos")]
+        { active.interrupted = false; }
         active.game = None;
         self.0.update(|s| s.video_rec = VideoRecStatus::default());
     }
@@ -1274,10 +1278,13 @@ impl Controller {
                     StopReason::Error(e) => ctl.notify(NoticeKind::Warning, tr!("Video recording ended early: {error}", error = e)),
                     _ => {}
                 }
+                let interrupted = !matches!(result.stopped_reason, StopReason::User);
+                #[cfg(target_os = "macos")]
+                let interrupted = interrupted || !control.stopped() || ctl.video_rec.locked().interrupted;
                 ctl.push_notice(Notice::VideoSaved {
                     path: result.path,
                     duration_s: result.duration_s.round() as u64,
-                    interrupted: !matches!(result.stopped_reason, StopReason::User),
+                    interrupted,
                 });
                 Ok::<_, anyhow::Error>(())
             }))
@@ -1308,11 +1315,17 @@ impl Controller {
 
     pub fn video_indicator(&self, session: u64, shown_ns: u64) {
         let active = self.video_rec.locked();
+        #[cfg(target_os = "macos")]
+        let mut active = active;
         if let Some(control) = &active.control {
             let snap = self.view();
             if snap.video_rec.session == session {
                 if shown_ns == 0 || !active.game.as_ref().is_some_and(|game| game.current(self, &snap)) {
+                    #[cfg(target_os = "macos")]
+                    let interrupted = !control.stopped();
                     control.stop();
+                    #[cfg(target_os = "macos")]
+                    { active.interrupted |= interrupted; }
                     self.update(|s| s.video_rec.state = VideoRecState::Stopping);
                 } else {
                     control.shown(shown_ns.min(orbiters_core::clock::now_ns()));

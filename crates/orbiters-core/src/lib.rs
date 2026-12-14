@@ -26,6 +26,7 @@ pub mod event_sources;
 pub mod vrc_search;
 pub mod group_events;
 pub mod groups;
+pub mod group_explore;
 pub mod here;
 pub mod keyframes;
 pub mod keystore;

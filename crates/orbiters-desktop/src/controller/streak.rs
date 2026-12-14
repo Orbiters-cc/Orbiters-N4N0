@@ -13,6 +13,8 @@ pub(crate) struct Streak {
     since: Option<Instant>,
     count: u32,
     said: bool,
+    /// The last failure ([`Quiet::warns`]).
+    last: Option<Instant>,
 }
 
 /// What the log is to say now.
@@ -28,7 +30,7 @@ pub(crate) enum Say {
 
 impl Streak {
     pub(crate) const fn new(after: Duration) -> Self {
-        Self { after, since: None, count: 0, said: false }
+        Self { after, since: None, count: 0, said: false, last: None }
     }
 
     /// One more failure at `now`.
@@ -69,24 +71,76 @@ impl Streak {
 /// answers 502 for some seconds to a minute; a stream that ends is opened again within seconds. Two minutes is past both.
 pub(crate) const LIVE_SAID_AFTER: Duration = Duration::from_secs(120);
 
+/// Failures further apart than this are two streaks ([`Quiet::warns`]).
+pub(crate) const STALE: Duration = Duration::from_secs(15 * 60);
+
 /// Whether a failed request to Orbiters is what a server restart or the end of a connection looks like: the stream ended
 /// (`UnexpectedEof`) or broke, the server could not be reached or timed out, or the proxy in front of it answered 502, 503
 /// or 504. Anything else (a 400, a 403, an answer that could not be read) is said at once.
 pub(crate) fn passing(e: &anyhow::Error) -> bool {
-    let gateway = |status: u16| matches!(status, 502..=504);
     e.chain().any(|c| {
         if c.is::<std::io::Error>() {
             return true;
         }
         if let Some(api) = c.downcast_ref::<orbiters_core::account::ApiError>() {
-            return gateway(api.status);
+            return passing_status(api.status);
         }
-        match c.downcast_ref::<ureq::Error>() {
-            Some(ureq::Error::StatusCode(status)) => gateway(*status),
-            Some(ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::BodyStalled) => true,
-            _ => false,
-        }
+        c.downcast_ref::<ureq::Error>().is_some_and(passing_ureq)
     })
+}
+
+/// [`passing`] of a request's own error: no answer (the computer offline, a timeout, a connection cut, its TLS cut short
+/// on the way), or the proxy in front of Orbiters answering for it while it restarts.
+pub(crate) fn passing_ureq(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::StatusCode(status) => passing_status(*status),
+        ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::BodyStalled => true,
+        // A handshake cut on the way (production 12-13, "HTTP: NativeTls"); a certificate Orbiters' server got wrong is
+        // said too, once it lasted.
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
+        ureq::Error::NativeTls(_) => true,
+        _ => false,
+    }
+}
+
+/// An HTTP status that says no answer came from Orbiters itself: 0 (none at all, as the messages' requests say it), 502 to
+/// 504 from its proxy, 520 to 524 from Cloudflare's (production 12-12 and 12-13: "HTTP 522" while the server restarted).
+pub(crate) fn passing_status(status: u16) -> bool {
+    matches!(status, 0 | 502..=504 | 520..=524)
+}
+
+/// Whether a failure is this computer having no network at all (no name resolved, no route): never a problem of Orbiters'
+/// nor of the app, however long it lasts (production 12-12..12-14: "Uncategorized (os 11001)" from 9 accounts).
+pub(crate) fn offline(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        let io = match c.downcast_ref::<ureq::Error>() {
+            Some(ureq::Error::HostNotFound) => return true,
+            Some(ureq::Error::Io(io)) => Some(io),
+            _ => c.downcast_ref::<std::io::Error>(),
+        };
+        io.is_some_and(offline_io)
+    })
+}
+
+fn offline_io(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    // Windows' sockets: no such host (11001), try again (11002), network down (10050) or unreachable (10051), host
+    // unreachable (10065).
+    matches!(e.raw_os_error(), Some(11001 | 11002 | 10050 | 10051 | 10065)) || matches!(e.kind(), NetworkDown | NetworkUnreachable | HostUnreachable)
+}
+
+/// A request nobody waits for (Orbiters told something on the way out): a failure that is [`passing_ureq`] is a line of
+/// the log, any other a warning as [`OrLog::or_log`] says it (production 12-12..12-14: "Orbiters could not be told: HTTP:
+/// timed out" from computers going offline).
+///
+/// [`OrLog::or_log`]: orbiters_core::app_log::OrLog::or_log
+#[track_caller]
+pub(crate) fn or_log_unless_passing<T>(result: Result<T, ureq::Error>, what: &'static str) {
+    use orbiters_core::app_log::OrLog as _;
+    match result {
+        Err(e) if passing_ureq(&e) => orbiters_core::log_info!("{what}: {e}", what = orbiters_core::app_log::Word(what), e = e),
+        result => result.or_log(what),
+    }
 }
 
 /// A live connection to Orbiters (an event stream, a presence, a status read) that is opened again quietly: failures that
@@ -114,6 +168,10 @@ impl Quiet {
         let say = streak.failed(now);
         let what = Word(self.what);
         if let Say::Lasted { count, lasted } = say {
+            // This computer without a network: its own state, however long (production 12-12..12-14).
+            if offline(e) {
+                return false;
+            }
             orbiters_core::log_warn!("{what}: failing for {lasted:?} ({count} tries in a row), the last: {e:#}", what = what, lasted = lasted, count = count, e = e);
             return true;
         }
@@ -126,6 +184,44 @@ impl Quiet {
 
     pub(crate) fn answered(&self) {
         self.answered_at(Instant::now());
+    }
+
+    /// For a request whose own line says more than this one would (what was kept, which file): whether its failure `e` is
+    /// to be a warning (and so a diagnostics report) or a line of the log only. This computer offline never is; a
+    /// [`passing`] failure is once it lasted [`LIVE_SAID_AFTER`], once per streak; any other at once, once per streak.
+    /// Failures more than [`STALE`] apart are two streaks: a request asked only now and then never adds yesterday's
+    /// failure to today's.
+    pub(crate) fn warns(&self, e: &anyhow::Error) -> bool {
+        self.warns_at(Instant::now(), offline(e), passing(e))
+    }
+
+    /// [`Self::warns`] of a request's own error.
+    pub(crate) fn warns_ureq(&self, e: &ureq::Error) -> bool {
+        let offline = match e {
+            ureq::Error::HostNotFound => true,
+            ureq::Error::Io(io) => offline_io(io),
+            _ => false,
+        };
+        self.warns_at(Instant::now(), offline, passing_ureq(e))
+    }
+
+    /// [`Self::warns`] for a request that says its failure by HTTP status alone (0: no answer, [`passing_status`]).
+    pub(crate) fn warns_status(&self, status: u16) -> bool {
+        self.warns_at(Instant::now(), false, passing_status(status))
+    }
+
+    pub(crate) fn warns_at(&self, now: Instant, offline: bool, passing: bool) -> bool {
+        use orbiters_core::locks::*;
+        let mut streak = self.streak.locked();
+        if streak.last.is_some_and(|last| now.saturating_duration_since(last) > STALE) {
+            streak.ended(now);
+        }
+        streak.last = Some(now);
+        let lasted = matches!(streak.failed(now), Say::Lasted { .. });
+        if offline {
+            return false;
+        }
+        lasted || (!passing && streak.say_now())
     }
 
     /// Orbiters answered at `now`: true when the end of a streak that had been said was told.
@@ -181,6 +277,58 @@ mod tests {
         assert!(!passing(&api(400)) && !passing(&api(403)) && !passing(&api(500)));
         assert!(!passing(&ureq::Error::StatusCode(404).into()));
         assert!(!passing(&anyhow::anyhow!("an answer that could not be read")));
+    }
+
+    /// Production 12-12..12-14 (issues cycle 2): 78 reports from 15 accounts were a computer offline, a timeout or Orbiters
+    /// restarting behind Cloudflare (522). Cloudflare's 520-524 and "no answer" (0) pass; this computer without a network is
+    /// its own state.
+    #[test]
+    fn cloudflare_answers_and_no_answer_pass_and_an_offline_computer_is_its_own_state() {
+        for status in [0, 502, 503, 504, 520, 521, 522, 523, 524] {
+            assert!(passing_status(status), "{status}");
+            assert!(passing(&api(status)) || status == 0, "{status}");
+        }
+        for status in [400, 401, 403, 404, 409, 429, 500, 501, 505, 525, 526] {
+            assert!(!passing_status(status), "{status}");
+        }
+        assert!(passing(&ureq::Error::StatusCode(522).into()));
+        let no_host = || anyhow::Error::from(ureq::Error::Io(std::io::Error::from_raw_os_error(11001)));
+        assert!(offline(&no_host()) && passing(&no_host()));
+        assert!(offline(&ureq::Error::HostNotFound.into()));
+        assert!(offline(&anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable)).context("language")));
+        assert!(!offline(&ureq::Error::Timeout(ureq::Timeout::Global).into()), "a timeout may be Orbiters'");
+        assert!(!offline(&api(503)));
+    }
+
+    /// The same: a request's own line is a warning only when what failed is no passing state, or a passing one lasted two
+    /// minutes; never for this computer offline; failures a quarter of an hour apart are two streaks.
+    #[test]
+    fn a_request_warns_for_what_lasts_or_is_no_passing_state() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let quiet = Quiet::new("language with the account");
+        // A timeout now and then: lines of the log only.
+        assert!(!quiet.warns_at(at(0), false, true));
+        assert!(!quiet.warns_at(at(60), false, true));
+        // Still failing past two minutes: one warning, then quiet for the rest of the streak.
+        assert!(quiet.warns_at(at(130), false, true));
+        assert!(!quiet.warns_at(at(200), false, true));
+        assert!(quiet.answered_at(at(210)));
+        // Offline for an hour, a try every 5 min: never a warning.
+        assert!((0..12).all(|i| !quiet.warns_at(at(1000 + i * 300), true, true)));
+        quiet.answered_at(at(5000));
+        // A refusal: said at once, once for its streak.
+        assert!(quiet.warns_at(at(6000), false, false));
+        assert!(!quiet.warns_at(at(6010), false, false));
+        // Two timeouts 20 min apart, no success between (a look every 30 min while away): two streaks, no warning.
+        let quiet = Quiet::new("updates");
+        assert!(!quiet.warns_at(at(0), false, true));
+        assert!(!quiet.warns_at(at(1200), false, true));
+        assert!(!quiet.warns_at(at(2400), false, true));
+        // With an HTTP status alone.
+        let messages = Quiet::new("messages");
+        assert!(!messages.warns_status(0) && !messages.warns_status(522));
+        assert!(Quiet::new("messages").warns_status(500));
     }
 
     /// Batch 1209: "calls events: UnexpectedEof", "calls presence: HTTP 502"… at every server restart. A restart is now

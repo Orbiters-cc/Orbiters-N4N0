@@ -78,6 +78,9 @@ pub struct AccountRuntime {
 /// Held while this process reads the saved account's file to write it again, or removes it.
 static ACCOUNT_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The account's checks with Orbiters, failing for a while ([`super::streak::Quiet::warns`]).
+static ACCOUNT_CHECK: super::streak::Quiet = super::streak::Quiet::new("account check"); // i18n: not shown (the log)
+
 /// A sign-in waiting for the browser: the page it opened, and the switch that closes its listener.
 struct SignIn {
     server: Server,
@@ -526,6 +529,7 @@ impl Controller {
             }
             Some(match answer {
                 Ok(Check::Valid(current)) => {
+                    ACCOUNT_CHECK.answered();
                     // For the account as it is kept just below (its id as the server says it), with this credential.
                     features = Some((current.user.clone(), current.features.clone()));
                     let name = current.username.clone().or(saved.username.clone()).unwrap_or_default();
@@ -538,7 +542,13 @@ impl Controller {
                     AccountState::Expired { username: saved.username.clone() }
                 }
                 Err(e) => {
-                    log_warn!("account check: {e:#}", e = e);
+                    // Offline, a timeout or Orbiters restarting keep the account as it was (production 12-13: "account
+                    // check: HTTP 503", "os 11001" as warnings): a warning once that lasted, or for anything else.
+                    if ACCOUNT_CHECK.warns(&e) {
+                        log_warn!("account check: {e:#}", e = e);
+                    } else {
+                        log_info!("account check: {e:#}", e = e);
+                    }
                     rt.offline_since = Some(Instant::now());
                     AccountState::Offline { username: saved.username.clone() }
                 }

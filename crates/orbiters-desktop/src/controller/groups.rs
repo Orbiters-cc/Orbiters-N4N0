@@ -559,6 +559,53 @@ fn failure_name(f: Failure) -> &'static str {
     }
 }
 
+/// A read's failure as the log has it: the read and its cause by name, how long it took, and when it was refused before
+/// anything went to VRChat, which check refused it. (Production 12-13..12-14, 5 accounts: "VRChat groups: the … read gave …
+/// after 0 ms", the two `&str` being `…` in the log, which keeps only what a value's type says.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReadFailed {
+    what: &'static str,
+    cause: &'static str,
+    ms: u128,
+    refused: Option<&'static str>,
+}
+
+impl std::fmt::Display for ReadFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the {} read gave {} after {} ms", self.what, self.cause, self.ms)?; // i18n: not shown (the log)
+        match self.refused {
+            Some(why) => write!(f, " (refused before any request; now: {why})"), // i18n: not shown (the log)
+            None => Ok(()),
+        }
+    }
+}
+
+impl orbiters_core::app_log::Plain for ReadFailed {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
+/// Under this, a read was refused before any request went to VRChat (a request takes longer).
+const REFUSED_WITHIN: Duration = Duration::from_millis(50);
+
+/// [`ReadFailed`] of the `what` read that failed with `failure` after `took`; `refusal` (asked only for a read refused at
+/// once) names the check that refuses it now.
+fn read_failure_line(what: &'static str, failure: Failure, took: Duration, refusal: impl FnOnce() -> &'static str) -> ReadFailed {
+    let refused = (took < REFUSED_WITHIN).then(refusal);
+    ReadFailed { what, cause: failure_name(failure), ms: took.as_millis(), refused }
+}
+
+/// A read failure that is a state of the session, not a problem: signed out, another account or a change of what shows
+/// (the window asks again with what shows now), or VRChat's rate limit or its servers' own trouble, waited out. A line of
+/// the log, not a report.
+fn expected_read_failure(failure: Failure) -> bool {
+    matches!(
+        failure,
+        Failure::SignedOut | Failure::AccountChanged | Failure::Offline | Failure::Api(GroupFailure::SignedOut | GroupFailure::RateLimited(_) | GroupFailure::Unavailable)
+    )
+}
+
 /// Each card asked, or why it could not be read.
 pub type Hydrated = Vec<(String, Result<GroupCard, Failure>)>;
 
@@ -958,7 +1005,14 @@ impl Controller {
             (Ok(Ok(v)), _) => Ok(v),
             (_, failure) => {
                 let failure = failure.unwrap_or(Failure::Api(GroupFailure::BadAnswer));
-                orbiters_core::log_warn!("VRChat groups: the {what} read gave {cause} after {ms} ms", what = what, cause = failure_name(failure), ms = started.elapsed().as_millis()); // i18n: not shown (the log)
+                // Both named (production 12-13..12-14, 5 accounts: "the … read gave … after 0 ms", a `&str` being `…` in
+                // the log), with what refused it before any request when nothing was asked of VRChat.
+                let line = read_failure_line(what, failure, started.elapsed(), || source.refusal(&user, || self.groups_live(scope)));
+                if expected_read_failure(failure) {
+                    orbiters_core::log_info!("VRChat groups: {line}", line = line); // i18n: not shown (the log)
+                } else {
+                    orbiters_core::log_warn!("VRChat groups: {line}", line = line); // i18n: not shown (the log)
+                }
                 Err(failure)
             }
         }

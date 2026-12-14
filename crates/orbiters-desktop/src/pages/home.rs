@@ -3217,6 +3217,41 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn home_shows_an_update_and_a_repair_before_play_on_a_mac() {
+        use orbiters_core::launcher::{EngineSetup, EngineTrouble, Game};
+        let mut home = where_signed_in(Vec::new());
+        let mut data = (*home.state.launcher_mut().data_for_tests()).clone();
+        data.invites.clear();
+        data.game = Game::NotRunning;
+        let cache = crate::pages::cache_root();
+        std::fs::create_dir_all(&cache).unwrap();
+        for (name, words) in [("update", "Getting what runs VRChat on a Mac: 43 %"), ("repair", "Repairing what runs VRChat: 50 %")] {
+            data.engine_setup = (name == "update").then_some(EngineSetup::Downloading { percent: 43 });
+            data.engine_trouble = (name == "repair").then_some(EngineTrouble {
+                action: orbiters_core::obelisk::EngineAction::Repair, paths: Vec::new(), repairing: true, percent: Some(50),
+            });
+            home.state.launcher_mut().set_data(Arc::new(data.clone()));
+            home.settle();
+            let texts = home.texts();
+            assert!(texts.contains(words), "{texts}");
+            let mut canvas = crate::overlay::Canvas::new(1048, 780);
+            let mut draw = |ui: &mut egui::Ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+                let mut cx = Cx { ctl: &home.ctl, snap: &home.snap, toasts: &mut home.toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
+                show(ui, &mut cx, &mut home.state);
+            };
+            for frame in 0..8 {
+                canvas.paint_ui(home.time + f64::from(frame) * 0.15, &mut draw);
+            }
+            let rgba = canvas.paint_ui(home.time + 1.3, draw);
+            let path = cache.join(format!("home-{name}.png"));
+            image::RgbaImage::from_raw(1048, 780, rgba.to_vec()).unwrap().save(&path).unwrap();
+            println!("{}", path.display());
+        }
+    }
+
     /// A Mac: the profile choice of Windows' Home under its one Play button, for one VRChat at a time. Play starts the profile
     /// chosen; while one runs or starts, no other does, and nothing is sent.
     #[cfg(target_os = "macos")]

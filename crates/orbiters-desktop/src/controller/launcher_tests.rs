@@ -696,10 +696,10 @@ impl Machine for PretendMac {
         let became = self.launched.lock().unwrap().unwrap_or_else(|| self.running.lock().unwrap().first().map(|run| run.0));
         (starts > 0).then_some((starts, became))
     }
-    fn make_ready(&self, _progress: &dyn Fn(Option<EngineSetup>)) -> Result<(), String> {
+    fn make_ready(&self, _progress: &dyn Fn(Option<EngineSetup>), _repair: &dyn Fn(Option<Option<u8>>), _stop: &AtomicBool) -> Result<Option<EngineStatus>, String> {
         let held = self.ctl.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|c| c.launcher_started.try_lock().is_err());
         self.ready.lock().unwrap().push(held);
-        Ok(())
+        Ok(None)
     }
     fn log_problem(&self) -> Option<LogTrouble> {
         self.log_problem.lock().unwrap().clone()
@@ -2213,7 +2213,10 @@ echo "$*" >> "$root/asked"
 case "$1 $2" in
 "status ") echo "{\"event\":\"status\",\"account\":{\"steam_id\":\"$(cat "$root/account")\",\"account_name\":\"n\"}$(cat "$root/options" 2>/dev/null)}" ;;
 "engine repair")
-    echo '{"event":"engine_repairing","bytes_done":1,"bytes_total":2,"fraction":0.5}'
+    echo '{"event":"engine_repairing","from":"v2","to":"v1","bytes_done":1,"bytes_total":2,"fraction":0.5}'
+    if [ -e "$root/busy" ]; then echo '{"event":"error","code":"busy","message":"m"}'; exit 1; fi
+    if [ -e "$root/damaged" ]; then echo '{"event":"error","code":"engine_files","message":"m","engine":{"paths":["engine/wsd"],"reason":"why","action":"repair"}}'; exit 1; fi
+    if [ -e "$root/after" ]; then mv "$root/after" "$root/options"; fi
     if [ -e "$root/repairs" ]; then echo '{"event":"engine_repaired","voile":"v1","keyboard_layout":"mac","engine_files":[]}'; exit 0; fi
     echo '{"event":"error","code":"voile_failed","message":"m","key":null}'; exit 1 ;;
 "steam quit") touch "$root/stop-$5"; while [ -e "$root/stop-$5" ]; do sleep 0.05; done; echo '{"event":"quit_requested","app_id":438100,"forced":false}' ;;
@@ -2283,7 +2286,7 @@ fn the_panels_game_is_the_persons_own_and_never_the_bridges() {
     assert_eq!(game(), None, "nothing runs");
     // One this N4N0 did not start (by hand, or before it was restarted).
     assert_eq!(machine.desktop_game(&[4242]), Some(4242));
-    machine.start_for(&["-screen-fullscreen".to_string()], &errand_of("usr_a")).unwrap();
+    machine.start_for(&["-screen-fullscreen".to_string()], &errand_of("usr_a"), None).unwrap();
     eventually(|| game().is_some());
     assert_eq!(game(), machine.running().first().map(|(pid, _)| *pid));
     stop(1);
@@ -2314,7 +2317,7 @@ fn home_s_start_asks_for_the_mouse_and_the_camera_of_a_program_that_takes_them()
         let args = ["--no-vr".to_string()];
         match bridge {
             true => machine.start_launch_reserved(&args, None).map(|_| ()).unwrap(),
-            false => machine.start_for(&args, &errand_of("usr_a")).unwrap(),
+            false => machine.start_for(&args, &errand_of("usr_a"), None).unwrap(),
         }
         eventually(|| !machine.running().is_empty());
         let game = machine.running()[0].0;
@@ -2338,6 +2341,57 @@ fn home_s_start_asks_for_the_mouse_and_the_camera_of_a_program_that_takes_them()
     assert_eq!(plays(Some(both), true, true).0, BEFORE, "the bridge's");
     // One that gives no answer starts the game as before.
     assert_eq!(plays(Some("no JSON"), true, false).0, BEFORE);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn home_repairs_before_play_and_asks_the_repaired_engine_for_both_features() {
+    let root = std::env::temp_dir().join(format!("orbiters-before-play-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let machine = Arc::new(pretend_program(&root));
+    let controller = Controller::new(Settings::default());
+    controller.launcher_machine(machine.clone());
+    let receipt = json!([{"appId":438100,"directory":root}]);
+    std::fs::write(root.join("VRChat.exe"), "").unwrap();
+    std::fs::write(root.join("library/steam-installations-77.json"), receipt.to_string()).unwrap();
+    let press = || {
+        controller.update(|state| state.launcher.possible.play = true);
+        controller.launcher_play(Errand::plain(LaunchMode::Desktop, Some(2)))
+    };
+    let asked = || std::fs::read_to_string(root.join("asked")).unwrap();
+    let pending = r#", "voile":{"repair_pending":true},"play_options":[],"play_options_after_repair":["--free-pointer","--shared-textures"]"#;
+    std::fs::write(root.join("options"), pending).unwrap();
+    std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
+    for (marker, words) in [
+        ("busy", tr("A game runs on what runs VRChat: quit it, then press Repair.")),
+        ("damaged", tr("What runs VRChat on this Mac is not whole: press Repair on Home.")),
+    ] {
+        std::fs::write(root.join(marker), "").unwrap();
+        assert_eq!(press(), Notice::Error(words.into()));
+        assert!(controller.view().launcher.engine_trouble.as_ref().is_some_and(|trouble| !trouble.repairing));
+        assert!(asked().ends_with("engine repair\nstatus\n"));
+        assert!(!asked().contains("steam play"));
+        std::fs::remove_file(root.join(marker)).unwrap();
+    }
+    std::fs::write(root.join("repairs"), "").unwrap();
+    std::fs::write(root.join("options"), r#", "voile":{"repair_pending":false,"engine_files":[{"path":"engine/wsd","state":"ours-earlier"}]}"#).unwrap();
+    let steps = Mutex::new(Vec::new());
+    assert!(machine.make_ready(&|_| {}, &|step| steps.lock().unwrap().push(step), &AtomicBool::new(false)).is_err());
+    assert_eq!(*steps.lock().unwrap(), [Some(None), Some(Some(50)), None]);
+    assert!(!asked().contains("steam play"));
+    std::fs::write(root.join("asked"), "").unwrap();
+    std::fs::write(root.join("options"), pending).unwrap();
+    std::fs::write(root.join("after"), r#", "voile":{"repair_pending":false,"engine_files":[{"path":"engine/wsd","state":"ours"}]},"play_options":["--free-pointer","--shared-textures"]"#).unwrap();
+    let notice = press();
+    assert!(matches!(notice, Notice::Sent { .. }), "{notice:?}");
+    eventually(|| machine.play.attached().is_none());
+    assert!(controller.view().launcher.engine_trouble.is_none());
+    let commands = asked();
+    assert!(commands.starts_with("status\nengine repair\nstatus\nsteam play"), "{commands}");
+    let starts: Vec<_> = commands.lines().filter(|line| line.starts_with("steam play")).collect();
+    assert_eq!(starts.len(), 1);
+    assert!(starts[0].contains("--free-pointer --shared-textures"), "{commands}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -2391,11 +2445,11 @@ fn a_restart_is_of_its_own_session_its_own_arguments_and_its_own_accounts() {
     let runs = |n: u32| machine.home_session_running(&session(n));
 
     // One start, ended by itself; then another, of another destination and account.
-    machine.start_for(&args("vrchat://a"), &errand_of("usr_a")).unwrap();
+    machine.start_for(&args("vrchat://a"), &errand_of("usr_a"), None).unwrap();
     eventually(|| runs(1));
     std::fs::write(root.join(format!("stop-{}", session(1))), "").unwrap();
     eventually(|| !runs(1) && !machine.play.starting() && machine.play.attached().is_none());
-    machine.start_for(&args("vrchat://b"), &errand_of("usr_b")).unwrap();
+    machine.start_for(&args("vrchat://b"), &errand_of("usr_b"), None).unwrap();
     eventually(|| runs(2));
 
     // Not lost; lost but of another session; of the first one, long gone: nothing is asked.
@@ -2443,7 +2497,7 @@ fn a_restart_never_starts_on_an_account_that_changed_at_the_last_moment() {
     let machine = pretend_program(&root);
     let session = |n: u32| format!("5e551011-0000-4000-8000-00000000000{n}");
     let asked = || std::fs::read_to_string(root.join("asked")).unwrap_or_default();
-    machine.start_for(&[], &errand_of("test-person")).unwrap();
+    machine.start_for(&[], &errand_of("test-person"), None).unwrap();
     eventually(|| machine.home_session_running(&session(1)));
     picture::publish(Some((session(1), picture::Picture::Lost)));
     std::fs::write(root.join("switch"), "").unwrap();
@@ -2540,7 +2594,7 @@ fn a_program_too_old_starts_no_vrchat() {
     let old = root.join("tools/obelisk-cli-0.1.15-arm64");
     std::fs::rename(&new, &old).unwrap();
     let steps = Mutex::new(Vec::new());
-    assert!(machine.make_ready(&|step| steps.lock().unwrap().push(step)).is_err());
+    assert!(machine.make_ready(&|step| steps.lock().unwrap().push(step), &|_| {}, &AtomicBool::new(false)).is_err());
     assert_eq!(*steps.lock().unwrap(), [Some(EngineSetup::Downloading { percent: 0 }), None]);
     assert!(machine.start(&[]).is_err());
     assert!(machine.start_launch_reserved(&[], None).is_err());
@@ -2790,14 +2844,14 @@ fn a_restart_is_on_the_profile_its_launch_was_made_on() {
     for (account, profile) in [("usr_a", 2), ("usr_b", 0)] {
         let account: &'static str = account;
         live[0] = (account, profile);
-        machine.start_for(&args(profile, "vrchat://x"), &errand_of(account)).unwrap();
+        machine.start_for(&args(profile, "vrchat://x"), &errand_of(account), None).unwrap();
         started += 1;
         eventually(|| machine.home_session_running(&session(started)));
         let launch = machine.play.newest().unwrap();
         assert_eq!((launch.profile, machine.newest_profile()), (profile, Some(profile)));
         assert_eq!(machine.running_profiles(), [(launch.launcher.unwrap(), true, Some(profile))], "the running state's profile");
         // Another profile over it: the one start refuses it, and nothing is asked of the program.
-        assert!(machine.start_for(&args(profile + 1, "vrchat://y"), &errand_of(account)).is_err());
+        assert!(machine.start_for(&args(profile + 1, "vrchat://y"), &errand_of(account), None).is_err());
         assert_eq!(plays().len() as u32, started);
         // Lost and restarted: the same profile, the same destination; not for another account.
         picture::publish(Some((session(started), picture::Picture::Lost)));
@@ -3705,7 +3759,7 @@ fn a_mac_s_start_keeps_the_place_it_was_asked_for() {
         eventually(|| machine.home_session_running(&session(n)));
         machine.home_launch_of(&session(n)).unwrap().destination
     };
-    machine.start_for(&["-x".to_string(), link.clone()], &errand_of("usr_a")).unwrap();
+    machine.start_for(&["-x".to_string(), link.clone()], &errand_of("usr_a"), None).unwrap();
     assert_eq!(kept(1), Some(place()));
     // Made again without it (there are several profiles by now), then with it.
     for (n, args) in [(1, vec!["-x".to_string()]), (2, vec!["-x".to_string(), link])] {

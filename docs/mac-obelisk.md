@@ -22,6 +22,10 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   from the fork github.com/Orbiters-cc/Obelisk (branch `cli`, GPL-3.0, its `docs/CLI.md` is the contract), a separate
   program N4N0 downloads from that fork's releases and runs (`orbiters_core::obelisk`, `controller/obelisk_cli.rs`).
   Nothing of N4N0 goes into the fork, and none of the fork's code into N4N0.
+- **Home and the bridge require obelisk-cli 0.1.16 or later.** Home updates an older program before Play. Each start reads
+  `status` anew. When `voile.repair_pending` is true or any `voile.engine_files` entry is not `ours`, Home runs `engine repair`
+  first, then reads `status` again even on failure. Only a successful repair and a fresh check let Play proceed. It asks for
+  the current `play_options`, never the forecast `play_options_after_repair`. Missing repair fields mean unknown.
 - **Every change keeps `cargo check` passing for the Mac** (main did not compile there from 0ee59341 to 2026-11-25; the tag 0.3.10 does
   not). From Windows: `scripts/linux/check.sh mac` (`setup` first; it type-checks without a Mac); what is Windows' alone stays behind `cfg(windows)`.
 - **The Orbiters menu around VRChat's is on a Mac too** (`overlay/orbit/desktop_mac`, `docs/orbit-overlays.md`, "On a Mac"): the same

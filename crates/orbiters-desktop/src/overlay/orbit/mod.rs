@@ -1795,10 +1795,11 @@ impl Panels {
         self.list.is_empty() && self.takeover.is_none()
     }
 
-    /// Whether a part for `zone` is currently showing or resting (macOS keeps its hidden window until it is let go).
     #[cfg(target_os = "macos")]
-    pub fn has_zone(&self, zone: Zone) -> bool {
-        self.list.iter().chain(&self.takeover).chain(self.rested.iter().map(|r| &r.panel)).any(|p| p.zone == zone)
+    fn keeps_window(&self, zone: Zone) -> bool {
+        self.all().any(|panel| panel.zone == zone)
+            || !matches!(zone, Zone::SheetBack | Zone::Takeover | Zone::SheetHint | Zone::SheetCorner | Zone::SheetPeek)
+                && self.rested.iter().any(|rest| rest.panel.zone == zone)
     }
 
     /// Every part, the sheet's last: its page in front.

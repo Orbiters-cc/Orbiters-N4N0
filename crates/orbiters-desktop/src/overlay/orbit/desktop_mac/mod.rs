@@ -262,9 +262,8 @@ impl Windows {
         self.layer = None;
     }
 
-    /// Drops hidden `PanelWindow`s once `Panels::let_go` has expired their parts.
     fn prune(&mut self, panels: &Panels) {
-        self.list.retain(|zone, _| panels.has_zone(*zone));
+        self.list.retain(|zone, _| panels.keeps_window(*zone));
         self.order.retain(|zone| self.list.contains_key(zone));
     }
 
@@ -732,8 +731,6 @@ impl Desk {
         self.fit_seen = None;
     }
 
-    /// A look's answer to what watches. A wheel beside its place opens on two frames that have it at the same one, and stays where the first had it: as it is looked at each
-    /// time anew, the ring would shake by a step of the search.
     fn watched(&mut self, answer: &Answer, saw: &Measured) {
         let was = self.watcher.seen();
         let beside = saw.fit.filter(|_| saw.menu == Some(Around::Wheel));
@@ -747,13 +744,8 @@ impl Desk {
         }
         // (the rim alone, in place, starts it as on Windows)
         let seen = self.watcher.frame_coming(saw.menu, saw.coming, answer.at);
-        if seen == Seen::Open(Around::Wheel) {
-            if was != seen {
-                self.wheel_at = self.fit_seen;
-            } else if again && self.wheel_at.is_none() {
-                // Opened on its rim, and it is beside its place.
-                self.wheel_at = self.fit_seen;
-            }
+        if seen == Seen::Open(Around::Wheel) && (was != seen || again) {
+            self.wheel_at = self.fit_seen;
         }
     }
 

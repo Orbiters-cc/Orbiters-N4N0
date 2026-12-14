@@ -210,14 +210,17 @@ pub fn measure(bgra: &[u8], width: usize, height: usize, stride: usize, shot: &S
             out.fit.is_some_and(|f| f.scores.has(&wheel::FIT)) || scores.has(&wheel::IN_PLACE)
         }
         Search::At(fit) => {
-            out.fit = Some(*fit);
-            wheel::still(&whole, client, fit)
+            out.fit = if wheel::still(&whole, client, fit) {
+                Some(*fit)
+            } else {
+                wheel::near(&whole, client).filter(|fresh| fresh.scores.has(&wheel::FIT))
+            };
+            out.fit.is_some()
         }
     };
     if seen {
         out.menu = Some(Around::Wheel);
     } else {
-        out.fit = out.fit.filter(|_| matches!(search, Search::Around));
         out.icons = detect::icons_found(&whole, client);
         out.menu = (out.icons >= detect::ICONS_NEEDED).then_some(Around::QuickMenu);
     }

@@ -3397,6 +3397,30 @@ fn the_lit_tab_slides_along_the_head_and_only_the_head_is_painted_for_it() {
     assert_eq!((person.panels.facts.sheet, person.panels.facts.tab_slide), (Some(Sheet::Worlds), None));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn closing_media_retires_its_mac_windows_before_the_wheel_opens() {
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Pictures);
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
+    assert!(person.panels.keeps_window(Zone::SheetBack));
+    assert!(person.panels.keeps_window(Zone::Takeover));
+    person.panels.close_sheet();
+    person.turn();
+    assert!(person.panels.keeps_window(Zone::WingWorlds));
+    for menu in [Some(Around::QuickMenu), None, Some(Around::Wheel)] {
+        person.around = menu;
+        person.turn();
+        person.panels.let_go(Instant::now());
+        assert!(!person.panels.keeps_window(Zone::SheetBack));
+        assert!(!person.panels.keeps_window(Zone::Takeover));
+    }
+    assert!(person.panels.keeps_window(Zone::WheelWorlds));
+}
+
 /// OWNER DECISION (Enzo, repeatedly; latest 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay even when a page is open"): a page opened
 /// from the Quick Menu leaves its side tiles where they are, every one, to see and to point at, whichever page, and pressing one goes on from there. 2026-11-11's F8
 /// had them go; that is overruled. Do not remove this test or weaken it: see AGENTS.md, "Owner decisions".

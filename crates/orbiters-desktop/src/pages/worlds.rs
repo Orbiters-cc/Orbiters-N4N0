@@ -371,6 +371,7 @@ pub(super) fn show_over(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> f32 {
     follow_list(&ctx, cx, state);
     if let Some(list) = state.list.take() {
         state.worlds = Some(list.into_iter().map(Arc::new).collect());
+        state.worlds_serial += 1;
     }
     state.infos.get_or_insert_with(|| Infos::new(&ctx));
     state.pictures.get_or_insert_with(|| Pictures::new(&ctx));

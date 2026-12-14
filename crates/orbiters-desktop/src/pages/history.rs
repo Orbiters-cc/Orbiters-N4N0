@@ -19,11 +19,11 @@ use crate::worlds::{Picture, VisitedWorld, THUMB_WIDTH};
 use egui::{pos2, vec2, Align2, CornerRadius, CursorIcon, Id, Rect, Sense, TextureHandle, Ui, UiBuilder};
 use orbiters_core::video_history::Played;
 use orbiters_core::visited;
-use orbiters_i18n::{fill, mark, tr, tr_n};
+use orbiters_i18n::{mark, tr, tr_n, tr_n_grouped};
 use orbiters_ui::anim::{self, ease, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, SegOption, Size, Variant};
-use orbiters_ui::{format, icons, logo, popup};
+use orbiters_ui::{icons, logo, popup};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -650,12 +650,9 @@ fn heading_sub(state: &State, timeline: Option<&Timeline>) -> String {
     if worlds == 0 && t.rows.is_empty() {
         return String::new();
     }
-    let mut parts = vec![
-        fill(&tr_n("{total} world", "{total} worlds", worlds as u64), &[("total", &format::integer(worlds as f64))]),
-        fill(&tr_n("{total} video", "{total} videos", t.rows.len() as u64), &[("total", &format::integer(t.rows.len() as f64))]),
-    ];
+    let mut parts = vec![tr_n_grouped("{count} world", "{count} worlds", worlds as u64), tr_n_grouped("{count} video", "{count} videos", t.rows.len() as u64)];
     if pictures > 0 {
-        parts.push(fill(&tr_n("{total} picture", "{total} pictures", pictures as u64), &[("total", &format::integer(pictures as f64))]));
+        parts.push(tr_n_grouped("{count} picture", "{count} pictures", pictures as u64));
     }
     parts.join(" · ")
 }

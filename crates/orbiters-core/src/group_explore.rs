@@ -504,14 +504,17 @@ pub fn layout(graph: &Graph, start: &HashMap<u32, [f32; 2]>) -> Vec<[f32; 2]> {
     let r: Vec<f32> = graph.nodes.iter().map(|x| radius(x.weight, max)).collect();
     let cs = graph.communities.len().max(1);
     let ring = 60.0 + (n as f32).sqrt() * 14.0;
+    // The eight biggest communities around a ring (they are first); the small ones, often single groups, in the middle,
+    // held more loosely, so they neither crowd the big ones into one arc nor draw a ring of their own.
+    let big = cs.min(8);
     let anchor = |c: u32| -> [f32; 2] {
-        if cs == 1 {
+        if big <= 1 || c as usize >= big {
             return [0.0, 0.0];
         }
-        let a = c as f32 / cs as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        let k = if c < 8 { 1.0 } else { 1.35 };
-        [a.cos() * ring * k, a.sin() * ring * k]
+        let a = c as f32 / big as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        [a.cos() * ring, a.sin() * ring]
     };
+    let hold = |c: u32| if (c as usize) < big { 0.06 } else { 0.02 };
     let mut p: Vec<[f32; 2]> = graph
         .nodes
         .iter()
@@ -589,8 +592,9 @@ pub fn layout(graph: &Graph, start: &HashMap<u32, [f32; 2]>) -> Vec<[f32; 2]> {
         // The community's anchor.
         for (i, node) in graph.nodes.iter().enumerate() {
             let c = anchor(node.community);
-            f[i][0] += (c[0] - p[i][0]) * 0.06;
-            f[i][1] += (c[1] - p[i][1]) * 0.06;
+            let k = hold(node.community);
+            f[i][0] += (c[0] - p[i][0]) * k;
+            f[i][1] += (c[1] - p[i][1]) * k;
         }
         for i in 0..n {
             v[i][0] = (v[i][0] + f[i][0] * alpha) * 0.6;
@@ -620,7 +624,8 @@ pub fn synthetic(friends: usize, groups: usize) -> Input {
     const WORDS: [&str; 24] = ["Moon", "Rooftop", "Neon", "Cozy", "Dance", "Avatar", "Chill", "Club", "Sleep", "Art", "Music", "Furry", "Japan", "Café", "Pixel", "Horror", "Anime", "Garden", "Night", "Talk", "Cinema", "Studio", "Lounge", "Crew"]; // i18n: not shown (made-up sample names)
     let groups_v: Vec<Seen> = (0..groups)
         .map(|i| {
-            let (a, b) = (WORDS[(i * 7) % WORDS.len()], WORDS[(i * 13 + 5) % WORDS.len()]);
+            let h = (i as u64).wrapping_mul(0x9e37_79b9) >> 7;
+            let (a, b) = (WORDS[(h % 24) as usize], WORDS[((h / 24) % 24) as usize]);
             Seen { id: format!("grp_{:08x}-0000-4000-8000-{:012x}", i, i), name: if a == b { format!("{a} {i}") } else { format!("{a} {b}") }, short_code: format!("{}{}", &a[..1], &b[..1]).to_uppercase(), discriminator: format!("{:04}", i % 10_000), icon_url: String::new(), member_count: Some(20 + (i as u32 * 37) % 4000) }
         })
         .collect();

@@ -246,20 +246,12 @@ fn duration(seconds: i64) -> String {
     if m < 60 {
         orbiters_i18n::tr!("{minutes} min", minutes = m)
     } else {
-        orbiters_i18n::tr!("{hours} h", hours = (m as f64 / 60.0).round() as i64)
+        orbiters_i18n::tr!("{hours} h", hours = orbiters_i18n::grouped((m as f64 / 60.0).round() as u64))
     }
 }
 
 fn thousands(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    orbiters_i18n::grouped(n as u64)
 }
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
@@ -377,7 +369,7 @@ fn legend(ui: &mut Ui, e: &mut Explore, row: Rect) -> f32 {
         x = widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &Txt::new(tr("New to you"), 12.5).color(theme::fg_2())).right() + 14.0;
         p.circle_stroke(pos2(x + 6.0, cy), 4.5, Stroke::new(2.0, community_color(0)));
         x += 16.0;
-        x = widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &Txt::new(tr("Yours"), 12.5).color(theme::fg_2())).right() + 22.0;
+        x = widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &Txt::new(tr("Your groups"), 12.5).color(theme::fg_2())).right() + 22.0;
     }
     let mut pressed = None;
     for (i, c) in s.graph.communities.iter().enumerate().take(6).filter(|(_, c)| c.size > 1) {
@@ -783,7 +775,8 @@ fn details(ui: &mut Ui, cx: &mut Cx, state: &mut State, e: &mut Explore, scope: 
         }
     }
     // Where it comes from, said once at the foot.
-    widgets::text_truncated(&p, pos2(inner.left(), inner.bottom() - 6.0), Align2::LEFT_BOTTOM, &Txt::new(tr("From what VRChat shows your account; kept on this computer only."), 11.5).color(theme::fg_4()), inner.width());
+    let foot = p.layout(tr("From what VRChat shows your account; kept on this computer only.").to_string(), theme::font(11.5, weight::REGULAR), theme::fg_4(), inner.width());
+    p.galley(pos2(inner.left(), inner.bottom() - 6.0 - foot.size().y), foot, theme::fg_4());
     if let Some(g) = pick {
         e.selected = Some(g);
         e.said = None;

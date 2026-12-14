@@ -2799,6 +2799,12 @@ impl crate::backend::Backend for Heard {
     fn camera_qr(&self, active: bool) {
         self.camera.lock().unwrap().push(if active { "qr on" } else { "qr off" }.into());
     }
+    fn camera_links(&self, active: bool) {
+        self.camera.lock().unwrap().push(if active { "links on" } else { "links off" }.into());
+    }
+    fn camera_link_open(&self, url: String) {
+        self.camera.lock().unwrap().push(format!("open {url}"));
+    }
     fn start_capture(&self) {}
     fn stop_capture(&self) {}
     fn pause_capture(&self, _paused: bool) {}
@@ -4709,6 +4715,101 @@ fn a_code_found_beside_the_desktop_camera_opens_in_the_browser() {
     assert!(person.panels.facts.camera.web.is_none(), "a page over the camera");
     assert!(!person.panels.all().any(|p| matches!(p.zone, Zone::CameraWeb | Zone::CameraWebBar)));
     assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("qr off"), "the scan stops once its code is found");
+}
+
+/// Batch 1215 (Enzo: "a new smaller button next to [the QR code] ... recognize the links and open them in the exact same way it does with the QR
+/// Codes"): in a headset a small round button by the QR code's reads once on a press; the links read are listed over the camera with what each opens,
+/// nothing opening before one is picked; the pick goes to the service, whose `Qr::Found` opens the page over the camera as a code's does; the close
+/// puts the list away; the camera closing takes everything away.
+#[test]
+fn the_camera_s_links_button_lists_what_it_read_and_opens_a_pick_as_a_code() {
+    use crate::controller::camera_tools::{Links, Qr};
+    use orbiters_n4n0_core::links::ReadLink;
+    let (mut person, heard) = Person::heard();
+    person.around = Some(Around::Camera);
+    let set = |person: &mut Person, change: &dyn Fn(&mut Snapshot)| {
+        let mut snap = (*person.snap).clone();
+        change(&mut snap);
+        person.snap = Arc::new(snap);
+    };
+    set(&mut person, &|s| s.camera_open_said = Some(true));
+    person.turns(3);
+    let qr = person.panels.all().find(|p| p.zone == Zone::CameraQr && p.shown).map(|p| p.placed.rect).expect("the QR code's button");
+    let links = person.panels.all().find(|p| p.zone == Zone::CameraLinks && p.shown).map(|p| p.placed.rect).expect("the Links button");
+    assert!(links.width() < qr.width() && links.height() < qr.height(), "smaller than the QR code's: {links:?} {qr:?}");
+    assert!(links.center().distance(qr.center()) < 1.6 * qr.width(), "beside the QR code's");
+    assert!(person.press(Action::CameraLinks).clicked);
+    assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("links on"));
+    set(&mut person, &|s| s.camera_tools.links = Links::Reading);
+    person.turns(3);
+    assert_eq!(super::panels::camera_words(&super::panels::Facts { pointed: None, ..person.panels.facts.clone() }).map(|w| w.0), Some(orbiters_i18n::tr("Reading the text in view…").to_string()));
+    let found = vec![
+        ReadLink { url: "https://discord.gg/abc".into(), read: "discord.gg/abc".into() },
+        ReadLink { url: "https://orbiters.cc/w/silent-dawn".into(), read: "https://orbiters.cc/w/silent-dawn".into() },
+    ];
+    set(&mut person, &|s| { s.camera_tools.links = Links::Found(found.clone()); s.camera_tools.links_generation = 2; });
+    person.turns(3);
+    assert!(person.panels.all().any(|p| p.zone == Zone::CameraLinkList && p.shown), "the links read are listed");
+    assert!(person.panels.web.is_none() && person.panels.facts.camera.web.is_none(), "nothing opens before a pick");
+    assert!(person.find(Action::CameraLinkOpen(0)).is_some() && person.find(Action::CameraLinkOpen(1)).is_some());
+    assert!(!person.panels.all().any(|p| p.zone == Zone::CameraQr && p.shown), "the list takes the cluster's place over the camera");
+    let said = super::panels::caption(Action::CameraLinkOpen(0), &person.panels.facts).expect("a pointed row says what opens");
+    assert_eq!(said.0, "discord.gg/abc");
+    assert!(said.1.contains("https://discord.gg/abc"), "{said:?}");
+    person.press(Action::CameraLinkOpen(0));
+    person.turns(2);
+    assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("open https://discord.gg/abc"), "the pick goes to the service");
+    // The service opens it as a code's link: the page over the camera, the list gone.
+    set(&mut person, &|s| { s.camera_tools.links = Links::Off; s.camera_tools.links_generation = 3; s.camera_tools.qr = Qr::Found { url: "https://discord.gg/abc".into() }; s.camera_tools.qr_generation = 5; });
+    person.turns(3);
+    assert_eq!(person.panels.web.as_ref().map(|w| w.asked.as_str()), Some("https://discord.gg/abc"), "opened over the camera as a QR code's page");
+    assert!(!person.panels.all().any(|p| p.zone == Zone::CameraLinkList && p.shown));
+    // Read again, then put away with its close.
+    person.press(Action::WebClose);
+    set(&mut person, &|s| { s.camera_tools.links = Links::Found(found.clone()); s.camera_tools.links_generation = 4; });
+    person.turns(3);
+    person.press(Action::CameraLinksClose);
+    assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("links off"));
+    // Nothing read: said, briefly (the service puts it back after `LINKS_SAID_FOR`).
+    set(&mut person, &|s| s.camera_tools.links = Links::NoLink { lines: 3 });
+    person.turns(3);
+    assert_eq!(super::panels::camera_words(&super::panels::Facts { pointed: None, ..person.panels.facts.clone() }).map(|w| w.0), Some(orbiters_i18n::tr("No link in view").to_string()));
+    set(&mut person, &|s| s.camera_tools.links = Links::NoLink { lines: 0 });
+    person.turns(3);
+    assert_eq!(super::panels::camera_words(&super::panels::Facts { pointed: None, ..person.panels.facts.clone() }).map(|w| w.0), Some(orbiters_i18n::tr("No text in view").to_string()));
+}
+
+/// Batch 1215, on the desktop: the Links button is a chip on the QR code's tile, pressed apart from it; the list stands right of the panel, never on
+/// its picture; a pick opens in the browser once, as a code's page does there.
+#[test]
+fn on_the_desktop_the_links_chip_is_on_the_qr_tile_and_a_pick_opens_in_the_browser() {
+    use crate::controller::camera_tools::{Links, Qr};
+    use orbiters_n4n0_core::links::ReadLink;
+    let (mut person, heard) = at_the_desktop_camera();
+    let chip = person.find(Action::CameraLinks).expect("the Links chip");
+    let tile = person.panels.all().position(|p| p.zone == Zone::CameraQr && p.shown).expect("the QR code's tile");
+    assert_eq!(chip.0, tile, "on the QR code's tile");
+    let tile_item = person.panels.all().nth(tile).and_then(|p| p.items.iter().find(|i| i.action == Action::CameraQr)).expect("the tile's own press").rect;
+    assert!(tile_item.contains(chip.1), "inside the tile, in its corner");
+    assert!(!person.panels.all().any(|p| p.zone == Zone::CameraLinks && p.shown), "no round button on a screen");
+    assert!(person.press(Action::CameraLinks).clicked);
+    assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("links on"), "the chip, not the tile, took the press");
+    let mut snap = (*person.snap).clone();
+    snap.camera_tools.links = Links::Found(vec![ReadLink { url: "https://vrc.group/ORBT.1234".into(), read: "vrc.group/ORBT.1234".into() }]);
+    snap.camera_tools.links_generation = 2;
+    person.snap = Arc::new(snap);
+    person.turns(3);
+    assert!(person.panels.all().any(|p| p.zone == Zone::CameraLinkList && p.shown), "the list beside the panel");
+    assert!(person.panels.opened_in_browser.is_empty(), "nothing opens before a pick");
+    person.press(Action::CameraLinkOpen(0));
+    assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("open https://vrc.group/ORBT.1234"));
+    let mut snap = (*person.snap).clone();
+    snap.camera_tools.links = Links::Off;
+    snap.camera_tools.qr = Qr::Found { url: "https://vrc.group/ORBT.1234".into() };
+    snap.camera_tools.qr_generation = 7;
+    person.snap = Arc::new(snap);
+    person.turns(5);
+    assert_eq!(person.panels.opened_in_browser, ["https://vrc.group/ORBT.1234"], "opened once, as a code's page");
 }
 
 /// Enzo, 2026-11-16: "I would like to be able to grab the volume slider like for the timeline position slider." Now playing's level is grabbed where pressed, follows

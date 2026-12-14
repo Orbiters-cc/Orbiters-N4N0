@@ -18,6 +18,7 @@ use orbiters_core::video::{camera_sender, output_dimensions, target_bitrate_bps,
 use orbiters_i18n::tr;
 use orbiters_spout::{ChannelOrder, Receiver, SpoutError};
 use std::ffi::CString;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -194,6 +195,40 @@ enum Source {
     Window(Window),
 }
 
+struct FrameTimer(OwnedFd);
+
+impl FrameTimer {
+    fn new() -> std::io::Result<Self> {
+        let queue = unsafe { libc::kqueue() };
+        if queue < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self(unsafe { OwnedFd::from_raw_fd(queue) }))
+    }
+
+    fn wait(&self, nanos: u64) -> std::io::Result<()> {
+        let timer = libc::kevent {
+            ident: 1,
+            filter: libc::EVFILT_TIMER,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_NSECONDS | libc::NOTE_CRITICAL,
+            data: nanos as isize,
+            udata: std::ptr::null_mut(),
+        };
+        let mut event = timer;
+        let count = unsafe { libc::kevent(self.0.as_raw_fd(), &timer, 1, &mut event, 1, std::ptr::null()) };
+        if count < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        } else if event.flags & libc::EV_ERROR != 0 {
+            return Err(std::io::Error::from_raw_os_error(event.data as i32));
+        }
+        Ok(())
+    }
+}
+
 impl Source {
     fn poll(&mut self, consume: impl FnOnce(Picture<'_>) -> Result<()>) -> Result<bool> {
         match self {
@@ -230,6 +265,19 @@ impl Recording {
     }
 
     fn step(&mut self, settings: &VideoSettings, now: u64, fresh: Option<Picture<'_>>) -> Result<()> {
+        if !settings.fps.is_source() && self.writer.video_frames() != 0 {
+            let fps = u64::from(settings.fps.as_u32());
+            let slot = now.saturating_sub(self.epoch) * fps / 1_000_000_000;
+            let next = (self.writer.end as u64 * fps).div_ceil(10_000_000);
+            if slot.saturating_sub(next) <= fps / 2 {
+                for missed in next..slot {
+                    let at = self.epoch + (missed * 1_000_000_000).div_ceil(fps);
+                    if let Some(PacedStep::Immediate { pts_100ns, duration_100ns }) = self.pacer.step(at, false) {
+                        self.writer.submit(pts_100ns, duration_100ns)?;
+                    }
+                }
+            }
+        }
         let Some(step) = self.pacer.step(now, fresh.is_some()) else { return Ok(()) };
         if let PacedStep::Advance { emit_prev: Some((pts, duration)), .. } = step {
             self.writer.submit(pts, duration)?;
@@ -327,6 +375,7 @@ pub fn record_with_options(
     let base = crate::video_base(&config.world_name);
     let partial = dir.join(format!(".orbiters-recording-{}-{}.mp4", std::process::id(), now_ns()));
     let mut recording = None::<Recording>;
+    let timer = FrameTimer::new()?;
     let mut checked = Instant::now();
     let started = checked;
     let mut reported = None;
@@ -345,7 +394,9 @@ pub fn record_with_options(
             }
         }
         if now < next {
-            std::thread::sleep(Duration::from_nanos((next - now).min(8_000_000)));
+            if let Err(error) = timer.wait(next - now) {
+                break StopReason::Error(error.to_string());
+            }
             continue;
         }
         let result = autoreleasepool(|_| -> Result<()> {
@@ -368,6 +419,10 @@ pub fn record_with_options(
             })?;
             if let Some(current) = &mut recording {
                 if !fresh {
+                    if next != 0 && now < next + 8_000_000 {
+                        timer.wait(2_000_000)?;
+                        return Ok(());
+                    }
                     current.step(&config.settings, now, None)?;
                 }
                 if !config.settings.fps.is_source() {
@@ -401,7 +456,9 @@ pub fn record_with_options(
             break StopReason::Error(error.to_string());
         }
         if next == 0 {
-            std::thread::sleep(Duration::from_millis(2));
+            if let Err(error) = timer.wait(2_000_000) {
+                break StopReason::Error(error.to_string());
+            }
         }
     };
     let stop = now_ns();

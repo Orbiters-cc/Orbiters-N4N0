@@ -241,6 +241,11 @@ impl Controller {
     }
 
     /// The rules and history of `account` (none: none signed in) read from its store into the state.
+    /// Pictures of the page: the rules and history the scene's state holds are `account`'s, none read from a store.
+    pub(crate) fn automations_stand_in(&self, account: &str) {
+        self.automations.locked().account = Some(account.to_string());
+    }
+
     fn automations_load(&self, account: Option<&str>) {
         let (conn, rules, history, problem) = match account {
             None => (None, Vec::new(), Vec::new(), None),

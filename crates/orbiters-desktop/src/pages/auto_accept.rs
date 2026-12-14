@@ -451,6 +451,10 @@ mod tests {
     fn every_length_has_a_name_in_every_language() {
         for m in LENGTHS {
             for language in orbiters_i18n::Language::TRANSLATED {
+                // French writes "30 minutes" as English does: the hours, days and weeks are what tell.
+                if m < 60 && language == orbiters_i18n::Language::Fr {
+                    continue;
+                }
                 assert_ne!(orbiters_i18n::in_language(language, || length_name(m)), length_name(m), "{language:?} {m}");
             }
         }

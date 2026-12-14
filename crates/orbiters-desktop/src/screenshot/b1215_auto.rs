@@ -18,7 +18,19 @@ fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot) -> Sc
 /// The sample list, signed in, and its friends as people.
 fn signed_in(base: &crate::state::Snapshot) -> (crate::state::Snapshot, Vec<Person>) {
     let mut s = base.clone();
-    s.launcher = orbiters_core::launcher::sample().into();
+    // Through the slice, so the state handed out says the list changed (as `launcher::with_alerts` does).
+    *s.launcher = orbiters_core::launcher::sample();
+    // The emojis the service offers (`controller/launcher_emojis.rs`): VRChat's defaults, then three of the account's own.
+    let mut emojis = orbiters_core::launcher_feed::boop_emojis();
+    for (n, glyph) in ["🦊", "🌙", "🍓"].into_iter().enumerate() {
+        emojis.push(orbiters_core::launcher::BoopEmoji { id: format!("file_00000000-0000-4000-8000-00000000000{n}@1"), picture: String::new(), glyph: glyph.into() });
+    }
+    s.launcher.boop_emojis = emojis;
+    // Signed in to VRChat as the list's own account, verified for a made-up member whom the scene's service stands in as
+    // signed in to Orbiters (`vrchat_kept::member`): otherwise the service blanks the list.
+    let me = s.launcher.me.as_ref().map(|m| orbiters_core::vrchat_api::User { id: m.id.clone(), display_name: m.name.clone(), ..Default::default() });
+    let verified_for = Some(orbiters_core::launcher::VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: me.as_ref().map(|u| u.id.clone()) });
+    s.vrchat_login = crate::controller::vrchat_login::Status { allowed: true, user: me, verified_for, ..Default::default() };
     let people = s.launcher.friends.iter().map(|f| Person::new(&f.id, &f.name)).collect();
     (s, people)
 }
@@ -87,6 +99,13 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("b1215-auto-accept", Page::Automation, social.clone()));
     scenarios.push(scene("b1215-notify", Page::Automation, social.clone()));
     scenarios.push(scene("b1215-boop-picker", Page::Home, social));
+}
+
+/// Before the scene's state is handed to its service: its rules are the ones shown (no store is read).
+pub(super) fn before(ctl: &crate::controller::Controller, sc: &Scenario) {
+    if let Some(account) = sc.name.starts_with("b1215-").then(|| sc.snapshot.automations.account.clone()).flatten() {
+        ctl.automations_stand_in(&account);
+    }
 }
 
 /// What a scene opens, at its frame.

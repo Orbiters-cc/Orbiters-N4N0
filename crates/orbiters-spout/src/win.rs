@@ -617,7 +617,7 @@ impl Receiver {
 
     fn texture(&self, desc: &D3D11_TEXTURE2D_DESC, what: &str) -> Result<ID3D11Resource> {
         let mut texture: Option<ID3D11Texture2D> = None;
-        unsafe { self.device.CreateTexture2D(desc, None, Some(&mut texture)) }.map_err(|e| platform(&format!("CreateTexture2D ({what})"), e))?;
+        unsafe { self.device.CreateTexture2D(desc, None, Some(&mut texture)) }.map_err(|e| SpoutError::Platform { step: "CreateTexture2D", code: Some(e.code().0), message: format!("CreateTexture2D ({what}): {e}") })?; // i18n: not shown (a graphics call named in an error detail)
         texture.ok_or_else(|| SpoutError::at("CreateTexture2D returned nothing", format!("CreateTexture2D ({what}) returned nothing")))?.cast().map_err(|e| platform("cast", e)) // i18n: not shown (a graphics or Windows call named in an error detail)
     }
 

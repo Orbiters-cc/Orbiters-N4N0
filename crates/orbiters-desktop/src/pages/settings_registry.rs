@@ -655,6 +655,8 @@ pub static STATUS_ROWS: &[(&str, &str)] = &[
     (CARD_HEADSET, mark("Fast walk's lesser mode")),
     (mark("Experimental"), mark("It stays closed")),
     (mark("Experimental"), mark("Taking over")),
+    // Parts of the app Windows would not start (production 12-14, os 4551): said under Updates while it is so.
+    (mark("About"), mark("Blocked by Windows")),
 ];
 
 /// Controls that change no setting: one-off actions, tests and steps of a sign-in, by card (`*`: any) and key (a

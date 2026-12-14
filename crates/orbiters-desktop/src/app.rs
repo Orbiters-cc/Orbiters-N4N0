@@ -1112,7 +1112,8 @@ impl App {
 
     /// The Update button beside the name (its right edge at `right_center`), as soon as a newer version is found: a
     /// progress ring while it downloads, then the green button that restarts into it (or, while a recording or another
-    /// job would be cut short, what it waits for). Nothing while the app is up to date.
+    /// job would be cut short, what it waits for). Up to date, a part of the app Windows blocks is said there in the same
+    /// place (production 12-14, os 4551), and it opens Settings, About. Nothing otherwise.
     fn update_button(&mut self, ui: &mut Ui, snap: &Snapshot, right_center: egui::Pos2, name_end: f32, id: Id) {
         let ctx = ui.ctx().clone();
         let u = &snap.update;
@@ -1133,9 +1134,13 @@ impl App {
                 };
                 (tr("Update"), tip, None, true)
             }
+            _ if !u.blocked_parts.is_empty() => (tr("Blocked"), blocked_tip(&u.blocked_parts), None, true),
             _ => return,
         };
-        let words = |size: f32| Txt::new(label, size).weight(weight::SEMIBOLD).color(if live { theme::on_accent() } else { theme::accent() });
+        // Windows blocking a part: the warning's tone, its own icon, and it leads to what can be done.
+        let warn = matches!(u.state, UpdateState::Idle | UpdateState::Checking | UpdateState::Failed { .. });
+        let (tone, tone_hover, on_tone) = if warn { (theme::WARN, theme::WARN, theme::ink_950()) } else { (theme::accent(), theme::accent_hover(), theme::on_accent()) };
+        let words = |size: f32| Txt::new(label, size).weight(weight::SEMIBOLD).color(if warn { tone } else if live { on_tone } else { tone });
         // Beside the name, in the room it leaves: a longer word ("Mettre à jour") first gives up the icon (a download keeps its ring, which is its progress), then a little size.
         let (room, wide) = (right_center.x - name_end, widgets::text_size(ui, &words(11.5)).x);
         let with_icon = fraction.is_some() || wide + 34.0 <= room;
@@ -1150,20 +1155,34 @@ impl App {
         let press = anim::toggle(&ctx, id.with("press"), live && resp.is_pointer_button_down_on(), Spring::SNAPPY);
         let shown = Rect::from_center_size(pill.center(), pill.size() * (1.0 - 0.06 * press));
         let p = ui.painter();
-        let fill = if live { theme::mix(theme::accent(), theme::accent_hover(), hover) } else { theme::alpha(theme::accent(), 0.14) };
+        let fill = if warn {
+            theme::alpha(tone, 0.14 + 0.08 * hover)
+        } else if live {
+            theme::mix(tone, tone_hover, hover)
+        } else {
+            theme::alpha(tone, 0.14)
+        };
         p.rect_filled(shown, theme::radius(13.0), fill);
+        if warn {
+            p.rect_stroke(shown, theme::radius(13.0), egui::Stroke::new(1.0, theme::alpha(tone, 0.75)), egui::StrokeKind::Inside);
+        }
         let at = pos2(shown.left() + 13.0, shown.center().y);
         match fraction {
             Some(f) => {
                 orbiters_ui::paint::ring(p, at, 5.0, 2.0, theme::alpha(theme::accent(), 0.3));
                 orbiters_ui::paint::arc(p, at, 5.0, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * f.clamp(0.0, 1.0), 2.0, theme::accent());
             }
-            None if with_icon => widgets::icon(p, at, icons::DOWNLOAD_SIMPLE, 12.5, if live { theme::on_accent() } else { theme::accent() }),
+            None if with_icon && warn => widgets::icon(p, at, icons::WARNING, 12.5, tone),
+            None if with_icon => widgets::icon(p, at, icons::DOWNLOAD_SIMPLE, 12.5, if live { on_tone } else { tone }),
             None => {}
         }
         widgets::text(p, pos2(shown.left() + lead, shown.center().y), Align2::LEFT_CENTER, &txt);
         if live && widgets::pressed(&resp) {
-            self.ctl.updates(UpdateAction::Restart { now: false });
+            if warn {
+                self.open_settings("app.updates", anim::time(&ctx));
+            } else {
+                self.ctl.updates(UpdateAction::Restart { now: false });
+            }
         }
     }
 
@@ -1338,6 +1357,12 @@ const DISCORD_BLURPLE: egui::Color32 = egui::Color32::from_rgb(0x58, 0x65, 0xF2)
 
 /// "dev mode" beside the app's name while the development environment is on: the warning colour, outlined over a tint of
 /// it, and what it means under the pointer. Its rect.
+/// The tip of the button that says Windows blocks parts of the app: which, and where what can be done is said.
+fn blocked_tip(parts: &[crate::state::BlockedPart]) -> String {
+    let lines: Vec<String> = parts.iter().map(|p| p.means()).collect();
+    tr!("Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.", parts = lines.join("\n"))
+}
+
 fn dev_chip(ui: &mut Ui, left_center: egui::Pos2, id: Id) -> Rect {
     let txt = Txt::new(tr("dev mode"), 10.5).weight(weight::SEMIBOLD).color(theme::WARN);
     let w = widgets::text_size(ui, &txt).x + 14.0;

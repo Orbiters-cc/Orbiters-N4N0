@@ -14,6 +14,16 @@ pub(crate) const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
 pub(crate) const LONGEST_TRANSIENT_WAIT: Duration = Duration::from_secs(2 * 60);
 /// The cause of a worker whose program is not there (`worker::missing`'s log words).
 pub(crate) const MISSING: &str = "capture worker missing"; // i18n: not shown (the log)
+/// The cause of a worker Windows would not start (Smart App Control, a policy: production 12-14, os 4551). It does not pass
+/// by itself either: the long wait, and the log was told once by `children` (the one report).
+pub(crate) const BLOCKED: &str = "blocked by Windows"; // i18n: not shown (the log)
+
+/// The cause a failed start is counted under: [`BLOCKED`] when Windows refused the program, else its plain words.
+pub(crate) fn cause_of(e: &anyhow::Error) -> String {
+    use orbiters_core::app_log::Plain as _;
+    let blocked = e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(crate::controller::update::blocked_by_windows);
+    if blocked { BLOCKED.into() } else { e.plain() }
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct WorkerRetry {
@@ -42,10 +52,11 @@ impl WorkerRetry {
             self.last = Some(cause.clone());
         }
         self.failures = self.failures.saturating_add(1);
-        let longest = if cause == MISSING { LONGEST_WAIT } else { LONGEST_TRANSIENT_WAIT };
+        let longest = if cause == MISSING || cause == BLOCKED { LONGEST_WAIT } else { LONGEST_TRANSIENT_WAIT };
         let wait = FIRST_WAIT.saturating_mul(1u32 << (self.failures - 1).min(16)).min(longest);
         self.next_try = Some(now + wait);
-        let say = !self.said.contains(&cause);
+        // Windows' refusal was said where every program of the app starts (`children`): once, for all that start it.
+        let say = !self.said.contains(&cause) && cause != BLOCKED;
         if say {
             self.said.push(cause);
         }
@@ -118,6 +129,30 @@ mod tests {
         }
         assert_eq!(retry.failed(start, "PermissionDenied (os 5)".into()).1, LONGEST_TRANSIENT_WAIT);
         assert!(!retry.may_try(start + Duration::from_secs(60), true), "the program was not the cause");
+    }
+
+    /// Production 12-14 (issues cycle 3, item 1): "capture worker: could not start (os 4551)", tried again every 30 s to
+    /// 2 min. With Windows' refusal faked: counted as blocked, waited out as long as a missing program, never a report of
+    /// its own here (the one report is the start's, in `children`).
+    #[test]
+    fn a_worker_windows_blocks_waits_long_and_is_not_said_again_here() {
+        let refused = anyhow::Error::from(std::io::Error::from_raw_os_error(4551)).context("capture worker");
+        assert_eq!(cause_of(&refused), BLOCKED);
+        assert_eq!(cause_of(&anyhow::Error::from(std::io::Error::from_raw_os_error(5))), "PermissionDenied (os 5)");
+        let start = Instant::now();
+        let mut retry = WorkerRetry::default();
+        let (mut tries, mut said) = (0, 0);
+        for s in (0..24 * 3600u64).step_by(15) {
+            let now = start + Duration::from_secs(s);
+            if retry.may_try(now, true) {
+                tries += 1;
+                if retry.failed(now, cause_of(&refused)).0 {
+                    said += 1;
+                }
+            }
+        }
+        assert_eq!(said, 0);
+        assert!(tries < 60, "{tries} tries in a day");
     }
 
     /// The report says the cause: production's 138 said "an error of words alone".

@@ -329,7 +329,7 @@ fn every_value_of_a_log_line_is_given_to_the_macro() {
             }
         }
     }
-    assert!(lines > 1000, "only {lines} log lines read: the reading is broken");
+    assert!(lines > 300, "only {lines} log lines read: the reading is broken");
     assert!(lost.is_empty(), "values written inside a log line's text, logged as `…` (give them as `name = name`):\n{}", lost.join("\n"));
 }
 

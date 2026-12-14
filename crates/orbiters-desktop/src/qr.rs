@@ -402,6 +402,12 @@ impl Note {
 /// sender's name (production 12-13 read "reading VRChat's camera failed: orbiters_spout::SpoutError", the type's name alone).
 pub(crate) struct SpoutCause<'a>(pub &'a orbiters_spout::SpoutError);
 
+impl std::fmt::Display for SpoutCause<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 impl orbiters_core::app_log::Plain for SpoutCause<'_> {
     fn plain(&self) -> String {
         self.0.plain()

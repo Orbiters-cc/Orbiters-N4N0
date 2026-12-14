@@ -22,4 +22,7 @@ pub struct EncodeStats {
     pub out_height: u32,
     pub hardware_encoder: bool,
     pub fragmented: bool,
+    /// Some fragments could not be given their start time (the file is kept as Media Foundation wrote it): a jump to a point
+    /// in them may land off (REC-12).
+    pub seek_degraded: bool,
 }

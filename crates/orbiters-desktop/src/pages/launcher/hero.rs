@@ -47,6 +47,9 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         return;
     }
     let running = matches!(state.data.game, Game::Running(_));
+    if !VR_HERE && matches!(play, PlayState::Ready | PlayState::Starting(_)) && matches!(state.data.engine_setup, Some(EngineSetup::Downloading { .. } | EngineSetup::Installing)) {
+        return mac_setup(ui, cx, state, index, state.chosen_profile.unwrap_or_default());
+    }
     // A Mac whose engine has a record it cannot read: said under the Play button, with what can be done.
     if let Some(trouble) = state.data.start_trouble.clone() {
         return super::super::block(ui, cx, index, LINE_H, |ui, rect| start_trouble(ui, cx, state, rect, &trouble));

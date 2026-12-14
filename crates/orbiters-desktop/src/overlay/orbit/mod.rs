@@ -150,13 +150,19 @@ pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
     let here = orbiters_core::here::HERE;
     if cfg!(target_os = "macos") {
         return here.desktop_panels && snap.launcher.desktop_game.is_some() && (!snap.steamvr.running || snap.n4n0.desktop_mode)
-            && (snap.settings.orbit.any() || snap.launcher.camera && snap.settings.orbit.camera_tiles || snap.video_rec.desktop_badge);
+            && (snap.settings.orbit.any() || snap.camera_column() || snap.video_rec.desktop_badge);
     }
     here.desktop_panels
         && snap.vrchat.running
         && !snap.vrchat.remote
         && (!snap.steamvr.running || snap.n4n0.desktop_mode)
-        && (snap.settings.orbit.any() || snap.settings.orbit.camera_tiles || desk_translate_reads(&snap.settings.translate))
+        && (snap.settings.orbit.any() || snap.settings.orbit.camera_tiles || desk_translate_reads(&snap.settings.translate) || desktop_badge_wanted(snap))
+}
+
+/// A video recording on the desktop is shown by the floating badge, which only the desktop's panels' process shows: while one
+/// starts or records, that process runs whatever the other settings say, and a recording nobody can show never hangs (REC-07).
+pub fn desktop_badge_wanted(snap: &Snapshot) -> bool {
+    snap.video_rec.desktop_badge && matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
 }
 
 /// Whether the desktop reads VRChat's window for translation ([`desk_translate::reads_window`]); false where there is no desktop process (macOS).
@@ -1200,6 +1206,16 @@ impl Stage {
 
 /// How long a card asked of the avatar may take to come out before that is said ([`Panels::follow_drop`]).
 const DROP_WAIT: Duration = Duration::from_secs(4);
+
+/// A Drop in world followed to its outcome ([`Panels::follow_drop`]).
+#[derive(Clone, Debug)]
+struct DropSent {
+    link: String,
+    at: Instant,
+    /// The card out when it was asked for (`CardView::serial`, 0 for none): only a later one is this drop's (CT5: a second Drop of the same link
+    /// was confirmed at once by the first one's card, even refused).
+    after: u32,
+}
 /// The caption's title for why Drop in world could not drop.
 const DROP_TITLE: &str = mark("Drop in world");
 
@@ -1397,6 +1413,8 @@ pub struct Panels {
     media_news: MediaNews,
     /// The folders asked to be watched for it, by the settings they come from (VRChat's own settings are read once for them).
     media_watched: Option<(Vec<PathBuf>, Option<PathBuf>)>,
+    /// The folders the gallery follows ([`crate::worlds::watch_media`]): only their notices make it look again.
+    media_folders: Vec<PathBuf>,
     pub facts: Facts,
     /// Pixels of picture a placed pixel.
     sharp: f32,
@@ -1407,8 +1425,10 @@ pub struct Panels {
     /// The capture shown "Small here", lying in its world's page (batch 1213): when that page goes (back to the list, another world, another page, the menu
     /// closed) it goes too, instead of standing on where the page was, behind the menu.
     small_here: Option<u64>,
+    /// "Small here" asked from its world's page, the view not yet showing that it took it (CT4): from the request on, not only once docked.
+    small_here_asked: Option<Instant>,
     /// A link card asked of the avatar's N4N0 (Drop in world), and when: its outcome is said in the caption, whatever it is (batch 1213).
-    drop_sent: Option<(String, Instant)>,
+    drop_sent: Option<DropSent>,
     /// The person's Hide: nothing shows for this opening. What is hidden around the menu open ([`Panels::hidden_for`]).
     hidden: bool,
     /// Hidden around each of VRChat's menus, on its own (batch 1213, Enzo: "Make the 'Hide tiles' of the radial wheel separated to the 'Hide tiles' of the quick
@@ -1544,9 +1564,33 @@ fn changed_facts(old: &panels::Facts, new: &panels::Facts) -> Vec<String> {
     names
 }
 
+/// Test builds: why the panels drew at all, in order (each pass's site, and what woke it), for tests that say nothing at
+/// rest to name the cause when they fail. Nothing is kept outside tests.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WAKES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes `why` in [`WAKES`] (tests only; at most 400 notes are kept).
+#[inline]
+pub(crate) fn wake(why: impl FnOnce() -> String) {
+    #[cfg(test)]
+    WAKES.with(|w| {
+        let mut w = w.borrow_mut();
+        if w.len() < 400 {
+            w.push(why());
+        }
+    });
+    #[cfg(not(test))]
+    let _ = why;
+}
+
 impl Drawn {
+    #[track_caller]
     fn pass(&self) {
         self.passes.set(self.passes.get() + 1);
+        let at = std::panic::Location::caller();
+        wake(|| format!("pass at mod.rs:{}", at.line())); // i18n: not shown (a test's note of what woke the panels)
     }
 
     /// The passes since the last take.
@@ -1685,6 +1729,7 @@ impl Panels {
             recents: Recents::default(),
             media_news: MediaNews::default(),
             media_watched: None,
+            media_folders: Vec::new(),
             facts: Facts::default(),
             sharp,
             mac: false,
@@ -1692,6 +1737,7 @@ impl Panels {
             hidden: false,
             drop_sent: None,
             small_here: None,
+            small_here_asked: None,
             hidden_menus: HiddenMenus::default(),
             talking: false,
             ask_press: None,
@@ -1800,10 +1846,11 @@ impl Panels {
         self.list.is_empty() && self.takeover.is_none()
     }
 
-    /// Whether a part for `zone` is currently showing or resting (macOS keeps its hidden window until it is let go).
     #[cfg(target_os = "macos")]
-    pub fn has_zone(&self, zone: Zone) -> bool {
-        self.list.iter().chain(&self.takeover).chain(self.rested.iter().map(|r| &r.panel)).any(|p| p.zone == zone)
+    fn keeps_window(&self, zone: Zone) -> bool {
+        self.all().any(|panel| panel.zone == zone)
+            || !matches!(zone, Zone::SheetBack | Zone::Takeover | Zone::SheetHint | Zone::SheetCorner | Zone::SheetPeek)
+                && self.rested.iter().any(|rest| rest.panel.zone == zone)
     }
 
     /// Every part, the sheet's last: its page in front.
@@ -2022,6 +2069,23 @@ impl Panels {
         }
     }
 
+    /// An explicit request opens `menu` (the standalone menu, by a shortcut or the service): only that menu's own Hide is undone, under its own
+    /// saved key. Before (CT7), the menu still open was unhidden instead: All tools asked for while the wheel was hidden and up saved the wheel's
+    /// Hide as off, and its ring was back at the next wheel. The other menu's Hide stays until the person shows it again.
+    pub fn unhide_for(&mut self, menu: Option<Around>) {
+        if menu == self.open {
+            self.unhide();
+            return;
+        }
+        if !self.hidden_for(menu) {
+            return;
+        }
+        let wheel = menu == Some(Around::Wheel);
+        if wheel { self.hidden_menus.wheel = false } else { self.hidden_menus.quick_menu = false }
+        let key = if wheel { "hidden_wheel" } else { "hidden" }; // i18n: not shown (a setting's name)
+        self.backend.patch_settings(serde_json::json!({ "orbit": { key: false } }));
+    }
+
     /// Hidden, all that shows around VRChat's menu `menu`: the one button that brings the rest back. Only the person's own Hide does this, never a page opening: the side
     /// tiles stay while a page is up (OWNER DECISION, Enzo repeatedly, latest 2026-11-13; AGENTS.md, "Owner decisions").
     pub fn way_back(&self, menu: Option<Around>, places: &mut Vec<Placed>) {
@@ -2125,8 +2189,8 @@ impl Panels {
     fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
         let status = &snap.video_rec;
         // A first-person video is shown by the capsule at the top of the view (`floating::rec`), not by the camera's tile.
-        if status.first_person || status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            if !status.desktop_badge && !status.first_person {
+        if status.first_person || status.capsule || status.from_vr != from_vr || status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if !status.desktop_badge && !status.first_person && !status.capsule {
                 self.video_last_shown = None;
             }
             return;
@@ -2151,13 +2215,13 @@ impl Panels {
     fn video_badge_visibility(&mut self, snap: &Snapshot, shown: bool) {
         let status = &snap.video_rec;
         if status.from_vr || !status.desktop_badge || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            if status.desktop_badge {
+            if status.desktop_badge || status.state == crate::state::VideoRecState::Idle {
                 self.video_last_shown = None;
             }
             return;
         }
         if !shown {
-            if self.video_last_shown.take().is_some() {
+            if self.video_last_shown.take().is_some_and(|(session, _)| session == status.session) {
                 self.backend.video_indicator(status.session, 0);
             }
         } else if self.video_last_shown.is_none_or(|(session, at)| session != status.session || at.elapsed() >= Duration::from_millis(350)) {
@@ -2337,6 +2401,7 @@ impl Panels {
     /// known without N4N0 (or with one from before the link card), the way to add it opens: Unity projects in Orbiters' window,
     /// where Add N4N0 puts it on the avatar. Nothing is marked copied (F3).
     fn drop_refused(&mut self, snap: &Snapshot) {
+        self.drop_sent = None;
         let why = panels::DropWhy::of_status(false, &snap.n4n0);
         let host = &mut self.stage.host;
         if why.greyed() {
@@ -2380,27 +2445,38 @@ impl Panels {
         }
     }
 
-    /// Before a card is asked of the avatar: Orbiters' own OSC off, nothing can reach VRChat, and that is said instead.
+    /// Before a card is asked of the avatar: Orbiters' own OSC off, or VRChat known to be stopped, nothing can reach it, and that is said instead.
+    /// Whatever an earlier Drop was waiting for is no longer followed: this press is what the caption answers.
     fn drop_blocked(&mut self, snap: &Snapshot) -> bool {
-        if snap.osc.enabled {
+        if snap.osc.enabled && snap.vrchat.running {
             return false;
         }
-        self.drop_said(tr("OSC is off in Orbiters"), tr("Turn on OSC in Orbiters' Settings to drop cards in the world."));
+        self.drop_sent = None;
+        if !snap.osc.enabled {
+            self.drop_said(tr("OSC is off in Orbiters"), tr("Turn on OSC in Orbiters' Settings to drop cards in the world."));
+        } else {
+            self.drop_said(tr("No card came out"), tr("VRChat is not running."));
+        }
         true
     }
 
-    /// A card was asked of the avatar's N4N0 for `link`: what comes of it is said ([`Panels::follow_drop`]).
-    fn drop_asked(&mut self, link: String) {
-        self.drop_sent = Some((link, Instant::now()));
+    /// A card was asked of the avatar's N4N0 for `link`: what comes of it is said ([`Panels::follow_drop`]). Only a card put out after this press
+    /// answers it, never the one already out.
+    fn drop_asked(&mut self, link: String, snap: &Snapshot) {
+        let after = snap.n4n0.card.as_ref().map_or(0, |card| card.serial);
+        self.drop_sent = Some(DropSent { link, at: Instant::now(), after });
     }
 
     /// What became of the card asked for: out, out where VRChat may not see it (its OSC sends nothing), or none came out in time. Batch 1213 (Enzo: "I clicked the
     /// 'drop in world' button [...] and nothing happened"): Drop never ends in silence.
+    /// Said only as far as it went (CT5): the card put out by this Drop (a later one than the card out at the press, with its link) and sent to
+    /// VRChat; "in the world" only while VRChat is heard from now, else that VRChat sends nothing. VRChat does not answer an avatar parameter set
+    /// over OSC, so nothing better than its recent traffic is known.
     fn follow_drop(&mut self, snap: &Snapshot, now: Instant) {
-        let Some((link, at)) = self.drop_sent.as_ref() else { return };
-        if snap.n4n0.card.as_ref().is_some_and(|card| card.link == *link) {
+        let Some(DropSent { link, at, after }) = self.drop_sent.as_ref() else { return };
+        if snap.n4n0.card.as_ref().is_some_and(|card| card.link == *link && card.serial > *after && card.out_sent) {
             self.drop_sent = None;
-            if !snap.osc.receiving {
+            if !snap.osc.heard_lately {
                 self.drop_said(tr("The card is out, but VRChat sends nothing"), tr("If it does not show, turn on OSC in VRChat: Action Menu, Options, OSC."));
             } else {
                 self.drop_said(tr("Dropped in the world"), tr("Grab the card to copy its link."));
@@ -2999,7 +3075,8 @@ impl Panels {
             }
         }
         asked.append(&mut self.local_asked);
-        asked.extend(self.small_here_left(&status));
+        let left = self.small_here_left(&status, &asked);
+        asked.extend(left);
         asked
     }
 
@@ -3007,28 +3084,56 @@ impl Panels {
     /// behind the menu instead of just turning off"). Shown small and lying in the page's hole, it is remembered; when that world's page is no longer up (the list,
     /// another world, another sheet, the menu closed) and it is still small, in nobody's hand, it is hidden. Taken in a hand, set to stand in the room, or shown
     /// around the person, it is theirs and stays. Hidden, it does not come back by itself when that world is opened again.
-    fn small_here_left(&mut self, status: &super::worlds::panel::Status) -> Option<super::worlds::Relayed> {
+    ///
+    /// CT4 (review of the camera and overlay tools, batch 1214): it is the page's from the press of Small here, not only once it lies docked. Asked on an uncached
+    /// world, it downloads first with nothing docked; Back to the list then left nothing to hide, and the download, done, stood it small behind the menu.
+    fn small_here_left(&mut self, status: &super::worlds::panel::Status, asked: &[super::worlds::Relayed]) -> Option<super::worlds::Relayed> {
+        use super::worlds::{panel::Action as ViewAction, Relayed};
+        /// How long a request may go unseen in the view's status (it is relayed to the view and taken at its next turn).
+        const TAKEN_WITHIN: Duration = Duration::from_secs(2);
         let on_sheet = self.open.is_some() && self.facts.sheet == Some(Sheet::Worlds);
         let worlds = self.stage.worlds.as_ref();
         let in_hand = status.small_taken || status.small_held;
+        // Small here pressed now on a world's page: the capture shown with it (asked with it, else the one current) is that page's at once.
+        if on_sheet && asked.iter().any(|a| matches!(a, Relayed::View(ViewAction::Small(true)))) {
+            let id = asked.iter().find_map(|a| if let Relayed::Show(entry) = a { Some(entry.id) } else { None }).or(status.current);
+            if id.is_some() {
+                self.small_here = id;
+                self.small_here_asked = Some(Instant::now());
+            }
+        }
         if status.small && status.small_docked && !in_hand && on_sheet && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
             self.small_here = status.current;
+            self.small_here_asked = None;
             return None;
         }
         let id = self.small_here?;
+        if let Some(since) = self.small_here_asked {
+            if status.current == Some(id) && status.small {
+                // The view took it (downloading, or shown): followed as one lying there.
+                self.small_here_asked = None;
+            } else if since.elapsed() < TAKEN_WITHIN {
+                // Not taken yet: nothing is judged on a status from before the request (it would hide what showed before it).
+                return None;
+            } else {
+                self.small_here = None;
+                self.small_here_asked = None;
+                return None;
+            }
+        }
         if status.current != Some(id) || !status.small || in_hand {
             self.small_here = None;
             return None;
         }
         if on_sheet && worlds.is_some_and(|w| w.on_world(id)) {
-            // Still its world (one of its own pages). On its page, out of the hole by the person's hand, it is theirs.
-            if !status.small_docked && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
+            // Still its world (one of its own pages). On its page, shown out of the hole by the person's hand, it is theirs.
+            if status.shown && !status.small_docked && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
                 self.small_here = None;
             }
             return None;
         }
         self.small_here = None;
-        Some(super::worlds::Relayed::View(super::worlds::panel::Action::Hide))
+        Some(Relayed::View(ViewAction::Hide))
     }
 
     /// What is submitted at the hole a capture shows through, read back: how solid the sheet's page and its back are at its middle and just outside it. Both must be 0 at its middle.
@@ -3221,7 +3326,7 @@ impl Panels {
             video_mic: snap.video_rec.mic,
             video_window_mode: snap.video_rec.window_mode,
             video_switched_stream: snap.video_rec.switched_stream,
-            video_audio_fallback: snap.video_rec.audio_system_fallback,
+            video_audio_fallback: snap.video_rec.no_game_sound,
             framing: if snap.video_rec.state == crate::state::VideoRecState::Idle { snap.settings.video.framing } else { snap.video_rec.guide },
             crop_to_guide: snap.settings.video.crop_to_guide,
             framing_open: self.camera_framing_open,
@@ -3565,13 +3670,18 @@ impl Panels {
             self.media_watched = Some(watch_key);
             let mut watched = orbiters_core::visited::screenshot_dirs_with(&snap.settings.picture_folders);
             watched.extend(videos.clone());
-            crate::worlds::watch_media(watched);
+            crate::worlds::watch_media(watched.clone());
+            self.media_folders = watched;
         }
-        if self.media_news.due(crate::worlds::media_notices(), in_gallery, Instant::now()) && (self.recents.lister.is_some() || crate::worlds::rescan_pictures_started(&snap.settings.picture_folders)) {
+        if self.media_news.due(crate::worlds::media_notices(&self.media_folders), in_gallery, Instant::now()) && (self.recents.lister.is_some() || crate::worlds::rescan_pictures_started(&snap.settings.picture_folders)) {
+            wake(|| format!("media folders told of a change (notices {:?})", crate::worlds::media_notices(&self.media_folders))); // i18n: not shown (a test's note of what woke the panels)
             self.media_news.looked();
             self.recents.seen = None;
         }
         let listed = in_gallery && self.recents.follow((library, crate::worlds::picture_revision()), snap.settings.sessions_dir.clone(), snap.settings.picture_folders.clone(), videos);
+        if listed {
+            wake(|| format!("gallery list read again: {} items (library {library}, picture revision {})", self.recents.loaded.len(), crate::worlds::picture_revision())); // i18n: not shown (a test's note of what woke the panels)
+        }
         // An open set's heading follows its place's name, when the list read again has another for it.
         if listed && self.facts.gallery_set.is_some() {
             if let Some(named) = self.recents.set.as_deref().map(shown_title) {
@@ -3580,6 +3690,9 @@ impl Panels {
         }
         let old_gallery = self.facts.recent.clone();
         let arranged = in_gallery && self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout, pick_rule);
+        if arranged {
+            wake(|| "gallery arranged again".to_string()); // i18n: not shown (a test's note of what woke the panels)
+        }
         if listed || arranged {
             if self.facts.sheet == Some(Sheet::Pictures) {
                 let index = |n: usize| old_gallery.get(n).and_then(|old| self.recents.shown.iter().position(|new| new.dir == old.dir));
@@ -3609,6 +3722,7 @@ impl Panels {
         self.follow_note(snap);
         // The gallery's pictures: those it shows and the next few, and it lets go of those far behind.
         if self.recents.pictures_came() {
+            wake(|| "gallery pictures came".to_string()); // i18n: not shown (a test's note of what woke the panels)
             if let Some(panel) = self.takeover.as_mut() {
                 panel.dirty = true;
             }
@@ -3710,6 +3824,9 @@ impl Panels {
                 let dirty = old != self.facts;
                 (old, dirty, corner_dirty)
             };
+            if list_dirty || corner_dirty {
+                wake(|| format!("facts changed: {} (corner {corner_dirty})", changed_facts(&old_facts, &self.facts).join(", "))); // i18n: not shown (a test's note of what woke the panels)
+            }
             if list_dirty && !self.list.is_empty() && self.drawn.noted.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
                 self.drawn.noted.set(Some(Instant::now()));
                 log_info!("orbit: facts changed under up parts: {names}", names = changed_facts(&old_facts, &self.facts).join(", ")); // i18n: not shown (a log's line)
@@ -4961,7 +5078,7 @@ impl Panels {
                     panel.dirty = true;
                 }
                 if let Some(link) = dropped {
-                    self.drop_asked(link);
+                    self.drop_asked(link, snap);
                 } else if target == Target::DropPlaying {
                     self.drop_said(tr("No card came out"), tr("Nothing from YouTube plays now."));
                 }
@@ -5008,7 +5125,12 @@ impl Panels {
             }
             // A first-person video starts, or the video recording stops (batch 1214); shown in a headset by the capsule at the top
             // of the view, on a screen by the floating badge.
-            Action::RecordView => self.backend.view_video(!self.facts.desktop),
+            // Record starts one, Stop stops the very video it showed: a press never does the other (REC-05).
+            Action::RecordView => match snap.video_rec.state {
+                crate::state::VideoRecState::Idle => self.backend.view_video(!self.facts.desktop),
+                crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording => self.backend.stop_video(snap.video_rec.session),
+                crate::state::VideoRecState::Stopping => out.clicked = false,
+            },
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);
@@ -5366,7 +5488,7 @@ impl Panels {
                         self.camera_dirty();
                     }
                     VideoRecState::Starting | VideoRecState::Recording => {
-                        self.backend.stop_video();
+                        self.backend.stop_video(snap.video_rec.session);
                         self.camera_dirty();
                     }
                     VideoRecState::Stopping => {
@@ -5651,8 +5773,16 @@ impl Panels {
             Action::VideoDrop(_) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
             Action::VideoDrop(_) if self.drop_blocked(snap) => {}
             Action::Video(i) | Action::VideoDrop(i) => {
-                let Some(id) = self.action_facts().videos.get(i).map(|v| v.id.clone()) else { return };
-                let Some(i) = self.stage.host.menu.results.iter().position(|v| v.id == id) else { return };
+                // The row pressed, gone from the results before it was acted on (a refresh): a Drop says so rather than end in silence (CT6). Looked up by
+                // its id, never by its place, where another video may stand now.
+                let found = self.action_facts().videos.get(i).map(|v| v.id.clone()).and_then(|id| Some((self.stage.host.menu.results.iter().position(|v| v.id == id)?, id)));
+                let Some((i, id)) = found else {
+                    if matches!(action, Action::VideoDrop(_)) {
+                        self.drop_sent = None;
+                        self.drop_said(tr("No card came out"), tr("This video is no longer in the list. Search again."));
+                    }
+                    return;
+                };
                 // Drop in world is beside Copy link on every row: it drops in one press. N4N0's menu drops only the row copied before (on the avatar's screen
                 // Drop shows once copied), so pressed first here it did nothing at all (batch 1213, Enzo: "nothing happened"). As All tools' Drop link does.
                 if matches!(action, Action::VideoDrop(_)) {
@@ -5670,7 +5800,7 @@ impl Panels {
                 let dropped = effects.iter().find_map(|e| if let Effect::Drop { link, .. } = e { Some(link.clone()) } else { None });
                 host.effects(effects, snap, &self.backend);
                 if let Some(link) = dropped {
-                    self.drop_asked(link);
+                    self.drop_asked(link, snap);
                 } else if matches!(action, Action::VideoDrop(_)) {
                     self.drop_said(tr("No card came out"), tr("This video is no longer in the list. Search again."));
                 }
@@ -5710,11 +5840,16 @@ impl Panels {
             Action::HistoryDrop(_) if self.drop_blocked(snap) => {}
             Action::HistoryDrop(i) => {
                 let shown = self.action_facts().history.rows.iter().find(|r| r.index == i).map(|r| r.url.clone());
-                let Some((link, title, video)) = self.history.video(i, shown.as_deref()) else { return };
+                let Some((link, title, video)) = self.history.video(i, shown.as_deref()) else {
+                    // Gone from History since it was shown: said, nothing dropped (CT6).
+                    self.drop_sent = None;
+                    self.drop_said(tr("No card came out"), tr("This video is no longer in History."));
+                    return;
+                };
                 let host = &mut self.stage.host;
                 host.menu.notice = Some(mark("Dropped: grab the card to copy its link").into());
                 host.effects(vec![Effect::Drop { link: link.clone(), title, video }], snap, &self.backend);
-                self.drop_asked(link);
+                self.drop_asked(link, snap);
             }
             // Orbiters' window on Unity projects, its dialog that adds N4N0 open on the avatar worn (or asking which), and said here: in a
             // headset the window is not in sight (batch 1209).
@@ -8606,6 +8741,12 @@ mod desktop_wanted_tests {
         assert!(super::wanted_on_desktop(&snap), "around the Quick Menu");
         snap.settings.orbit.quick_menu = false;
         assert!(!super::wanted_on_desktop(&snap), "both off, the camera's tiles still on");
+        snap.launcher.home_features = Some(Default::default());
+        snap.settings.orbit.mac_mouse_and_camera = true;
+        assert!(super::wanted_on_desktop(&snap), "the camera notice for Home's game");
+        assert!(!snap.video_recording());
+        snap.settings.orbit.mac_mouse_and_camera = false;
+        assert!(!super::wanted_on_desktop(&snap));
         snap.launcher.camera = true;
         assert!(super::wanted_on_desktop(&snap), "and its engine gives VRChat's camera");
         snap.settings.orbit.camera_tiles = false;
@@ -8631,6 +8772,33 @@ mod desktop_wanted_tests {
             snap.settings.translate.enabled = false;
             assert!(!super::wanted_on_desktop(&snap), "nothing wanted");
         }
+    }
+
+    /// REC-07: with every menu, the camera's tiles and translation off, a desktop video's badge still needs the desktop's process:
+    /// it runs while that video starts or records, and not after.
+    #[cfg(windows)]
+    #[test]
+    fn a_desktop_video_keeps_the_process_that_shows_its_badge() {
+        if !orbiters_core::here::HERE.desktop_panels {
+            return;
+        }
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.vrchat.running = true;
+        snap.settings.orbit.camera_tiles = false;
+        snap.settings.orbit.wheel = false;
+        snap.settings.orbit.quick_menu = false;
+        snap.settings.translate.enabled = false;
+        if snap.settings.orbit.any() {
+            return;
+        }
+        assert!(!super::wanted_on_desktop(&snap), "nothing wanted");
+        snap.video_rec.desktop_badge = true;
+        for state in [crate::state::VideoRecState::Starting, crate::state::VideoRecState::Recording] {
+            snap.video_rec.state = state;
+            assert!(super::wanted_on_desktop(&snap), "{state:?}: its badge's process runs");
+        }
+        snap.video_rec.state = crate::state::VideoRecState::Idle;
+        assert!(!super::wanted_on_desktop(&snap), "ended");
     }
 
     /// verify2-r15 S5: the service's request for N4N0's menu has exactly one host whatever runs: VRChat in VR (SteamVR running), the SteamVR

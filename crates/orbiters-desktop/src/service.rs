@@ -156,7 +156,7 @@ impl Service {
         }
         let svc = self.clone();
         let rest = self.ctl.rest("overlay-keeper", |s| {
-            (s.vrchat.running, s.vrchat.remote, s.steamvr.running, s.steamvr.pid, s.launcher.desktop_game, controller::rest::Part::of(&s.settings), s.n4n0.desktop_mode, s.video_rec.desktop_badge)
+            (s.vrchat.running, s.vrchat.remote, s.steamvr.running, s.steamvr.pid, s.launcher.desktop_game, controller::rest::Part::of(&s.settings), s.n4n0.desktop_mode, crate::overlay::orbit::desktop_badge_wanted(s))
         });
         std::thread::Builder::new().name("overlay-keeper".into()).spawn(move || while !svc.quitting.load(Ordering::Relaxed) {
             svc.keep_overlay();
@@ -610,8 +610,8 @@ impl Service {
             ToService::StartCapture { origin } => ctl.request_capture_from(origin),
             ToService::StartVideo { from_vr, from_tools } => ctl.start_video_recording(from_vr, from_tools),
             ToService::VideoIndicator { session, shown_ns } => ctl.video_indicator(session, shown_ns),
-            ToService::StopVideo => ctl.stop_video_recording(),
-            ToService::ViewVideo { from_vr } => ctl.toggle_view_video(from_vr),
+            ToService::StopVideo { session } => ctl.stop_video_session(session),
+            ToService::ViewVideo { from_vr } => ctl.start_view_video(from_vr),
             ToService::CameraQr { active } => ctl.camera_qr(active),
             ToService::WindowRest { offer } => ctl.window_rest(offer),
             ToService::WindowRestShown { id } => ctl.window_rest_shown(id),

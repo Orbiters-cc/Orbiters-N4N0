@@ -8,7 +8,8 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   the one on the network (`orbiters_core::lan`). **Its stream camera is the exception**: from obelisk-cli 0.1.15 on the engine
   publishes it to a start that asks (`obelisk::host_options`: Home's, with the setting on and an engine whose `status` names the
   options; with neither, a start is word for word the one of before) (`orbiters-spout`'s `mac.rs`, `docs/photos-and-captures.md`), and what needs it asks `here::camera_frames()`, never
-  the build: with an engine from before all of it is hidden. It reads the session Home started alone, read-only, and connects
+  the build. During a Home session `host_features` decides what was enabled, not the requested flags. With the setting on
+  but no shared textures, only a notice appears beside the camera instead of the video and 3D tools. It reads the session Home started alone, read-only, and connects
   only while something consumes (`tools/mac-spout/check.py` runs it on the engine's own Direct3D with no game). Native code goes behind
   `cfg(target_os = "macos")` beside the `cfg(windows)` path. `cargo xtask` on a Mac makes the Mac's release:
   `target/dist/<version>/Orbiters-N4N0-<version>-macos-arm64.dmg` is the build to give (see `docs/releasing.md`).
@@ -21,6 +22,10 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   from the fork github.com/Orbiters-cc/Obelisk (branch `cli`, GPL-3.0, its `docs/CLI.md` is the contract), a separate
   program N4N0 downloads from that fork's releases and runs (`orbiters_core::obelisk`, `controller/obelisk_cli.rs`).
   Nothing of N4N0 goes into the fork, and none of the fork's code into N4N0.
+- **Home and the bridge require obelisk-cli 0.1.16 or later.** Home updates an older program before Play. Each start reads
+  `status` anew. When `voile.repair_pending` is true or any `voile.engine_files` entry is not `ours`, Home runs `engine repair`
+  first, then reads `status` again even on failure. Only a successful repair and a fresh check let Play proceed. It asks for
+  the current `play_options`, never the forecast `play_options_after_repair`. Missing repair fields mean unknown.
 - **Every change keeps `cargo check` passing for the Mac** (main did not compile there from 0ee59341 to 2026-11-25; the tag 0.3.10 does
   not). From Windows: `scripts/linux/check.sh mac` (`setup` first; it type-checks without a Mac); what is Windows' alone stays behind `cfg(windows)`.
 - **The Orbiters menu around VRChat's is on a Mac too** (`overlay/orbit/desktop_mac`, `docs/orbit-overlays.md`, "On a Mac"): the same
@@ -33,7 +38,7 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   (`gesture.rs`: its thresholds keep ordinary use of the wheel from ever picking ours; never let a click confirm). The game keeps its
   keyboard but while a text field of ours is up. Left Option is for an engine from before only. Screen Recording is the one
   permission (Input Monitoring only if macOS hides the keys without it). Hidden there: translation, the corner's cards and
-  mismatch buttons (and 3D pictures and the camera's column with an engine that does not give VRChat's camera). `tools/mac-overlay/check.py` runs it over the engine's real window server
+  mismatch buttons (and the camera tools, but not the notice, when the engine does not give VRChat's camera). `tools/mac-overlay/check.py` runs it over the engine's real window server
   with no game, only while nobody uses the Mac.
 - **Home's Play on a Mac** (`obelisk_cli::Play`, which every start of a game shares): one at a time, none within 80 s
   of an early end (one the player quit, by its own log, picture and exit code, is no failure and its wait is said as closing:

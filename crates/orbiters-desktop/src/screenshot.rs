@@ -675,6 +675,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             title: "1 A.M Study Session 📚 [lofi hip hop]".into(),
             link: "https://www.youtube.com/watch?v=sample00003".into(),
             left: 452,
+            ..Default::default()
         });
         s
     };

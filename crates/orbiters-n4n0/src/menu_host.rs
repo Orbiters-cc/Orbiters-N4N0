@@ -1133,7 +1133,7 @@ mod tests {
         h.follow(&n4n0, &settings);
         assert_eq!(h.menu.notice.as_deref(), Some("Open the camera before"));
         // A card out: Take back asks N4N0 to take it back.
-        n4n0.card = Some(crate::status::CardView { title: "t".into(), link: "https://x.y/".into(), left: 500 });
+        n4n0.card = Some(crate::status::CardView { title: "t".into(), link: "https://x.y/".into(), left: 500, ..Default::default() });
         h.follow(&n4n0, &settings);
         assert!(h.menu.card_out);
         let _ = h.press(Target::Back);

@@ -200,11 +200,11 @@ pub(crate) fn read_lines_until(out: impl std::io::Read, stop: &AtomicBool, mut e
 }
 
 /// What the program takes of [`obelisk::host_options`], by its own word (`status`); an error is no answer, not a "nothing".
-pub fn host_options(program: &Path) -> Result<Vec<&'static str>, String> {
+pub fn host_options(program: &Path) -> Result<(Vec<&'static str>, obelisk::EngineRepair), String> {
     let mut options = None;
     run_for(program, &["status"], Duration::from_secs(5), |line| {
-        if let Some(Event::Status { play_options, .. }) = obelisk::event(line) {
-            options = Some(obelisk::host_options(&play_options));
+        if let Some(Event::Status { play_options, repair, .. }) = obelisk::event(line) {
+            options = Some((obelisk::host_options(&play_options), repair));
         }
     })?;
     options.ok_or_else(|| tr("What runs VRChat on this Mac stopped without saying why.").to_string())
@@ -438,6 +438,7 @@ const SLOT_WAIT: Duration = Duration::from_millis(300);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub id: u64,
+    pub host_features: obelisk::HostFeatures,
     /// The VRChat profile it was made on (0: the default, no `--profile`).
     pub profile: u32,
     /// The engine's launcher of the game, and its Game session (from 0.1.3 the program says it; before, the engine's
@@ -1439,6 +1440,11 @@ impl Play {
         }
         let current = now.launches.last().is_some_and(|l| l.id == id);
         match event {
+            Event::HostFeatures(features) => {
+                if let Some(launch) = now.launch(id).filter(|launch| !launch.running) {
+                    launch.host_features = features;
+                }
+            }
             // Admitted as that session, before its game runs: said at once, for whoever takes the slot if this N4N0 is gone by then.
             Event::Starting { session: Some(session) } => {
                 if let Some(launch) = now.launch(id) {
@@ -1683,6 +1689,10 @@ impl Play {
         self.now.locked().engine.clone()
     }
 
+    pub fn needs_repair(&self, problem: obelisk::EngineProblem) {
+        self.now.locked().engine = Some(problem);
+    }
+
     /// Installs what the engine is made of again (`engine repair`), which the program does under the lock every launch
     /// holds, with what is there kept until the new one is whole: `progress` hears how far it is.
     pub fn repair(&self, program: &Path, stop: &AtomicBool, progress: &dyn Fn(Option<u8>)) -> Result<(), Failure> {
@@ -1721,14 +1731,16 @@ impl Play {
 
 /// Gets the newest release when `tools` holds an older one (a fix of the engine comes this way): quietly, and a
 /// failure changes nothing. The next start runs the newest release there is.
-pub fn update(tools: &Path, stop: &AtomicBool) {
+pub fn update(tools: &Path, stop: &AtomicBool, progress: &dyn Fn(EngineSetup)) {
+    static UPDATING: Mutex<()> = Mutex::new(());
+    let _updating = UPDATING.locked();
     let Some(have) = obelisk::program(tools) else { return };
     let agent = orbiters_core::http_agent(Some(Duration::from_secs(20)), Some(Duration::from_secs(60)));
     let Some(latest) = text(&agent, obelisk::RELEASES, 4 << 20).ok().and_then(|list| obelisk::latest_download(&list)) else { return };
     if have.parent().and_then(|f| f.file_name()).is_some_and(|folder| folder == latest.folder()) || tools.join(latest.folder()).exists() {
         return;
     }
-    if let Err(e) = install(tools, &|_| {}, stop) {
+    if let Err(e) = install(tools, progress, stop) {
         note(&["update"], "download", &format!("{e:#}"));
     }
 }
@@ -2003,7 +2015,9 @@ mod tests {
         let library = work.join("library");
         let mut status = None;
         run(&program, &["--library", library.to_str().unwrap(), "status"], &AtomicBool::new(false), |event| status = Some(event.clone())).unwrap();
-        assert!(matches!(&status, Some(Event::Status { account: None, steam_id: None, play_options }) if obelisk::host_options(play_options).len() == 2), "{status:?}");
+        assert!(matches!(&status, Some(Event::Status { account: None, steam_id: None, play_options, repair })
+            if obelisk::host_options(play_options).is_empty() && repair.pending == Some(true)
+                && repair.play_options_after_repair.as_ref().is_some_and(|options| obelisk::host_options(options).len() == 2)), "{status:?}");
         let failure = run(&program, &["--library", library.to_str().unwrap(), "steam", "play", obelisk::STEAM_APP], &AtomicBool::new(false), |_| {}).unwrap_err();
         assert_eq!(failure.code, "not_signed_in");
         // A program someone else signed is refused.

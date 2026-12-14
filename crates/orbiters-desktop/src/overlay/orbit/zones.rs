@@ -706,41 +706,66 @@ pub const DESK_CAMERA_UNIT: f32 = 1.35;
 pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
     let window = Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE);
     let k = panel.height() / CAMERA_PANEL_TALL;
-    // Smaller where the window has no room at the panel's left for the column at its size.
-    let unit = (DESK_CAMERA_UNIT * k).min((panel.left() - window.left()) / (CAMERA_TILE[0] + CAMERA_GAP));
+    let pitch = CAMERA_TILE[0] + 6.0;
+    let tools = CAMERA_GAP + CAMERA_TILE[0] + pitch;
+    let picker = Vec2::from(super::panels::framing_picker::DESK_PICKER_SIZE);
+    let extra = CAMERA_GAP + picker.x;
+    let arrow = panel.right() + DESK_CAMERA_ARROW * k;
+    let left = panel.left() - window.left();
+    let right = window.right() - arrow;
+    let mut unit = (DESK_CAMERA_UNIT * k).min(left / (CAMERA_TILE[0] + CAMERA_GAP));
+    let mut top = panel.top();
+    let mut picker_at = pos2(arrow + CAMERA_GAP * unit, top);
+    let mut on_right = false;
+    let timer_height = CAMERA_TIMER[0] + CAMERA_TIMER[1];
+    let under = panel.bottom() + (DESK_CAMERA_BUTTONS[0] + 8.0) * k;
+    if cfg!(target_os = "macos") {
+        let opposite = (left / tools).min(right / extra);
+        let together = left.max(right) / (tools + extra);
+        let foot = camera_tile(3).bottom() + CAMERA_HALF[1];
+        let height = window.bottom().min(under) - window.top();
+        unit = (DESK_CAMERA_UNIT * k).min(opposite.max(together)).min(height / picker.y.max(timer_height + foot));
+        let same_side = together > opposite;
+        on_right = same_side && right > left;
+        top = top.max(window.top() + timer_height * unit).min(window.top() + height - foot * unit);
+        picker_at.x = if same_side && !on_right {
+            panel.left() - (tools + extra) * unit
+        } else {
+            arrow + (CAMERA_GAP + if same_side { tools } else { 0.0 }) * unit
+        };
+        picker_at.y = panel.top().max(window.top()).min(window.top() + height - picker.y * unit);
+    }
     if unit <= 0.0 {
         return Vec::new();
     }
     let center = panel.center();
-    let column_right = panel.left() - CAMERA_GAP * unit;
-    let column_left = column_right - CAMERA_TILE[0] * unit;
+    let column_left = if on_right { arrow + CAMERA_GAP * unit } else { panel.left() - (CAMERA_GAP + CAMERA_TILE[0]) * unit };
+    let outward = vec2(if on_right { pitch } else { -pitch } * unit, 0.0);
     let tile = |row: usize| {
-        let top = panel.top() + (camera_tile(row).top() + CAMERA_HALF[1]) * unit;
+        let top = top + (camera_tile(row).top() + CAMERA_HALF[1]) * unit;
         Rect::from_min_size(pos2(column_left, top), vec2(CAMERA_TILE[0], CAMERA_TILE[1]) * unit)
     };
-    let under = panel.bottom() + (DESK_CAMERA_BUTTONS[0] + 8.0) * k;
-    let caption = Rect::from_min_size(pos2(column_left, under), vec2(CAMERA_COLUMN_OUT.abs() + 64.0, CAMERA_UNDER[1] - CAMERA_UNDER[0]) * unit);
+    let caption_size = Zone::CameraCaption.units().size() * unit;
+    let line = caption_size.x + (8.0 + 224.0) * unit;
+    let start = if cfg!(target_os = "macos") { column_left.min(window.right() - line).max(window.left()) } else { column_left };
+    let caption = Rect::from_min_size(pos2(start, under), caption_size);
     let act = Rect::from_min_size(pos2(caption.right() + 8.0 * unit, under), vec2(224.0, 34.0) * unit);
     let scan = panel.expand(CAMERA_SCAN_OUT * k);
-    let timer = Rect::from_min_size(pos2(column_left, panel.top() - (CAMERA_TIMER[0] + CAMERA_TIMER[1]) * unit), vec2(CAMERA_TILE[0], CAMERA_TIMER[1]) * unit);
-    let framing = timer.translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0));
-    // Past VRChat's arrow to its next buttons, which hangs about 25 px (at 720) past the panel's right edge.
-    let share = Rect::from_min_size(pos2(panel.right() + DESK_CAMERA_ARROW * k + CAMERA_GAP * unit, panel.top()), Zone::CameraShareDesk.units().size() * unit);
-    let framing_picker = Rect::from_min_size(
-        pos2(panel.right() + DESK_CAMERA_ARROW * k + CAMERA_GAP * unit, panel.top()),
-        vec2(super::panels::framing_picker::DESK_PICKER_SIZE[0], super::panels::framing_picker::DESK_PICKER_SIZE[1]) * unit,
-    );
+    let timer = Rect::from_min_size(pos2(column_left, top - timer_height * unit), vec2(CAMERA_TILE[0], CAMERA_TIMER[1]) * unit);
+    let framing = timer.translate(outward);
+    let share = Rect::from_min_size(picker_at, Zone::CameraShareDesk.units().size() * unit);
+    let framing_picker = Rect::from_min_size(picker_at, picker * unit);
     [
         (Zone::CameraPeople, tile(0)),
         (Zone::CameraWorld, tile(1)),
         (Zone::CameraRecord, tile(2)),
-        (Zone::CameraVideo, tile(2).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
+        (Zone::CameraVideo, tile(2).translate(outward)),
         (Zone::CameraQr, tile(3)),
         // Translate beside the QR code, outward, as in a headset (batch 1206).
-        (Zone::CameraTranslate, tile(3).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
+        (Zone::CameraTranslate, tile(3).translate(outward)),
         // Without the capture kit (batch 1209): the slots outward of the two 3D pictures, the column's left, empty otherwise.
-        (Zone::CameraKitDemo, tile(0).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
-        (Zone::CameraKitAdd, tile(1).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
+        (Zone::CameraKitDemo, tile(0).translate(outward)),
+        (Zone::CameraKitAdd, tile(1).translate(outward)),
         (Zone::CameraCaption, caption),
         (Zone::CameraAct, act),
         (Zone::CameraScan, scan),

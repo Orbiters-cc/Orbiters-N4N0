@@ -3587,6 +3587,18 @@ fn save_lab_pictures(folder: std::path::PathBuf, eyes: [orbiters_openvr::mirror:
     }
 }
 
+/// The most looks kept for the overlay to take ([`Looker::take`]): a reader left aimed while nothing takes its looks (the overlay paused, CT1)
+/// keeps the newest only. A press takes them every turn; the keeper's three agreeing votes come from far fewer.
+pub const LOOKS_KEPT: usize = 64;
+
+/// A look for the overlay to take, the oldest let go past [`LOOKS_KEPT`].
+fn push_look(out: &mut Vec<Look>, look: Look) {
+    if out.len() >= LOOKS_KEPT {
+        out.drain(..=out.len() - LOOKS_KEPT);
+    }
+    out.push(look);
+}
+
 fn look(
     source: orbiters_openvr::compositor::MirrorSource,
     adapter: Option<u32>,
@@ -3604,7 +3616,7 @@ fn look(
         Ok(reader) => reader,
         Err(error) => {
             super::super::vr_log::line(&format!("camera reposition: no reader for the eyes: {error}")); // i18n: not shown (diagnostics)
-            out.locked().push(unread("no reader for the eyes")); // i18n: not shown (diagnostics)
+            push_look(&mut out.locked(), unread("no reader for the eyes")); // i18n: not shown (diagnostics)
             return;
         }
     };
@@ -3862,7 +3874,7 @@ fn look(
                     }); // i18n: not shown (a record's fields)
                     *failed.locked() = Some(FailedLook { crops, info });
                 }
-                out.locked().push(Look { result, marks: marks_n, markers: markers_n, frame_index: index, panel: shots[0].panel.is_some(), trace });
+                push_look(&mut out.locked(), Look { result, marks: marks_n, markers: markers_n, frame_index: index, panel: shots[0].panel.is_some(), trace });
                 if result.is_ok() {
                     if let Some(folder) = keep.take() {
                         let info = serde_json::json!({ "from": [left.from, right.from], "whole": left.whole, "markers": [shots[0].markers, shots[1].markers], "marks": [shots[0].marks, shots[1].marks], "panel_found": [shots[0].panel.is_some(), shots[1].panel.is_some()] });
@@ -3872,7 +3884,7 @@ fn look(
             }
             Err(error) => {
                 super::super::vr_log::line(&format!("camera reposition: the eyes cannot be read: {error}")); // i18n: not shown (diagnostics)
-                out.locked().push(unread("the eyes cannot be read")); // i18n: not shown (diagnostics)
+                push_look(&mut out.locked(), unread("the eyes cannot be read")); // i18n: not shown (diagnostics)
                 std::thread::sleep(Duration::from_millis(20));
             }
         }

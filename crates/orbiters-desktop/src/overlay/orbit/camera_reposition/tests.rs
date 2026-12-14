@@ -1787,3 +1787,18 @@ fn grab_measurement_outlasts_release_and_restarts_on_the_next_pickup() {
 }
 
 mod automatic;
+
+/// CT1 (review of the camera and overlay tools, batch 1214): a reader left aimed while nothing takes its looks (the overlay paused, failed reads) keeps the
+/// newest [`LOOKS_KEPT`] only, never a growing list.
+#[test]
+fn a_reader_nobody_takes_from_keeps_a_bounded_list() {
+    let unread = |n: u32| Look { result: Err("the eyes cannot be read"), marks: [0; 2], markers: [0; 2], frame_index: Some(n as u32), panel: false, trace: None };
+    let mut out = Vec::new();
+    for n in 0..(LOOKS_KEPT as u32 * 3) {
+        push_look(&mut out, unread(n));
+        assert!(out.len() <= LOOKS_KEPT);
+    }
+    assert_eq!(out.len(), LOOKS_KEPT);
+    assert_eq!(out.last().and_then(|l| l.frame_index), Some(LOOKS_KEPT as u32 * 3 - 1), "the newest kept");
+    assert_eq!(out.first().and_then(|l| l.frame_index), Some(LOOKS_KEPT as u32 * 2), "the oldest let go");
+}

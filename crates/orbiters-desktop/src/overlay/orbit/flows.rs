@@ -3397,6 +3397,30 @@ fn the_lit_tab_slides_along_the_head_and_only_the_head_is_painted_for_it() {
     assert_eq!((person.panels.facts.sheet, person.panels.facts.tab_slide), (Some(Sheet::Worlds), None));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn closing_media_retires_its_mac_windows_before_the_wheel_opens() {
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Pictures);
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
+    assert!(person.panels.keeps_window(Zone::SheetBack));
+    assert!(person.panels.keeps_window(Zone::Takeover));
+    person.panels.close_sheet();
+    person.turn();
+    assert!(person.panels.keeps_window(Zone::WingWorlds));
+    for menu in [Some(Around::QuickMenu), None, Some(Around::Wheel)] {
+        person.around = menu;
+        person.turn();
+        person.panels.let_go(Instant::now());
+        assert!(!person.panels.keeps_window(Zone::SheetBack));
+        assert!(!person.panels.keeps_window(Zone::Takeover));
+    }
+    assert!(person.panels.keeps_window(Zone::WheelWorlds));
+}
+
 /// OWNER DECISION (Enzo, repeatedly; latest 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay even when a page is open"): a page opened
 /// from the Quick Menu leaves its side tiles where they are, every one, to see and to point at, whichever page, and pressing one goes on from there. 2026-11-11's F8
 /// had them go; that is overruled. Do not remove this test or weaken it: see AGENTS.md, "Owner decisions".
@@ -5249,6 +5273,7 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
     }
     person.turns(20);
     person.panels.drawn.take();
+    super::WAKES.with(|w| w.borrow_mut().clear());
     let mut handed: Vec<Zone> = Vec::new();
     for i in 0..IDLE_TURNS {
         let mut published = (*person.snap).clone();
@@ -5263,7 +5288,8 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
         assert_eq!(super::ground::best(), best, "{name}: Best look {best} at turn {i}");
     }
     let passes = person.panels.drawn.take();
-    assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}");
+    let wakes = super::WAKES.with(|w| w.borrow().iter().take(40).cloned().collect::<Vec<_>>().join("\n  "));
+    assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}; what woke it:\n  {wakes}");
     assert!(!person.panels.animating(), "{name}: nothing moves, so the loop is not paced as if it did");
 }
 
@@ -5406,6 +5432,64 @@ fn a_small_capture_in_its_world_s_page_goes_with_the_page() {
     assert_eq!(hides(&person.panels.world_relay(around)), 0, "around the person it stays");
 }
 
+/// CT4 (review of the camera and overlay tools, batch 1214): Small here pressed on a world not downloaded yet belongs to its page from the press, not only once it
+/// lies docked: Back to the list while it downloads cancels it (no small view standing behind the menu when the download ends). A capture that replaced it, or
+/// one taken in a hand, is left alone.
+#[test]
+fn small_here_asked_then_left_while_it_downloads_does_not_show_behind_the_menu() {
+    use crate::overlay::worlds::{panel::{Action as ViewAction, Status}, Relayed};
+    let hides = |asked: &[Relayed]| asked.iter().filter(|a| matches!(a, Relayed::View(ViewAction::Hide))).count();
+    let found = orbiters_core::maps::FoundWorld { world: orbiters_core::maps::World { world_id: "wrld_small_late".into(), name: "Small late".into(), ..Default::default() }, ..Default::default() };
+    let entry = crate::overlay::worlds::catalog::Entry::world(&found, None, Default::default());
+    let id = entry.id;
+    // Nothing shown before; then downloading, small asked, nothing docked or shown yet.
+    let before = Status { headset: true, ..Default::default() };
+    let downloading = Status { headset: true, small: true, current: Some(id), download: Some(0.3), ..Default::default() };
+    let asked_on_its_page = || {
+        let mut person = Person::new();
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Worlds);
+        person.turns(2);
+        person.panels.stage.worlds.as_mut().unwrap().pick_for_test(entry.clone());
+        person.turn();
+        // Small here pressed: what the page relays to the view.
+        person.panels.local_asked.extend([Relayed::View(ViewAction::Small(true)), Relayed::Show(entry.clone())]);
+        let asked = person.panels.world_relay(before.clone());
+        assert_eq!(hides(&asked), 0, "not hidden on a status from before the request");
+        person.turn();
+        for _ in 0..3 {
+            assert_eq!(hides(&person.panels.world_relay(downloading.clone())), 0, "downloading on its page, it stays");
+            person.turn();
+        }
+        person
+    };
+    // Back to the list during the download: cancelled.
+    let mut person = asked_on_its_page();
+    assert!(person.panels.stage.worlds.as_mut().unwrap().back_within(), "back to the list of worlds");
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(downloading.clone())), 1, "left while it downloads: it goes");
+    // The download ends late, the view shows it free-standing for a turn before the hide reaches it: asked once, not again.
+    let gone = Status { current: None, ..downloading.clone() };
+    assert_eq!(hides(&person.panels.world_relay(gone)), 0, "asked once");
+    // Another capture replaced it before the page was left: that one is not hidden.
+    drop(person);
+    let mut person = asked_on_its_page();
+    let successor = Status { current: Some(id.wrapping_add(1)), ..downloading.clone() };
+    let _ = person.panels.world_relay(successor.clone());
+    assert!(person.panels.stage.worlds.as_mut().unwrap().back_within());
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(successor)), 0, "a successor stays");
+    // Taken in a hand as soon as it showed, then the page left: the person's, it stays.
+    drop(person);
+    let mut person = asked_on_its_page();
+    let taken = Status { small_taken: true, shown: true, download: None, ..downloading.clone() };
+    let _ = person.panels.world_relay(taken.clone());
+    person.around = None;
+    person.turn();
+    assert_eq!(hides(&person.panels.world_relay(taken)), 0, "in a hand it stays");
+}
+
 /// Batch 1213 item 2 (Enzo: "Make the 'Hide tiles' of the radial wheel separated to the 'Hide tiles' of the quick menu"): the wheel's ring and the Quick Menu's
 /// tiles are hidden each on its own, each saved on its own (`orbit.hidden_wheel`, `orbit.hidden`), across openings and a restart. Hidden, the wheel shows only its
 /// Show, bent along the top of VRChat's wheel.
@@ -5468,6 +5552,47 @@ fn the_wheel_and_the_quick_menu_hide_each_on_their_own() {
     assert!(old.hidden && !old.hidden_wheel);
 }
 
+/// CT7 (review of the camera and overlay tools, batch 1214): All tools asked for (a shortcut, the service's request) while the wheel is up and hidden opens the
+/// standalone menu around the Quick Menu. Only that menu's Hide is undone: the wheel's ring stays hidden until the person shows it again, whatever the Quick
+/// Menu's own Hide was.
+#[test]
+fn all_tools_asked_for_over_a_hidden_wheel_leaves_the_wheel_hidden() {
+    let hide = |person: &mut Person| {
+        let snap = person.snap.clone();
+        person.panels.act(Action::Hide, &snap, &mut super::Pressed::default());
+        person.turns(2);
+    };
+    for quick_menu_hidden in [false, true] {
+        let (mut person, heard) = Person::heard();
+        if quick_menu_hidden {
+            person.around = Some(Around::QuickMenu);
+            person.turns(3);
+            hide(&mut person);
+            assert!(person.panels.hidden());
+        }
+        person.around = Some(Around::Wheel);
+        person.turns(3);
+        hide(&mut person);
+        assert!(person.panels.hidden(), "the wheel's ring hidden");
+        heard.patches.lock().unwrap().clear();
+        // The standalone menu asked for with the hidden wheel still up: it opens around the Quick Menu, shown.
+        person.panels.unhide_for(Some(Around::QuickMenu));
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        assert!(!person.panels.hidden(), "the menu asked for shows (Quick Menu hidden before: {quick_menu_hidden})");
+        let patches = heard.patches.lock().unwrap().clone();
+        assert!(!patches.contains(&serde_json::json!({ "orbit": { "hidden_wheel": false } })), "the wheel's Hide is not saved as off: {patches:?}");
+        assert_eq!(patches.contains(&serde_json::json!({ "orbit": { "hidden": false } })), quick_menu_hidden, "only the Quick Menu's own Hide undone: {patches:?}");
+        // The next wheel: still hidden, only its Show.
+        person.around = None;
+        person.turns(2);
+        person.around = Some(Around::Wheel);
+        person.turns(3);
+        assert!(person.panels.hidden(), "the wheel's ring stays hidden (Quick Menu hidden before: {quick_menu_hidden})");
+        assert_eq!(person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect::<Vec<Zone>>(), vec![Zone::WheelHide]);
+    }
+}
+
 /// The VR sandbox's `type <words>` (its press inlet) searches on N4N0's YouTube page and leaves YouTube's results up, where Drop in world is pressed next;
 /// with no page of the menu up it asks nothing. (Pressed as panel actions, each letter opened a page and left All tools up: sandbox session 2, 2026-12-12.)
 #[test]
@@ -5503,7 +5628,8 @@ fn drop_in_world_drops_at_once_and_never_says_nothing() {
         snap.n4n0.avatar_id = Some("avtr_demo".into());
         snap.n4n0.avatar_read = true;
         snap.n4n0.prop_sync = can_drop.then_some(1);
-        snap.osc = crate::state::OscStatus { enabled: osc, receiving: true, ..Default::default() }.into();
+        snap.osc = crate::state::OscStatus { enabled: osc, receiving: true, heard_lately: true, ..Default::default() }.into();
+        snap.vrchat.running = true;
         person.snap = Arc::new(snap);
         person.around = Some(Around::QuickMenu);
         person.turns(3);
@@ -5522,9 +5648,9 @@ fn drop_in_world_drops_at_once_and_never_says_nothing() {
     let (mut person, heard) = on_results(true, true);
     person.press(Action::VideoDrop(0));
     assert_eq!(drops(&heard), 1, "dropped at the first press: {:?}", heard.said());
-    let link = person.panels.drop_sent.as_ref().map(|(link, _)| link.clone()).expect("its outcome is followed");
+    let link = person.panels.drop_sent.as_ref().map(|d| d.link.clone()).expect("its outcome is followed");
     let mut snap = (*person.snap).clone();
-    snap.n4n0.card = Some(orbiters_n4n0::status::CardView { title: "t".into(), link: link.clone(), left: 30 });
+    snap.n4n0.card = Some(orbiters_n4n0::status::CardView { title: "t".into(), link: link.clone(), left: 30, serial: 1, out_sent: true });
     person.snap = Arc::new(snap);
     person.turns(2);
     assert_eq!(note(&person).as_deref(), Some(tr("Dropped in the world")));
@@ -5532,9 +5658,9 @@ fn drop_in_world_drops_at_once_and_never_says_nothing() {
     drop(person);
     let (mut person, _heard) = on_results(true, true);
     person.press(Action::VideoDrop(1));
-    let link = person.panels.drop_sent.as_ref().map(|(link, _)| link.clone()).unwrap();
+    let link = person.panels.drop_sent.as_ref().map(|d| d.link.clone()).unwrap();
     let mut snap = (*person.snap).clone();
-    snap.n4n0.card = Some(orbiters_n4n0::status::CardView { title: "t".into(), link, left: 30 });
+    snap.n4n0.card = Some(orbiters_n4n0::status::CardView { title: "t".into(), link, left: 30, serial: 1, out_sent: true });
     snap.osc = crate::state::OscStatus { enabled: true, receiving: false, ..Default::default() }.into();
     person.snap = Arc::new(snap);
     person.turns(2);
@@ -5543,8 +5669,8 @@ fn drop_in_world_drops_at_once_and_never_says_nothing() {
     drop(person);
     let (mut person, _heard) = on_results(true, true);
     person.press(Action::VideoDrop(0));
-    if let Some((_, at)) = person.panels.drop_sent.as_mut() {
-        *at -= super::DROP_WAIT + Duration::from_millis(100);
+    if let Some(sent) = person.panels.drop_sent.as_mut() {
+        sent.at -= super::DROP_WAIT + Duration::from_millis(100);
     }
     person.turns(2);
     assert_eq!(note(&person).as_deref(), Some(tr("No card came out")));
@@ -5563,6 +5689,127 @@ fn drop_in_world_drops_at_once_and_never_says_nothing() {
     person.press(Action::VideoPlay(0));
     assert_eq!(drops(&heard), 0);
     assert_eq!(person.panels.facts.note.clone().map(|(_, line)| line).as_deref(), Some(tr(crate::drop_link::NEEDS_N4N0)));
+}
+
+/// CT5 (review of the camera and overlay tools, batch 1214): a Drop is answered by its own card only, and says no more than what was seen. A second Drop of
+/// the link whose card is still out is not confirmed by that card (even when its command came to nothing); a card not yet sent to VRChat is not "in the
+/// world"; VRChat heard from within the last minute but not lately (its OSC turned off a moment ago) is said as VRChat sending nothing; VRChat known to be
+/// stopped refuses the Drop at once, asking nothing.
+#[test]
+fn a_drop_is_answered_by_its_own_card_and_only_as_far_as_it_went() {
+    use crate::ipc::N4n0Command;
+    use orbiters_i18n::tr;
+    use orbiters_n4n0::status::CardView;
+    use orbiters_n4n0_core::menu::Page;
+    let on_results = |card: Option<CardView>, heard_lately: bool, running: bool| {
+        let (mut person, heard) = Person::heard();
+        let mut snap = (*person.snap).clone();
+        snap.n4n0.can_drop = true;
+        snap.n4n0.avatar_id = Some("avtr_demo".into());
+        snap.n4n0.avatar_read = true;
+        snap.n4n0.prop_sync = Some(1);
+        snap.n4n0.card = card;
+        snap.osc = crate::state::OscStatus { enabled: true, receiving: true, heard_lately, ..Default::default() }.into();
+        snap.vrchat.running = running;
+        person.snap = Arc::new(snap);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Page(Target::YouTube));
+        person.turns(2);
+        person.panels.stage.host.menu.results = crate::overlay::menu_pages::sample_videos();
+        person.panels.stage.host.menu.page = Page::Results;
+        person.turns(2);
+        (person, heard)
+    };
+    let drops = |heard: &Heard| heard.n4n0.lock().unwrap().iter().filter(|c| matches!(c, N4n0Command::Drop { .. })).count();
+    let note = |person: &Person| person.panels.facts.note.clone().map(|(title, _)| title);
+    let card = |person: &mut Person, card: Option<CardView>| {
+        let mut snap = (*person.snap).clone();
+        snap.n4n0.card = card;
+        person.snap = Arc::new(snap);
+    };
+    // The first Drop's card still out, the same link dropped again: that card says nothing of this Drop, whose command may never be taken.
+    let (mut probe, _) = on_results(None, true, true);
+    probe.press(Action::VideoDrop(0));
+    let link = probe.panels.drop_sent.as_ref().map(|d| d.link.clone()).expect("followed");
+    drop(probe);
+    let first = CardView { title: "t".into(), link: link.clone(), left: 30, serial: 1, out_sent: true };
+    let (mut person, heard) = on_results(Some(first.clone()), true, true);
+    person.press(Action::VideoDrop(0));
+    assert_eq!(drops(&heard), 1);
+    person.turns(3);
+    assert_eq!(note(&person), None, "the earlier card does not answer this Drop");
+    assert!(person.panels.drop_sent.is_some(), "still followed");
+    // Refused by the avatar's N4N0 (no new card): none came out, said in time.
+    if let Some(sent) = person.panels.drop_sent.as_mut() {
+        sent.at -= super::DROP_WAIT + Duration::from_millis(100);
+    }
+    person.turns(2);
+    assert_eq!(note(&person).as_deref(), Some(tr("No card came out")));
+    // Its own card, put out but not yet sent to VRChat: not said; sent: in the world.
+    drop(person);
+    let (mut person, _) = on_results(Some(first.clone()), true, true);
+    person.press(Action::VideoDrop(0));
+    card(&mut person, Some(CardView { serial: 2, out_sent: false, ..first.clone() }));
+    person.turns(3);
+    assert_eq!(note(&person), None, "a card not sent yet is not in the world");
+    card(&mut person, Some(CardView { serial: 2, out_sent: true, ..first.clone() }));
+    person.turns(2);
+    assert_eq!(note(&person).as_deref(), Some(tr("Dropped in the world")));
+    // VRChat heard within the minute, not lately: its OSC may be off, said so rather than "in the world".
+    drop(person);
+    let (mut person, _) = on_results(None, false, true);
+    person.press(Action::VideoDrop(0));
+    card(&mut person, Some(CardView { serial: 1, ..first.clone() }));
+    person.turns(2);
+    assert_eq!(note(&person).as_deref(), Some(tr("The card is out, but VRChat sends nothing")));
+    // VRChat stopped: refused at once, nothing asked.
+    drop(person);
+    let (mut person, heard) = on_results(None, true, false);
+    person.press(Action::VideoDrop(0));
+    assert_eq!(drops(&heard), 0);
+    assert!(person.panels.drop_sent.is_none());
+    assert_eq!(person.panels.facts.note.clone().map(|(_, line)| line).as_deref(), Some(tr("VRChat is not running.")));
+}
+
+/// CT6 (review of the camera and overlay tools, batch 1214): a Drop pressed on a result a refresh removed before it was acted on says so, drops nothing, and
+/// never drops the video that took the removed one's place; the same for a History row gone from History.
+#[test]
+fn a_drop_on_a_result_gone_since_says_so() {
+    use crate::ipc::N4n0Command;
+    use orbiters_i18n::tr;
+    use orbiters_n4n0_core::menu::Page;
+    let (mut person, heard) = Person::heard();
+    let mut snap = (*person.snap).clone();
+    snap.n4n0.can_drop = true;
+    snap.n4n0.avatar_id = Some("avtr_demo".into());
+    snap.n4n0.avatar_read = true;
+    snap.n4n0.prop_sync = Some(1);
+    snap.osc = crate::state::OscStatus { enabled: true, receiving: true, heard_lately: true, ..Default::default() }.into();
+    snap.vrchat.running = true;
+    person.snap = Arc::new(snap);
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::YouTube));
+    person.turns(2);
+    person.panels.stage.host.menu.results = crate::overlay::menu_pages::sample_videos();
+    person.panels.stage.host.menu.page = Page::Results;
+    person.turns(2);
+    // A refresh removed the first row before the press was acted on: another video stands at its place now.
+    let mut refreshed = crate::overlay::menu_pages::sample_videos();
+    let gone = refreshed.remove(0);
+    assert!(refreshed.iter().all(|v| v.id != gone.id));
+    person.panels.stage.host.menu.results = refreshed;
+    let snap = person.snap.clone();
+    person.panels.act(Action::VideoDrop(0), &snap, &mut super::Pressed::default());
+    let drops = heard.n4n0.lock().unwrap().iter().filter(|c| matches!(c, N4n0Command::Drop { .. })).count();
+    assert_eq!(drops, 0, "nothing dropped, the replacement neither");
+    assert!(person.panels.drop_sent.is_none());
+    assert_eq!(person.panels.facts.note.clone(), Some((tr("No card came out").to_string(), tr("This video is no longer in the list. Search again.").to_string())));
+    // History: a row whose video is gone from History.
+    person.panels.facts.note = None;
+    person.panels.act(Action::HistoryDrop(9_999), &snap, &mut super::Pressed::default());
+    assert_eq!(person.panels.facts.note.clone(), Some((tr("No card came out").to_string(), tr("This video is no longer in History.").to_string())));
 }
 
 /// The owner, nightly.48: "In the overlay, in the friend presence graph, when changing history range, it scrolls all the way down." A friend's activity opened

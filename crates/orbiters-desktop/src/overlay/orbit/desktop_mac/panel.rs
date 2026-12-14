@@ -309,9 +309,11 @@ impl PanelWindow {
 
     pub fn hide(&mut self) {
         if self.shown {
+            self.catch_mouse(false);
+            self.panel.setAlphaValue(0.0);
+            self.at = None;
             self.panel.orderOut(None);
             self.shown = false;
-            self.catch_mouse(false);
         }
     }
 }
@@ -559,7 +561,8 @@ impl VideoBadge {
         let client = game.client();
         let zoom = (client.y / 720.0).clamp(0.75, 1.4);
         let size = (desk_shared::BADGE_SIZE * zoom).ceil();
-        let rect = Rect::from_min_size(pos2(((client.x - size.x) / 2.0).floor(), (14.0 * zoom).floor()), size);
+        let inset = if game.title == 0.0 { 40.0 * game.scale as f32 } else { 0.0 };
+        let rect = Rect::from_min_size(pos2(((client.x - size.x) / 2.0).floor(), (14.0 * zoom).floor().max(inset)), size);
         Rect::from_min_size(Pos2::ZERO, client).contains_rect(rect).then_some(rect)
     }
 
@@ -567,7 +570,12 @@ impl VideoBadge {
         if let Some(window) = &mut self.window {
             window.hide();
         }
-        self.layer = None;
+        *self = Self::default();
+    }
+
+    /// The recording the badge shows (its Stop stops that one only, never a later one).
+    pub fn session(&self) -> Option<u64> {
+        self.rendered.map(|(session, ..)| session)
     }
 
     pub fn owns(&self, number: isize) -> bool {
@@ -639,7 +647,11 @@ impl VideoBadge {
         }
         let Some(window) = self.window.as_ref().filter(|window| window.shown && window.panel.isVisible() && !window.stale) else { return false };
         let Some(list) = orbiters_core::mac_windows::on_screen() else { return false };
-        let Some(badge) = list.iter().find(|item| item.id as isize == window.number()) else { return false };
+        Self::unobscured(&list, window.number())
+    }
+
+    fn unobscured(list: &[orbiters_core::mac_windows::MacWindow], number: isize) -> bool {
+        let Some(badge) = list.iter().find(|item| item.id as isize == number) else { return false };
         let middle = badge.y + badge.height / 2.0;
         [0.25, 0.85].into_iter().all(|fraction| {
             let point = badge.x + badge.width * fraction;
@@ -744,6 +756,56 @@ mod tests {
                 assert_eq!(PanelWindow::painted_at(px, pixels, pixel), painted, "{at:?}");
                 assert_eq!(VideoBadge::on_stop(pixel, zoom), stop, "{at:?}");
             }
+        }
+    }
+
+    #[test]
+    fn first_badge_check_as_the_game_returns_to_full_screen() {
+        use std::time::{Duration, Instant};
+        use orbiters_core::mac_windows::MacWindow;
+        let window = MacWindow { id: 5763, owner: 33021, x: 0., y: 0., width: 1470., height: 956., layer: 0, on_screen: true, alpha: Some(1.) };
+        let mut game = Game { window, scale: 2., title: 0. };
+        let status = VideoRecStatus { session: 17, desktop_badge: true, state: VideoRecState::Recording, ..Default::default() };
+        let rect = VideoBadge::rect(&game, &status).unwrap();
+        let bar = MacWindow { id: 5764, height: 33., layer: 24, ..window };
+        let badge = MacWindow { id: 5874, owner: 33107, x: 642., y: rect.top() as f64 / game.scale, width: 185., height: 30., layer: 7, ..window };
+        assert!(!VideoBadge::unobscured(&[bar, MacWindow { y: 9., ..badge }, window], 5874));
+        assert!(VideoBadge::unobscured(&[bar, badge, window], 5874));
+        let start = Instant::now();
+        for elapsed in [305, 315] {
+            let last = Some((17, start));
+            assert!(!super::super::Windows::badge_due(&status, last, start + Duration::from_millis(elapsed)));
+            game.window.layer = 25;
+            assert!(!VideoBadge::unobscured(&[game.window, badge], 5874));
+            assert!(super::super::Windows::badge_due(&status, last, start + Duration::from_millis(350)));
+            let raised = MacWindow { layer: (level(&game, true) + ARROW_RANK + 1) as i64, ..badge };
+            assert!(raised.layer > game.window.layer);
+            assert!(VideoBadge::unobscured(&[raised, game.window], 5874));
+            assert!(!VideoBadge::unobscured(&[window, raised, game.window], 5874));
+        }
+    }
+
+    #[test]
+    fn stopping_badge_is_retired_on_finish_or_loss_of_the_game() {
+        let game = Game {
+            window: orbiters_core::mac_windows::MacWindow {
+                id: 5763, owner: 1, x: 0., y: 0., width: 1470., height: 956., layer: 25, on_screen: true, alpha: Some(1.),
+            },
+            scale: 2., title: 0.,
+        };
+        let stopping = VideoRecStatus { session: 20, desktop_badge: true, state: VideoRecState::Stopping, seconds: 264, ..Default::default() };
+        assert!(VideoBadge::rect(&game, &stopping).is_some());
+        for (found, status) in [(Some(game), VideoRecStatus::default()), (None, stopping)] {
+            let mut badge = VideoBadge {
+                rendered: Some((20, VideoRecState::Stopping, 264, false)),
+                layer: Some((Layer::Above(26), None)),
+                scale: 2.,
+                ..Default::default()
+            };
+            assert!(found.and_then(|game| VideoBadge::rect(&game, &status)).is_none());
+            badge.hide();
+            assert!(badge.rendered.is_none() && badge.layer.is_none());
+            assert_eq!(badge.scale, 0.);
         }
     }
 

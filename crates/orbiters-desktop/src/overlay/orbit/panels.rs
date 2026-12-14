@@ -1451,6 +1451,9 @@ pub enum WebState {
 
 /// Whether a part that shows only while it has something to do has it now ([`Zone::only_while_needed`]).
 pub fn needed(zone: Zone, facts: &Facts) -> bool {
+    if facts.no_camera() && zone.needs_the_camera_s_frames() {
+        return zone == Zone::CameraCaption;
+    }
     if let Some(needed) = camera_cluster::needed(zone, facts) {
         return needed;
     }
@@ -7116,6 +7119,9 @@ fn no_marks_words() -> (String, String) {
 }
 
 pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
+    if facts.no_camera() {
+        return Some((tr("This engine didn't share VRChat's camera").into(), tr("Video and 3D pictures are unavailable for this game.").into()));
+    }
     let camera = &facts.camera;
     // The two tiles beside the 3D pictures are the ways (batch 1209): the line names them.
     let no_kit_words = || (tr("This avatar has no capture kit").to_string(), tr(KIT_WAYS).to_string());
@@ -7186,7 +7192,7 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
             crate::state::VideoRecState::Recording if camera.video_audio_fallback => {
                 return Some((
                     tr!("Recording · {time}", time = clock(camera.video_seconds as u32)),
-                    tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video.").into(),
+                    tr("Per-app sound isn't available on this Windows version: this video has no game sound.").into(),
                 ));
             }
             crate::state::VideoRecState::Recording if camera.video_switched_stream => {
@@ -10089,6 +10095,81 @@ mod squircle_tests {
             f.camera.video_state = VideoRecState::Stopping;
             let stop_items = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);
             assert_eq!(stop_items[0].action, Action::Idle);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_game_without_shared_textures_shows_the_camera_notice_alone() {
+        let facts = Facts { mac: true, desktop: true, ..Facts::default() };
+        let camera = Rect::from_min_size(pos2(332., 185.), vec2(616., 350.));
+        let placed = super::super::zones::camera_on_screen(camera, vec2(1280., 720.));
+        let shown: Vec<_> = placed.iter().filter(|part| needed(part.zone, &facts)).collect();
+        assert_eq!(shown.iter().map(|part| part.zone).collect::<Vec<_>>(), [Zone::CameraCaption]);
+        assert!(!needed(Zone::CameraVideo, &facts));
+        assert_eq!(camera_words(&facts).unwrap().1, tr("Video and 3D pictures are unavailable for this game."));
+        let part = shown[0];
+        let (width, height) = (part.rect.width().ceil() as u32, part.rect.height().ceil() as u32);
+        let mut canvas = crate::overlay::Canvas::zoomed(width, height, part.unit);
+        let rgba = canvas.paint(0., |painter| paint(painter, part.zone, part.logical(), &facts, None, None));
+        let picture = image::RgbaImage::from_raw(width, height, rgba.to_vec()).unwrap();
+        let cache = crate::pages::cache_root();
+        std::fs::create_dir_all(&cache).unwrap();
+        let path = cache.join("mac-camera-notice.png");
+        picture.save(&path).unwrap();
+        println!("{}", path.display());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_camera_tools_fit_the_game_before_the_first_stream_frame() {
+        use crate::overlay::orbit::{desktop_mac::panel, zones};
+        let camera = CameraNow { kit: Some(true), engine_video: true, framing_open: true, ..Default::default() };
+        let facts = Facts { desktop: true, camera, ..Facts::default() };
+        let recorded = vec2(1662., 1080.);
+        let retina = vec2(2940., 1912.);
+        let small = vec2(1280., 720.);
+        let rim = Rect::from_min_max(pos2(656.8, 490.4), pos2(2283.8, 1421.6));
+        for (client, camera) in [
+            (retina, rim),
+            (recorded, Rect::from_min_max(rim.min * (1080. / 1912.), rim.max * (1080. / 1912.))),
+            (recorded * 2., Rect::from_min_max(rim.min * (2160. / 1912.), rim.max * (2160. / 1912.))),
+            (small, Rect::from_min_size(pos2(332., 185.), vec2(616., 350.))),
+            (small, Rect::from_min_size(pos2(5., 185.), vec2(616., 350.))),
+            (small, Rect::from_min_size(pos2(659., 185.), vec2(616., 350.))),
+        ] {
+            let placed = zones::camera_on_screen(camera, client);
+            let mut shown = Vec::new();
+            let mut picture = image::RgbaImage::new(client.x as u32, client.y as u32);
+            for zone in [Zone::CameraVideo, Zone::CameraFraming, Zone::CameraTimer, Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord,
+                Zone::CameraQr, Zone::CameraFramingPicker, Zone::CameraShareDesk, Zone::CameraKitDemo, Zone::CameraKitAdd, Zone::CameraTranslate] {
+                let part = placed.iter().find(|part| part.zone == zone).unwrap_or_else(|| panic!("{zone:?} missing at {camera:?} in {client:?}"));
+                let rect = part.rect;
+                assert!(Rect::from_min_size(Pos2::ZERO, client).contains_rect(rect) && !rect.intersects(camera));
+                if matches!(zone, Zone::CameraVideo | Zone::CameraFraming) {
+                    assert!(needed(zone, &facts));
+                }
+                if !needed(zone, &facts) {
+                    continue;
+                }
+                assert!(shown.iter().all(|other| !rect.intersects(*other)));
+                shown.push(rect);
+                if client == recorded {
+                    let (width, height) = (rect.width() as u32, rect.height() as u32);
+                    let mut canvas = crate::overlay::Canvas::zoomed(width, height, part.unit);
+                    let rgba = canvas.paint(0., |painter| paint(painter, zone, part.logical(), &facts, None, None));
+                    let tile = image::RgbaImage::from_raw(width, height, rgba.to_vec()).unwrap();
+                    image::imageops::overlay(&mut picture, &tile, rect.left() as i64, rect.top() as i64);
+                }
+            }
+            assert!(panel::uncovering(&shown, client).into_iter().all(|kept| kept));
+            if client == recorded {
+                let cache = crate::pages::cache_root();
+                std::fs::create_dir_all(&cache).unwrap();
+                let path = cache.join("mac-camera.png");
+                picture.save(&path).unwrap();
+                println!("{}", path.display());
+            }
         }
     }
 

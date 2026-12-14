@@ -291,6 +291,24 @@ mod tests {
         assert_ne!(look(&gone, &shot, &Search::At(fit)).menu, Some(zones::Around::Wheel), "it goes with the wheel");
     }
 
+    #[test]
+    fn the_ring_follows_the_wheel_as_it_finishes_opening() {
+        let data = testdata();
+        let shot = Shot { width: 1661, height: 1080, title: 0 };
+        let frame = |shows| rendered(|client| lab::frame(&data, shows, client).unwrap(), vec2(2940.0, 1912.0), 0.45, &shot);
+        let settled = frame(Shows::Larger);
+        let closed = frame(Shows::Nothing);
+        for (off, size) in [(vec2(0.0276, 0.0278), 1.080), (vec2(0.0268, 0.0272), 1.100)] {
+            let opening = Fit { off, size, scores: FIT };
+            let saw = look(&settled, &shot, &Search::At(opening));
+            assert_eq!(saw.menu, Some(zones::Around::Wheel));
+            let fit = saw.fit.unwrap();
+            assert!((fit.size - LARGER.1).abs() <= 0.025, "{fit}");
+            assert_eq!(look(&settled, &shot, &Search::At(fit)).fit, Some(fit));
+            assert_eq!(look(&closed, &shot, &Search::At(fit)).fit, None);
+        }
+    }
+
     /// The beside wheel of before (a little off its place and smaller) is still found there.
     #[test]
     fn a_wheel_a_little_off_its_place_is_still_found() {
@@ -335,6 +353,10 @@ mod tests {
                 if shows {
                     worst_open = worst_open.min(of);
                     assert_eq!(saw.menu, Some(zones::Around::Wheel), "{name}: not found");
+                    if let Some(fit) = saw.fit.filter(|fit| fit.scores.has(&FIT)) {
+                        let opening = Fit { size: fit.size - 0.16, ..fit };
+                        assert_eq!(look(&picture, &shot, &Search::At(opening)).menu, saw.menu, "{name}: lost as it opened");
+                    }
                 } else {
                     best_none = best_none.max(of);
                     assert_ne!(saw.menu, Some(zones::Around::Wheel), "{name}: found where there is none");

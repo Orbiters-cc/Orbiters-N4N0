@@ -106,7 +106,20 @@ mod windows_watch {
         unsafe { FindFirstChangeNotificationW(PCWSTR(path.as_ptr()), tree, what) }.ok()
     }
 
+    /// [`open_once`], again while the folder changed during it (batch 1214): one made just after it was found missing (between
+    /// the look and the notice above it) was told by nothing, and what then came in it waited for an unrelated change.
     fn open(wanted: &Path, tree: bool) -> Option<Watched> {
+        for _ in 0..8 {
+            let w = open_once(wanted, tree)?;
+            let settled = if w.there { w.above.as_ref().is_none_or(|(_, id)| *id == identity(wanted)) } else { !wanted.is_dir() };
+            if settled {
+                return Some(w);
+            }
+        }
+        open_once(wanted, tree)
+    }
+
+    fn open_once(wanted: &Path, tree: bool) -> Option<Watched> {
         let folder = wanted.ancestors().find(|f| f.is_dir())?;
         let there = folder == wanted;
         // The folder above first: a folder put in its place from now on is told there, even before its own notice is open.

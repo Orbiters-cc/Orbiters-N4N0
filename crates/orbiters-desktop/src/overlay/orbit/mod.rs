@@ -9016,6 +9016,26 @@ mod tests {
 #[cfg(test)]
 mod flows;
 
+/// Runs the test `name` again alone in a test process of its own, and says whether the caller is that process (then it does
+/// its work) or the one that started it (the child passed: nothing more to do). For what is one per process and that other
+/// tests' code takes too, such as the mouse's raw-input registration (batch 1214).
+#[cfg(test)]
+pub(crate) fn alone_in_a_process(name: &str) -> bool {
+    const CHILD: &str = "ORBITERS_ALONE_TEST";
+    if std::env::var_os(CHILD).is_some_and(|v| v == name) {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{name} alone in its process failed:\n{said}");
+    assert!(said.contains("1 passed"), "{name} did not run in its process:\n{said}");
+    false
+}
+
 /// Social's search (batch 1202 round 5) as the overlay takes presses and keys.
 #[cfg(test)]
 mod social_search {

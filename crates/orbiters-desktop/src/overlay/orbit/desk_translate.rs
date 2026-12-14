@@ -2991,8 +2991,11 @@ mod tests {
     fn follow_mouse_turns_off_registers_nothing_and_no_packet_moves_the_view() {
         use super::super::desk_mouse::{record_relative_packet, registered, RAW_REGISTRATION};
         use orbiters_translate::mouse_view::GateState;
-        // One raw-input registration for the process, which a test's real window takes too (`desk_mouse`'s review test).
-        let _windows = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        // One raw-input registration for the process, which any other test's listener takes and removes: its own process
+        // (`desk_mouse`'s review test, batch 1214).
+        if !super::super::alone_in_a_process("overlay::orbit::desk_translate::tests::follow_mouse_turns_off_registers_nothing_and_no_packet_moves_the_view") {
+            return;
+        }
         let _one = RAW_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!TranslateSettings::default().follow_mouse, "off unless chosen");
         let saved: TranslateSettings = serde_json::from_str(r#"{"enabled":true,"window_on":true}"#).unwrap();

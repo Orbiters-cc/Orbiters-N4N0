@@ -302,7 +302,7 @@ const SIZE_STEP: f32 = 0.1;
 
 /// What the size slider did this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Sized {
+pub struct SizeMoved {
     /// The size moved (the list lays itself out again: nothing is decoded again).
     pub changed: bool,
     /// It was let go, or stepped by a key: the size to keep.
@@ -311,13 +311,13 @@ pub struct Sized {
 
 /// The cards' size beside the layout picker: a small picture and a large one at either end of a short track, on the
 /// picker's track. Dragged, pressed or stepped with the arrow keys once it has the focus.
-pub fn size_slider(ui: &mut Ui, rect: Rect, size: &mut f32) -> Sized {
+pub fn size_slider(ui: &mut Ui, rect: Rect, size: &mut f32) -> SizeMoved {
     let id = Id::unique("gallery-card-size");
     let (low, high) = orbiters_core::settings::PHOTOS_CARD_SIZE;
     let track = Rect::from_center_size(rect.center(), vec2(SIZER_W, 40.0));
     let bar = Rect::from_min_max(pos2(track.left() + 30.0, track.center().y - 2.0), pos2(track.right() - 32.0, track.center().y + 2.0));
     let resp = ui.interact(track, id, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let mut out = Sized::default();
+    let mut out = SizeMoved::default();
     let before = *size;
     if let (true, Some(p)) = (resp.is_pointer_button_down_on() || resp.dragged(), resp.interact_pointer_pos()) {
         let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);

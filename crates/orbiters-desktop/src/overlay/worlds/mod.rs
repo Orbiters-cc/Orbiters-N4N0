@@ -157,6 +157,8 @@ const SEEN_AFTER: Duration = Duration::from_secs(2);
 /// The world whose details show (its id, lower case), since when, whether it was seen before, and whether this look was kept.
 #[derive(Clone, Debug)]
 struct Look {
+    /// The entry looked at (its world found once, not on every frame).
+    id: u64,
     world: String,
     since: Instant,
     before: bool,
@@ -1478,13 +1480,14 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         if showing {
             self.visited.refresh(self.history_account.as_deref());
         }
-        let world = if showing && self.panel.page == panel::Page::Detail {
-            self.panel.selected.and_then(|id| {
-                let entries = self.entries();
+        let selected = if showing && self.panel.page == panel::Page::Detail { self.panel.selected } else { None };
+        let world = match (selected, &self.look) {
+            (Some(id), Some(l)) if l.id == id => Some(l.world.clone()),
+            (Some(id), _) => {
+                let entries = self.listed();
                 entries.iter().find(|e| e.id == id).or(self.picked()).map(|e| e.world_id.to_ascii_lowercase())
-            })
-        } else {
-            None
+            }
+            (None, _) => None,
         }
         .filter(|w| orbiters_core::vrchat_log::is_world_id(w));
         let now = Instant::now();
@@ -1493,7 +1496,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             self.visited.mark_seen(&l.world);
         }
         if self.look.as_ref().map(|l| &l.world) != world.as_ref() {
-            self.look = world.map(|world| Look { before: self.visited.known().seen.contains(&world), world, since: now, kept: false });
+            self.look = world.zip(selected).map(|(world, id)| Look { before: self.visited.known().seen.contains(&world), id, world, since: now, kept: false });
             self.panel.dirty = true;
         }
     }

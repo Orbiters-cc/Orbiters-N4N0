@@ -823,6 +823,7 @@ impl Service {
             ToService::WatchFootprint => ctl.watch_footprint(),
             ToService::WatchTranslation => ctl.watch_translation(),
             ToService::WatchLive => ctl.watch_live(),
+            ToService::WatchQuickClean => ctl.watch_quick_clean(),
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
             ToService::DbImport { ask } => ctl.db_import(ask),
             ToService::VrchatLink { ask } => ctl.vrchat_link(ask),

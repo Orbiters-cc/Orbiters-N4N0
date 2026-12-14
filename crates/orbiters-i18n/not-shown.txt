@@ -179,3 +179,7 @@ crates/orbiters-core/src/history_import/tests.rs
 crates/orbiters-core/src/history_live/tests.rs
 crates/orbiters-desktop/src/pages/projects/photoshoot/save_tests.rs
 crates/orbiters-video/build.rs
+# VR play's headset and tools rules (batch 1216): headset model names (product names, the same in every language), SteamVR's
+# file and key names, and errors that only reach the log; the shown words live in the desktop's vr_start files.
+crates/orbiters-core/src/vr_start.rs
+crates/orbiters-core/src/vr_start_tests.rs

@@ -1243,6 +1243,8 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("uninstall_offer.rs"),
         // Database backup (batch 1215).
         include_str!("db_backup_card.rs"),
+        // Start's favourite headset and programs (batch 1216).
+        include_str!("launcher/vr_start.rs"),
     ]
     .concat();
     let named = ENTRIES.iter().flat_map(|e| e.controls.iter().copied()).chain(registry::ACTIONS.iter().map(|(_, k)| *k));

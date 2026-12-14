@@ -133,6 +133,75 @@ pub fn already_running(tool: &Path, running: &[PathBuf]) -> bool {
     running.iter().any(|p| tool_id(p) == id)
 }
 
+/// Which of `due` (programs, in order) to start: each program once (two tools naming one program start it once), and
+/// none that runs already.
+pub fn to_start(due: &[&Path], running: &[PathBuf]) -> Vec<usize> {
+    let mut taken: Vec<String> = running.iter().map(|p| tool_id(p)).collect();
+    let mut out = Vec::new();
+    for (i, path) in due.iter().enumerate() {
+        let id = tool_id(path);
+        if !taken.contains(&id) {
+            taken.push(id);
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// A command line's arguments as Windows programs read them (the C runtime's rules): spaces part them, double quotes
+/// hold spaces, `\"` is a quote, backslashes are literal unless before a quote.
+pub fn split_args(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut arg = String::new();
+    let (mut quoted, mut any) = (false, false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let mut slashes = 1;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    slashes += 1;
+                }
+                if chars.peek() == Some(&'"') {
+                    arg.extend(std::iter::repeat_n('\\', slashes / 2));
+                    if slashes % 2 == 1 {
+                        chars.next();
+                        arg.push('"');
+                    }
+                } else {
+                    arg.extend(std::iter::repeat_n('\\', slashes));
+                }
+                any = true;
+            }
+            '"' => {
+                // "" inside quotes is one quote.
+                if quoted && chars.peek() == Some(&'"') {
+                    chars.next();
+                    arg.push('"');
+                } else {
+                    quoted = !quoted;
+                }
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut arg));
+                    any = false;
+                }
+            }
+            c => {
+                arg.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(arg);
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------------------------------------------- files
 
 /// Where SteamVR keeps what is read and written here (from `openvrpaths.vrpath`).
@@ -506,34 +575,68 @@ fn section(driver: &str) -> String {
 }
 
 /// What `steamvr.vrsettings`'s text must become for `wanted` (the favourite's driver, `None`: SteamVR decides), given what
-/// N4N0 wrote before (`applied`). Rules (notes-headset.md, H5 to H9):
-/// - only `driver_<d>.loadPriority` changes, and only by [`edit_text`] (every other byte stays);
-/// - a favourite that goes takes its key back to the value before, only if the key still holds what N4N0 wrote; a value
-///   someone changed since is theirs and stays (the record goes);
-/// - a favourite whose key holds less than [`FAVOURITE_PRIORITY`] gets it, the value there kept as the one before;
-///   a key already at or above it is the person's own and is left (nothing recorded);
-/// - a key that lost N4N0's value (a restored file) is written again;
-/// - `forcedDriver` naming another driver, or the favourite's driver switched off: nothing written, said.
+/// N4N0 wrote before (`applied`). [`reconcile_with`] without the copy of before.
 pub fn reconcile(text: &str, wanted: Option<&str>, applied: Option<&Applied>) -> Result<Reconciled, String> {
+    reconcile_with(text, wanted, applied, None)
+}
+
+/// Keys holding exactly [`FAVOURITE_PRIORITY`] that no record names, where the copy N4N0 made before its last write
+/// (`before`) shows another value: N4N0 wrote them and its record was lost (a settings file lost, or the app stopped
+/// between its two writes). Without that copy, or where it shows the same value, the key is the person's own.
+fn lost_records(root: &serde_json::Value, before: Option<&str>, applied: Option<&Applied>) -> Vec<Applied> {
+    let Some(before) = before.and_then(|b| serde_json::from_str::<serde_json::Value>(b.trim_start_matches('\u{feff}')).ok()) else { return Vec::new() };
+    let Some(sections) = root.as_object() else { return Vec::new() };
+    let mut out = Vec::new();
+    for (name, block) in sections {
+        let Some(driver) = name.strip_prefix("driver_") else { continue };
+        if block["loadPriority"].as_i64() != Some(FAVOURITE_PRIORITY) || applied.is_some_and(|a| a.driver == driver) {
+            continue;
+        }
+        let previous = match &before[name.as_str()]["loadPriority"] {
+            serde_json::Value::Null => None,
+            v => match v.as_i64() {
+                Some(n) if n != FAVOURITE_PRIORITY => Some(n),
+                _ => continue,
+            },
+        };
+        out.push(Applied { driver: driver.to_string(), previous, wrote: FAVOURITE_PRIORITY });
+    }
+    out
+}
+
+/// What `steamvr.vrsettings`'s text must become for `wanted`, given what N4N0 wrote before (`applied`, and the copy of
+/// the file before its last write, `before`). Rules (notes-headset.md, H5 to H9 and "After the review"):
+/// - only `driver_<d>.loadPriority` changes, and only by [`edit_text`] (every other byte stays);
+/// - a favourite that goes takes its key back to the value before, only if the key still holds what N4N0 wrote; anything
+///   else there (another number, text) is someone's own and stays (the record goes);
+/// - a key N4N0 wrote whose record was lost ([`lost_records`]) is treated as recorded;
+/// - a favourite whose key holds less than [`FAVOURITE_PRIORITY`] (or nothing) gets it, the value there kept as the one
+///   before; a key already at or above it, not N4N0's, is the person's own and is left (nothing recorded);
+/// - `forcedDriver` set (to any driver: it alone decides), or the favourite's driver switched off: nothing written for the
+///   favourite (a value written before stays recorded, so that clearing takes it back).
+pub fn reconcile_with(text: &str, wanted: Option<&str>, applied: Option<&Applied>, before: Option<&str>) -> Result<Reconciled, String> {
+    let root: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| "SteamVR's settings file is not JSON")?;
     let mut text_now = text.to_string();
     let mut changed = false;
-    let mut record = applied.cloned();
-    // The favourite that went (or changed): its key back, when it is still ours.
-    if let Some(a) = applied.filter(|a| Some(a.driver.as_str()) != wanted) {
-        let now = read_value(&text_now, &section(&a.driver), "loadPriority").ok_or("SteamVR's settings file cannot be read")?;
-        if now == Value::Int(a.wrote) {
+    let mut record = None;
+    for a in applied.cloned().into_iter().chain(lost_records(&root, before, applied)) {
+        if Some(a.driver.as_str()) == wanted {
+            record = Some(a);
+            continue;
+        }
+        // The favourite that went (or changed): its key back, when it is still N4N0's value.
+        if read_value(&text_now, &section(&a.driver), "loadPriority") == Some(Value::Int(a.wrote)) {
             let back = a.previous.map_or(Value::Absent, Value::Int);
             text_now = edit_text(&text_now, &section(&a.driver), "loadPriority", &back).map_err(|e| format!("{e:?}"))?;
             changed = true;
         }
-        record = None;
     }
     let mut hold = None;
     if let Some(driver) = wanted {
-        let root: serde_json::Value = serde_json::from_str(text_now.trim_start_matches('\u{feff}')).map_err(|_| "SteamVR's settings file is not JSON")?;
         let forced = root["steamvr"]["forcedDriver"].as_str().unwrap_or_default();
-        if !forced.is_empty() && !forced.eq_ignore_ascii_case(driver) {
-            hold = Some(Hold::Forced(forced.to_string()));
+        if !forced.is_empty() {
+            // Forced to the favourite's own driver: it is that headset already, nothing to add.
+            hold = (!forced.eq_ignore_ascii_case(driver)).then(|| Hold::Forced(forced.to_string()));
         } else if root[section(driver)]["enable"].as_bool() == Some(false) {
             hold = Some(Hold::DriverOff);
         } else {
@@ -549,30 +652,73 @@ pub fn reconcile(text: &str, wanted: Option<&str>, applied: Option<&Applied>) ->
                     changed = true;
                     record = Some(Applied { driver: driver.to_string(), previous, wrote: FAVOURITE_PRIORITY });
                 }
-                Some(_) | None => hold = Some(Hold::Unreadable),
+                Some(_) | None => {
+                    hold = Some(Hold::Unreadable);
+                    record = None;
+                }
             }
         }
     }
     Ok(Reconciled { text: changed.then_some(text_now), applied: record, hold })
 }
 
-/// [`reconcile`] on the file at `path`, written when it changes (durably, through a temporary file). The caller has made
-/// sure SteamVR is not running. Before a change, the file as it was is copied to `backup` (one copy, the latest).
-pub fn reconcile_file(path: &Path, backup: &Path, wanted: Option<&str>, applied: Option<&Applied>) -> Result<Reconciled, String> {
-    let text = match std::fs::read(path) {
+/// A file replaced whole: written beside it under a name of this writer's own, flushed, then moved over it (a reader sees
+/// the old file or the new one, never a mix; two writers never share a temporary file).
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = path.with_file_name(format!("{name}.n4n0-{}-{n}.tmp", std::process::id()));
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
+}
+
+/// [`reconcile_with`] on the file at `path`, before anything is written: its text now and the change to make.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub done: Reconciled,
+    /// The file's text as read (what the copy of before keeps).
+    pub was: String,
+}
+
+/// Reads `path` (and N4N0's copy of before, `backup`) and says what it must become. A missing file is an empty one.
+pub fn plan_file(path: &Path, backup: &Path, wanted: Option<&str>, applied: Option<&Applied>) -> Result<Plan, String> {
+    let was = match std::fs::read(path) {
         Ok(bytes) => String::from_utf8(bytes).map_err(|_| "SteamVR's settings file is not text")?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}\n".to_string(),
         Err(e) => return Err(e.to_string()),
     };
-    let done = reconcile(&text, wanted, applied)?;
-    if let Some(new_text) = &done.text {
-        if let Some(dir) = backup.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(backup, text.as_bytes()).map_err(|e| e.to_string())?;
-        orbiters_booster::journal::replace_durably(path, new_text.as_bytes(), false, None).map_err(|e| e.to_string())?;
+    let before = std::fs::read_to_string(backup).ok();
+    let done = reconcile_with(&was, wanted, applied, before.as_deref())?;
+    Ok(Plan { done, was })
+}
+
+/// Writes what [`plan_file`] decided: the file as it was copied to `backup` (one copy, the latest), then the file itself
+/// ([`write_whole`]). The caller has made sure SteamVR is not running and kept the record first.
+pub fn commit_file(path: &Path, backup: &Path, plan: &Plan) -> Result<(), String> {
+    let Some(new_text) = &plan.done.text else { return Ok(()) };
+    if let Some(dir) = backup.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    Ok(done)
+    write_whole(backup, plan.was.as_bytes()).map_err(|e| e.to_string())?;
+    write_whole(path, new_text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// [`plan_file`] then [`commit_file`].
+pub fn reconcile_file(path: &Path, backup: &Path, wanted: Option<&str>, applied: Option<&Applied>) -> Result<Reconciled, String> {
+    let plan = plan_file(path, backup, wanted, applied)?;
+    commit_file(path, backup, &plan)?;
+    Ok(plan.done)
 }
 
 // ---------------------------------------------------------------------------------------------------- SteamVR's startup
@@ -646,18 +792,19 @@ pub fn autolaunch_in(dir: &Path, key: &str) -> bool {
 /// made sure SteamVR is not running: it keeps these in memory and writes them itself.
 pub fn set_autolaunch_in(dir: &Path, key: &str, on: bool) -> Result<(), String> {
     let path = vrappconfig_file(dir, key);
-    let mut value = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).map_err(|_| format!("{} is not JSON", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({ "last_launch_time": "0" }),
+    let text = match std::fs::read(&path) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| format!("{} is not text", path.display()))?,
+        // As SteamVR writes one.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{\n   \"last_launch_time\" : \"0\"\n}\n".to_string(),
         Err(e) => return Err(e.to_string()),
     };
-    let object = value.as_object_mut().ok_or_else(|| format!("{} is not an object", path.display()))?;
-    if object.get("autolaunch").and_then(|v| v.as_bool()) == Some(on) && path.exists() {
+    let now = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).map_err(|_| format!("{} is not JSON", path.display()))?;
+    if now["autolaunch"].as_bool() == Some(on) && path.exists() {
         return Ok(());
     }
-    object.insert("autolaunch".into(), serde_json::Value::Bool(on));
-    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())? + "\n";
-    orbiters_booster::journal::replace_durably(&path, text.as_bytes(), false, None).map_err(|e| e.to_string())
+    // A text edit: every other byte stays as SteamVR wrote it.
+    let new_text = orbiters_booster::vrsettings::edit_top_text(&text, "autolaunch", &Value::Bool(on)).map_err(|e| format!("{}: {e:?}", path.display()))?;
+    write_whole(&path, new_text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Steam's small square icon of application `app` (`appcache/librarycache/<n>/<40 hex>.jpg`), when Steam keeps it.

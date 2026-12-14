@@ -53,9 +53,18 @@ static TRIED: Mutex<Option<(Option<String>, usize, Option<std::time::SystemTime>
 /// startup switches waiting. `always`: right before a VR start, the file is read again whatever was done before (a
 /// restored copy gets the key back: H7). Never blocks long: one small file read and written.
 pub fn settle(ctl: &Shared, always: bool) {
+    tell_if_not_the_favourite(ctl, &ctl.view().settings.vr_start);
+    if !may_write() {
+        return;
+    }
+    // One writer at a time: in this process (the keeper's turn and a Play), and across processes (a file lock), each
+    // reading the settings and SteamVR's file only once it holds the turn.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _turn = ONE.locked();
     let vr = ctl.view().settings.vr_start.clone();
-    tell_if_not_the_favourite(ctl, &vr);
-    if !(always || owed(&vr)) || !may_write() {
+    // Once per run of the app even when nothing seems owed: a record lost leaves a key only the copy of before tells.
+    let first = TRIED.locked().is_none();
+    if !(always || first || owed(&vr)) {
         return;
     }
     let Some(files) = files() else { return };
@@ -65,20 +74,37 @@ pub fn settle(ctl: &Shared, always: bool) {
         return;
     }
     *TRIED.locked() = Some(attempt);
+    let Some(_across) = lock_across() else {
+        log_warn!("VR play's headset: another Orbiters - N4N0 is changing SteamVR's settings; left for now"); // i18n: not shown (a log's line)
+        return;
+    };
     let mut applied = vr.applied.clone();
-    if vr.favourite.is_some() || vr.applied.is_some() {
-        match core::reconcile_file(&files.settings(), &backup_path(), vr.favourite.as_deref(), vr.applied.as_ref()) {
-            Ok(done) => {
-                if done.text.is_some() {
-                    log_info!("VR play's headset: SteamVR's settings now {what} (copy of before: {copy})", what = describe(done.applied.as_ref(), vr.favourite.as_deref()), copy = backup_path().display()); // i18n: not shown (a log's line)
-                }
-                if let Some(hold) = &done.hold {
-                    log_info!("VR play's headset: {hold:?} holds the favourite; nothing written"); // i18n: not shown (a log's line)
-                }
-                applied = done.applied;
+    match core::plan_file(&files.settings(), &backup_path(), vr.favourite.as_deref(), vr.applied.as_ref()) {
+        Ok(plan) => {
+            if let Some(hold) = &plan.done.hold {
+                log_info!("VR play's headset: {hold:?} holds the favourite; nothing written for it"); // i18n: not shown (a log's line)
             }
-            Err(e) => log_warn!("VR play's headset: SteamVR's settings were left as they are: {e}"), // i18n: not shown (a log's line)
+            // The record first: an app stopped between the two writes still knows what it wrote.
+            if plan.done.applied != vr.applied {
+                let next = plan.done.applied.clone();
+                ctl.update_settings(move |s| s.vr_start.applied = next);
+            }
+            match core::commit_file(&files.settings(), &backup_path(), &plan) {
+                Ok(()) => {
+                    if plan.done.text.is_some() {
+                        log_info!("VR play's headset: SteamVR's settings now {what} (copy of before: {copy})", what = describe(plan.done.applied.as_ref(), vr.favourite.as_deref()), copy = backup_path().display()); // i18n: not shown (a log's line)
+                    }
+                    applied = plan.done.applied;
+                }
+                Err(e) => {
+                    log_warn!("VR play's headset: SteamVR's settings were left as they are: {e}"); // i18n: not shown (a log's line)
+                    // The file did not change: nor does the record.
+                    let back = vr.applied.clone();
+                    ctl.update_settings(move |s| s.vr_start.applied = back);
+                }
+            }
         }
+        Err(e) => log_warn!("VR play's headset: SteamVR's settings were left as they are: {e}"), // i18n: not shown (a log's line)
     }
     let mut told: Vec<Switch> = Vec::new();
     for switch in &vr.steamvr_pending {
@@ -87,20 +113,33 @@ pub fn settle(ctl: &Shared, always: bool) {
             Err(e) => log_warn!("VR play's tools: SteamVR's start of {key} was not changed: {e}", key = switch.key), // i18n: not shown (a log's line)
         }
     }
-    if applied != vr.applied || !told.is_empty() {
-        ctl.update_settings(|s| {
-            s.vr_start.applied = applied;
-            // A switch chosen again meanwhile stays waiting.
-            s.vr_start.steamvr_pending.retain(|w| !told.contains(w));
-        });
+    let _ = applied;
+    if !told.is_empty() {
+        // A switch chosen again meanwhile stays waiting.
+        ctl.update_settings(|s| s.vr_start.steamvr_pending.retain(|w| !told.contains(w)));
     }
+}
+
+/// The lock across processes on SteamVR's files: an exclusive lock on a file of N4N0's own (beside its settings), held
+/// while the guard lives. `None`: another process holds it for longer than a moment.
+fn lock_across() -> Option<std::fs::File> {
+    let path = orbiters_core::paths::platform_settings_file().with_file_name("vr-start.lock");
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    for _ in 0..20 {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 fn describe(applied: Option<&core::Applied>, favourite: Option<&str>) -> String {
     match (applied, favourite) {
-        (Some(a), _) => format!("load driver {} first (loadPriority {} over {:?})", a.driver, a.wrote, a.previous),
-        (None, Some(f)) => format!("leave driver {f} as the person set it"),
-        (None, None) => "as before the favourite".into(),
+        (Some(a), _) => format!("load driver {} first (loadPriority {} over {:?})", a.driver, a.wrote, a.previous), // i18n: not shown (a log's line)
+        (None, Some(f)) => format!("leave driver {f} as the person set it"), // i18n: not shown (a log's line)
+        (None, None) => "as before the favourite".into(), // i18n: not shown (a log's line)
     }
 }
 
@@ -199,7 +238,7 @@ fn due_now(vr: &VrStartSettings, desktop: bool) -> Vec<(String, PathBuf, Vec<Str
             let apps = core::steamvr_apps(&appconfig, |p| std::fs::read_to_string(p).ok(), |_| false);
             for app in apps.into_iter().filter(|a| vr.desktop_too.iter().any(|k| k.eq_ignore_ascii_case(&a.key))) {
                 if let Some(binary) = app.binary {
-                    let args = app.arguments.split_whitespace().map(str::to_owned).collect();
+                    let args = core::split_args(&app.arguments);
                     out.push((app.name, binary, args, false));
                 }
             }
@@ -223,10 +262,12 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
         .name("vr-start-tools".into())
         .spawn(move || {
             let running = running_programs();
+            let paths: Vec<&Path> = due.iter().map(|d| d.1.as_path()).collect();
+            let chosen = core::to_start(&paths, &running);
             let mut failed = Vec::new();
-            for (name, path, args, close) in due {
-                if core::already_running(&path, &running) {
-                    log_info!("VR play's tools: {name} runs already"); // i18n: not shown (a log's line)
+            for (i, (name, path, args, close)) in due.into_iter().enumerate() {
+                if !chosen.contains(&i) {
+                    log_info!("VR play's tools: {name} runs already, or starts once for two tools"); // i18n: not shown (a log's line)
                     continue;
                 }
                 match start(&path, &args) {
@@ -320,7 +361,7 @@ fn shortcut_target(link: &Path) -> Option<(PathBuf, Vec<String>)> {
         let _ = shell.GetArguments(&mut args);
         let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]);
         let target = PathBuf::from(text(&target));
-        let args = text(&args).split_whitespace().map(str::to_owned).collect();
+        let args = core::split_args(&text(&args));
         (!target.as_os_str().is_empty()).then_some((target, args))
     }
 }

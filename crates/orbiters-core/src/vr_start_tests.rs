@@ -143,7 +143,7 @@ fn h9_a_forced_driver_or_a_driver_switched_off_holds_the_favourite() {
     let done = reconcile(&forced, Some("oculus"), None).unwrap();
     assert_eq!((done.text, done.hold), (None, Some(Hold::Forced("lighthouse".into()))));
     let same = reconcile(&forced, Some("lighthouse"), None).unwrap();
-    assert!(same.hold.is_none() && same.text.is_some(), "forced to the favourite's own driver: no conflict");
+    assert_eq!((same.text, same.hold), (None, None), "forced to the favourite's own driver: it is that headset already");
     let off = reconcile(SETTINGS, Some("SlimeVR"), None).unwrap();
     assert_eq!((off.text, off.hold), (None, Some(Hold::DriverOff)));
 }
@@ -164,7 +164,7 @@ fn h4_the_file_is_written_whole_with_a_copy_of_before_and_cleared_back() {
     assert!(again.text.is_none());
     reconcile_file(&path, &backup, None, set.applied.as_ref()).unwrap();
     assert_eq!(without_empty_blocks(&std::fs::read_to_string(&path).unwrap()), parsed(SETTINGS));
-    assert!(!dir.join("steamvr.vrsettings.orbiters-tmp").exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "the file and N4N0's folder, no temporary file left");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -346,4 +346,134 @@ fn t1_a_switch_chosen_again_replaces_the_one_waiting() {
     let pending = with_switch(&pending, "steam.overlay.1173510", false);
     let pending = with_switch(&pending, "BenAcleJames.VRCFT", false);
     assert_eq!(pending, vec![Switch { key: "steam.overlay.1173510".into(), on: false }, Switch { key: "BenAcleJames.VRCFT".into(), on: false }]);
+}
+
+// ------------------------------------------------------------------------------------- after the review (notes, R1-R8)
+
+/// A made-up folder of a test's own.
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("orbiters-vr-start-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn r1_writers_at_once_never_publish_a_mix_and_leave_no_temporary_file() {
+    let dir = folder("r1");
+    let path = dir.join("steamvr.vrsettings");
+    std::fs::write(&path, SETTINGS).unwrap();
+    let texts: Vec<String> = (0..8).map(|i| format!("{{\"driver_d{i}\":{{\"loadPriority\":900}}{}}}", " ".repeat(i * 37))).collect();
+    for _ in 0..20 {
+        std::thread::scope(|scope| {
+            for t in &texts {
+                let path = &path;
+                scope.spawn(move || {
+                    // A writer that loses the race to the rename may be refused by Windows (the file is open): never a mix.
+                    let _ = write_whole(path, t.as_bytes());
+                });
+            }
+        });
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert!(texts.contains(&now) || now == SETTINGS, "a whole file, one writer's: {now:?}");
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file left");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r2_a_favourite_changed_before_its_record_was_kept_is_still_undone() {
+    let dir = folder("r2");
+    let (path, backup) = (dir.join("steamvr.vrsettings"), dir.join("n4n0").join("before"));
+    std::fs::write(&path, SETTINGS).unwrap();
+    // The Quest written, its record never kept; then the Index chosen, then cleared.
+    reconcile_file(&path, &backup, Some("oculus"), None).unwrap();
+    let index = reconcile_file(&path, &backup, Some("lighthouse"), None).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!((priority(&text, "oculus"), priority(&text, "lighthouse")), (None, Some(FAVOURITE_PRIORITY)));
+    reconcile_file(&path, &backup, None, index.applied.as_ref()).unwrap();
+    assert_eq!(without_empty_blocks(&std::fs::read_to_string(&path).unwrap()), parsed(SETTINGS));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r3_a_record_lost_is_found_again_by_the_copy_of_before_and_without_it_the_key_is_the_persons() {
+    let dir = folder("r3");
+    let (path, backup) = (dir.join("steamvr.vrsettings"), dir.join("n4n0").join("before"));
+    std::fs::write(&path, SETTINGS).unwrap();
+    reconcile_file(&path, &backup, Some("oculus"), None).unwrap();
+    // The settings lost: the favourite still chosen gets its record back; cleared, the key goes.
+    let again = reconcile_file(&path, &backup, Some("oculus"), None).unwrap();
+    assert_eq!((again.text.is_none(), again.applied.as_ref().map(|a| a.driver.as_str())), (true, Some("oculus")));
+    reconcile_file(&path, &backup, None, None).unwrap();
+    assert_eq!(without_empty_blocks(&std::fs::read_to_string(&path).unwrap()), parsed(SETTINGS));
+    // Without N4N0's copy of before, a 900 is the person's own.
+    let theirs = reconcile(&reconcile(SETTINGS, Some("oculus"), None).unwrap().text.unwrap(), None, None).unwrap();
+    assert!(theirs.text.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r4_text_in_a_key_n4n0_wrote_never_blocks_and_a_lower_number_is_raised_again() {
+    let set = reconcile(SETTINGS, Some("oculus"), None).unwrap();
+    let written = set.text.unwrap();
+    let manual = written.replace(&format!("\"loadPriority\" : {FAVOURITE_PRIORITY}"), "\"loadPriority\" : \"manual\"");
+    assert_ne!(manual, written);
+    let cleared = reconcile(&manual, None, set.applied.as_ref()).unwrap();
+    assert_eq!((cleared.text, cleared.applied), (None, None), "theirs: left, the record goes");
+    let switched = reconcile(&manual, Some("lighthouse"), set.applied.as_ref()).unwrap();
+    assert_eq!(priority(switched.text.as_deref().unwrap(), "lighthouse"), Some(FAVOURITE_PRIORITY));
+    let kept = reconcile(&manual, Some("oculus"), set.applied.as_ref()).unwrap();
+    assert_eq!((kept.text, kept.applied, kept.hold), (None, None, Some(Hold::Unreadable)));
+    // A lower number while the favourite stays chosen: raised again, that number kept as the one before (D4).
+    let lower = written.replace(&format!("\"loadPriority\" : {FAVOURITE_PRIORITY}"), "\"loadPriority\" : 7");
+    let raised = reconcile(&lower, Some("oculus"), set.applied.as_ref()).unwrap();
+    assert_eq!(raised.applied.as_ref().and_then(|a| a.previous), Some(7));
+    let back = reconcile(raised.text.as_deref().unwrap(), None, raised.applied.as_ref()).unwrap();
+    assert_eq!(priority(back.text.as_deref().unwrap(), "oculus"), Some(7));
+}
+
+#[test]
+fn r5_a_forced_driver_writes_nothing_and_a_driver_switched_off_undoes_the_old_favourite_once() {
+    let forced = SETTINGS.replace("\"activateMultipleDrivers\" : true,", "\"activateMultipleDrivers\" : true,\n      \"forcedDriver\" : \"oculus\",");
+    let same = reconcile(&forced, Some("oculus"), None).unwrap();
+    assert_eq!((same.text, same.applied, same.hold), (None, None, None));
+    // The Quest was the favourite; the Index (switched off in SteamVR) is chosen: the Quest's key goes back, once.
+    let quest = reconcile(SETTINGS, Some("oculus"), None).unwrap();
+    let off = quest.text.unwrap().replace("\"driver_lighthouse\" : {", "\"driver_lighthouse\" : {\n      \"enable\" : false,");
+    let held = reconcile(&off, Some("lighthouse"), quest.applied.as_ref()).unwrap();
+    assert_eq!((held.hold.clone(), held.applied.clone()), (Some(Hold::DriverOff), None));
+    assert_eq!(priority(held.text.as_deref().unwrap(), "oculus"), None);
+    let next = reconcile(held.text.as_deref().unwrap(), Some("lighthouse"), held.applied.as_ref()).unwrap();
+    assert_eq!((next.text, next.hold), (None, Some(Hold::DriverOff)));
+}
+
+#[test]
+fn r6_a_switch_changes_only_autolaunch_byte_for_byte() {
+    let dir = folder("r6");
+    let file = dir.join("a.b.vrappconfig");
+    let text = "\u{feff}{\r\n\t\"x\":1,\"x\":2,\"autolaunch\":false,\"val\":2.4956451910651651\r\n}";
+    std::fs::write(&file, text).unwrap();
+    set_autolaunch_in(&dir, "a.b", true).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text.replace("false", "true"));
+    let without = "{\n   \"last_launch_time\" : \"1792511158\"\n}\n";
+    std::fs::write(&file, without).unwrap();
+    set_autolaunch_in(&dir, "a.b", true).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n   \"autolaunch\" : true,\n   \"last_launch_time\" : \"1792511158\"\n}\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r7_one_program_named_by_two_tools_starts_once() {
+    let (a, b) = (Path::new("C:\\Tools\\A.exe"), Path::new("C:\\Tools\\B.exe"));
+    assert_eq!(to_start(&[a, Path::new("c:/tools/a.exe"), b], &[]), vec![0, 2]);
+    assert_eq!(to_start(&[a, b], &[PathBuf::from("C:/Tools/B.exe")]), vec![0]);
+}
+
+#[test]
+fn r8_arguments_are_read_as_windows_programs_read_them() {
+    assert_eq!(split_args(r#"--config "D:\User Data\face.json""#), ["--config", r"D:\User Data\face.json"]);
+    assert_eq!(split_args(r#"  a  "b c"d "" e"#), ["a", "b cd", "", "e"]);
+    assert_eq!(split_args(r#"\"q\" C:\dir\ "end\\""#), [r#""q""#, r"C:\dir\", r"end\"]);
+    assert!(split_args("   ").is_empty());
 }

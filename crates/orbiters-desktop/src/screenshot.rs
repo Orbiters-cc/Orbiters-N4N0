@@ -72,11 +72,16 @@ mod b1213_window;
 mod b1214_db;
 mod b1214_fpv;
 mod b1214_events;
+mod b1215_groups;
+mod b1215_events;
 mod b1214_clean;
+mod b1215_auto;
 mod b1214_studio;
 mod b1214_updates;
+mod b1215_misc;
 mod mac_video;
 mod b1215_optim;
+mod b1215_issues;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -398,6 +403,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1213-translate") {
         return orbit::b1213_footprint_shots(&out);
+    }
+    // Batch 1215: the camera's Links button and its list, in a headset and on the desktop, in English, French and Japanese.
+    if only.as_deref() == Some("b1215-link") {
+        return orbit::b1215_link_shots(&out);
     }
     // Batch 1202: All tools, the fused Social screen, the quick menu's row, Settings' FPS booster (made-up people only).
     if only.as_deref() == Some("b1202-overlay") {
@@ -1117,7 +1126,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 let mut s = home.clone();
                 s.settings.development = true;
                 s.update.enabled = true;
-                s.update.state = crate::state::UpdateState::Ready { version: "0.3.2-dev.2".into(), notes: "Development build 0.3.2-dev.2".into(), older: false };
+                s.update.state = crate::state::UpdateState::Ready { version: "0.3.2-dev.2".into(), notes: "Development build 0.3.2-dev.2".into(), older: false, blocked: false };
                 s
             },
             frames: 90,
@@ -3374,10 +3383,20 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_studio::append(&mut scenarios);
     // Batch 1214, review UP-13: Settings' Updates row after an incomplete look, and after a complete one.
     b1214_updates::append(&mut scenarios);
+    // Batch 1215: the Automation tab, Auto-Accept requests, the tab's friend alerts, the boop choice.
+    b1215_auto::append(&mut scenarios);
     // Mac 2026-12-13: real videos listed, played, trimmed, cropped and saved on a Mac (and the Manual 3D pic card on its desktop).
     mac_video::append(&mut scenarios);
     // Batch 1215: the VR motion recorder's switch in Settings › In the headset, off and on.
     b1215_optim::append(&mut scenarios);
+    // Batch 1215: Explore groups, from Home's Groups title, on a large made-up graph.
+    b1215_groups::append(&mut scenarios);
+    // Batch 1215, issues cycle 2: Settings' Updates row when Windows blocked the update's setup, and as usual.
+    b1215_issues::append(&mut scenarios);
+    // Batch 1215: an event's live instances, Join now, Create event's rounded preview corner.
+    b1215_events::append(&mut scenarios);
+    // Batch 1215: Settings' database backup, Photos & captures' card size, the left pane in development mode.
+    b1215_misc::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3449,6 +3468,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             continue;
         }
         vrchat_kept::prepare(&mut sc);
+        b1215_misc::prepare(sc.name);
         let mut size = vec2(width, height);
         if sc.name == "title-free-space-narrow" {
             size.x = 760.0;
@@ -3561,6 +3581,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     orbiters_ui::install(&ctx);
     let ctl = Controller::new(sc.snapshot.settings.clone());
     vrchat_kept::member(&ctl, sc);
+    b1215_auto::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
     if sc.name.starts_with("launcher-b1201c3") {
@@ -3697,7 +3718,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        b1215_groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1214_events::stage(&mut app, sc.name, f);
+        b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.
@@ -3759,8 +3782,11 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if sc.name.starts_with("settings-uninstall") && f == 10 {
             app.open_settings("app.uninstall", t);
         }
-        if sc.name.starts_with("b1214-updates-") && f == 10 {
+        if (sc.name.starts_with("b1214-updates-") || sc.name.starts_with("b1215-update-")) && f == 10 {
             app.open_settings("app.updates", t);
+        }
+        if sc.name == "b1215-settings-db-backup" && f == 10 {
+            app.open_settings("storage.db-backup", t);
         }
         if sc.name.starts_with("settings-every-nightly") && f == 10 {
             app.open_settings("app.every_nightly", t);
@@ -3798,6 +3824,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         ui_window::stage_app(&ctx, sc.name, f);
         b1214_clean::stage_app(&ctx, sc.name, f);
+        b1215_auto::stage(&mut app, &ctx, sc.name, f);
         // A card growing into its window (a twelfth of a second in, or settled), the window landing back on its card,
         // the requests window growing out of its button.
         if sc.page == Page::Sessions {
@@ -3830,6 +3857,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             // The layouts and a multi-layer picture, on made-up pictures.
             gallery_layouts::stage(&ctx, gallery, sc.name, f);
+            b1215_misc::stage_gallery(gallery, sc.name, f);
             // The other devices' pictures (stream P), on made-up devices.
             device_pictures::stage(&ctx, gallery, sc.name, f);
             // REQUEST21 5: the capture element over made-up pictures.
@@ -5090,7 +5118,7 @@ fn with_friend_alerts(snap: &Snapshot) -> Snapshot {
         friend("usr_0a1b2c3d-0000-4000-8000-0000000000a3", "Juniper Vale", Status::Active, Presence::Website, Whereabouts::Website),
     ]
     .into();
-    let watch = |id: u64, account: &str, friend: &str, name: &str, when, every| Watch { id, account: account.into(), friend: friend.into(), name: name.into(), when, every, made_at: 0, armed: true, fired: 0, contains: None, on: true };
+    let watch = |id: u64, account: &str, friend: &str, name: &str, when, every| Watch { by: Default::default(), id, account: account.into(), friend: friend.into(), name: name.into(), when, every, made_at: 0, armed: true, fired: 0, contains: None, on: true };
     s.friend_watch.watches = vec![
         watch(1, me, "usr_0a1b2c3d-0000-4000-8000-0000000000a1", "Pebble", When::JoinMe, false),
         watch(2, me, "usr_0a1b2c3d-0000-4000-8000-0000000000a2", "Moss", When::Online, true),

@@ -378,3 +378,27 @@ fn every_period_and_common_presence_come_from_the_store_alone() {
     let unknown_person = reader.raw("usr_99999999-9999-4999-8999-999999999999", now).unwrap();
     assert!(unknown_person.friend_sessions.is_empty() && unknown_person.earliest_known.is_none());
 }
+
+/// Batch 1215: a version-5 store (b1215/optim-db's indexes, no `seen_worlds`) gets `seen_worlds` when it opens; a
+/// world looked at again stays one row; the visited worlds are those an instance of was entered, from every recorder,
+/// in lower case.
+#[test]
+fn a_world_looked_at_again_is_one_row_and_the_visited_worlds_come_from_the_stays() {
+    let (conn, path) = temp_store();
+    conn.execute_batch("DROP TABLE seen_worlds; PRAGMA user_version = 5;").unwrap();
+    drop(conn);
+    let conn = open(&path).unwrap();
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), VERSION);
+    let w = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
+    mark_seen(&conn, w, 100).unwrap();
+    mark_seen(&conn, &w.to_ascii_uppercase(), 300).unwrap();
+    mark_seen(&conn, w, 200).unwrap();
+    assert_eq!(count(&conn, "seen_worlds"), 1);
+    let (first, last, looks): (i64, i64, i64) = conn.query_row("SELECT first_at, last_at, looks FROM seen_worlds", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!((first, last, looks), (100, 300, 3));
+    assert_eq!(seen_worlds(&conn).unwrap(), [w.to_string()].into_iter().collect());
+    for (start, world, source) in [(10, "wrld_A", 0), (20, "wrld_A", 1), (30, "wrld_b", 2)] {
+        conn.execute("INSERT INTO stays (start_at, world, source, seconds) VALUES (?1, ?2, ?3, 60)", params![start, world, source]).unwrap();
+    }
+    assert_eq!(visited_worlds(&conn).unwrap(), ["wrld_a".to_string(), "wrld_b".to_string()].into_iter().collect());
+}

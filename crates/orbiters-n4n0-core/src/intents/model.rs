@@ -49,6 +49,9 @@ fn about(name: &str) -> &'static str {
         "watch_friend" => "watch_friend(friend, when?, status_contains?, every?): a friend alert, a notification when it comes true. when: join_me (blue), active (green), ask_me (orange), busy (red), online (in the game), offline, in_world (a world they can be joined in or asked about), public, with_me (the owner's instance). status_contains: words the friend's status text must contain (the owner's words, case-insensitive); with when, both must hold; alone, when may be left out. every: only if the owner said every time. Already true: it says so, keeps nothing.", // i18n: not shown
         "watches" => "watches: the friend alerts kept.", // i18n: not shown
         "stop_watching" => "stop_watching(friend?): removes the alerts about a friend, or all.", // i18n: not shown
+        "auto_accept" => "auto_accept(friends, minutes?, statuses?, more_than?, fewer_than?, present?, absent?): invites them when they ask, while all conditions hold. [yes]", // i18n: not shown
+        "automations" => "automations: those kept (numbered).", // i18n: not shown
+        "stop_automation" => "stop_automation(index): removes one.", // i18n: not shown
         "boop" => "boop(friend?): boops a friend by name; no friend: boops back whoever booped last. [yes]", // i18n: not shown
         "request_invite" => "request_invite(friend): asks a friend for an invite. [yes]", // i18n: not shown
         "friend_profile" => "friend_profile(friend): opens a friend's profile on Home.", // i18n: not shown
@@ -126,6 +129,9 @@ fn parameter(name: &str) -> Value {
         "every" => json!({ "type": "boolean" }),
         "ask" => json!({ "enum": super::HistoryAsk::ALL.iter().map(|h| h.key()).collect::<Vec<_>>() }),
         "days" => json!({ "type": "integer" }),
+        "minutes" | "more_than" | "fewer_than" => json!({ "type": "integer" }),
+        "statuses" => json!({ "type": "array", "items": { "enum": ["join_me", "online", "ask_me", "busy"] } }),
+        "present" | "absent" => json!({ "type": "array", "items": { "type": "string" } }),
         "subject" => json!({ "type": "string", "maxLength": 100 }),
         "status_contains" => json!({ "type": "string", "maxLength": crate::watches::CONTAINS_MOST, "description": "words the friend's status text must contain" }), // i18n: not shown
         "language" => json!({ "enum": TRANSLATE_TARGETS }),
@@ -155,6 +161,8 @@ pub fn parameters(name: &str) -> &'static [&'static str] {
         "world_label" => &["label", "on"],
         "boop" | "request_invite" | "friend_profile" | "call" | "find_friend" | "stop_watching" => &["friend"],
         "watch_friend" => &["friend", "when", "status_contains", "every"],
+        "auto_accept" => &["friends", "minutes", "statuses", "more_than", "fewer_than", "present", "absent"],
+        "stop_automation" => &["index"],
         "my_history" => &["ask", "days", "subject"],
         "set_status" => &["status"],
         "translate_into" => &["language"],

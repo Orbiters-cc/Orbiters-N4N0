@@ -2,6 +2,7 @@
 //! avatar and to talk to N4N0's assistant, without threads of its own (the desktop's controller runs it).
 
 pub mod assistant;
+pub mod automations;
 pub mod captures;
 pub mod context;
 pub mod controls;
@@ -17,6 +18,7 @@ pub mod menu;
 pub mod picture;
 pub mod policy;
 pub mod qr;
+pub mod links;
 pub mod states;
 pub mod suggestions;
 pub mod text;

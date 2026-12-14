@@ -76,6 +76,7 @@ mod pages;
 mod presence_heatmap_ui;
 mod play_intent_ui;
 mod qr;
+mod camera_links;
 mod reconstruct;
 mod roster;
 mod relaunch;

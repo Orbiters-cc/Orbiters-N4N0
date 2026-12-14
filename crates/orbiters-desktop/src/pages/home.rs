@@ -217,6 +217,14 @@ impl State {
         self.launcher.choose_from_n4n0(super::launcher::previous::Visit { world_id, instance, name, at: 0 }, new);
     }
 
+    /// Where's destination, chosen in an event's window (Select for launch, batch 1215): that instance of the event's group,
+    /// taken at Home's next frame as a friend's is (asked of VRChat whether it is still open), Home itself in view. Nothing
+    /// starts: Play is the person's.
+    pub fn choose_event_place(&mut self, world_id: String, instance: String, name: String, event: String, picture: Option<String>) {
+        self.back_home();
+        self.launcher.choose_from_event(super::launcher::previous::Visit { world_id, instance, name, at: 0 }, event, picture);
+    }
+
     /// What the hand player plays, said to N4N0 every frame of the window whatever page shows (on an avatar whose N4N0 has
     /// the hand player: its screen opens, the people around follow). The window keeps drawing about once a second while
     /// it plays, so a pause or a seek is said within that even with no page showing the player.

@@ -1499,6 +1499,21 @@ impl Client {
     pub fn signed_in(&self) -> bool {
         self.allowed.allowed() && self.user.is_some()
     }
+    /// Which of the client's own checks refuses `operation` now, before anything is asked of VRChat (in the order a read
+    /// meets them): the source's words for the log, never an id. `None` when none does.
+    pub fn refused_now(&self, operation: Operation) -> Option<&'static str> {
+        if !self.allowed.allowed() {
+            return Some("the session's grant ended or was taken back"); // i18n: not shown (the log)
+        }
+        if self.user.is_none() {
+            return Some("the client is signed out"); // i18n: not shown (the log)
+        }
+        if operation.gate != self.allowed.operations.load(Ordering::Acquire) {
+            return Some("the read was cancelled by a sign-in or sign-out"); // i18n: not shown (the log)
+        }
+        let blocked = self.limiter.locked().blocked.is_some_and(|until| until > Instant::now());
+        blocked.then_some("VRChat's rate limit is waited out") // i18n: not shown (the log)
+    }
     pub fn signed_in_user_id(&self) -> Option<&str> {
         self.signed_in().then(|| self.user.as_ref().map(|u| u.id.as_str())).flatten()
     }

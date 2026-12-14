@@ -50,6 +50,8 @@ pub const FRAMING_TINT: Color32 = Color32::from_rgb(0x5a, 0xb8, 0xb8);
 pub enum Orb {
     Picture(PhotoMode),
     Qr,
+    /// The camera's Links button (batch 1215): smaller, beside the QR code's, its icon alone (pointed, the caption names it).
+    Links,
     Translate,
     Video,
     Framing,
@@ -374,6 +376,7 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Option<Vec<Item>> {
         Zone::CameraPeople => one(Action::Picture(PhotoMode::People), Orb::Picture(PhotoMode::People)),
         Zone::CameraWorld => one(Action::Picture(PhotoMode::World), Orb::Picture(PhotoMode::World)),
         Zone::CameraQr => one(Action::CameraQr, Orb::Qr),
+        Zone::CameraLinks => one(Action::CameraLinks, Orb::Links),
         // Today's switch (the camera's own Translate), a clean hook for what the Translation tile does (b1206/translate-vr-held).
         Zone::CameraTranslate => one(Action::Set(super::Pick::Translate(super::TranslatePick::Camera(!facts.translate.camera))), Orb::Translate),
         Zone::CameraVideo => one(if facts.camera.video_state == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo }, Orb::Video),
@@ -419,7 +422,9 @@ pub fn needed(zone: Zone, facts: &Facts) -> Option<bool> {
         return None;
     }
     let camera = &facts.camera;
-    let covered = camera.tools_on == CameraToolsOn::Camera && (camera.web.is_some() || camera.framing_open || camera.share.as_ref().is_some_and(|s| s.chooser.is_some()));
+    // The links the camera read (batch 1215) take the same place.
+    let links = matches!(camera.links, super::CameraLinks::Found(_));
+    let covered = camera.tools_on == CameraToolsOn::Camera && (camera.web.is_some() || camera.framing_open || links || camera.share.as_ref().is_some_and(|s| s.chooser.is_some()));
     if covered {
         return Some(false);
     }
@@ -474,6 +479,11 @@ pub fn orb_circle(rect: Rect) -> (Pos2, f32) {
     (pos2(rect.center().x, rect.top() + d / 2.0), d / 2.0)
 }
 
+/// A round button's circle by what it is: the Links button has no name under it, its circle is its whole part.
+fn circle_of(rect: Rect, orb: Orb) -> (Pos2, f32) {
+    if orb == Orb::Links { (rect.center(), rect.width().min(rect.height()) / 2.0) } else { orb_circle(rect) }
+}
+
 /// Where a pressable item of the cluster is drawn: its middle and radius (a round button's circle, a chip's disc). The flight recorder's
 /// `parts` line and hit test both measure from it.
 pub fn target(item: &Item) -> Option<(Pos2, f32)> {
@@ -482,7 +492,7 @@ pub fn target(item: &Item) -> Option<(Pos2, f32)> {
 
 fn painted_target(item: &Item) -> Option<(Pos2, f32)> {
     match item.look {
-        Look::CameraOrb(_) => Some(orb_circle(item.rect)),
+        Look::CameraOrb(orb) => Some(circle_of(item.rect, orb)),
         Look::CameraChip(chip) => Some((item.rect.center(), if chip == Chip::Rec { item.rect.height() / 2.0 } else { detail().chip_r })),
         _ => None,
     }
@@ -562,7 +572,7 @@ fn reposition_face(shown: super::super::camera_reposition::Shown) -> RepositionF
 }
 
 fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pressed: bool) {
-    let (c, radius) = orb_circle(rect);
+    let (c, radius) = circle_of(rect, orb);
     let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Center);
     // What it is, what it says, and its state: lit while what it started runs, greyed where it cannot work, dimmed while another capture runs.
     let mut ring: Option<Color32> = None;
@@ -594,6 +604,14 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             }
             let label = if looking { tr_ctx("stop looking for a code", "Stop") } else { tr("QR code") };
             (QR_TINT, if warn { icons::WARNING } else { icons::QR_CODE }, label.into())
+        }
+        Orb::Links => {
+            let links = &facts.camera.links;
+            if links.busy() || matches!(links, super::CameraLinks::Found(_)) {
+                ring = Some(QR_TINT);
+            }
+            busy = links.busy();
+            (QR_TINT, icons::LINK_SIMPLE, String::new())
         }
         Orb::Translate => {
             // The page's On button's stages (batch 1205), as the tile said them.
@@ -707,6 +725,9 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
         widgets::icon(p, at, icons::LOCK_SIMPLE, 11.0, look::muted());
     }
     // Its name under it: the same gap under every button, the same size for every name; a disabled one's muted, whole (it says what it is).
+    if orb == Orb::Links {
+        return;
+    }
     name(p, c.x, c.y + radius + LABEL_GAP, &label, rect.width() - 2.0, if off { look::muted() } else if dim { theme::alpha(look::label(), 0.45) } else { look::label() });
 }
 

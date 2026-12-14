@@ -101,6 +101,10 @@ pub trait Backend: Send + Sync {
     /// "Record 1st person video": starts one if none records (batch 1214); its stop is [`Backend::stop_video`].
     fn view_video(&self, _from_vr: bool) {}
     fn camera_qr(&self, _active: bool) {}
+    /// The camera's Links button (`active`: read what the camera sees once; not: put the links shown away).
+    fn camera_links(&self, _active: bool) {}
+    /// One of the links the camera read, picked: opened as a QR code's link.
+    fn camera_link_open(&self, _url: String) {}
     fn switch_demo_avatar(&self) {}
     /// Wears `avatar` for the VRChat account `account` (a card of N4N0's answers, the person's press): VRChat's own select,
     /// as the demo avatar's switch makes it ([`controller::Controller::wear_avatar`]).
@@ -225,6 +229,7 @@ pub trait Backend: Send + Sync {
     fn public_avatars(&self, _command: controller::public_avatars::Command) {}
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
+    fn automations(&self, _command: controller::automations::Command) {}
     /// Group photo announcements & "Want to play with you" notifications (controller/social_notice.rs).
     fn social_notice(&self, _command: crate::parts::social_notice::SocialNoticeCommand) {}
     /// VRChat's caches measured, or cleaned while VRChat is closed (Home, All tools: controller/vrchat_cache.rs).
@@ -332,6 +337,8 @@ impl Backend for Remote {
         self.0.shown.epoch()
     }
     fn camera_qr(&self, active: bool) { self.0.send(&ToService::CameraQr { active }); }
+    fn camera_links(&self, active: bool) { self.0.send(&ToService::CameraLinks { active }); }
+    fn camera_link_open(&self, url: String) { self.0.send(&ToService::CameraLinkOpen { url }); }
     fn window_rest(&self, offer: Option<crate::state::RestOffer>) { self.0.send(&ToService::WindowRest { offer }); }
     fn window_rest_shown(&self, id: Option<u64>) { self.0.send(&ToService::WindowRestShown { id }); }
     fn keep_window_open(&self, id: u64) { self.0.send(&ToService::KeepWindowOpen { id }); }
@@ -607,6 +614,9 @@ impl Backend for Remote {
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.0.send(&ToService::FriendWatch { command });
     }
+    fn automations(&self, command: controller::automations::Command) {
+        self.0.send(&ToService::Automations { command });
+    }
     fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
         self.0.send(&ToService::SocialNotice { command });
     }
@@ -729,6 +739,10 @@ impl Backend for Local {
         }
     }
     fn camera_qr(&self, active: bool) { self.ctl.camera_qr(active); }
+    fn camera_links(&self, active: bool) { self.ctl.camera_links(active); }
+    fn camera_link_open(&self, url: String) {
+        self.ctl.camera_link_open(&url);
+    }
     fn window_rest(&self, offer: Option<crate::state::RestOffer>) { self.ctl.window_rest(offer); }
     fn window_rest_shown(&self, id: Option<u64>) { self.ctl.window_rest_shown(id); }
     fn keep_window_open(&self, id: u64) { self.ctl.keep_window_open(id); }
@@ -984,6 +998,9 @@ impl Backend for Local {
     }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.ctl.friend_watch_command(command);
+    }
+    fn automations(&self, command: controller::automations::Command) {
+        self.ctl.automations_command(command);
     }
     fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
         self.ctl.social_notice_command(command);

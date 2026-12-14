@@ -541,6 +541,58 @@ pub fn ring(painter: &Painter, center: Pos2, radius: f32, width: f32, color: Col
     painter.circle_stroke(center, radius, egui::Stroke::new(width, color));
 }
 
+/// `mesh` cut to the convex polygon `shape` (any winding): each triangle clipped to it, colours carried along its edges.
+/// What is painted inside a rounded panel (a light in its corner) stays inside its rounded corners, where a clip rectangle
+/// would let it show square past them (batch 1215: the event form's live preview).
+pub fn clip_mesh_to_convex(mesh: &Mesh, shape: &[Pos2]) -> Mesh {
+    let mut out = Mesh::default();
+    let n = shape.len();
+    if n < 3 {
+        return out;
+    }
+    let area: f32 = (0..n).map(|i| shape[i].x * shape[(i + 1) % n].y - shape[(i + 1) % n].x * shape[i].y).sum();
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let lerp = |a: Color32, b: Color32, t: f32| {
+        let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+        Color32::from_rgba_premultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
+    };
+    for tri in mesh.indices.chunks_exact(3) {
+        let mut poly: Vec<(Pos2, Color32)> = tri.iter().map(|&i| (mesh.vertices[i as usize].pos, mesh.vertices[i as usize].color)).collect();
+        for e in 0..n {
+            if poly.len() < 3 {
+                break;
+            }
+            let (a, b) = (shape[e], shape[(e + 1) % n]);
+            let side = |p: Pos2| sign * ((b - a).x * (p - a).y - (b - a).y * (p - a).x);
+            let mut next = Vec::with_capacity(poly.len() + 2);
+            for k in 0..poly.len() {
+                let (p, pc) = poly[k];
+                let (q, qc) = poly[(k + 1) % poly.len()];
+                let (dp, dq) = (side(p), side(q));
+                if dp >= 0.0 {
+                    next.push((p, pc));
+                }
+                if (dp >= 0.0) != (dq >= 0.0) {
+                    let t = dp / (dp - dq);
+                    next.push((p + (q - p) * t, lerp(pc, qc, t)));
+                }
+            }
+            poly = next;
+        }
+        if poly.len() < 3 {
+            continue;
+        }
+        let base = out.vertices.len() as u32;
+        for (p, c) in &poly {
+            out.colored_vertex(*p, *c);
+        }
+        for k in 1..poly.len() as u32 - 1 {
+            out.add_triangle(base, base + k, base + k + 1);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,5 +735,41 @@ mod tests {
             tess.tessellate_shape(Shape::closed_line(pts, egui::Stroke::new(1.0, Color32::WHITE)), &mut mesh);
             assert!(mesh.vertices.iter().all(|v| rect.expand(2.0).contains(v.pos)));
         }
+    }
+
+    /// Batch 1215: nothing of a mesh clipped to a rounded rectangle lies in its cut corners; inside, it is whole.
+    #[test]
+    fn a_mesh_clipped_to_a_rounded_rectangle_stays_out_of_its_corners() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
+        let shape = rounded_rect_points(rect, 24.0);
+        // A fan lit at the top right corner, as the preview's light.
+        let mut mesh = Mesh::default();
+        mesh.colored_vertex(rect.right_top(), Color32::WHITE);
+        for k in 0..=48 {
+            let a = TAU * k as f32 / 48.0;
+            mesh.colored_vertex(rect.right_top() + vec2(a.cos(), a.sin()) * 200.0, Color32::TRANSPARENT);
+        }
+        for k in 0..48u32 {
+            mesh.add_triangle(0, 1 + k, 2 + k);
+        }
+        let cut = clip_mesh_to_convex(&mesh, &shape);
+        assert!(!cut.vertices.is_empty());
+        let corner = pos2(rect.right() - 24.0, rect.top() + 24.0);
+        for v in &cut.vertices {
+            assert!(rect.expand(0.01).contains(v.pos), "{:?}", v.pos);
+            // In the corner's square, only on or inside its arc.
+            if v.pos.x > corner.x && v.pos.y < corner.y {
+                assert!((v.pos - corner).length() <= 24.0 + 0.01, "{:?} is past the rounded corner", v.pos);
+            }
+        }
+        // The light still fills the panel near the corner, at a point well inside it.
+        let probe = pos2(rect.right() - 40.0, rect.top() + 40.0);
+        let covered = cut.indices.chunks_exact(3).any(|t| {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| cut.vertices[i as usize].pos);
+            let s = |p: Pos2, q: Pos2| (q - p).x * (probe - p).y - (q - p).y * (probe - p).x;
+            let (d1, d2, d3) = (s(a, b), s(b, c), s(c, a));
+            !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+        });
+        assert!(covered, "inside, still lit");
     }
 }

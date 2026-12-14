@@ -61,6 +61,10 @@ struct OscValues {
     camera_received: Option<bool>,
     camera_closed_at: Option<u64>,
     camera_choice_epoch: u64,
+    #[cfg(target_os = "macos")]
+    camera_close_choice: Option<u64>,
+    #[cfg(target_os = "macos")]
+    video_after_close: Option<CameraState>,
     camera_read_since: u64,
     camera_command: Option<(i32,u64)>,
     /// The camera modes the app wrote on this connection, with when it last wrote each: a Mode received within
@@ -180,8 +184,9 @@ pub struct Controller {
     camera_before: Mutex<Option<CameraState>>,
     /// Single shared owner set for VRChat's Stream Camera (`/usercamera/Mode = 2`, `/usercamera/Streaming = true`):
     /// 0: 3D picture / capture (`STREAM_OWNER_CAPTURE`), 1: QR code (`STREAM_OWNER_QR`),
-    /// 2: Camera Translate (`camera_translate::STREAM_OWNER`), 3: Quick video (`video_rec::STREAM_OWNER`).
-    camera_stream_owners: Mutex<[bool; 4]>,
+    /// 2: Camera Translate (`camera_translate::STREAM_OWNER`), 3: Quick video (`video_rec::STREAM_OWNER`), 4: the camera's Links
+    /// button's one read (`STREAM_OWNER_LINKS`).
+    camera_stream_owners: Mutex<[bool; 5]>,
     video_rec: Mutex<video_rec::ActiveVideo>,
     /// The camera's Translate tile's session (batch 1206).
     camera_translate: Mutex<camera_translate::CameraTranslate>,
@@ -306,6 +311,8 @@ pub struct Controller {
     friend_watch: Mutex<friend_watch::Runtime>,
     /// Shared social notifications (group photo announcements, want-to-play alerts, auto-invite session).
     social_notice: Mutex<social_notice::Runtime>,
+    /// The Automation tab's rules (controller/automations.rs): the account's store, the requests dealt with.
+    automations: Mutex<automations::Runtime>,
     /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
     self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
@@ -364,6 +371,9 @@ pub struct Controller {
     test_before_worker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
     test_qr_events: Mutex<Option<orbiters_n4n0::QrEvents>>,
+    /// What the camera's Links button reads in tests (its thread takes it instead of a picture of the camera).
+    #[cfg(test)]
+    test_links_read: Mutex<Option<Result<crate::camera_links::Read, String>>>,
     /// Since when the running capture is being stopped (a worker that never says it finished is restarted).
     stopping_since: Mutex<Option<Instant>>,
     /// The thread that does what OSC messages ask for, in their order ([`Controller::osc_action`]).
@@ -424,6 +434,7 @@ struct CameraState {
 pub(super) const STREAM_OWNER_CAPTURE: usize = 0;
 pub(super) const STREAM_OWNER_QR: usize = 1;
 pub(super) const STREAM_OWNER_VIDEO: usize = 3;
+pub(super) const STREAM_OWNER_LINKS: usize = 4;
 
 /// Outcome of acquiring VRChat's Stream Camera through the shared owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -725,6 +736,7 @@ mod worker_retry;
 mod cleanup;
 mod dolly;
 pub mod friend_watch;
+pub mod automations;
 pub mod social_notice;
 pub mod social;
 pub mod social_messages;
@@ -842,7 +854,7 @@ impl Controller {
             headset_off_since: Mutex::new(None),
             reconstruct_queue: Mutex::new(VecDeque::new()),
             camera_before: Mutex::new(None),
-            camera_stream_owners: Mutex::new([false; 4]),
+            camera_stream_owners: Mutex::new([false; 5]),
             video_rec: Mutex::new(video_rec::ActiveVideo::default()),
             camera_translate: Mutex::new(Default::default()),
             camera_translate_turn: Mutex::new(()),
@@ -918,6 +930,7 @@ impl Controller {
             avatar_cache: Mutex::new(avatar_cache::AvatarCache::here()),
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
             social_notice: Mutex::new(social_notice::Runtime::default()),
+            automations: Mutex::new(automations::Runtime::default()),
             self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
@@ -953,6 +966,8 @@ impl Controller {
             test_before_worker: Mutex::new(None),
             #[cfg(test)]
             test_qr_events: Mutex::new(None),
+            #[cfg(test)]
+            test_links_read: Mutex::new(None),
             stopping_since: Mutex::new(None),
             osc_actions: orbiters_n4n0::Actions::default(),
             record_toggle: AtomicU8::new(TOGGLE_NONE),
@@ -1034,6 +1049,7 @@ impl Controller {
         self.start_language();
         self.start_vrchat_login();
         self.start_vrchat_kept();
+        self.start_groups_explore();
         self.start_launcher();
         self.start_n4n0();
         self.start_perf();
@@ -1186,6 +1202,8 @@ impl Controller {
         // Friend alerts (batch 1130 K): looked at when the friends list or the owner's place changed, from what was published.
         if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world)) {
             self.friend_watch_observe(&s);
+            // The Automation tab's rules (batch 1215): invite requests that came, the account's place.
+            self.automations_observe(&s);
         }
         // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired,
         // and local VRChat runs (owner presence identity).
@@ -2058,7 +2076,7 @@ impl Controller {
         self.acquire_stream_locked(owners, STREAM_OWNER_VIDEO, &values)
     }
 
-    fn acquire_stream_locked(self: &Shared, mut owners: std::sync::MutexGuard<'_, [bool; 4]>, owner: usize, vrchat: &[(String, OscValue)]) -> CameraStreamLease {
+    fn acquire_stream_locked(self: &Shared, mut owners: std::sync::MutexGuard<'_, [bool; 5]>, owner: usize, vrchat: &[(String, OscValue)]) -> CameraStreamLease {
         // Several VRChats: only the target's camera may stream (they all name their sender VRCSender1).
         let shared_name = owner != STREAM_OWNER_VIDEO && self.view().camera_open_said != Some(false) && self.quiet_other_streams();
         let mut evidence = self.osc_values.locked();
@@ -2253,12 +2271,21 @@ impl Controller {
         if owners.iter().any(|on| *on) { return; }
         self.unquiet_other_streams();
         let Some(before) = self.camera_before.locked().take() else { return };
-        if before.video && !self.same_stream_camera(&before, &self.osc_values.locked()) { return; }
+        if before.video {
+            let evidence = self.osc_values.locked();
+            if !self.same_stream_camera(&before, &evidence) {
+                #[cfg(target_os = "macos")]
+                self.defer_video_camera(before, evidence);
+                return;
+            }
+        }
         let current = if before.video { self.camera_values() } else { Vec::new() };
         let query_mode = current.iter().find(|(p, _)| p == CAMERA_MODE).map(|(_, v)| v);
         let put_back = || {
             let mut evidence = self.osc_values.locked();
             if !self.same_stream_camera(&before, &evidence) || self.received_camera_closed(&evidence) {
+                #[cfg(target_os = "macos")]
+                self.defer_video_camera(before, evidence);
                 return;
             }
             // Video only restores while the same camera is still in Stream. Accept a fresh
@@ -2307,6 +2334,10 @@ impl Controller {
         self.update(|s| {
             s.orbit.set(status);
         });
+        #[cfg(target_os = "macos")]
+        if self.view().orbit.camera_panel_seen_ns.is_some() {
+            self.finish_video_camera_return(&mut self.osc_values.locked());
+        }
         self.want_camera_marks(marks);
     }
 
@@ -2773,6 +2804,10 @@ impl Controller {
         let mut interrupted = None;
         for (address, values) in messages {
             if address == CAMERA_MODE && matches!(values.first(), Some(OscValue::Int(m)) if *m != STREAM_MODE) {
+                #[cfg(target_os = "macos")]
+                if matches!(values.first(), Some(OscValue::Int(0))) {
+                    osc.camera_close_choice = Some(osc.camera_choice_epoch);
+                }
                 osc.camera_choice_epoch = osc.camera_choice_epoch.wrapping_add(1);
                 if matches!(values.first(), Some(OscValue::Int(0))) { osc.camera_read_since = at_ns; }
                 let snap = self.view();
@@ -2788,6 +2823,10 @@ impl Controller {
                 osc.pending.extend(samples);
             }
             osc.latest.record(address, values, at_ns);
+        }
+        #[cfg(target_os = "macos")]
+        if camera == Some(true) {
+            self.finish_video_camera_return(&mut osc);
         }
         if osc.forwarding && osc.last_flush.is_none_or(|t| t.elapsed() >= Duration::from_millis(50)) {
             self.flush_osc(&mut osc);
@@ -2805,12 +2844,15 @@ impl Controller {
                     s.orbit.camera_panel_seen_ns = None;
                     s.camera_tools.qr_generation += 1;
                     s.camera_tools.qr = camera_tools::Qr::Off;
+                    s.camera_tools.links_generation += 1;
+                    s.camera_tools.links = camera_tools::Links::Off;
                 }
                 changed
             });
             if !open {
                 self.camera_scan.locked().take();
                 self.release_camera_stream(STREAM_OWNER_QR);
+                self.release_camera_stream(STREAM_OWNER_LINKS);
                 // Not on the OSC receiving thread: putting the camera back may wait for a press's question to VRChat (half a second).
                 if !self.osc_action(|c| c.camera_translate_ends(false)) {
                     self.camera_translate_ends(false);
@@ -3363,8 +3405,9 @@ impl Controller {
         self.camera_route_changed();
         self.camera_scan.locked().take();
         self.release_camera_stream(STREAM_OWNER_QR);
+        self.release_camera_stream(STREAM_OWNER_LINKS);
         self.invalidate_kit(None);
-        self.update(|s| { s.camera_tools.qr_generation+=1; s.camera_tools.qr=camera_tools::Qr::Off; s.camera_open_said = None; s.orbit.camera_panel_seen_ns = None; });
+        self.update(|s| { s.camera_tools.qr_generation+=1; s.camera_tools.qr=camera_tools::Qr::Off; s.camera_tools.links_generation+=1; s.camera_tools.links=camera_tools::Links::Off; s.camera_open_said = None; s.orbit.camera_panel_seen_ns = None; });
         { let mut osc=self.osc_values.locked(); osc.camera_received=None; osc.camera_closed_at=None; osc.camera_command=None; osc.camera_commanded.clear(); }
         let parameter = RECORD_PARAMETER.to_string();
         let ctl = self.clone();
@@ -5160,6 +5203,49 @@ mod tests {
         assert!(!ctl.acquire_camera_stream(1,&[(CAMERA_MODE.into(),OscValue::Int(1))]));
         assert!(!ctl.camera_stream_owners.lock().unwrap()[1]);
         assert!(received(&socket,Duration::from_millis(100)).is_empty());
+        ctl.shutdown();
+    }
+
+    /// Batch 1215: the camera's Links button reads once on a press (the camera's stream held for that read only), lists the links read and
+    /// opens nothing; a pick opens through the QR code's own way (`Qr::Found`, a new scan's number, the same check); a link that was not
+    /// read never opens; a read with no link is said; the camera closing puts the list away.
+    #[test]
+    fn the_links_button_reads_once_and_a_pick_opens_as_a_qr_code_s_link() {
+        let (ctl, _socket) = review_controller();
+        let wait = |ctl: &Shared, done: &dyn Fn(&camera_tools::Links) -> bool| {
+            let began = std::time::Instant::now();
+            while !done(&ctl.view().camera_tools.links) && began.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            ctl.view().camera_tools.links.clone()
+        };
+        *ctl.test_links_read.lock().unwrap() = Some(Ok(crate::camera_links::Read { lines: vec!["Join us: discord.gg/".into(), "orbiters".into(), "Open 12.30 - v1.2".into(), "orbiters.cc".into()] }));
+        let qr_before = ctl.view().camera_tools.qr_generation;
+        ctl.camera_links(true);
+        let links = wait(&ctl, &|l| matches!(l, camera_tools::Links::Found(_)));
+        let camera_tools::Links::Found(found) = links else { panic!("no links: {links:?}") };
+        assert_eq!(found.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(), ["https://discord.gg/orbiters", "https://orbiters.cc"]);
+        assert!(!ctl.camera_stream_owners.lock().unwrap()[STREAM_OWNER_LINKS], "the stream is held for the read only");
+        assert_eq!(ctl.view().camera_tools.qr, camera_tools::Qr::Off, "nothing opens before a pick");
+        assert!(!ctl.camera_link_open("https://evil.example/"), "a link that was not read never opens");
+        assert!(ctl.camera_link_open("https://orbiters.cc"));
+        let view = ctl.view();
+        assert_eq!(view.camera_tools.qr, camera_tools::Qr::Found { url: "https://orbiters.cc".into() }, "opened as a code's link");
+        assert!(view.camera_tools.qr_generation > qr_before, "as a new scan's, so the overlay opens it");
+        assert_eq!(view.camera_tools.links, camera_tools::Links::Off);
+        assert!(!ctl.camera_link_open("https://orbiters.cc"), "once");
+        // No link in what was read: said.
+        *ctl.test_links_read.lock().unwrap() = Some(Ok(crate::camera_links::Read { lines: vec!["Welcome to the club".into()] }));
+        ctl.camera_links(true);
+        assert_eq!(wait(&ctl, &|l| !matches!(l, camera_tools::Links::Reading)), camera_tools::Links::NoLink { lines: 1 });
+        // Read again, then VRChat's camera closes: the list goes with it.
+        *ctl.test_links_read.lock().unwrap() = Some(Ok(crate::camera_links::Read { lines: vec!["discord.gg/abc".into()] }));
+        ctl.camera_links(true);
+        assert!(matches!(wait(&ctl, &|l| matches!(l, camera_tools::Links::Found(_))), camera_tools::Links::Found(_)));
+        ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(0)])], clock::now_ns());
+        assert_eq!(ctl.view().camera_tools.links, camera_tools::Links::Off);
+        ctl.camera_links(true);
+        assert_eq!(ctl.view().camera_tools.links, camera_tools::Links::NoStream, "no camera: said, nothing read");
         ctl.shutdown();
     }
 

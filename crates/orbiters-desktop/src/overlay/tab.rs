@@ -311,6 +311,8 @@ impl Tab {
             Go::ExplorerPoints => "settings:account.explorer-points".to_string(),
             Go::Projects => "page:Projects".to_string(),
             Go::FreeSpace => "page:Sessions".to_string(),
+            // Only the window's Events offer it: the tab shows Home.
+            Go::Place { .. } => return,
         };
         ctl.show_page(&page);
         self.toasts.push(ctx, toast::Kind::Info, tr(OPENED_ON_DESKTOP));

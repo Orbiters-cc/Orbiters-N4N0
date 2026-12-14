@@ -231,6 +231,11 @@ pub(super) fn follow(state: &mut State, cx: &Cx, clock: f64) {
         }
         state.places.reveal = true;
     }
+    // An instance of a group's event chosen in its window (batch 1215): as a friend's chosen with Select.
+    if let Some((visit, origin)) = state.places.from_event.take() {
+        pick(state, cx, &visit, origin);
+        state.places.reveal = true;
+    }
     // Who left comes first: an answer that came with the news of it starts nothing there (verify3-r21 M3).
     friend_left(state, clock);
     for outcome in state.places.desk.take(Instant::now()) {
@@ -259,6 +264,8 @@ pub(super) fn follow(state: &mut State, cx: &Cx, clock: f64) {
 fn joins(state: &State, visit: &Visit, origin: &Origin, me: &str) -> bool {
     match origin {
         Origin::Friend { .. } => joinable_without_asking(&visit.instance, me, &|id| state.has_friend(id)),
+        // Judged in the event's window by the group's rules (membership, a friend inside), which a location alone cannot tell.
+        Origin::Event { .. } => orbiters_core::launcher_feed::instance_group_id(&visit.instance).is_some() || rejoinable(&visit.instance, me),
         _ => rejoinable(&visit.instance, me),
     }
 }

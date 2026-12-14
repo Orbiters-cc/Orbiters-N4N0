@@ -27,6 +27,7 @@ pub mod share_sheet;
 pub mod share_here;
 pub mod camera_cluster;
 pub mod framing_picker;
+pub mod links_picker;
 pub mod history_sheet;
 pub mod states_sheet;
 pub mod avatar_gun_sheet;
@@ -445,6 +446,13 @@ pub enum Action {
     StopRecording,
     /// The camera's QR code: looks for one through VRChat's camera, or stops looking.
     CameraQr,
+    /// The camera's Links button (batch 1215): reads the text the camera sees once and lists the links in it; pressed again while they
+    /// show (or while it reads), they go.
+    CameraLinks,
+    /// One of the links read, by its place in the list: opened as a QR code's link.
+    CameraLinkOpen(usize),
+    /// The links' list put away.
+    CameraLinksClose,
     /// Quick normal video recording (.mp4) from VRChat's camera (or desktop window): starts or stops.
     CameraVideo,
     /// Opens or closes the framing guide picker beside/above VRChat's camera.
@@ -1350,6 +1358,8 @@ pub struct CameraNow {
     pub demo: Option<DemoSwitch>,
     /// Its own QR code scan.
     pub qr: CameraQr,
+    /// Its Links button's read (batch 1215).
+    pub links: CameraLinks,
     /// The page a code opened, over the camera.
     pub web: Option<WebPage>,
     /// The tiles are on the camera's right: what they say lines up on that side.
@@ -1427,6 +1437,37 @@ pub enum CameraQr {
     NotALink,
 }
 
+/// What the camera's Links button is doing (batch 1215).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum CameraLinks {
+    #[default]
+    Off,
+    /// The text reader downloading (the first time): how much of it is here, 0 to 1.
+    Downloading(f32),
+    Reading,
+    /// The links read, to pick one.
+    Found(Vec<orbiters_n4n0_core::links::ReadLink>),
+    /// Read, no link: how many lines of text were.
+    NoLink(u32),
+    /// VRChat's camera sends no picture to read: how to make it.
+    NoPicture(String),
+    /// Why it could not read.
+    Failed(String),
+}
+
+impl CameraLinks {
+    /// It reads now (or gets its reader).
+    pub fn busy(&self) -> bool {
+        matches!(self, CameraLinks::Reading | CameraLinks::Downloading(_))
+    }
+}
+
+/// The Links chip on the QR code's tile on a screen (batch 1215): round, in its top right corner, as the 3D tiles' length chip is on theirs.
+pub fn link_chip(tile: Rect) -> Rect {
+    let d = (tile.height() * 0.46).min(tile.width() * 0.34);
+    Rect::from_center_size(pos2(tile.right() - 5.0 - d / 2.0, tile.top() + 5.0 + d / 2.0), vec2(d, d))
+}
+
 /// A page opened from a code, as its bar and its view show it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebPage {
@@ -1489,6 +1530,14 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraVideo => camera.can_record(),
         Zone::CameraFraming => camera.video_state == crate::state::VideoRecState::Idle,
         Zone::CameraFramingPicker => camera.video_state == crate::state::VideoRecState::Idle && camera.framing_open && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
+        // The links read, until one is picked or they are put away; never with a code's page, the friends' chooser or the framing picker
+        // (they take the same place), nor on a screen over the share buttons.
+        Zone::CameraLinkList => {
+            matches!(camera.links, CameraLinks::Found(_)) && camera.web.is_none() && !camera.framing_open && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some())
+                && !(facts.desktop && camera.share.is_some())
+        }
+        // A headset's alone: on a screen it is the QR code tile's chip.
+        Zone::CameraLinks => !facts.desktop,
         Zone::CameraGuide => camera.framing.is_active(),
         _ => true,
     }
@@ -1813,6 +1862,11 @@ pub enum Look {
     FramingChoice(orbiters_core::video::FramingGuide),
     FramingCropToggle,
     CameraQr,
+    /// The Links chip on the QR code's tile, on a screen (batch 1215).
+    CameraLinks,
+    /// The links' card and one of its rows.
+    LinksCard,
+    LinkRow(usize),
     /// The Translate tile by VRChat's camera (batch 1130 M round 10).
     CameraTranslate,
     /// The two tiles beside the locked 3D pictures while the avatar has no capture kit (batch 1209).
@@ -1927,7 +1981,9 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraFramingPicker => framing_picker::picker_items(w, h, facts),
         Zone::CameraGuide => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraGuide }],
         // It looks for a code around the camera itself, and stops: no page of its own (Enzo, F17).
-        Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }],
+        // Batch 1215: the Links chip on it, pressed apart from it (on top: [`hit`] finds the last first).
+        Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }, Item { action: Action::CameraLinks, rect: link_chip(whole), look: Look::CameraLinks }],
+        Zone::CameraLinkList => links_picker::picker_items(w, h, facts),
         Zone::CameraTranslate => vec![Item { action: Action::Set(Pick::Translate(TranslatePick::Camera(!facts.translate.camera))), rect: whole, look: Look::CameraTranslate }],
         // One small button, not a bar. (The demo avatar's button that was here is a tile beside the 3D pictures since batch 1209.)
         Zone::CameraAct if line_up_shown(facts) => line_up_items(w, h, facts),
@@ -1937,7 +1993,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraScan => vec![Item { action: Action::Idle, rect: whole, look: Look::Scan }],
         Zone::CameraTimer => vec![Item { action: Action::PictureTimer, rect: whole, look: Look::CameraTimer }],
         // A headset's alone (batch 1206, `camera_cluster::items`).
-        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => Vec::new(),
+        Zone::CameraLength | Zone::CameraLinks | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => Vec::new(),
         Zone::CameraCount => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraCount }],
         // All of it is what a laser drags (`vr.rs`): the press is not a button's.
         Zone::CameraLineUp => vec![Item { action: Action::Idle, rect: whole, look: Look::LineUp }],
@@ -4183,6 +4239,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         // On the desktop nothing covers the camera: a code's page opens in the browser (L-desk-camera).
         Action::CameraQr if facts.desktop => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens in your browser.").into()),
         Action::CameraQr => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens right above the camera.").into()),
+        Action::CameraLinks if facts.camera.links.busy() || matches!(facts.camera.links, CameraLinks::Found(_)) => (tr("Put the links away").into(), tr("The camera goes back to being only a camera.").into()),
+        Action::CameraLinks => (tr("Read a link").into(), tr("Point VRChat's camera at a written link, then press: the links it reads are listed to open one.").into()),
+        Action::CameraLinkOpen(i) => match links_picker::links(facts).get(i) {
+            Some(link) if facts.desktop => (link.shown().to_string(), tr!("Opens {address} in your browser.", address = link.url.as_str())),
+            Some(link) => (link.shown().to_string(), tr!("Opens {address} above the camera.", address = link.url.as_str())),
+            None => return None,
+        },
+        Action::CameraLinksClose => (tr("Close").into(), tr("Puts the links away.").into()),
         Action::DemoAvatar if facts.camera.demo.is_none() => (tr(WEAR_THE_DEMO_AVATAR).into(), tr(DEMO_NOT_NOW).into()),
         Action::DemoAvatar => (tr(WEAR_THE_DEMO_AVATAR).into(), tr("A public avatar with the capture kit, to take 3D pictures now. Change back in VRChat's menu.").into()),
         Action::CameraLineUp if facts.camera.line_up == LineUp::On => (tr("Done").into(), tr("Orbiters keeps this place for this avatar, wherever the camera opens next.").into()),
@@ -5965,6 +6029,9 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::FramingChoice(guide) => framing_picker::draw_choice(p, rect, guide, facts.camera.framing == guide, hovered, pressed),
         Look::FramingCropToggle => framing_picker::draw_crop_toggle(p, rect, facts.camera.crop_to_guide, facts.camera.framing.is_active(), hovered, pressed),
         Look::CameraOrb(_) | Look::CameraArc(_) | Look::CameraChip(_) => camera_cluster::draw(p, item, facts, hovered, pressed),
+        Look::CameraLinks => draw_link_chip(p, rect, &facts.camera.links, hovered, pressed),
+        Look::LinksCard => links_picker::draw_card(p, rect),
+        Look::LinkRow(i) => links_picker::draw_row(p, rect, links_picker::links(facts).get(i), hovered, pressed),
         Look::CameraQr => {
             let looking = facts.camera.qr != CameraQr::Off;
             let tint = if matches!(facts.camera.qr, CameraQr::NoPicture(_)) { theme::WARN } else { theme::INDIGO };
@@ -7057,6 +7124,19 @@ pub fn length_chip(tile: Rect) -> Rect {
     Rect::from_min_max(pos2(tile.left() + tile.width() * 0.52, tile.top()), pos2(tile.right(), tile.top() + tile.height() * 0.62))
 }
 
+/// The Links chip on the QR code's tile (batch 1215): a round button of the tile's own colours with a link, lit while it reads or its links
+/// show, turning while it reads.
+fn draw_link_chip(p: &Painter, rect: Rect, links: &CameraLinks, hovered: bool, pressed: bool) {
+    let tint = camera_cluster::QR_TINT;
+    let on = links.busy() || matches!(links, CameraLinks::Found(_));
+    let (c, radius) = (rect.center(), rect.width().min(rect.height()) / 2.0);
+    let fill = theme::mix(look::tile(), tint, if pressed { 0.5 } else if hovered { 0.42 } else if on { 0.38 } else { 0.22 });
+    p.circle_filled(c, radius, fill);
+    p.circle_stroke(c, radius - 0.5, Stroke::new(if hovered || on { 1.5 } else { 1.0 }, theme::alpha(tint, if hovered || on { 0.95 } else { 0.6 })));
+    let icon = if links.busy() { icons::CIRCLE_NOTCH } else { icons::LINK_SIMPLE };
+    widgets::icon(p, c, icon, radius * 1.05, Color32::WHITE);
+}
+
 /// What a recording's Stop says beside its square: its clock, or what it is doing.
 fn stop_words(facts: &Facts) -> String {
     if facts.rec_stopping {
@@ -7170,6 +7250,21 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         CameraQr::Unclear => return Some((tr("A QR code is in view").into(), tr("Hold the camera still and a little closer, facing the code.").into())),
         CameraQr::NotALink => return Some((tr("This code holds no web page").into(), tr("Only codes with a web link open here. Still looking…").into())),
         CameraQr::Off => {}
+    }
+    // The Links button's read (batch 1215).
+    match &camera.links {
+        CameraLinks::Downloading(share) => return Some((tr!("Getting the text reader… {percent} %", percent = (share * 100.0).round() as u32), tr("Only the first time. The camera is read once it is here.").into())),
+        CameraLinks::Reading => return Some((tr("Reading the text in view…").into(), tr("Hold the camera still for a moment.").into())),
+        CameraLinks::Found(found) => {
+            let title = if found.len() == 1 { tr("A link in view").to_string() } else { tr!("{count} links in view", count = found.len()) };
+            let how = if facts.desktop { tr("Pick it to open it in your browser.") } else { tr("Pick it to open it above the camera.") };
+            return Some((title, how.into()));
+        }
+        CameraLinks::NoLink(0) => return Some((tr("No text in view").into(), tr("Point the camera at a link on a sign or a poster, then press again.").into())),
+        CameraLinks::NoLink(_) => return Some((tr("No link in view").into(), tr("The text the camera sees holds no web address.").into())),
+        CameraLinks::NoPicture(how) => return Some((tr("VRChat's camera sends no picture to read").into(), how.clone())),
+        CameraLinks::Failed(why) => return Some((tr("The text could not be read").into(), why.clone())),
+        CameraLinks::Off => {}
     }
     // Translating what the camera shows: what it does, in the status's words.
     if facts.translate.camera {

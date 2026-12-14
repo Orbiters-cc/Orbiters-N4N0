@@ -383,10 +383,13 @@ pub fn platform_name(p: &str) -> String {
 pub enum RowAct {
     Toggle(Kind),
     Url(String),
+    /// The "Join now" filter switched (batch 1215).
+    JoinNow,
 }
 
-/// The sources as chips (lit while on, each with its count or why it shows nothing), then the credit VRC Search asks for.
-pub fn filter_row(ui: &mut Ui, sources: &Sources, counts: &HashMap<Kind, usize>, off: &[Kind], width: f32) -> Option<RowAct> {
+/// The "Join now" filter (`join`: on, and its label), the sources as chips (lit while on, each with its count or why it
+/// shows nothing), then the credit VRC Search asks for.
+pub fn filter_row(ui: &mut Ui, sources: &Sources, counts: &HashMap<Kind, usize>, off: &[Kind], join: (bool, &str), width: f32) -> Option<RowAct> {
     let mut act = None;
     let labels: Vec<(Kind, String, Option<String>)> = Kind::ALL
         .into_iter()
@@ -412,13 +415,23 @@ pub fn filter_row(ui: &mut Ui, sources: &Sources, counts: &HashMap<Kind, usize>,
     let signed_out = Kind::ALL.iter().any(|k| !off.contains(k) && sources.said(*k) == Said::SignedOut);
     let note = tr("Sign in to VRChat on Home to see its events here.");
     let note_w = widgets::text_size(ui, &Txt::new(note, 12.0)).x + 4.0;
-    let mut widths: Vec<f32> = labels.iter().map(|(k, l, _)| Chip::new(l).icon(kind_icon(*k)).selected(true).width(ui).min(320.0)).collect();
+    let join_w = Chip::new(join.1).icon(icons::SIGN_IN).selected(true).width(ui).min(320.0);
+    let mut widths: Vec<f32> = std::iter::once(join_w).chain(labels.iter().map(|(k, l, _)| Chip::new(l).icon(kind_icon(*k)).selected(true).width(ui).min(320.0))).collect();
     widths.push(credit_w);
     if signed_out {
         widths.push(note_w);
     }
     let (at, h) = widgets::flow(&widths, width, widgets::CHIP_H, 8.0);
     let (row, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    // Only the events under way with an instance the person can enter now (batch 1215).
+    let r = Rect::from_min_size(row.min + at[0], vec2(widths[0], widgets::CHIP_H));
+    let resp = Chip::new(join.1).icon(icons::SIGN_IN).selected(join.0).id_salt("events-join-now").show_at(ui, r);
+    let join_pressed = resp.pressed;
+    resp.response.on_hover_text(tr("Only the events under way whose group has an instance you can join right now"));
+    if join_pressed {
+        act = Some(RowAct::JoinNow);
+    }
+    let (at, widths) = (&at[1..], &widths[1..]);
     for (i, (k, label, why)) in labels.iter().enumerate() {
         let r = Rect::from_min_size(row.min + at[i], vec2(widths[i], widgets::CHIP_H));
         let on = !off.contains(k);

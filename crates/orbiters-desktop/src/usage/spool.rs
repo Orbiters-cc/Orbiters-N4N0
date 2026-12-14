@@ -425,10 +425,19 @@ impl Spool {
         let status = match answer {
             Ok(response) => response.status().as_u16(),
             Err(e) => {
-                log_warn!("usage statistics: Orbiters not reached ({e}), {} and {} performance windows kept", batch.len(), perf.len(), e = e);
+                // Offline, a timeout, Orbiters restarting: kept and sent later, as designed (production 12-12..12-14, 13
+                // reports); a warning once that lasted, or for anything else.
+                if USAGE_SEND.warns_ureq(&e) {
+                    log_warn!("usage statistics: Orbiters not reached ({e}), {} and {} performance windows kept", batch.len(), perf.len(), e = e);
+                } else {
+                    log_info!("usage statistics: Orbiters not reached ({e}), {} and {} performance windows kept", batch.len(), perf.len(), e = e);
+                }
                 return Sent::Kept;
             }
         };
+        if status < 500 {
+            USAGE_SEND.answered();
+        }
         let done = match status {
             200..=299 => Sent::Taken(batch.len() + perf.len()),
             408 | 429 => Sent::Kept,
@@ -496,6 +505,9 @@ impl Spool {
 }
 
 /// The service's spool, for the performance self-check's thread (`controller::perf`): set once the service runs.
+/// The uploads' failures ([`crate::controller::streak::Quiet::warns`]).
+static USAGE_SEND: crate::controller::streak::Quiet = crate::controller::streak::Quiet::new("usage statistics"); // i18n: not shown (the log)
+
 static CURRENT: std::sync::OnceLock<std::sync::Arc<Spool>> = std::sync::OnceLock::new();
 
 pub fn set_current(spool: std::sync::Arc<Spool>) {

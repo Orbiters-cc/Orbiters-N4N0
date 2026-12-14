@@ -1695,6 +1695,7 @@ pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String
     let mut group_announcements: Vec<_> = v2.iter().filter_map(launcher_feed::group_announcement).collect();
     group_announcements.sort_by_key(|a| std::cmp::Reverse(a.received_at));
     group_announcements.truncate(32);
+    let boop_emojis = emojis::offered(me.as_ref().map(|m| m.id.as_str()));
     let mut state = LauncherState {
         source: Source::SignedIn { user_id: me.as_ref().map(|m| m.id.clone()).unwrap_or_default(), name: me.as_ref().map(|m| m.name.clone()).unwrap_or_default() },
         possible: Possible { live_status: true, invites: true, request_invite: true, boop: true, play: true },
@@ -1703,7 +1704,7 @@ pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String
         invites,
         boops,
         group_announcements,
-        boop_emojis: launcher_feed::boop_emojis(),
+        boop_emojis,
         ..LauncherState::default()
     };
     for f in &mut state.friends {
@@ -3406,6 +3407,10 @@ impl Controller {
                 self.launcher_list_pictures(kind, account);
                 None
             }
+            Action::AccountEmojis => {
+                self.launcher_account_emojis(account);
+                None
+            }
             Action::ReadMine => {
                 if let Ok(session) = self.launcher_sender(account) {
                     self.launcher_read_mine(&session);
@@ -4851,6 +4856,8 @@ fn apply_pictures(pictures: &HashMap<String, Option<String>>, d: &Decorations, l
 
 #[path = "launcher_mine.rs"]
 mod mine;
+#[path = "launcher_emojis.rs"]
+mod emojis;
 
 #[cfg(test)]
 #[path = "launcher_tests.rs"]

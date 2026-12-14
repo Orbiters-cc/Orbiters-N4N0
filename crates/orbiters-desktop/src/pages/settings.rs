@@ -39,6 +39,8 @@ pub struct State {
     texts: Texts,
     log_open: bool,
     picker: Option<(Folder, Job<Option<PathBuf>>)>,
+    /// The database backup card (batch 1215).
+    db_backup: super::db_backup_card::State,
     mic: MicTest,
     /// The microphone N4N0 listens to, tested.
     ears_mic: MicTest,
@@ -935,6 +937,7 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 apply |= place(&mut m, c, 4, mark("Performance"), |ui| performance_card(ui, cx, 4, draft, &mut state.mic));
             }
             apply |= place(&mut m, c, 5, mark("Storage"), |ui| storage_card(ui, cx, 5, &ctx, draft, state, asked));
+            apply |= place(&mut m, c, 6, mark("Database backup"), |ui| super::db_backup_card::card(ui, cx, 6, &mut state.db_backup, draft));
         }
         Group::Vrchat => {
             if here.steam_vr {
@@ -1660,6 +1663,11 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
         },
         UpdateState::Checking => tr("Looking for a newer version…").into(),
         UpdateState::Downloading { version, fraction } => tr!("Downloading version {version}: {percent} %", version = version, percent = format!("{:.0}", fraction * 100.0)),
+        // Windows refused to run its setup (production 12-13, os 4551): what that means and what can be done.
+        UpdateState::Ready { version, blocked: true, .. } => tr!(
+            "Windows blocked the setup of version {version}: Smart App Control, or a policy of this computer, lets only programs it recognizes run. Orbiters - N4N0 stays on this version. Restart to update tries again; a setup downloaded from orbiters.cc can be blocked the same way. Whoever manages this computer can allow it.",
+            version = version
+        ),
         UpdateState::Ready { version, .. } if u.restart_when_idle => {
             tr!("Version {version} is ready. Orbiters - N4N0 restarts to install it once {work} ends.", version = version, work = tr(busy.unwrap_or(mark("the running work"))))
         }

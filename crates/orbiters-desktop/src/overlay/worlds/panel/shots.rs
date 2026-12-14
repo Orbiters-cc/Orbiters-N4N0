@@ -566,6 +566,25 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
         super::super::shots::write_png(&out.join(format!("bar-{name}.png")), BAR_PX[0], BAR_PX[1], &rgba)?;
         bars.insert(name, rgba);
     }
+    // Batch 1215: what the person's own history knows of each world. VRChat Home entered and looked at, Autumn fragrance
+    // looked at only, Silent Dawn entered only: the filter's "Not visited yet" on (pointed at), the results without the
+    // worlds entered, and the details pane's labels (both, then Seen alone).
+    let mut known = entries.clone();
+    for e in known.iter_mut() {
+        (e.entered, e.seen) = match e.id {
+            10 | 17 => (true, true),
+            12 => (false, true),
+            14 => (true, false),
+            _ => (false, false),
+        };
+    }
+    let unvisited = Panel { page: Page::Filter, unvisited: true, hover: Some(Target::Unvisited), ..base.clone() };
+    paint("b1215-filter-unvisited", &known, &unvisited, &idle, &feedback, 5.0)?;
+    paint("b1215-browse-unvisited", &known, &Panel { unvisited: true, ..base.clone() }, &idle, &feedback, 5.0)?;
+    paint("b1215-detail-visited-seen", &known, &detail, &shown, &feedback, 5.0)?;
+    paint("b1215-detail-seen", &known, &Panel { page: Page::Detail, selected: Some(12), ..base.clone() }, &Status { current: Some(12), ..shown.clone() }, &feedback, 5.0)?;
+    // In a headset, over the capture seen through the hole.
+    paint("b1215-carousel-visited-seen", &known, &Panel { selected: Some(10), ..vr_detail.clone() }, &Status { current: Some(10), ..middle.clone() }, &feedback, 5.0)?;
     // The panel with the bar under it, as in the play space (the bar 12 mm under the menu): the capture's page open,
     // and the results (its page closed).
     let gap = 20u32;

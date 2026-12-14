@@ -789,6 +789,9 @@ fn a_kept_part_is_a_level_or_two_off_a_new_one_at_most_and_not_at_all_with_its_i
         person.panels.recents.lister = Some(none);
         person.panels.fonts_anew = anew;
         person.panels.clock = Some(1.0);
+        // One instant for every turn of both: what waits on time in a turn waits the same for the kept part and the new one.
+        let instant = Instant::now();
+        person.panels.turn_at = Some(instant);
         let snap = person.snap.clone();
         // Around the Quick Menu: sheets, and everything beside it pointed at, so that the head and the caption say what each does.
         let quick_menu = Some(Around::QuickMenu);
@@ -817,6 +820,7 @@ fn a_kept_part_is_a_level_or_two_off_a_new_one_at_most_and_not_at_all_with_its_i
         hears_a_song(&mut fresh);
         fresh.recents.lister = Some(none);
         fresh.clock = Some(1.0);
+        fresh.turn_at = Some(instant);
         let wheel = Some(Around::Wheel);
         for panels in [&mut person.panels, &mut fresh] {
             for _ in 0..100 {
@@ -828,12 +832,14 @@ fn a_kept_part_is_a_level_or_two_off_a_new_one_at_most_and_not_at_all_with_its_i
             }
             press_on(panels, &snap, wheel, Action::Pictures);
             let began = Instant::now();
-            while panels.recents.rx.is_some() || began.elapsed() < Duration::from_millis(50) {
+            while panels.recents.rx.is_some() {
                 assert!(began.elapsed() < Duration::from_secs(10), "the list never came");
                 std::thread::sleep(Duration::from_millis(2));
                 turn_of(panels, &snap, wheel, 0);
             }
-            for _ in 0..6 {
+            // As many turns after the list came for both (batch 1214: "50 ms" of the clock gave the kept part and the new one
+            // different numbers of turns under load, and their rows' springs stood apart by 8 and 18 of 255).
+            for _ in 0..30 {
                 turn_of(panels, &snap, wheel, 0);
             }
         }

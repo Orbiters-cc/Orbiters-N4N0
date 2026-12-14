@@ -583,6 +583,8 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
     paint("b1215-browse-unvisited", &known, &Panel { unvisited: true, ..base.clone() }, &idle, &feedback, 5.0)?;
     paint("b1215-detail-visited-seen", &known, &detail, &shown, &feedback, 5.0)?;
     paint("b1215-detail-seen", &known, &Panel { page: Page::Detail, selected: Some(12), ..base.clone() }, &Status { current: Some(12), ..shown.clone() }, &feedback, 5.0)?;
+    // In a headset, over the capture seen through the hole.
+    paint("b1215-carousel-visited-seen", &known, &first, &Status { current: Some(10), ..middle.clone() }, &feedback, 5.0)?;
     // The panel with the bar under it, as in the play space (the bar 12 mm under the menu): the capture's page open,
     // and the results (its page closed).
     let gap = 20u32;

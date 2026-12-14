@@ -2298,6 +2298,12 @@ impl N4n0 {
                 if let locomotion::CarryAction::Apply(plan) = rt.pose_carry.on_avatar_parameters(Some(&id), &pose_names, &pose_values, now) {
                     pose_plan = Some(plan);
                 }
+                // Loaded, add-on or not: one with none is said so once it settled.
+                if !parameters.is_empty() {
+                    if let locomotion::CarryAction::Apply(plan) = rt.pose_carry.confirm_avatar(&id, now) {
+                        pose_plan = Some(plan);
+                    }
+                }
             }
             let target_gogo = rt.pose_carry.current_system().is_some_and(|s| s.family == "gogoloco");
             for (p, v) in &carry {

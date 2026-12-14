@@ -731,3 +731,26 @@ fn carry_reports_follow_the_carry_s_own_ending() {
     let reports: Vec<CarryReport> = m.drain_traces().iter().filter_map(CarryReport::from_trace).collect();
     assert_eq!(reports, vec![CarryReport::NoAddon]);
 }
+
+/// With no OSCQuery answer at all, an avatar whose VRChat OSC config lists no add-on is still said to have none when
+/// the wait runs out (not "did not answer"); one with no parameters known at all did not answer.
+#[test]
+fn the_wait_running_out_says_no_add_on_when_the_avatar_s_parameters_are_known() {
+    let t0 = Instant::now();
+    for (cfg, expected) in [
+        (Some(vrchat_config(&[("VRCEmote", "Int"), ("Hoodie", "Bool")])), CarryReport::NoAddon),
+        (None, CarryReport::NoAnswer),
+    ] {
+        let mut m = PoseCarryMachine::shipped();
+        let _ = m.on_local_osc_config("avtr_a", &gogo_183_config(), t0);
+        let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), t0);
+        m.on_avatar_switch("avtr_b", true, t0 + Duration::from_secs(1));
+        if let Some(cfg) = &cfg {
+            let _ = m.on_local_osc_config("avtr_b", cfg, t0 + Duration::from_secs(1));
+        }
+        m.drain_traces();
+        let _ = m.tick(t0 + Duration::from_secs(1) + PARAM_WAIT_TIMEOUT);
+        let reports: Vec<CarryReport> = m.drain_traces().iter().filter_map(CarryReport::from_trace).collect();
+        assert_eq!(reports, vec![expected]);
+    }
+}

@@ -2677,6 +2677,19 @@ impl PoseCarryMachine {
         self.try_dispatch(now)
     }
 
+    /// OSCQuery showed `avatar_id` worn with its parameters (whichever they are, a locomotion add-on's or not): the
+    /// avatar is loaded, so an avatar with no add-on N4N0 knows is said so once it settled, not when the wait runs out.
+    pub fn confirm_avatar(&mut self, avatar_id: &str, now: Instant) -> CarryAction {
+        if self.current_avatar.as_deref() != Some(avatar_id) {
+            return CarryAction::None;
+        }
+        self.oscquery_confirmed = true;
+        if self.first_param_at.is_none() {
+            self.first_param_at = Some(now);
+        }
+        self.try_dispatch(now)
+    }
+
     /// Called whenever VRChat sends an incoming `/avatar/parameters/<name>` OSC message.
     /// Continuously updates the live value table and learns parameter names/types even before detection completes!
     pub fn on_incoming_parameter(&mut self, name: &str, value: &OscValue, now: Instant) -> CarryAction {
@@ -2728,13 +2741,22 @@ impl PoseCarryMachine {
 
         if now.saturating_duration_since(pending.started_at) >= PARAM_WAIT_TIMEOUT {
             self.phase = CarryPhase::Idle;
+            if !self.schema.is_empty() && self.pick_target_system(&pending.pose).is_none() {
+                // Its parameters are known (VRChat's OSC config of it) and no add-on is among them: that is the reason.
+                let mut tr = TraceEvent::new(TraceKind::UnsupportedTarget);
+                tr.elapsed_ms = Some(now.saturating_duration_since(pending.started_at).as_millis() as u64);
+                tr.reason = Some("no_addon_at_timeout".into());
+                self.traces.push(tr);
+                return CarryAction::UnsupportedTarget;
+            }
             let mut tr = TraceEvent::new(TraceKind::Timeout);
             tr.elapsed_ms = Some(now.saturating_duration_since(pending.started_at).as_millis() as u64);
             self.traces.push(tr);
             return CarryAction::Done;
         }
 
-        if self.schema.is_empty() {
+        // Nothing known of it yet; once OSCQuery confirmed it loaded, an empty locomotion schema means no add-on.
+        if self.schema.is_empty() && !self.oscquery_confirmed {
             return CarryAction::None;
         }
 

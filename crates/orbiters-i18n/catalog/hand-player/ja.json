@@ -54,5 +54,12 @@
   "video YouTube watch together sync nearby": "動画 YouTube 一緒に見る 同期 近く",
   "Stop watching": "視聴をやめる",
   "Your avatar's N4N0 has no hand player yet: press to update it from Unity projects.": "アバターのN4N0にはハンドプレイヤーがありません。押すとUnityプロジェクトで更新できます。",
-  "Hand player: update N4N0 on your avatar": "ハンドプレイヤー：アバターのN4N0を更新してください"
+  "Hand player: update N4N0 on your avatar": "ハンドプレイヤー：アバターのN4N0を更新してください",
+  "No picture from the world": "ワールドの映像なし",
+  "Find a video on YouTube": "YouTubeで動画を探す",
+  "This world's video can't show on your screen": "このワールドの動画は画面に表示できません",
+  "No video from this world to show": "表示できるワールドの動画がありません",
+  "Its video player doesn't share its picture with avatars. Play the video from N4N0's YouTube page instead: it plays here for you and for everyone near you with N4N0.": "このワールドの動画プレイヤーは映像をアバターと共有しません。代わりにN4N0のYouTubeページから再生してください。あなたと、近くにいるN4N0のユーザー全員に表示されます。",
+  "Nothing is playing in this world's video player, or the world has none. Find a video on N4N0's YouTube page to play it here.": "このワールドの動画プレイヤーでは何も再生されていないか、プレイヤーがありません。N4N0のYouTubeページで動画を探すと、ここで再生できます。",
+  "Point at the screen: YouTube is on its controls.": "画面を指すと、操作ボタンにYouTubeがあります。"
 }

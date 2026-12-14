@@ -88,9 +88,10 @@ pub fn draw_row(p: &Painter, rect: Rect, link: Option<&ReadLink>, hovered: bool,
     let left = icon_x + 14.0;
     let room = rect.right() - 30.0 - left;
     let read_font = look::font(13.0, weight::SEMIBOLD);
-    let opens = (link.url != link.read).then(|| link.url.as_str());
-    // What was read, broken anywhere (an address has no spaces), two lines at most.
-    let lines = broken(p, link.shown(), &read_font, room, if opens.is_some() { 1 } else { 2 });
+    // The address under it only when it is more than the read text with "https://" before it (the caption names it in full anyway).
+    let opens = (!same_address(&link.read, &link.url)).then(|| link.url.as_str());
+    // What was read, whole: broken anywhere (an address has no spaces), two lines at most.
+    let lines = broken(p, link.shown(), &read_font, room, 2);
     let small = look::font(10.5, weight::REGULAR);
     let line_h = 16.0;
     let block = lines.len() as f32 * line_h + if opens.is_some() { 14.0 } else { 0.0 };
@@ -102,6 +103,14 @@ pub fn draw_row(p: &Painter, rect: Rect, link: Option<&ReadLink>, hovered: bool,
     if let Some(opens) = opens {
         p.text(pos2(left, y - 1.0), Align2::LEFT_CENTER, fit(p, opens, &small, room), small, theme::alpha(look::label(), 0.6));
     }
+}
+
+/// Whether `url` is what was `read`, give or take the "https://" added and a last "/".
+fn same_address(read: &str, url: &str) -> bool {
+    let bare = |s: &str| s.trim_end_matches('/').to_string();
+    let url = bare(url);
+    let read = bare(read);
+    url == read || url.strip_prefix("https://") == Some(read.as_str())
 }
 
 /// `text` in lines of at most `room` wide, broken between any two letters, `most` lines: the last ends with "…" when it does not fit.
@@ -123,4 +132,16 @@ fn broken(p: &Painter, text: &str, font: &egui::FontId, room: f32, most: usize) 
         rest = &rest[end..];
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    /// Batch 1215: a row shows the address under the read text only when it says more than "https://" before it.
+    #[test]
+    fn the_address_shows_under_the_read_text_only_when_it_differs_beyond_the_scheme() {
+        assert!(super::same_address("discord.gg/abc", "https://discord.gg/abc"));
+        assert!(super::same_address("https://orbiters.cc/", "https://orbiters.cc"));
+        assert!(!super::same_address("Discord.gg/abc", "https://discord.gg/abc"), "a changed letter is shown");
+        assert!(!super::same_address("http://example.com", "https://example.com"));
+    }
 }

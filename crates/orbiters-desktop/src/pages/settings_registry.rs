@@ -531,6 +531,9 @@ pub static ENTRIES: &[Entry] = &[
     e("storage.limit", Capture, mark("Storage"), mark("Storage limit"), mark("Recording stops when the library reaches it (0 = no limit)."), mark("disk space GB quota library")).controls(&["limit"]),
     e("storage.vrchat-pictures", Capture, mark("Storage"), mark("Friends' and groups' pictures"), mark("VRChat's pictures, kept on this computer so that they show at once. Past this, the ones seen longest ago go; signing out of VRChat removes them all."), mark("VRChat cache disk space MB")).controls(&["vrchat-pictures"]),
     e("storage.folder", Capture, mark("Storage"), mark("Captures folder"), "", mark("folder path directory location drive")).controls(&[mark("Change")]),
+    e("database.backup", Capture, mark("Database backup"), mark("Back up now"), mark("A copy of N4N0's database as it is now: your friends' activity, your visits, the people you met, what you imported."), mark("database backup copy save history sqlite export")).controls(&[mark("Back up now")]),
+    e("database.folder", Capture, mark("Database backup"), mark("Backups folder"), mark("Where database backups go: Documents › Orbiters › Database backups unless you choose another."), mark("database backup folder path directory location")).controls(&[mark("Change"), mark("Open folder")]),
+    e("database.restore", Capture, mark("Database backup"), mark("Restore a backup"), mark("By hand, with N4N0 closed: copy a backup's files into its history folder."), mark("database restore backup history recover")).controls(&[mark("Open the history folder")]),
     e("storage.raw-folder", Capture, mark("Storage"), mark("Raw captures folder"), mark("Where Mixer's capture simulator writes."), mark("folder path directory Mixer")).controls(&[mark("Change")]),
     // VRChat & performance.
     e("vrchat.booster", Vrchat, mark("FPS booster"), mark("FPS booster"), mark("Spend what helps your frames. Shows what it really gains."), mark("FPS frame rate lag boost faster")).gate(Gate::SteamVr).controls(&["booster-level", mark("Show me how"), mark("Stay on Picture")]),
@@ -753,6 +756,8 @@ pub static ACTIONS: &[(&str, &str)] = &[
     (mark("Log"), mark("Copy all")),
     (mark("Log"), mark("Open the log folder")),
     (mark("Log"), mark("Copy the last errors")),
+    // Database backup: a backup of the list shown in its folder.
+    (mark("Database backup"), mark("Show")),
 ];
 
 /// Whether `key` in `card` is one of [`ACTIONS`].

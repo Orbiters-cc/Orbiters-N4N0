@@ -3732,7 +3732,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             if sc.name.starts_with("projects-preview") || sc.name == "projects-stills" {
                 app.projects_mut().stage_preview(sc.name);
             }
-            if sc.name.starts_with("videos") || sc.name.starts_with("history-") {
+            if sc.name.starts_with("videos") || sc.name == "history" || sc.name.starts_with("history-") {
                 stage_history(&ctx, &mut app, sc.name);
             }
         }

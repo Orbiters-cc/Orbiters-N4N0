@@ -72,6 +72,8 @@ pub struct State {
     loaded: Option<(u64, PathBuf, u64)>,
     list: Job<Vec<VisitedWorld>>,
     worlds: Option<Vec<Arc<VisitedWorld>>>,
+    /// Bumped each time `worlds` is replaced (History makes its timeline again).
+    worlds_serial: u64,
     infos: Option<Infos>,
     pictures: Option<Pictures>,
     open: Option<Open>,
@@ -131,6 +133,7 @@ impl State {
     pub fn loaded(&mut self) -> bool {
         if let Some(list) = self.list.take() {
             self.worlds = Some(list.into_iter().map(Arc::new).collect());
+            self.worlds_serial += 1;
         }
         self.worlds.is_some()
     }
@@ -138,6 +141,11 @@ impl State {
     /// The worlds read, once read (History's visits find their world here: its name, pictures and captures).
     pub(super) fn list(&self) -> Option<&[Arc<VisitedWorld>]> {
         self.worlds.as_deref()
+    }
+
+    /// Changes each time the worlds are read again.
+    pub(super) fn list_serial(&self) -> u64 {
+        self.worlds_serial
     }
 
     /// A picture of a world (its cover, a picture taken there), asked for as it comes into view.
@@ -174,6 +182,7 @@ impl State {
     /// Made-up worlds in place of this computer's (the screenshot review): never read again.
     pub(super) fn stand_in_list(&mut self, worlds: Vec<VisitedWorld>) {
         self.worlds = Some(worlds.into_iter().map(Arc::new).collect());
+        self.worlds_serial += 1;
         self.list = Job::default();
         self.fixed = true;
     }

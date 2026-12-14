@@ -232,6 +232,8 @@ pub struct State {
     pick_first: bool,
     /// Bumped at each change of the bookmarks.
     revision: u64,
+    /// Bumped each time the history is read again (History makes its timeline again).
+    history_serial: u64,
     /// Made-up videos and lists ([`State::stand_in`]): nothing is read from this computer, and the bookmarks are saved
     /// only to `bookmarks_file` when it is given.
     fixed: bool,
@@ -277,6 +279,7 @@ impl State {
     pub fn stand_in(&mut self, history: History, bookmarks: Bookmarks, list: Option<usize>, picker: bool, pictures: Vec<(String, TextureHandle)>) {
         self.shown = list.and_then(|i| bookmarks.lists.get(i)).map_or(Shown::History, |l| Shown::List(l.id.clone()));
         self.history = Some(Arc::new(history));
+        self.history_serial += 1;
         self.bookmarks = Some(bookmarks);
         self.read_at = None;
         self.thumbs.offline = true;
@@ -303,6 +306,7 @@ impl State {
         }
         if let Some((history, at)) = self.loading.take() {
             self.history = Some(Arc::new(history));
+            self.history_serial += 1;
             self.read_at = at;
         }
         if self.bookmarks.is_none() {
@@ -363,6 +367,23 @@ impl State {
     /// The videos read (none yet while the first reading runs).
     pub(super) fn history(&self) -> Option<&Arc<History>> {
         self.history.as_ref()
+    }
+
+    /// Changes each time the history is read again.
+    pub(super) fn history_serial(&self) -> u64 {
+        self.history_serial
+    }
+
+    /// Tests: the bookmarks saved to `file` (a folder of the test's), never the person's.
+    #[cfg(test)]
+    pub(super) fn save_bookmarks_to(&mut self, file: std::path::PathBuf) {
+        self.bookmarks_file = Some(file);
+    }
+
+    /// Tests: whether the bookmark picker shows, and whether it is closing.
+    #[cfg(test)]
+    pub(super) fn picker_closing(&self) -> Option<bool> {
+        self.picker.as_ref().map(|p| p.closing)
     }
 
     /// The list History shows, when it shows one.

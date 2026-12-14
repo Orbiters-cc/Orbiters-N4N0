@@ -1197,13 +1197,25 @@ mod tests {
         }
         std::fs::write(videos.join("VRChat 2026-12-02 20-00-00.mp4"), vec![0u8; 4096]).unwrap();
         let server = orbiters_core::account::Server::Production;
-        let all = shares::local_entries_with_folders_and_videos(&sessions, server, std::slice::from_ref(&pics), &videos);
-        let pictures = shares::picture_entries(&sessions, server, std::slice::from_ref(&pics));
-        assert!(pictures.iter().all(|e| !matches!(e.local, Some(shares::Local::Video { .. }))));
-        let listed = |f: Vec<Found>| f.into_iter().map(|f| (f.path, f.taken, f.world_id, f.instance)).collect::<Vec<_>>();
-        let (want, got) = (listed(found_of(all)), listed(found_of(pictures)));
+        let folders = std::slice::from_ref(&pics);
+        // The pictures' index is filled by a walk on a thread (the gallery's own): its three are waited for. Only this
+        // test's folder is compared (the index is the process's, other tests' pictures may be in it).
+        let listed = |f: Vec<Found>| f.into_iter().filter(|f| f.path.starts_with(&pics)).map(|f| (f.path, f.taken, f.world_id, f.instance)).collect::<Vec<_>>();
+        let started = Instant::now();
+        let got = loop {
+            crate::worlds::rescan_pictures(folders);
+            let got = listed(found_of(shares::picture_entries(&sessions, server, folders)));
+            if got.len() == 3 || started.elapsed() > Duration::from_secs(30) {
+                break got;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
         assert_eq!(got.len(), 3, "{got:?}");
-        assert_eq!(got, want);
+        let all = shares::local_entries_with_folders_and_videos(&sessions, server, folders, &videos);
+        assert!(all.iter().any(|e| matches!(e.local, Some(shares::Local::Video { .. }))), "the gallery lists the video");
+        let pictures = shares::picture_entries(&sessions, server, folders);
+        assert!(pictures.iter().all(|e| !matches!(e.local, Some(shares::Local::Video { .. }))), "the synchronization does not");
+        assert_eq!(listed(found_of(pictures)), listed(found_of(all)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

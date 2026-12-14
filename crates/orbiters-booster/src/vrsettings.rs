@@ -281,6 +281,45 @@ pub fn edit_text(text: &str, section: &str, key: &str, value: &Value) -> Result<
     Ok(out)
 }
 
+/// The text with one key of the top object set (never taken away), every other byte as it was: an application's
+/// `.vrappconfig` (`autolaunch`). With the key twice, the last one (the one a reader keeps) is the one changed.
+pub fn edit_top_text(text: &str, key: &str, value: &Value) -> Result<String, EditError> {
+    let bom = if text.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
+    let bytes = text.as_bytes();
+    let mut walk = Walk { bytes, at: bom };
+    let (members, close) = walk.object().ok_or(EditError::NotJson)?;
+    let new_value = text_of(value).ok_or(EditError::NotJson)?;
+    let mut out = String::with_capacity(text.len() + 32);
+    match (members.iter().rev().find(|(k, _)| k == key), members.first()) {
+        (Some((_, m)), _) => {
+            out.push_str(&text[..m.value_start]);
+            out.push_str(&new_value);
+            out.push_str(&text[m.value_end..]);
+        }
+        // At the start, in the same indentation as the one it comes before.
+        (None, Some((_, first))) => {
+            let open = text[bom..first.start].rfind('{').ok_or(EditError::NotJson)? + bom;
+            out.push_str(&text[..first.start]);
+            out.push_str(&format!("\"{key}\" : {new_value},"));
+            out.push_str(&text[open + 1..first.start]);
+            out.push_str(&text[first.start..]);
+        }
+        (None, None) => {
+            out.push_str(&text[..close]);
+            out.push_str(&format!("\"{key}\" : {new_value}"));
+            out.push_str(&text[close..]);
+        }
+    }
+    let parse = |t: &str| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).map_err(|_| EditError::NotJson);
+    let mut expected = parse(text)?;
+    let parsed: serde_json::Value = serde_json::from_str(&new_value).map_err(|_| EditError::NotJson)?;
+    expected.as_object_mut().ok_or(EditError::NotJson)?.insert(key.to_string(), parsed);
+    if parse(&out)? != expected {
+        return Err(EditError::WouldChangeMore);
+    }
+    Ok(out)
+}
+
 /// [`Access`] to the settings file itself, only while `closed` says SteamVR is not running: SteamVR keeps them in memory,
 /// and would write over any change at its exit.
 pub struct SettingsFile<'a> {

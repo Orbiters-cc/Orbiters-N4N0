@@ -177,6 +177,8 @@ pub struct Settings {
     /// The VR motion recorder (the desktop app's `flight.rs`, `<logs>/flight`): the headset's, controllers' and VRChat camera's
     /// movements for looking into a VR problem. Off unless turned on in Settings (owner's decision 2026-12-14), existing installs too.
     pub flight_recorder: bool,
+    /// VR play's favourite headset and the programs that start with VRChat (batch 1216: Home's round buttons under Play).
+    pub vr_start: crate::vr_start::VrStartSettings,
 }
 
 /// The sizes Photos & captures' card slider goes between (times the layout's own).
@@ -1295,6 +1297,7 @@ impl Default for Settings {
             events: EventsSettings::default(),
             video: crate::video::VideoSettings::default(),
             flight_recorder: false,
+            vr_start: crate::vr_start::VrStartSettings::default(),
         }
     }
 }

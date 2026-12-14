@@ -145,7 +145,7 @@ pub trait Machine: Send + Sync {
         None
     }
     /// What a start needs that may take long (a program to download), done before anything is decided or held.
-    fn make_ready(&self) -> Result<(), String> {
+    fn make_ready(&self, _progress: &dyn Fn(Option<EngineSetup>)) -> Result<(), String> {
         Ok(())
     }
     /// The profile of the newest start made here, where starts are followed as this machine's own (a Mac's).
@@ -366,7 +366,7 @@ impl MacMachine {
                 return;
             }
             std::thread::sleep(Duration::from_secs(15));
-            super::obelisk_cli::update(&tools, &AtomicBool::new(false));
+            super::obelisk_cli::update(&tools, &AtomicBool::new(false), &|_| {});
         }).or_log("a thread could not be started");
         // Whatever VRChat the engine runs, its hangs and quits that do not finish are kept as they happen.
         #[cfg(target_os = "macos")]
@@ -452,19 +452,31 @@ impl MacMachine {
     }
 
     /// The newest release of the program there is, got when the one here is too old (a download: never while a start is held).
-    fn newest_program(&self) {
-        if !cfg!(test) && self.program().is_some_and(|program| orbiters_core::obelisk::too_old(&program)) {
-            super::obelisk_cli::update(&self.tools, &AtomicBool::new(false));
+    fn newest_program(&self, progress: &dyn Fn(Option<EngineSetup>)) -> Result<std::path::PathBuf, String> {
+        self.require_program(|| {
+            progress(Some(EngineSetup::Downloading { percent: 0 }));
+            if !cfg!(test) {
+                super::obelisk_cli::update(&self.tools, &AtomicBool::new(false), &|step| progress(Some(step)));
+            }
+            progress(None);
+        })
+    }
+
+    fn require_program(&self, update: impl FnOnce()) -> Result<std::path::PathBuf, String> {
+        if self.program().is_some_and(|program| orbiters_core::obelisk::too_old(&program)) {
+            update();
         }
+        self.program_to_start().map_err(|refused| refused.words())
     }
 
     /// The program to start VRChat with.
     fn program_to_start(&self) -> Result<std::path::PathBuf, super::obelisk_cli::Refused> {
         let refused = |words: &str| super::obelisk_cli::Refused::Failed(words.to_string());
-        self.program().ok_or_else(|| refused(tr("VRChat is not set up on this Mac yet.")))?;
-        self.program()
-            .filter(|program| !orbiters_core::obelisk::too_old(program))
-            .ok_or_else(|| refused(tr("What runs VRChat on this Mac is too old and its new version could not be downloaded. Check the connection and try again.")))
+        let program = self.program().ok_or_else(|| refused(tr("VRChat is not set up on this Mac yet.")))?;
+        if orbiters_core::obelisk::too_old(&program) {
+            return Err(refused(tr("What runs VRChat on this Mac is too old and its new version could not be downloaded. Check the connection and try again.")));
+        }
+        Ok(program)
     }
 
     /// The Steam account the program is signed in with now.
@@ -495,8 +507,7 @@ impl MacMachine {
             .home_launch_of(session)
             .filter(|_| super::picture::lost().as_deref() == Some(session))
             .ok_or_else(|| tr("VRChat draws again, or is no longer the one Home started: nothing was done.").to_string())?;
-        self.newest_program();
-        let program = self.program().ok_or_else(|| tr("VRChat is not set up on this Mac yet.").to_string())?;
+        let program = self.newest_program(&|_| {})?;
         let steam = orbiters_core::obelisk::session_record_of(&self.library, session).ok().flatten().and_then(|r| r.account);
         self.same_accounts(&launch, steam, &program, may)?;
         // Asked to quit as its own Quit does, that very session only, never forced.
@@ -581,7 +592,7 @@ impl MacMachine {
 
     /// The same, with a reservation's `token` (`Play::reserve`).
     pub fn start_launch_reserved(&self, args: &[String], token: Option<u64>) -> Result<u64, super::obelisk_cli::Refused> {
-        let program = self.program().ok_or_else(|| super::obelisk_cli::Refused::Failed(tr("VRChat is not set up on this Mac yet.").to_string()))?;
+        let program = self.program_to_start()?;
         self.play.start_reserved(&program, &self.library, args, token)
     }
 }
@@ -642,9 +653,8 @@ impl Machine for MacMachine {
         }])
     }
 
-    fn make_ready(&self) -> Result<(), String> {
-        self.newest_program();
-        Ok(())
+    fn make_ready(&self, progress: &dyn Fn(Option<EngineSetup>)) -> Result<(), String> {
+        self.newest_program(progress).map(|_| ())
     }
 
     fn newest_profile(&self) -> Option<u32> {
@@ -713,8 +723,7 @@ impl Machine for MacMachine {
         if self.repairing.swap(true, Ordering::AcqRel) {
             return Err(tr("It is being repaired already.").into());
         }
-        self.newest_program();
-        let done = self.program_to_start().map_err(|refused| refused.words()).and_then(|program| {
+        let done = self.newest_program(&|_| {}).and_then(|program| {
             let result = self.play.repair(&program, stop, progress);
             self.host_options(&program, true);
             result.map_err(|failure| match failure.code.as_str() {
@@ -3630,7 +3639,9 @@ impl Controller {
         let machine = self.launcher_machine_now();
         // What a start needs first (a program to download), before anything is held.
         if machine.direct() && machine.installed() && machine.running().is_empty() {
-            let _ = machine.make_ready();
+            if let Err(words) = machine.make_ready(&|step| { self.publish_machine(|parts| parts.engine_setup = step); }) {
+                return Notice::Error(words);
+            }
         }
         // One start at a time: held from the look at the running VRChats to the start, so that two presses (or a press
         // and an invite's Accept, on their own threads) never start two; and none while one is starting.

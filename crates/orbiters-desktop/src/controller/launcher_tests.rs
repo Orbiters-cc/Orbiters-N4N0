@@ -696,7 +696,7 @@ impl Machine for PretendMac {
         let became = self.launched.lock().unwrap().unwrap_or_else(|| self.running.lock().unwrap().first().map(|run| run.0));
         (starts > 0).then_some((starts, became))
     }
-    fn make_ready(&self) -> Result<(), String> {
+    fn make_ready(&self, _progress: &dyn Fn(Option<EngineSetup>)) -> Result<(), String> {
         let held = self.ctl.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|c| c.launcher_started.try_lock().is_err());
         self.ready.lock().unwrap().push(held);
         Ok(())
@@ -2196,13 +2196,13 @@ fn a_mac_s_engine_files_are_said_on_home_and_repaired_from_it() {
     assert!(c.view().launcher.engine_trouble.as_ref().is_some_and(|t| !t.repairing));
 }
 
-/// A program in `root` that answers as obelisk-cli 0.1.14 does: `steam play` runs a game until `stop` is written, its session
+/// A program in `root` that answers as obelisk-cli does: `steam play` runs a game until `stop` is written, its session
 /// the next of `sessions`; `status` says the Steam account `account` holds and what `options` adds to it; everything it was asked is
 /// in `asked`.
 #[cfg(target_os = "macos")]
 fn pretend_program(root: &std::path::Path) -> MacMachine {
     use std::os::unix::fs::PermissionsExt;
-    let folder = root.join("tools/obelisk-cli-0.1.14-arm64");
+    let folder = root.join("tools/obelisk-cli-0.1.16-arm64");
     std::fs::create_dir_all(folder.join("SteamNative")).unwrap();
     std::fs::create_dir_all(root.join("library/SteamSessions")).unwrap();
     std::fs::write(folder.join("SteamNative/obelisk-steam-host"), "").unwrap();
@@ -2530,9 +2530,21 @@ fn a_program_too_old_starts_no_vrchat() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let machine = pretend_program(&root);
-    std::fs::rename(root.join("tools/obelisk-cli-0.1.14-arm64"), root.join("tools/obelisk-cli-0.1.13-arm64")).unwrap();
+    let new = root.join("tools/obelisk-cli-0.1.16-arm64");
+    let old = root.join("tools/obelisk-cli-0.1.15-arm64");
+    std::fs::rename(&new, &old).unwrap();
+    let steps = Mutex::new(Vec::new());
+    assert!(machine.make_ready(&|step| steps.lock().unwrap().push(step)).is_err());
+    assert_eq!(*steps.lock().unwrap(), [Some(EngineSetup::Downloading { percent: 0 }), None]);
     assert!(machine.start(&[]).is_err());
+    assert!(machine.start_launch_reserved(&[], None).is_err());
     assert!(!root.join("asked").exists());
+    machine.require_program(|| std::fs::rename(&old, &new).unwrap()).unwrap();
+    assert_eq!(machine.program_to_start().unwrap(), new.join("obelisk-cli"));
+    std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
+    machine.start(&[]).unwrap();
+    eventually(|| machine.play.attached().is_none());
+    assert!(std::fs::read_to_string(root.join("asked")).unwrap().contains("steam play"));
     let _ = std::fs::remove_dir_all(&root);
 }
 

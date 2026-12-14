@@ -1721,14 +1721,16 @@ impl Play {
 
 /// Gets the newest release when `tools` holds an older one (a fix of the engine comes this way): quietly, and a
 /// failure changes nothing. The next start runs the newest release there is.
-pub fn update(tools: &Path, stop: &AtomicBool) {
+pub fn update(tools: &Path, stop: &AtomicBool, progress: &dyn Fn(EngineSetup)) {
+    static UPDATING: Mutex<()> = Mutex::new(());
+    let _updating = UPDATING.locked();
     let Some(have) = obelisk::program(tools) else { return };
     let agent = orbiters_core::http_agent(Some(Duration::from_secs(20)), Some(Duration::from_secs(60)));
     let Some(latest) = text(&agent, obelisk::RELEASES, 4 << 20).ok().and_then(|list| obelisk::latest_download(&list)) else { return };
     if have.parent().and_then(|f| f.file_name()).is_some_and(|folder| folder == latest.folder()) || tools.join(latest.folder()).exists() {
         return;
     }
-    if let Err(e) = install(tools, &|_| {}, stop) {
+    if let Err(e) = install(tools, progress, stop) {
         note(&["update"], "download", &format!("{e:#}"));
     }
 }

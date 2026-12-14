@@ -1402,7 +1402,8 @@ mod tests {
         let now = now_secs();
         // The names of the days are made once and kept: a change of language makes them again.
         let mut history = History::default();
-        history.record("https://www.youtube.com/watch?v=36YnV9STBqc", now - 60, None, Some("Movie Night"));
+        // Played at the test's own instant: a minute earlier was yesterday when the test ran in the first minute of a day (batch 1214).
+        history.record("https://www.youtube.com/watch?v=36YnV9STBqc", now, None, Some("Movie Night"));
         let mut state = State::default();
         state.stand_in(history, Bookmarks::default(), None, false, Vec::new());
         assert_eq!(state.groups(now)[0].0, "Today");

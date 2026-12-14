@@ -664,10 +664,10 @@ fn old_server_leaves(api: Api, token: String, closing: Option<(String, bool)>, a
         let auth = format!("Bearer {token}"); // i18n: not shown
         if let Some((id, decline)) = closing {
             let path = format!("n4n0/calls/{id}/{}", if decline { "decline" } else { "end" });
-            super::streak::or_log_unless_passing(agent.post(&api.url(&path)).header("Authorization", &auth).send_json(json!({})), "Orbiters could not be told");
+            super::streak::or_log_unless_passing(agent.post(&api.url(&path)).header("Authorization", &auth).send_json(json!({})), "Orbiters could not be told"); // i18n: not shown (a log's line)
         }
         if available {
-            super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &auth).call(), "Orbiters could not be told");
+            super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &auth).call(), "Orbiters could not be told"); // i18n: not shown (a log's line)
         }
     }).or_log("a thread could not be started");
 }
@@ -826,10 +826,10 @@ impl super::Controller {
             let agent = orbiters_core::http_agent(Some(Duration::from_secs(2)), Some(Duration::from_secs(3)));
             let auth = format!("Bearer {token}"); // i18n: not shown
             if let Some(id) = call_id {
-                super::streak::or_log_unless_passing(agent.post(&api.url(&format!("n4n0/calls/{id}/end"))).header("Authorization", &auth).send_json(json!({})), "Orbiters could not be told");
+                super::streak::or_log_unless_passing(agent.post(&api.url(&format!("n4n0/calls/{id}/end"))).header("Authorization", &auth).send_json(json!({})), "Orbiters could not be told"); // i18n: not shown (a log's line)
             }
             if was_on {
-                super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &auth).call(), "Orbiters could not be told");
+                super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &auth).call(), "Orbiters could not be told"); // i18n: not shown (a log's line)
             }
             let _ = done.send(());
         }).or_log("a thread could not be started");
@@ -977,7 +977,7 @@ impl super::Controller {
             if was {
                 if let Some((api, token)) = self.account_api() {
                     let agent = orbiters_core::http_agent(Some(Duration::from_secs(5)), Some(Duration::from_secs(10)));
-                    super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &format!("Bearer {token}")).call(), "Orbiters could not be told");
+                    super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/calls/presence")).header("Authorization", &format!("Bearer {token}")).call(), "Orbiters could not be told"); // i18n: not shown (a log's line)
                 }
             }
             let link = if !open {

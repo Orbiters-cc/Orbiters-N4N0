@@ -1080,7 +1080,7 @@ fn land_feed(state: &mut State, r: Result<(Feed, Announced), anyhow::Error>, now
             state.refresh_retry_at = now + REFRESH_RETRY;
             // Signed out of Orbiters meanwhile, offline, a timeout, Orbiters restarting: a state, read again later
             // (production 12-12..12-13: "not signed in" 19 times as warnings). A warning once that lasted, or for anything else.
-            let signed_out = orbiters_core::app_log::fault_of(&e).is_some_and(|f| f.what == "not signed in");
+            let signed_out = orbiters_core::app_log::fault_of(&e).is_some_and(|f| f.what == "not signed in"); // i18n: not shown (a log's fault)
             if !signed_out && SHARED_READ_AGAIN.warns(&e) {
                 log_warn!("the shared items could not be read again: {e:#}", e = e); // i18n: not shown (a log's line)
             } else {

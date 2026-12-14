@@ -26,6 +26,7 @@ mod background_bench;
 mod booster;
 mod bench;
 mod camera_fits;
+mod automations_view;
 mod eye_mirror;
 mod panels_wanted;
 mod capture_picture;

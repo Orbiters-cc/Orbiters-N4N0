@@ -8,6 +8,7 @@
 //! - Once every friend is read, the names of the groups whose instances the person spent time in (from the local history)
 //!   are read the same way, a group at a time.
 //! - Everything stays in the account's own folder (`vrchat_store`): signing out removes it. Nothing of it goes anywhere.
+use orbiters_core::locks::*;
 use super::*;
 use orbiters_core::group_explore::{self as gx, Found, FriendGroups, Input, Pacer, Reads, Seen, Went, BUDGET};
 use orbiters_core::vrchat_store::{kind, Account, Change, Store, ONLY};
@@ -35,7 +36,7 @@ fn now() -> i64 {
 }
 
 fn ring() {
-    *BELL.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+    *BELL.0.locked() += 1;
     BELL.1.notify_all();
 }
 
@@ -77,8 +78,8 @@ impl Controller {
                     let Some(ctl) = weak.upgrade() else { break };
                     ctl.explore_step(&mut crawl, now())
                 };
-                let guard = BELL.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let (guard, _) = BELL.1.wait_timeout_while(guard, Duration::from_secs(wait.clamp(1, 60) as u64), |n| *n == heard).unwrap_or_else(std::sync::PoisonError::into_inner);
+                let guard = BELL.0.locked();
+                let (guard, _) = BELL.1.wait_timeout_while_locked(guard, Duration::from_secs(wait.clamp(1, 60) as u64), |n| *n == heard);
                 heard = *guard;
             }
         });

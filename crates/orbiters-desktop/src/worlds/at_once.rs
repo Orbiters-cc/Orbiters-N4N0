@@ -43,6 +43,27 @@ fn budget<R>(f: impl FnOnce(&mut Budget) -> R) -> R {
     BUDGET.with(|b| f(&mut b.borrow_mut()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What each read costs this test's budget instead of the time it took (a test that counts reads, not the computer's speed).
+    static CHARGE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// What each read of this thread costs its budget: counted work, not time (batch 1214: thirty kept pictures read in more than
+/// the first frames' 120 ms on a loaded computer, and the test of "in the very frame" failed on the computer's speed).
+#[cfg(test)]
+fn charge_each(cost: Option<Duration>) {
+    CHARGE.with(|c| c.set(cost));
+}
+
+fn charged(took: Duration) -> Duration {
+    #[cfg(test)]
+    if let Some(cost) = CHARGE.with(std::cell::Cell::get) {
+        return cost;
+    }
+    took
+}
+
 /// `f`, when the frame of `now` (egui's clock) has time left for it; `first_only`: only in the first frames (what decodes
 /// in milliseconds, not in a fraction of one).
 pub fn read<T>(now: f64, first_only: bool, f: impl FnOnce() -> T) -> Option<T> {
@@ -62,7 +83,7 @@ pub fn read<T>(now: f64, first_only: bool, f: impl FnOnce() -> T) -> Option<T> {
     }
     let from = Instant::now();
     let out = f();
-    let took = from.elapsed();
+    let took = charged(from.elapsed());
     budget(|b| b.spent += took);
     Some(out)
 }
@@ -233,6 +254,9 @@ mod tests {
         assert!(store::begin(&store::root(), &account));
         assert!((0..30).all(|n| of.keep(&url(n), None, &image)) && of.keep_sent(&url(40), Size::Wide, &image, b"sent"));
         start_again();
+        // A read costs 1 ms here: thirty fit in the first frames' budget whatever the computer's load (what the frame reads is
+        // the question, not how fast this computer reads it).
+        super::charge_each(Some(Duration::from_millis(1)));
         let ctx = egui::Context::default();
         let textures = PaintTextures::of(&ctx);
         let mut page = super::super::Pictures::new(&ctx);

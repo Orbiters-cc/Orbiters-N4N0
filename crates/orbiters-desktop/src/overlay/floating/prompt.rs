@@ -83,8 +83,9 @@ impl Face {
     /// Its picture's size and width: the world notice has a row for its words and one for its action.
     pub fn size(self) -> ([u32; 2], f32) {
         match self {
-            Face::World { tall: false, .. } | Face::Watch => (crate::world_notice::VR_PX, crate::world_notice::VR_WIDTH_M),
-            Face::World { tall: true, .. } => (crate::world_notice::VR_TALL_PX, crate::world_notice::VR_WIDTH_M),
+            Face::Watch => (crate::world_notice::VR_PX, crate::world_notice::VR_WIDTH_M),
+            Face::World { tall: false, .. } => (crate::world_notice::VR_TALL_PX, crate::world_notice::VR_WIDTH_M),
+            Face::World { tall: true, .. } => (crate::world_notice::VR_TALLER_PX, crate::world_notice::VR_WIDTH_M),
             Face::Gun { tall: false, .. } => (crate::avatar_gun_ui::VR_PX, crate::avatar_gun_ui::VR_WIDTH_M),
             Face::Gun { tall: true, .. } => (crate::avatar_gun_ui::VR_TALL_PX, crate::avatar_gun_ui::VR_WIDTH_M),
             Face::Capture => (crate::overlay::offer_card::VR_PX, crate::overlay::offer_card::VR_WIDTH_M),
@@ -95,10 +96,16 @@ impl Face {
     }
 
     /// Where it goes before the eyes when it comes: how far ahead, how far under their line, how far right of where the
-    /// head faces, in metres. The world notice low and to the right, out of the way (Request20); the rest straight ahead.
+    /// head faces, in metres. The world notice low and to the right, out of the way (Request20), lower still since batch 1215 (it
+    /// comes on arriving in a world, [`crate::world_notice::VR_ARRIVAL_SPOT`]); the cards that share its place a little higher;
+    /// the rest straight ahead.
     pub fn spot(self) -> (f32, f32, f32) {
         match self {
-            Face::World { .. } | Face::Gun { ask: false, .. } | Face::Watch | Face::Capture => {
+            Face::World { .. } => {
+                let s = crate::world_notice::VR_ARRIVAL_SPOT;
+                (s.distance, s.below, s.right)
+            }
+            Face::Gun { ask: false, .. } | Face::Watch | Face::Capture => {
                 let s = crate::world_notice::VR_SPOT;
                 (s.distance, s.below, s.right)
             }
@@ -309,9 +316,11 @@ mod tests {
         space::from_axes([c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c], at)
     }
 
-    /// Request20: the world notice comes low and to the right of where the head faces, whatever way it faces: about 17°
-    /// right and 19° down, its far corner well inside a headset's view (under 30° both ways), facing the eyes; every other
-    /// face still comes straight ahead.
+    /// Request20: the world notice comes low and to the right of where the head faces, whatever way it faces, facing the eyes;
+    /// batch 1215 (Enzo: "put the 3D picture pop up lower when entering a world"): about 16° right and 32° down, its near edge
+    /// under where the eyes rest on arriving (25° and more down, where at 19° it sat in what they looked at), its far corner
+    /// still well inside a headset's view (under 40°), not on the floor (under 0.45 m below the eyes), within a laser's reach.
+    /// The cards that share its old place keep it; every other face still comes straight ahead.
     #[test]
     fn the_world_notice_comes_low_and_right_of_the_gaze() {
         let face = Face::World { earns_one: false, on: None, tall: false };
@@ -325,12 +334,18 @@ mod tests {
             let (x, y, ahead) = (space::dot(d, space::axis(&h, 0)), space::dot(d, space::axis(&h, 1)), -space::dot(d, space::axis(&h, 2)));
             assert!((ahead - distance).abs() < 1e-4 && (x - right).abs() < 1e-4 && (y + below).abs() < 1e-4, "yaw {yaw}: {x} {y} {ahead}");
             let (across, down) = ((x / ahead).atan().to_degrees(), (-y / ahead).atan().to_degrees());
-            assert!((12.0..=24.0).contains(&across) && (12.0..=24.0).contains(&down), "yaw {yaw}: {across}° right, {down}° down");
+            assert!((12.0..=20.0).contains(&across) && (28.0..=35.0).contains(&down), "yaw {yaw}: {across}° right, {down}° down");
+            let near_y = ((-y - height / 2.0) / ahead).atan().to_degrees();
+            assert!(near_y >= 25.0, "yaw {yaw}: its top edge at {near_y}° down, in what is looked at");
             let (far_x, far_y) = (((x + width / 2.0) / ahead).atan().to_degrees(), ((-y + height / 2.0) / ahead).atan().to_degrees());
-            assert!(far_x < 30.0 && far_y < 30.0, "yaw {yaw}: its far corner at {far_x}°, {far_y}°");
+            assert!(far_x < 30.0 && far_y < 40.0, "yaw {yaw}: its far corner at {far_x}°, {far_y}°");
+            assert!(-y + height / 2.0 < 0.45 && space::length(d) < 0.8, "yaw {yaw}: before the chest, in reach");
             let to_eyes = space::unit(space::scale(d, -1.0)).unwrap();
             assert!(space::dot(space::axis(&placed, 2), to_eyes) > 0.99, "yaw {yaw}: it faces the eyes");
         }
+        let shared = crate::world_notice::VR_SPOT;
+        assert_eq!(Face::Watch.spot(), (shared.distance, shared.below, shared.right), "a friend alert keeps its place");
+        assert_eq!(Face::Capture.spot(), (shared.distance, shared.below, shared.right));
         assert_eq!(Face::Talk.spot(), (DISTANCE_M, BELOW_M, 0.0), "the other faces: straight ahead, as before");
         assert_eq!(Face::KeepOpen { seconds: 3 }.spot(), (DISTANCE_M, BELOW_M, 0.0));
     }

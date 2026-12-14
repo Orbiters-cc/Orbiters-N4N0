@@ -539,7 +539,7 @@ pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
             part.watched.extend(rows.flatten());
         }
     }
-    if let Ok(mut q) = conn.prepare("SELECT avatar, name, at, seconds FROM worn WHERE source = ?1 AND at >= ?2") { // i18n: not shown (SQL)
+    if let Ok(mut q) = conn.prepare("SELECT avatar, name, at, seconds FROM worn WHERE source = ?1 AND at >= ?2 ORDER BY avatar, at") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Wore { avatar_id: text(r, 0)?, name: text(r, 1)?, at: r.get(2)?, seconds: Some(r.get::<_, i64>(3)?).filter(|v| *v >= 0), source: s })) {
             part.worn.extend(rows.flatten());
         }
@@ -577,7 +577,7 @@ pub fn places(conn: &Connection, src: Source, person: &str, most: usize) -> Vec<
 
 /// The avatars `src` saw worn, with when ([`crate::avatar_history`] after an import), newest first.
 pub fn avatars_worn(conn: &Connection, src: Source) -> Vec<(i64, PublicAvatar)> {
-    let Ok(mut q) = conn.prepare("SELECT at, data FROM avatars WHERE source = ?1 AND kind = 0 ORDER BY at DESC") else { return Vec::new() }; // i18n: not shown (SQL)
+    let Ok(mut q) = conn.prepare("SELECT at, data FROM avatars WHERE source = ?1 AND kind = 0 ORDER BY at DESC, id") else { return Vec::new() }; // i18n: not shown (SQL)
     let Ok(rows) = q.query_map([src as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) else { return Vec::new() };
     rows.flatten().filter_map(|(at, data)| Some((at, serde_json::from_str(&data).ok()?))).collect()
 }

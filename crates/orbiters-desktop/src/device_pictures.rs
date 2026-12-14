@@ -50,8 +50,11 @@ const FETCHERS: usize = 2;
 pub const POINTER_TTL_MS: u64 = 7 * 24 * 3600 * 1000;
 /// What a crash left in the link's blob folder is removed after this long.
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 3600);
-/// "Who was there" kept in memory for this many photos (each photo's own time: review S04).
+/// "Who was there" kept in memory for this many photos (each photo's own time: review S04); past it, the answers the
+/// index keeps go first (it gives them back).
 const PEOPLE_KEPT: usize = 2000;
+/// Photos whose "who was there" is asked of the recorders in one scan, at most (the others: the next scans).
+const PEOPLE_ASKED: usize = 300;
 
 /// What the platform's scan gives: this computer's pictures and captures.
 pub type Scan = Arc<dyn Fn() -> Vec<Found> + Send + Sync>;
@@ -74,6 +77,8 @@ pub enum Cmd {
     /// Pause or resume it.
     Pause(bool),
     Rescan,
+    /// The link's status changed (a device reached or lost): what waited for it is looked at (batch 1215).
+    Link,
 }
 
 pub use orbiters_pictures::tiles::TileOut;
@@ -153,6 +158,10 @@ struct Shared {
     /// One operation a picture, whoever asked it, with its intent (review S02).
     in_flight: Mutex<HashMap<Id, Intent>>,
     last_shown: Mutex<Option<Instant>>,
+    /// How many turns the worker took (each wake-up), for the tests that hold an idle one to its budget.
+    turns: AtomicU64,
+    /// A [`Cmd::Link`] waits in the worker's queue: the link's changes are not queued one by one.
+    link_news: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -291,8 +300,23 @@ impl Pictures {
             mirror_on: AtomicBool::new(false),
             in_flight: Mutex::default(),
             last_shown: Mutex::new(None),
+            turns: AtomicU64::new(0),
+            link_news: Arc::new(AtomicBool::new(false)),
         });
         let (tx, rx) = mpsc::channel();
+        // A device reached or lost wakes the worker: a peer offline, relayed or waiting for its retry is never polled (batch 1215:
+        // one such peer turned the worker every 50 ms for ever). Ends with the link, or with the worker.
+        {
+            let (wake, news) = (tx.clone(), shared.link_news.clone());
+            let mut status = shared.link.status();
+            shared.link.spawn(async move {
+                while status.changed().await.is_ok() {
+                    if !news.swap(true, Ordering::SeqCst) && wake.send(Cmd::Link).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         let s = shared.clone();
         let (scan, pointer) = (setup.scan, setup.pointer);
         let thread = std::thread::Builder::new().name("pictures".into()).spawn(move || work(s, rx, scan, pointer)).ok();
@@ -315,6 +339,12 @@ impl Pictures {
 
     pub fn view(&self) -> PicturesView {
         self.shared.view.locked().clone()
+    }
+
+    /// How many turns the worker took so far.
+    #[cfg(test)]
+    pub(crate) fn turns(&self) -> u64 {
+        self.shared.turns.load(Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -382,6 +412,8 @@ struct Worker {
     mirror: Option<std::thread::JoinHandle<()>>,
     written: (u64, u64),
     rescan: bool,
+    /// Thumbnails the holders could not give yet (`NotYet`): asked again then, not at every turn.
+    seen_retry: Option<Instant>,
 }
 
 /// Seconds before a device's index is read again after `failed` failed reads in a row, the last ending in `e`.
@@ -395,14 +427,14 @@ fn read_again_in(e: &ClientError, failed: u32) -> u64 {
 
 fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, scan: Scan, pointer: Arc<dyn Fn(Pointer) + Send + Sync>) {
     let hashes = Hashes::new(s.db.clone());
-    let mut w = Worker { s, hashes, people: HashMap::new(), scan, pointer, sent: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), pointers: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), mirror: None, written: (0, 0), rescan: false };
+    let mut w = Worker { s, hashes, people: HashMap::new(), scan, pointer, sent: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), mirror: None, written: (0, 0), rescan: false, seen_retry: None, pointers: HashMap::new() };
     let mut next_scan = Instant::now();
     loop {
         if w.s.stopped() {
             break;
         }
-        let busy = !w.want.is_empty() || !w.seen.is_empty() || !w.queued.is_empty();
-        let wait = if busy { Duration::from_millis(50) } else { next_scan.saturating_duration_since(Instant::now()).min(Duration::from_secs(30)) };
+        let wait = w.rest(next_scan);
+        w.s.turns.fetch_add(1, Ordering::Relaxed);
         match rx.recv_timeout(wait) {
             Ok(cmd) => w.command(cmd),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -461,6 +493,7 @@ impl Worker {
                 self.update_devices();
             }
             Cmd::Seen(ids) => {
+                self.seen_retry = None;
                 for id in ids.into_iter().take(256) {
                     if !self.seen.contains(&id) {
                         self.seen.push(id);
@@ -494,6 +527,36 @@ impl Worker {
                 self.s.shown(true);
             }
             Cmd::Rescan => self.rescan = true,
+            Cmd::Link => self.s.link_news.store(false, Ordering::SeqCst),
+        }
+    }
+
+    /// How long the worker may sleep: a short turn only while something can run now (a fetch waiting for a free slot, a
+    /// thumbnail or an index of a device reached directly); else until the next retry or scan. A device offline or relayed is
+    /// waited for through the link ([`Cmd::Link`]), never by the clock.
+    fn rest(&self, next_scan: Instant) -> Duration {
+        const SHORT: Duration = Duration::from_millis(50);
+        let now = Instant::now();
+        if !self.queued.is_empty() {
+            return SHORT;
+        }
+        let mut until = next_scan;
+        if !self.seen.is_empty() {
+            until = until.min(self.seen_retry.unwrap_or(now));
+        }
+        if !self.want.is_empty() {
+            let status = self.s.link.status();
+            let status = status.borrow();
+            for key in &self.want {
+                let direct = client::device_id(key).is_some_and(|id| matches!(status.peers.get(&id), Some(PeerPath::Direct { .. })));
+                if direct {
+                    until = until.min(self.retry_at.get(key).map_or(now, |r| r.0));
+                }
+            }
+        }
+        match until.saturating_duration_since(now) {
+            d if d.is_zero() => SHORT,
+            d => d.min(Duration::from_secs(30)),
         }
     }
 
@@ -523,31 +586,22 @@ impl Worker {
     /// This computer's pictures into the index (ids from the cache; only new or changed files hashed), and the pointer
     /// when the index moved (or daily).
     fn scan_here(&mut self) {
-        let mut found = (self.scan)();
-        // "Who was there", as this computer recorded it (VRCX's joins) at each photo's own time, at most 300 asked a scan.
-        let mut asked = 0;
-        if self.people.len() > PEOPLE_KEPT {
-            self.people.clear();
-        }
-        for f in &mut found {
-            if !f.people.is_empty() || self.s.stopped() {
-                continue;
-            }
-            let Some(instance) = f.instance.clone() else { continue };
-            let location = format!("{}:{instance}", f.world_id);
-            let key = (location.clone(), f.taken);
-            if !self.people.contains_key(&key) {
-                if asked >= 300 {
-                    continue;
-                }
-                asked += 1;
-                let people = if cfg!(test) { Vec::new() } else { orbiters_core::vrchat_accounts::instance_people(&location, f.taken) };
-                self.people.insert(key.clone(), people);
-            }
-            f.people = self.people.get(&key).cloned().unwrap_or_default();
-        }
-        let scanned = self.hashes.scan(&found);
+        let found = (self.scan)();
+        let mut scanned = self.hashes.scan(&found);
         drop(found);
+        // "Who was there", as this computer recorded it (VRCX's joins) at each photo's own time: each recorder's database
+        // opened once for the whole scan, at its first question (batch 1215).
+        let mut recorders = orbiters_core::vrchat_accounts::RosterReader::new();
+        let mut ask = |location: &str, taken: u64| -> Option<Vec<String>> {
+            if cfg!(test) || !recorders.any() {
+                return None;
+            }
+            Some(recorders.people(location, taken))
+        };
+        let s = self.s.clone();
+        let before = |id: &Id| s.holder.index().get(id);
+        who_was_there(&mut scanned.entries, &mut self.people, &before, &mut ask, &|| s.stopped());
+        drop(recorders);
         if self.s.stopped() {
             return;
         }
@@ -607,6 +661,12 @@ impl Worker {
         let mut later = Vec::new();
         let seen = std::mem::take(&mut self.seen);
         let mut got = false;
+        // More than a round's worth: the rest at the next turn; only `NotYet`s left: asked again in a second.
+        let mut capped = false;
+        if self.seen_retry.is_some_and(|t| Instant::now() < t) {
+            self.seen = seen;
+            return;
+        }
         for id in seen {
             if self.s.stopped() {
                 return;
@@ -616,6 +676,7 @@ impl Worker {
                 continue;
             }
             if done >= 16 {
+                capped = true;
                 later.push(id);
                 continue;
             }
@@ -638,7 +699,9 @@ impl Worker {
                 None => return,
             }
         }
+        self.seen_retry = (!capped && !later.is_empty()).then(|| Instant::now() + Duration::from_secs(1));
         self.seen.extend(later);
+        self.s.thumbs.flush(); // the thumbnails seen this round marked in one write
         if got {
             self.s.view.locked().thumbs_revision += 1;
             self.s.shown(false);
@@ -1107,13 +1170,81 @@ impl Thumbnailer for AppThumbs {
     }
 }
 
+/// Fills in "who was there" for the scan's `entries` that have an instance and no one yet: from `known` (this worker's
+/// answers, by instance and the photo's own time), else from what the index said of the same picture at the same place and
+/// time (`before`), else asked of the recorders (`ask`; `None`: none can be read, nothing kept), at most
+/// [`PEOPLE_ASKED`] a scan. Batch 1215: the answers were all dropped past [`PEOPLE_KEPT`], so with more photos than that
+/// the scans went round from the first again and the last ones were never asked, and answers the index had were lost at
+/// a restart; now `known` keeps only this scan's photos and, past the cap, gives up first what the index keeps.
+fn who_was_there(
+    entries: &mut [(orbiters_pictures::Entry, PathBuf)],
+    known: &mut HashMap<(String, u64), Vec<String>>,
+    before: &dyn Fn(&Id) -> Option<orbiters_pictures::Entry>,
+    ask: &mut dyn FnMut(&str, u64) -> Option<Vec<String>>,
+    stopped: &dyn Fn() -> bool,
+) {
+    let mut asked = 0;
+    let mut readable = true;
+    let mut here: HashSet<(String, u64)> = HashSet::new();
+    for (e, _) in entries.iter_mut() {
+        if stopped() {
+            return;
+        }
+        if !e.people.is_empty() {
+            continue;
+        }
+        let Some(instance) = e.instance.as_ref() else { continue };
+        let key = (format!("{}:{instance}", e.world_id), e.taken);
+        if let Some(people) = known.get(&key) {
+            e.people = people.clone();
+            here.insert(key);
+            continue;
+        }
+        if let Some(had) = before(&e.id).filter(|b| b.world_id == e.world_id && b.instance == e.instance && b.taken == e.taken && !b.people.is_empty()) {
+            e.people = had.people.clone();
+            known.insert(key.clone(), had.people);
+            here.insert(key);
+            continue;
+        }
+        if !readable || asked >= PEOPLE_ASKED {
+            continue;
+        }
+        asked += 1;
+        match ask(&key.0, key.1) {
+            Some(people) => {
+                e.people = people.clone();
+                known.insert(key.clone(), people);
+                here.insert(key);
+            }
+            None => readable = false,
+        }
+    }
+    known.retain(|k, _| here.contains(k));
+    let mut excess = known.len().saturating_sub(PEOPLE_KEPT);
+    if excess > 0 {
+        known.retain(|_, people| {
+            let gone = excess > 0 && !people.is_empty();
+            excess -= usize::from(gone);
+            !gone
+        });
+        known.retain(|_, _| {
+            let gone = excess > 0;
+            excess -= usize::from(gone);
+            !gone
+        });
+    }
+}
+
 /// What the app scans: the pictures and captures Photos & captures lists on this computer (tests give their own).
 #[cfg_attr(test, allow(dead_code))]
 pub fn app_scan() -> Scan {
     Arc::new(|| {
         let settings = orbiters_core::settings::Settings::load();
         let server = if settings.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
-        found_of(crate::controller::shares::local_entries(&settings.sessions_dir, server))
+        // A recording the app or the computer stopped mid-way is still published here as the gallery's listing does
+        // (REC-06), without listing the videos: the synchronization sends none (batch 1215).
+        crate::controller::video_rec::recover_interrupted(&settings.video.dir);
+        found_of(crate::controller::shares::picture_entries(&settings.sessions_dir, server, &settings.picture_folders))
     })
 }
 
@@ -1147,6 +1278,110 @@ mod tests {
     }
 
     use super::*;
+
+    /// Batch 1215: the synchronization's scan lists this computer's pictures and captures as the gallery does, in the same
+    /// order, without listing (and fingerprinting) the videos it would only drop.
+    #[test]
+    fn the_synchronization_s_scan_lists_the_gallery_s_pictures_without_the_videos() {
+        use crate::controller::shares;
+        let dir = std::env::temp_dir().join(format!("orbiters-sync-scan-{}", uuid::Uuid::new_v4().simple()));
+        let (pics, videos, sessions) = (dir.join("pics"), dir.join("videos"), dir.join("sessions"));
+        for d in [&pics, &videos, &sessions] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for n in 1..=3u8 {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, 4, 4);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.write_header().unwrap().write_image_data(&[n; 64]).unwrap();
+            std::fs::write(pics.join(format!("VRChat_2026-12-0{n}_19-00-00.000_1920x1080.png")), bytes).unwrap();
+        }
+        std::fs::write(videos.join("VRChat 2026-12-02 20-00-00.mp4"), vec![0u8; 4096]).unwrap();
+        let server = orbiters_core::account::Server::Production;
+        let folders = std::slice::from_ref(&pics);
+        // The pictures' index is filled by a walk on a thread (the gallery's own): its three are waited for. Only this
+        // test's folder is compared (the index is the process's, other tests' pictures may be in it).
+        let listed = |f: Vec<Found>| f.into_iter().filter(|f| f.path.starts_with(&pics)).map(|f| (f.path, f.taken, f.world_id, f.instance)).collect::<Vec<_>>();
+        let started = Instant::now();
+        let got = loop {
+            crate::worlds::rescan_pictures(folders);
+            let got = listed(found_of(shares::picture_entries(&sessions, server, folders)));
+            if got.len() == 3 || started.elapsed() > Duration::from_secs(30) {
+                break got;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(got.len(), 3, "{got:?}");
+        let all = shares::local_entries_with_folders_and_videos(&sessions, server, folders, &videos);
+        assert!(all.iter().any(|e| matches!(e.local, Some(shares::Local::Video { .. }))), "the gallery lists the video");
+        let pictures = shares::picture_entries(&sessions, server, folders);
+        assert!(pictures.iter().all(|e| !matches!(e.local, Some(shares::Local::Video { .. }))), "the synchronization does not");
+        assert_eq!(listed(found_of(pictures)), listed(found_of(all)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Batch 1215 (round 2, N1): with 2,400 photos of distinct instants, "who was there" reaches every one of them within
+    /// eight scans of 300 questions and then stays put: no photo asked twice, none losing its answer, none changing again
+    /// (all the answers were dropped past 2,000 before: the scans went round from the first and the last 300 never got
+    /// one). After a restart (nothing in memory) the index's answers are kept and nothing is asked again.
+    #[test]
+    fn who_was_there_reaches_the_last_photos_of_a_large_library_and_stays_put() {
+        let entry = |n: u64| orbiters_pictures::Entry {
+            id: { let mut id = [0u8; 32]; id[..8].copy_from_slice(&n.to_le_bytes()); id },
+            kind: Kind::Picture,
+            name: format!("VRChat_{n}.png"),
+            taken: 1_790_000_000 + n,
+            world_id: "wrld_00000000-0000-4000-8000-000000000001".into(),
+            world_name: "Made-up".into(),
+            instance: Some(format!("{}~region(eu)", n % 9)),
+            people: Vec::new(),
+            bytes: 1000,
+            dims: None,
+            thumb: None,
+        };
+        let scan = || (0..2400u64).map(|n| (entry(n), PathBuf::from(format!("C:/p/{n}.png")))).collect::<Vec<_>>();
+        // A third of the instants had no one recorded (confirmed empty).
+        let answer = |location: &str, taken: u64| if taken % 3 == 0 { Vec::new() } else { vec![format!("Kite {location} {taken}")] };
+        let mut index: HashMap<Id, orbiters_pictures::Entry> = HashMap::new();
+        let mut known = HashMap::new();
+        let mut asked: HashMap<(String, u64), usize> = HashMap::new();
+        let mut revisions = Vec::new();
+        for pass in 0..16 {
+            let mut entries = scan();
+            let before = |id: &Id| index.get(id).cloned();
+            let mut ask = |location: &str, taken: u64| {
+                *asked.entry((location.to_string(), taken)).or_default() += 1;
+                Some(answer(location, taken))
+            };
+            who_was_there(&mut entries, &mut known, &before, &mut ask, &|| false);
+            let changed = entries.iter().filter(|(e, _)| index.get(&e.id) != Some(e)).count();
+            revisions.push(changed);
+            index = entries.into_iter().map(|(e, _)| (e.id, e)).collect();
+            assert!(known.len() <= PEOPLE_KEPT, "pass {pass}: {} kept in memory", known.len());
+        }
+        assert_eq!(asked.len(), 2400, "every photo's instant asked");
+        assert!(asked.values().all(|n| *n == 1), "none asked twice: {:?}", asked.values().max());
+        assert!(revisions[8..].iter().all(|c| *c == 0), "stable after eight scans: {revisions:?}");
+        for (id, e) in &index {
+            let n = u64::from_le_bytes(id[..8].try_into().unwrap());
+            assert_eq!(e.people, answer(&format!("{}:{}", e.world_id, e.instance.as_deref().unwrap()), e.taken), "photo {n}");
+        }
+        // A restart: nothing in memory, the index as it was. Every photo keeps its answer; only the confirmed-empty
+        // instants (which the index cannot tell from never asked) are asked again, within the scan's 300.
+        let mut known = HashMap::new();
+        let mut again = 0;
+        let mut entries = scan();
+        let before = |id: &Id| index.get(id).cloned();
+        who_was_there(&mut entries, &mut known, &before, &mut |l, t| { again += 1; Some(answer(l, t)) }, &|| false);
+        assert!(entries.iter().all(|(e, _)| index.get(&e.id) == Some(e)), "nothing lost at a restart");
+        assert_eq!(again, PEOPLE_ASKED);
+        // No recorder readable: nothing is kept as an answer, and it stops asking at once.
+        let mut known = HashMap::new();
+        let mut tries = 0;
+        let mut entries = scan();
+        who_was_there(&mut entries, &mut known, &|_| None, &mut |_, _| { tries += 1; None }, &|| false);
+        assert_eq!((tries, known.len()), (1, 0));
+    }
 
     fn capture(dir: &Path, frames: u64, keyframes: u64, depth: u64) {
         use orbiters_core::contracts::manifest as m;

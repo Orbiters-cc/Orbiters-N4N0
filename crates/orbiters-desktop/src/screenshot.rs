@@ -76,6 +76,7 @@ mod b1214_clean;
 mod b1214_studio;
 mod b1214_updates;
 mod mac_video;
+mod b1215_optim;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -3375,6 +3376,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_updates::append(&mut scenarios);
     // Mac 2026-12-13: real videos listed, played, trimmed, cropped and saved on a Mac (and the Manual 3D pic card on its desktop).
     mac_video::append(&mut scenarios);
+    // Batch 1215: the VR motion recorder's switch in Settings › In the headset, off and on.
+    b1215_optim::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3657,6 +3660,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1214: the Video recording card's 1st person switches.
             if sc.name == "settings-fpv" {
                 app.open_settings("capture.video-overlay-record", t);
+            }
+            // Batch 1215: the VR motion recorder's switch.
+            if sc.name.starts_with("settings-flight-recorder") {
+                app.open_settings("vr.flight-recorder", t);
             }
             if sc.name == "settings-vr-rings" {
                 app.open_settings("vr.wheel-left", t);
@@ -5027,7 +5034,7 @@ fn with_explorer_points(snap: &Snapshot, points: f64) -> Snapshot {
 fn with_world_notice(snap: &Snapshot) -> Snapshot {
     let mut s = snap.clone();
     let now = crate::controller::explorer::now_ms();
-    s.explorer.notice = Some(crate::controller::explorer::WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: now + 600_000, for_ms: 1_000_000, switch: None });
+    s.explorer.notice = Some(crate::controller::explorer::WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: now + 600_000, for_ms: 1_000_000, switch: None, off: false });
     s
 }
 

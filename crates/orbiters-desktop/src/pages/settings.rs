@@ -1307,6 +1307,10 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 widgets::field(ui, tr("Fast walk's lesser mode"), Some(tr(words)), 0.0, |_| {});
             }
         }
+        widgets::separator(ui);
+        widgets::field(ui, tr(registry::FLIGHT_RECORDER), Some(tr(registry::FLIGHT_RECORDER_ABOUT)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "flight-recorder", &mut draft.flight_recorder);
+        });
     });
     apply
 }

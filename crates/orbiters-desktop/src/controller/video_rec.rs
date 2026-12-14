@@ -834,13 +834,17 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
     out
 }
 
-/// Lists all `.mp4` videos in `dir`, merged with cached metadata (world, duration, dimensions, thumbnail).
-pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
-    // A recording interrupted mid-way (the app or the computer stopped) still plays: it is published under its name first,
-    // so it is listed with the others (REC-06).
+/// A recording interrupted mid-way (the app or the computer stopped) still plays: it is published under its name first,
+/// so it is listed with the others (REC-06).
+pub fn recover_interrupted(dir: &Path) {
     for recovered in orbiters_video::recover_interrupted_recordings(dir) {
         log_info!("video recovered after an interruption: {}", recovered.display()); // i18n: not shown (a log's line)
     }
+}
+
+/// Lists all `.mp4` videos in `dir`, merged with cached metadata (world, duration, dimensions, thumbnail).
+pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
+    recover_interrupted(dir);
     let mut found = {
         let _g = INDEX_MUTEX.locked();
         scan_videos_at(&index_file(), &cache_root().join("thumbs"), dir)

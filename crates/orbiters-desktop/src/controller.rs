@@ -1034,6 +1034,7 @@ impl Controller {
         self.start_language();
         self.start_vrchat_login();
         self.start_vrchat_kept();
+        self.start_groups_explore();
         self.start_launcher();
         self.start_n4n0();
         self.start_perf();

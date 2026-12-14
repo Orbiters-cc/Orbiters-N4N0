@@ -309,6 +309,29 @@ pub(crate) fn parse_group(v: &Value) -> Option<Group> {
 
 /// A membership of the account's list (`LimitedUserGroups`): keyed by its GROUP id (`groupId`), never by `id`, which is
 /// the membership's (M1).
+/// A group as Explore groups shows it (`GET /groups/{g}`).
+fn parse_found(v: &Value) -> Option<crate::group_explore::Found> {
+    let id = s(v, "id");
+    if !g::is_group_id(&id) {
+        return None;
+    }
+    let status = v.get("myMember").map(|m| s(m, "membershipStatus")).filter(|s| !s.is_empty()).unwrap_or_else(|| s(v, "membershipStatus"));
+    Some(crate::group_explore::Found {
+        name: g::label(&s(v, "name"), 64),
+        short_code: g::label(&s(v, "shortCode"), 12),
+        discriminator: g::label(&s(v, "discriminator"), 8),
+        description: g::text(&s(v, "description"), 1000),
+        icon_url: https(v, "iconUrl"),
+        banner_url: https(v, "bannerUrl"),
+        member_count: count(v, "memberCount"),
+        online_count: count(v, "onlineMemberCount"),
+        join_state: g::label(&s(v, "joinState"), 16),
+        membership: g::label(&status, 16),
+        languages: strings(v, "languages", 8),
+        id,
+    })
+}
+
 pub(crate) fn parse_membership(v: &Value) -> Option<(GroupCard, String)> {
     let id = s(v, "groupId");
     if !g::is_group_id(&id) {
@@ -636,6 +659,44 @@ impl Client {
         Ok(found)
     }
 
+    /// `GET /users/{u}/groups`: the groups `user` shows (a friend's, for Explore groups, b1215): what VRChat shows this
+    /// account, nothing more.
+    pub fn user_groups(&mut self, user: &str) -> GroupResult<Vec<GroupCard>> {
+        if !crate::vrchat_accounts::is_user_id(user) {
+            return Err(Failure::NotFound);
+        }
+        let v = self.group_read(&format!("/users/{}/groups", encode(user)))?;
+        let list = v.as_array().ok_or(Failure::BadAnswer)?;
+        Ok(list.iter().filter_map(parse_membership).map(|(card, _)| card).take(1000).collect())
+    }
+
+    /// `GET /groups/{g}`: what Explore groups shows of a group the account may not be in (b1215): its words, pictures,
+    /// counts, how one joins it and where the account stands.
+    pub fn explore_group(&mut self, group: &str) -> GroupResult<crate::group_explore::Found> {
+        let path = Self::group_path(group)?;
+        let v = self.group_read(&path)?;
+        let found = parse_found(&v).ok_or(Failure::BadAnswer)?;
+        if found.id != group {
+            return Err(Failure::BadAnswer);
+        }
+        Ok(found)
+    }
+
+    /// `POST /groups/{g}/join`: joins an open group, or asks to join one that takes requests; where the account stands
+    /// after it (`member`, `requested`…). Sent only on the person's own press (Explore groups' Join, b1215).
+    pub fn join_group(&mut self, group: &str) -> GroupResult<String> {
+        let path = Self::group_path(group)?;
+        self.authenticated().map_err(|e| Failure::of(e, true))?;
+        let sent = self.request_with(WRITES, "POST", format!("{BASE}{path}/join"), None, Some("{}".into()), None, &REFUSED, None);
+        let r = sent.map_err(|e| Failure::of(e, true))?;
+        match r.status {
+            403 => Err(Failure::Forbidden),
+            404 => Err(Failure::NotFound),
+            s if REFUSED.contains(&s) => Err(Failure::Invalid),
+            _ => Ok(body_json(&r.body).map(|v| s(&v, "membershipStatus")).filter(|s| !s.is_empty() && s.len() <= 32).unwrap_or_else(|| "member".into())), // i18n: not shown (VRChat's state)
+        }
+    }
+
     /// `GET /groups/{g}/roles`.
     pub fn group_roles(&mut self, group: &str) -> GroupResult<Vec<Role>> {
         let path = Self::group_path(group)?;
@@ -959,6 +1020,26 @@ mod tests {
         assert_eq!(g.online_count, Some(9));
         let text = serde_json::to_string(&g).unwrap();
         assert!(!text.contains("private"), "manager notes are never read");
+    }
+
+    /// Explore groups (b1215): a friend's groups, a group's public page, joining; each one call, to the route named.
+    #[test]
+    fn explore_reads_a_friend_s_groups_a_group_and_joins() {
+        let (mut c, seen) = mock_signed_in(vec![
+            raw_response(200, &json!([{"id": "gmem_1", "groupId": G, "name": "Made-up Makers", "memberCount": 120}, {"id": "gmem_2", "groupId": "nope"}]).to_string()),
+            raw_response(200, &json!({"id": G, "name": "Made-up Makers", "description": "We make things.", "joinState": "request", "memberCount": 120, "membershipStatus": "inactive", "languages": ["eng", "fra"]}).to_string()),
+            raw_response(200, &json!({"id": "gmem_3", "groupId": G, "membershipStatus": "requested"}).to_string()),
+            raw_response(403, &json!({"error": {"message": "no"}}).to_string()),
+        ]);
+        let cards = c.user_groups(U).unwrap();
+        assert_eq!((cards.len(), cards[0].id.as_str(), cards[0].member_count), (1, G, Some(120)));
+        let found = c.explore_group(G).unwrap();
+        assert_eq!((found.join_state.as_str(), found.membership.as_str(), found.languages.len()), ("request", "inactive", 2));
+        assert_eq!(c.join_group(G).unwrap(), "requested");
+        assert_eq!(c.join_group(G), Err(Failure::Forbidden));
+        assert_eq!(c.user_groups("not-a-user"), Err(Failure::NotFound), "nothing sent");
+        let calls: Vec<String> = seen.lock().unwrap().iter().map(|r| format!("{} {}", r.method, r.url.trim_start_matches(BASE))).collect();
+        assert_eq!(calls, [format!("GET /users/{U}/groups"), format!("GET /groups/{G}"), format!("POST /groups/{G}/join"), format!("POST /groups/{G}/join")]);
     }
 
     /// M1: the membership list's `id` is the membership; the group is `groupId`.

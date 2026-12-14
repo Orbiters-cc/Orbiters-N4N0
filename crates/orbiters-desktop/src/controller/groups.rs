@@ -31,6 +31,8 @@ use orbiters_core::locks::*;
 use super::vrchat_data::Scope;
 use super::vrchat_login::Presence;
 use super::Controller;
+#[path = "groups_explore.rs"]
+mod explore;
 pub use super::groups_ledger::{Answer, By, Closing, Entry, Evidence, Key, Kind, Ledger, Not, State, Stop, Target, Warning};
 use super::groups_ledger::{known_id, FORMAT, SETTLES_AFTER_MS};
 use orbiters_core::groups::{self as g, Action, Actor, ArtSlot, Authority, Beside, Catalogue, FileTag, Group, GroupCard, InventoryFile, Member, Membership, Missing, Part, PermissionInfo, Permit, Post, PostDraft, Role, RoleChange, RoleDraft, RoleEdit, RoleField, Why};
@@ -116,6 +118,12 @@ pub enum Request {
     SetAside,
     /// The person saw to what moved beside the write `op`.
     SeenTo { op: String },
+    /// Explore groups (b1215): the graph's input, from what this computer keeps (starts the slow crawl of friends' groups).
+    Explore,
+    /// A group's details for Explore's pane.
+    ExploreGroup { group: String },
+    /// Join `group`, or ask to (the person's press in Explore's pane).
+    Join { group: String },
 }
 
 /// What the person decides of a write no one can tell the end of.
@@ -634,6 +642,11 @@ pub enum Reply {
     Decided { op: String },
     Cancelled,
     Failed(Failure),
+    /// Explore groups (b1215).
+    Explore(Box<orbiters_core::group_explore::Input>),
+    Found(Box<orbiters_core::group_explore::Found>),
+    /// Where the account stands in the group after Join (`member`, `requested`…).
+    Joined { group: String, status: String },
 }
 
 struct Intent {
@@ -905,6 +918,9 @@ impl Controller {
                 self.groups.locked().end_unsent(|i| i.sealed.op == op && i.link == link);
                 Ok(Reply::Cancelled)
             }
+            Request::Explore => self.explore_input(&scope).map(|i| Reply::Explore(Box::new(i))),
+            Request::ExploreGroup { group } => self.explore_group(&scope, &group).map(|f| Reply::Found(Box::new(f))),
+            Request::Join { group } => self.explore_join(&scope, &group).map(|status| Reply::Joined { group, status }),
         };
         // Nothing read for one account is handed to another (B3): by the service's own epoch, not only by what it published
         // (verify4 F13).

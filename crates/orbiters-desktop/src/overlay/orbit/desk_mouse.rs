@@ -420,7 +420,13 @@ impl RawMouse {
                         match RegisterRawInputDevices(&dev, size) {
                             Ok(()) => *registered = want,
                             // The optical tracker alone follows the view meanwhile; tried again at the next change.
-                            Err(e) => log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}"), // i18n: not shown (a log's line)
+                            Err(e) => {
+                                #[cfg(test)]
+                                {
+                                    *orbiters_core::locks::Locked::locked(&REGISTER_FAILED) = Some(format!("{e} (want {want})"));
+                                }
+                                log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}") // i18n: not shown (a log's line)
+                            }
                         }
                     };
                     register(gate.wants_input(), &mut registered);
@@ -1011,6 +1017,9 @@ fn flight_loop(dir: PathBuf, rx: Receiver<FlightRec>) {
 /// Raw input is registered process-wide: tests that look at the registration take turns.
 #[cfg(test)]
 pub(crate) static RAW_REGISTRATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Tests: what the last refused registration said (a failure says why).
+#[cfg(test)]
+pub(crate) static REGISTER_FAILED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// This process's raw mouse registrations: the target window and the flags.
 #[cfg(test)]
@@ -1251,7 +1260,12 @@ mod tests {
             assert!(registered().is_empty(), "listening while VRChat is not in front");
             gate.want_input(true);
             wait_for(true);
-            assert!(registered().iter().any(|(hwnd, flags)| *hwnd != 0 && flags & RIDEV_INPUTSINK.0 != 0));
+            assert!(
+                registered().iter().any(|(hwnd, flags)| *hwnd != 0 && flags & RIDEV_INPUTSINK.0 != 0),
+                "registered: {:?}, refused: {:?}",
+                registered(),
+                REGISTER_FAILED.lock().unwrap_or_else(|p| p.into_inner()).clone()
+            );
             gate.want_input(false);
             wait_for(false);
             assert!(registered().is_empty(), "still listening after VRChat left the front");

@@ -44,9 +44,8 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
             (Page::Social, "social"),
             (Page::Projects, "projects"),
             (Page::Sessions, "gallery"),
-            (Page::Worlds, "worlds"),
+            (Page::History, "history"),
             (Page::Events, "events"),
-            (Page::Videos, "videos"),
             (Page::Settings, "settings"),
         ] {
             pick(Language::En);

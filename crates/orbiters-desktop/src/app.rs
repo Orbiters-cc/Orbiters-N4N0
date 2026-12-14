@@ -48,9 +48,9 @@ pub struct App {
     capture: pages::capture::State,
     projects: pages::projects::State,
     sessions: pages::sessions::State,
-    worlds: pages::worlds::State,
+    /// History (batch 1216): the worlds visited and the videos played, by day; it holds both parts' states.
+    history: pages::history::State,
     events: pages::events::State,
-    videos: pages::videos::State,
     /// The Automation tab (batch 1215).
     automation: pages::automation::State,
     settings: pages::settings::State,
@@ -161,9 +161,8 @@ impl App {
             capture: Default::default(),
             projects: Default::default(),
             sessions: Default::default(),
-            worlds: Default::default(),
+            history: Default::default(),
             events: Default::default(),
-            videos: Default::default(),
             automation: Default::default(),
             settings: Default::default(),
             social: Default::default(),
@@ -293,6 +292,13 @@ impl App {
             self.home_mut().open_groups();
             return true;
         }
+        // Batch 1216: Visited worlds and Video history are History's filters now; their names (a window closed to the tray on
+        // them, the assistant's app_worlds and app_videos) open History on that filter.
+        if let Some(filter) = old_history_page(name) {
+            self.set_page(Page::History, now);
+            self.history.set_filter(filter);
+            return true;
+        }
         match page_named(name) {
             Some(page) => {
                 self.set_page(page, now);
@@ -337,8 +343,8 @@ impl App {
                 self.projects.open_from_n4n0(ctx, path, unity);
             }
             Handoff::WorldPage { id } => {
-                self.set_page(Page::Worlds, now);
-                self.worlds.ask_world(&id);
+                self.set_page(Page::History, now);
+                self.history.ask_world(&id);
             }
             Handoff::Told(text) => self.toasts.push(ctx, toast::Kind::Info, text),
         }
@@ -382,16 +388,22 @@ impl App {
         &mut self.sessions
     }
 
+    /// History's worlds part (its world pages, their shares).
     pub fn worlds_mut(&mut self) -> &mut pages::worlds::State {
-        &mut self.worlds
+        &mut self.history.worlds
+    }
+
+    pub fn history_mut(&mut self) -> &mut pages::history::State {
+        &mut self.history
     }
 
     pub fn events_mut(&mut self) -> &mut pages::events::State {
         &mut self.events
     }
 
+    /// History's videos part (the videos' history, the bookmark lists).
     pub fn videos_mut(&mut self) -> &mut pages::videos::State {
-        &mut self.videos
+        &mut self.history.videos
     }
 
     pub fn projects_mut(&mut self) -> &mut pages::projects::State {
@@ -410,9 +422,8 @@ impl App {
     pub fn page_busy(&self) -> bool {
         match self.page {
             Page::Sessions => self.sessions.busy(),
-            Page::Worlds => self.worlds.busy(),
+            Page::History => self.history.busy(),
             Page::Events => self.events.busy(),
-            Page::Videos => self.videos.busy(),
             Page::Projects => self.projects.busy(),
             _ => false,
         }
@@ -928,9 +939,8 @@ impl App {
             (Page::Social, tr("Social"), icons::CHAT_CIRCLE_TEXT),
             (Page::Projects, tr("Unity projects"), icons::CUBE),
             (Page::Sessions, tr("Photos & captures"), icons::IMAGES),
-            (Page::Worlds, tr("Visited worlds"), icons::GLOBE),
+            (Page::History, tr("History"), icons::CLOCK_COUNTER_CLOCKWISE),
             (Page::Events, tr("Events"), icons::CALENDAR_DOTS),
-            (Page::Videos, tr("Video history"), icons::FILM_STRIP),
             (Page::Automation, tr("Automation"), icons::MAGIC_WAND),
             (Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL),
         ];
@@ -1202,9 +1212,8 @@ impl App {
             Page::Home => pages::home::prepare(ui, &mut cx, &mut self.home),
             Page::Projects => pages::projects::prepare(ui, &cx, &mut self.projects),
             Page::Sessions => pages::sessions::prepare(ui, &cx, &mut self.sessions),
-            Page::Worlds => pages::worlds::prepare(ui, &cx, &mut self.worlds),
+            Page::History => pages::history::prepare(ui, &cx, &mut self.history),
             Page::Events => pages::events::prepare(ui, &cx, &mut self.events),
-            Page::Videos => pages::videos::prepare(ui, &cx, &mut self.videos),
             Page::Social | Page::Automation | Page::Settings => {}
         }
     }
@@ -1246,9 +1255,8 @@ impl App {
                 }
             }
             Page::Sessions => pages::sessions::show(&mut child, &mut cx, &mut self.sessions, &mut self.capture, &mut self.projects),
-            Page::Worlds => pages::worlds::show(&mut child, &mut cx, &mut self.worlds),
+            Page::History => pages::history::show(&mut child, &mut cx, &mut self.history),
             Page::Events => pages::events::show(&mut child, &mut cx, &mut self.events),
-            Page::Videos => pages::videos::show(&mut child, &mut cx, &mut self.videos),
             Page::Automation => pages::automation::show(&mut child, &mut cx, &mut self.automation),
             Page::Settings => pages::settings::show(&mut child, &mut cx, &mut self.settings),
         }
@@ -1265,6 +1273,10 @@ impl App {
                 pages::Go::Place { world_id, instance, name, event, picture } => {
                     self.set_page(Page::Home, anim::time(&ctx));
                     self.home.choose_event_place(world_id, instance, name, event, picture);
+                }
+                pages::Go::Visit { world_id, instance, name, new } => {
+                    self.set_page(Page::Home, anim::time(&ctx));
+                    self.home.choose_place(world_id, instance, name, new);
                 }
                 go => {
                     if let Some(target) = go.setting() {
@@ -1761,7 +1773,7 @@ impl App {
             ("no menu is open", !orbiters_ui::popup::any_open(ctx)), // i18n: not shown (a reason in code, never displayed)
             ("nothing is open on Home (a profile, the music page)", !self.home.holds()), // i18n: not shown (a reason in code, never displayed)
             ("nothing is open in Photos & captures or the captures (a picture, an editor, a viewer, a dialog)", !self.sessions.holds()), // i18n: not shown (a reason in code, never displayed)
-            ("no world's page or Share window is open", !self.worlds.holds()), // i18n: not shown (a reason in code, never displayed)
+            ("no world's page or Share window is open", !self.history.holds()), // i18n: not shown (a reason in code, never displayed)
             ("no event's or picture's window is open", !self.events.holds()), // i18n: not shown (a reason in code, never displayed)
             ("no dialog is open on Unity projects", !self.projects.holds()), // i18n: not shown (a reason in code, never displayed)
             // N4N0's chat up, something typed in it, Talk held: closing would lose them (verify-r21 8).
@@ -1781,7 +1793,7 @@ impl App {
         let page = match self.page {
             Page::Home => self.home.modal_up(),
             Page::Sessions => self.sessions.holds(),
-            Page::Worlds => self.worlds.holds(),
+            Page::History => self.history.holds(),
             Page::Events => self.events.holds(),
             Page::Projects => self.projects.holds(),
             _ => false,
@@ -1942,8 +1954,18 @@ fn page_named(name: &str) -> Option<Page> {
     PAGES.into_iter().find(|p| format!("{p:?}") == name)
 }
 
+/// The filter of History a page name from before batch 1216 stands for: Visited worlds' (`Worlds`), Video history's
+/// (`Videos`).
+fn old_history_page(name: &str) -> Option<pages::history::Filter> {
+    match name {
+        "Worlds" => Some(pages::history::Filter::Worlds), // i18n: not shown (a page's name inside the program)
+        "Videos" => Some(pages::history::Filter::Videos), // i18n: not shown (a page's name inside the program)
+        _ => None,
+    }
+}
+
 /// The window's pages, in the sidebar's order.
-const PAGES: [Page; 9] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::Worlds, Page::Events, Page::Videos, Page::Automation, Page::Settings];
+const PAGES: [Page; 8] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::History, Page::Events, Page::Automation, Page::Settings];
 
 /// Shows the window and gives it focus (a second launch or the tray asked for it).
 fn bring_to_front(ctx: &egui::Context) {
@@ -2049,10 +2071,39 @@ mod tests {
         assert_eq!(app.capture.revealing(), Some(Part::Vrchats));
         // Another page's name: that page, the element left as it was.
         let mut app = App::offline(ctl);
-        assert!(app.go_named("Videos", 1.0));
-        assert_eq!(app.page, Page::Videos);
+        assert!(app.go_named("Events", 1.0));
+        assert_eq!(app.page, Page::Events);
         assert!(!app.capture.is_open());
         assert!(!app.go_named("Nowhere", 1.0));
+    }
+
+    /// Batch 1216 [1]: Visited worlds and Video history became History. Every way that opened one of them opens History on
+    /// its filter (a window closed to the tray on them, the assistant's app_worlds and app_videos), a card of N4N0's
+    /// answers opens the world's page there, and the sidebar has one History where Visited worlds was.
+    #[test]
+    fn every_link_of_visited_worlds_and_video_history_opens_history_on_its_filter() {
+        use orbiters_n4n0_core::intents::Page as AssistantPage;
+        use pages::history::Filter;
+        let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
+        assert_eq!(PAGES.iter().filter(|p| **p == Page::History).count(), 1);
+        assert_eq!(PAGES.iter().position(|p| *p == Page::History), Some(4), "where Visited worlds was");
+        for (asked, filter) in [(AssistantPage::AppWorlds, Filter::Worlds), (AssistantPage::AppVideos, Filter::Videos)] {
+            let page = format!("page:{}", asked.window_name().unwrap());
+            let name = crate::controller::assistant::window_page(&page).expect("a window page");
+            let mut app = App::offline(ctl.clone());
+            app.set_page(Page::Home, 0.5);
+            assert!(app.go_named(name, 1.0), "{name}");
+            assert_eq!((app.page, app.history.filter()), (Page::History, filter), "{name}");
+        }
+        // Closed to the tray on History: back on it, on the filter it had.
+        let mut app = App::offline(ctl.clone());
+        app.history.set_filter(Filter::Videos);
+        assert!(app.go_named(&format!("{:?}", Page::History), 1.0));
+        assert_eq!((app.page, app.history.filter()), (Page::History, Filter::Videos));
+        // A card of N4N0's answers: the world's page, on History.
+        let mut app = App::offline(ctl);
+        app.chat_handoff(&egui::Context::default(), crate::chat_bar::Handoff::WorldPage { id: "wrld_1".into() }, 1.0);
+        assert_eq!(app.page, Page::History);
     }
 
     /// verify-r22 Minor 4: N4N0's assistant's "open my groups" opens Home on its Groups section, and nothing more: the
@@ -2066,7 +2117,7 @@ mod tests {
         assert_eq!(crate::controller::assistant::window_page(&page), Some(GROUPS_SECTION));
         let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
         let mut app = App::offline(ctl);
-        app.set_page(Page::Videos, 0.5);
+        app.set_page(Page::History, 0.5);
         assert!(app.go_named(GROUPS_SECTION, 1.0));
         assert_eq!(app.page, Page::Home);
         let groups = app.home_mut().groups_mut();
@@ -2104,7 +2155,7 @@ mod tests {
         assert!(app.sessions.has_view(), "a look at another page: it stays");
         app.set_page(Page::Sessions, 3.0);
         at(&mut app, 11 * minute);
-        app.set_page(Page::Worlds, 4.0);
+        app.set_page(Page::History, 4.0);
         at(&mut app, 11 * minute + 1);
         at(&mut app, 12 * minute);
         assert!(app.sessions.has_view(), "back on its page in between: the minute starts again");

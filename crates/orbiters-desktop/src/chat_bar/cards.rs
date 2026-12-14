@@ -53,7 +53,7 @@ pub enum Handoff {
     Picture { path: PathBuf, ask: crate::pages::gallery::PictureAsk },
     /// A project of the Unity projects tab: its pane, and Open in Unity as the pane's own button (`unity`).
     Project { path: PathBuf, unity: bool },
-    /// A visited world's page (Visited worlds).
+    /// A visited world's page (History, its world page).
     WorldPage { id: String },
     /// A short confirmation (a link copied).
     Told(String),
@@ -72,7 +72,7 @@ fn place_blocked(snap: &Snapshot) -> Option<&'static str> {
     snap.vrchat.running.then(|| tr("VRChat is running: close it, and Home's Play starts it there."))
 }
 
-/// Whether `world` is in this computer's visit history (Visited worlds has a page for it): the history read once.
+/// Whether `world` is in this computer's visit history (History has a page for it): the history read once.
 fn visited(world: &str) -> bool {
     static VISITED: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
     let ids = VISITED.get_or_init(|| {
@@ -197,7 +197,7 @@ fn acts(cited: &Cited, snap: &Snapshot, requested: &std::collections::HashSet<St
                 Some(_) => Act { label: tr("Instances"), glyph: icons::USERS_THREE, does: Does::Instances(id.clone()), blocked: None },
                 None => Act { label: tr("On VRChat's website"), glyph: icons::ARROW_SQUARE_OUT, does: Does::Browse(format!("https://vrchat.com/home/world/{id}")), blocked: None },
             },
-            Act { label: tr("Open in Visited worlds"), glyph: icons::ARROW_SQUARE_OUT, does: Does::Hand(Handoff::WorldPage { id: id.clone() }), blocked: (!visited(id)).then(|| tr("Only the worlds you visited have a page here.")) },
+            Act { label: tr("Open in History"), glyph: icons::ARROW_SQUARE_OUT, does: Does::Hand(Handoff::WorldPage { id: id.clone() }), blocked: (!visited(id)).then(|| tr("Only the worlds you visited have a page here.")) },
             copy(tr("Copy link"), format!("https://vrchat.com/home/world/{id}")),
             copy(tr("Copy world ID"), id.clone()),
         ],
@@ -926,8 +926,8 @@ mod request_invite_tests {
         assert!(world.iter().any(|a| matches!(&a.does, Does::Browse(u) if u == "https://vrchat.com/home/world/wrld_x")));
         let avatar = acts(&Cited::Avatar { id: "avtr_x".into(), name: "X".into(), picture: None, from: None }, &snap, &none);
         assert!(matches!(&avatar[0].does, Does::Browse(u) if u == "https://vrchat.com/home/avatar/avtr_x"));
-        // (Open in Visited worlds stays greyed for a world never visited here: its own reason, not the session.)
-        for a in kira.iter().chain(&avatar).chain(&stranger).chain(world.iter().filter(|a| a.label != tr("Open in Visited worlds"))) {
+        // (Open in History stays greyed for a world never visited here: its own reason, not the session.)
+        for a in kira.iter().chain(&avatar).chain(&stranger).chain(world.iter().filter(|a| a.label != tr("Open in History"))) {
             assert!(a.blocked.is_none(), "{} is not dead", a.label);
         }
     }

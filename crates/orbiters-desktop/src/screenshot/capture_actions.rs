@@ -544,7 +544,7 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
 
     // Visited worlds: a world's page. Its row's Reconstruct again and Stop; the back button floating.
     let t = run.time();
-    run.app.set_page(Page::Worlds, t);
+    run.app.set_page(Page::History, t);
     run.until("the worlds", 30.0, |run| run.app.worlds_mut().loaded())?;
     run.wait(1.5)?;
     let world = worlds_id(settings)?;

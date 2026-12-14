@@ -397,7 +397,7 @@ impl Window {
         let mut app = App::offline(ctl);
         app.skip_splash();
         // A quiet page with the bar (on Social the bar is Social's N4N0 row: `the_bar_becomes_socials_n4n0_row_and_back`).
-        app.set_page(Page::Videos, 0.0);
+        app.set_page(Page::History, 0.0);
         if let Some(gpu) = &gpu {
             app.set_gpu(crate::gpu::Handles::of_offscreen(gpu));
         }
@@ -569,7 +569,7 @@ fn esc_and_a_press_beside_the_chat_shrink_it_back_and_keep_what_was_typed() {
     w.settle();
     assert!(!w.chat().shows() && !w.focused());
     assert_eq!(w.chat().draft(), "half a thought", "kept for later");
-    assert_eq!(w.app.shown_page(), Page::Videos, "Esc was the chat's, not the page's");
+    assert_eq!(w.app.shown_page(), Page::History, "Esc was the chat's, not the page's");
     // Back, then a press on the page beside it.
     w.press(w.bar().center());
     w.type_text("!");
@@ -1670,7 +1670,7 @@ fn the_bar_becomes_socials_n4n0_row_and_back() {
     }
     assert!(crate::chat_bar::docked(&w.ctx), "it became the row");
     let t = w.time;
-    w.app.set_page(Page::Videos, t);
+    w.app.set_page(Page::History, t);
     for n in 0..60 {
         w.frame(Vec::new());
         assert_eq!(crate::chat_bar::n4n0_shown(&w.ctx), 1, "frame {n} on the way back");
@@ -1679,7 +1679,7 @@ fn the_bar_becomes_socials_n4n0_row_and_back() {
     w.app.set_page(Page::Social, t);
     w.settle();
     let t = w.time;
-    w.app.set_page(Page::Videos, t);
+    w.app.set_page(Page::History, t);
     w.frame(Vec::new());
     assert!(crate::chat_bar::dock_progress(&w.ctx) > 0.5, "on its way back from the row");
     w.settle();

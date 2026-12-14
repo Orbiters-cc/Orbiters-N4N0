@@ -26,6 +26,7 @@ pub mod copy_menu;
 pub mod friend_menu;
 pub mod groups;
 pub mod header;
+pub mod history;
 pub mod home;
 pub mod public_avatars;
 pub mod language_card;
@@ -92,11 +93,11 @@ pub enum Page {
     /// Social (batch 1201 D, where the N4N0 tab was): N4N0's conversation and the friends', the friends list beside them.
     Social,
     Sessions,
-    Worlds,
+    /// What the person did in VRChat, by day: the worlds visited and the videos played there (batch 1216: it took the
+    /// Visited worlds and Video history pages in), and the video bookmark lists.
+    History,
     /// Orbiters' events, soonest first, and their windows (Invite me).
     Events,
-    /// The videos the worlds played, and the bookmark lists.
-    Videos,
     /// Every automation in one place: what the person or the assistant set to act on its own (batch 1215).
     Automation,
     Settings,
@@ -166,6 +167,9 @@ pub enum Go {
     /// Home, with this instance of a group's event chosen in Where (an event's window, Select for launch, batch 1215): `event`
     /// its title, `picture` the world's.
     Place { world_id: String, instance: String, name: String, event: String, picture: Option<String> },
+    /// Home, with a stay of History chosen in Where (Select for launch, batch 1216): that instance, or a new one of the
+    /// world when `new` (its instance not known or not one a link joins).
+    Visit { world_id: String, instance: String, name: String, new: bool },
 }
 
 impl Go {
@@ -175,7 +179,7 @@ impl Go {
             Go::VrchatAccount => Some("account.vrchat"),
             Go::ExplorerPoints => Some("account.explorer-points"),
             Go::Settings(target) => Some(target),
-            Go::FreeSpace | Go::Projects | Go::Place { .. } => None,
+            Go::FreeSpace | Go::Projects | Go::Place { .. } | Go::Visit { .. } => None,
         }
     }
 }

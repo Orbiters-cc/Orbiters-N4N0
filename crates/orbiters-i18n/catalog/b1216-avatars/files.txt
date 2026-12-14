@@ -1,0 +1,2 @@
+# Batch 1216 avatars ([14] Equip with VRChat closed and Undo, [15] VRChat's avatar favourites): Public Avatars' new words.
+# The files are covered by public-avatars (and parts/public_avatars.rs below); this area holds their new translations.

@@ -262,7 +262,7 @@ fn run(wanted: &str, fallback: Option<&str>, events: &QrEvents, stop: &AtomicBoo
                 Ok(None) => {}
                 Err(e) => {
                     if !matches!(e, orbiters_spout::SpoutError::NotFound(_)) {
-                        log_warn!("qr: reading VRChat's camera failed: {e}", e = e);
+                        log_warn!("qr: reading VRChat's camera failed: {e}", e = SpoutCause(&e));
                     }
                     receiver.disconnect();
                     connected = false;
@@ -397,9 +397,38 @@ impl Note {
     }
 }
 
+
+/// A Spout error in the log and its report: the step that failed and its code ([`orbiters_spout::SpoutError::plain`]), never a
+/// sender's name (production 12-13 read "reading VRChat's camera failed: orbiters_spout::SpoutError", the type's name alone).
+pub(crate) struct SpoutCause<'a>(pub &'a orbiters_spout::SpoutError);
+
+impl std::fmt::Display for SpoutCause<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl orbiters_core::app_log::Plain for SpoutCause<'_> {
+    fn plain(&self) -> String {
+        self.0.plain()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Production 12-13 (issues cycle 3, item 5): the line said "orbiters_spout::SpoutError" and nothing of the cause. It
+    /// now says the step that failed and its code, and never the sender's name.
+    #[test]
+    fn a_camera_read_failure_says_its_step_and_code() {
+        use orbiters_core::app_log::{Arg, ByError as _, ByNothing as _, ByPlain as _};
+        let e = orbiters_spout::SpoutError::Platform { step: "AcquireSync", code: Some(0x887A_0005_u32 as i32), message: "AcquireSync: removed".into() };
+        assert_eq!((&&&Arg(&e)).shown(), "orbiters_spout::SpoutError", "what the line said before");
+        assert_eq!((&&&Arg(&SpoutCause(&e))).shown(), "AcquireSync failed (0x887A0005)");
+        let gone = orbiters_spout::SpoutError::NotFound("VRCSender1".into());
+        assert_eq!((&&&Arg(&SpoutCause(&gone))).shown(), "sender not found");
+    }
 
     /// No test reads a running VRChat's camera: tests have no fallback sender, and none is read when the wanted one is gone,
     /// while the shipped scanner still falls back to VRChat's camera (and Settings' sender comes first).

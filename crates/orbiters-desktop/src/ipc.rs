@@ -26,6 +26,12 @@ use std::time::{Duration, Instant};
 pub enum PublicAvatarsCommand {
     /// Equip pressed on this avatar (its name, for what the page says).
     Equip { id: String, name: String },
+    /// Undo pressed after an Equip: the avatar worn before it is put back (batch 1216 [14]).
+    Undo,
+    /// The star: `avatar` put in the account's avatar favourite group `group` (`on`), or taken out of its group (batch 1216 [15]).
+    Favorite { avatar: String, name: String, group: Option<String>, on: bool },
+    /// The avatar favourites are read again (the Refresh beside them), or read for the first time when `force` is false.
+    FavoritesRead { force: bool },
 }
 
 /// VRChat's caches: what a surface asks (`controller::vrchat_cache::Ask`, batch 1201 C).
@@ -1691,7 +1697,7 @@ pub(crate) mod tests {
         s.camera_local_user = Some(false);
         s.n4n0.avatar_read = true;
         s.world_favorites.read = true;
-        s.public_avatars.equip = Some(crate::controller::public_avatars::Equip { id: "avtr_x".into(), name: "Paper Fox".into(), state: crate::controller::public_avatars::EquipState::Busy, serial: 2 });
+        s.public_avatars.equip = Some(crate::controller::public_avatars::Equip { id: "avtr_x".into(), name: "Paper Fox".into(), state: crate::controller::public_avatars::EquipState::Busy, serial: 2, previous: None, undo_of: None, account: None });
         s.camera_open_said = Some(false);
         s.vrchat_wrists = [Some([0.1, 1.2, -0.3, 10.0, 20.0, 30.0]), None];
         s.vrchat_wrists_ns = [7, 0];

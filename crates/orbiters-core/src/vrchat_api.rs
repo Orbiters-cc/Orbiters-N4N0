@@ -18,7 +18,7 @@ mod favorites;
 mod groups;
 mod social;
 pub use builds::{windows_build, BuildDownload, OwnBuild, BUILD_MAX};
-pub use favorites::{WorldFavorite, WORLD_GROUP_MOST};
+pub use favorites::{AvatarFavorite, AvatarFavoriteLimits, WorldFavorite, AVATAR_GROUPS_FREE, AVATAR_GROUP_MOST, WORLD_GROUP_MOST};
 pub use groups::{art_body, EVENTS_PAGE as GROUP_EVENTS_PAGE, file_md5 as group_file_md5, post_create_body, role_create_body, role_update_body, Failure as GroupFailure, Refusal as GroupRefusal, FileDetail as GroupFile, GroupInstance, Inventory as GroupInventory, Members, Posts, PAGE as GROUP_PAGE, UPLOAD_MAX as GROUP_UPLOAD_MAX};
 pub use social::{boop_body, choose_slot, invite_body, own_profile_body, own_status_body, MessageKind, SavedMessage, Slot, SLOTS as MESSAGE_SLOTS};
 
@@ -2221,6 +2221,25 @@ impl Client {
         self.request_with("avatars", "PUT", format!("{BASE}/avatars/{}/select", encode(id)), None, None, None, &[], Some(leave))?;
         Ok(())
     }
+    /// The avatar the account wears as VRChat has it now (`GET /auth/user`'s `currentAvatar`): the one the game starts in
+    /// next. Read only: the sign-in kept is not touched.
+    pub fn worn_avatar(&mut self) -> Result<String> {
+        self.authenticated()?;
+        let r = self.get("auth", "/auth/user")?;
+        let v: serde_json::Value = serde_json::from_slice(&r.body).map_err(|_| Error::InvalidResponse)?;
+        v.get("currentAvatar").and_then(|a| a.as_str()).filter(|a| crate::contracts::avatar_gun::is_avatar_id(a)).map(str::to_string).ok_or(Error::InvalidResponse)
+    }
+    /// [`Self::select_avatar`] for an account whose game is not running (batch 1216 [14], as VRChat's site's "Change Into
+    /// Avatar"): the avatar VRChat says the account wears after it (its answer is the account, `currentAvatar`).
+    pub fn choose_avatar(&mut self, id: &str) -> Result<String> {
+        self.authenticated()?;
+        if !crate::contracts::avatar_gun::is_avatar_id(id) {
+            return Err(Error::InvalidResponse);
+        }
+        let r = self.request("avatars", "PUT", format!("{BASE}/avatars/{}/select", encode(id)), None, None)?;
+        let v: serde_json::Value = serde_json::from_slice(&r.body).map_err(|_| Error::InvalidResponse)?;
+        Ok(v.get("currentAvatar").and_then(|a| a.as_str()).unwrap_or_default().to_string())
+    }
     fn keep_avatar(&mut self, id: &str, body: &[u8]) -> Result<Avatar> {
         let a: Avatar = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
         if self.avatars.len() >= 512 {
@@ -3313,6 +3332,22 @@ pub(crate) mod tests {
         assert_eq!(calls[0].method, "PUT");
         assert!(calls[0].url.ends_with("/avatars/avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd/select"));
         assert!(calls[0].cookie.contains("mock-session"));
+    }
+    /// Batch 1216 [14]: with the game closed, the account's avatar is read (what Undo goes back to) and chosen, VRChat's
+    /// answer saying which it wears after; only an avatar's id is ever sent.
+    #[test]
+    fn an_avatar_is_chosen_for_the_next_start_and_what_was_worn_is_read() {
+        let (mut c, seen) = mock(vec![
+            response(200, r#"{"id":"usr_test","displayName":"Tester","currentAvatar":"avtr_00000000-0000-4000-8000-000000000001"}"#, &[]),
+            response(200, r#"{"id":"usr_test","displayName":"Tester","currentAvatar":"avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd"}"#, &[]),
+        ]);
+        assert_eq!(c.worn_avatar().unwrap(), "avtr_00000000-0000-4000-8000-000000000001");
+        assert_eq!(c.choose_avatar("avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd").unwrap(), "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd");
+        assert_eq!(c.choose_avatar("avtr_../x"), Err(Error::InvalidResponse));
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!((calls[0].method, calls[0].url.as_str()), ("GET", format!("{BASE}/auth/user").as_str()));
+        assert_eq!((calls[1].method, calls[1].url.as_str()), ("PUT", format!("{BASE}/avatars/avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd/select").as_str()));
     }
     #[test]
     fn selecting_avatar_refuses_missing_or_mismatched_playing_account() {

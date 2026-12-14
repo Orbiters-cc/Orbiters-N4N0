@@ -163,6 +163,105 @@ pub struct Progress {
     pub hidden: usize,
 }
 
+/// What the crawl does now and its last steps (b1216/shell, owner: "more feedback on what is happening, with a loading
+/// bar and / or some logging of what it's doing exactly"): what the service's crawl really did, said by the window.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crawl {
+    pub doing: Doing,
+    /// When it looks next (Unix seconds; 0: not known).
+    #[serde(default)]
+    pub next_at: i64,
+    /// Its last steps, the newest last, [`STEPS_KEPT`] at most.
+    #[serde(default)]
+    pub steps: Vec<Step>,
+}
+
+/// The crawl's steps kept for the window.
+pub const STEPS_KEPT: usize = 6;
+
+/// What the crawl is at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Doing {
+    /// Explore was never opened for this account (or the service has not looked yet).
+    #[default]
+    Off,
+    /// Just opened: the first read comes at once.
+    Starting,
+    /// Reading the friends' groups, one friend at its pace.
+    Friends,
+    /// Stopped a while: why, and it goes on by itself at [`Crawl::next_at`].
+    Paused(Pause),
+    /// Not signed in to VRChat in N4N0 (or the account is changing): nothing is read until it is.
+    SignedOut,
+    /// Every friend read: naming the groups of the time spent no friend shows.
+    Naming,
+    /// Every friend read and fresh, every group named.
+    Done,
+}
+
+/// Why the crawl stopped a while.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pause {
+    /// VRChat answered "too many requests".
+    RateLimited,
+    /// VRChat's servers are having trouble.
+    Unavailable,
+    /// VRChat's session in N4N0 is not usable (signed out there, another account).
+    Session,
+    /// No connection.
+    Offline,
+    /// N4N0's connection to VRChat was busy with the window's own reads: tried again at the next look.
+    Busy,
+    /// Another error of VRChat's.
+    Error,
+}
+
+/// One step of the crawl.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    /// Unix seconds.
+    pub at: i64,
+    pub what: Did,
+}
+
+/// What a step did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Did {
+    /// A friend's groups read: their name and how many groups they show.
+    Read { who: String, groups: u32 },
+    /// VRChat would not show this friend's groups (hidden, refused): tried again in two days.
+    Hidden { who: String },
+    /// Stopped a while.
+    Paused(Pause),
+    /// A group of the time spent named.
+    Named { group: String },
+}
+
+impl Crawl {
+    /// Keeps `what` as the newest step.
+    pub fn note(&mut self, at: i64, what: Did) {
+        self.steps.push(Step { at, what });
+        let over = self.steps.len().saturating_sub(STEPS_KEPT);
+        self.steps.drain(..over);
+    }
+
+    /// Whether it still has work (the window keeps saying how far it is).
+    pub fn busy(&self) -> bool {
+        !matches!(self.doing, Doing::Off | Doing::Done)
+    }
+}
+
+/// About how long the friends left take at the budget's pace (seconds): the next look, then one friend every
+/// [`Budget::every`], never more than [`Budget::per_hour`] an hour.
+pub fn time_left(progress: Progress, next_in: i64, budget: &Budget) -> i64 {
+    let left = progress.friends.saturating_sub(progress.read) as i64;
+    if left == 0 {
+        return 0;
+    }
+    let every = budget.every.max(3600 / i64::from(budget.per_hour.max(1)));
+    next_in.max(0) + (left - 1) * every
+}
+
 pub fn progress(friends: &[String], reads: &Reads) -> Progress {
     let mut p = Progress { friends: friends.len(), ..Default::default() };
     for f in friends {
@@ -270,6 +369,9 @@ pub struct Input {
     /// Seconds until the crawl reads its next friend, when it is reading; `None` when every friend is read and fresh.
     #[serde(default)]
     pub next_in: Option<i64>,
+    /// What the crawl does now and did last (b1216/shell): said by the window, never part of the graph.
+    #[serde(default)]
+    pub crawl: Crawl,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -650,7 +752,7 @@ pub fn synthetic(friends: usize, groups: usize) -> Input {
     }
     let mine = (0..6).map(|i| (i * groups / 6) as u32).collect();
     let time = (0..groups).step_by(7).map(|g| (g as u32, ((next() % 400) as i64 + 1) * 600)).collect();
-    Input { groups: groups_v, friends: friends_v, mine, time, progress: Progress { friends, read: friends, hidden: 0 }, next_in: None }
+    Input { groups: groups_v, friends: friends_v, mine, time, progress: Progress { friends, read: friends, hidden: 0 }, next_in: None, crawl: Crawl::default() }
 }
 
 #[cfg(test)]
@@ -821,5 +923,29 @@ mod tests {
         let (together, visits) = read_history(&conn);
         assert_eq!(together, HashMap::from([("usr_a".to_string(), 1200), ("usr_b".to_string(), 60)]));
         assert_eq!(visits.len(), 1);
+    }
+
+    /// b1216/shell [9]: the crawl keeps its last steps only, newest last, and the time left counts the next look then the
+    /// budget's pace for every friend still unread.
+    #[test]
+    fn the_crawl_keeps_its_last_steps_and_says_the_time_left() {
+        let mut c = Crawl::default();
+        assert!(!c.busy(), "never opened: nothing to say");
+        for i in 0..(STEPS_KEPT + 3) {
+            c.note(i as i64, Did::Read { who: format!("f{i}"), groups: i as u32 });
+        }
+        assert_eq!(c.steps.len(), STEPS_KEPT);
+        assert_eq!(c.steps.last().map(|s| s.at), Some((STEPS_KEPT + 2) as i64));
+        assert_eq!(c.steps[0].at, 3, "the oldest went first");
+        c.doing = Doing::Paused(Pause::RateLimited);
+        assert!(c.busy());
+        let p = Progress { friends: 223, read: 0, hidden: 0 };
+        assert_eq!(time_left(p, 5, &BUDGET), 5 + 222 * BUDGET.every);
+        assert_eq!(time_left(Progress { read: 223, ..p }, 5, &BUDGET), 0, "all read: nothing left");
+        let slow = Budget { every: 1, per_hour: 60, ..BUDGET };
+        assert_eq!(time_left(Progress { friends: 3, read: 1, hidden: 0 }, 0, &slow), 60, "the hourly bound wins over every");
+        // The window gets it over the wire, older answers without it too.
+        let old: Input = serde_json::from_str(r#"{"groups":[],"friends":[],"mine":[],"time":[],"progress":{"friends":1,"read":0,"hidden":0}}"#).unwrap();
+        assert_eq!(old.crawl, Crawl::default());
     }
 }

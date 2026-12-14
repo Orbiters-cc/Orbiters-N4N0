@@ -55,11 +55,31 @@ pub struct Frame<'a> {
     pub seen: std::time::Instant,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum SpoutError {
     NotFound(String),
     UnsupportedFormat(u32),
-    Platform(String),
+    /// A step of the reading failed: `step` names it in the source's words (a graphics or system call, or the receiver's
+    /// own check, said as what it found), `code` is the call's (an HRESULT or an OS error) when it gave one, `message` what the person reads.
+    Platform { step: &'static str, code: Option<i32>, message: String },
+}
+
+impl SpoutError {
+    /// The receiver's own check `step` failed, said to the person as `message`.
+    pub fn at(step: &'static str, message: impl Into<String>) -> Self {
+        SpoutError::Platform { step, code: None, message: message.into() }
+    }
+
+    /// What may go in a log or a report: the kind, the step and the code, never a sender's name or a message's words
+    /// (production 12-13: "reading VRChat's camera failed: orbiters_spout::SpoutError", the type's name and nothing else).
+    pub fn plain(&self) -> String {
+        match self {
+            SpoutError::NotFound(_) => "sender not found".into(), // i18n: not shown (the log)
+            SpoutError::UnsupportedFormat(format) => format!("unsupported format (DXGI {format})"), // i18n: not shown (the log)
+            SpoutError::Platform { step, code: Some(code), .. } => format!("{step} failed (0x{code:08X})"), // i18n: not shown (the log)
+            SpoutError::Platform { step, code: None, .. } => (*step).into(),
+        }
+    }
 }
 
 impl std::fmt::Display for SpoutError {
@@ -67,7 +87,7 @@ impl std::fmt::Display for SpoutError {
         match self {
             SpoutError::NotFound(name) => write!(f, "{}", orbiters_i18n::tr!("Spout sender \"{name}\" not found", name = name)),
             SpoutError::UnsupportedFormat(fmt) => write!(f, "{}", orbiters_i18n::tr!("unsupported Spout texture format (DXGI {format})", format = fmt)),
-            SpoutError::Platform(msg) => write!(f, "{msg}"),
+            SpoutError::Platform { message, .. } => write!(f, "{message}"),
         }
     }
 }
@@ -98,5 +118,24 @@ pub mod formats {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::SpoutError;
+
+    /// Production 12-13 (issues cycle 3, item 5): "reading VRChat's camera failed: orbiters_spout::SpoutError" said nothing
+    /// of the cause. The plain form names the step and its code, and never a sender's name or the person's words.
+    #[test]
+    fn a_spout_error_says_its_step_and_code_and_no_name() {
+        let call = SpoutError::Platform { step: "AcquireSync", code: Some(0x887A_0005_u32 as i32), message: "AcquireSync: the GPU device was removed".into() };
+        assert_eq!(call.plain(), "AcquireSync failed (0x887A0005)");
+        assert_eq!(SpoutError::at("not connected", "pas connecté").plain(), "not connected");
+        assert_eq!(SpoutError::UnsupportedFormat(2).plain(), "unsupported format (DXGI 2)");
+        let named = SpoutError::NotFound("Mira's stream".into());
+        assert!(!named.plain().contains("Mira"), "{}", named.plain());
+        // The person still reads the whole message.
+        assert_eq!(SpoutError::at("picture over 8K", "the sender's picture is 9000×9000").to_string(), "the sender's picture is 9000×9000");
     }
 }

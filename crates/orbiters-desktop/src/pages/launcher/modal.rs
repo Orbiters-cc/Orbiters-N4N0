@@ -210,7 +210,9 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
     let body = Rect::from_min_max(pos2(f.left(), status_y + 20.0), f.max);
     let mut child = ui.new_child(UiBuilder::new().max_rect(body).id_salt("launcher-profile-body"));
     child.set_clip_rect(body.intersect(ui.clip_rect()));
-    egui::ScrollArea::vertical().id_salt(("launcher-profile-scroll", &friend.id)).auto_shrink([false, false]).show(&mut child, |ui| {
+    // Its bar stops above the panel's rounded corner (b1216/shell [8]).
+    let bar = Rect::from_min_max(body.min, pos2(body.right(), body.bottom() - RADIUS));
+    egui::ScrollArea::vertical().id_salt(("launcher-profile-scroll", &friend.id)).auto_shrink([false, false]).scroll_bar_rect(bar).show(&mut child, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 24, top: 8, bottom: 24 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 14.0);
             let mut n = 0;
@@ -330,9 +332,11 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
         });
     });
     // What scrolls on fades out at the panel's foot instead of being cut: in the panel's own foot shape (owner, 2026-12-04:
-    // "the corners are still glitched": a rectangle here put square corners over the panel's rounded ones).
+    // "the corners are still glitched": a rectangle here put square corners over the panel's rounded ones). The band is
+    // cut from the panel's outline (b1216/shell [8]): rounded on its own, its 28 points limited its corners to 14 against
+    // the panel's 48, and it still painted past them (the owner's picture of the activity card's corners).
     let fade = Rect::from_min_max(pos2(f.left(), body.bottom() - 28.0), f.max);
-    paint::fill_convex(&p, &paint::squircle_points_corners(fade, [0.0, 0.0, RADIUS, RADIUS].map(theme::squircle)), |at| {
+    paint::fill_convex(&p, &paint::squircle_band_points(f, [RADIUS; 4].map(theme::squircle), fade.top(), fade.bottom()), |at| {
         theme::alpha(theme::surface_strong(), ((at.y - fade.top()) / 27.0).clamp(0.0, 1.0))
     });
     closed

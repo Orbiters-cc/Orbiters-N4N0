@@ -675,6 +675,14 @@ pub enum Intent {
     Watches,
     /// The alerts about `friend` removed, or (`None`) all of them.
     StopWatching { friend: Option<String> },
+    /// Batch 1215: an automation that invites `friends` (names as said) into the owner's instance whenever they ask for an
+    /// invite, for `minutes` (none: until removed), while every condition holds: the owner's status one of `statuses`, more
+    /// than / fewer than so many players, the people `present` there and those `absent` not.
+    AutoAccept { friends: Vec<String>, minutes: Option<u32>, statuses: Vec<orbiters_core::launcher::Status>, more_than: Option<u32>, fewer_than: Option<u32>, present: Vec<String>, absent: Vec<String> },
+    /// The automations kept (numbered).
+    Automations,
+    /// The automation of the last list numbered `index` removed.
+    StopAutomation { index: usize },
     /// `None`: whoever booped last.
     Boop { friend: Option<String> },
     RequestInvite { friend: String },
@@ -781,6 +789,9 @@ pub const CATALOGUE: &[Spec] = &[
     spec("watch_friend", G::Friends, R::Act, &[N::Computer, N::VrchatAccount], false, true),
     spec("watches", G::Friends, R::Act, &[N::Computer], true, false),
     spec("stop_watching", G::Friends, R::Act, &[N::Computer], false, true),
+    spec("auto_accept", G::Friends, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
+    spec("automations", G::Friends, R::Act, &[N::Computer], true, false),
+    spec("stop_automation", G::Friends, R::Act, &[N::Computer], false, true),
     spec("boop", G::Friends, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
     spec("request_invite", G::Friends, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
     spec("friend_profile", G::Friends, R::Act, &[N::Computer], false, false),
@@ -870,6 +881,9 @@ impl Intent {
             Intent::WatchFriend { .. } => "watch_friend",
             Intent::Watches => "watches",
             Intent::StopWatching { .. } => "stop_watching",
+            Intent::AutoAccept { .. } => "auto_accept",
+            Intent::Automations => "automations",
+            Intent::StopAutomation { .. } => "stop_automation",
             Intent::Boop { .. } => "boop",
             Intent::RequestInvite { .. } => "request_invite",
             Intent::FriendProfile { .. } => "friend_profile",
@@ -920,6 +934,39 @@ impl Intent {
         matches!(self, Intent::OpenPage { page: Page::Ask })
     }
 
+    /// [`Intent::AutoAccept`]'s rule with the names as said standing for the people (ids found by the app before it is kept).
+    pub fn auto_accept_rule(&self) -> Option<crate::automations::Rule> {
+        use crate::automations::{Act, Condition, Person, Rule, SetBy, Trigger};
+        let Intent::AutoAccept { friends, statuses, more_than, fewer_than, present, absent, .. } = self else { return None };
+        // A stand-in id for each name, so that the rule's own checks (people named, none both there and away) hold for names.
+        let people = |names: &[String]| names.iter().map(|n| Person::new(&format!("usr_{}", n.bytes().map(|b| format!("{b:02x}")).collect::<String>().chars().take(60).collect::<String>()), n)).collect::<Vec<_>>();
+        let mut conditions = Vec::new();
+        if !statuses.is_empty() {
+            conditions.push(Condition::MyStatus { any_of: statuses.clone() });
+        }
+        if let Some(players) = more_than {
+            conditions.push(Condition::MoreThan { players: *players });
+        }
+        if let Some(players) = fewer_than {
+            conditions.push(Condition::FewerThan { players: *players });
+        }
+        if !present.is_empty() {
+            conditions.push(Condition::Present { people: people(present) });
+        }
+        if !absent.is_empty() {
+            conditions.push(Condition::Absent { people: people(absent) });
+        }
+        Some(Rule { id: 0, account: String::new(), trigger: Trigger::InviteRequest { from: people(friends) }, conditions, act: Act::InviteToMyInstance, until: None, by: SetBy::Assistant, made_at: 0, paused: false, last_acted: None, acted: 0 })
+    }
+
+    /// [`Intent::AutoAccept`]'s length in minutes (none: until removed).
+    pub fn auto_accept_minutes(&self) -> Option<u32> {
+        match self {
+            Intent::AutoAccept { minutes, .. } => *minutes,
+            _ => None,
+        }
+    }
+
     /// Only what the app tells the owner later changes (a friend alert kept or taken away): other people's text read in the
     /// same turn can at most make the app tell the owner something, so it needs no yes after such a read.
     pub fn tells_later(&self) -> bool {
@@ -952,6 +999,9 @@ impl Intent {
                 | Intent::WatchFriend { .. }
                 | Intent::Watches
                 | Intent::StopWatching { .. }
+                | Intent::AutoAccept { .. }
+                | Intent::Automations
+                | Intent::StopAutomation { .. }
                 | Intent::Boop { .. }
                 | Intent::RequestInvite { .. }
                 | Intent::FriendProfile { .. }
@@ -1046,6 +1096,17 @@ impl Intent {
             Intent::Watches => tr("Read your friend alerts").into(),
             Intent::StopWatching { friend: Some(f) } => tr!("Stop the alerts about {name}", name = q(f)),
             Intent::StopWatching { friend: None } => tr("Stop every friend alert").into(),
+            Intent::AutoAccept { .. } => {
+                let Some(rule) = self.auto_accept_rule() else { return String::new() };
+                let mut lines = vec![rule.title()];
+                lines.extend(rule.conditions.iter().map(|c| c.says()));
+                if let Some(m) = self.auto_accept_minutes() {
+                    lines.push(tr!("For {n} minutes", n = m));
+                }
+                lines.join(" · ")
+            }
+            Intent::Automations => tr("Read your automations").into(),
+            Intent::StopAutomation { index } => tr!("Stop automation {n}", n = n(index)),
             Intent::Boop { friend: Some(f) } => tr!("Boop {name}", name = q(f)),
             Intent::Boop { friend: None } => tr("Boop back whoever booped you last").into(),
             Intent::RequestInvite { friend } => tr!("Ask {name} for an invite", name = q(friend)),
@@ -1306,6 +1367,42 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
             Intent::WatchFriend { friend: said(input, "friend", 64)?, when, every: flag(input, "every").unwrap_or(false), contains }
         }
         "watches" => Intent::Watches,
+        "auto_accept" => {
+            let names = |key: &str| -> Vec<String> {
+                match input.get(key) {
+                    Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(|s| crate::context::exact(s, 64)).filter(|s| !s.is_empty()).take(crate::automations::PEOPLE_MOST).collect(),
+                    Some(Value::String(s)) => Some(crate::context::exact(s, 64)).filter(|s| !s.is_empty()).into_iter().collect(),
+                    _ => Vec::new(),
+                }
+            };
+            let friends = names("friends");
+            if friends.is_empty() {
+                return Err("auto_accept needs \"friends\": ask the owner whose invite requests it answers.".into()); // i18n: not shown
+            }
+            let count = |key: &str| number(input, key).filter(|n| *n >= 0.0 && n.fract() == 0.0 && *n <= 1000.0).map(|n| n as u32);
+            let statuses: Vec<orbiters_core::launcher::Status> = input
+                .get("statuses")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(|s| match s {
+                            "join_me" => Some(orbiters_core::launcher::Status::JoinMe),
+                            "online" | "active" => Some(orbiters_core::launcher::Status::Active),
+                            "ask_me" => Some(orbiters_core::launcher::Status::AskMe),
+                            "busy" => Some(orbiters_core::launcher::Status::Busy),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let intent = Intent::AutoAccept { friends, minutes: count("minutes").filter(|m| *m > 0).map(|m| m.min(60 * 24 * 365)), statuses, more_than: count("more_than"), fewer_than: count("fewer_than"), present: names("present"), absent: names("absent") };
+            // Checked as the tab checks it (the names stand for the people until the app finds them).
+            intent.auto_accept_rule().ok_or("auto_accept needs \"friends\".")?.valid().map_err(|e| format!("auto_accept: {e}"))?; // i18n: not shown
+            intent
+        }
+        "automations" => Intent::Automations,
+        "stop_automation" => Intent::StopAutomation { index: index(input, "index")? },
         "stop_watching" => Intent::StopWatching { friend: text(input, "friend").map(|f| crate::context::exact(&f, 64)).filter(|f| !f.is_empty()) },
         "boop" => Intent::Boop { friend: text(input, "friend").map(|f| crate::context::exact(&f, 64)).filter(|f| !f.is_empty()) },
         "request_invite" => Intent::RequestInvite { friend: said(input, "friend", 64)? },

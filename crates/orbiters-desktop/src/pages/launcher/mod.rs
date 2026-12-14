@@ -540,6 +540,11 @@ impl State {
         }
     }
 
+    /// The boop's state for `friend` (the boop choice, batch 1215): as the profile's own boop button says it.
+    pub(in crate::pages) fn boop_reach(&self, friend: &orbiters_core::launcher::Friend, clock: f64) -> states::Reach {
+        states::boop(&self.data, friend, self.booped.get(&friend.id).map(|b| b.0), clock, self.now())
+    }
+
     /// Sends `action` and shows it at once.
     pub(in crate::pages) fn act(&mut self, cx: &Cx, clock: f64, action: Action) {
         self.press(clock, action, |a| cx.ctl.launcher(a));

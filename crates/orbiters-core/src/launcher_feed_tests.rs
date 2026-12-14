@@ -459,3 +459,28 @@ fn group_announcements_detect_group_photo_marker_and_extract_metadata() {
     assert_eq!(instance_group_id(&format!("12345~group({g})~groupAccessType(members)~region(eu)")), Some(g));
     assert_eq!(instance_group_id("12345~region(us)"), None);
 }
+
+/// Batch 1215: every default emoji VRChat names, each once and each sendable; the account's own taken only when whole.
+#[test]
+fn every_boop_emoji_is_offered_and_sendable() {
+    let all = boop_emojis();
+    assert_eq!(all.len(), 65);
+    let ids: std::collections::HashSet<&str> = all.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids.len(), 65, "each once");
+    assert!(all.iter().all(|e| crate::vrchat_api::boop_body(Some(&e.id)).is_ok() && !e.glyph.is_empty()));
+    assert_eq!(all[0].id, "default_hand_wave", "the profile's row keeps its first ones");
+    let files = serde_json::json!([
+        { "id": "file_aa-1", "tags": ["emoji", "emojianimstyle_bats"], "versions": [{ "version": 0 }, { "version": 2, "file": { "url": "https://api.vrchat.cloud/api/1/file/file_aa-1/2/file" } }] },
+        { "id": "file_bb-2", "tags": ["icon"], "versions": [{ "version": 1, "file": { "url": "https://api.vrchat.cloud/x" } }] },
+        { "id": "file_cc-3", "tags": ["emoji"], "versions": [] }
+    ]);
+    let inventory = serde_json::json!([
+        { "id": "inv_dd-4", "itemType": "emoji", "imageUrl": "https://assets.vrchat.com/x.png" },
+        { "id": "inv_ee-5", "itemType": "sticker", "imageUrl": "https://assets.vrchat.com/y.png" },
+        { "id": "inv_ff-6", "itemType": "emoji", "imageUrl": "http://plain.example/z.png" }
+    ]);
+    let own = account_emojis(files.as_array().unwrap(), inventory.as_array().unwrap());
+    let ids: Vec<&str> = own.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["file_aa-1@2", "inv_dd-4"]);
+    assert!(own[0].picture.ends_with("/2/file"));
+}

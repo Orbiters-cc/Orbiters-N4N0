@@ -175,6 +175,9 @@ pub struct Watch {
     /// Switched on: it fires. Off, it waits on the list, kept, until switched on again.
     #[serde(default = "on")]
     pub on: bool,
+    /// Who made it: the person (a friend's menu, the Automation tab) or the assistant (batch 1215).
+    #[serde(default)]
+    pub by: crate::automations::SetBy,
 }
 
 fn on() -> bool {
@@ -281,7 +284,7 @@ mod tests {
     }
 
     fn watch(when: When, every: bool) -> Watch {
-        Watch { id: 1, account: "usr_me".into(), friend: "usr_kira".into(), name: "Kira".into(), when, every, made_at: 0, armed: true, fired: 0, contains: None, on: true }
+        Watch { by: Default::default(), id: 1, account: "usr_me".into(), friend: "usr_kira".into(), name: "Kira".into(), when, every, made_at: 0, armed: true, fired: 0, contains: None, on: true }
     }
 
     #[test]

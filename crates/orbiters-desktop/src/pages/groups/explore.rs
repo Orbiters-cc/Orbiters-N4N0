@@ -381,7 +381,7 @@ fn legend(ui: &mut Ui, e: &mut Explore, row: Rect) -> f32 {
             break;
         }
         let rect = Rect::from_min_size(pos2(x, row.top()), vec2(w, 28.0));
-        let resp = ui.interact(rect, ui.id().with(("explore-community", i)), Sense::click());
+        let resp = ui.interact(rect, ui.scope_id().with(("explore-community", i)), Sense::click());
         let on = e.focus == Some(i as u32);
         let fill = if on { theme::alpha(theme::accent(), 0.2) } else if resp.hovered() { theme::alpha(theme::fg_3(), 0.24) } else { theme::alpha(theme::fg_3(), 0.14) };
         p.rect_filled(rect, 14.0, fill);
@@ -430,7 +430,7 @@ fn graph(ui: &mut Ui, cx: &mut Cx, e: &mut Explore, stage: Rect, now: f64) {
         e.fitted = true;
     }
     // Pan by dragging, zoom with the wheel about the pointer.
-    let resp = ui.interact(stage, ui.id().with("explore-graph"), Sense::click_and_drag());
+    let resp = ui.interact(stage, ui.scope_id().with("explore-graph"), Sense::click_and_drag());
     if resp.dragged() {
         e.center -= resp.drag_delta() / e.zoom;
     }
@@ -764,7 +764,7 @@ fn details(ui: &mut Ui, cx: &mut Cx, state: &mut State, e: &mut Explore, scope: 
                 break;
             }
             let r = Rect::from_min_size(pos2(x, y), vec2(w, 26.0));
-            let resp = ui.interact(r, ui.id().with(("explore-closest", k)), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(("explore-closest", k)), Sense::click());
             p.rect_filled(r, 13.0, theme::alpha(theme::fg_3(), if resp.hovered() { 0.28 } else { 0.16 }));
             p.circle_filled(pos2(r.left() + 12.0, r.center().y), 4.5, community_color(s.graph.nodes[*other as usize].community));
             widgets::text_truncated(&p, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(&label, 12.0).color(theme::fg_2()), w - 28.0);

@@ -530,6 +530,7 @@ fn a_carried_value_the_avatar_already_has_needs_no_echo() {
         entry_float: None,
         entry_radial: None,
         stationary_target: false,
+        pose_flag: None,
     };
     let mut pb = PosePlayback::default();
     let mut now = Instant::now();
@@ -568,8 +569,33 @@ fn gogo_183_config() -> AvatarSchema {
     ])
 }
 
+/// What OSCQuery shows of an avatar whose parameters are `cfg`'s, at their resting values (as after a load).
+fn tree_of(cfg: &AvatarSchema) -> (BTreeSet<String>, BTreeMap<String, OscValue>) {
+    let names: BTreeSet<String> = cfg.writable_names();
+    let values = cfg
+        .iter()
+        .map(|(name, entry)| {
+            let value = match entry.param_type {
+                ParamType::Bool => OscValue::Bool(false),
+                ParamType::Int => OscValue::Int(0),
+                ParamType::Float => OscValue::Float(if name == "Go/Float" { 0.25 } else { 0.0 }),
+            };
+            (name.clone(), value)
+        })
+        .collect();
+    (names, values)
+}
+
+/// One OSCQuery read of `avatar` showing `cfg`'s parameters at `now`, as the app makes it.
+fn look(m: &mut PoseCarryMachine, avatar: &str, cfg: &AvatarSchema, now: Instant) -> CarryAction {
+    let (names, values) = tree_of(cfg);
+    let a = m.on_avatar_parameters(Some(avatar), &names, &values, now);
+    let b = m.confirm_avatar(avatar, now);
+    if matches!(a, CarryAction::None) { b } else { a }
+}
+
 /// Switches `m` to `avatar` (its OSC config `cfg`) at `t`, feeds what a loading avatar says for up to 4 s (with `noise`
-/// beside it, as a headset sends), and gives the first carry action.
+/// beside it, as a headset sends; the app's OSCQuery read of it at 1.5 s), and gives the first carry action.
 fn switch_and_wait(m: &mut PoseCarryMachine, avatar: &str, cfg: &AvatarSchema, t: Instant, noise: &[(&str, OscValue)]) -> CarryAction {
     m.on_avatar_switch(avatar, true, t);
     let mut now = t;
@@ -577,8 +603,14 @@ fn switch_and_wait(m: &mut PoseCarryMachine, avatar: &str, cfg: &AvatarSchema, t
     if !matches!(action, CarryAction::None) {
         return action;
     }
-    for _ in 0..40 {
+    for i in 0..40 {
         now += Duration::from_millis(100);
+        if i == 14 {
+            let a = look(m, avatar, cfg, now);
+            if !matches!(a, CarryAction::None) {
+                return a;
+            }
+        }
         for (name, value) in noise {
             let a = m.on_incoming_parameter(name, value, now);
             if !matches!(a, CarryAction::None) {
@@ -645,12 +677,15 @@ fn go_pose_off_ends_the_pose_as_gogo_loco_does() {
     assert_eq!(forgotten.reason.as_deref(), Some("go_pose_off"));
     m.on_avatar_switch("avtr_b", true, ms(3000));
     assert!(!m.is_active(), "standing: nothing to carry");
-    // The reset and a station end it too.
-    for (name, value) in [("VRCEmote", OscValue::Int(255)), ("InStation", OscValue::Bool(true))] {
+    // The reset ends it too; so does a station on 1.8.3, where the avatar does not say `Go/Pose` (where it does, its
+    // own exit says it: batch 1216 M9).
+    for (name, value, says_pose) in [("VRCEmote", OscValue::Int(255), true), ("InStation", OscValue::Bool(true), false)] {
         let mut m = PoseCarryMachine::shipped();
         let _ = m.on_local_osc_config("avtr_a", &cfg, t0);
         let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), ms(100));
-        let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), ms(150));
+        if says_pose {
+            let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), ms(150));
+        }
         let _ = m.on_incoming_parameter(name, &value, ms(500));
         assert_eq!(m.last_pose_emote(), None, "{name} ends the pose");
     }
@@ -724,33 +759,417 @@ fn carry_reports_follow_the_carry_s_own_ending() {
     let plain = vrchat_config(&[("VRCEmote", "Int"), ("Hoodie", "Bool")]);
     m.on_avatar_switch("avtr_b", true, t0 + Duration::from_secs(1));
     let _ = m.on_local_osc_config("avtr_b", &plain, t0 + Duration::from_secs(1));
-    let names: BTreeSet<String> = ["VRCEmote", "Hoodie"].iter().map(|s| s.to_string()).collect();
-    let values: BTreeMap<String, OscValue> = [("VRCEmote".to_string(), OscValue::Int(0)), ("Hoodie".to_string(), OscValue::Bool(false))].into();
-    let action = m.on_avatar_parameters(Some("avtr_b"), &names, &values, t0 + Duration::from_secs(3));
+    // Read once (maybe while VRChat still listed it): read again before "no add-on" is said.
+    assert!(matches!(look(&mut m, "avtr_b", &plain, t0 + Duration::from_millis(2500)), CarryAction::None));
+    assert!(m.wants_another_look());
+    assert!(matches!(look(&mut m, "avtr_b", &plain, t0 + Duration::from_millis(3500)), CarryAction::None));
+    let action = m.tick(m.next_due().expect("said once it settled"));
     assert!(matches!(action, CarryAction::UnsupportedTarget), "{action:?}");
     let reports: Vec<CarryReport> = m.drain_traces().iter().filter_map(CarryReport::from_trace).collect();
     assert_eq!(reports, vec![CarryReport::NoAddon]);
 }
 
-/// With no OSCQuery answer at all, an avatar whose VRChat OSC config lists no add-on is still said to have none when
-/// the wait runs out (not "did not answer"); one with no parameters known at all did not answer.
+/// When the wait runs out, an avatar OSCQuery read (once) with no add-on among its parameters is said to have none; one
+/// known only from VRChat's OSC config file (maybe an older upload's), or not at all, did not answer (batch 1216 M5).
 #[test]
-fn the_wait_running_out_says_no_add_on_when_the_avatar_s_parameters_are_known() {
+fn the_wait_running_out_says_no_add_on_only_of_an_avatar_read() {
     let t0 = Instant::now();
-    for (cfg, expected) in [
-        (Some(vrchat_config(&[("VRCEmote", "Int"), ("Hoodie", "Bool")])), CarryReport::NoAddon),
-        (None, CarryReport::NoAnswer),
+    let plain = vrchat_config(&[("VRCEmote", "Int"), ("Hoodie", "Bool")]);
+    for (file, read, expected) in [
+        (Some(&plain), true, CarryReport::NoAddon),
+        (Some(&plain), false, CarryReport::NoAnswer),
+        (None, false, CarryReport::NoAnswer),
     ] {
         let mut m = PoseCarryMachine::shipped();
         let _ = m.on_local_osc_config("avtr_a", &gogo_183_config(), t0);
         let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), t0);
         m.on_avatar_switch("avtr_b", true, t0 + Duration::from_secs(1));
-        if let Some(cfg) = &cfg {
+        if let Some(cfg) = file {
             let _ = m.on_local_osc_config("avtr_b", cfg, t0 + Duration::from_secs(1));
+        }
+        if read {
+            let _ = look(&mut m, "avtr_b", &plain, t0 + Duration::from_millis(2500));
         }
         m.drain_traces();
         let _ = m.tick(t0 + Duration::from_secs(1) + PARAM_WAIT_TIMEOUT);
         let reports: Vec<CarryReport> = m.drain_traces().iter().filter_map(CarryReport::from_trace).collect();
         assert_eq!(reports, vec![expected]);
     }
+}
+
+// ---- Batch 1216, after the review (attack-pose.md): each finding's case, end to end where a press is involved. ----
+
+/// The reports a list of traces comes to (what the wearer is told), in order.
+fn reports_of(traces: &[TraceEvent]) -> Vec<CarryReport> {
+    traces.iter().filter_map(CarryReport::from_trace).collect()
+}
+
+/// A GoGo avatar sitting in 246 (`Go/Pose` said), its pose chosen while N4N0 watched.
+fn seated_on_a(cfg: &AvatarSchema, t0: Instant) -> PoseCarryMachine {
+    let mut m = PoseCarryMachine::shipped();
+    let _ = look(&mut m, "avtr_a", cfg, t0);
+    let ms = |n| t0 + Duration::from_millis(n);
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), ms(100));
+    let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), ms(150));
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(0), ms(300));
+    let _ = m.on_incoming_parameter("Go/Float", &OscValue::Float(0.107), ms(320));
+    assert_eq!(m.last_pose_emote(), Some(246));
+    m
+}
+
+/// High 3: B was a GoGo avatar once and VRChat kept its OSC config file; B's upload now has no add-on. VRChat's built-ins
+/// alone (a headset's `Upright`, `VRMode`, `VelocityMagnitude`) never let that file press anything: the avatar itself must
+/// show the add-on. OSCQuery's read of B (plain, twice) ends it in "no add-on", with nothing written.
+#[test]
+fn a_stale_osc_config_file_never_has_a_plain_avatar_pressed() {
+    let t0 = Instant::now();
+    let cfg = gogo_183_config();
+    let plain = vrchat_config(&[("VRCEmote", "Int"), ("Upright", "Float"), ("VRMode", "Int"), ("Hoodie", "Bool")]);
+    let mut m = seated_on_a(&cfg, t0);
+    let switch = t0 + Duration::from_secs(1);
+    m.on_avatar_switch("avtr_b", true, switch);
+    m.drain_traces();
+    let mut actions = vec![m.on_local_osc_config("avtr_b", &cfg, switch)];
+    for i in 1..=14u64 {
+        let now = switch + Duration::from_millis(i * 100);
+        actions.push(m.on_incoming_parameter("Upright", &OscValue::Float(0.98), now));
+        actions.push(m.on_incoming_parameter("VRMode", &OscValue::Int(1), now));
+        actions.push(m.on_incoming_parameter("VelocityMagnitude", &OscValue::Float(0.6), now));
+        actions.push(m.tick(now));
+    }
+    assert!(actions.iter().all(|a| matches!(a, CarryAction::None)), "nothing pressed on the file's word: {actions:?}");
+    actions.push(look(&mut m, "avtr_b", &plain, switch + Duration::from_millis(1500)));
+    actions.push(look(&mut m, "avtr_b", &plain, switch + Duration::from_millis(2500)));
+    let due = m.next_due().expect("said once it settled");
+    actions.push(m.tick(due));
+    assert!(!actions.iter().any(|a| matches!(a, CarryAction::Apply(_))), "{actions:?}");
+    assert!(matches!(actions.last(), Some(CarryAction::UnsupportedTarget)), "{actions:?}");
+    assert_eq!(reports_of(&m.drain_traces()), vec![CarryReport::NoAddon]);
+
+    // Built-ins alone and no OSCQuery at all: the wait runs out ("did not answer"), still nothing pressed.
+    let mut m = seated_on_a(&cfg, t0);
+    m.on_avatar_switch("avtr_b", true, switch);
+    m.drain_traces();
+    let _ = m.on_local_osc_config("avtr_b", &cfg, switch);
+    let mut now = switch;
+    while now < switch + PARAM_WAIT_TIMEOUT + Duration::from_millis(200) {
+        now += Duration::from_millis(200);
+        let a = m.on_incoming_parameter("Upright", &OscValue::Float(0.97), now);
+        let b = m.tick(now);
+        assert!(!matches!(a, CarryAction::Apply(_)) && !matches!(b, CarryAction::Apply(_)), "{a:?} {b:?}");
+    }
+    assert_eq!(reports_of(&m.drain_traces()), vec![CarryReport::NoAnswer]);
+
+    // The bounded live-only route stays: with no OSCQuery, B sending a GoGo parameter of its own is the evidence.
+    let mut m = seated_on_a(&cfg, t0);
+    m.on_avatar_switch("avtr_b", true, switch);
+    let _ = m.on_local_osc_config("avtr_b", &cfg, switch);
+    let _ = m.on_incoming_parameter("Go/Float", &OscValue::Float(0.25), switch + Duration::from_millis(200));
+    let action = m.tick(switch + Duration::from_millis(700));
+    assert!(presses(&action, 246), "{action:?}");
+}
+
+/// Medium 5: OSCQuery's first read of B lists only AFK (VRChat still listing it); B's GoGo values come 100 ms later.
+/// The carry is not ended by the partial read: it goes on and presses the pose.
+#[test]
+fn a_first_partial_read_does_not_end_the_carry() {
+    let t0 = Instant::now();
+    let cfg = gogo_183_config();
+    let mut m = seated_on_a(&cfg, t0);
+    let switch = t0 + Duration::from_secs(1);
+    m.on_avatar_switch("avtr_b", true, switch);
+    m.drain_traces();
+    let partial = vrchat_config(&[("AFK", "Bool")]);
+    let at = |n| switch + Duration::from_millis(n);
+    let mut actions = vec![look(&mut m, "avtr_b", &partial, at(1500))];
+    assert!(m.wants_another_look(), "a first read with no add-on is read again");
+    for (name, value) in [
+        ("VRCEmote", OscValue::Int(0)),
+        ("Go/Pose", OscValue::Bool(false)),
+        ("Go/Stationary", OscValue::Bool(false)),
+        ("Go/StandIdle", OscValue::Int(0)),
+        ("Go/CrouchIdle", OscValue::Int(0)),
+        ("Go/ProneIdle", OscValue::Int(0)),
+        ("Go/Float", OscValue::Float(0.25)),
+    ] {
+        actions.push(m.on_incoming_parameter(name, &value, at(1600)));
+    }
+    let mut now = at(1600);
+    while now < at(4000) && !actions.iter().any(|a| matches!(a, CarryAction::Apply(_))) {
+        now += Duration::from_millis(50);
+        actions.push(m.tick(now));
+    }
+    let plan = actions.iter().find_map(|a| match a {
+        CarryAction::Apply(plan) => Some(plan.clone()),
+        _ => None,
+    });
+    assert!(plan.is_some_and(|p| p.steps.iter().any(|s| s.label == "emote_press_246")), "{actions:?}");
+    assert!(!m.drain_traces().iter().any(|t| t.kind == TraceKind::UnsupportedTarget), "never said 'no add-on'");
+}
+
+/// Medium 4: N4N0 started (or OSC came on) with the wearer already seated: what VRChat shows is the live tuple of the
+/// 2026-12-14 sandbox session (both emotes 0, `Go/Pose` on, `Go/Float` at 246's floor 0.107, idles 0, upright). That is
+/// a pose N4N0 never saw chosen: it says so, and sends nothing (no lowered stand, no saved idles) to the next avatar.
+#[test]
+fn starting_seated_with_the_press_unseen_says_unknown_and_sends_nothing() {
+    let t0 = Instant::now();
+    let mut cfg = gogo_183_config();
+    for (name, ty) in [("Go/VRCEmote", ParamType::Int), ("Go/StandType", ParamType::Int), ("Go/Station/Chair", ParamType::Bool), ("Go/StandIdleMirror", ParamType::Bool)] {
+        cfg.insert(AvatarParamSchema { name: name.into(), param_type: ty, writable: true, readable: true });
+    }
+    let names = cfg.writable_names();
+    let values: BTreeMap<String, OscValue> = [
+        ("VRCEmote", OscValue::Int(0)),
+        ("Go/VRCEmote", OscValue::Int(0)),
+        ("Go/Pose", OscValue::Bool(true)),
+        ("InStation", OscValue::Bool(false)),
+        ("Go/Float", OscValue::Float(0.107)),
+        ("Go/Height", OscValue::Float(0.0)),
+        ("Go/Stationary", OscValue::Bool(false)),
+        ("Go/Locomotion", OscValue::Bool(false)),
+        ("Go/StandIdle", OscValue::Int(0)),
+        ("Go/CrouchIdle", OscValue::Int(0)),
+        ("Go/ProneIdle", OscValue::Int(0)),
+        ("Upright", OscValue::Float(1.0)),
+        ("VRMode", OscValue::Int(1)),
+        ("VelocityMagnitude", OscValue::Float(0.0)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let mut m = PoseCarryMachine::shipped();
+    let _ = m.on_avatar_parameters(Some("avtr_a"), &names, &values, t0);
+    let _ = m.confirm_avatar("avtr_a", t0);
+    assert!(m.current_system().is_some_and(|s| s.family == "gogoloco"));
+    assert!(m.pose_unknown());
+    m.drain_traces();
+    let action = switch_and_wait(&mut m, "avtr_b", &gogo_183_config(), t0 + Duration::from_secs(1), &[]);
+    assert!(matches!(action, CarryAction::None), "nothing sent: {action:?}");
+    let traces = m.drain_traces();
+    assert!(!traces.iter().any(|t| t.kind == TraceKind::SwitchSnapshot), "no guessed pose");
+    assert_eq!(reports_of(&traces), vec![CarryReport::UnknownPose]);
+}
+
+/// Medium 9: GoGo Loco 1.8.6 leaves a held pose when VRChat seats the avatar (`Seated`), not for a station that does
+/// not seat; 1.8.3 leaves it in any station (`InStation`). Where the avatar says `Go/Pose`, that alone says it.
+#[test]
+fn a_station_that_does_not_seat_keeps_a_1_8_6_pose() {
+    let t0 = Instant::now();
+    let ms = |n| t0 + Duration::from_millis(n);
+    let gogo_186 = vrchat_config(&[
+        ("VRCEmote", "Int"), ("Go/Float", "Float"), ("Go/StandType", "Int"), ("Go/StandIdleMirror", "Bool"),
+        ("Go/Stationary", "Bool"), ("Go/Locomotion", "Bool"), ("Go/StandIdle", "Int"), ("Go/CrouchIdle", "Int"),
+        ("Go/ProneIdle", "Int"), ("Go/Height", "Float"), ("Go/PoseRadial", "Float"),
+    ]);
+    let sat = |cfg: &AvatarSchema| {
+        let mut m = PoseCarryMachine::shipped();
+        let _ = look(&mut m, "avtr_a", cfg, t0);
+        let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), ms(100));
+        let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(0), ms(300));
+        m
+    };
+    let mut m = sat(&gogo_186);
+    assert_eq!(m.current_system().map(|s| s.id.as_str()), Some("gogoloco_1_8_6"));
+    let _ = m.on_incoming_parameter("InStation", &OscValue::Bool(true), ms(500));
+    let _ = m.on_incoming_parameter("InStation", &OscValue::Bool(false), ms(900));
+    assert_eq!(m.last_pose_emote(), Some(246), "a station that does not seat leaves a 1.8.6 pose held");
+    let action = switch_and_wait(&mut m, "avtr_b", &gogo_186, ms(1500), &[]);
+    assert!(presses(&action, 246), "{action:?}");
+    let mut m = sat(&gogo_186);
+    let _ = m.on_incoming_parameter("Seated", &OscValue::Bool(true), ms(500));
+    assert_eq!(m.last_pose_emote(), None, "seated: 1.8.6 left the pose");
+
+    let cfg_183 = vrchat_config(&[
+        ("VRCEmote", "Int"), ("Go/Float", "Float"), ("Go/StandIdle", "Int"), ("Go/CrouchIdle", "Int"), ("Go/ProneIdle", "Int"),
+        ("Go/Stationary", "Bool"), ("Go/Locomotion", "Bool"),
+    ]);
+    let mut m = sat(&cfg_183);
+    assert!(m.current_system().is_some_and(|s| s.family == "gogoloco" && !s.id.starts_with("gogoloco_1_8_6")));
+    let _ = m.on_incoming_parameter("InStation", &OscValue::Bool(true), ms(500));
+    assert_eq!(m.last_pose_emote(), None, "1.8.3 leaves a pose in any station");
+    // Saying `Go/Pose`, the avatar says itself whether the station ended the pose.
+    let mut m = sat(&gogo_183_config());
+    let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), ms(150));
+    let _ = m.on_incoming_parameter("InStation", &OscValue::Bool(true), ms(500));
+    assert_eq!(m.last_pose_emote(), Some(246), "Go/Pose still on: held");
+}
+
+/// Medium 7: a switch while the last avatar was still being given the pose (playing, not taken) carries the first pose
+/// on; the same avatar's load said twice while waiting keeps the carry; once the playback ended, nothing goes on.
+#[test]
+fn a_third_switch_during_playback_carries_the_first_pose_on() {
+    let t0 = Instant::now();
+    let cfg = gogo_183_config();
+    let mut m = seated_on_a(&cfg, t0);
+    let b = switch_and_wait(&mut m, "avtr_b", &cfg, t0 + Duration::from_secs(1), &[]);
+    assert!(presses(&b, 246), "{b:?}");
+    // B is playing, not yet seated: the wearer switches on to C.
+    let c = switch_and_wait(&mut m, "avtr_c", &cfg, t0 + Duration::from_millis(2700), &[]);
+    assert!(presses(&c, 246), "C is given A's pose: {c:?}");
+    assert!(m.drain_traces().iter().any(|t| t.reason.as_deref() == Some("carried_on_from_playback")));
+    // The same avatar's load said twice while it waits: still waiting.
+    let mut m = seated_on_a(&cfg, t0);
+    m.on_avatar_switch("avtr_b", true, t0 + Duration::from_secs(1));
+    m.on_avatar_switch("avtr_b", true, t0 + Duration::from_millis(1100));
+    assert!(m.is_active(), "a duplicate load keeps the carry");
+    // Played out (taken or refused): the next switch reads the avatar left, standing here, and carries nothing.
+    let mut m = seated_on_a(&cfg, t0);
+    let b = switch_and_wait(&mut m, "avtr_b", &cfg, t0 + Duration::from_secs(1), &[]);
+    assert!(presses(&b, 246));
+    m.playback_ended();
+    m.on_avatar_switch("avtr_c", true, t0 + Duration::from_secs(4));
+    assert!(!m.is_active());
+}
+
+/// Runs `plan` on a stand-in target that echoes what changes, `pose_after_press` saying what its `Go/Pose` does after
+/// the press (`None`: never says it), and gives the outcome and every message sent.
+fn play_with_pose_flag(plan: &PosePlan, pose_after_press: &[bool]) -> (Option<DriverOutcome>, Vec<ScheduledMessage>, Vec<TraceEvent>) {
+    let mut pb = PosePlayback::default();
+    let mut now = Instant::now();
+    let mut target: BTreeMap<String, OscValue> =
+        [("VRCEmote".to_string(), OscValue::Int(0)), ("Go/Pose".to_string(), OscValue::Bool(false)), ("Go/Stationary".to_string(), OscValue::Bool(false))].into();
+    pb.start_with_values(plan, &target, now);
+    let mut sent = Vec::new();
+    let mut traces = Vec::new();
+    let mut said = pose_after_press.iter();
+    let mut pressed_at = None;
+    for _ in 0..400 {
+        let tick = pb.step_with_events(now);
+        traces.extend(tick.traces.clone());
+        for msg in &tick.messages {
+            sent.push(msg.clone());
+            if target.get(&msg.param) != Some(&msg.value) {
+                target.insert(msg.param.clone(), msg.value.clone());
+                pb.observe_at(&msg.param, &msg.value, now + Duration::from_millis(10));
+            }
+            if msg.param == "VRCEmote" && msg.value == OscValue::Int(246) {
+                pressed_at = Some(now);
+            }
+        }
+        if let Some(outcome) = tick.outcome {
+            return (Some(outcome), sent, traces);
+        }
+        now += Duration::from_millis(10);
+        if pressed_at.is_some_and(|t| now.duration_since(t) >= Duration::from_millis(60)) {
+            if let Some(&on) = said.next() {
+                if target.get("Go/Pose") != Some(&OscValue::Bool(on)) {
+                    target.insert("Go/Pose".into(), OscValue::Bool(on));
+                    pb.observe_at("Go/Pose", &OscValue::Bool(on), now);
+                }
+                pressed_at = Some(now);
+            }
+        }
+        if !pb.is_active() {
+            break;
+        }
+    }
+    (None, sent, traces)
+}
+
+/// The plan a seated A gives a GoGo B whose OSCQuery read lists `Go/Pose` (and A's `Go/Locomotion` on, a saved
+/// preference).
+fn plan_for_b_with_pose_flag(no_locomotion: bool) -> PosePlan {
+    let t0 = Instant::now();
+    let cfg = gogo_183_config();
+    let mut m = seated_on_a(&cfg, t0);
+    if no_locomotion {
+        let _ = m.on_incoming_parameter("Go/Locomotion", &OscValue::Bool(true), t0 + Duration::from_millis(400));
+    }
+    match switch_and_wait(&mut m, "avtr_b", &cfg, t0 + Duration::from_secs(1), &[]) {
+        CarryAction::Apply(plan) => plan,
+        other => panic!("no plan: {other:?}"),
+    }
+}
+
+/// High 2: the button's echo alone is no pose. With `Go/Pose` readable on B, the carry is verified only once B says the
+/// pose is in force after the press and still at the end; B saying it stands (or never saying it) fails it, with the two
+/// told apart in the trace, and the wearer told it was not fully restored.
+#[test]
+fn kept_is_said_only_when_the_avatar_says_its_pose_is_in_force() {
+    let plan = plan_for_b_with_pose_flag(false);
+    assert_eq!(plan.pose_flag.as_deref(), Some("Go/Pose"));
+    let (outcome, _, traces) = play_with_pose_flag(&plan, &[true]);
+    assert!(matches!(outcome, Some(DriverOutcome::Verified { .. })), "{outcome:?}");
+    assert_eq!(reports_of(&traces), vec![CarryReport::Kept { system_id: "gogoloco_1_8_3".into() }]);
+    for (said, reason) in [(&[][..], "pose_flag_unseen"), (&[true, false][..], "pose_refused")] {
+        let (outcome, _, traces) = play_with_pose_flag(&plan, said);
+        assert!(matches!(outcome, Some(DriverOutcome::Failed { .. })), "{said:?}: {outcome:?}");
+        let failed = traces.iter().find(|t| t.kind == TraceKind::FailedRollback).expect("failure traced");
+        assert_eq!(failed.reason.as_deref(), Some(reason), "{said:?}");
+        assert_eq!(reports_of(&traces), vec![CarryReport::NotFullyRestored { system_id: "gogoloco_1_8_3".into() }]);
+    }
+    // A requested height above Go/Float's range is checked too.
+    let catalog = Catalog::shipped();
+    let sys = catalog.system("gogoloco_1_8_3").expect("1.8.3");
+    let mut steps = Vec::new();
+    let mut verify = Vec::new();
+    push_gogo_float_steps(sys, Some("VRCEmote"), "Go/Float", Some("Go/Height"), 0.9, 0.4, &mut steps, &mut verify);
+    assert!(verify.iter().any(|c| matches!(c, ReadbackCond::Equals { param, .. } if param == "Go/Height")), "{verify:?}");
+}
+
+/// Medium 6: B's saved `Go/Locomotion` is written only once the pose took. B refusing the press (never echoing it, never
+/// saying `Go/Pose`) fails the carry with B's saved setting untouched.
+#[test]
+fn a_failed_carry_leaves_the_avatar_s_saved_locomotion_as_it_was() {
+    let plan = plan_for_b_with_pose_flag(true);
+    let labels: Vec<&str> = plan.steps.iter().map(|s| s.label.as_str()).collect();
+    let press = labels.iter().position(|l| *l == "emote_release_246").expect("release");
+    let saved = labels.iter().position(|l| *l == "saved_prefs").expect("Go/Locomotion carried");
+    assert!(saved > press, "saved preferences after the pose: {labels:?}");
+    // The target refuses: no echo of the press (VRChat ignored it), no Go/Pose.
+    let mut pb = PosePlayback::default();
+    let mut now = Instant::now();
+    let initial: BTreeMap<String, OscValue> = [("VRCEmote".to_string(), OscValue::Int(0)), ("Go/Pose".to_string(), OscValue::Bool(false))].into();
+    pb.start_with_values(&plan, &initial, now);
+    let mut sent = Vec::new();
+    let mut outcome = None;
+    for _ in 0..800 {
+        let tick = pb.step_with_events(now);
+        sent.extend(tick.messages.iter().map(|m| m.param.clone()));
+        if tick.outcome.is_some() {
+            outcome = tick.outcome;
+        }
+        if !pb.is_active() {
+            break;
+        }
+        now += Duration::from_millis(10);
+    }
+    assert!(matches!(outcome, Some(DriverOutcome::Failed { .. })), "{outcome:?}");
+    assert!(!sent.iter().any(|p| p == "Go/Locomotion"), "B's saved setting untouched: {sent:?}");
+    // Taken: it is written.
+    let (outcome, sent, _) = play_with_pose_flag(&plan, &[true]);
+    assert!(matches!(outcome, Some(DriverOutcome::Verified { .. })), "{outcome:?}");
+    assert!(sent.iter().any(|m| m.param == "Go/Locomotion" && m.value == OscValue::Bool(true)));
+}
+
+/// High 1 (driver part): moving during a GoGo Loco playback, from before its first step to its end, takes nothing over.
+#[test]
+fn moving_never_takes_over_a_gogo_playback() {
+    let plan = plan_for_b_with_pose_flag(false);
+    assert!(!plan.stationary_target, "the case of the review: Go/Stationary false");
+    let mut pb = PosePlayback::default();
+    let mut now = Instant::now();
+    let initial: BTreeMap<String, OscValue> = [("VRCEmote".to_string(), OscValue::Int(0)), ("Go/Pose".to_string(), OscValue::Bool(false))].into();
+    pb.start_with_values(&plan, &initial, now);
+    pb.observe_at("VelocityMagnitude", &OscValue::Float(0.4), now);
+    let mut outcome = None;
+    let mut traces = Vec::new();
+    for i in 0..400u32 {
+        pb.observe_at("VelocityMagnitude", &OscValue::Float(0.4 + (i % 7) as f32 * 0.15), now);
+        let tick = pb.step_with_events(now);
+        traces.extend(tick.traces.clone());
+        for msg in &tick.messages {
+            pb.observe_at(&msg.param, &msg.value, now + Duration::from_millis(5));
+            if msg.param == "VRCEmote" && msg.value == OscValue::Int(246) {
+                pb.observe_at("Go/Pose", &OscValue::Bool(true), now + Duration::from_millis(30));
+            }
+        }
+        if tick.outcome.is_some() {
+            outcome = tick.outcome;
+            break;
+        }
+        now += Duration::from_millis(10);
+    }
+    assert!(matches!(outcome, Some(DriverOutcome::Verified { .. })), "{outcome:?}");
+    assert!(!traces.iter().any(|t| t.kind == TraceKind::Aborted), "{traces:?}");
 }

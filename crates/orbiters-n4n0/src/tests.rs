@@ -4255,3 +4255,25 @@ fn a_gogo_pose_held_in_a_headset_is_kept_and_said_kept() {
     assert_eq!(t.view().states.pose_carry, Some(orbiters_n4n0_core::locomotion::CarryReport::NoAddon));
     t.shutdown(&n);
 }
+
+/// Batch 1216 review, Medium 8: what a carry came to belongs to the avatar load it was made for. B's ending, collected
+/// before a switch back to A and published after it, is neither said nor shown as A's.
+#[test]
+fn a_carry_s_ending_is_never_said_of_the_avatar_loaded_after_it() {
+    let (t, n, _vrchat) = n4n0_on_avatar(gogo_183_tree("avtr_gogo_b"));
+    t.settings.lock().unwrap().n4n0.set_keep_pose(true);
+    let gen_b = n.n4n0.locked().pose_gen;
+    let mut verified = orbiters_n4n0_core::locomotion::TraceEvent::new(orbiters_n4n0_core::locomotion::TraceKind::Verified);
+    verified.target_system = Some("gogoloco_1_8_3".into());
+    // The tick took B's ending under the lock; VRChat loads A again before it is published.
+    n.on_avatar("avtr_gogo_a".into());
+    assert!(!n.pose_traces(&[verified.clone()], gen_b), "B's ending is not published once A loaded");
+    assert!(!t.notices().iter().any(|(_, m)| m.starts_with("Pose kept")), "{:?}", t.notices());
+    assert_eq!(t.view().states.pose_carry, None);
+    // Published for the load it was made for, it is said.
+    let gen_a = n.n4n0.locked().pose_gen;
+    assert!(gen_a > gen_b);
+    assert!(n.pose_traces(&[verified], gen_a));
+    assert!(t.notices().iter().any(|(_, m)| m == "Pose kept (GoGo Loco)"), "{:?}", t.notices());
+    t.shutdown(&n);
+}

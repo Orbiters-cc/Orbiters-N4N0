@@ -6,7 +6,7 @@
 
 use super::{Page, Scenario};
 use crate::app::App;
-use crate::controller::public_avatars::{Equip, EquipState, Why};
+use crate::controller::public_avatars::{Equip, EquipState, FavoriteGroup, Favorites, Why, Worn};
 use crate::public_avatars::{sample, sample_details, Checked, Kind, Load, Section, Staged};
 use orbiters_core::avatar_search::{Author, Filters, Platform, Platforms, Rank, Sort};
 
@@ -64,7 +64,7 @@ fn staged(state: &str, signed_in: bool) -> Staged {
 }
 
 /// The window scenes: their names and states.
-const WINDOW: [(&str, &str); 13] = [
+const WINDOW: [(&str, &str); 18] = [
     ("public-avatars", "picked"),
     ("public-avatars-browse", "browse"),
     ("public-avatars-few", "few"),
@@ -78,13 +78,44 @@ const WINDOW: [(&str, &str); 13] = [
     ("public-avatars-not-running", "picked"),
     ("public-avatars-signed-out", "signed-out"),
     ("public-avatars-scrolled", "browse"),
+    // Batch 1216 [14] [15]: worn at VRChat's next start (several profiles: the account named), Undo, gone back, the
+    // favourites (the star, its list open, a card's badge).
+    ("public-avatars-not-running-several", "picked"),
+    ("public-avatars-chosen", "picked"),
+    ("public-avatars-undone", "picked"),
+    ("public-avatars-favorite", "picked"),
+    ("public-avatars-favorite-list", "picked"),
 ];
+
+/// The account's avatar favourites as read (made up): four lists, one full, one past what the account may use; the picked
+/// avatar in "Party" when `picked_in`, the favourites' list and a featured one in it either way.
+fn favorites(picked_in: bool) -> Favorites {
+    use orbiters_core::vrchat_api::AvatarFavorite;
+    let user = "usr_00000000-0000-4000-8000-000000000009";
+    let group = |tag: &str, name: &str, usable| FavoriteGroup { tag: tag.into(), name: name.into(), usable };
+    let mut avatars: Vec<AvatarFavorite> = sample(&FAVORITES, 40).into_iter().chain(sample(&FEATURED[4..5], 4)).enumerate().map(|(n, a)| AvatarFavorite { id: format!("fvrt_{n:04}"), avatar: a.id, group: "avatars1".into() }).collect();
+    avatars.extend((0..50).map(|n| AvatarFavorite { id: format!("fvrt_full{n:04}"), avatar: format!("avtr_00000000-0000-4000-8000-{:012}", 700 + n), group: "avatars2".into() }));
+    if picked_in {
+        avatars.push(AvatarFavorite { id: "fvrt_picked".into(), avatar: picked().0, group: "avatars1".into() });
+    }
+    Favorites {
+        user: Some(user.into()),
+        groups: vec![group("avatars1", "Party", true), group("avatars2", "Cozy nights", true), group("avatars3", "Favorites 3", true), group("avatars4", "Old VRC+ list", false)], // i18n: not shown (made-up list names)
+        avatars,
+        per_group: 50,
+        read: true,
+        ..Favorites::default()
+    }
+}
 
 /// The scene's first frame: Home's Public Avatars open, its made-up lists and pictures.
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
     let Some((_, state)) = WINDOW.iter().find(|(n, _)| *n == name) else { return };
     let staged = staged(state, name != "public-avatars-signed-out");
     app.home_mut().open_public_avatars().stage(ctx, staged, &super::orbit::avatar_portrait);
+    if name == "public-avatars-favorite-list" {
+        orbiters_ui::popup::open(ctx, egui::Id::new(("public-avatar-favorite-list", &picked().0)));
+    }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -101,13 +132,27 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let id = picked().0;
     for (name, _) in WINDOW {
         let mut s = snapshot.clone();
-        let equip = |state: EquipState| Some(Equip { id: id.clone(), name: "Paper Robot".into(), state, serial: 1 }); // i18n: not shown (a made-up avatar)
+        let equip = |state: EquipState| Some(Equip { id: id.clone(), name: "Paper Robot".into(), state, serial: 1, previous: Some(Worn { id: sample(&WORN, 20)[0].id.clone(), name: WORN[0].into() }), undo_of: None, account: None }); // i18n: not shown (a made-up avatar)
         match name {
             "public-avatars-equipping" => s.public_avatars.equip = equip(EquipState::Busy),
             "public-avatars-worn" => s.public_avatars.equip = equip(EquipState::Worn),
             "public-avatars-other-account" => s.public_avatars.equip = equip(EquipState::Failed(Why::OtherAccount)),
             "public-avatars-not-running" => s.vrchat.running = false,
             "public-avatars-signed-out" => s.vrchat_login.user = None,
+            "public-avatars-not-running-several" => {
+                s.vrchat.running = false;
+                s.settings.launch.profiles.insert(0, "usr_00000000-0000-4000-8000-000000000009".into());
+                s.settings.launch.profiles.insert(1, "usr_00000000-0000-4000-8000-000000000010".into());
+            }
+            "public-avatars-chosen" => {
+                s.vrchat.running = false;
+                s.public_avatars.equip = equip(EquipState::Chosen);
+            }
+            "public-avatars-undone" => {
+                s.vrchat.running = false;
+                s.public_avatars.equip = Some(Equip { id: sample(&WORN, 20)[0].id.clone(), name: WORN[0].into(), state: EquipState::Chosen, serial: 2, previous: None, undo_of: Some(id.clone()), account: None });
+            }
+            "public-avatars-favorite" | "public-avatars-favorite-list" => s.public_avatars.favorites = favorites(name == "public-avatars-favorite"),
             _ => {}
         }
         scenarios.push(Scenario {
@@ -150,7 +195,12 @@ pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
         public_avatars_sheet::facts(&g, snap, typing, KeyboardLayout::Qwerty)
     };
     let mut busy = snap.clone();
-    busy.public_avatars.equip = Some(Equip { id: id.clone(), name: "Paper Robot".into(), state: EquipState::Busy, serial: 1 }); // i18n: not shown (a made-up avatar)
+    busy.public_avatars.equip = Some(Equip { id: id.clone(), name: "Paper Robot".into(), state: EquipState::Busy, serial: 1, previous: None, undo_of: None, account: None }); // i18n: not shown (a made-up avatar)
+    let mut chosen = snap.clone();
+    chosen.vrchat.running = false;
+    chosen.public_avatars.equip = Some(Equip { id: id.clone(), name: "Paper Robot".into(), state: EquipState::Chosen, serial: 1, previous: Some(Worn { id: sample(&WORN, 20)[0].id.clone(), name: WORN[0].into() }), undo_of: None, account: None }); // i18n: not shown (a made-up avatar)
+    let mut closed = snap.clone();
+    closed.vrchat.running = false;
     let mut signed_out = snap.clone();
     signed_out.vrchat_login.user = None;
     let mut not_public = facts_of("picked", true, false, &snap);
@@ -171,6 +221,9 @@ pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
         ("equipping", facts_of("picked", true, false, &busy), 0.0, None),
         ("not-public", not_public, 0.0, None),
         ("signed-out", facts_of("signed-out", false, false, &signed_out), 0.0, Some(Action::ConnectVrchat)),
+        ("not-running", facts_of("picked", true, false, &closed), 0.0, Some(Action::PublicAvatarEquip)),
+        ("chosen", facts_of("picked", true, false, &chosen), 0.0, Some(Action::PublicAvatarUndo)),
+        ("signed-out-picked", facts_of("picked", false, false, &signed_out), 0.0, Some(Action::PublicAvatarEquip)),
     ];
     for (form, base) in [("desk", &desk), ("vr", &vr)] {
         for (state, f, scroll, pointed) in &scenes {

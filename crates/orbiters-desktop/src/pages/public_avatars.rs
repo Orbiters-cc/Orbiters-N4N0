@@ -28,6 +28,17 @@ const GRID_FOOT: f32 = 32.0;
 pub const ANY_STYLE: &str = mark("Any style");
 pub const IMPOSTOR: &str = mark("Has an impostor");
 pub const CLEAR_FILTERS: &str = mark("Clear filters");
+// Batch 1216 [15]: VRChat's avatar favourites.
+pub const ADD_FAVORITE: &str = mark("Add to favorites");
+pub const IN_FAVORITES: &str = mark("In {group}");
+pub const FAVORITE_SAVING: &str = mark("Saving…");
+pub const FAVORITE_READING: &str = mark("Reading your favorites…");
+pub const FAVORITE_ADD_TO: &str = mark("Add to {group}");
+pub const FAVORITE_REMOVE: &str = mark("Remove from {group}");
+pub const FAVORITE_FULL: &str = mark("List full");
+pub const FAVORITE_VRC_PLUS: &str = mark("Needs VRC+");
+pub const FAVORITE_COUNT: &str = mark("{held} of {most}");
+pub const FAVORITES_REFRESH: &str = mark("Read your favorites again");
 
 #[derive(Default)]
 pub struct State {
@@ -35,6 +46,10 @@ pub struct State {
     pictures: Option<crate::worlds::Pictures>,
     /// Made-up pictures by avatar (the screenshot review).
     staged: std::collections::HashMap<String, egui::TextureHandle>,
+    /// The avatar favourites were asked for this VRChat account, and when (batch 1216 [15]).
+    favorites_asked: Option<(String, std::time::Instant)>,
+    /// The last star press said (a toast once).
+    favorite_said: u64,
 }
 
 impl State {
@@ -84,6 +99,25 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
     }
     if state.gallery.loading() || state.pictures.as_ref().is_some_and(|p| p.loading()) {
         ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    }
+    // The account's avatar favourites: read once when the page shows (the service keeps them five minutes), never per card.
+    let fav_user = snap.vrchat_login.user.as_ref().filter(|_| snap.vrchat_login.allowed).map(|u| u.id.clone());
+    if let Some(user) = &fav_user {
+        if state.favorites_asked.as_ref().is_none_or(|(who, at)| who != user || at.elapsed() > std::time::Duration::from_secs(300)) {
+            state.favorites_asked = Some((user.clone(), std::time::Instant::now()));
+            cx.ctl.public_avatars(equip::Command::FavoritesRead { force: false });
+        }
+    }
+    if let Some(said) = snap.public_avatars.favorites.said.as_ref().filter(|s| s.id > state.favorite_said) {
+        let first = state.favorite_said == 0 && said.id > 0 && state.favorites_asked.is_none();
+        state.favorite_said = said.id;
+        if !first {
+            cx.toasts.push(&ctx, if said.failed { orbiters_ui::toast::Kind::Warning } else { orbiters_ui::toast::Kind::Success }, said.words.clone());
+            if !said.failed {
+                // What "Your favorites" lists changed with it.
+                state.gallery.favorites_again(cx.ctl, snap);
+            }
+        }
     }
     let full = ui.max_rect();
     // The page runs to the window's foot: the grid scrolls on under it rather than stopping short of it.
@@ -167,6 +201,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
     let mut more = None;
     let mut retry = false;
     let mut sign_in = false;
+    let mut fav_commands: Vec<equip::Command> = Vec::new();
     let mut list = ui.new_child(UiBuilder::new().max_rect(grid).id_salt("public-avatars-grid"));
     egui::ScrollArea::vertical().id_salt("public-avatars-list").auto_shrink([false, false]).show(&mut list, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 12.0);
@@ -250,9 +285,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
                 widgets::note_control(&ctx, &a.name, r, true);
                 let by_resp = (!a.author.is_empty()).then(|| ui.interact(by, card_id.with("by"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr(MAKER_HINT)));
                 let selected = state.gallery.selected_id() == Some(a.id.as_str());
-                card(ui, r, a, picture(a), resp.hovered(), by_resp.as_ref().is_some_and(|b| b.hovered()), selected, worn.as_deref() == Some(a.id.as_str()));
+                let star = snap.public_avatars.favorites.star(fav_user.as_deref(), &a.id);
+                card(ui, r, a, picture(a), resp.hovered(), by_resp.as_ref().is_some_and(|b| b.hovered()), selected, worn.as_deref() == Some(a.id.as_str()), matches!(star, equip::Star::On { .. }));
                 if widgets::activated(&resp) {
                     pressed = Some(a.id.clone());
+                }
+                // Right press: VRChat's favourites (batch 1216 [15]).
+                if fav_user.is_some() {
+                    if let Some(row) = orbiters_ui::popup::context_menu(ui, &resp, "favorite", || favorite_rows(&snap.public_avatars.favorites, &star), |row| row.item()) {
+                        fav_commands.extend(row.command(a));
+                    }
                 }
                 if by_resp.as_ref().is_some_and(widgets::activated) {
                     maker = Some(Author { id: a.author_id.clone(), name: a.author.clone() });
@@ -270,6 +312,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
         ui.add_space(GRID_FOOT);
     });
     drop(list);
+    for command in fav_commands {
+        cx.ctl.public_avatars(command);
+    }
     if let Some(id) = pressed {
         state.gallery.select(&id, Some(cx.ctl), snap);
     }
@@ -378,7 +423,7 @@ fn note_line(ui: &mut Ui, width: f32, words: &str, glyph: &str) {
 /// A card: the picture, its name, who made it (lit under the pointer: their avatars), and its platforms; ringed while
 /// picked, its mark while worn.
 #[allow(clippy::too_many_arguments)]
-fn card(ui: &Ui, r: Rect, a: &PublicAvatar, picture: Option<TextureId>, hovered: bool, maker_hovered: bool, selected: bool, worn: bool) {
+fn card(ui: &Ui, r: Rect, a: &PublicAvatar, picture: Option<TextureId>, hovered: bool, maker_hovered: bool, selected: bool, worn: bool, favorite: bool) {
     let p = ui.painter();
     let pic = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 3.0 / 4.0));
     let radii = [theme::squircle(12.0); 4];
@@ -399,6 +444,12 @@ fn card(ui: &Ui, r: Rect, a: &PublicAvatar, picture: Option<TextureId>, hovered:
         p.circle_filled(badge, 12.0, theme::accent());
         widgets::icon(p, badge, icons::CHECK_CIRCLE, 14.0, theme::on_accent());
     }
+    // In the account's VRChat favourites.
+    if favorite {
+        let badge = pos2(pic.left() + 16.0, pic.top() + 16.0);
+        p.circle_filled(badge, 12.0, Color32::from_black_alpha(150));
+        widgets::icon(p, badge, icons::STAR, 14.0, theme::WARN);
+    }
     // Its platforms, small, over the picture's foot.
     let mut x = pic.left() + 8.0;
     for platform in Platform::ALL.into_iter().filter(|q| a.platforms.has(*q)) {
@@ -417,6 +468,66 @@ fn card(ui: &Ui, r: Rect, a: &PublicAvatar, picture: Option<TextureId>, hovered:
         if maker_hovered {
             p.line_segment([pos2(at.left(), at.bottom() + 1.0), pos2(at.right(), at.bottom() + 1.0)], egui::Stroke::new(1.0, ink));
         }
+    }
+}
+
+/// A row of the favourites' list (the side pane's button, a card's right press).
+enum FavoriteRow {
+    /// Put in the group of this tag; its name and what it holds; why it takes nothing (full, VRC+), if so.
+    Add { tag: String, label: String, detail: String, refused: bool },
+    Remove { label: String },
+    /// Said while the favourites are being read, or could not be.
+    Note(String),
+}
+
+impl FavoriteRow {
+    fn item(&self) -> orbiters_ui::popup::Item<'_> {
+        use orbiters_ui::popup::Item;
+        match self {
+            FavoriteRow::Add { label, detail, refused, .. } => {
+                let item = Item::new(label).icon(icons::STAR).detail(detail);
+                if *refused {
+                    item.disabled()
+                } else {
+                    item
+                }
+            }
+            FavoriteRow::Remove { label } => Item::new(label).icon(icons::TRASH).danger(),
+            FavoriteRow::Note(words) => Item::new(words).disabled(),
+        }
+    }
+
+    fn command(&self, a: &PublicAvatar) -> Option<equip::Command> {
+        match self {
+            FavoriteRow::Add { tag, refused: false, .. } => Some(equip::Command::Favorite { avatar: a.id.clone(), name: a.name.clone(), group: Some(tag.clone()), on: true }),
+            FavoriteRow::Remove { .. } => Some(equip::Command::Favorite { avatar: a.id.clone(), name: a.name.clone(), group: None, on: false }),
+            _ => None,
+        }
+    }
+}
+
+/// What the favourites' list offers for an avatar of star `star`: taken out of its group, or put in one of the groups (a full
+/// one, or one that needs VRC+ again, said and not pressable); while they are read, that.
+fn favorite_rows(f: &equip::Favorites, star: &equip::Star) -> Vec<FavoriteRow> {
+    match star {
+        equip::Star::On { name, .. } => vec![FavoriteRow::Remove { label: fill(tr(FAVORITE_REMOVE), &[("group", name)]) }],
+        equip::Star::Busy => Vec::new(),
+        _ if f.groups.is_empty() => vec![FavoriteRow::Note(f.failed.clone().unwrap_or_else(|| tr(FAVORITE_READING).to_string()))],
+        _ => f
+            .groups
+            .iter()
+            .map(|g| {
+                let held = f.held(&g.tag);
+                let detail = if !g.usable {
+                    tr(FAVORITE_VRC_PLUS).to_string()
+                } else if held >= f.per_group {
+                    tr(FAVORITE_FULL).to_string()
+                } else {
+                    fill(tr(FAVORITE_COUNT), &[("held", &held), ("most", &f.per_group)])
+                };
+                FavoriteRow::Add { tag: g.tag.clone(), label: fill(tr(FAVORITE_ADD_TO), &[("group", &g.name)]), detail, refused: !f.has_room(&g.tag) }
+            })
+            .collect(),
     }
 }
 
@@ -478,7 +589,10 @@ fn side(ui: &mut Ui, cx: &mut Cx, pane: Rect, selected: Option<(PublicAvatar, Ch
     if !view.hidden {
         let equip_rect = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 40.0));
         if Button::new(view.label).icon(view.glyph).variant(Variant::Primary).enabled(view.enabled).id_salt("public-avatar-equip").show_at(ui, equip_rect).clicked() && view.enabled {
-            cx.ctl.public_avatars(equip::Command::Equip { id: a.id.clone(), name: a.name.clone() });
+            match view.press {
+                gallery::EquipPress::Equip => cx.ctl.public_avatars(equip::Command::Equip { id: a.id.clone(), name: a.name.clone() }),
+                gallery::EquipPress::SignIn => asked = Side::SignIn,
+            }
         }
         y = equip_rect.bottom() + 10.0;
     }
@@ -496,6 +610,50 @@ fn side(ui: &mut Ui, cx: &mut Cx, pane: Rect, selected: Option<(PublicAvatar, Ch
             }
             y += 40.0;
         }
+    }
+    // Undo: the avatar worn before put back (batch 1216 [14]).
+    if let Some(words) = &view.undo {
+        let b = Button::new(words).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).id_salt("public-avatar-undo");
+        let w = b.desired_width(ui).min(inner.width());
+        if b.show_at(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(w, 32.0))).clicked() {
+            cx.ctl.public_avatars(equip::Command::Undo);
+        }
+        y += 40.0;
+    }
+    // VRChat's favourites (batch 1216 [15]): whether it is one, put in a list (each with what it holds), taken out.
+    let fav_user = snap.vrchat_login.user.as_ref().filter(|_| snap.vrchat_login.allowed).map(|u| u.id.clone());
+    if fav_user.is_some() && !view.hidden {
+        let favorites = &snap.public_avatars.favorites;
+        let star = favorites.star(fav_user.as_deref(), &a.id);
+        let (label, enabled) = match &star {
+            equip::Star::On { name, .. } => (fill(tr(IN_FAVORITES), &[("group", name)]), true),
+            equip::Star::Busy => (tr(FAVORITE_SAVING).to_string(), false),
+            _ => (tr(ADD_FAVORITE).to_string(), true),
+        };
+        let refresh = 32.0;
+        let row = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width() - refresh - 8.0, 32.0));
+        let b = Button::new(&label).icon(icons::STAR).variant(Variant::Secondary).size(Size::Sm).enabled(enabled).id_salt(("public-avatar-favorite", &a.id));
+        let w = b.desired_width(ui).min(row.width());
+        let at = Rect::from_min_size(row.min, vec2(w, 32.0));
+        let resp = b.show_at(ui, at);
+        if matches!(star, equip::Star::On { .. }) {
+            // Filled in: the star said in colour over the button's own.
+            widgets::icon(&p, pos2(at.left() + 17.0, at.center().y), icons::STAR, 15.0, theme::WARN);
+        }
+        let rows = favorite_rows(favorites, &star);
+        let items: Vec<orbiters_ui::popup::Item<'_>> = rows.iter().map(|r| r.item()).collect();
+        let width = orbiters_ui::popup::list_width(ui, &items).max(w);
+        if let Some(i) = orbiters_ui::popup::list_from(&ui.ctx().clone(), Id::new(("public-avatar-favorite-list", &a.id)), at, resp.clicked() && enabled, &items, None, width) {
+            if let Some(command) = rows.get(i).and_then(|r| r.command(&a)) {
+                cx.ctl.public_avatars(command);
+            }
+        }
+        let again = Rect::from_min_size(pos2(at.right() + 8.0, y), vec2(refresh, 32.0));
+        let reading = favorites.reading;
+        if widgets::IconButton::new(if reading { icons::CIRCLE_NOTCH } else { icons::ARROW_CLOCKWISE }, tr(FAVORITES_REFRESH)).show_at(ui, again).clicked() && !reading {
+            cx.ctl.public_avatars(equip::Command::FavoritesRead { force: true });
+        }
+        y += 40.0;
     }
     p.line_segment([pos2(inner.left(), y + 2.0), pos2(inner.right(), y + 2.0)], egui::Stroke::new(1.0, theme::white(0.06)));
     // All VRChat says of it, in a column of its own: it scrolls beside the grid, never inside it.

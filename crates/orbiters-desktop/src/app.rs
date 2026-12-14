@@ -51,6 +51,8 @@ pub struct App {
     worlds: pages::worlds::State,
     events: pages::events::State,
     videos: pages::videos::State,
+    /// The Automation tab (batch 1215).
+    automation: pages::automation::State,
     settings: pages::settings::State,
     /// Social (batch 1201 D): its conversation, what is typed; the friends list beside it is Home's.
     social: pages::social::State,
@@ -160,6 +162,7 @@ impl App {
             worlds: Default::default(),
             events: Default::default(),
             videos: Default::default(),
+            automation: Default::default(),
             settings: Default::default(),
             social: Default::default(),
             chat: Default::default(),
@@ -360,6 +363,11 @@ impl App {
 
     pub fn social_mut(&mut self) -> &mut pages::social::State {
         &mut self.social
+    }
+
+    /// The Automation tab's state (screenshots stage its dialog).
+    pub fn automation_mut(&mut self) -> &mut pages::automation::State {
+        &mut self.automation
     }
 
     pub fn home_mut(&mut self) -> &mut pages::home::State {
@@ -900,6 +908,7 @@ impl App {
             (Page::Worlds, tr("Visited worlds"), icons::GLOBE),
             (Page::Events, tr("Events"), icons::CALENDAR_DOTS),
             (Page::Videos, tr("Video history"), icons::FILM_STRIP),
+            (Page::Automation, tr("Automation"), icons::MAGIC_WAND),
             (Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL),
         ];
         let item_rect = |i: usize| Rect::from_min_size(pos2(inner.left(), nav_top + i as f32 * 48.0), vec2(inner.width(), 44.0));
@@ -1168,7 +1177,7 @@ impl App {
             Page::Worlds => pages::worlds::prepare(ui, &cx, &mut self.worlds),
             Page::Events => pages::events::prepare(ui, &cx, &mut self.events),
             Page::Videos => pages::videos::prepare(ui, &cx, &mut self.videos),
-            Page::Social | Page::Settings => {}
+            Page::Social | Page::Automation | Page::Settings => {}
         }
     }
 
@@ -1212,8 +1221,12 @@ impl App {
             Page::Worlds => pages::worlds::show(&mut child, &mut cx, &mut self.worlds),
             Page::Events => pages::events::show(&mut child, &mut cx, &mut self.events),
             Page::Videos => pages::videos::show(&mut child, &mut cx, &mut self.videos),
+            Page::Automation => pages::automation::show(&mut child, &mut cx, &mut self.automation),
             Page::Settings => pages::settings::show(&mut child, &mut cx, &mut self.settings),
         }
+        // Auto-Accept requests and a friend's boops, opened from a friend's menu wherever its row is (batch 1215).
+        pages::auto_accept::show(&mut child, &mut cx);
+        pages::boop_picker::show(&mut child, &mut cx, self.home.launcher_mut());
         if let Some(go) = cx.go {
             match go {
                 pages::Go::FreeSpace => {
@@ -1855,7 +1868,7 @@ fn page_named(name: &str) -> Option<Page> {
 }
 
 /// The window's pages, in the sidebar's order.
-const PAGES: [Page; 8] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::Worlds, Page::Events, Page::Videos, Page::Settings];
+const PAGES: [Page; 9] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::Worlds, Page::Events, Page::Videos, Page::Automation, Page::Settings];
 
 /// Shows the window and gives it focus (a second launch or the tray asked for it).
 fn bring_to_front(ctx: &egui::Context) {

@@ -63,3 +63,10 @@ CREATE TABLE IF NOT EXISTS avatars (
     id TEXT NOT NULL, source INTEGER NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (id, source, kind)
 ) WITHOUT ROWID;
+-- Store version 5 (b1215/auto): the account's automations (orbiters_n4n0_core::automations::Rule as JSON, by its number) and
+-- what they did with each request (one row a VRChat notification: a request is answered once).
+CREATE TABLE IF NOT EXISTS automations (id INTEGER PRIMARY KEY, rule TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS automation_log (
+    request TEXT PRIMARY KEY, at INTEGER NOT NULL, rule INTEGER NOT NULL, entry TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS automation_log_at ON automation_log (at);

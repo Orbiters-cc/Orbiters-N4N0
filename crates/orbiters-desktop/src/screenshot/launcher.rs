@@ -883,7 +883,7 @@ fn with_alerts(base: &crate::state::Snapshot, name: &str) -> crate::state::Snaps
         _ => String::new(),
     };
     let ids: Vec<(String, String)> = s.launcher.friends.iter().take(3).map(|f| (f.id.clone(), f.name.clone())).collect();
-    let watch = |id: u64, (friend, who): &(String, String), when, contains: Option<&str>, every, on| Watch { id, account: me.clone(), friend: friend.clone(), name: who.clone(), when, every, made_at: 0, armed: true, fired: 0, contains: contains.map(str::to_string), on };
+    let watch = |id: u64, (friend, who): &(String, String), when, contains: Option<&str>, every, on| Watch { by: Default::default(), id, account: me.clone(), friend: friend.clone(), name: who.clone(), when, every, made_at: 0, armed: true, fired: 0, contains: contains.map(str::to_string), on };
     s.friend_watch.watches = vec![
         watch(1, &ids[0], When::JoinMe, None, false, true),
         watch(2, &ids[1], When::Any, Some("gaming"), true, true),

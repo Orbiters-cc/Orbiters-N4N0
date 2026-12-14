@@ -17,6 +17,9 @@ pub mod event_preview;
 pub mod events;
 pub mod experimental;
 pub mod form;
+pub mod auto_accept;
+pub mod automation;
+pub mod boop_picker;
 pub mod friend_alerts;
 pub mod copy_menu;
 pub mod friend_menu;
@@ -92,6 +95,8 @@ pub enum Page {
     Events,
     /// The videos the worlds played, and the bookmark lists.
     Videos,
+    /// Every automation in one place: what the person or the assistant set to act on its own (batch 1215).
+    Automation,
     Settings,
 }
 

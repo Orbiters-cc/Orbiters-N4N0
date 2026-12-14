@@ -256,14 +256,31 @@ impl Client {
         json(&r.body)
     }
 
-    /// The account's own files of a tag (`getFiles`, `GET /files?tag=icon|gallery&n=100`): its VRC+ icons, its gallery.
+    /// The account's own files of a tag (`getFiles`, `GET /files?tag=icon|gallery|emoji&n=100`): its VRC+ icons, its gallery,
+    /// its uploaded emojis (batch 1215).
     pub fn own_files(&mut self, tag: &str) -> Result<Vec<Value>> {
         self.authenticated()?;
-        if !matches!(tag, "icon" | "gallery") {
+        if !matches!(tag, "icon" | "gallery" | "emoji") {
             return Err(Error::NotFound);
         }
         let r = self.get("files", &format!("/files?tag={tag}&n=100"))?;
         list(&r.body)
+    }
+
+    /// The account's own emojis of its inventory (`getInventory`, `GET /inventory?types=emoji&n=100`, batch 1215): the
+    /// items of the answer's `data` (an `Inventory`); a bare list is taken too.
+    pub fn inventory_emojis(&mut self) -> Result<Vec<Value>> {
+        self.authenticated()?;
+        let r = self.get("inventory", "/inventory?types=emoji&n=100")?;
+        let v = json(&r.body)?;
+        match v {
+            Value::Array(items) => Ok(items),
+            Value::Object(mut o) => match o.remove("data") {
+                Some(Value::Array(items)) => Ok(items),
+                _ => Err(Error::NotFound),
+            },
+            _ => Err(Error::NotFound),
+        }
     }
 
     pub(super) fn own_id(&self) -> Result<String> {
@@ -422,11 +439,23 @@ fn photo_form(data: String, png: Vec<u8>) -> Form {
     Form { fields: vec![("data", data)], file_field: "image", file_name: "image.png", mime: "image/png", bytes: png }
 }
 
-/// The boop's body: only VRChat's default emoji ids (`default_…`, `DefaultEmojiID`) are sent; no emoji, `{}`.
+/// The boop's body (`BoopRequest`): VRChat's default emoji ids (`default_…`, `DefaultEmojiID`) as `emojiId`; an emoji the
+/// account uploaded (`file_…@version`, batch 1215) as `emojiId` and `emojiVersion`; one of its inventory (`inv_…`) as
+/// `inventoryItemId` alone. No emoji, `{}`; anything else is refused before it leaves.
 pub fn boop_body(emoji: Option<&str>) -> Result<String> {
+    let id_part = |s: &str| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     match emoji {
         None => Ok("{}".into()),
         Some(e) if e.starts_with("default_") && e.len() <= 64 && e.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => Ok(serde_json::json!({ "emojiId": e }).to_string()),
+        Some(e) if e.starts_with("file_") => {
+            let (file, version) = e.split_once('@').ok_or(Error::NotFound)?;
+            let version: u32 = version.parse().ok().filter(|v| *v > 0 && version.bytes().all(|b| b.is_ascii_digit())).ok_or(Error::NotFound)?;
+            if !id_part(&file["file_".len()..]) {
+                return Err(Error::NotFound);
+            }
+            Ok(serde_json::json!({ "emojiId": file, "emojiVersion": version }).to_string())
+        }
+        Some(e) if e.strip_prefix("inv_").is_some_and(id_part) => Ok(serde_json::json!({ "inventoryItemId": e }).to_string()),
         Some(_) => Err(Error::NotFound),
     }
 }
@@ -684,6 +713,21 @@ mod tests {
         assert!(own_profile_body(&ProfileEdit::Banner { choice: BannerChoice::Colour, colour: None, custom: String::new() }).is_err());
     }
 
+    /// Batch 1215: every kind of emoji `BoopRequest` names goes in its own fields, as the spec says.
+    #[test]
+    fn a_boop_carries_a_default_an_uploaded_or_an_inventory_emoji() {
+        let body = |e: &str| serde_json::from_str::<Value>(&boop_body(Some(e)).unwrap()).unwrap();
+        assert_eq!(body("default_thumbs_up"), serde_json::json!({ "emojiId": "default_thumbs_up" }));
+        assert_eq!(body("file_0a1b-2c@3"), serde_json::json!({ "emojiId": "file_0a1b-2c", "emojiVersion": 3 }));
+        assert_eq!(body("inv_9f8e-7d"), serde_json::json!({ "inventoryItemId": "inv_9f8e-7d" }));
+        assert_eq!(boop_body(None).unwrap(), "{}");
+        let (mut c, seen) = client(&[(200, "[]"), (200, r#"{"data":[{"id":"inv_1"}],"totalCount":1}"#)]);
+        assert_eq!(c.own_files("emoji").unwrap(), Vec::<Value>::new());
+        assert_eq!(c.inventory_emojis().unwrap().len(), 1);
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].1.ends_with("/files?tag=emoji&n=100") && seen[1].1.ends_with("/inventory?types=emoji&n=100"), "{seen:?}");
+    }
+
     #[test]
     fn a_redirect_is_no_proof_that_a_boop_or_a_request_was_sent() {
         let (mut c, _) = client(&[(302, "{}"), (301, "{}")]);
@@ -694,7 +738,11 @@ mod tests {
     #[test]
     fn nothing_odd_is_sent() {
         let (mut c, seen) = client(&[]);
-        assert_eq!(c.boop(A, Some("file_123")), Err(Error::NotFound), "uploaded emojis are not offered");
+        assert_eq!(c.boop(A, Some("file_123")), Err(Error::NotFound), "an uploaded emoji goes with its version");
+        assert_eq!(c.boop(A, Some("file_123@0")), Err(Error::NotFound));
+        assert_eq!(c.boop(A, Some("file_1/2@3")), Err(Error::NotFound));
+        assert_eq!(c.boop(A, Some("inv_../x")), Err(Error::NotFound));
+        assert_eq!(c.boop(A, Some("emoji_1")), Err(Error::NotFound));
         assert_eq!(c.boop("usr_bad/../x", None), Err(Error::NotFound));
         assert_eq!(c.request_invite("grp_x"), Err(Error::NotFound));
         assert!(seen.lock().unwrap().is_empty());

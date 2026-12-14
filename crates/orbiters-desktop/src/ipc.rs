@@ -416,6 +416,10 @@ pub enum ToService {
     FriendWatch {
         command: crate::controller::friend_watch::Command,
     },
+    /// The Automation tab, a friend's Auto-Accept requests (batch 1215).
+    Automations {
+        command: crate::controller::automations::Command,
+    },
     /// Group photo announcements & "Want to play with you" notifications (batch 1211).
     SocialNotice {
         command: crate::parts::social_notice::SocialNoticeCommand,

@@ -166,6 +166,8 @@ pub struct State {
     avatars_open: bool,
     /// The hand player playing in the window (YouTube's page), with what it shows.
     player: Option<Box<(crate::hand_player::Session, crate::hand_player::view::View)>>,
+    /// What the hand player said of itself to N4N0 (the avatar's screen and the people around follow it).
+    said: crate::hand_player::said::Said,
 }
 
 impl State {
@@ -197,6 +199,12 @@ impl State {
         self.groups.close();
         self.all_tools = false;
         self.avatars_open = false;
+        #[cfg(target_os = "macos")]
+        if let Some(avatars) = self.avatars.as_mut() {
+            avatars.release_pictures();
+        }
+        #[cfg(target_os = "macos")]
+        self.music.stop();
         if let Some(host) = self.host.as_mut() {
             self.pending.extend(go_home(host));
         }
@@ -207,6 +215,26 @@ impl State {
     pub fn choose_place(&mut self, world_id: String, instance: String, name: String, new: bool) {
         self.back_home();
         self.launcher.choose_from_n4n0(super::launcher::previous::Visit { world_id, instance, name, at: 0 }, new);
+    }
+
+    /// What the hand player plays, said to N4N0 every frame of the window whatever page shows (on an avatar whose N4N0 has
+    /// the hand player: its screen opens, the people around follow). The window keeps drawing about once a second while
+    /// it plays, so a pause or a seek is said within that even with no page showing the player.
+    pub fn report_player(&mut self, ctx: &egui::Context, snap: &crate::state::Snapshot, ctl: &crate::backend::Ctl) {
+        if let Some((session, _)) = self.player.as_deref_mut() {
+            session.poll();
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if !snap.n4n0.player {
+            return;
+        }
+        let orders = match self.player.as_deref() {
+            Some((session, _)) => self.said.orders(&session.video_id, &session.title, &session.state(), std::time::Instant::now()),
+            None => self.said.close().into_iter().collect(),
+        };
+        for order in orders {
+            ctl.n4n0(N4n0Command::Player { order });
+        }
     }
 
     /// Plays a YouTube video on the hand player (asked from the menus around VRChat, batch 1214): Home shows it at its top,
@@ -244,6 +272,12 @@ impl State {
     pub fn left(&mut self, backend: &crate::backend::Ctl) {
         // A group's write not sent yet is over with its view (B-F).
         self.groups.end_flow();
+        #[cfg(target_os = "macos")]
+        if let Some(avatars) = self.avatars.as_mut() {
+            avatars.release_pictures();
+        }
+        #[cfg(target_os = "macos")]
+        self.music.stop();
         if let Some(host) = self.host.as_mut() {
             host.let_go(backend);
             self.pending.extend(host.menu.take_up());
@@ -314,26 +348,36 @@ fn wired<'h>(ctx: &egui::Context, cx: &Cx, host: &'h mut Option<MenuHost>, launc
     host
 }
 
+fn watch_music(page: Page, all_tools: bool) -> bool {
+    page == Page::Music || (page == Page::Home && (!cfg!(target_os = "macos") || all_tools))
+}
+
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // A group's page (or the banner studio) takes Home's place (REQUEST22).
     if state.groups.page_open() {
+        #[cfg(target_os = "macos")]
+        state.music.stop();
         return super::groups::show_page(ui, cx, &mut state.groups);
     }
     // So does Public Avatars (batch 1201 E).
     if state.avatars_open {
+        #[cfg(target_os = "macos")]
+        state.music.stop();
         let avatars = state.avatars.get_or_insert_with(Default::default);
         if let Some(super::public_avatars::Out::Home) = super::public_avatars::show(ui, cx, avatars) {
             state.avatars_open = false;
+            #[cfg(target_os = "macos")]
+            avatars.release_pictures();
         }
         return;
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _ } = state;
     let host = wired(&ctx, cx, host, launcher, *holder);
-    // The music card names what plays, and the music page shows it: read while one of them shows. The watch keeps
-    // the readings coming between frames, and asks for one when what the page shows of them changed.
-    if matches!(host.menu.page, Page::Home | Page::Music) {
+    // On Mac, read only while the music card (under All tools) or the music page shows.
+    // The watch keeps the readings coming between frames, and asks for one when what the page shows of them changed.
+    if watch_music(host.menu.page, *all_tools) {
         host.follow_media();
         let positions = host.menu.page == Page::Music;
         music_watch.keep(&ctx, &positions, MUSIC_EVERY, || {
@@ -343,6 +387,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 music_shown(&media.reading().1, positions)
             }
         });
+    } else {
+        #[cfg(target_os = "macos")]
+        music_watch.stop();
     }
     let mut effects = host.poll();
     effects.append(pending);
@@ -639,7 +686,7 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, network: &m
         drawn = super::db_import_card::cards(ui, cx, 1 + count);
     }
     // Free space: Quick clean and Move VRC pics (batch 1201 C round 4), where VRChat runs on this computer.
-    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if crate::controller::vrchat_cache::HERE {
         ui.add_space(if compact { COMPACT_GAP } else { GAP });
         super::vrchat_cache_card::card(ui, cx, 1 + count + drawn);
     }
@@ -1195,7 +1242,23 @@ fn hand_player_section(ui: &mut Ui, cx: &Cx, player: &mut (crate::hand_player::S
         if view.show(ui, rect, session).closed {
             acts.push(Act::ClosePlayer);
         }
+        if let Some(line) = hand_line(cx.snap.n4n0.hand.as_ref().filter(|h| h.video == session.video_id)) {
+            let (note, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+            let txt = Txt::new(line, 12.5).color(theme::fg_3());
+            widgets::text(ui.painter(), pos2(note.left(), note.center().y), Align2::LEFT_CENTER, &txt);
+        }
     });
+}
+
+/// Under the hand player: where it plays and who watches (the broadcaster sees a count only), or why no one around can.
+fn hand_line(hand: Option<&orbiters_n4n0::hand::HandStatus>) -> Option<String> {
+    let hand = hand?;
+    Some(match (&hand.alone, hand.shared, hand.viewers) {
+        (Some(why), _, _) => why.clone(),
+        (None, true, 0) => tr("On your avatar's screen. No one watches through Orbiters yet.").to_string(),
+        (None, true, n) => orbiters_i18n::tr_n("On your avatar's screen. {count} person watches through Orbiters.", "On your avatar's screen. {count} people watch through Orbiters.", u64::from(n)),
+        (None, false, _) => tr("On your avatar's screen. Connecting to Orbiters…").to_string(),
+    })
 }
 
 fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<TextureId>, copied: Option<&str>, playing: Option<&str>, acts: &mut Vec<Act>) {
@@ -1987,6 +2050,13 @@ fn swatches(ui: &mut Ui, chosen: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_mac_waits_for_all_tools_to_watch_music_on_home() {
+        assert_eq!(watch_music(Page::Home, false), !cfg!(target_os = "macos"));
+        assert!(watch_music(Page::Home, true));
+        assert!(watch_music(Page::Music, false));
+    }
     use crate::backend::{Backend, Ctl};
     use crate::ipc::N4n0Command;
     use crate::state::{N4n0Light, Snapshot};
@@ -3182,6 +3252,51 @@ mod tests {
         h.release(r.center());
         for _ in 0..30 {
             h.frame(Vec::new());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn home_shows_an_update_and_a_repair_before_play_on_a_mac() {
+        use orbiters_core::launcher::{EngineSetup, EngineTrouble, Game};
+        orbiters_ui::widgets::watch_controls();
+        let mut home = where_signed_in(Vec::new());
+        let mut data = (*home.state.launcher_mut().data_for_tests()).clone();
+        data.invites.clear();
+        data.game = Game::NotRunning;
+        let cache = crate::pages::cache_root();
+        std::fs::create_dir_all(&cache).unwrap();
+        for (name, words) in [("update", "Getting what runs VRChat on a Mac: 43 %"), ("preparing", "Repairing what runs VRChat…"), ("repair", "Repairing what runs VRChat: 50 %")] {
+            data.engine_setup = (name == "update").then_some(EngineSetup::Downloading { percent: 43 });
+            data.engine_trouble = (name != "update").then_some(EngineTrouble {
+                action: orbiters_core::obelisk::EngineAction::Repair, paths: Vec::new(), repairing: true, percent: (name == "repair").then_some(50),
+            });
+            home.state.launcher_mut().set_data(Arc::new(data.clone()));
+            home.settle();
+            let texts = home.texts();
+            assert!(texts.contains(words), "{texts}");
+            if name != "update" {
+                assert!(!texts.contains("Play VRChat"), "{texts}");
+                let (button, enabled) = orbiters_ui::widgets::control(&home.ctx, "Play VRChat").unwrap();
+                assert!(!enabled);
+                let sent = home.recorder.launcher.lock().unwrap().len();
+                home.press(button.center());
+                home.release(button.center());
+                assert_eq!(sent, home.recorder.launcher.lock().unwrap().len());
+            }
+            let mut canvas = crate::overlay::Canvas::new(1048, 780);
+            let mut draw = |ui: &mut egui::Ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+                let mut cx = Cx { ctl: &home.ctl, snap: &home.snap, toasts: &mut home.toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
+                show(ui, &mut cx, &mut home.state);
+            };
+            for frame in 0..8 {
+                canvas.paint_ui(home.time + f64::from(frame) * 0.15, &mut draw);
+            }
+            let rgba = canvas.paint_ui(home.time + 1.3, draw);
+            let path = cache.join(format!("home-{name}.png"));
+            image::RgbaImage::from_raw(1048, 780, rgba.to_vec()).unwrap().save(&path).unwrap();
+            println!("{}", path.display());
         }
     }
 

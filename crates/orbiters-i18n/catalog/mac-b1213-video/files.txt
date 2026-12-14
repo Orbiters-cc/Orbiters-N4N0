@@ -1,0 +1,2 @@
+# The Mac pass of 2026-12-13 (branch mac/b1213-video-ui): videos played and edited on a Mac. What a Mac says differently (where Manual 3D pic starts
+# on its desktop, its videos folder among the picture folders, its Trash). The files are another area's; only these texts are here.

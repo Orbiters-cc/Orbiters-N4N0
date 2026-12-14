@@ -504,7 +504,7 @@ impl Controller {
             ticket = friend_watch_ticket();
         });
         self.friend_watch_save(&kept, ticket, stamp.clone());
-        let told = if crate::system_notice::here() {
+        let told = if crate::system_notice::reach() == crate::system_notice::Reach::Yes {
             "a notification of the system (Windows, macOS, Linux's where installed), and in the headset while Orbiters' VR overlay runs" // i18n: not shown
         } else {
             "in the Orbiters window: this system has no notifications from the app yet" // i18n: not shown
@@ -734,6 +734,20 @@ mod tests {
         assert_eq!(watched(&ctl.view(), "usr_kira"), 1);
         ctl.friend_watch_command(Command::Remove { id });
         assert_eq!(watched(&ctl.view(), "usr_kira"), 0);
+        // The system's notification refused (a Mac whose System Settings turn the app's off, a program outside its
+        // application, a toast that failed): the window's own notice tells it instead (Mac round 2).
+        let wren = |presence| Friend { id: "usr_wren".into(), name: "Wren".into(), presence, ..friend(Vrc::Active) };
+        ctl.update(|s| {
+            s.launcher.source = Source::SignedIn { user_id: "usr_me".into(), name: String::new() };
+            s.launcher.friends = vec![wren(Presence::Offline)].into();
+        });
+        let _ = ctl.take_notices();
+        crate::system_notice::fail_for("Wren");
+        ctl.friend_watch_command(Command::Watch { friend: "usr_wren".into(), when: When::Online, contains: None, every: false });
+        ctl.update(|s| s.launcher.friends = vec![wren(Presence::InGame)].into());
+        assert!(!crate::system_notice::take_shown().iter().any(|(t, _)| t.contains("Wren")), "refused: nothing of the system's");
+        let notices = ctl.take_notices();
+        assert!(notices.iter().any(|n| matches!(n, crate::controller::Notice::Toast { message, .. } if message.contains("Wren"))), "the window tells it: {notices:?}");
         let _ = std::fs::remove_file(file());
     }
 }

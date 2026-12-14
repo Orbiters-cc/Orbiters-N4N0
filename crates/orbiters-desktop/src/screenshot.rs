@@ -75,6 +75,7 @@ mod b1214_events;
 mod b1214_clean;
 mod b1214_studio;
 mod b1214_updates;
+mod mac_video;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -658,6 +659,15 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         s.n4n0.prop_sync = None;
         s
     };
+    // Batch 1214: N4N0 on the avatar worn, from before the hand player: Drop works, Play is greyed and says to update N4N0.
+    let home_no_player = {
+        let mut s = home_drop.clone();
+        s.n4n0.avatar_id = Some("avtr_00000000-0000-4000-8000-000000000008".into());
+        s.n4n0.avatar_read = true;
+        s.n4n0.prop_sync = Some(8);
+        s.n4n0.player = false;
+        s
+    };
     // The same with a link card out in the world (Take back).
     let home_card = {
         let mut s = home_drop.clone();
@@ -665,6 +675,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             title: "1 A.M Study Session 📚 [lofi hip hop]".into(),
             link: "https://www.youtube.com/watch?v=sample00003".into(),
             left: 452,
+            ..Default::default()
         });
         s
     };
@@ -1204,6 +1215,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         Scenario { name: "home-results-drop-no-n4n0", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
         Scenario { name: "home-results-drop-no-n4n0-hover", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1050.0, 473.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
         Scenario { name: "home-results-play-no-n4n0-tooltip", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1050.0, 355.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
+        Scenario { name: "home-results-play-no-player-tooltip", page: Page::Home, snapshot: home_no_player.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1050.0, 355.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
         Scenario {
             name: "home-results-drop",
             page: Page::Home,
@@ -2865,6 +2877,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     for name in [
         "gallery-mixed",
         "gallery-server-only",
+        "gallery-unlisted-world",
         "gallery-mine",
         "gallery-shared",
         "gallery-search",
@@ -3360,6 +3373,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_studio::append(&mut scenarios);
     // Batch 1214, review UP-13: Settings' Updates row after an incomplete look, and after a complete one.
     b1214_updates::append(&mut scenarios);
+    // Mac 2026-12-13: real videos listed, played, trimmed, cropped and saved on a Mac (and the Manual 3D pic card on its desktop).
+    mac_video::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3770,7 +3785,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if sc.name == "projects-revisit" && (f == 50 || f == 62) {
             app.set_page(if f == 50 { Page::Settings } else { Page::Projects }, t);
         }
-        if sc.page == Page::Sessions && (f == 0 || f == 45) {
+        // (The real videos' scenes show the page as it lists this computer's files, not the made-up feed.)
+        if sc.page == Page::Sessions && (f == 0 || f == 45) && !mac_video::NAMES.contains(&sc.name) {
             app.sessions_mut().stage_gallery(&ctx, sc.name);
         }
         ui_window::stage_app(&ctx, sc.name, f);
@@ -3820,6 +3836,11 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             gallery_assets::stage(&ctx, gallery, sc.name, f, &sc.snapshot.settings.sessions_dir);
             gallery_talk::stage(&ctx, gallery, sc.name, f);
             ui_window::stage_gallery(&ctx, gallery, sc.name, f);
+        }
+        if let Some(p) = mac_video::stage(&ctx, &mut app, sc.name, f, &mut input.events) {
+            input.events.push(Event::PointerMoved(p));
+            input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            release = Some(p);
         }
         // The photo editor over a picture window, its preview made before each frame.
         if sc.name.starts_with("editor-") {

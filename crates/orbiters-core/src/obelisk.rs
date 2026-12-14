@@ -637,12 +637,12 @@ pub fn host_options(play_options: &[String]) -> Vec<&'static str> {
     [FREE_POINTER, SHARED_TEXTURES].into_iter().filter(|o| play_options.iter().any(|p| p == o)).collect()
 }
 
-/// The first obelisk-cli N4N0 starts VRChat with (0.1.14: a paused thread resumes where it stopped, which crashed VRChat under heavy
+/// The first obelisk-cli N4N0 starts VRChat with (0.1.16: only the supported, patched engine; 0.1.14: a paused thread resumes where it stopped, which crashed VRChat under heavy
 /// loading; 0.1.13: `steam play --no-saved-arguments`, which every start is made with: the profile it names is the only one the game is given; 0.1.12: a lock file that cannot be written is held all the same, a release that
 /// lost its Wine says so; 0.1.11: one lock for the whole library between every launch and every change
 /// of its runtimes, a look at what runs that takes no failure for nothing, a repair compared with its archive byte for byte, and
 /// every file a start needs looked at; 0.1.10: `steam play --steam-id`, the session named in `starting`).
-pub const LEAST: (u32, u32, u32) = (0, 1, 14);
+pub const LEAST: (u32, u32, u32) = (0, 1, 16);
 
 /// Whether the obelisk-cli at `program` is older than [`LEAST`], by its release folder's name; one whose folder names no
 /// release is not known to be.
@@ -681,16 +681,40 @@ pub enum Phase {
     Game,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HostFeatures {
+    pub free_pointer: bool,
+    pub shared_textures: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EngineRepair {
+    pub pending: Option<bool>,
+    pub play_options_after_repair: Option<Vec<String>>,
+    pub paths: Vec<String>,
+}
+
+impl EngineRepair {
+    pub fn problem(&self) -> Option<EngineProblem> {
+        (self.pending == Some(true) || !self.paths.is_empty()).then(|| EngineProblem {
+            paths: self.paths.clone(),
+            reason: String::new(),
+            action: EngineAction::Repair,
+        })
+    }
+}
+
 /// One line of what the program says (its JSON Lines), as far as N4N0 acts on it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// `status`: the Steam account signed in, if one is, and the options `steam play` takes (0.1.15 and later say them).
-    Status { account: Option<String>, steam_id: Option<String>, play_options: Vec<String> },
+    Status { account: Option<String>, steam_id: Option<String>, play_options: Vec<String>, repair: EngineRepair },
     /// The address to show as a QR code, for the Steam app on the person's phone.
     Challenge { qr_url: String },
     SignedIn { account: String },
     Progress { phase: Phase, fraction: Option<f32> },
     Installed,
+    HostFeatures(HostFeatures),
     /// The game's supervisor holds it, as this Game session (0.1.10 and later say it).
     Starting { session: Option<String> },
     /// The game runs: the engine's launcher of it, and its Game session (0.1.3 and later say it).
@@ -744,9 +768,16 @@ pub fn event(line: &str) -> Option<Event> {
     Some(match value.get("event")?.as_str()? {
         "status" => {
             let account = |field: &str| value.get("account").and_then(|a| a.get(field)).and_then(serde_json::Value::as_str).map(str::to_owned);
-            let options = value.get("play_options").and_then(serde_json::Value::as_array);
-            let play_options = options.into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
-            Event::Status { account: account("account_name"), steam_id: account("steam_id"), play_options }
+            let options = |key: &str| value[key].as_array().map(|list| list.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect());
+            let voile = &value["voile"];
+            let repair = EngineRepair {
+                pending: voile["repair_pending"].as_bool(),
+                play_options_after_repair: options("play_options_after_repair"),
+                paths: voile["engine_files"].as_array().into_iter().flatten()
+                    .filter(|file| file["state"].as_str().is_some_and(|state| state != "ours"))
+                    .filter_map(|file| file["path"].as_str().map(str::to_owned)).collect(),
+            };
+            Event::Status { account: account("account_name"), steam_id: account("steam_id"), play_options: options("play_options").unwrap_or_default(), repair }
         }
         "challenge" => Event::Challenge { qr_url: Some(text("qr_url")).filter(|url| url.starts_with("https://"))? },
         "signed_in" => Event::SignedIn { account: text("account_name") },
@@ -759,6 +790,7 @@ pub fn event(line: &str) -> Option<Event> {
             fraction: value.get("fraction").and_then(serde_json::Value::as_f64).map(|f| (f as f32).clamp(0.0, 1.0)),
         },
         "installed" => Event::Installed,
+        "host_features" if value["app_id"].as_u64()?.to_string() == STEAM_APP => Event::HostFeatures(serde_json::from_value(value.clone()).ok()?),
         "starting" => Event::Starting { session: value.get("session_id").and_then(serde_json::Value::as_str).map(str::to_owned) },
         "running" => Event::Running {
             pid: value.get("pid").and_then(serde_json::Value::as_u64).and_then(|pid| u32::try_from(pid).ok()),
@@ -880,12 +912,25 @@ mod tests {
     }
 
     #[test]
+    fn a_repair_s_future_options_are_not_the_installed_engine_s() {
+        let Some(Event::Status { repair, play_options, .. }) = event(r#"{"event":"status","voile":{"repair_pending":true,"engine_files":[{"path":"engine/wsd","state":"ours"}]},"play_options":[],"play_options_after_repair":["--free-pointer","--shared-textures"]}"#) else { panic!() };
+        assert!(play_options.is_empty());
+        assert_eq!(repair.pending, Some(true));
+        assert!(repair.problem().unwrap().paths.is_empty());
+        assert_eq!(host_options(&repair.play_options_after_repair.unwrap()), [FREE_POINTER, SHARED_TEXTURES]);
+        let Some(Event::Status { repair, .. }) = event(r#"{"event":"status","voile":{"engine_files":[{"path":"engine/wsd","state":"other"}]}}"#) else { panic!() };
+        assert_eq!(repair.pending, None);
+        assert_eq!(repair.play_options_after_repair, None);
+        assert_eq!(repair.problem().unwrap().paths, ["engine/wsd"]);
+    }
+
+    #[test]
     fn an_obelisk_cli_older_than_the_least_starts_no_vrchat() {
         let at = |folder: &str| PathBuf::from(format!("/T/obelisk-cli/{folder}/obelisk-cli"));
-        for old in ["obelisk-cli-0.1.13-arm64", "obelisk-cli-0.1.12-arm64", "obelisk-cli-0.1.11-arm64", "obelisk-cli-0.1.10-arm64", "obelisk-cli-0.1.9-arm64", "obelisk-cli-0.1.8-arm64", "obelisk-cli-0.1.2-arm64", "obelisk-cli-0.0.99-arm64"] {
+        for old in ["obelisk-cli-0.1.15-arm64", "obelisk-cli-0.1.14-arm64", "obelisk-cli-0.1.13-arm64", "obelisk-cli-0.1.12-arm64", "obelisk-cli-0.1.11-arm64", "obelisk-cli-0.1.10-arm64", "obelisk-cli-0.1.9-arm64", "obelisk-cli-0.1.8-arm64", "obelisk-cli-0.1.2-arm64", "obelisk-cli-0.0.99-arm64"] {
             assert!(too_old(&at(old)), "{old}");
         }
-        for fit in ["obelisk-cli-0.1.14-arm64", "obelisk-cli-0.1.15-arm64", "obelisk-cli-0.2.0-arm64", "obelisk-cli-1.0.0-arm64", "built-here"] {
+        for fit in ["obelisk-cli-0.1.16-arm64", "obelisk-cli-0.2.0-arm64", "obelisk-cli-1.0.0-arm64", "built-here"] {
             assert!(!too_old(&at(fit)), "{fit}");
         }
     }
@@ -1198,8 +1243,8 @@ mod tests {
 
     #[test]
     fn the_program_s_lines_are_read_as_what_n4n0_acts_on() {
-        assert_eq!(event(r#"{"event":"status","version":"0.1.0","account":null,"keychain":"ok"}"#), Some(Event::Status { account: None, steam_id: None, play_options: Vec::new() }));
-        assert_eq!(event(r#"{"event":"status","account":{"steam_id":"7656","account_name":"someone"}}"#), Some(Event::Status { account: Some("someone".into()), steam_id: Some("7656".into()), play_options: Vec::new() }));
+        assert_eq!(event(r#"{"event":"status","version":"0.1.0","account":null,"keychain":"ok"}"#), Some(Event::Status { account: None, steam_id: None, play_options: Vec::new(), repair: EngineRepair::default() }));
+        assert_eq!(event(r#"{"event":"status","account":{"steam_id":"7656","account_name":"someone"}}"#), Some(Event::Status { account: Some("someone".into()), steam_id: Some("7656".into()), play_options: Vec::new(), repair: EngineRepair::default() }));
         assert_eq!(event(r#"{"event":"challenge","qr_url":"https://s.team/q/1/2"}"#), Some(Event::Challenge { qr_url: "https://s.team/q/1/2".into() }));
         assert_eq!(event(r#"{"event":"challenge","qr_url":"javascript:alert(1)"}"#), None, "only a web address is ever shown as a code");
         assert_eq!(event(r#"{"event":"signed_in","steam_id":"7656","account_name":"someone"}"#), Some(Event::SignedIn { account: "someone".into() }));
@@ -1207,6 +1252,7 @@ mod tests {
         assert_eq!(event(r#"{"event":"progress","app_id":438100,"phase":"downloading","bytes_done":5,"bytes_total":0,"fraction":null}"#), Some(Event::Progress { phase: Phase::Game, fraction: None }));
         assert_eq!(event(r#"{"event":"progress","app_id":438100,"phase":"verifying","fraction":7.0}"#), Some(Event::Progress { phase: Phase::Checking, fraction: Some(1.0) }));
         assert_eq!(event(r#"{"event":"installed","app_id":438100}"#), Some(Event::Installed));
+        assert_eq!(event(r#"{"event":"host_features","app_id":438100,"free_pointer":true,"shared_textures":false}"#), Some(Event::HostFeatures(HostFeatures { free_pointer: true, shared_textures: false })));
         assert_eq!(event(r#"{"event":"starting","app_id":438100}"#), Some(Event::Starting { session: None }));
         assert_eq!(event(r#"{"event":"starting","app_id":438100,"session_id":"f2931045-90d3-4302-a8a9-94021747c54f"}"#), Some(Event::Starting { session: Some("f2931045-90d3-4302-a8a9-94021747c54f".into()) }));
         assert_eq!(event(r#"{"event":"running","app_id":438100,"pid":4242}"#), Some(Event::Running { pid: Some(4242), session: None }));

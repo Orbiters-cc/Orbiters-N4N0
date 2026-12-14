@@ -316,6 +316,11 @@ impl Pictures {
     pub fn view(&self) -> PicturesView {
         self.shared.view.locked().clone()
     }
+
+    #[cfg(test)]
+    pub(crate) fn indexed_path(&self, id: &Id) -> Option<PathBuf> {
+        self.shared.holder.index().path_of(id)
+    }
 }
 
 impl Drop for Pictures {

@@ -1341,6 +1341,7 @@ pub fn line_up_words(result: LineUpResult) -> (String, String) {
 /// What the parts beside VRChat's camera show, besides its tiles.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CameraNow {
+    pub engine_video: bool,
     /// Where its panel is not seen yet: the parts show where it most likely is, say so, and settle on it once it is seen.
     pub finding: bool,
     /// The worn avatar's capture kit: there, missing, or not known yet (said as nothing: unknown is not missing).
@@ -1394,6 +1395,12 @@ pub enum LineUp {
     On,
 }
 
+impl CameraNow {
+    fn can_record(&self) -> bool {
+        orbiters_core::here::HERE.video_recording || self.engine_video
+    }
+}
+
 /// The demo avatar, asked for from beside the camera.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DemoSwitch {
@@ -1444,6 +1451,9 @@ pub enum WebState {
 
 /// Whether a part that shows only while it has something to do has it now ([`Zone::only_while_needed`]).
 pub fn needed(zone: Zone, facts: &Facts) -> bool {
+    if facts.no_camera() && zone.needs_the_camera_s_frames() {
+        return zone == Zone::CameraCaption;
+    }
     if let Some(needed) = camera_cluster::needed(zone, facts) {
         return needed;
     }
@@ -1476,8 +1486,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraShareDesk => camera.share.is_some() && facts.desktop && !camera.framing_open,
         // Never with a code's page: they take the same place.
         Zone::CameraChooser => camera.web.is_none() && camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
-        // Quick video recording: hidden where unsupported (macOS/Linux).
-        Zone::CameraVideo => orbiters_core::here::HERE.video_recording,
+        Zone::CameraVideo => camera.can_record(),
         Zone::CameraFraming => camera.video_state == crate::state::VideoRecState::Idle,
         Zone::CameraFramingPicker => camera.video_state == crate::state::VideoRecState::Idle && camera.framing_open && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         Zone::CameraGuide => camera.framing.is_active(),
@@ -2093,7 +2102,7 @@ fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, f32)> {
         out.push((Action::Footprint, Look::MemoryPill, (measure(&steady, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
     }
     out.push((Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
-    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if crate::controller::vrchat_cache::HERE {
         let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
         let full = free_space_chip_words(facts.free_space_bytes)
             .map(|w| (measure(&w, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
@@ -4464,12 +4473,12 @@ pub(crate) fn fit(p: &Painter, s: &str, font: &FontId, width: f32) -> String {
 /// `s` at `size` where it fits `width`; else as large as it fits, down to `least` and no smaller (smaller does not read in a headset), and cut with an ellipsis only past
 /// that, as a last guard.
 /// "Play on hand player" on a YouTube result or a History row (batch 1214): a quiet tile with the accent's play sign; greyed with
-/// a no-entry sign on an avatar known without N4N0 (pointed at, the caption says how to add it). `clip`: the list's.
+/// a no-entry sign on an avatar known without a hand player (pointed at, the caption says how to add it). `clip`: the list's.
 /// Play on hand player in a row's toolbar: a screen playing, in the accent's ring; greyed on an avatar known without N4N0, its label then
 /// saying why.
 pub(crate) fn draw_play_action(clip: &Painter, rect: Rect, facts: &Facts, hovered: bool, pressed: bool) {
     let can = !facts.player_why.greyed();
-    let name = if can { tr("Play on hand player") } else { tr("Hand player: needs N4N0 on your avatar") };
+    let name = facts.player_why.name();
     draw_round_action(clip, rect, icons::MONITOR_PLAY, true, can, hovered, pressed, name);
 }
 
@@ -6266,7 +6275,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(x, rect.center().y - 10.0), Align2::LEFT_CENTER, fit(p, tr("Copy link: for the world's player"), &font, room), font.clone(), theme::mix(look::accent(), Color32::WHITE, 0.3));
             // The second line follows the buttons shown: Drop is hidden without N4N0, and the hand player then says why it is greyed.
             let second = if facts.player_why.greyed() {
-                tr("Hand player: needs N4N0 on your avatar")
+                facts.player_why.name()
             } else if matches!(facts.pointed, Some(Action::VideoPlay(_))) {
                 tr("Hand player: plays it on your avatar")
             } else {
@@ -7110,6 +7119,9 @@ fn no_marks_words() -> (String, String) {
 }
 
 pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
+    if facts.no_camera() {
+        return Some((tr("This engine didn't share VRChat's camera").into(), tr("Video and 3D pictures are unavailable for this game.").into()));
+    }
     let camera = &facts.camera;
     // The two tiles beside the 3D pictures are the ways (batch 1209): the line names them.
     let no_kit_words = || (tr("This avatar has no capture kit").to_string(), tr(KIT_WAYS).to_string());
@@ -7180,7 +7192,7 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
             crate::state::VideoRecState::Recording if camera.video_audio_fallback => {
                 return Some((
                     tr!("Recording · {time}", time = clock(camera.video_seconds as u32)),
-                    tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video.").into(),
+                    tr("Per-app sound isn't available on this Windows version: this video has no game sound.").into(),
                 ));
             }
             crate::state::VideoRecState::Recording if camera.video_switched_stream => {
@@ -9547,11 +9559,11 @@ mod tests {
                         }
                         let pills = corner_float_items(&vr, place.width(), place.height());
                         let whole = Rect::from_min_size(pos2(0.0, 0.0), place.size());
-                        let expected = 1 + usize::from(cpu.is_some()) + usize::from(orbiters_core::osc::VRCHAT_RUNS_HERE);
+                        let expected = 1 + usize::from(cpu.is_some()) + usize::from(crate::controller::vrchat_cache::HERE);
                         if pills.len() != expected || pills.iter().any(|p| !whole.expand(0.01).contains_rect(p.rect)) || pills.windows(2).any(|w| w[0].rect.intersects(w[1].rect)) {
                             failures.push(at(&format!("its pills {:?} in {whole:?}", pills.iter().map(|p| p.rect).collect::<Vec<_>>())));
                         }
-                        if orbiters_core::osc::VRCHAT_RUNS_HERE {
+                        if crate::controller::vrchat_cache::HERE {
                             let status = pills.iter().find(|p| p.look == Look::ServicePill);
                             let free = pills.iter().find(|p| matches!(p.look, Look::FreeSpacePill { .. }));
                             match (status, free) {
@@ -10086,6 +10098,109 @@ mod squircle_tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_game_without_shared_textures_shows_the_camera_notice_alone() {
+        let facts = Facts { mac: true, desktop: true, ..Facts::default() };
+        let camera = Rect::from_min_size(pos2(332., 185.), vec2(616., 350.));
+        let placed = super::super::zones::camera_on_screen(camera, vec2(1280., 720.));
+        let shown: Vec<_> = placed.iter().filter(|part| needed(part.zone, &facts)).collect();
+        assert_eq!(shown.iter().map(|part| part.zone).collect::<Vec<_>>(), [Zone::CameraCaption]);
+        assert!(!needed(Zone::CameraVideo, &facts));
+        assert_eq!(camera_words(&facts).unwrap().1, tr("Video and 3D pictures are unavailable for this game."));
+        let part = shown[0];
+        let (width, height) = (part.rect.width().ceil() as u32, part.rect.height().ceil() as u32);
+        let mut canvas = crate::overlay::Canvas::zoomed(width, height, part.unit);
+        let rgba = canvas.paint(0., |painter| paint(painter, part.zone, part.logical(), &facts, None, None));
+        let picture = image::RgbaImage::from_raw(width, height, rgba.to_vec()).unwrap();
+        let cache = crate::pages::cache_root();
+        std::fs::create_dir_all(&cache).unwrap();
+        let path = cache.join("mac-camera-notice.png");
+        picture.save(&path).unwrap();
+        println!("{}", path.display());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_camera_tools_fit_the_game_before_the_first_stream_frame() {
+        use crate::overlay::orbit::{desktop_mac::panel, zones};
+        let camera = CameraNow { kit: Some(true), engine_video: true, framing_open: true, ..Default::default() };
+        let facts = Facts { desktop: true, camera, ..Facts::default() };
+        let recorded = vec2(1662., 1080.);
+        let retina = vec2(2940., 1912.);
+        let small = vec2(1280., 720.);
+        let rim = Rect::from_min_max(pos2(656.8, 490.4), pos2(2283.8, 1421.6));
+        for (client, camera) in [
+            (retina, rim),
+            (recorded, Rect::from_min_max(rim.min * (1080. / 1912.), rim.max * (1080. / 1912.))),
+            (recorded * 2., Rect::from_min_max(rim.min * (2160. / 1912.), rim.max * (2160. / 1912.))),
+            (small, Rect::from_min_size(pos2(332., 185.), vec2(616., 350.))),
+            (small, Rect::from_min_size(pos2(5., 185.), vec2(616., 350.))),
+            (small, Rect::from_min_size(pos2(659., 185.), vec2(616., 350.))),
+        ] {
+            let placed = zones::camera_on_screen(camera, client);
+            let mut shown = Vec::new();
+            let mut picture = image::RgbaImage::new(client.x as u32, client.y as u32);
+            for zone in [Zone::CameraVideo, Zone::CameraFraming, Zone::CameraTimer, Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord,
+                Zone::CameraQr, Zone::CameraFramingPicker, Zone::CameraShareDesk, Zone::CameraKitDemo, Zone::CameraKitAdd, Zone::CameraTranslate] {
+                let part = placed.iter().find(|part| part.zone == zone).unwrap_or_else(|| panic!("{zone:?} missing at {camera:?} in {client:?}"));
+                let rect = part.rect;
+                assert!(Rect::from_min_size(Pos2::ZERO, client).contains_rect(rect) && !rect.intersects(camera));
+                if matches!(zone, Zone::CameraVideo | Zone::CameraFraming) {
+                    assert!(needed(zone, &facts));
+                }
+                if !needed(zone, &facts) {
+                    continue;
+                }
+                assert!(shown.iter().all(|other| !rect.intersects(*other)));
+                shown.push(rect);
+                if client == recorded {
+                    let (width, height) = (rect.width() as u32, rect.height() as u32);
+                    let mut canvas = crate::overlay::Canvas::zoomed(width, height, part.unit);
+                    let rgba = canvas.paint(0., |painter| paint(painter, zone, part.logical(), &facts, None, None));
+                    let tile = image::RgbaImage::from_raw(width, height, rgba.to_vec()).unwrap();
+                    image::imageops::overlay(&mut picture, &tile, rect.left() as i64, rect.top() as i64);
+                }
+            }
+            assert!(panel::uncovering(&shown, client).into_iter().all(|kept| kept));
+            if client == recorded {
+                let cache = crate::pages::cache_root();
+                std::fs::create_dir_all(&cache).unwrap();
+                let path = cache.join("mac-camera.png");
+                picture.save(&path).unwrap();
+                println!("{}", path.display());
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn video_tools_for_the_home_game() {
+        let camera = CameraNow { kit: Some(true), engine_video: true, framing_open: true, framing: orbiters_core::video::FramingGuide::Ratio9x16, ..Default::default() };
+        let corner = Corner { record: Some(RecordPill { recording: false, seconds: 0 }), ..Default::default() };
+        let facts = Facts { desktop: true, camera, corner, sheet: Some(Sheet::Pictures), ..Facts::default() };
+        let cache = crate::pages::cache_root();
+        std::fs::create_dir_all(&cache).unwrap();
+        for (zone, size, name) in [
+            (Zone::CameraVideo, Zone::CameraVideo.units().size(), "video-tile.png"),
+            (Zone::CameraFramingPicker, Vec2::from(framing_picker::DESK_PICKER_SIZE), "video-guide.png"),
+            (Zone::SheetCorner, corner_place(&facts, 704.).unwrap().size(), "video-pill.png"),
+        ] {
+            if zone == Zone::SheetCorner {
+                assert!(items(zone, size, &facts).iter().any(|item| item.action == Action::RecordView));
+            } else {
+                assert!(needed(zone, &facts));
+            }
+            if zone == Zone::CameraFramingPicker {
+                assert!(items(zone, size, &facts).iter().any(|item| item.action == Action::FramingCropToggle));
+            }
+            let (width, height) = (size.x.ceil() as u32, size.y.ceil() as u32);
+            let mut canvas = crate::overlay::Canvas::zoomed(width, height, 1.);
+            let rgba = canvas.paint(0., |painter| paint(painter, zone, size, &facts, None, None));
+            image::save_buffer(cache.join(name), rgba, width, height, image::ColorType::Rgba8).unwrap();
+        }
+    }
+
     /// B1210: the framing picker exposes None, all 5 Social Media presets, all 5 Broadcast & Film presets,
     /// the Crop video to guide toggle, and CameraGuide is click-through and shown only when a guide is active.
     #[test]
@@ -10180,7 +10295,7 @@ mod squircle_tests {
     /// while keeping the icon, and paints cleanly in rest/hover/active states in both Modern and Retro looks.
     #[test]
     fn free_space_chip_above_page_narrow_fallback_and_active_state() {
-        if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+        if !crate::controller::vrchat_cache::HERE {
             return;
         }
         use orbiters_core::settings::MenuLook;

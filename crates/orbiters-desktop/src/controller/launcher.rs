@@ -145,8 +145,8 @@ pub trait Machine: Send + Sync {
         None
     }
     /// What a start needs that may take long (a program to download), done before anything is decided or held.
-    fn make_ready(&self) -> Result<(), String> {
-        Ok(())
+    fn make_ready(&self, _progress: &dyn Fn(Option<EngineSetup>), _repair: &dyn Fn(Option<Option<u8>>), _stop: &AtomicBool) -> Result<Option<EngineStatus>, String> {
+        Ok(None)
     }
     /// The profile of the newest start made here, where starts are followed as this machine's own (a Mac's).
     fn newest_profile(&self) -> Option<u32> {
@@ -183,8 +183,8 @@ pub trait Machine: Send + Sync {
         None
     }
     /// The engine there gives VRChat's stream camera (a Mac's; elsewhere it is VRChat's own Spout); `game`: the process of the person's own VRChat that runs.
-    fn camera(&self, _game: Option<u32>) -> bool {
-        false
+    fn camera(&self, _game: Option<u32>) -> (bool, Option<orbiters_core::obelisk::HostFeatures>) {
+        (false, None)
     }
     /// Why the last start failed after `start` returned, told once.
     fn start_failure(&self) -> Option<String> {
@@ -212,7 +212,7 @@ pub trait Machine: Send + Sync {
         None
     }
     /// Starts as [`Machine::start`], for what `errand` asks for (kept with the start, to make it again).
-    fn start_for(&self, args: &[String], _errand: &Errand) -> Result<(), String> {
+    fn start_for(&self, args: &[String], _errand: &Errand, _ready: Option<EngineStatus>) -> Result<(), String> {
         self.start(args)
     }
     /// The newest start made here, where starts are followed as this machine's own (a Mac's): its number, and the VRChat it
@@ -321,11 +321,18 @@ pub struct MacMachine {
     render: std::sync::atomic::AtomicU32,
     /// Home's next Play asks the engine for the mouse and the camera (Settings, `OrbitSettings::mac_mouse_and_camera`).
     mouse_and_camera: AtomicBool,
-    /// What each program said it takes of them, or when it last gave no answer. Asked once for each release.
-    host_options: std::sync::Mutex<Option<(std::path::PathBuf, Result<Vec<&'static str>, Instant>)>>,
+    host_options: std::sync::Mutex<Option<EngineStatus>>,
     /// The session being quit and started again: one at a time.
     restarting: std::sync::Mutex<Option<String>>,
     repairing: AtomicBool,
+}
+
+#[derive(Clone)]
+pub struct EngineStatus {
+    program: std::path::PathBuf,
+    at: Instant,
+    options: Vec<&'static str>,
+    repair: orbiters_core::obelisk::EngineRepair,
 }
 
 /// One of Home's own starts.
@@ -367,7 +374,7 @@ impl MacMachine {
                 return;
             }
             std::thread::sleep(Duration::from_secs(15));
-            super::obelisk_cli::update(&tools, &AtomicBool::new(false));
+            super::obelisk_cli::update(&tools, &AtomicBool::new(false), &|_| {});
         }).or_log("a thread could not be started");
         // Whatever VRChat the engine runs, its hangs and quits that do not finish are kept as they happen.
         #[cfg(target_os = "macos")]
@@ -443,8 +450,8 @@ impl MacMachine {
     }
 
     /// Home's start with `args`, kept as one of its own.
-    fn start_home(&self, launch: HomeLaunch, steam: Option<u64>) -> Result<(), super::obelisk_cli::Refused> {
-        let id = self.start_launch(&launch.args, steam)?;
+    fn start_home(&self, launch: HomeLaunch, steam: Option<u64>, ready: Option<EngineStatus>) -> Result<(), super::obelisk_cli::Refused> {
+        let id = self.start_launch(&launch.args, steam, ready)?;
         let mut mine = self.home_launch.locked();
         mine.push(HomeLaunch { id, ..launch });
         let drop_old = mine.len().saturating_sub(HOME_LAUNCHES);
@@ -453,19 +460,31 @@ impl MacMachine {
     }
 
     /// The newest release of the program there is, got when the one here is too old (a download: never while a start is held).
-    fn newest_program(&self) {
-        if !cfg!(test) && self.program().is_some_and(|program| orbiters_core::obelisk::too_old(&program)) {
-            super::obelisk_cli::update(&self.tools, &AtomicBool::new(false));
+    fn newest_program(&self, progress: &dyn Fn(Option<EngineSetup>)) -> Result<std::path::PathBuf, String> {
+        self.require_program(|| {
+            progress(Some(EngineSetup::Downloading { percent: 0 }));
+            if !cfg!(test) {
+                super::obelisk_cli::update(&self.tools, &AtomicBool::new(false), &|step| progress(Some(step)));
+            }
+            progress(None);
+        })
+    }
+
+    fn require_program(&self, update: impl FnOnce()) -> Result<std::path::PathBuf, String> {
+        if self.program().is_some_and(|program| orbiters_core::obelisk::too_old(&program)) {
+            update();
         }
+        self.program_to_start().map_err(|refused| refused.words())
     }
 
     /// The program to start VRChat with.
     fn program_to_start(&self) -> Result<std::path::PathBuf, super::obelisk_cli::Refused> {
         let refused = |words: &str| super::obelisk_cli::Refused::Failed(words.to_string());
-        self.program().ok_or_else(|| refused(tr("VRChat is not set up on this Mac yet.")))?;
-        self.program()
-            .filter(|program| !orbiters_core::obelisk::too_old(program))
-            .ok_or_else(|| refused(tr("What runs VRChat on this Mac is too old and its new version could not be downloaded. Check the connection and try again.")))
+        let program = self.program().ok_or_else(|| refused(tr("VRChat is not set up on this Mac yet.")))?;
+        if orbiters_core::obelisk::too_old(&program) {
+            return Err(refused(tr("What runs VRChat on this Mac is too old and its new version could not be downloaded. Check the connection and try again.")));
+        }
+        Ok(program)
     }
 
     /// The Steam account the program is signed in with now.
@@ -496,8 +515,7 @@ impl MacMachine {
             .home_launch_of(session)
             .filter(|_| super::picture::lost().as_deref() == Some(session))
             .ok_or_else(|| tr("VRChat draws again, or is no longer the one Home started: nothing was done.").to_string())?;
-        self.newest_program();
-        let program = self.program().ok_or_else(|| tr("VRChat is not set up on this Mac yet.").to_string())?;
+        let program = self.newest_program(&|_| {})?;
         let steam = orbiters_core::obelisk::session_record_of(&self.library, session).ok().flatten().and_then(|r| r.account);
         self.same_accounts(&launch, steam, &program, may)?;
         // Asked to quit as its own Quit does, that very session only, never forced.
@@ -528,7 +546,7 @@ impl MacMachine {
             // start made meanwhile (which the one start refuses).
             let args = self.same_accounts(&launch, steam, &program, may)?;
             // Said to the program too, which checks it against the session it starts with: no other account between the two.
-            match self.start_home(HomeLaunch { args, destination: launch.place(), ..launch.clone() }, steam) {
+            match self.start_home(HomeLaunch { args, destination: launch.place(), ..launch.clone() }, steam, None) {
                 Ok(()) => return Ok(()),
                 Err(super::obelisk_cli::Refused::Wait(wait) | super::obelisk_cli::Refused::Settling(wait)) if wait <= Duration::from_secs(100) => std::thread::sleep(wait + Duration::from_secs(1)),
                 Err(refused) => return Err(refused.words()),
@@ -556,7 +574,7 @@ impl MacMachine {
     /// 25 to 100 % of the display's drawing resolution, the panel's pixels at most): its launch id, or why not. The
     /// add-on's starts (`start_launch_reserved`) keep the engine's own size, which its coordinates are measured in.
     /// For the Steam account `steam` or not at all, when one is named.
-    fn start_launch(&self, args: &[String], steam: Option<u64>) -> Result<u64, super::obelisk_cli::Refused> {
+    fn start_launch(&self, args: &[String], steam: Option<u64>, ready: Option<EngineStatus>) -> Result<u64, super::obelisk_cli::Refused> {
         let program = self.program_to_start()?;
         let render = self.render.load(Ordering::Relaxed);
         #[cfg(target_os = "macos")]
@@ -564,29 +582,77 @@ impl MacMachine {
         #[cfg(not(target_os = "macos"))]
         let sizes: Option<((u32, u32), (u32, u32))> = None;
         let percent = sizes.map(|(backing, panel)| orbiters_core::obelisk::render_percent(render, backing.0, panel.0));
-        self.play.start_rendered(&program, &self.library, args, percent, steam, &self.host_options(&program))
+        let status = match ready.filter(|status| status.program == program) {
+            Some(status) => status,
+            None => self.prepare_engine(&program, &|_| {}, &AtomicBool::new(false)).map_err(super::obelisk_cli::Refused::Failed)?,
+        };
+        let options = if self.mouse_and_camera.load(Ordering::Relaxed) { status.options.as_slice() } else { &[] };
+        self.play.start_rendered(&program, &self.library, args, percent, steam, options)
     }
 
-    /// What a start of Home's asks the engine for: what Settings lets it and `program` says it takes. One that does not answer is
-    /// asked nothing, and again a minute later.
-    fn host_options(&self, program: &std::path::Path) -> Vec<&'static str> {
-        if !self.mouse_and_camera.load(Ordering::Relaxed) {
-            return Vec::new();
-        }
+    fn status(&self, program: &std::path::Path, fresh: bool) -> Result<EngineStatus, String> {
         let mut said = self.host_options.locked();
-        match said.as_ref().filter(|(of, _)| of == program) {
-            Some((_, Ok(options))) => return options.clone(),
-            Some((_, Err(at))) if at.elapsed() < Duration::from_secs(60) => return Vec::new(),
-            _ => {}
+        if let Some(status) = said.as_ref().filter(|status| !fresh && status.program == program && status.at.elapsed() < Duration::from_secs(60)) {
+            return Ok(status.clone());
         }
-        let options = super::obelisk_cli::host_options(program);
-        *said = Some((program.to_path_buf(), options.clone().map_err(|_| Instant::now())));
-        options.unwrap_or_default()
+        *said = None;
+        let (options, repair) = super::obelisk_cli::host_options(program)?;
+        let status = EngineStatus { program: program.to_path_buf(), at: Instant::now(), options, repair };
+        *said = Some(status.clone());
+        Ok(status)
+    }
+
+    fn prepare_engine(&self, program: &std::path::Path, repair: &dyn Fn(Option<Option<u8>>), stop: &AtomicBool) -> Result<EngineStatus, String> {
+        if self.repairing.load(Ordering::Acquire) {
+            return Err(tr("It is being repaired already.").into());
+        }
+        let status = self.status(program, true).unwrap_or_else(|_| EngineStatus {
+            program: program.to_path_buf(), at: Instant::now(), options: Vec::new(), repair: Default::default(),
+        });
+        let Some(problem) = status.repair.problem() else { return Ok(status) };
+        self.repair(program, Some(problem), repair, stop)
+    }
+
+    fn repair(&self, program: &std::path::Path, problem: Option<orbiters_core::obelisk::EngineProblem>, progress: &dyn Fn(Option<Option<u8>>), stop: &AtomicBool) -> Result<EngineStatus, String> {
+        if self.repairing.swap(true, Ordering::AcqRel) {
+            return Err(tr("It is being repaired already.").into());
+        }
+        if let Some(problem) = problem {
+            self.play.needs_repair(problem);
+            progress(Some(None));
+        }
+        let before = self.play.engine_problem();
+        let result = self.play.repair(program, stop, &|percent| progress(Some(percent)));
+        let after = self.status(program, true);
+        let done = match (result, after) {
+            (Err(failure), _) => Err(match failure.code.as_str() {
+                "busy" => tr("A game runs on what runs VRChat: quit it, then press Repair.").to_string(),
+                "voile_failed" => tr("What runs VRChat could not be downloaded again. Check the connection and the free space, and try again: nothing was changed.").to_string(),
+                _ => failure.words,
+            }),
+            (Ok(()), Err(words)) => {
+                if let Some(problem) = before {
+                    self.play.needs_repair(problem);
+                }
+                Err(words)
+            }
+            (Ok(()), Ok(status)) => match status.repair.problem() {
+                None => Ok(status),
+                Some(problem) => {
+                    let words = super::obelisk_cli::engine_words(&problem);
+                    self.play.needs_repair(problem);
+                    Err(words)
+                }
+            },
+        };
+        progress(None);
+        self.repairing.store(false, Ordering::Release);
+        done
     }
 
     /// The same, with a reservation's `token` (`Play::reserve`).
     pub fn start_launch_reserved(&self, args: &[String], token: Option<u64>) -> Result<u64, super::obelisk_cli::Refused> {
-        let program = self.program().ok_or_else(|| super::obelisk_cli::Refused::Failed(tr("VRChat is not set up on this Mac yet.").to_string()))?;
+        let program = self.program_to_start()?;
         self.play.start_reserved(&program, &self.library, args, token)
     }
 }
@@ -647,9 +713,9 @@ impl Machine for MacMachine {
         }])
     }
 
-    fn make_ready(&self) -> Result<(), String> {
-        self.newest_program();
-        Ok(())
+    fn make_ready(&self, progress: &dyn Fn(Option<EngineSetup>), repair: &dyn Fn(Option<Option<u8>>), stop: &AtomicBool) -> Result<Option<EngineStatus>, String> {
+        let program = self.newest_program(progress)?;
+        self.prepare_engine(&program, repair, stop).map(Some)
     }
 
     fn newest_profile(&self) -> Option<u32> {
@@ -661,12 +727,19 @@ impl Machine for MacMachine {
         running.iter().copied().find(|pid| !self.agents(*pid) && !(self.play.program() == Some(*pid) && self.newest_is_an_agents()))
     }
 
-    fn camera(&self, game: Option<u32>) -> bool {
-        match game {
-            // The game that runs was started with it, or was not, whatever a next start asks.
-            Some(game) => orbiters_core::obelisk::host_folder(&orbiters_core::obelisk::user_tmp(), game).join("shared").is_dir(),
-            None => self.program().is_some_and(|p| self.host_options(&p).contains(&orbiters_core::obelisk::SHARED_TEXTURES)),
+    fn camera(&self, game: Option<u32>) -> (bool, Option<orbiters_core::obelisk::HostFeatures>) {
+        let Some(game) = game else {
+            let available = self.mouse_and_camera.load(Ordering::Relaxed) && self.program().is_some_and(|program| {
+                self.status(&program, false).is_ok_and(|status| status.options.contains(&orbiters_core::obelisk::SHARED_TEXTURES))
+            });
+            return (available, None);
+        };
+        if let Some(launch) = self.play.newest().filter(|launch| launch.running && !launch.over && launch.launcher.or_else(|| self.play.program()) == Some(game)) {
+            if self.home_launch.locked().iter().any(|home| home.id == launch.id) {
+                return (launch.host_features.shared_textures, Some(launch.host_features));
+            }
         }
+        (orbiters_core::obelisk::host_folder(&orbiters_core::obelisk::user_tmp(), game).join("shared").is_dir(), None)
     }
 
     fn newest_launch(&self) -> Option<(u64, Option<u32>)> {
@@ -702,12 +775,12 @@ impl Machine for MacMachine {
     }
 
     fn start(&self, args: &[String]) -> Result<(), String> {
-        self.start_home(HomeLaunch { args: args.to_vec(), ..HomeLaunch::default() }, None).map_err(|refused| refused.words())
+        self.start_home(HomeLaunch { args: args.to_vec(), ..HomeLaunch::default() }, None, None).map_err(|refused| refused.words())
     }
 
-    fn start_for(&self, args: &[String], errand: &Errand) -> Result<(), String> {
+    fn start_for(&self, args: &[String], errand: &Errand, ready: Option<EngineStatus>) -> Result<(), String> {
         let launch = HomeLaunch { id: 0, args: args.to_vec(), account: errand.owner().map(str::to_owned), bound: errand.bound, destination: errand.destination.clone() };
-        self.start_home(launch, None).map_err(|refused| refused.words())
+        self.start_home(launch, None, ready).map_err(|refused| refused.words())
     }
 
     fn engine_problem(&self) -> Option<orbiters_core::obelisk::EngineProblem> {
@@ -715,19 +788,8 @@ impl Machine for MacMachine {
     }
 
     fn repair_engine(&self, progress: &dyn Fn(Option<u8>), stop: &AtomicBool) -> Result<(), String> {
-        if self.repairing.swap(true, Ordering::AcqRel) {
-            return Err(tr("It is being repaired already.").into());
-        }
-        self.newest_program();
-        let done = self.program_to_start().map_err(|refused| refused.words()).and_then(|program| {
-            self.play.repair(&program, stop, progress).map_err(|failure| match failure.code.as_str() {
-                "busy" => tr("A game runs on what runs VRChat: quit it, then press Repair.").to_string(),
-                "voile_failed" => tr("What runs VRChat could not be downloaded again. Check the connection and the free space, and try again: nothing was changed.").to_string(),
-                _ => failure.words,
-            })
-        });
-        self.repairing.store(false, Ordering::Release);
-        done
+        let program = self.newest_program(&|_| {})?;
+        self.repair(&program, None, &|step| if let Some(percent) = step { progress(percent) }, stop).map(|_| ())
     }
 
     fn starting(&self) -> bool {
@@ -1839,11 +1901,40 @@ impl Controller {
             let login = &s.vrchat_login;
             (s.vrchat.running, s.vrchat.runs.len(), s.launcher.game.clone(), login.user.as_ref().map(|u| u.id.clone()), (login.revision, login.allowed, login.waiting, login.restoring))
         });
+        // On macOS, watch Obelisk's sessions folder with FSEvents so a game started by hand wakes the launcher
+        // immediately instead of polling every GAME_EVERY (5 s) while idle.
+        #[cfg(target_os = "macos")]
+        let sessions_watched = {
+            let machine = self.launcher_machine_now();
+            if let Some(mac) = machine.as_mac() {
+                let weak = Arc::downgrade(self);
+                orbiters_core::folder_watch::watch_tree("obelisk-engine", vec![mac.library.join("Voile"), mac.tools.clone()], move || {
+                    if let Some(ctl) = weak.upgrade() {
+                        if let Some(mac) = ctl.launcher_machine_now().as_mac() {
+                            *mac.host_options.locked() = None;
+                        }
+                        ctl.launcher.locked().game_checked = None;
+                        ctl.rests.wake("launcher");
+                    }
+                });
+            }
+            let w = Arc::downgrade(self);
+            let dir = self.launcher_machine_now().as_mac().map(|m| orbiters_core::obelisk::sessions_dir(m.library()));
+            dir.is_some_and(|dir| {
+                orbiters_core::folder_watch::watch("obelisk-sessions", vec![dir], move || {
+                    if let Some(ctl) = w.upgrade() {
+                        ctl.rests.wake("launcher");
+                    }
+                })
+            })
+        };
+        #[cfg(not(target_os = "macos"))]
+        let sessions_watched = false;
         let _ = std::thread::Builder::new().name("launcher".into()).spawn(move || {
             loop {
                 let Some(ctl) = weak.upgrade().filter(|ctl| !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed)) else { break };
                 ctl.launcher_tick();
-                let most = ctl.launcher_rests();
+                let most = ctl.launcher_rests(sessions_watched);
                 drop(ctl);
                 rest.wait(Some(most));
             }
@@ -1854,7 +1945,7 @@ impl Controller {
     /// place to deliver, an accepted invite, a name or a picture to ask for); else until the list is read again, looked at now
     /// and then while signed in (the connection to VRChat may have come back), and at its own pace where the game is not seen in
     /// the process list (a Mac).
-    fn launcher_rests(&self) -> Duration {
+    fn launcher_rests(&self, sessions_watched: bool) -> Duration {
         const TURN: Duration = Duration::from_secs(2);
         const AT_REST: Duration = Duration::from_secs(30);
         let view = self.view();
@@ -1870,7 +1961,8 @@ impl Controller {
             Some(at) => at.saturating_duration_since(Instant::now()),
             None => super::rest::until(rt.loaded_at, if signed_in { FULL_EVERY } else { LOCAL_EVERY }),
         };
-        read.min(if by_hand { GAME_EVERY } else if signed_in { AT_REST } else { LOCAL_EVERY }).max(TURN)
+        let poll_game = by_hand && !sessions_watched;
+        read.min(if poll_game { GAME_EVERY } else if signed_in { AT_REST } else { LOCAL_EVERY }).max(TURN)
     }
 
     /// One look: is the source still the one read, is a read due, is the game running; then what the page says of how the
@@ -2148,7 +2240,7 @@ impl Controller {
         let picture_lost = if here { machine.picture_lost() } else { None };
         let desktop_game = if here { machine.desktop_game(&running.iter().map(|(pid, _)| *pid).collect::<Vec<_>>()) } else { None };
         machine.set_mouse_and_camera(view.settings.orbit.mac_mouse_and_camera);
-        let camera = here && machine.camera(desktop_game);
+        let (camera, home_features) = if here { machine.camera(desktop_game) } else { (false, None) };
         orbiters_core::here::engine_gives_camera(camera);
         let repairing = self.launcher.locked().repairing;
         let engine_trouble = if here { machine.engine_problem() } else { None }.map(|p| orbiters_core::launcher::EngineTrouble { paths: p.paths, action: p.action, repairing: repairing.is_some(), percent: repairing.flatten() });
@@ -2238,6 +2330,7 @@ impl Controller {
             m.picture_lost = picture_lost;
             m.desktop_game = desktop_game;
             m.camera = camera;
+            m.home_features = home_features;
             m.engine_trouble = engine_trouble;
             m.unresolved = unresolved;
             m.start_trouble = trouble;
@@ -3602,9 +3695,19 @@ impl Controller {
         }
         let machine = self.launcher_machine_now();
         // What a start needs first (a program to download), before anything is held.
-        if machine.direct() && machine.installed() && machine.running().is_empty() {
-            let _ = machine.make_ready();
-        }
+        let ready = if machine.direct() && machine.installed() && machine.running().is_empty() {
+            let repair = |step: Option<Option<u8>>| {
+                self.launcher.locked().repairing = step;
+                let trouble = machine.engine_problem().map(|problem| orbiters_core::launcher::EngineTrouble {
+                    paths: problem.paths, action: problem.action, repairing: step.is_some(), percent: step.flatten(),
+                });
+                self.publish_machine(|parts| parts.engine_trouble = trouble);
+            };
+            match machine.make_ready(&|step| { self.publish_machine(|parts| parts.engine_setup = step); }, &repair, &self.quitting) {
+                Ok(ready) => ready,
+                Err(words) => return Notice::Error(words),
+            }
+        } else { None };
         // One start at a time: held from the look at the running VRChats to the start, so that two presses (or a press
         // and an invite's Accept, on their own threads) never start two; and none while one is starting.
         let mut started = self.launcher_started.locked();
@@ -3673,7 +3776,7 @@ impl Controller {
             return self.launcher_handed(&errand, went);
         }
         if machine.by_hand() {
-            return self.launcher_play_by_hand(machine.as_ref(), errand, &mut started);
+            return self.launcher_play_by_hand(machine.as_ref(), errand, &mut started, ready);
         }
         if started.is_some_and(|t| t.elapsed() < STARTING_FOR) {
             return Notice::Error(tr("Starting VRChat…").into());
@@ -4130,7 +4233,7 @@ impl Controller {
     /// A Mac: VRChat started on `profile` by the engine itself; or, where it cannot be, Obelisk opened for the person to
     /// press Play in (no profile then), the destination waiting for the game.
     /// `started` is the start's lock, held by [`Self::launcher_play`].
-    fn launcher_play_by_hand(self: &Shared, machine: &dyn Machine, errand: Errand, started: &mut Option<Instant>) -> Notice {
+    fn launcher_play_by_hand(self: &Shared, machine: &dyn Machine, errand: Errand, started: &mut Option<Instant>, ready: Option<EngineStatus>) -> Notice {
         let direct = machine.direct();
         let profile = errand.profile.unwrap_or(0);
         let destination = errand.destination.clone();
@@ -4203,7 +4306,7 @@ impl Controller {
             return nobodys();
         }
         // A destination is of the account it was asked on: a start of it again is too.
-        match machine.start_for(&args, &errand) {
+        match machine.start_for(&args, &errand, ready) {
             Ok(()) => {
                 // Bound to the account it was asked on.
                 *started = Some(Instant::now());

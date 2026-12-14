@@ -45,6 +45,9 @@ impl OrbitNeeds {
 /// What the panels around VRChat's menus can do now: for Settings to tell the person.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrbitStatus {
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    pub recording_windows: Option<RecordingWindows>,
     /// What is in the way, in words, none when they can show (desktop: exclusive full screen; VR: no trigger block; a Mac: what macOS does not allow).
     pub note: Option<String>,
     /// On a Mac: what macOS must allow first, which Settings offers to ask for.
@@ -67,6 +70,14 @@ pub struct OrbitStatus {
     pub camera_marks: bool,
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecordingWindows {
+    pub game: u32,
+    pub owner: u32,
+    pub panels: Vec<u32>,
+}
+
 /// How the parts around VRChat's menus are pointed at on a Mac, which its engine decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,7 +92,7 @@ impl OrbitPointing {
     pub fn words(self) -> &'static str {
         match self {
             Self::Free => orbiters_i18n::mark("Point and click, with no key: VRChat's Quick Menu leaves you the mouse. Around its wheel, push past the edge to a tool, then scroll one notch or rest on it."),
-            Self::LeftOption => orbiters_i18n::mark("Hold Left Option to point: the engine this VRChat started with keeps the mouse for it. With Obelisk's engine 0.1.15 or later and Use VRChat's mouse and camera on, no key is needed."),
+            Self::LeftOption => orbiters_i18n::mark("Hold Left Option to point: the engine this VRChat started with keeps the mouse for it. With Obelisk's engine 0.1.16 or later and Use VRChat's mouse and camera on, no key is needed."),
         }
     }
 }
@@ -359,6 +370,10 @@ pub struct OscStatus {
     /// off while VRChat runs, the avatar's buttons (Talk, a hand on N4N0) do not reach Orbiters.
     #[serde(default)]
     pub receiving: bool,
+    /// VRChat sent something within the last few seconds (`controller::OSC_HEARD_LATELY`): what a Drop's "in the world" leans on, where a minute
+    /// says nothing of OSC turned off in VRChat a moment ago (CT5).
+    #[serde(default)]
+    pub heard_lately: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1052,15 +1067,23 @@ pub struct VideoRecStatus {
     /// True when Orbiters switched VRChat's camera to Stream mode for this recording (and will restore it on stop).
     #[serde(default)]
     pub switched_stream: bool,
-    /// True when per-process WASAPI loopback was unsupported on this Windows version and system output loopback is used.
+    /// Per-process loopback is unsupported on this Windows version: the video has no game sound (never the whole system's).
     #[serde(default)]
-    pub audio_system_fallback: bool,
+    pub no_game_sound: bool,
+    /// VRChat is not to be seen now (its window minimized; in the headset, the dashboard or another application): the video is
+    /// black meanwhile, and says so where it is shown (REC-03).
+    #[serde(default)]
+    pub picture_hidden: bool,
     /// A first-person video (what the player sees, "Record 1st person video"), not one of VRChat's camera (batch 1214).
     #[serde(default)]
     pub first_person: bool,
     /// That first-person video keeps N4N0's menus in its picture.
     #[serde(default)]
     pub with_menus: bool,
+    /// A video of VRChat's camera started in the headset while the camera's tiles are off: the capsule at the top of the view
+    /// shows it (and its Stop), as for a first-person video (REC-07).
+    #[serde(default)]
+    pub capsule: bool,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.
@@ -1195,6 +1218,20 @@ orbiters_core::parts!(Snapshot {
 });
 
 impl Snapshot {
+    pub fn camera_column(&self) -> bool {
+        self.settings.orbit.camera_tiles && (self.launcher.camera || self.settings.orbit.mac_mouse_and_camera && self.launcher.home_features.is_some())
+    }
+
+    pub fn video_recording(&self) -> bool {
+        orbiters_video::can_record() && (orbiters_core::here::HERE.video_recording || self.launcher.desktop_game.is_some() && self.launcher.camera)
+    }
+
+    /// Whether this computer can ever record a video: its settings (the videos folder, the frame rate) are set before a game runs.
+    /// On a Mac a recording itself still waits for Home's game (`video_recording`).
+    pub fn video_settings(&self) -> bool {
+        orbiters_video::can_record() && (orbiters_core::here::HERE.video_recording || cfg!(target_os = "macos"))
+    }
+
     /// Live worker activity only; imports and the test pattern are excluded by their source flags.
     pub fn live_recording_running(&self) -> bool {
         matches!(self.capture.state, CaptureState::Starting | CaptureState::Recording | CaptureState::Paused)

@@ -10,7 +10,7 @@
 //!    distorted headset eye, and framing guides are never burnt into the output.
 //! The recorder reads the existing camera stream without changing VRChat settings.
 //!
-//! On macOS and Linux, compiles cleanly as a stub (`is_supported() == false`).
+//! File playback and editing are independent of recording support.
 
 pub mod edit;
 pub mod fmp4;
@@ -19,6 +19,17 @@ pub mod player;
 /// The hand player's engine: network streams through Media Foundation's media engine.
 pub mod stream;
 
+#[cfg(any(windows, target_os = "macos"))]
+mod encoding;
+#[cfg(any(windows, target_os = "macos", test))]
+mod pacing;
+#[cfg(target_os = "macos")]
+#[path = "mac/capture.rs"]
+pub mod capture;
+#[cfg(target_os = "macos")]
+#[path = "mac/encoder.rs"]
+pub mod encoder;
+
 #[cfg(windows)]
 pub mod capture;
 #[cfg(windows)]
@@ -26,6 +37,9 @@ mod cover;
 #[cfg(windows)]
 pub mod encoder;
 #[cfg(windows)]
+pub mod probe;
+#[cfg(target_os = "macos")]
+#[path = "mac/mod.rs"]
 pub mod probe;
 
 use orbiters_core::video::VideoSettings;
@@ -40,8 +54,25 @@ pub const MIN_START_FREE_BYTES: u64 = 256 << 20;
 /// Minimum free disk space during recording before stopping and finalizing cleanly (128 MiB).
 pub const MIN_LIVE_FREE_BYTES: u64 = 128 << 20;
 
-/// Whether quick video recording is supported on this platform.
+/// Whether the complete video feature set is supported on this platform.
 pub const fn is_supported() -> bool {
+    cfg!(windows)
+}
+
+pub fn can_record() -> bool {
+    #[cfg(target_os = "macos")]
+    return encoder::available();
+    #[cfg(not(target_os = "macos"))]
+    cfg!(windows)
+}
+
+pub const fn can_play() -> bool {
+    cfg!(any(windows, target_os = "macos"))
+}
+
+/// Whether a trim with no crop can keep the original frames (a lossless keyframe stream copy, `VideoEditOptions::prefer_stream_copy`).
+/// Without it every saved copy is encoded again (a Mac: `stream_copied` is always false there).
+pub const fn can_stream_copy() -> bool {
     cfg!(windows)
 }
 
@@ -60,11 +91,10 @@ pub enum VideoTarget {
     #[default]
     SpoutCamera,
     /// VRChat's own desktop window via Windows Graphics Capture (single window client area only).
-    /// `hwnd` is `None` in production (looks up the visible `UnityWndClass` window owned by `vrchat_pid`),
-    /// or `Some(raw_hwnd)` in tests (still verified to belong to `vrchat_pid`).
+    /// Windows looks up `UnityWndClass` for `None`. On Mac pass `Some(CGWindowID as isize)` and its owner in `vrchat_pid`.
     DesktopWindow { hwnd: Option<isize> },
     /// What the player sees on a screen, N4N0's panels included: the part of VRChat's monitor that VRChat's window's client
-    /// area covers (Windows Graphics Capture of that monitor, cropped), with whatever lies over the game. `hwnd` as above.
+    /// area covers (Windows only). Mac captures that window and only the panels supplied to `capture::record_with_options`. `hwnd` as above.
     DesktopScreen { hwnd: Option<isize> },
     /// What the player sees in a headset, overlays included: SteamVR's picture of the left eye (`GetMirrorTextureD3D11`),
     /// its middle at the 16:9 VRChat's own window shows.
@@ -77,7 +107,10 @@ pub struct RecordProgress<'a> {
     pub path: &'a Path,
     pub source: &'a str,
     pub seconds: u64,
-    pub audio_system_fallback: bool,
+    pub no_game_sound: bool,
+    /// The game is not to be seen now (its window minimized; in the headset, the dashboard, another application or a loading
+    /// screen): the video is black meanwhile.
+    pub picture_hidden: bool,
 }
 
 /// Why a recording ended.
@@ -114,8 +147,10 @@ pub struct RecordResult {
     pub hardware_encoder: bool,
     pub audio_tracks: u32,
     pub audio_incomplete: bool,
-    pub audio_system_fallback: bool,
+    pub no_game_sound: bool,
     pub stopped_reason: StopReason,
+    /// Some of its fragments have no start time: jumping to a point there may land off (REC-12).
+    pub seek_degraded: bool,
 }
 
 /// Computes the centered letterboxed/pillarboxed destination rectangle inside `(out_w, out_h)` that
@@ -228,7 +263,7 @@ pub fn check_disk_space(dir: &Path) -> anyhow::Result<u64> {
 }
 
 /// File stem shared by the working file and its published MP4.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn video_base(world_name: &str) -> String {
     let stamp = orbiters_core::now_local_for_names();
     if world_name.trim().is_empty() {
@@ -238,17 +273,35 @@ fn video_base(world_name: &str) -> String {
     }
 }
 
+/// The working file of a recording, until it is published under its own name: a recording left so (the app or the computer
+/// stopped mid-way) is found again by [`recover_interrupted_recordings`].
+const RECORDING_PREFIX: &str = ".orbiters-recording-";
+/// The working file of an edited copy being saved: never a recording, never recovered (its source is kept).
+const EDIT_PREFIX: &str = ".orbiters-edit-";
+
 /// Only completed videos appear in the gallery.
 pub fn is_finished_video(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) &&
-        !path.file_name().unwrap_or_default().to_string_lossy().starts_with(".orbiters-recording-")
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) && !name.starts_with(RECORDING_PREFIX) && !name.starts_with(EDIT_PREFIX)
+}
+
+/// A new recording's working file in `dir`, created so no other takes its name.
+#[cfg(any(windows, test))]
+fn reserve_video(dir: &Path, base: &str) -> std::io::Result<PathBuf> {
+    reserve_working(dir, base, RECORDING_PREFIX)
+}
+
+/// An edited copy's working file in `dir` (REC-06: told apart from a recording's, which may be recovered).
+#[cfg(any(windows, test))]
+fn reserve_export(dir: &Path, base: &str) -> std::io::Result<PathBuf> {
+    reserve_working(dir, base, EDIT_PREFIX)
 }
 
 #[cfg(any(windows, test))]
-fn reserve_video(dir: &Path, base: &str) -> std::io::Result<PathBuf> {
+fn reserve_working(dir: &Path, base: &str, prefix: &str) -> std::io::Result<PathBuf> {
     for number in 1u64.. {
         let name = if number == 1 { format!("{base}.mp4") } else { format!("{base} ({number}).mp4") };
-        let path = dir.join(format!(".orbiters-recording-{name}"));
+        let path = dir.join(format!("{prefix}{name}"));
         match std::fs::File::create_new(&path) {
             Ok(_) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -281,6 +334,64 @@ fn publish_video(partial: &Path, base: &str) -> std::io::Result<PathBuf> {
     unreachable!()
 }
 
+/// A recording's working file left behind by an interruption (the app or the computer stopped while it recorded, or its
+/// saving failed) is a video that may still play. Interrupted ones are published under their own name, with a number when
+/// that is taken, so they show in Photos & captures again (REC-06). Left as they are: one still being written (any process
+/// holding it open, or written in the last 30 s), and one that does not play (never deleted). Returns the published paths.
+#[cfg(windows)]
+pub fn recover_interrupted_recordings(dir: &Path) -> Vec<PathBuf> {
+    recover_interrupted_recordings_older_than(dir, std::time::Duration::from_secs(30))
+}
+
+#[cfg(not(windows))]
+pub fn recover_interrupted_recordings(_dir: &Path) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Working files found not to play, by path, length and time written: not read again until they change.
+#[cfg(windows)]
+static NOT_PLAYABLE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(PathBuf, u64, std::time::SystemTime)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(windows)]
+fn recover_interrupted_recordings_older_than(dir: &Path, quiet_for: std::time::Duration) -> Vec<PathBuf> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in read.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix(RECORDING_PREFIX) else { continue };
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) || !path.is_file() {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(modified) = meta.modified() else { continue };
+        if !modified.elapsed().is_ok_and(|age| age >= quiet_for) {
+            continue;
+        }
+        // A file found not to play is looked at again only once it changes: every scan of the folder (the gallery's, the
+        // overlay's) would otherwise read it again.
+        let version = (path.clone(), meta.len(), modified);
+        if NOT_PLAYABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&version) {
+            continue;
+        }
+        // Held open by anyone (the recorder writing it): not ours to move.
+        if std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path).is_err() {
+            continue;
+        }
+        if meta.len() == 0 || !probe_mp4(&path).is_ok_and(|info| info.video_frames > 0) {
+            NOT_PLAYABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(version);
+            continue;
+        }
+        let base = rest.strip_suffix(".mp4").or_else(|| rest.strip_suffix(".MP4")).unwrap_or(rest);
+        if let Ok(published) = publish_video(&path, base) {
+            out.push(published);
+        }
+    }
+    out
+}
+
 /// A recording may run only while its originating overlay shows the recording control.
 /// The deadline is on the same monotonic clock in the service and its overlay process.
 #[derive(Default)]
@@ -301,9 +412,9 @@ impl RecordingControl {
 
 /// Runs on the controller's joinable worker. Progress follows submitted video frames.
 pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(RecordProgress<'_>), warn_system_audio: impl FnOnce() + Send + 'static) -> anyhow::Result<RecordResult> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     return capture::run_recording(config, control, progress, warn_system_audio);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (config, control, progress, warn_system_audio);
         anyhow::bail!("{}", tr("Quick video recording is only available on Windows for now."))
@@ -312,11 +423,11 @@ pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: im
 
 /// Probes an `.mp4` file (dimensions, duration, frame count, audio presence).
 pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         probe::probe_mp4(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
         anyhow::bail!("{}", tr("Video probing is only available on Windows for now."))
@@ -325,11 +436,11 @@ pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
 
 /// Extracts the first frame of an `.mp4` file as RGBA pixels scaled to at most `max_width` wide.
 pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         probe::extract_thumbnail(path, max_width)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (path, max_width);
         anyhow::bail!("{}", tr("Video thumbnails are only available on Windows for now."))
@@ -594,6 +705,54 @@ mod tests {
         assert!(info.video_frames >= 30, "expected playable frames from flushed fragments, got {}", info.video_frames);
         assert!(info.duration_s >= 1.0, "expected >= 1.0 s playable duration, got {:.2}s", info.duration_s);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// REC-06: a recording interrupted after its fragments were written stayed under its working name, which Photos & captures
+    /// never lists. It is published under its own name now; one still held open (being recorded), one that does not play, and
+    /// an edited copy's working file are left as they are.
+    #[cfg(windows)]
+    #[test]
+    fn an_interrupted_recording_is_found_again_and_published() {
+        let _guard = MF_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        use crate::encoder::{EncoderConfig, MfEncoder};
+        use orbiters_core::video::CropRect;
+        let dir = std::env::temp_dir().join(format!("orbiters-video-recover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let working = reserve_video(&dir, "VRChat 2026-12-14 10-00-00").unwrap();
+        let (w, h, fps) = (320u32, 180u32, 30u32);
+        let mut enc = MfEncoder::open(
+            EncoderConfig { path: working.clone(), out_width: w, out_height: h, fps, bitrate_bps: 1_000_000, with_audio: false, fragmented: true },
+            None,
+        )
+        .unwrap();
+        let frame_dur = 10_000_000 / fps as i64;
+        for f in 0..90u64 {
+            let bgra = make_synthetic_bgra(w, h, f as u32);
+            enc.write_rgba_frame(&bgra, w, h, (w * 4) as usize, true, CropRect { x: 0, y: 0, width: w, height: h }, f as i64 * frame_dur, frame_dur).unwrap();
+        }
+        enc.abort_without_finalize();
+        assert!(!is_finished_video(&working), "the working file is not listed");
+        let junk = reserve_video(&dir, "VRChat 2026-12-14 11-00-00").unwrap();
+        std::fs::write(&junk, b"not a video").unwrap();
+        let held = reserve_video(&dir, "VRChat 2026-12-14 12-00-00").unwrap();
+        std::fs::copy(&working, &held).unwrap();
+        let export = reserve_export(&dir, "Clip edited").unwrap();
+        std::fs::copy(&working, &export).unwrap();
+        assert!(!is_finished_video(&export));
+
+        let open = std::fs::OpenOptions::new().read(true).write(true).open(&held).unwrap();
+        assert!(recover_interrupted_recordings(&dir).is_empty(), "nothing written in the last 30 s is moved");
+        let recovered = recover_interrupted_recordings_older_than(&dir, std::time::Duration::ZERO);
+        drop(open);
+        let published = dir.join("VRChat 2026-12-14 10-00-00.mp4");
+        assert_eq!(recovered, vec![published.clone()]);
+        assert!(is_finished_video(&published) && !working.exists());
+        assert!(probe_mp4(&published).unwrap().video_frames >= 30, "it plays");
+        assert!(junk.exists(), "one that does not play is kept as it is");
+        assert!(held.exists(), "one held open by its recorder is not moved");
+        assert!(export.exists(), "an edited copy's working file is not a recording");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

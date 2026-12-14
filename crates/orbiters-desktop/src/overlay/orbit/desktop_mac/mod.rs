@@ -35,7 +35,7 @@ use super::super::elastic::{Dropped, Intake, Raw, Took};
 use super::{Panels, Scrolled};
 use crate::backend::Ctl;
 use crate::ipc::{Client, Endpoint, Role};
-use crate::state::{OrbitNeeds, OrbitPointing, OrbitStatus, Snapshot};
+use crate::state::{OrbitNeeds, OrbitPointing, OrbitStatus, Snapshot, VideoRecState, VideoRecStatus};
 use anyhow::Context as _;
 use capture::{Answer, Ask, CameraAsk, Looker, Measured, Search, Trouble};
 use channel::{Channel, Pointer};
@@ -59,6 +59,10 @@ use std::time::{Duration, Instant};
 
 /// A turn with nothing showing: the keys are asked for, with the game in front, and nothing else happens. Also one with parts that rest.
 const REST: Duration = Duration::from_millis(33);
+/// With no game in front and no panels showing: keys are not polled and workspace notifications wake `Desk::wait` immediately.
+const REST_AWAY: Duration = Duration::from_millis(500);
+/// ScreenCaptureKit look cadence when the game is obscured behind another app (`!front`).
+const OBSCURED_LOOK_EVERY: Duration = Duration::from_millis(500);
 /// With the mouse on the parts, a part moving, or a menu looked for.
 const TURN: Duration = Duration::from_millis(8);
 /// The game's window is asked of macOS this often at rest (a key pressed asks at once), and with parts up or a menu looked for: each time is a message to the window server.
@@ -123,6 +127,26 @@ static OPENED: AtomicBool = AtomicBool::new(false);
 /// Another app came in front since this was last asked.
 static FRONT_CHANGED: AtomicBool = AtomicBool::new(true);
 
+/// Posts a harmless `ApplicationDefined` event so `Desk::wait` returns immediately on an app switch or reopen.
+fn wake_app(mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: standard AppKit dummy event to interrupt `nextEventMatchingMask:untilDate:`; consumed and ignored in `Desk::heard`.
+    let event = objc2_app_kit::NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+        NSEventType::ApplicationDefined,
+        objc2_foundation::NSPoint::new(0.0, 0.0),
+        NSEventModifierFlags::empty(),
+        0.0,
+        0,
+        None,
+        0,
+        0,
+        0,
+    );
+    if let Some(event) = event {
+        app.postEvent_atStart(&event, true);
+    }
+}
+
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -133,6 +157,7 @@ define_class!(
         #[unsafe(method(frontChanged:))]
         fn front_changed(&self, _: &NSNotification) {
             FRONT_CHANGED.store(true, Ordering::Release);
+            wake_app(self.mtm());
         }
     }
 
@@ -142,6 +167,7 @@ define_class!(
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn should_handle_reopen(&self, _: &NSApplication, _: bool) -> bool {
             OPENED.store(true, Ordering::Release);
+            wake_app(self.mtm());
             false
         }
     }
@@ -206,6 +232,7 @@ fn hung(held: u64, now: u64) -> bool {
 /// The windows of the parts, by zone, each kept while hidden as long as its size is the part's.
 #[derive(Default)]
 struct Windows {
+    badge: panel::VideoBadge,
     list: HashMap<Zone, PanelWindow>,
     scale: f64,
     /// Those showing, as they lie, bottom first.
@@ -222,6 +249,11 @@ struct Windows {
 }
 
 impl Windows {
+    fn badge_due(status: &VideoRecStatus, last: Option<(u64, Instant)>, now: Instant) -> bool {
+        status.desktop_badge && matches!(status.state, VideoRecState::Starting | VideoRecState::Recording)
+            && last.is_none_or(|(session, at)| session != status.session || now.duration_since(at) >= Duration::from_millis(350))
+    }
+
     fn hide_all(&mut self) {
         for w in self.list.values_mut() {
             w.hide();
@@ -230,8 +262,27 @@ impl Windows {
         self.layer = None;
     }
 
+    fn prune(&mut self, panels: &Panels) {
+        self.list.retain(|zone, _| panels.keeps_window(*zone));
+        self.order.retain(|zone| self.list.contains_key(zone));
+    }
+
     fn shown(&self) -> Vec<&PanelWindow> {
         self.order.iter().filter_map(|z| self.list.get(z)).filter(|w| w.shown()).collect()
+    }
+
+    fn badge(&mut self, mtm: MainThreadMarker, panels: &mut Panels, snap: &Snapshot, game: &Game, layer: Layer, due: bool) {
+        let above = self.order.last().and_then(|zone| self.list.get(zone)).map(PanelWindow::number);
+        self.badge.show(mtm, game, &snap.video_rec, layer, above);
+        if due {
+            let visible = self.badge.visible();
+            if !visible && panels.video_last_shown.is_some_and(|(session, _)| session == snap.video_rec.session) {
+                super::super::vr_log::line(&format!("desk: badge=lost session={} window={} layer={layer:?}", snap.video_rec.session, game.window.id));
+            }
+            panels.video_badge_visibility(snap, visible);
+        } else if !matches!(snap.video_rec.state, VideoRecState::Starting | VideoRecState::Recording) {
+            panels.video_badge_visibility(snap, false);
+        }
     }
 
     /// New pictures, then every part where its spring has it, in their order, where `layer` says.
@@ -254,14 +305,21 @@ impl Windows {
         });
         let showing: Vec<(Zone, [i32; 2], u8)> = panels.all().filter(|p| p.painted && p.shown).map(|p| desk_shared::spot(p, pos2(0.0, 0.0))).filter(|(z, _, _)| self.list.contains_key(z)).collect();
         // Never the whole of the game's window: macOS would stop showing it.
-        let rects: Vec<egui::Rect> = showing
+        let mut rects: Vec<egui::Rect> = showing
             .iter()
             .map(|(zone, spot, _)| {
                 let px = self.list[zone].px();
                 egui::Rect::from_min_size(pos2(spot[0] as f32, spot[1] as f32), vec2(px[0] as f32, px[1] as f32))
             })
             .collect();
-        let may = panel::uncovering(&rects, game.client());
+        let badge = panel::VideoBadge::rect(game, &snap.video_rec);
+        if let Some(rect) = badge {
+            rects.insert(0, rect);
+        }
+        let mut may = panel::uncovering(&rects, game.client());
+        if badge.is_some() {
+            may.remove(0);
+        }
         self.left_out = showing.iter().zip(&may).find(|(_, may)| !**may).map(|((zone, _, _), _)| *zone);
         let showing: Vec<(Zone, [i32; 2], u8)> = showing.into_iter().zip(may).filter(|(_, may)| *may).map(|(s, _)| s).collect();
         let mut came = false;
@@ -552,6 +610,14 @@ impl Desk {
         for _ in 0..256 {
             // SAFETY: AppKit's own run loop mode.
             let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&past), unsafe { NSDefaultRunLoopMode }, true) else { break };
+            if matches!(event.r#type(), NSEventType::LeftMouseDown | NSEventType::LeftMouseUp) && self.windows.badge.owns(event.windowNumber()) {
+                if event.r#type() == NSEventType::LeftMouseDown && self.windows.badge.stop_at(event.locationInWindow()) {
+                    if let Some(session) = self.windows.badge.session() {
+                        self.backend.stop_video(session);
+                    }
+                }
+                continue;
+            }
             match event.r#type() {
                 NSEventType::LeftMouseDown => out.push(Heard::Button(true)),
                 NSEventType::LeftMouseUp => out.push(Heard::Button(false)),
@@ -575,8 +641,8 @@ impl Desk {
                     let modifiers = u32::from(has(NSEventModifierFlags::Shift)) << 1 | u32::from(has(NSEventModifierFlags::CapsLock)) << 2 | u32::from(has(NSEventModifierFlags::Option)) << 3;
                     out.push(Heard::Key { code: event.keyCode(), down: kind == NSEventType::KeyDown, command: has(NSEventModifierFlags::Command), control: has(NSEventModifierFlags::Control), modifiers });
                 }
-                // (the other buttons do nothing here, and nothing else is told of them)
-                NSEventType::LeftMouseDragged | NSEventType::RightMouseDown | NSEventType::RightMouseUp | NSEventType::OtherMouseDown | NSEventType::OtherMouseUp => {}
+                // (the other buttons do nothing here, and nothing else is told of them; ApplicationDefined is our own wake event)
+                NSEventType::LeftMouseDragged | NSEventType::RightMouseDown | NSEventType::RightMouseUp | NSEventType::OtherMouseDown | NSEventType::OtherMouseUp | NSEventType::ApplicationDefined => {}
                 _ => app.sendEvent(&event),
             }
         }
@@ -633,7 +699,12 @@ impl Desk {
         let failed = self.trouble.is_some_and(|t| now.duration_since(t) < TROUBLE_SAID);
         let note = needs.map(OrbitNeeds::words).or(failed.then_some(PICTURE_FAILED));
         let pointing = self.last.map(|_| if self.channel.state().is_some() { OrbitPointing::Free } else { OrbitPointing::LeftOption });
-        let status = OrbitStatus { note: note.map(str::to_string), needs, pointing, camera_panel_seen_ns: self.camera_seen_ns, ..OrbitStatus::default() };
+        let recording_windows = self.last.map(|game| crate::state::RecordingWindows {
+            game: game.window.id,
+            owner: std::process::id(),
+            panels: self.windows.shown().iter().filter_map(|window| u32::try_from(window.number()).ok()).collect(),
+        });
+        let status = OrbitStatus { recording_windows, note: note.map(str::to_string), needs, pointing, camera_panel_seen_ns: self.camera_seen_ns, ..OrbitStatus::default() };
         if self.said.as_ref() != Some(&status) {
             self.backend.orbit_status(status.clone());
             self.said = Some(status);
@@ -662,8 +733,6 @@ impl Desk {
         self.fit_seen = None;
     }
 
-    /// A look's answer to what watches. A wheel beside its place opens on two frames that have it at the same one, and stays where the first had it: as it is looked at each
-    /// time anew, the ring would shake by a step of the search.
     fn watched(&mut self, answer: &Answer, saw: &Measured) {
         let was = self.watcher.seen();
         let beside = saw.fit.filter(|_| saw.menu == Some(Around::Wheel));
@@ -677,13 +746,8 @@ impl Desk {
         }
         // (the rim alone, in place, starts it as on Windows)
         let seen = self.watcher.frame_coming(saw.menu, saw.coming, answer.at);
-        if seen == Seen::Open(Around::Wheel) {
-            if was != seen {
-                self.wheel_at = self.fit_seen;
-            } else if again && self.wheel_at.is_none() {
-                // Opened on its rim, and it is beside its place.
-                self.wheel_at = self.fit_seen;
-            }
+        if seen == Seen::Open(Around::Wheel) && (was != seen || again) {
+            self.wheel_at = self.fit_seen;
         }
     }
 
@@ -706,8 +770,16 @@ impl Desk {
         // How the sheets are drawn (Optimized, Best look), each turn: with the game behind another window too, where nothing else follows the settings
         // and the parts of closed menus are let go of on the keep time of the look chosen now (R5).
         super::ground::follow_settings(&snap.settings);
+        // Let expired resting panels (e.g. closed sheets) and their AppKit windows go on every turn,
+        // whether the game is in front or hidden (matches desktop.rs).
+        self.panels.let_go(now);
+        self.windows.prune(&self.panels);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         self.backend.shown(self.settling.turn(snap.n4n0.account_epoch, now), orbiters_n4n0::Surface::Overlay);
+        let badge_due = Windows::badge_due(&snap.video_rec, self.panels.video_last_shown, now);
+        if badge_due {
+            self.front_asked = None;
+        }
         let in_front = self.front(now);
         let front = self.finder.server().is_some_and(|s| in_front == Some(s));
         let holding = self.hold.held();
@@ -721,13 +793,13 @@ impl Desk {
         self.was_front = front;
         let resting = !self.watcher.wants_frames() && self.panels.is_empty() && self.camera.shown().is_none();
         let due = self.asked_window.is_none_or(|t| now.duration_since(t) >= if resting { WINDOW_EVERY } else { WINDOW_EVERY_UP });
-        if due || back || keys.menu.is_some() || keys.unknown {
+        if due || badge_due || back || keys.menu.is_some() || keys.unknown {
             self.asked_window = Some(now);
             self.last = self.finder.find(snap.launcher.desktop_game, self.channel.state().map(|s| (s.window, s.frame)));
         }
         let found = self.last;
         // The engine's word of the mouse, of this very game's.
-        let path = snap.launcher.desktop_game.map(|game| {
+        let path = snap.launcher.desktop_game.filter(|_| snap.launcher.home_features.is_none_or(|features| features.free_pointer)).map(|game| {
             let host = self.host.clone().unwrap_or_else(|| orbiters_core::obelisk::host_folder(&orbiters_core::obelisk::user_tmp(), game));
             orbiters_core::obelisk::pointer_channel(&host)
         });
@@ -759,11 +831,11 @@ impl Desk {
                 Trouble::Failed(_) => self.trouble = Some(now),
             }
         }
-        self.say(now);
         let presence = Presence::of(found.is_some(), found.is_some(), false, front);
         let Some(game) = found.filter(|_| presence.show) else {
-            // The parts of menus that closed are kept for a while; nothing else comes by to let them go.
-            self.panels.let_go(now);
+            self.windows.badge.hide();
+            self.panels.video_badge_visibility(&snap, false);
+            self.say(now);
             self.looker.ask(None);
             let _ = self.looker.answers();
             self.camera.reset();
@@ -781,12 +853,13 @@ impl Desk {
             self.mouse = false;
             self.gesture_over();
             self.panels.serve_menu(&snap);
-            return self.end(now, REST);
+            let wait = if !front && self.panels.is_empty() && !holding { REST_AWAY } else { REST };
+            return self.end(now, wait);
         };
         self.drop_why = Dropped::NoMenu;
         // VRChat's camera panel: its window of another size, its panel goes with it now, not two looks later.
         let size = game.client();
-        let camera_wanted = snap.launcher.camera && snap.settings.orbit.camera_tiles && self.allowed.0;
+        let camera_wanted = snap.camera_column() && self.allowed.0;
         if !camera_wanted {
             self.camera.reset();
         }
@@ -830,13 +903,14 @@ impl Desk {
             (None, Seen::Looking | Seen::Open(Around::Wheel)) | (_, Seen::Looking) if self.saw.key != Some(MenuKey::Esc) => Search::Around,
             _ => Search::InPlace,
         };
+        let look_every = if front { self.watcher.look_every(now) } else { self.watcher.look_every(now).max(OBSCURED_LOOK_EVERY) };
         self.looker.ask((looking || camera_frames).then(|| Ask {
             window: game.window.id,
             owner: game.window.owner,
             shot: Shot::of(&game),
             menus: looking,
             camera: camera_frames.then(|| CameraAsk { client: size, shown: self.camera.shown(), open: snap.camera_open_said == Some(true) }),
-            every: self.watcher.look_every(now),
+            every: look_every,
             search,
             look: self.saw.number,
             began: self.saw.began,
@@ -874,7 +948,7 @@ impl Desk {
                 }
                 _ => zones::layout_as(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip),
             };
-            places.retain(|p| snap.launcher.camera || !p.zone.needs_the_camera_s_frames());
+            places.retain(|part| snap.launcher.camera || !part.zone.needs_the_camera_s_frames() || part.zone == Zone::CameraCaption && camera_wanted);
             places
         });
         // The page at its size chosen in Settings (batch 1202 round 3).
@@ -885,6 +959,7 @@ impl Desk {
         self.panels.serve_menu(&snap);
         self.panels.serve_assistant(&snap);
         self.panels.follow_note(&snap);
+        let layer = if front { Layer::Above(panel::level(&game, true)) } else { Layer::With(game.window.id) };
         if self.panels.is_empty() {
             self.pointing.turn(Turn::default());
             if holding {
@@ -893,10 +968,13 @@ impl Desk {
             self.mouse = false;
             self.follow_wheel(&game, seen, &keys, front, pointer, &moves, None, now);
             self.windows.hide_all();
+            self.windows.badge(self.mtm, &mut self.panels, &snap, &game, layer, badge_due);
+            self.say(now);
             // What a 3D picture is doing, with no menu up to say it. (Its camera records its own stream, not this window.)
             let words = if front && snap.launcher.camera { self.panels.away_words(&snap) } else { None };
             self.pill.show(self.mtm, words, &game, panel::level(&game, true));
-            return self.end(now, if looking { TURN } else { REST });
+            let wait = if looking { TURN } else if !front && !camera_frames && !holding { REST_AWAY } else { REST };
+            return self.end(now, wait);
         }
         self.pill.hide();
         self.panels.follow(&snap, self.backend.library_version());
@@ -962,8 +1040,9 @@ impl Desk {
         if !self.source.button() && (self.panels.all().any(|p| p.pressed.is_some()) || self.panels.button_holds_a_list()) {
             self.panels.release();
         }
-        let layer = if front { Layer::Above(panel::level(&game, true)) } else { Layer::With(game.window.id) };
         self.windows.show(self.mtm, &mut self.panels, &snap, &game, layer, now);
+        self.windows.badge(self.mtm, &mut self.panels, &snap, &game, layer, badge_due);
+        self.say(now);
         if !self.source.button() {
             self.windows.catch_at((active && pushed.is_none()).then_some(at));
         }

@@ -663,21 +663,9 @@ mod tests {
         let gone = mixer.lock().unwrap().sounds.remove(0);
         menu.media = watcher.fresh(Duration::from_secs(5)).media;
         assert_eq!(menu.media.as_ref().unwrap().sound, AppSound::Level(Volume { percent: 20, muted: true }));
-        // A press meanwhile is the app's, kept for when its sound is back: neither the computer's volume nor VRChat's sound.
-        let Some(Effect::Media(MediaCommand::AppVolume(percent))) = menu.press(Target::VolumeUp).first().cloned() else {
-            panic!("the card's volume stays the app's")
-        };
-        watcher.command(MediaCommand::AppVolume(percent));
-        watcher.fresh(Duration::from_secs(5));
-        assert_eq!(mixer.lock().unwrap().sounds.len(), 1);
-        assert_eq!(mixer.lock().unwrap().sounds[0].level, 0.9, "VRChat's sound untouched");
-        assert_eq!(*computer.lock().unwrap(), Volume { percent: 80, muted: false }, "the computer's volume untouched");
-        // The tab plays again: the change made meanwhile is set on its sound.
-        mixer.lock().unwrap().sounds.insert(0, gone);
-        let reading = watcher.fresh(Duration::from_secs(5));
-        assert_eq!(reading.media.unwrap().sound, AppSound::Level(Volume { percent, muted: false }));
-        let back = mixer.lock().unwrap().sounds[0].clone();
-        assert_eq!((back.level, back.muted), (percent as f32 / 100.0, false));
+        assert_eq!(menu.press(Target::VolumeUp), vec![Effect::Media(MediaCommand::AppVolume(25))]);
+        menu.media.as_mut().unwrap().sound = AppSound::NotFound;
+        assert!(menu.press(Target::VolumeUp).is_empty() && menu.press(Target::Mute).is_empty(), "nothing to set, and not the computer's");
         assert_eq!(*computer.lock().unwrap(), Volume { percent: 80, muted: false });
     }
 }

@@ -2412,7 +2412,12 @@ fn free_memory() -> Option<(u64, u64)> {
     (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some((status.available, status.total))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn free_memory() -> Option<(u64, u64)> {
+    Some((orbiters_core::mac_memory::available_memory()?, orbiters_core::mac_memory::physical_memory()?))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn free_memory() -> Option<(u64, u64)> {
     None
 }
@@ -2434,5 +2439,12 @@ mod memory_policy_tests {
         assert!(!super::memory_tight(Some((9 * GB, 64 * GB))));
         assert!(!super::memory_tight(None));
         assert!(super::IDLE_UNLOAD <= std::time::Duration::from_secs(5 * 60), "a short idle");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_reports_real_free_and_total_memory() {
+        let (avail, total) = super::free_memory().expect("macOS free_memory");
+        assert!(total >= 4 << 30 && avail > 0 && avail < total, "avail={avail} total={total}");
     }
 }

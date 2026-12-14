@@ -157,7 +157,7 @@ pub struct State {
     error: Option<String>,
     pictures: Option<crate::worlds::Pictures>,
     infos: Option<crate::worlds::Infos>,
-    kept_faces: HashMap<String, Option<TextureHandle>>,
+    kept_faces: KeptFaces<TextureHandle>,
     kept_faces_scope: Option<crate::controller::vrchat_data::Scope>,
     instance_fixture_world: Option<TextureHandle>,
     instance_fixture_people: HashMap<String, TextureHandle>,
@@ -165,6 +165,8 @@ pub struct State {
     pub video_viewer: Option<super::video_viewer::VideoViewer>,
     instance: Option<Instance>,
     fixture: bool,
+    /// Videos open without sound (screenshots of real videos, on a computer someone uses): [`State::stage_silent_videos`].
+    silent_videos: bool,
     roster_job: Job<Vec<(Option<String>, String)>>,
     instance_job: Job<Result<Option<bool>, String>>,
     instance_scope: Option<crate::controller::vrchat_data::Scope>,
@@ -487,9 +489,15 @@ impl State {
         if self.fixture_locals {
             self.stage_locals();
         }
-        self.fixture_server_only = name == "gallery-server-only";
+        self.fixture_server_only = name == "gallery-server-only" || name == "gallery-unlisted-world";
         if self.fixture_server_only {
             self.feed.items = server_only_feed(&self.feed.items[0]);
+        }
+        // Mac round 2: a world Orbiters does not list comes named by its id (as production sent it): its group is not.
+        if name == "gallery-unlisted-world" {
+            for item in self.feed.items.iter_mut().filter(|i| i.world.id.starts_with("wrld_0a9d")) {
+                item.world.name = item.world.id.clone();
+            }
         }
         if name == "gallery-public" {
             self.feed.items[0].public = true;
@@ -576,6 +584,20 @@ impl State {
         }
     }
 
+    /// The viewer of a video of this page, as every way to it opens it (its card, its menu, N4N0's ask, the copy just saved, a neighbour).
+    fn open_video(&self, ctx: &egui::Context, entry: Entry, edit_open: bool) -> super::video_viewer::VideoViewer {
+        if self.silent_videos {
+            super::video_viewer::VideoViewer::open_silent(ctx, entry, edit_open)
+        } else {
+            super::video_viewer::VideoViewer::open(ctx, entry, edit_open)
+        }
+    }
+
+    /// Screenshots of real videos: they play without sound from now on (the real player, no output device).
+    pub fn stage_silent_videos(&mut self) {
+        self.silent_videos = true;
+    }
+
     /// Opens the window of the `n`th card as if it was clicked (screenshots).
     pub fn open_card(&mut self, ctx: &egui::Context, n: usize) {
         let Some(e) = self.shown.get(n).cloned() else { return };
@@ -584,7 +606,7 @@ impl State {
             self.video_viewer = Some(if self.fixture {
                 super::video_viewer::VideoViewer::staged(ctx, e, false, orbiters_core::video::FramingGuide::None)
             } else {
-                super::video_viewer::VideoViewer::open(ctx, e, false)
+                self.open_video(ctx, e, false)
             });
             self.from_card = false;
             return;
@@ -898,7 +920,7 @@ fn follow_locals(state: &mut State, ui: &Ui, cx: &Cx, server: Server) {
                 }
                 None => {
                     let base = revision.look(&dir, server);
-                    let rev = if orbiters_core::here::HERE.video_recording {
+                    let rev = if orbiters_video::can_play() {
                         base ^ crate::controller::video_rec::folder_revision(&videos_dir).rotate_left(13)
                     } else {
                         base
@@ -1104,7 +1126,7 @@ fn asked_picture(state: &mut State, ctx: &egui::Context, now: f64) {
             match ask {
                 PictureAsk::Open if entry.is_video() => {
                     state.dialog = None;
-                    state.video_viewer = Some(super::video_viewer::VideoViewer::open(ctx, entry, false));
+                    state.video_viewer = Some(state.open_video(ctx, entry, false));
                     state.from_card = false;
                 }
                 PictureAsk::Open => {
@@ -1206,18 +1228,30 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             .map(|(_, e)| e)
             .cloned()
             .collect();
+        // The visit history, read only when a shared picture's world has no name from Orbiters.
+        let mut history: Option<orbiters_core::visited::History> = None;
+        #[cfg(test)]
+        let history_at = state.sources.as_ref().map(|s| s.0.clone());
+        #[cfg(not(test))]
+        let history_at: Option<std::path::PathBuf> = None;
         for item in &state.feed.items {
             if state.filter == Filter::Mine && !item.mine || state.filter == Filter::Shared && item.mine || !state.filter.own() {
                 continue;
             }
             if let Some(e) = entries.iter_mut().find(|e| controller::matches_item(e, item)) {
                 e.remote = Some(item.clone());
-                e.world_name = item.world.name.clone();
+                // Orbiters' name when it has one; else the one this computer gave it (never the raw id Orbiters falls back to).
+                if let Some(name) = controller::item_world_name(&item.world) {
+                    e.world_name = name.to_string();
+                }
                 if e.instance.is_none() {
                     e.instance = item.instance_id.clone();
                 }
             } else {
                 let mut e = controller::remote_entry(item.clone());
+                if controller::item_world_name(&item.world).is_none() {
+                    e.world_name = controller::shared_world_name(&item.world, |id| known_world_name(&state.locals, &mut history, history_at.as_deref(), id));
+                }
                 if !state.fixture {
                     // On Orbiters only (its folder here deleted, or never here): the picture Orbiters keeps of it.
                     e.picture = controller::remote_picture(item, development, false).or(e.picture);
@@ -1725,7 +1759,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     if let Some((e, thumb)) = clicked {
         if e.is_video() {
             state.dialog = None;
-            state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, e, false));
+            state.video_viewer = Some(state.open_video(&ctx, e, false));
         } else {
             state.video_viewer = None;
             let mut e = e;
@@ -1817,7 +1851,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     }
     if let Some(next_video) = step_to_video {
         state.dialog = None;
-        state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, next_video, false));
+        state.video_viewer = Some(state.open_video(&ctx, next_video, false));
     }
     if let Some(mut v) = state.video_viewer.take() {
         let own = |e: &&Entry| !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
@@ -1876,12 +1910,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                 edits: None,
                 uploaded_edits: None,
             };
-            state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, edited_entry, false));
+            state.video_viewer = Some(state.open_video(&ctx, edited_entry, false));
         } else if let Some(step) = out.step {
             let next = if step < 0 { before } else { after };
             if let Some(next) = next {
                 if next.is_video() {
-                    state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, next, false));
+                    state.video_viewer = Some(state.open_video(&ctx, next, false));
                 } else {
                     state.video_viewer = None;
                     let thumb = state.cards.get(&next.key).copied().unwrap_or(Rect::from_center_size(page.center(), vec2(80.0, 80.0)));
@@ -2257,7 +2291,12 @@ fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state: &mut State
                 w,
             );
             ui.add_space(6.0);
-            let body = tr!("Moves \"{name}\" to the Recycle Bin.", name = pending.title);
+            // Where `video_rec::recycle` puts it: a Mac's Trash, Windows' Recycle Bin.
+            let body = if cfg!(target_os = "macos") {
+                tr!("Moves \"{name}\" to the Trash.", name = pending.title)
+            } else {
+                tr!("Moves \"{name}\" to the Recycle Bin.", name = pending.title)
+            };
             let job = Txt::new(body, 13.0).color(theme::fg_2()).line_height(19.0).job(w);
             let galley = ui.painter().layout_job(job);
             let (br, _) = ui.allocate_exact_size(vec2(w, galley.size().y.max(20.0)), Sense::hover());
@@ -2333,7 +2372,7 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
         Menu::StopFetch => state.devices.stop(cx, &e.key),
         Menu::Edit if e.is_video() => {
             state.dialog = None;
-            state.video_viewer = Some(super::video_viewer::VideoViewer::open(ctx, e, true));
+            state.video_viewer = Some(state.open_video(ctx, e, true));
         }
         Menu::Delete => {
             if let Some(controller::Local::Video { path, .. }) = &e.local {
@@ -2573,6 +2612,21 @@ fn shimmer_cells(layout: GalleryLayout, width: f32, rows: usize) -> (Vec<Rect>, 
             (cells.into_iter().filter(|c| c.top() < h).map(|c| Rect::from_min_max(c.min, pos2(c.right(), c.bottom().min(h)))).collect(), h)
         }
     }
+}
+
+/// A world's name as this computer knows it, for a shared picture Orbiters gives no name: this computer's captures of
+/// it, its visits (the history file `history_at`, or the app's), the Map explorer's page kept here. Nothing is asked of
+/// Orbiters or VRChat.
+fn known_world_name(locals: &[Entry], history: &mut Option<orbiters_core::visited::History>, history_at: Option<&std::path::Path>, id: &str) -> Option<String> {
+    let placeholder = |n: &str| n.is_empty() || n == tr("Unnamed world") || n == tr("Pictures without a world") || n == id;
+    if let Some(e) = locals.iter().find(|e| e.world_id == id && !placeholder(&e.world_name)) {
+        return Some(e.world_name.clone());
+    }
+    let history = history.get_or_insert_with(|| orbiters_core::visited::History::load(&history_at.map_or_else(orbiters_core::visited::history_file, std::path::Path::to_path_buf)));
+    if let Some(name) = history.worlds.get(id).and_then(|w| w.name.clone()).filter(|n| !placeholder(n)) {
+        return Some(name);
+    }
+    crate::worlds::kept_name(id).filter(|n| !placeholder(n))
 }
 
 /// A group's heading: the world, when, what kind of instance and how many; the Instance button on the right.
@@ -3202,17 +3256,60 @@ fn kept_face(
         state.kept_faces.clear();
         state.kept_faces_scope = Some(scope.clone());
     }
-    if let Some(cached) = state.kept_faces.get(user) {
-        return cached.clone();
-    }
     let copy = match &snap.launcher.source {
         orbiters_core::launcher::Source::Database { account, .. } => Some(account.as_str()),
         _ => None,
     };
-    let tex = crate::worlds::profile_pictures::kept_of(scope.account(), copy, user)
-        .map(|img| ctx.load_texture(format!("instance-kept-face:{user}"), img, egui::TextureOptions::LINEAR));
-    state.kept_faces.insert(user.to_string(), tex.clone());
-    tex
+    state.kept_faces.get_or_read(user, std::time::Instant::now(), || {
+        crate::worlds::profile_pictures::kept_of(scope.account(), copy, user)
+            .map(|img| ctx.load_texture(format!("instance-kept-face:{user}"), img, egui::TextureOptions::LINEAR))
+    })
+}
+
+/// Profile pictures read from the local copy for people without a live one (REC-13): at most [`KEPT_FACES_CAP`] are
+/// kept (the longest unused go first, so opening many videos one after another no longer grows it), and a picture that
+/// was missing is looked for again after [`KEPT_FACE_MISS_RETRY`], so one that arrived later shows.
+const KEPT_FACES_CAP: usize = 48;
+const KEPT_FACE_MISS_RETRY: std::time::Duration = std::time::Duration::from_secs(20);
+
+struct KeptFace<V> {
+    value: Option<V>,
+    read_at: std::time::Instant,
+    used_at: std::time::Instant,
+}
+
+struct KeptFaces<V> {
+    entries: HashMap<String, KeptFace<V>>,
+}
+
+impl<V> Default for KeptFaces<V> {
+    fn default() -> Self {
+        Self { entries: HashMap::new() }
+    }
+}
+
+impl<V: Clone> KeptFaces<V> {
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn get_or_read(&mut self, user: &str, now: std::time::Instant, read: impl FnOnce() -> Option<V>) -> Option<V> {
+        if let Some(kept) = self.entries.get_mut(user) {
+            if kept.value.is_some() || now.saturating_duration_since(kept.read_at) < KEPT_FACE_MISS_RETRY {
+                kept.used_at = now;
+                return kept.value.clone();
+            }
+        }
+        let value = read();
+        self.entries.insert(user.to_string(), KeptFace { value: value.clone(), read_at: now, used_at: now });
+        while self.entries.len() > KEPT_FACES_CAP {
+            let Some(oldest) = self.entries.iter().filter(|(u, _)| u.as_str() != user).min_by_key(|(_, k)| k.used_at).map(|(u, _)| u.clone()) else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        value
+    }
 }
 
 /// The instance a group was taken in, in a popover that grows out of its button.
@@ -3512,7 +3609,69 @@ mod tests {
         assert_eq!((menu, label.as_str(), why), (Menu::Unqueue, "Waiting · cancel", None));
     }
 
+    /// REC-13: every video opened from a new group kept up to six more profile pictures for as long as the gallery lived,
+    /// and a picture missing once stayed missing. The kept set is bounded, and a miss is looked for again later.
+    #[test]
+    fn kept_profile_pictures_of_video_viewers_are_bounded_and_misses_are_looked_for_again() {
+        use super::{KeptFaces, KEPT_FACES_CAP, KEPT_FACE_MISS_RETRY};
+        let mut faces = KeptFaces::<u32>::default();
+        let t0 = std::time::Instant::now();
+        let mut reads = 0;
+        // Two hundred viewers, six people each, all different.
+        for open in 0..200u32 {
+            for p in 0..6u32 {
+                let user = format!("usr_{open}_{p}");
+                assert_eq!(faces.get_or_read(&user, t0 + std::time::Duration::from_millis((open * 6 + p) as u64), || { reads += 1; Some(open) }), Some(open));
+            }
+        }
+        assert_eq!(reads, 1200);
+        assert!(faces.entries.len() <= KEPT_FACES_CAP, "{} pictures kept", faces.entries.len());
+        // The latest viewer's faces are still there without a new read.
+        let late = t0 + std::time::Duration::from_secs(2);
+        assert_eq!(faces.get_or_read("usr_199_0", late, || panic!("read again")), Some(199));
+        // A missing picture: not read again at once, read again once the wait is over, and then shown.
+        assert_eq!(faces.get_or_read("usr_new", late, || None), None);
+        assert_eq!(faces.get_or_read("usr_new", late + std::time::Duration::from_secs(1), || panic!("read again at once")), None);
+        assert_eq!(faces.get_or_read("usr_new", late + KEPT_FACE_MISS_RETRY, || Some(7)), Some(7));
+    }
+
     use super::*;
+
+    /// Mac round 2: a shared picture whose world Orbiters does not list comes with the world's id for a name (the server's
+    /// capture items fall back to it). Its group is titled by Orbiters' real name when there is one, else by what this
+    /// computer knows (its captures of the world, its visits), else "Unnamed world": never `wrld_…`. Made-up worlds.
+    #[test]
+    fn a_shared_picture_s_world_is_named_never_by_its_id() {
+        use orbiters_core::shares::World;
+        let id = "wrld_00000000-0000-4000-8000-0000000000aa";
+        let world = |name: &str| World { id: id.into(), name: name.into(), thumbnail_url: None };
+        assert_eq!(controller::item_world_name(&world("Sample Lounge")), Some("Sample Lounge"));
+        assert_eq!(controller::item_world_name(&world(id)), None, "the id is no name");
+        assert_eq!(controller::item_world_name(&world("wrld_11111111-2222-4333-8444-555555555555")), None, "nor another id");
+        assert_eq!(controller::item_world_name(&world("  ")), None);
+        assert_eq!(controller::shared_world_name(&world(id), |_| None), tr("Unnamed world"));
+        assert_eq!(controller::shared_world_name(&world(id), |asked| (asked == id).then(|| "Sample Lounge".to_string())), "Sample Lounge");
+        assert_eq!(controller::shared_world_name(&world("Sample Lounge"), |_| Some("Other".into())), "Sample Lounge", "Orbiters' own first");
+        assert_eq!(controller::shared_world_name(&World::default(), |_| None), tr("Pictures without a world"));
+        assert_eq!(controller::remote_entry(orbiters_core::shares::Item { world: world(id), ..Default::default() }).world_name, tr("Unnamed world"));
+
+        // What this computer knows: a capture of the world here, else its visit history (a file of the test's), else nothing.
+        let root = std::env::temp_dir().join(format!("orbiters-gallery-world-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let history_file = root.join("visited-worlds.json");
+        let mut visits = orbiters_core::visited::History::default();
+        visits.worlds.insert(id.into(), orbiters_core::visited::WorldVisits { name: Some("Sample Lounge (visited)".into()), visits: vec![1] });
+        visits.save(&history_file).unwrap();
+        let local = |name: &str| Entry { world_id: id.into(), world_name: name.into(), ..controller::remote_entry(Default::default()) };
+        let mut history = None;
+        assert_eq!(known_world_name(&[local("Sample Lounge (captured)")], &mut history, Some(&history_file), id).as_deref(), Some("Sample Lounge (captured)"));
+        assert!(history.is_none(), "the history is read only when needed");
+        assert_eq!(known_world_name(&[local(tr("Unnamed world"))], &mut history, Some(&history_file), id).as_deref(), Some("Sample Lounge (visited)"));
+        let mut history = None;
+        assert_eq!(known_world_name(&[], &mut history, Some(&root.join("none.json")), "wrld_00000000-0000-4000-8000-0000000000bb"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Batch 1129 H: Shared with me says plainly when nothing shared can reach this account: no VRChat account linked to
     /// it, or one other than the VRChat account signed in here; nothing while it is not known.

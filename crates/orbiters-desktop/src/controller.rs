@@ -406,6 +406,8 @@ const KIT_SETTLE: Duration = Duration::from_millis(1500);
 /// VRChat sent nothing for this long: it may not know the OSC service (`OscStatus::receiving` goes off, and VRChat is
 /// asked to find it again).
 const OSC_QUIET: Duration = Duration::from_secs(60);
+/// VRChat heard from this recently: it still sends to Orbiters (in VR its tracking comes every frame), for what claims a delivery (a Drop's card).
+pub(crate) const OSC_HEARD_LATELY: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]
 struct CameraState {
@@ -2019,15 +2021,18 @@ impl Controller {
         self.acquire_stream_locked(owners, owner, vrchat)
     }
 
-    fn acquire_video_stream(self: &Shared, pid: u32, control: &orbiters_video::RecordingControl, preferred: &str) -> CameraStreamLease {
+    fn acquire_video_stream(self: &Shared, game: &video_rec::VideoGame, control: &orbiters_video::RecordingControl, preferred: &str) -> CameraStreamLease {
         // Keep the previous owner from restoring between reading Stream and joining it.
         let owners = self.camera_stream_owners.locked();
         let route = self.camera_route.load(Ordering::Acquire);
+        if !game.current(self, &self.view()) {
+            return CameraStreamLease { acquired: false, switched: false };
+        }
         let choice = self.osc_values.locked().camera_choice_epoch;
         let already_live = video_rec::has_live_spout_camera(preferred);
         let values = if already_live || !self.view().settings.osc.enabled { Vec::new() } else { self.camera_values() };
         let snap = self.view();
-        if snap.vrchat.pid != Some(pid) || snap.vrchat.runs.len() > 1 || self.camera_route.load(Ordering::Acquire) != route
+        if !game.current(self, &snap) || self.camera_route.load(Ordering::Acquire) != route
             || self.osc_values.locked().camera_choice_epoch != choice || !control.visible(clock::now_ns()) {
             return CameraStreamLease { acquired: false, switched: false };
         }
@@ -2087,7 +2092,7 @@ impl Controller {
             _ => 0,
         };
         let prior_stream = value(CAMERA_STREAMING);
-        if owner == STREAM_OWNER_VIDEO && (mode == 0 || prior_stream.is_none() || self.with_osc(|_| ()).is_none()) {
+        if owner == STREAM_OWNER_VIDEO && (mode == 0 || prior_stream.is_none() || self.with_osc(|_| ()).is_none() || !video_rec::local_camera(self, &self.view())) {
             return CameraStreamLease { acquired: false, switched: false };
         }
         owners[owner] = true;
@@ -2097,7 +2102,7 @@ impl Controller {
         }
         let started = clock::now_ns();
         *before_guard = Some(CameraState {
-            mode, streaming, route: self.camera_route.load(Ordering::Acquire), pid: self.view().vrchat.pid,
+            mode, streaming, route: self.camera_route.load(Ordering::Acquire), pid: video_rec::camera_pid(&self.view()),
             choice_epoch: evidence.camera_choice_epoch, started, video: owner == STREAM_OWNER_VIDEO,
         });
         drop(before_guard);
@@ -2237,7 +2242,8 @@ impl Controller {
 
     fn same_stream_camera(&self, before: &CameraState, evidence: &OscValues) -> bool {
         let snap = self.view();
-        before.route == self.camera_route.load(Ordering::Acquire) && before.pid == snap.vrchat.pid
+        before.route == self.camera_route.load(Ordering::Acquire) && before.pid == video_rec::camera_pid(&snap)
+            && (!before.video || video_rec::local_camera(self, &snap))
             && before.choice_epoch == evidence.camera_choice_epoch && snap.camera_open_said != Some(false)
     }
 
@@ -2247,6 +2253,7 @@ impl Controller {
         if owners.iter().any(|on| *on) { return; }
         self.unquiet_other_streams();
         let Some(before) = self.camera_before.locked().take() else { return };
+        if before.video && !self.same_stream_camera(&before, &self.osc_values.locked()) { return; }
         let current = if before.video { self.camera_values() } else { Vec::new() };
         let query_mode = current.iter().find(|(p, _)| p == CAMERA_MODE).map(|(_, v)| v);
         let put_back = || {
@@ -2294,6 +2301,8 @@ impl Controller {
     /// The overlay process connected or left (with it, whether the headset is worn is unknown).
     /// What the panels around VRChat's menus say of themselves, for Settings.
     pub fn set_orbit_status(self: &Shared, status: crate::state::OrbitStatus) {
+        #[cfg(target_os = "macos")]
+        self.video_panels(&status);
         let marks = status.camera_marks;
         self.update(|s| {
             s.orbit.set(status);
@@ -4287,6 +4296,9 @@ fn spawn_watchers(ctl: Shared) {
             let mut osc_asked: Option<Instant> = None;
             // When VRChat was last seen running (its log's last lines come after it).
             let mut vrchat_gone: Option<Instant> = None;
+            #[cfg(target_os = "macos")]
+            let rest = ctl.rest("watchers", |s| (s.capture.state, s.launcher.desktop_game.is_some(), s.lan.link));
+            #[cfg(not(target_os = "macos"))]
             let rest = ctl.rest("watchers", |s| s.capture.state);
             let mut storage_looked: Option<Instant> = None;
             let mut step = 1;
@@ -4487,13 +4499,15 @@ fn spawn_watchers(ctl: Shared) {
                     let (found, received) = ctl.osc.locked().as_ref().map_or((false, None), |o| (o.vrchat_query().is_some(), o.last_received_ns()));
                     let quiet = received.map_or(u64::MAX, |t| orbiters_core::clock::now_ns().saturating_sub(t));
                     let receiving = quiet < OSC_QUIET.as_nanos() as u64;
+                    let heard_lately = quiet < OSC_HEARD_LATELY.as_nanos() as u64;
                     let mut before = (found, receiving);
                     ctl.update_if(|s| {
                         before = (s.osc.vrchat_found, s.osc.receiving);
-                        let changed = s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving;
+                        let changed = s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving || s.osc.heard_lately != heard_lately;
                         s.osc.values = values;
                         s.osc.vrchat_found = found;
                         s.osc.receiving = receiving;
+                        s.osc.heard_lately = heard_lately;
                         changed
                     });
                     // What a member notices of OSC: VRChat found or lost, its values arriving or not while it runs.
@@ -4547,8 +4561,13 @@ fn spawn_watchers(ctl: Shared) {
                     publish_log(&line);
                 }
                 // Nobody looks, no game and no recording: what is left is whether one of them starts (the next process look).
+                // On macOS there is no process scan (Home's engine and LAN wake this loop directly), so rest in 30 s steps.
                 let resting = !looked_at && !running && !split.waits() && vrchat_gone.is_none_or(|at| at.elapsed() > SETTLED_AFTER_VRCHAT);
-                step = if resting { 3 - tick % 3 } else { 1 };
+                #[cfg(target_os = "macos")]
+                let rest_step = 30;
+                #[cfg(not(target_os = "macos"))]
+                let rest_step = 3;
+                step = if resting { rest_step - tick % rest_step } else { 1 };
                 tick += step;
                 rest.wait(Some(Duration::from_secs(step)));
             }
@@ -5071,6 +5090,8 @@ mod tests {
     #[test]
     fn capture_reserves_an_active_video_stream_and_respects_the_final_camera_query() {
         let (ctl, socket) = review_controller();
+        #[cfg(target_os = "macos")]
+        ctl.test_camera_host(std::process::id());
         ctl.update(|s| s.settings.osc.drive_camera = false);
         let photo = [(CAMERA_MODE.into(), OscValue::Int(1)), (CAMERA_STREAMING.into(), OscValue::Bool(false))];
         assert!(ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &photo).switched);

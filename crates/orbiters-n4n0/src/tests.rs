@@ -2837,6 +2837,8 @@ fn a_dropped_card_is_out_for_everyone_beside_the_menu_until_its_time_is_up() {
     let view = t.view().card.clone().expect("the card is out");
     assert_eq!(view.link, link);
     assert!(view.left > card::LIFE_SECONDS - 10, "{view:?}");
+    // The first card put out, and said sent to VRChat (CT5: a Drop is answered by its own card only).
+    assert!(until(|| t.view().card.as_ref().is_some_and(|c| c.serial == 1 && c.out_sent)), "{:?}", t.view().card);
     // A hand on it: its link is copied, here.
     n.on_parameter(params::CARD_TOUCH_R, &OscValue::Bool(true));
     assert!(until(|| copied(link)));
@@ -2855,6 +2857,9 @@ fn a_dropped_card_is_out_for_everyone_beside_the_menu_until_its_time_is_up() {
     let sent = received(&vrchat, Duration::from_millis(900));
     assert!(sent.contains(&(parameter(card::OUT), OscType::Bool(false))), "{sent:?}");
     assert!(t.view().card.is_none());
+    // The same link dropped again: another card, told from the first.
+    n.command(Command::Drop { link: link.into(), title: "Never Gonna Give You Up".into(), video: None, stamp: n.stamped() });
+    assert!(until(|| t.view().card.as_ref().is_some_and(|c| c.serial == 2 && c.out_sent && c.link == link)), "{:?}", t.view().card);
     t.shutdown(&n);
 }
 

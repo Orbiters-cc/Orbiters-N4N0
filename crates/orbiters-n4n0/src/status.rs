@@ -259,6 +259,12 @@ pub struct N4n0Status {
     /// The avatar's N4N0 has the hand player (batch 1214): videos play on its screen, for everyone near.
     #[serde(default)]
     pub player: bool,
+    /// What plays on the hand player (the owner's): its viewers, the hands holding its screen.
+    #[serde(default)]
+    pub hand: Option<crate::hand::HandStatus>,
+    /// The hand players of the people around (not ours), and the one followed.
+    #[serde(default)]
+    pub around: Option<crate::hand::Around>,
     /// N4N0's menu is open on the avatar's screen.
     #[serde(default)]
     pub screen_open: bool,
@@ -367,7 +373,7 @@ pub enum SignedAs {
 orbiters_core::parts!(N4n0Status {
     plain: [
         avatar_id, prop_sync, manifest, avatar_read, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
-        bot, bot_keeps_menu, synced_bits, test_pictures, screen, player, screen_open, desktop_mode, menu_request, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
+        bot, bot_keeps_menu, synced_bits, test_pictures, screen, player, hand, around, screen_open, desktop_mode, menu_request, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
         can_drop, card, tracking, tracking_note, suggestion, versions, keys, world_video, photo_note, invite, qr, feedback, input_params, mirror,
         account_epoch, signed_as, conversation,
     ],
@@ -502,6 +508,13 @@ pub struct CardView {
     pub link: String,
     /// Whole seconds left.
     pub left: u32,
+    /// Which card this is: one more for each card put out since N4N0 started, so that a drop is told from the card of an earlier one
+    /// with the same link (CT5).
+    #[serde(default)]
+    pub serial: u32,
+    /// Its `N4N0/Card/Out` went to VRChat: the card left Orbiters (not proof that VRChat heard it).
+    #[serde(default)]
+    pub out_sent: bool,
 }
 
 /// N4N0's light as the avatar holds it (`N4N0/Light/On`, `N4N0/Light/Color`, `N4N0/Light/Level`).

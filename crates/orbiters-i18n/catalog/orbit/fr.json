@@ -396,5 +396,7 @@
   "Opened on your desktop": "Ouvert sur ton bureau",
   "Opens Orbiters - N4N0 on your desktop at Unity projects, ready to add N4N0 to the avatar you wear.": "Ouvre Orbiters - N4N0 sur ton bureau, dans Projets Unity, prêt à ajouter N4N0 à l’avatar que tu portes.",
   "Orbiters - N4N0 shows your Unity projects there, with the dialog that adds N4N0 to your avatar.": "Orbiters - N4N0 y affiche tes projets Unity, avec la fenêtre qui ajoute N4N0 à ton avatar.",
-  "Demo avatar": "Avatar démo"
+  "Demo avatar": "Avatar démo",
+  "This engine didn't share VRChat's camera": "Le moteur n’a pas partagé la caméra de VRChat",
+  "Video and 3D pictures are unavailable for this game.": "La vidéo et les photos 3D sont indisponibles pour cette session."
 }

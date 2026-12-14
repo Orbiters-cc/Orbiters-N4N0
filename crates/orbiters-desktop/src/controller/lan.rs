@@ -20,6 +20,10 @@ use std::time::Duration;
 const EVERY: Duration = Duration::from_millis(500);
 /// The same while a game runs on this very Mac.
 const EVERY_IN_GAME: Duration = Duration::from_secs(2);
+/// While idle (no window open, no game on this Mac, no VRChat connected on the network).
+const EVERY_IDLE: Duration = Duration::from_secs(3);
+/// While OSC is switched off (woken immediately when settings change).
+const EVERY_OFF: Duration = Duration::from_secs(30);
 /// Sends nothing and answers nothing for this long: no longer connected.
 const QUIET_NS: u64 = 60_000_000_000;
 /// Keeps the service's own browsing from binding to one VRChat while several are there and none is chosen.
@@ -34,17 +38,37 @@ pub(super) struct Runtime {
     settings: AtomicBool,
     alive: AtomicBool,
     turns: AtomicU32,
+    /// Shared wake signal so the polling thread can drop `Arc<Controller>` while sleeping.
+    signal: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
 }
 
 impl Runtime {
+    #[cfg(target_os = "macos")]
+    fn nudge(&self) {
+        *self.signal.0.locked() = true;
+        self.signal.1.notify_all();
+    }
+
+    fn sleep(signal: &(std::sync::Mutex<bool>, std::sync::Condvar), wait: Duration) {
+        let mut nudged = signal.0.locked();
+        if !*nudged {
+            nudged = signal.1.wait_timeout_locked(nudged, wait).0;
+        }
+        *nudged = false;
+    }
+
     /// Looks on the network again at its next turn (Look again).
     pub(super) fn look_again(&self) {
         self.look.store(true, Ordering::Relaxed);
+        #[cfg(target_os = "macos")]
+        self.nudge();
     }
 
     /// OSC's settings changed: acted on at its next turn.
     pub(super) fn settings_changed(&self) {
         self.settings.store(true, Ordering::Relaxed);
+        #[cfg(target_os = "macos")]
+        self.nudge();
     }
 
     /// A VRChat on the network answers or sends.
@@ -119,15 +143,25 @@ impl super::Controller {
             let mut browser: Option<LanBrowser> = None;
             let mut running: Option<Running> = None;
             loop {
-                let wait = {
+                let (signal, wait) = {
                     let Some(ctl) = ctl.upgrade() else { return };
                     if ctl.quitting.load(Ordering::Relaxed) {
                         return;
                     }
                     ctl.keep_lan(&mut browser, &mut running);
-                    if ctl.game_on_this_mac() { EVERY_IN_GAME } else { EVERY }
+                    let enabled = ctl.with_settings(|s| s.osc.enabled);
+                    let wait = if !enabled {
+                        EVERY_OFF
+                    } else if ctl.game_on_this_mac() {
+                        EVERY_IN_GAME
+                    } else if !ctl.shown() && !ctl.lan.alive() {
+                        EVERY_IDLE
+                    } else {
+                        EVERY
+                    };
+                    (std::sync::Arc::clone(&ctl.lan.signal), wait)
                 };
-                std::thread::sleep(wait);
+                Runtime::sleep(&signal, wait);
             }
         }).or_log("a thread could not be started");
     }

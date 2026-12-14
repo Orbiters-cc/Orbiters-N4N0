@@ -723,7 +723,13 @@ fn candidates(script: Script, cjk: Cjk) -> Vec<&'static [Weights]> {
 /// Whether a face draws `c` (its character map has it).
 fn covers(data: &FontData, c: char) -> bool {
     use skrifa::MetadataProvider as _;
-    skrifa::FontRef::from_index(data.bytes(), data.index).is_ok_and(|font| font.charmap().map(c).is_some())
+    skrifa::FontRef::from_index(data.bytes(), data.index).is_ok_and(|font| {
+        #[cfg(target_os = "macos")]
+        if font.outline_glyphs().format().is_none() {
+            return false;
+        }
+        font.charmap().map(c).is_some()
+    })
 }
 
 /// Letters the interface's fonts lack, from the system's font for their script at the nearest weight. A file is
@@ -782,7 +788,7 @@ mod tests {
     /// Every language of the website, in every family the interface writes with, with the fonts of this computer: each letter a real glyph of a real
     /// font, on what the windows, the overlay canvases, the VR parts and the software painter all share ([`install`]). A letter no font has
     /// would draw as a blank or a box, and silently: this compares it with what the fonts give for a character that does not exist.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn every_language_of_the_website_draws_in_every_family() {
         let _one_at_a_time = PREFERRING.lock().unwrap_or_else(|e| e.into_inner());

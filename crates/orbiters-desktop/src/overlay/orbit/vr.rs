@@ -1470,6 +1470,10 @@ mod camera_pick;
 use camera_pick::camera_aim;
 mod chip_squeeze;
 mod flight_path;
+mod hand_controls;
+mod hand_eyes;
+mod hand_screen;
+mod hand_watch;
 use flight_path::PicturePath;
 
 /// How each of the camera's parts follows where it goes (batch 1206, Enzo: "the buttons all have independent spring effects like the quick menu
@@ -1993,7 +1997,7 @@ fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, 
 }
 
 /// The sheets as SteamVR overlays in the VR sandbox, run by hand (`#[ignore]`d): see its comment.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod live;
 
 /// Shared-plane reference for the grazing-angle regression.
@@ -2038,6 +2042,18 @@ pub const LOOK_FOR: Duration = Duration::from_secs(8);
 /// 0.15 to 0.6 s from the marks being asked for (his presses: 146 to 563 ms).
 pub const SPAWN_MARKS_FOR: Duration = Duration::from_millis(1200);
 
+/// The status told with the camera's marks no longer asked for, when they were (CT1); else nothing to tell.
+pub fn camera_marks_withdrawn(told: Option<&OrbitStatus>) -> Option<OrbitStatus> {
+    told.filter(|t| t.camera_marks).map(|t| OrbitStatus { camera_marks: false, ..t.clone() })
+}
+
+/// Whether the camera's grips go through the verification by the marks ([`super::camera_reckon::Reckon::camera_step`]): Reposition on grab on, the
+/// avatar not said to lack the marks, and the eyes' pictures readable for the camera (`readable`), or the person lining the tools up. Whether the
+/// tools show is no part of it (CT2).
+pub fn grips_verified(grab_reposition: bool, marks_said: Option<bool>, readable: bool, lining: bool) -> bool {
+    grab_reposition && marks_said != Some(false) && (readable || lining)
+}
+
 /// One opening's measuring of the panel by the picture (Request 18, batch 1129 J).
 #[derive(Clone, Debug, Default)]
 pub struct Measuring {
@@ -2062,16 +2078,65 @@ pub struct Measuring {
     pub awaiting_marks: bool,
     /// The tools showed at this opening: a reading after that eases them over; before, they appear where it put them.
     pub shown_once: bool,
+    /// What placed the panel at this opening, if anything did: a reading of the marks (or of our markers at a press), or VRChat's outline (CT3).
+    pub placed_by: Option<PlacedBy>,
+}
+
+/// What placed the camera's panel at an opening ([`Measuring::placed_by`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacedBy {
+    /// A reading of the marks: N4N0's on the avatar, or our markers at a press.
+    Marks,
+    /// Two agreeing sightings of VRChat's panel outline.
+    Outline,
 }
 
 impl Measuring {
+    /// A reading of the marks placed the panel.
+    pub fn marks_placed(&mut self) {
+        self.measured = true;
+        self.placed_by = Some(PlacedBy::Marks);
+    }
+
+    /// VRChat's outline placed the panel. While the marks are awaited it does not end the wait (CT3: two outline sightings before three marks
+    /// votes showed the tools early and logged them as placed by the marks): its correction stays for the timeout, the marks still decide.
+    pub fn outline_placed(&mut self) {
+        if self.placed_by != Some(PlacedBy::Marks) {
+            self.placed_by = Some(PlacedBy::Outline);
+        }
+        if !self.awaiting_marks {
+            self.measured = true;
+        }
+    }
+
+    /// VRChat said only now that the avatar worn has N4N0's marks (OSCQuery's answer came after the opening, CT3): the rest of the opening's
+    /// window is read by them, once. What the tools showed stays shown. True when it armed.
+    pub fn marks_answered_late(&mut self, now: Instant) -> bool {
+        let within = self.opened.is_some_and(|at| now.saturating_duration_since(at) < super::camera_reposition::AFTER_RELEASE);
+        if self.awaiting_marks || !within || self.placed_by == Some(PlacedBy::Marks) {
+            return false;
+        }
+        self.awaiting_marks = true;
+        self.measured = false;
+        true
+    }
+
+    /// The overlay was paused (SteamVR's dashboard, a loading screen, the menus off) with the camera open, and is back (CT1): with the marks
+    /// readable, the panel is read again as at an opening, since it may have moved meanwhile; else as it was.
+    pub fn resumed(&self, now: Instant, awaiting_marks: bool) -> Self {
+        if !awaiting_marks {
+            return self.clone();
+        }
+        Measuring { opened: Some(now), awaiting_marks, measured: false, shown_once: false, placed_by: None, correcting: Default::default(), ..self.clone() }
+    }
+
     fn reads_outline(&self, seen: Instant, lining: bool, on_marks: bool) -> bool {
         self.opened.is_some_and(|t| seen > t) && !lining && (self.by_person || !on_marks)
     }
 
     /// Whether the picture is still to be read for it.
     pub fn looking(&self) -> bool {
-        !self.measured && self.opened.is_none_or(|at| at.elapsed() < LOOK_FOR)
+        !self.measured && self.placed_by.is_none() && self.opened.is_none_or(|at| at.elapsed() < LOOK_FOR)
     }
 
     /// Whether the tools show: laid by a kept fit, measured now, waited [`MEASURE_FOR`], or the panel taken by a hand (no more measuring then), or
@@ -2084,7 +2149,8 @@ impl Measuring {
     /// [`SPAWN_MARKS_FOR`].
     pub fn shown_at(&self, now: Instant, taken: bool, unreadable: bool) -> bool {
         let waited = if self.awaiting_marks { SPAWN_MARKS_FOR } else { MEASURE_FOR };
-        (self.kept && !self.awaiting_marks) || self.measured || taken || unreadable || self.opened.is_some_and(|at| now.saturating_duration_since(at) >= waited)
+        // Once shown at an opening they stay (a late answer that the marks are there, CT3, reads on without hiding them).
+        self.shown_once || (self.kept && !self.awaiting_marks) || self.measured || taken || unreadable || self.opened.is_some_and(|at| now.saturating_duration_since(at) >= waited)
     }
 
     /// The marks are read for this opening's first placing now: the tools wait for it.
@@ -2096,6 +2162,16 @@ impl Measuring {
     pub fn spawn_window(&self, now: Instant) -> bool {
         self.awaiting_marks && self.opened.is_some_and(|at| now.saturating_duration_since(at) < super::camera_reposition::AFTER_RELEASE)
     }
+}
+
+/// The keeper found the copy already on VRChat's panel by N4N0's marks: that is a placing by the marks for the opening's wait, also when the copy
+/// was put there before (live check 2, batch 1214: back from a pause the marks confirmed the copy 330 ms in, but the copy was already on the
+/// marks from before the pause, so the confirmation did not count and the tools showed only at the 1.2 s limit, said to be at the fit's place).
+pub fn marks_confirmed(measuring: &mut Measuring, resync: &mut super::camera_reckon::Resync) {
+    if !resync.on_marks() {
+        resync.repositioned();
+    }
+    measuring.marks_placed();
 }
 
 pub struct Cx<'a, 'o> {
@@ -2203,6 +2279,12 @@ fn camera_takeover_view(turn: &mut Turn, menu_view: &mut bool, held: bool) {
 impl OrbitVr {
     /// A press of the VR sandbox's inlet ([`SANDBOX_PRESS_PORT`]): the first shown item whose action reads `name`, at its middle.
     fn sandbox_press(&mut self, name: &str, snap: &Snapshot) -> bool {
+        // `hand <control>`: the hand player's controls, as a laser on them would press it.
+        if let Some(words) = name.strip_prefix("hand ") {
+            let asked = self.hand.sandbox_ask(words);
+            super::super::vr_log::line(&format!("sandbox press: hand {words} {}", if asked { "asked" } else { "not understood" })); // i18n: not shown (a log's line)
+            return asked;
+        }
         // `type <words>`: a search on N4N0's YouTube page, as its keyboard's letters then Search ask for it. (Not the panel's
         // `Action::Page`: that opens a page by its target, so each letter left the search for All tools.)
         if let Some(words) = name.strip_prefix("type ") {
@@ -2342,6 +2424,7 @@ impl OrbitVr {
                 self.camera_reposition.cancel();
                 self.retire_looker();
             }
+            self.camera_paused = false;
             return None;
         }
         // The hands where they are when this picture lights the headset's displays, as VRChat's own frame has them (SteamVR's poses for a
@@ -2391,6 +2474,16 @@ impl OrbitVr {
                 self.camera_session.event(Instant::now(), if by_person { "opened_lined_up" } else if wrist.is_some() { "opened_wrist" } else { "opened_controller" }, None, None); // i18n: not shown (a record's field)
             }
         }
+        // The marks readable now: the eyes' pictures can be read and VRChat says the avatar worn has them.
+        let marks_readable = self.camera_worn_marks && !self.tune.camera_use_window && steamvr.compositor().is_ok();
+        if std::mem::take(&mut self.camera_paused) && self.camera_reckon.opened() {
+            // Back from a pause with the camera still open (CT1): the panel is read again as at an opening.
+            self.camera_measuring = self.camera_measuring.resumed(Instant::now(), marks_readable);
+            super::super::vr_log::line(&format!("camera reckon: the overlay is back with the camera open{}", if marks_readable { ", N4N0's marks read again before the tools show" } else { "" })); // i18n: not shown (diagnostics)
+        } else if marks_readable && self.camera_measuring.marks_answered_late(Instant::now()) {
+            // VRChat said the avatar has the marks only after the opening (CT3).
+            super::super::vr_log::line("camera reckon: VRChat said after the opening that the avatar worn has N4N0's marks: the rest of the opening is read by them"); // i18n: not shown (diagnostics)
+        }
         let held = self.camera_reckon.held_hand();
         // Unknown input is not a release: the holding hand keeps it.
         let clicks = if input_read { actions.grab_states(steamvr) } else { [None; 2] };
@@ -2403,7 +2496,11 @@ impl OrbitVr {
         self.camera_measure();
         let now = Instant::now();
         let viewer = head.as_ref().map(space::position);
-        let (frame, happened) = if self.camera_grab_reposition && self.camera_worn_marks_said != Some(false) && (self.camera_keep_offered || self.camera_lining) {
+        // Whether a grip is verified by the marks before the tools follow it: from the camera, the setting and whether the eyes can be read, never from
+        // whether the tools show now (CT2: a grip before the first showing, or with the wheel up, took the camera by nearness alone and the tools
+        // followed an empty hand). The keeper's reading is offered alike, so that a real pickup is proven then too.
+        self.camera_keep_offered = wanted && !self.camera_lining && !self.tune.camera_use_window && steamvr.compositor().is_ok();
+        let (frame, happened) = if grips_verified(self.camera_grab_reposition, self.camera_worn_marks_said, self.camera_keep_offered, self.camera_lining) {
             // Only lining up by hand owns the grips. A menu or a panel of ours under the hand no longer consumes a grip (b1209: rel5's three
             // real 275 mm pickups had no take): a grip moves nothing before VRChat's camera is seen going with the hand, so it needs no mask.
             let occupied = [self.camera_lining; 2];
@@ -2486,7 +2583,12 @@ impl OrbitVr {
         if shown.is_some() && !self.camera_measuring.shown_once {
             self.camera_measuring.shown_once = true;
             if let Some(opened) = self.camera_measuring.opened.filter(|_| self.camera_measuring.awaiting_marks) {
-                super::super::vr_log::line(&format!("camera reckon: the tools show {} ms after the opening, {}", opened.elapsed().as_millis(), if self.camera_measuring.measured { "placed by N4N0's marks" } else { "no reading of the marks yet: at the fit's place" })); // i18n: not shown (diagnostics)
+                let how = match self.camera_measuring.placed_by {
+                    Some(PlacedBy::Marks) => "placed by N4N0's marks", // i18n: not shown (diagnostics)
+                    Some(PlacedBy::Outline) => "no reading of the marks yet: where VRChat's outline put it", // i18n: not shown (diagnostics)
+                    None => "no reading of the marks yet: at the fit's place", // i18n: not shown (diagnostics)
+                };
+                super::super::vr_log::line(&format!("camera reckon: the tools show {} ms after the opening, {how}", opened.elapsed().as_millis())); // i18n: not shown (diagnostics)
             }
         }
         if crate::flight::on() {
@@ -2814,7 +2916,7 @@ impl OrbitVr {
                         }
                         self.camera_resync.repositioned();
                         self.camera_blend = None;
-                        self.camera_measuring.measured = true;
+                        self.camera_measuring.marks_placed();
                         self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&room), &plane), rp::EASE));
                         crate::flight::event("reposition", held, Some(by_m), None); // i18n: not shown (flight recorder)
                         self.camera_reposition.done(now, by_m, deg, by);
@@ -2981,10 +3083,7 @@ impl OrbitVr {
                 if grab_only {
                     if let Some(v) = view { self.camera_keeper.grab_reader.aligned(v); }
                 }
-                if !self.camera_resync.on_marks() {
-                    self.camera_resync.repositioned();
-                    self.camera_measuring.measured = true;
-                }
+                marks_confirmed(&mut self.camera_measuring, &mut self.camera_resync);
             }
 
             if let Some((at, panel)) = self.camera_keeper.oriented.take() {
@@ -3023,7 +3122,7 @@ impl OrbitVr {
                 }
                 self.camera_resync.repositioned();
                 self.camera_blend = None;
-                self.camera_measuring.measured = true;
+                self.camera_measuring.marks_placed();
                 // Not shown yet at this opening (its marks awaited): they first appear where the marks put them, no ease from the guess.
                 self.camera_reposition_ease = self.camera_measuring.shown_once.then(|| (now, super::camera_reckon::then(&super::camera_reckon::undone(&room), &at), rp::KEEP_EASE));
                 super::super::vr_log::line(&format!("camera keeper: put back on VRChat's panel by {by:?}, {:.1} mm and {:.2}° off ({} puts){}", by_m * 1000.0, deg, self.camera_keeper.puts, if self.camera_measuring.shown_once { "" } else { ", before the tools showed at this opening" })); // i18n: not shown (diagnostics)
@@ -3137,6 +3236,51 @@ impl OrbitVr {
     }
 
     /// A press's (or the keeper's) reader stops; it is joined once finished (or at teardown).
+    /// The overlay paused (SteamVR's dashboard up, VRChat loading, the menus turned off or VRChat gone), even before the tools first showed (CT1):
+    /// nothing of the camera is read or asked for until it is back. The press or reading under way ends, the keeper and the grab's verification
+    /// are let go, the marks reader and the outline watch stop, and the marks are no longer asked of the avatar. A close said meanwhile is taken
+    /// at once. The panel itself (where the camera lies, held or not) is kept: at the return it is read again ([`Measuring::resumed`]).
+    fn camera_pause(&mut self, cx: &mut Cx<'_, '_>) {
+        let reading = self.camera_keeping || self.camera_looker.is_some() || self.camera_reposition.is_measuring() || self.camera_watch.is_some();
+        if reading || (!self.camera_paused && self.camera_reckon.opened()) {
+            self.camera_grab_window = Default::default();
+            self.camera_stereo_sighting = None;
+            self.camera_reposition.cancel();
+            self.camera_reposition_ease = None;
+            self.camera_keeping = false;
+            self.camera_keeper.clear();
+            self.retire_looker();
+            if self.camera_reckon.marks_control || self.camera_reckon.pending_anchor().is_some() {
+                self.camera_reckon.end_verification();
+            }
+            if let Some(watch) = self.camera_watch.take() {
+                watch.stop();
+                self.camera_retired.push(watch);
+            }
+            self.camera_paused = self.camera_reckon.opened();
+            if reading {
+                super::super::vr_log::line("camera reckon: the overlay is paused: the camera's reading stops and the marks are no longer asked for"); // i18n: not shown (diagnostics)
+            }
+        }
+        // VRChat's camera closed while paused: closed now, not at the return (and a new opening then is one).
+        let camera = cx.snap.camera_open_said;
+        if camera != Some(true) && self.camera_was == Some(true) {
+            self.camera_was = camera;
+            self.camera_reckon.clear();
+            self.camera_resync = Default::default();
+            self.camera_sighting = None;
+            self.camera_measuring = Measuring::default();
+            self.camera_drag = None;
+            self.camera_lining = false;
+            self.panels.end_line_up();
+            self.camera_paused = false;
+        }
+        if let Some(status) = camera_marks_withdrawn(self.told.as_ref()) {
+            cx.backend.orbit_status(status.clone());
+            self.told = Some(status);
+        }
+    }
+
     fn retire_looker(&mut self) {
         if let Some(looker) = self.camera_looker.take() {
             self.camera_reposition_cost = Some(looker.cost());
@@ -3283,7 +3427,7 @@ impl OrbitVr {
             Ok(None) => {}
             Ok(Some(offset)) => {
                 super::super::vr_log::line(&format!("camera reckon: corrected by the picture: {:?} mm (its right, up, towards the eyes), {:.3} m wide; held {:?}, lying before {:?}", offset.by.map(|v| (v * 1000.0).round()), offset.width_m, self.camera_reckon.held_hand(), laid.is_some())); // i18n: not shown (diagnostics)
-                self.camera_measuring.measured = true;
+                self.camera_measuring.outline_placed();
                 self.keep_measured_camera_fit();
             }
         }
@@ -4254,6 +4398,8 @@ pub struct OrbitVr {
     camera_worn_marks: bool,
     camera_keep_wanted: bool,
     camera_keep_offered: bool,
+    /// The overlay was paused with the camera's reading stopped ([`OrbitVr::camera_pause`]): at its return the panel is read again (CT1).
+    camera_paused: bool,
     /// Settings › Reposition on grab (`OrbitSettings::camera_grab_reposition`): a grip that picks VRChat's camera up re-aligns the tools on it.
     camera_grab_reposition: bool,
     camera_grab_window: super::camera_reposition::GrabWindow,
@@ -4266,6 +4412,17 @@ pub struct OrbitVr {
     /// The sandbox's history probe ([`Self::camera_history_probe`]): turns counted; and the lab's stall of the overlay (ms, every so many turns).
     camera_history_turns: u32,
     camera_history_devices: [Option<u32>; 2],
+    /// The hand player in the headset (batch 1214).
+    hand: hand_screen::HandScreen,
+    /// The hand players of the people around, followed (batch 1214, step 4).
+    hand_watch: hand_watch::HandWatch,
+    /// The eye's reader for both.
+    hand_eyes: hand_eyes::Eyes,
+    /// The hand player was open, or one around followed, at the last turn (one more turn after puts their lasers and their
+    /// trigger block away).
+    hand_beams: bool,
+    /// A laser was drawn on one of them at the last turn (the next one without puts it away).
+    hand_lasers_on: bool,
     camera_lab_stall: Option<[u32; 2]>,
     /// SteamVR's head and hands as it said them, unpredicted, at the last history check, and when.
     camera_history_said: Option<(Instant, [Option<Matrix34>; 3])>,
@@ -4378,6 +4535,7 @@ impl Drop for OrbitVr {
         for watch in &mut self.camera_retired { watch.finish(); }
         if let Some(looker) = self.camera_looker.as_mut() { looker.finish(); }
         for looker in &mut self.camera_lookers_retired { looker.finish(); }
+        self.hand_eyes.finish();
     }
 }
 
@@ -4453,6 +4611,7 @@ impl OrbitVr {
             camera_worn_marks: false,
             camera_keep_wanted: false,
             camera_keep_offered: false,
+            camera_paused: false,
             camera_grab_reposition: false,
             camera_grab_window: Default::default(),
             camera_keep_lab: false,
@@ -4460,6 +4619,11 @@ impl OrbitVr {
             camera_press_trace: None,
             camera_history_turns: 0,
             camera_history_devices: [None; 2],
+            hand: hand_screen::HandScreen::new(),
+            hand_watch: hand_watch::HandWatch::new(),
+            hand_eyes: hand_eyes::Eyes::new(),
+            hand_beams: false,
+            hand_lasers_on: false,
             camera_lab_stall: None,
             camera_history_said: None,
             camera_worn_marks_said: None,
@@ -4530,6 +4694,8 @@ impl OrbitVr {
             let _ = overlay.destroy(*handle);
         }
         self.lasers.destroy(overlay);
+        self.hand.destroy(overlay);
+        self.hand_watch.destroy(overlay);
     }
 
     /// SteamVR's overlay slots are all taken and the 3D view needs some: the overlays of the parts not up now go back (the wheel's, the
@@ -4569,6 +4735,8 @@ impl OrbitVr {
             }
         }
         let status = OrbitStatus {
+            #[cfg(target_os = "macos")]
+            recording_windows: None,
             note: (on != Some(true)).then(|| mark("SteamVR's \"Experimental overlay input overrides\" (Settings, Developer) is off: pointing at a panel still presses in VRChat too.").to_string()),
             needs: None,
             pointing: None,
@@ -4701,6 +4869,42 @@ impl OrbitVr {
         }
         // A let-go that earned an action runs it at this turn, whatever became of the menus since (verify-vr).
         self.panels.run_pending(cx.snap);
+        // The hand player (batch 1214): asked from the menus, it plays here whether they are up or not.
+        if let Some((id, title)) = self.panels.hand_asked.take() {
+            self.hand.play(&id, &title);
+        }
+        if self.panels.hand_close_asked {
+            self.panels.hand_close_asked = false;
+            self.hand.close(cx.overlay, cx.backend);
+        }
+        // Our card and those of the people around who play one: the eye looks for them all at once.
+        // The VR sandbox's press inlet while Orbiters' menus are down (with them up, their turn reads it).
+        if !self.last_shown {
+            if let Some(name) = sandbox_press_asked() {
+                self.sandbox_press(&name, cx.snap);
+            }
+        }
+        let mut aims: Vec<(u8, f32)> = self.hand.aim(cx.snap).into_iter().collect();
+        aims.extend(self.hand_watch.aims(cx.snap));
+        self.hand_eyes.turn(&cx, &aims);
+        let around = cx.snap.n4n0.around.as_ref().is_some_and(|a| !a.nearby.is_empty());
+        if self.hand.open() || self.hand_beams || around || self.hand_watch.active() {
+            let key = self.key.clone();
+            let menus_up = self.last_shown;
+            let ours = self.hand.open();
+            let mine = self.hand.turn(&mut cx, &key, &self.hand_eyes, menus_up);
+            let theirs = self.hand_watch.turn(&mut cx, &key, &self.hand_eyes, ours, menus_up);
+            let beams = if ours { mine } else { theirs };
+            // Orbiters' menus up, the lasers are theirs.
+            let any = beams.iter().any(Option::is_some);
+            if !menus_up && (any || self.hand_lasers_on) {
+                for hand in 0..2 {
+                    self.lasers.update(cx.overlay, cx.presenter, hand, beams[hand]);
+                }
+            }
+            self.hand_lasers_on = any && !menus_up;
+            self.hand_beams = self.hand.open() || self.hand_watch.active();
+        }
         let dt = now.duration_since(self.last_turn).as_secs_f32();
         self.last_turn = now;
         if self.camera_reopen.context(cx.snap.vrchat.world.world_id.as_deref(),cx.snap.vrchat.world.instance.as_deref(),cx.snap.vrchat.world.in_world && cx.snap.vrchat.running,cx.snap.vrchat.pid) {
@@ -4733,6 +4937,7 @@ impl OrbitVr {
             if self.last_shown || self.block.blocked() != [false; 2] || self.grip_block.blocked() != [false; 2] {
                 self.close(&mut cx);
             }
+            self.camera_pause(&mut cx);
             self.buttons.reset_because(if !wanted { "turned off, or VRChat not running" } else if cx.dashboard { "SteamVR's dashboard is up" } else { "VRChat shows no scene (loading)" }); // i18n: not shown (a menu mismatch report's line)
             crate::mismatch::note_change("decide: taken as open, and why", &mut self.noted.open, (self.buttons.open(), self.buttons.why())); // i18n: not shown (a menu mismatch report's line)
             self.stuck.beat(false);
@@ -4945,6 +5150,7 @@ impl OrbitVr {
             }
             self.camera_reckon_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, camera_wanted, camera_sandbox, cx.snap.n4n0.avatar_id.as_deref())
         };
+        self.camera_paused = false;
         // Camera status changes independently of SteamVR's one-time input override setup.
         let mut status=self.told.clone().unwrap_or_default();
         status.camera_note=self.camera_note(cx.snap);
@@ -5143,7 +5349,6 @@ impl OrbitVr {
         // The QR code mode from its turning on, while it looks for a code (Astra 2026-12-06: only its decoded page asked for keeping, so the
         // camera carried while the code was looked for was not kept).
         let qr_looking = !matches!(cx.snap.camera_tools.qr, crate::controller::camera_tools::Qr::Off);
-        self.camera_keep_offered = reposition_offered;
         self.camera_keep_wanted = super::camera_reposition::keep_wanted(reposition_offered, cx.snap.settings.translate.camera, self.panels.camera_page_up(), qr_looking);
         if !self.camera_lining {
             self.camera_drag = None;
@@ -5169,7 +5374,7 @@ impl OrbitVr {
         }
         // Explicit standalone request (watch or menu shortcut) leaves hidden mode before layout.
         if standalone && !self.standalone.homed {
-            self.panels.unhide();
+            self.panels.unhide_for(menu);
         }
         // Hidden: only the way back, and nothing else, whatever VRChat's menu does.
         self.panels.way_back(menu, &mut places);
@@ -8226,6 +8431,109 @@ mod tests {
         assert!(!marks.shown_at(t + SPAWN_MARKS_FOR - ms(1), false, false) && marks.shown_at(t + SPAWN_MARKS_FOR, false, false));
         assert!(!marks.spawn_window(t + AFTER_RELEASE));
         assert!(SPAWN_MARKS_FOR < MEASURE_FOR && AFTER_RELEASE >= Duration::from_secs(3));
+    }
+
+    /// CT3 (review of the camera and overlay tools, batch 1214): with N4N0's marks awaited at an opening, VRChat's outline does not end the wait nor count as
+    /// the marks; its correction is there for the timeout. Orderings: outline first then marks, timeout first, and VRChat's answer that the avatar has
+    /// the marks coming after the opening (the rest of the opening read by them, once, the tools shown staying shown).
+    #[test]
+    fn the_outline_does_not_stand_for_n4n0_s_marks_at_an_opening() {
+        use super::super::camera_reposition::AFTER_RELEASE;
+        use super::PlacedBy;
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        // Outline first: still waiting for the marks, still reading them.
+        let mut m = Measuring { opened: Some(t), awaiting_marks: true, ..Default::default() };
+        m.outline_placed();
+        assert!(!m.measured && m.placed_by == Some(PlacedBy::Outline));
+        assert!(!m.shown_at(t + ms(300), false, false), "the outline does not show the tools while the marks are awaited");
+        assert!(m.reading_marks(t + ms(300)) && m.spawn_window(t + ms(300)), "the marks still read");
+        // Then the marks: placed by them.
+        m.marks_placed();
+        assert!(m.shown_at(t + ms(400), false, false) && m.placed_by == Some(PlacedBy::Marks));
+        // An outline after the marks says nothing more.
+        m.outline_placed();
+        assert_eq!(m.placed_by, Some(PlacedBy::Marks));
+        // Timeout first: shown at SPAWN_MARKS_FOR, placed by nothing read.
+        let timeout = Measuring { opened: Some(t), awaiting_marks: true, ..Default::default() };
+        assert!(timeout.shown_at(t + SPAWN_MARKS_FOR, false, false) && timeout.placed_by.is_none());
+        // Without the marks awaited, the outline places as before.
+        let mut plain = Measuring { opened: Some(t), ..Default::default() };
+        plain.outline_placed();
+        assert!(plain.measured && plain.shown_at(t + ms(10), false, false));
+        // The marks said late, 500 ms after the opening, the outline having placed it: read for the rest of the opening's window.
+        let mut late = Measuring { opened: Some(t), ..Default::default() };
+        late.outline_placed();
+        late.shown_once = true;
+        assert!(late.marks_answered_late(t + ms(500)), "armed");
+        assert!(late.reading_marks(t + ms(600)) && late.spawn_window(t + ms(2900)) && !late.spawn_window(t + AFTER_RELEASE));
+        assert!(late.shown_at(t + ms(600), false, false), "the tools shown stay shown");
+        assert!(!late.marks_answered_late(t + ms(700)), "once");
+        // Too late, or the marks already placed it: nothing armed.
+        let mut after = Measuring { opened: Some(t), ..Default::default() };
+        assert!(!after.marks_answered_late(t + AFTER_RELEASE));
+        let mut placed = Measuring { opened: Some(t), ..Default::default() };
+        placed.marks_placed();
+        assert!(!placed.marks_answered_late(t + ms(500)));
+    }
+
+    /// CT1 (review of the camera and overlay tools, batch 1214): what a pause leaves and what its return reads. The marks are withdrawn once when they were
+    /// asked for; at the return with the marks readable the panel is read again as at an opening (the tools wait for it, at most SPAWN_MARKS_FOR); without
+    /// them nothing changes.
+    #[test]
+    fn a_pause_withdraws_the_marks_and_its_return_reads_the_panel_again() {
+        use super::{camera_marks_withdrawn, PlacedBy};
+        let asked = OrbitStatus { camera_marks: true, camera_note: Some("n".into()), ..Default::default() };
+        let told = camera_marks_withdrawn(Some(&asked)).expect("withdrawn");
+        assert!(!told.camera_marks && told.camera_note.as_deref() == Some("n"), "only the marks change");
+        assert_eq!(camera_marks_withdrawn(Some(&told)), None, "once");
+        assert_eq!(camera_marks_withdrawn(None), None);
+        let t = Instant::now();
+        let back = t + Duration::from_secs(20);
+        let shown = Measuring { opened: Some(t), awaiting_marks: true, kept: true, avatar: Some("avtr_x".into()), shown_once: true, measured: true, placed_by: Some(PlacedBy::Marks), ..Default::default() };
+        let again = shown.resumed(back, true);
+        assert!(again.reading_marks(back + Duration::from_millis(100)) && again.spawn_window(back + Duration::from_millis(100)), "read again at the return");
+        assert!(!again.shown_at(back + Duration::from_millis(100), false, false) && again.shown_at(back + SPAWN_MARKS_FOR, false, false));
+        assert!(again.kept && again.avatar.as_deref() == Some("avtr_x"), "the opening's own facts kept");
+        let plain = shown.resumed(back, false);
+        assert!(plain.shown_at(back, false, false) && !plain.reading_marks(back), "without the marks: as it was");
+    }
+
+    /// CT1 follow-up (live check 2, batch 1214): back from a pause with the copy already on the marks (put before the pause), the marks
+    /// confirming it place the tools at once, by the marks: not after the 1.2 s limit and said to be at the fit's place.
+    #[test]
+    fn a_return_after_a_pause_is_placed_by_the_marks_that_confirm_it() {
+        use super::{marks_confirmed, PlacedBy};
+        let t = Instant::now();
+        let back = t + Duration::from_secs(25);
+        let shown = Measuring { opened: Some(t), awaiting_marks: true, shown_once: true, measured: true, placed_by: Some(PlacedBy::Marks), ..Default::default() };
+        let mut resync = crate::overlay::orbit::camera_reckon::Resync::default();
+        resync.repositioned();
+        assert!(resync.on_marks(), "the copy was put on the marks before the pause");
+        let mut again = shown.resumed(back, true);
+        let confirmed = back + Duration::from_millis(330);
+        assert!(!again.shown_at(confirmed, false, false), "the return waits for the marks");
+        marks_confirmed(&mut again, &mut resync);
+        assert!(again.shown_at(confirmed, false, false) && !again.reading_marks(confirmed), "shown when the marks confirm, not at the limit");
+        assert_eq!(again.placed_by, Some(PlacedBy::Marks));
+        // A first confirmation at a fresh opening is still a placing too, and the copy is then on the marks.
+        let mut fresh = Measuring { opened: Some(t), awaiting_marks: true, ..Default::default() };
+        let mut new_resync = crate::overlay::orbit::camera_reckon::Resync::default();
+        marks_confirmed(&mut fresh, &mut new_resync);
+        assert!(new_resync.on_marks() && fresh.placed_by == Some(PlacedBy::Marks));
+    }
+
+    /// CT2 (review of the camera and overlay tools, batch 1214): a grip is verified by the marks whether or not the tools show (before their first showing at
+    /// an opening, or with the wheel up).
+    #[test]
+    fn a_grip_before_the_tools_show_is_verified_and_an_empty_hand_carries_nothing() {
+        use super::grips_verified;
+        // The rule: Reposition on grab on, marks not said missing, the eyes readable; nothing of the tools shown.
+        assert!(grips_verified(true, None, true, false) && grips_verified(true, Some(true), true, false));
+        assert!(!grips_verified(false, Some(true), true, false) && !grips_verified(true, Some(false), true, false) && !grips_verified(true, Some(true), false, false));
+        assert!(grips_verified(true, Some(true), false, true), "lining up");
+        // Verified, a grip that misses the camera keeps the tools pinned where they lay until it is proven
+        // (`camera_reckon::grip_replay::a_grip_that_misses_the_camera_carries_nothing_before_it_is_proven`).
     }
 
     #[test]

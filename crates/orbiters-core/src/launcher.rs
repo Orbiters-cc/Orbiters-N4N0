@@ -628,6 +628,8 @@ pub struct LauncherState {
     /// On a Mac: the engine there gives VRChat's stream camera ([`crate::here::camera_frames`]).
     #[serde(default)]
     pub camera: bool,
+    #[serde(default)]
+    pub home_features: Option<crate::obelisk::HostFeatures>,
 }
 
 /// Why a signed-in account's list is not following VRChat ([`LauncherState::behind`]), and since when.
@@ -966,6 +968,7 @@ pub fn sample() -> LauncherState {
         joining: None,
         desktop_game: None,
         camera: false,
+        home_features: None,
         log_trouble: None,
         mine: Some(MyProfile {
             loaded: true,

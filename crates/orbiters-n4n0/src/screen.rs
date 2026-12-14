@@ -124,6 +124,8 @@ struct CardOut {
     sender: screen::CardSender,
     until: Instant,
     out_sent: bool,
+    /// [`CardView::serial`].
+    serial: u32,
 }
 
 /// What a step of the screen leaves to do once the N4N0's lock is let go.
@@ -303,8 +305,13 @@ pub(crate) struct ScreenRuntime {
     pub(crate) card_capable: bool,
     /// The link card out in the world; `N4N0/Card/Out` is to go off; the card's turn on the text channel is next.
     card: Option<CardOut>,
+    /// Cards put out since N4N0 started ([`CardView::serial`]).
+    cards_put: u32,
     card_off: bool,
     card_turn: bool,
+    /// The avatar's hand player (contracts `n4n0::player`); its turn on the text channel is next.
+    pub(crate) player: crate::player::PlayerOut,
+    player_turn: bool,
     /// again ([`FREEZE_AGAIN`]) when due.
     /// The hands on a card (`N4N0/Card/TouchL`, `TouchR`), and when a grab was last taken.
     grab: [bool; 2],
@@ -434,8 +441,11 @@ impl Default for ScreenRuntime {
             states_seen: None,
             card_capable: false,
             card: None,
+            cards_put: 0,
             card_off: false,
             card_turn: false,
+            player: Default::default(),
+            player_turn: false,
             grab: [false; 2],
             grab_at: None,
             present: false,
@@ -519,9 +529,10 @@ impl ScreenRuntime {
 
     /// The card out in the world, for the window.
     pub(crate) fn card_view(&self) -> Option<CardView> {
-        let card = self.card.as_ref()?.menu.card.as_ref()?;
-        let left = self.card.as_ref().map_or(0, |c| c.until.saturating_duration_since(Instant::now()).as_secs() as u32);
-        Some(CardView { title: card.title.clone(), link: card.link.clone(), left })
+        let out = self.card.as_ref()?;
+        let card = out.menu.card.as_ref()?;
+        let left = out.until.saturating_duration_since(Instant::now()).as_secs() as u32;
+        Some(CardView { title: card.title.clone(), link: card.link.clone(), left, serial: out.serial, out_sent: out.out_sent })
     }
 
     /// The card goes (its time is up, the owner went to another world, another replaces it): `N4N0/Card/Out` goes off.
@@ -541,7 +552,8 @@ impl ScreenRuntime {
         menu.show_card(card);
         let bytes = self.card_bytes(&menu, picture);
         self.card_off = false;
-        self.card = Some(CardOut { menu, picture, sender: screen::CardSender::new(sync, bytes), until: now + Duration::from_secs(n4n0::card::LIFE_SECONDS as u64), out_sent: false });
+        self.cards_put = self.cards_put.wrapping_add(1).max(1);
+        self.card = Some(CardOut { menu, picture, sender: screen::CardSender::new(sync, bytes), until: now + Duration::from_secs(n4n0::card::LIFE_SECONDS as u64), out_sent: false, serial: self.cards_put });
     }
 
     /// The card's memory for `menu` (its card page) as everyone sees it.
@@ -2018,6 +2030,16 @@ impl N4n0 {
     /// What the screen's touch points send (on the OSC receiving thread: record only, and wake the N4N0 thread while the
     /// menu is open). The other `N4N0/Screen/` parameters are the app's own writes coming back.
     pub(crate) fn screen_parameter(&self, name: &str, value: &OscValue) -> bool {
+        if name.starts_with("N4N0/Player/") {
+            // The hand player's latch, and its Open toggled from N4N0's Action Menu.
+            let mut rt = self.n4n0.locked();
+            if rt.screen.player.heard(name, value.truthy()) {
+                rt.wake();
+                drop(rt);
+                self.publish();
+            }
+            return true;
+        }
         if !name.starts_with("N4N0/Screen/") {
             return false;
         }
@@ -2200,6 +2222,8 @@ pub(crate) fn tick(
     }
     // What leaving a page asked though no press left it (a call ringing on the scanner's page, the avatar changed).
     followups.effects.extend(s.menu.drain());
+    // The hand player's Open, wherever the menu shows.
+    out.extend(s.player.parameters());
     // The card, wherever the menu shows; then the full pictures (the card's too).
     s.card_step(now, &mut out);
     s.picture_owner_step(now, &mut out);
@@ -2293,19 +2317,22 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
     let pictures_want = s.picture_everyone.as_ref().is_some_and(Synced::wants);
     s.place.set_sync(sync);
     let place_wants = s.place_channel && s.place.wants();
-    if !(screen_wants || card_wants || pictures_want || place_wants) || now < s.next_synced || panel_mid_block {
+    let player_wants = s.player.wants(now);
+    if !(screen_wants || card_wants || pictures_want || place_wants || player_wants) || now < s.next_synced || panel_mid_block {
         return Vec::new();
     }
     let screen_mid = s.everyone.as_ref().is_some_and(Audience::mid_block);
     let card_mid = s.card.as_ref().is_some_and(|c| c.sender.mid_block());
     let picture_mid = s.picture_everyone.as_ref().is_some_and(Synced::mid_block);
     let place_mid = s.place.mid_block();
+    let player_mid = s.player.mid_block();
     // The panel wants the channel too: they take turns, a whole block each.
-    if panel_wants && !s.screen_turn && !screen_mid && !card_mid && !picture_mid && !place_mid {
+    if panel_wants && !s.screen_turn && !screen_mid && !card_mid && !picture_mid && !place_mid && !player_mid {
         s.screen_turn = true;
         s.next_synced = now + step;
         // The panel moves the pointer onto its own blocks.
         s.place.moved_elsewhere();
+        s.player.moved_elsewhere();
         s.everyone.as_mut().unwrap().moved_elsewhere();
         if let Some(card) = s.card.as_mut() {
             card.sender.moved_elsewhere();
@@ -2317,11 +2344,12 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
     }
     // The screen's place block (screen version 18): a block between its steps finishes first; else it goes before the others
     // (it is one block, now and then). The settling pointer stays up as long as Settle did.
-    if place_wants && (place_mid || (!screen_mid && !card_mid && !picture_mid)) {
+    if place_wants && !player_mid && (place_mid || (!screen_mid && !card_mid && !picture_mid)) {
         s.screen_turn = false;
         let send = s.place.step();
         let mut wait = orbiters_n4n0_core::text::PHASE_GAP;
         if let screen::PlaceSend::Pointer(settle) = send {
+            s.player.moved_elsewhere();
             s.everyone.as_mut().unwrap().moved_elsewhere();
             if let Some(card) = s.card.as_mut() {
                 card.sender.moved_elsewhere();
@@ -2332,6 +2360,35 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
             wait = if settle { SETTLE_HELD.max(step) } else { step };
         }
         let out = s.place.messages(&send);
+        s.next_synced = now + wait;
+        if let Some(sender) = rt.sender.as_mut() {
+            sender.hold_until(now + wait);
+        }
+        return out;
+    }
+    // The hand player's memory (contracts `n4n0::player`): a block between its steps finishes first; else when the screen and the
+    // card want nothing, or after one of their blocks (its turn), never cutting into another's block.
+    let others_want = screen_wants || card_wants;
+    if player_wants && (player_mid || (!screen_mid && !card_mid && !picture_mid && !place_mid && (!others_want || s.player_turn))) {
+        s.screen_turn = false;
+        let Some(send) = s.player.step(now) else { return Vec::new() };
+        let mut wait = orbiters_n4n0_core::text::PHASE_GAP;
+        if send.moves_to_block() {
+            // The pointer on the player's block: everyone else's next block rests first; the screen and the card go next.
+            s.player_turn = false;
+            s.place.moved_elsewhere();
+            s.everyone.as_mut().unwrap().moved_elsewhere();
+            if let Some(card) = s.card.as_mut() {
+                card.sender.moved_elsewhere();
+            }
+            if let Some(pictures) = s.picture_everyone.as_mut() {
+                pictures.moved_elsewhere();
+            }
+        }
+        if send.holds() {
+            wait = step;
+        }
+        let out = s.player.messages(&send);
         s.next_synced = now + wait;
         if let Some(sender) = rt.sender.as_mut() {
             sender.hold_until(now + wait);
@@ -2353,6 +2410,7 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
                 if p.moves_to_block() {
                     // The pointer on a picture chunk: the screen's and the card's next blocks rest first.
                     s.place.moved_elsewhere();
+                    s.player.moved_elsewhere();
                     s.everyone.as_mut().unwrap().moved_elsewhere();
                     if let Some(card) = s.card.as_mut() {
                         card.sender.moved_elsewhere();
@@ -2388,6 +2446,8 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
         if send.moves_to_block() {
             // The pointer on the card's block: the screen's next block rests first; the screen goes next.
             s.place.moved_elsewhere();
+            s.player.moved_elsewhere();
+            s.player_turn = true;
             s.everyone.as_mut().unwrap().moved_elsewhere();
             s.card_turn = false;
             if let Some(pictures) = s.picture_everyone.as_mut() {
@@ -2401,6 +2461,7 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
     } else if s.close_everyone {
         s.close_everyone = false;
         s.place.moved_elsewhere();
+        s.player.moved_elsewhere();
         // Closing clears everyone else's memory, and leaves the pointer where it writes nothing.
         s.everyone.as_mut().unwrap().cleared(true);
         s.card_turn = true;
@@ -2412,6 +2473,8 @@ pub(crate) fn synced(rt: &mut N4n0Runtime, now: Instant) -> Vec<Message> {
         if send.moves_to_block() {
             // The pointer on the screen's block: the card's next block rests first; the card goes next.
             s.place.moved_elsewhere();
+            s.player.moved_elsewhere();
+            s.player_turn = true;
             if let Some(card) = s.card.as_mut() {
                 card.sender.moved_elsewhere();
             }

@@ -220,8 +220,9 @@ pub enum ToService {
     StartCapture { origin: RecordingOrigin },
     StartVideo { from_vr: bool, from_tools: bool },
     VideoIndicator { session: u64, shown_ns: u64 },
-    StopVideo,
-    /// "Record 1st person video", or its stop while a video records (batch 1214).
+    /// Stops the video `session` (the one the pressed Stop showed); a Stop for a video that already ended does nothing.
+    StopVideo { session: u64 },
+    /// "Record 1st person video": starts one if none records; never a stop (REC-05).
     ViewVideo { from_vr: bool },
     CameraQr { active: bool },
     /// The window's offer to close to the tray (`crate::window_rest`), or none any more.
@@ -1701,6 +1702,11 @@ pub(crate) mod tests {
         o.bot = Some(false);
         o.bot_keeps_menu = true;
         o.player = true;
+        o.hand = Some(orbiters_n4n0::hand::HandStatus { video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into(), mine: true, size: 2, viewers: 3, shared: true, tag: Some(42), ..Default::default() });
+        o.around = Some(orbiters_n4n0::hand::Around {
+            nearby: vec![orbiters_n4n0::hand::Nearby { id: "p_1".into(), tag: 7, by: Some("Someone".into()), video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into(), mine: true }],
+            watching: Some(orbiters_n4n0::hand::Watching { id: "p_1".into(), offset_ms: Some(-12), owner_here: true, connected: true, ..Default::default() }),
+        });
         o.test_pictures = true;
         o.desktop_mode = true;
         o.menu_request = 4;
@@ -1709,7 +1715,7 @@ pub(crate) mod tests {
         o.photo_countdown = Some(3);
         o.photo_wait = Some(orbiters_n4n0::status::PhotoWait::Camera);
         o.light = Some(N4n0Light { on: true, color: 2, level: 0.5 });
-        o.card = Some(orbiters_n4n0::status::CardView { title: "A link".into(), link: "https://orbiters.cc".into(), left: 40 });
+        o.card = Some(orbiters_n4n0::status::CardView { title: "A link".into(), link: "https://orbiters.cc".into(), left: 40, ..Default::default() });
         o.tracking = Some(orbiters_n4n0::status::TrackingView { on: true, ms: [4, 8, 16], note: "smoothing".into() });
         o.suggestion = Some((1, None));
         o.keys = vec![(7, orbiters_n4n0_core::menu::KeyInput::Enter)];
@@ -1778,9 +1784,11 @@ pub(crate) mod tests {
             window_mode: true,
             desktop_badge: true,
             switched_stream: true,
-            audio_system_fallback: true,
+            no_game_sound: true,
             first_person: true,
             with_menus: true,
+            capsule: true,
+            picture_hidden: true,
         };
         s
     }

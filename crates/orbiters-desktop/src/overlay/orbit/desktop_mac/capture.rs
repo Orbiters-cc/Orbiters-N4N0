@@ -210,14 +210,17 @@ pub fn measure(bgra: &[u8], width: usize, height: usize, stride: usize, shot: &S
             out.fit.is_some_and(|f| f.scores.has(&wheel::FIT)) || scores.has(&wheel::IN_PLACE)
         }
         Search::At(fit) => {
-            out.fit = Some(*fit);
-            wheel::still(&whole, client, fit)
+            out.fit = if wheel::still(&whole, client, fit) {
+                Some(*fit)
+            } else {
+                wheel::near(&whole, client).filter(|fresh| fresh.scores.has(&wheel::FIT))
+            };
+            out.fit.is_some()
         }
     };
     if seen {
         out.menu = Some(Around::Wheel);
     } else {
-        out.fit = out.fit.filter(|_| matches!(search, Search::Around));
         out.icons = detect::icons_found(&whole, client);
         out.menu = (out.icons >= detect::ICONS_NEEDED).then_some(Around::QuickMenu);
     }
@@ -336,7 +339,8 @@ impl Output {
         let (menus, camera) = {
             let mut last = this.last.locked();
             let menus = ask.menus && last.0.is_none_or(|t| now.duration_since(t) >= ask.every);
-            let camera = ask.camera.filter(|_| last.1.is_none_or(|t| now.duration_since(t) >= detect::CAMERA_LOOK_EVERY));
+            let camera_every = if ask.every >= OBSCURED_PACE_FLOOR { ask.every } else { detect::CAMERA_LOOK_EVERY };
+            let camera = ask.camera.filter(|_| last.1.is_none_or(|t| now.duration_since(t) >= camera_every));
             if !menus && camera.is_none() {
                 return;
             }
@@ -438,8 +442,9 @@ fn filter_of(window: u32, owner: u32) -> Result<Retained<AnyObject>, Trouble> {
 struct Stream {
     stream: Retained<AnyObject>,
     config: Retained<AnyObject>,
-    /// The pace its frames are asked at.
+    /// The pace and capture size its frames are asked at.
     pace: i32,
+    size: (u32, u32),
     _output: Retained<Output>,
     /// macOS ended it.
     ended: Arc<AtomicBool>,
@@ -490,7 +495,7 @@ impl Stream {
         unsafe {
             let () = msg_send![&stream, startCaptureWithCompletionHandler: &*done];
         }
-        let this = Self { stream, config, pace, _output: output, ended };
+        let this = Self { stream, config, pace, size: (ask.shot.width, ask.shot.height), _output: output, ended };
         match rx.recv_timeout(ANSWERS_WITHIN) {
             Ok(Ok(())) => Ok(this),
             Ok(Err(why)) => Err(why),
@@ -499,9 +504,16 @@ impl Stream {
     }
 }
 
-/// How many frames a second are worth taking: every one of a game's just after a key, which is when a menu opens or closes, and while one shows what looks every 60 ms need.
+/// Looks slower than this (e.g. while the game is obscured behind another app) also throttle ScreenCaptureKit's own
+/// frame rate and camera detector cadence instead of capturing at 20-40 fps only to discard frames.
+const OBSCURED_PACE_FLOOR: Duration = Duration::from_millis(250);
+
+/// How many frames a second are worth taking: every one of a game's just after a key, which is when a menu opens or
+/// closes, while one shows what looks every 60 ms need, and 2-4 fps while the window is obscured behind another app.
 fn pace(ask: &Ask) -> i32 {
-    if ask.menus && ask.every.is_zero() {
+    if ask.every >= OBSCURED_PACE_FLOOR {
+        ((1000 / ask.every.as_millis().max(1)) as i32).clamp(2, 4)
+    } else if ask.menus && ask.every.is_zero() {
         60
     } else if ask.camera.is_some() {
         // (a look each 30 ms: what goes is gone within a few frames)
@@ -511,17 +523,37 @@ fn pace(ask: &Ask) -> i32 {
     }
 }
 
+/// Whether two capture requests refer to the same macOS window (a resize updates the running stream in place instead
+/// of tearing it down and re-querying `SCShareableContent`).
+fn same_window(a: &Ask, b: &Ask) -> bool {
+    (a.window, a.owner) == (b.window, b.owner)
+}
+
+fn configuration_finished(shared: &Shared, ended: &AtomicBool, failed: bool) {
+    if failed {
+        let _asked = shared.asked.locked();
+        ended.store(true, Ordering::Release);
+        shared.wake.notify_all();
+    }
+}
+
 impl Stream {
-    /// Its frames at another pace from now on.
+    /// Its frames at another pace or resized dimensions from now on, updated in place.
     fn follow(&mut self, ask: &Ask) {
         let pace = pace(ask);
-        if pace == self.pace {
+        let size = (ask.shot.width, ask.shot.height);
+        if pace == self.pace && size == self.size {
             return;
         }
         self.pace = pace;
-        let done = RcBlock::new(|_: *mut NSError| {});
+        self.size = size;
+        let shared = self._output.ivars().shared.clone();
+        let ended = self.ended.clone();
+        let done = RcBlock::new(move |error: *mut NSError| configuration_finished(&shared, &ended, !error.is_null()));
         // SAFETY: ScreenCaptureKit's own classes, methods, block and argument types; a stream that ended only says so.
         unsafe {
+            let () = msg_send![&self.config, setWidth: size.0 as usize];
+            let () = msg_send![&self.config, setHeight: size.1 as usize];
             let () = msg_send![&self.config, setMinimumFrameInterval: CMTime { value: 1, timescale: pace, flags: 1, epoch: 0 }];
             let () = msg_send![&self.stream, updateConfiguration: &*self.config, completionHandler: &*done];
         }
@@ -599,8 +631,6 @@ fn run(shared: &Arc<Shared>, answers: &mpsc::Sender<Answer>) {
     let queue = unsafe { dispatch_queue_create(c"cc.orbiters.overlay-looks".as_ptr(), std::ptr::null()) };
     let mut filter: Option<(Ask, Retained<AnyObject>)> = None;
     let mut stream: Option<(Ask, Stream)> = None;
-    // What differs for macOS: another window or size of it (the pace is the looks' own).
-    let same = |a: &Ask, b: &Ask| (a.window, a.owner, a.shot) == (b.window, b.owner, b.shot);
     loop {
         let ask = {
             let mut asked = shared.asked.locked();
@@ -608,17 +638,18 @@ fn run(shared: &Arc<Shared>, answers: &mpsc::Sender<Answer>) {
                 if shared.stop.load(Ordering::Acquire) {
                     break;
                 }
-                let ended = stream.as_ref().is_some_and(|(_, s)| s.ended.load(Ordering::Acquire));
-                let changed = match (&*asked, &mut stream) {
-                    (None, None) => false,
-                    (Some(a), Some((now, running))) if same(a, now) => {
-                        running.follow(a);
-                        false
+                match (*asked, &mut stream) {
+                    (None, None) => {}
+                    (Some(request), Some((now, running))) if same_window(&request, now) && !running.ended.load(Ordering::Acquire) => {
+                        if request != *now {
+                            drop(asked);
+                            running.follow(&request);
+                            *now = request;
+                            asked = shared.asked.locked();
+                            continue;
+                        }
                     }
-                    _ => true,
-                };
-                if ended || changed {
-                    break;
+                    _ => break,
                 }
                 asked = shared.wake.wait_timeout_locked(asked, Duration::from_secs(60)).0;
             }
@@ -640,8 +671,8 @@ fn run(shared: &Arc<Shared>, answers: &mpsc::Sender<Answer>) {
                 return true;
             }
             // (macOS may have ended it: what is asked is read again)
-            let Some(ask) = ask.filter(|a| shared.asked.locked().is_some_and(|now| same(&now, a))) else { return false };
-            let made = match filter.take().filter(|(of, _)| same(of, &ask)) {
+            let Some(ask) = ask.filter(|a| shared.asked.locked().is_some_and(|now| same_window(&now, a))) else { return false };
+            let made = match filter.take().filter(|(of, _)| same_window(of, &ask)) {
                 Some((_, kept)) => Ok(kept),
                 None => filter_of(ask.window, ask.owner),
             };
@@ -681,6 +712,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_rejected_resize_wakes_the_worker_to_replace_the_stream() {
+        let shared = Shared { asked: Mutex::new(None), wake: Condvar::new(), stop: AtomicBool::new(false), trouble: Mutex::new(None), running: AtomicBool::new(false), frames: AtomicU64::new(0) };
+        let ended = AtomicBool::new(false);
+        configuration_finished(&shared, &ended, false);
+        assert!(!ended.load(Ordering::Acquire));
+        std::thread::scope(|scope| {
+            let mut asked = shared.asked.locked();
+            scope.spawn(|| configuration_finished(&shared, &ended, true));
+            while !ended.load(Ordering::Acquire) {
+                let (guard, timeout) = shared.wake.wait_timeout_locked(asked, Duration::from_secs(2));
+                assert!(!timeout.timed_out());
+                asked = guard;
+            }
+        });
+    }
+
+    #[test]
     fn only_the_newest_kept_frames_stay() {
         let root = std::env::temp_dir().join(format!("orbiters-kept-looks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -697,5 +745,37 @@ mod tests {
         assert!(pictures.iter().any(|n| !n.contains("2000-01-01")), "the new one stays");
         assert!(!names.iter().any(|n| n.contains("00-00Z") || n.contains("00-01Z")), "the oldest went: {names:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn obscured_pace_throttles_stream_and_resize_keeps_same_window() {
+        let base = Ask {
+            window: 42,
+            owner: 99,
+            shot: Shot { width: 1280, height: 720, title: 32 },
+            menus: true,
+            every: Duration::ZERO,
+            camera: None,
+            search: Search::InPlace,
+            look: 1,
+            began: Instant::now(),
+            keep: false,
+        };
+        assert_eq!(pace(&base), 60, "key-pressed look stays 60 fps");
+        assert_eq!(pace(&Ask { every: Duration::from_millis(60), ..base }), 20, "frontmost open menu stays 20 fps");
+        assert_eq!(
+            pace(&Ask { every: Duration::from_millis(60), camera: Some(CameraAsk { client: egui::vec2(1280.0, 720.0), shown: None, open: true }), ..base }),
+            40,
+            "frontmost camera look stays 40 fps"
+        );
+        assert_eq!(pace(&Ask { every: Duration::from_millis(500), ..base }), 2, "obscured window throttles to 2 fps");
+        assert_eq!(
+            pace(&Ask { every: Duration::from_millis(500), camera: Some(CameraAsk { client: egui::vec2(1280.0, 720.0), shown: None, open: true }), ..base }),
+            2,
+            "obscured window with camera throttles to 2 fps"
+        );
+        let resized = Ask { shot: Shot { width: 1600, height: 900, title: 32 }, ..base };
+        assert!(same_window(&base, &resized), "resize updates the running stream in place");
+        assert!(!same_window(&base, &Ask { window: 43, ..base }), "a different window restarts");
     }
 }

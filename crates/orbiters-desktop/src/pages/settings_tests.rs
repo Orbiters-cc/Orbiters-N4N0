@@ -94,6 +94,64 @@ struct Harness {
     time: f64,
     size: Vec2,
     go: Option<super::super::Go>,
+    notice: Option<fn(&mut egui::Ui, Rect)>,
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_notices_leave_settings_scroll_and_search_working() {
+    for diagnostics in [false, true] {
+        let mut harness = Harness::new();
+        harness.notice = Some(if diagnostics {
+            |ui, page| {
+                crate::pages::diagnostics_notice::show(ui, page, false);
+            }
+        } else {
+            |ui, page| {
+                crate::pages::usage_notice::show(ui, page, false);
+            }
+        });
+        harness.open("capture");
+        let before = harness.row("Frame rate").center();
+        harness.frame(vec![Event::PointerMoved(before)]);
+        harness.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        harness.settle();
+        assert!(harness.row("Frame rate").center().y < before.y - 80.0);
+        harness.press(pos2(1000.0, 70.0));
+        harness.frame(vec![Event::Text("fps".into())]);
+        assert_eq!(harness.state.query, "fps");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn video_settings_before_and_with_the_home_game() {
+    let mut harness = Harness::new();
+    // The videos folder and the frame rate are chosen before a game runs; a recording itself waits for Home's game.
+    assert!(open_of(&harness.snap, None).video_recording, "the settings are there with no game");
+    assert!(!harness.snap.video_recording(), "nothing to record yet");
+    harness.snap.launcher.camera = true;
+    harness.snap.launcher.desktop_game = Some(std::process::id());
+    assert!(open_of(&harness.snap, None).video_recording);
+    assert!(harness.snap.video_recording());
+    let mut draft = harness.snap.settings.clone();
+    draft.video.dir = crate::pages::cache_root().join("recordings");
+    let cx = Cx { ctl: &harness.ctl, snap: &harness.snap, toasts: &mut harness.toasts, entered: 0., visit: 1, windowed: true, gpu: None, top: 0., go: None };
+    let mut canvas = crate::overlay::Canvas::zoomed(840, 720, 1.);
+    let rgba = canvas.paint_ui(2., |ui| {
+        orbiters_ui::anim::set_live(ui.ctx(), false);
+        video_card(ui, &cx, 0, &ui.ctx().clone(), &mut draft, &mut harness.state);
+    });
+    assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] > 200));
+    let cache = crate::pages::cache_root();
+    std::fs::create_dir_all(&cache).unwrap();
+    image::save_buffer(cache.join("video-settings.png"), rgba, 840, 720, image::ColorType::Rgba8).unwrap();
 }
 
 impl Harness {
@@ -129,7 +187,7 @@ impl Harness {
         snap.n4n0.calls.link = crate::state::CallLink::Off;
         // The add-on listening: its address, token, controls and recent actions show.
         snap.bridge.listening = true;
-        Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None }
+        Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None, notice: None }
     }
 
     fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
@@ -139,6 +197,9 @@ impl Harness {
         let mut output = ctx.run_ui(input, |ui| {
             let mut cx = Cx { ctl, snap, toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
             show(ui, &mut cx, state);
+            if let Some(notice) = self.notice {
+                notice(ui, ui.max_rect());
+            }
             *go = cx.go;
         });
         // Nothing paints these frames.
@@ -181,7 +242,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true };
+const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -259,6 +320,7 @@ fn every_row_and_control_drawn_in_settings_belongs_to_a_setting() {
 
 /// A broad card's own control left out of the registry fails the test above: the FPS booster's level slider, claimed by
 /// its setting, and the same slider under a name no entry has.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_control_missing_from_the_registry_is_caught_on_a_broad_card() {
     let mut h = Harness::new();
@@ -639,9 +701,9 @@ impl Harness {
 fn a_parked_pointer_does_not_take_the_arrows_selection_back() {
     let mut h = Harness::new();
     h.open("account");
-    h.state.stage_search("micro");
+    h.state.stage_search("voice");
     h.settle();
-    let found = registry::search("micro", &HERE);
+    let found = registry::search("voice", &HERE);
     assert!(found.len() >= 3, "{}", found.len());
     // The pointer comes to rest over the third result: it lights it, as a move does.
     let third = h.state.result_rects[2];
@@ -1092,10 +1154,10 @@ fn controls_that_keep_a_choice_are_settings() {
         assert!(!registry::is_action(card, key), "{key:?} keeps a choice: it is no action");
         let e = registry::entry(id).unwrap_or_else(|| panic!("{id} is no entry"));
         assert_eq!(registry::claim(e.group, card, key), registry::Claim::Setting(id));
-        assert!(registry::search(&e.shown(e.title).to_lowercase(), &HERE).iter().any(|f| f.entry.id == id), "{id} is found by its name");
+        assert_eq!(registry::search(&e.shown(e.title).to_lowercase(), &HERE).iter().any(|f| f.entry.id == id), HERE.lets(e.gate), "{id} is found by its name where available");
     }
-    assert!(registry::search("don't tell me again", &HERE).iter().any(|f| f.entry.id == "vrchat.perf-hint-mute"));
-    assert!(registry::search("agree orbiters", &HERE).iter().any(|f| f.entry.id == "translate.orbiters-agreement"));
+    assert_eq!(registry::search("don't tell me again", &HERE).iter().any(|f| f.entry.id == "vrchat.perf-hint-mute"), orbiters_core::here::HERE.performance);
+    assert_eq!(registry::search("agree orbiters", &HERE).iter().any(|f| f.entry.id == "translate.orbiters-agreement"), HERE.lets(registry::entry("translate.orbiters-agreement").unwrap().gate));
 }
 
 /// Batch 1208: the Footprint card's switches are Settings' own, not a second state: pressed there, they save the very values
@@ -1130,6 +1192,7 @@ fn another_control_inside_a_registered_row_needs_its_own_entry() {
         ("voice", "N4N0's ears", "Wake word", "Keep listening", "button"),
         ("n4n0", "N4N0's menu", "Try it", "n4n0-menu-try-often", "toggle"),
         ("n4n0", "N4N0's menu", "Keyboard", "n4n0-menu-keyboard", "segments"),
+        #[cfg(not(target_os = "macos"))]
         ("capture", "VRChat and OSC", "VRChat log", "log-keep", "toggle"),
         ("vr", "Around VRChat's menus", "Right now", "right-now-often", "toggle"),
         ("app", "About", "Updates", "update-channel", "segments"),

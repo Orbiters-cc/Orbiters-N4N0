@@ -133,6 +133,8 @@ pub fn environment_stand_ins(sandbox: &std::path::Path) -> Vec<(&'static str, Pa
         ("LOCALAPPDATA", sandbox.join("Local")),
         ("TEMP", sandbox.join("Temp")),
         ("TMP", sandbox.join("Temp")),
+        #[cfg(unix)]
+        ("TMPDIR", sandbox.join("Temp")),
         ("XDG_CONFIG_HOME", sandbox.join("Roaming")),
         ("XDG_DATA_HOME", sandbox.join("Roaming")),
         ("XDG_CACHE_HOME", sandbox.join("Local")),

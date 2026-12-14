@@ -1,0 +1,8 @@
+{
+  "{error} Your note is still here: close again to discard it.": "{error} Ta note est toujours là : ferme à nouveau pour l’abandonner.",
+  "Per-app sound isn't available on this Windows version: this video has no game sound.": "Le son par application n’est pas disponible sur cette version de Windows : cette vidéo n’a pas le son du jeu.",
+  "No game sound": "Sans le son du jeu",
+  "VRChat not in view": "VRChat hors de vue",
+  "To record in the headset, turn on SteamVR dashboard tab in Settings: it shows the recording there.": "Pour enregistrer dans le casque, active Onglet du tableau de bord SteamVR dans Paramètres : c’est là que l’enregistrement s’affiche.",
+  "The video is saved, but jumping to some points in it may land a little off.": "La vidéo est enregistrée, mais un saut à certains endroits peut tomber un peu à côté."
+}

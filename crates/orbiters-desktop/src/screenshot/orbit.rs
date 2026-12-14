@@ -863,6 +863,10 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     let bare = Facts { player_why: crate::hand_player::PlayerWhy::NoN4n0, drop_why: panels::DropWhy::NoN4n0, pointed: Some(panels::Action::VideoPlay(0)), ..results.clone() };
     let bare_at = panels::sheet_items(Sheet::Results, &bare).iter().position(|i| i.action == panels::Action::VideoPlay(0));
     qm_scene("orbit-sheet-results-play-no-n4n0", out, hd, &bare, bare_at, Some(Sheet::Results))?;
+    // N4N0 from before the hand player: Drop stays, Play greyed, its caption saying to update N4N0.
+    let older = Facts { player_why: crate::hand_player::PlayerWhy::NoPlayer, pointed: Some(panels::Action::VideoPlay(0)), ..results.clone() };
+    let older_at = panels::sheet_items(Sheet::Results, &older).iter().position(|i| i.action == panels::Action::VideoPlay(0));
+    qm_scene("orbit-sheet-results-play-no-player", out, hd, &older, older_at, Some(Sheet::Results))?;
     results_over_the_game(out, hd, &idle)?;
     round_18_over_the_game(out, &idle)?;
     // Round 18's pre-check: the cell whose second ring is out stays lit while a cell of that ring is pointed (here one this avatar cannot take, with no kit).
@@ -4886,7 +4890,7 @@ pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
             let mut canvas = Canvas::new(stop::PX[0], stop::PX[1]);
             let all = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(stop::PX[0] as f32, stop::PX[1] as f32));
             for _ in 0..2 {
-                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75 }));
+                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75, no_sound: false, hidden: false }));
             }
             let mut eye = Eye::seeing([1600, 1200], &ground_rgb, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
             eye.quad(&Quad { transform: at, width: stop::WIDTH_M, height: stop::height_m() }, canvas.pixels(), stop::PX, if pointed { stop::POINTED_ALPHA } else { stop::REST_ALPHA });

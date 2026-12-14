@@ -80,7 +80,7 @@ mod tests {
     fn the_sandboxs_steamvr_is_told_by_its_driver_and_the_persons_is_not() {
         // As the sandbox writes it (2026-11-15, during a session).
         let sandbox = r#"{"config":["C:\\Program Files (x86)\\Steam\\config"],"external_drivers":["C:\\Users\\Enzo\\.orbiters-build\\vr-sandbox\\driver"],"runtime":["C:\\Steam\\steamapps\\common\\SteamVR"],"version":1}"#;
-        let manifest = |dir: &std::path::Path| dir.ends_with("driver").then(|| r#"{"alwaysActivate": false, "name": "orbiters_sandbox"}"#.to_string());
+        let manifest = |dir: &std::path::Path| dir.to_string_lossy().replace('\\', "/").ends_with("/driver").then(|| r#"{"alwaysActivate": false, "name": "orbiters_sandbox"}"#.to_string());
         assert!(sandbox_in_vrpath(sandbox, manifest));
         let persons = r#"{"external_drivers":["C:\\Steam\\steamapps\\common\\Virtual Desktop Streamer\\OpenVR"],"runtime":["C:\\Steam"]}"#;
         let vd = |_: &std::path::Path| Some(r#"{"name": "virtualdesktop"}"#.to_string());

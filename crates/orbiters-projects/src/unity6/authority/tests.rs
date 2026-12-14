@@ -187,9 +187,10 @@ fn every_entry_point_of_the_library_asks() {
     let at = job.trial.path.clone();
     let rt = crate::runtime().unwrap();
     let said = |r: anyhow::Result<()>| format!("{:#}", r.unwrap_err());
-    assert!(said(rt.block_on(crate::vpm::change(&e.vcc, &at, crate::vpm::Change::Resolve))).contains("Creator Companion"));
+    let packages = if cfg!(target_os = "macos") { "only shows a Unity 6 trial" } else { "Creator Companion" };
+    assert!(said(rt.block_on(crate::vpm::change(&e.vcc, &at, crate::vpm::Change::Resolve))).contains(packages));
     let repos = std::fs::read(e.vcc.join("settings.json")).unwrap_or_default();
-    assert!(said(rt.block_on(crate::vpm::install_orbiters(&e.vcc, &at, &["orbiters.toolkit"]))).contains("Creator Companion"));
+    assert!(said(rt.block_on(crate::vpm::install_orbiters(&e.vcc, &at, &["orbiters.toolkit"]))).contains(packages));
     assert_eq!(std::fs::read(e.vcc.join("settings.json")).unwrap_or_default(), repos, "no repository added for it");
     let project = crate::discovery::Project { path: at.clone(), name: "T".into(), unity: "2022.3.22f1".into(), ..Default::default() };
     // The gallery's and the bridge's Add and Remove, and a plan of changes.
@@ -199,7 +200,7 @@ fn every_entry_point_of_the_library_asks() {
         assert!(said(set).contains("Forget"));
     }
     assert!(store(&e) == listed_before);
-    assert!(said(rt.block_on(crate::coherent::solve(&e.vcc, &at, &[], &[], false)).map(|_| ())).contains("Creator Companion"));
+    assert!(said(rt.block_on(crate::coherent::solve(&e.vcc, &at, &[], &[], false)).map(|_| ())).contains(packages));
     assert!(said(crate::open_project(&project).map(|_| ())).contains("Creator Companion"));
     assert!(said(crate::open_project_as_is(&project).map(|_| ())).contains("Creator Companion"));
     // The SDK hand-off needs leave for that very project, and a waiting or migrated trial has none.

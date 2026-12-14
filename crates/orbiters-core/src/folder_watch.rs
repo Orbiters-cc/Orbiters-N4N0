@@ -6,6 +6,9 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
+pub use macos_watch::{local_folder, subscribe_tree, Subscription};
+
 /// Calls `changed` whenever a file or folder is made, written, renamed or removed in one of `folders`, for as long as the
 /// process runs; a folder that is not there yet is waited for, and followed once it is, and one moved away, removed or
 /// replaced by another of its name is followed at the one at its path (told then too). It can come several times for one
@@ -15,7 +18,11 @@ pub fn watch(name: &str, folders: Vec<PathBuf>, changed: impl Fn() + Send + 'sta
     {
         windows_watch::watch(name, folders, false, changed)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_watch::watch(name, folders, false, changed)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (name, folders, changed);
         false
@@ -28,7 +35,11 @@ pub fn watch_tree(name: &str, folders: Vec<PathBuf>, changed: impl Fn() + Send +
     {
         windows_watch::watch(name, folders, true, changed)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_watch::watch(name, folders, true, changed)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (name, folders, changed);
         false
@@ -182,13 +193,302 @@ mod windows_watch {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(target_os = "macos")]
+mod macos_watch {
+    use crate::locks::*;
+    use core_foundation::array::CFArray;
+    use core_foundation::base::TCFType as _;
+    use core_foundation::string::CFString;
+    use std::ffi::{c_char, c_void, CStr};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+    type FSEventStreamRef = *mut c_void;
+    type ConstFSEventStreamRef = *const c_void;
+    type FSEventStreamEventId = u64;
+    type FSEventStreamCreateFlags = u32;
+    type DispatchQueue = *mut c_void;
+
+    const SINCE_NOW: FSEventStreamEventId = 0xFFFF_FFFF_FFFF_FFFF;
+    const STREAM_FLAGS: FSEventStreamCreateFlags = 0x02 | 0x04 | 0x10;
+    const MUST_SCAN_SUBDIRS: u32 = 0x01;
+    const USER_DROPPED: u32 = 0x02;
+    const KERNEL_DROPPED: u32 = 0x04;
+    const ROOT_CHANGED: u32 = 0x20;
+    const MOUNT: u32 = 0x40;
+    const UNMOUNT: u32 = 0x80;
+    const RESCAN: u32 = MUST_SCAN_SUBDIRS | USER_DROPPED | KERNEL_DROPPED | ROOT_CHANGED | MOUNT | UNMOUNT;
+    /// Coalescing window (seconds): short enough for responsive UI updates, avoids burst chatter.
+    const LATENCY_SECS: f64 = 0.05;
+
+    type FSEventStreamCallback = extern "C" fn(
+        stream: ConstFSEventStreamRef,
+        info: *mut c_void,
+        num_events: usize,
+        event_paths: *mut c_void,
+        event_flags: *const u32,
+        event_ids: *const u64,
+    );
+
+    #[repr(C)]
+    struct FSEventStreamContext {
+        version: isize,
+        info: *mut c_void,
+        retain: Option<extern "C" fn(*const c_void) -> *const c_void>,
+        release: Option<extern "C" fn(*const c_void)>,
+        copy_description: Option<extern "C" fn(*const c_void) -> *const c_void>,
+    }
+
+    #[link(name = "CoreServices", kind = "framework")]
+    extern "C" {
+        fn FSEventStreamCreate(
+            allocator: *const c_void,
+            callback: FSEventStreamCallback,
+            context: *mut FSEventStreamContext,
+            paths_to_watch: *const c_void,
+            since_when: FSEventStreamEventId,
+            latency: f64,
+            flags: FSEventStreamCreateFlags,
+        ) -> FSEventStreamRef;
+        fn FSEventStreamSetDispatchQueue(stream: FSEventStreamRef, q: DispatchQueue);
+        fn FSEventStreamStart(stream: FSEventStreamRef) -> u8;
+        fn FSEventStreamStop(stream: FSEventStreamRef);
+        fn FSEventStreamInvalidate(stream: FSEventStreamRef);
+        fn FSEventStreamRelease(stream: FSEventStreamRef);
+    }
+
+    extern "C" {
+        fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> DispatchQueue;
+    }
+
+    struct Queue(DispatchQueue);
+    // SAFETY: a serial libdispatch queue is safe to share across threads for FSEventStreamSetDispatchQueue.
+    unsafe impl Send for Queue {}
+    unsafe impl Sync for Queue {}
+
+    fn queue() -> DispatchQueue {
+        static Q: OnceLock<Queue> = OnceLock::new();
+        Q.get_or_init(|| {
+            // SAFETY: NUL-terminated static label, NULL attributes create a serial queue.
+            Queue(unsafe { dispatch_queue_create(c"cc.orbiters.folder-watch".as_ptr(), std::ptr::null()) })
+        })
+        .0
+    }
+
+    /// Resolves symlinks on the nearest existing ancestor (e.g. `/var` -> `/private/var`) so
+    /// FSEvents' canonical paths match even for folders not yet created on disk.
+    fn canonical_path(path: &Path) -> Option<PathBuf> {
+        let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().ok()?.join(path) };
+        let mut tail = Vec::new();
+        let mut cur = abs.as_path();
+        loop {
+            if let Ok(canon) = std::fs::canonicalize(cur) {
+                let mut out = canon;
+                for part in tail.into_iter().rev() {
+                    out.push(part);
+                }
+                return Some(out);
+            }
+            let name = cur.file_name()?;
+            tail.push(name.to_os_string());
+            cur = cur.parent()?;
+        }
+    }
+
+    pub fn local_folder(path: &Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+        let mut stats = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        unsafe { libc::statfs(name.as_ptr(), stats.as_mut_ptr()) == 0 && stats.assume_init().f_flags & libc::MNT_LOCAL as u32 != 0 }
+    }
+
+    static SUBSCRIBERS: Mutex<Vec<Weak<State>>> = Mutex::new(Vec::new());
+
+    struct State {
+        targets: Vec<PathBuf>,
+        tree: bool,
+        changed: Mutex<Box<dyn Fn() + Send + 'static>>,
+    }
+
+    extern "C" fn retain(info: *const c_void) -> *const c_void {
+        unsafe { Arc::<State>::increment_strong_count(info.cast()) };
+        info
+    }
+
+    extern "C" fn release(info: *const c_void) {
+        unsafe { Arc::<State>::decrement_strong_count(info.cast()) };
+    }
+
+    pub struct Subscription {
+        stream: FSEventStreamRef,
+        state: Arc<State>,
+    }
+
+    unsafe impl Send for Subscription {}
+
+    impl Drop for Subscription {
+        fn drop(&mut self) {
+            SUBSCRIBERS.locked().retain(|entry| entry.as_ptr() != Arc::as_ptr(&self.state));
+            unsafe {
+                FSEventStreamStop(self.stream);
+                FSEventStreamInvalidate(self.stream);
+                FSEventStreamRelease(self.stream);
+            }
+        }
+    }
+
+    fn matches(event: &Path, target: &Path, tree: bool) -> bool {
+        if target.starts_with(event) {
+            return true;
+        }
+        if tree {
+            event.starts_with(target)
+        } else {
+            event.parent() == Some(target)
+        }
+    }
+
+    extern "C" fn on_events(
+        _stream: ConstFSEventStreamRef,
+        info: *mut c_void,
+        num_events: usize,
+        event_paths: *mut c_void,
+        event_flags: *const u32,
+        _event_ids: *const u64,
+    ) {
+        if info.is_null() || num_events == 0 {
+            return;
+        }
+        let flags = (!event_flags.is_null()).then(|| unsafe { std::slice::from_raw_parts(event_flags, num_events) });
+        if invalidate_all(&SUBSCRIBERS, flags.filter(|_| !event_paths.is_null())) {
+            return;
+        }
+        let state = unsafe { &*(info as *const State) };
+        let paths = unsafe { std::slice::from_raw_parts(event_paths as *const *const c_char, num_events) };
+        let hit = paths.iter().any(|&p| {
+            if p.is_null() {
+                return false;
+            }
+            let Ok(s) = unsafe { CStr::from_ptr(p) }.to_str() else { return false };
+            let trimmed = s.trim_end_matches('/');
+            let path = Path::new(if trimmed.is_empty() { "/" } else { trimmed });
+            state.targets.iter().any(|target| matches(path, target, state.tree))
+        });
+        if hit {
+            (state.changed.locked())();
+        }
+    }
+
+    fn invalidate_all(subscribers: &Mutex<Vec<Weak<State>>>, flags: Option<&[u32]>) -> bool {
+        if flags.is_some_and(|batch| batch.iter().all(|flag| flag & RESCAN == 0)) {
+            return false;
+        }
+        let live: Vec<_> = subscribers.locked().iter().filter_map(Weak::upgrade).collect();
+        for subscriber in live {
+            (subscriber.changed.locked())();
+        }
+        true
+    }
+
+    pub fn watch(_name: &str, folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static) -> bool {
+        subscribe(folders, tree, changed).map(std::mem::forget).is_some()
+    }
+
+    pub fn subscribe_tree(folders: Vec<PathBuf>, changed: impl Fn() + Send + 'static) -> Option<Subscription> {
+        subscribe(folders, true, changed)
+    }
+
+    fn subscribe(folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static) -> Option<Subscription> {
+        if folders.is_empty() {
+            return None;
+        }
+        let targets = folders.iter().map(|folder| canonical_path(folder)).collect::<Option<Vec<PathBuf>>>()?;
+        let cf_strings: Vec<CFString> = targets.iter().filter_map(|path| {
+            path.ancestors().find(|ancestor| ancestor.is_dir())?.to_str().map(CFString::new)
+        }).collect();
+        if cf_strings.len() != targets.len() {
+            return None;
+        }
+        let array = CFArray::from_CFTypes(&cf_strings);
+        let state = Arc::new(State { targets, tree, changed: Mutex::new(Box::new(changed)) });
+        let mut ctx = FSEventStreamContext { version: 0, info: Arc::as_ptr(&state).cast_mut().cast(), retain: Some(retain), release: Some(release), copy_description: None };
+        // SAFETY: `array` is a valid CFArray of CFString paths; `ctx.info` is valid for the stream's lifetime.
+        let stream = unsafe { FSEventStreamCreate(std::ptr::null(), on_events, &mut ctx, array.as_concrete_TypeRef().cast(), SINCE_NOW, LATENCY_SECS, STREAM_FLAGS) };
+        if stream.is_null() {
+            return None;
+        }
+        // SAFETY: stream is valid and attached to our serial dispatch queue before starting.
+        unsafe {
+            FSEventStreamSetDispatchQueue(stream, queue());
+            if FSEventStreamStart(stream) == 0 {
+                FSEventStreamInvalidate(stream);
+                FSEventStreamRelease(stream);
+                return None;
+            }
+        }
+        SUBSCRIBERS.locked().push(Arc::downgrade(&state));
+        Some(Subscription { stream, state })
+    }
+
+    #[test]
+    fn rotating_gallery_subscriptions_releases_streams_and_callbacks() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("gallery-watch-{}", std::process::id()));
+        let live = || SUBSCRIBERS.locked().iter().filter_map(Weak::upgrade).filter(|state| state.targets[0].starts_with(&root)).count();
+        let mut current = None;
+        let mut callbacks = Vec::new();
+        for index in 0..8 {
+            let folder = root.join(index.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            current = subscribe_tree(vec![folder], || {});
+            callbacks.push(Arc::downgrade(&current.as_ref().unwrap().state));
+            assert_eq!(live(), 1);
+        }
+        drop(current);
+        assert_eq!(live(), 0);
+        for _ in 0..100 {
+            if callbacks.iter().all(|state| state.strong_count() == 0) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(callbacks.iter().all(|state| state.strong_count() == 0));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rescan_flags_override_path_filters_and_parents_match() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let states = ["/first", "/second"].map(|root| {
+            let sender = sender.clone();
+            Arc::new(State { targets: vec![root.into()], tree: false, changed: Mutex::new(Box::new(move || sender.send(root).unwrap())) })
+        });
+        let subscribers = Mutex::new(states.iter().map(Arc::downgrade).collect());
+        for flag in [1, 2, 4, 32, 64, 128] {
+            assert!(invalidate_all(&subscribers, Some(&[0x100, flag])));
+            assert_eq!(receiver.try_iter().collect::<Vec<_>>(), ["/first", "/second"]);
+        }
+        assert!(!invalidate_all(&subscribers, Some(&[0x100])));
+        assert!(receiver.try_recv().is_err());
+        let target = Path::new("/tmp/gallery/new");
+        assert!(matches(Path::new("/tmp/gallery"), target, false));
+        assert!(!matches(Path::new("/tmp/gallery2"), target, true));
+        assert!(local_folder(&std::env::temp_dir()));
+        assert!(!local_folder(&std::env::temp_dir().join("\0")));
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    #[cfg(target_os = "macos")]
+    static ROOT_CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn what_changes_in_a_folder_is_told_and_nothing_else_is() {
+        #[cfg(target_os = "macos")]
+        let _isolate = ROOT_CHANGES.lock().unwrap();
         let root = std::env::temp_dir().join(format!("orbiters-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (a, b) = (root.join("a"), root.join("later").join("b"));
@@ -227,6 +527,8 @@ mod tests {
     /// folder made after the watch began is told; one folder's watch alone (`watch`) does not see it.
     #[test]
     fn a_tree_is_followed_at_any_depth() {
+        #[cfg(target_os = "macos")]
+        let _isolate = ROOT_CHANGES.lock().unwrap();
         let root = std::env::temp_dir().join(format!("orbiters-watch-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let pictures = root.join("VRChat");
@@ -254,6 +556,8 @@ mod tests {
 
     #[test]
     fn a_folder_replaced_by_another_of_its_name_is_followed_at_the_new_one() {
+        #[cfg(target_os = "macos")]
+        let _isolate = ROOT_CHANGES.lock().unwrap();
         let root = std::env::temp_dir().join(format!("orbiters-watch-replaced-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let requests = root.join("requests");

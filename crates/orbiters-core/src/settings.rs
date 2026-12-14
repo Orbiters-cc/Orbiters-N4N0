@@ -997,6 +997,9 @@ pub struct N4n0Settings {
     /// The controllers' touchpads and sticks go to the avatar's N4N0 input parameters (contracts `Docs/n4n0-input.md`),
     /// when it has them.
     pub controller_input: bool,
+    /// Videos played on the hand players of people near you play for you too, in time with theirs, at half volume within
+    /// 4 m (batch 1214, D9). Their screens are read from your view in the headset; nothing else of it leaves this computer.
+    pub watch_around: bool,
 }
 
 impl N4n0Settings {
@@ -1154,6 +1157,7 @@ impl Default for N4n0Settings {
             direct_calls: false,
             menu: MenuSettings::default(),
             controller_input: true,
+            watch_around: true,
         }
     }
 }

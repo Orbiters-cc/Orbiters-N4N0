@@ -1,8 +1,9 @@
 //! In-app video viewer and editor for "Photos & captures".
 //!
 //! Opens recorded `.mp4` videos in Orbiters' own lightbox instead of handing off to the system player:
-//! - Off-thread Media Foundation playback (`orbiters_video::player::VideoPlayer`) with audio routed through
-//!   Orbiters' own `orbiters_sound::PcmStream` (WASAPI default-device-following output, zero GPL codecs).
+//! - Off-thread playback (`orbiters_video::player::VideoPlayer`: Media Foundation on Windows, AVFoundation on a Mac;
+//!   [`orbiters_video::can_play`], not recording) with audio routed through Orbiters' own `orbiters_sound::PcmStream`
+//!   (default-device-following output, zero GPL codecs).
 //! - Play/pause (`Space`), single timeline scrubber with integrated trim handles, frame stepping (`,` / `.`),
 //!   ±5 s seek (`←`/`→`), volume/mute (`M`), loop (`L`), and fullscreen (`F` / `Esc`) — all suppressed while typing.
 //! - Metadata & management: full wrapping title, inline rename, favourite star, world/date/instance people, notes,
@@ -24,7 +25,7 @@ use orbiters_ui::{
 };
 use orbiters_video::edit::{compute_edit_crop, export_edited_video, is_edit_cancelled, VideoEditOptions, VideoEditResult};
 use orbiters_video::player::{AudioSink, DecodedFrame, PlayerState, VideoPlayer};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
     Arc,
@@ -95,6 +96,9 @@ pub struct VideoViewer {
     renaming: bool,
     notes_draft: String,
     notes_saved: String,
+    /// The note draft whose save failed while the viewer was being left: the viewer stayed open and said so. Leaving
+    /// again with this same draft discards it, as the message said.
+    notes_discard_armed: Option<String>,
     favorite: bool,
     people: Vec<(Option<String>, String)>,
     people_job: Job<Vec<(Option<String>, String)>>,
@@ -106,6 +110,9 @@ pub struct VideoViewer {
     edit_open: bool,
     trim_start_s: f64,
     trim_end_s: f64,
+    /// The seek the start handle asked for, until the frame shown for it arrives: the start is then that frame's own time,
+    /// the frame the person sees, which is the first frame a saved copy keeps (REC-09).
+    start_seek: Option<u64>,
     guide: FramingGuide,
     export_job: Job<Result<VideoEditResult, String>>,
     export_progress: Arc<AtomicU32>,
@@ -114,11 +121,24 @@ pub struct VideoViewer {
     /// Inline status/feedback banner inside the viewer.
     status_note: Option<(bool, String)>,
     fixture: bool,
+    /// A save just ended: its note (and Open copy) is scrolled into view once, below the editor it would otherwise be under.
+    reveal_note: bool,
+    /// Plays without sound (the screenshot harness and tests on a computer someone uses): the real player, no output device.
+    silent: bool,
 }
 
 impl VideoViewer {
     /// Opens a real `.mp4` video for playback (and optionally opens the Trim & Crop drawer immediately).
     pub fn open(ctx: &egui::Context, entry: Entry, edit_open: bool) -> Self {
+        Self::opened(ctx, entry, edit_open, false)
+    }
+
+    /// [`VideoViewer::open`] with the real player and no sound (screenshots of a real video, tests): nothing reaches the speakers.
+    pub fn open_silent(ctx: &egui::Context, entry: Entry, edit_open: bool) -> Self {
+        Self::opened(ctx, entry, edit_open, true)
+    }
+
+    fn opened(ctx: &egui::Context, entry: Entry, edit_open: bool, silent: bool) -> Self {
         let path = entry
             .local
             .as_ref()
@@ -169,7 +189,7 @@ impl VideoViewer {
             Job::default()
         };
 
-        let playback_ok = orbiters_video::is_supported();
+        let playback_ok = orbiters_video::can_play();
         let mut viewer = Self {
             entry,
             path: path.clone(),
@@ -188,6 +208,7 @@ impl VideoViewer {
             renaming: false,
             notes_draft: notes.clone(),
             notes_saved: notes,
+            notes_discard_armed: None,
             favorite,
             people,
             people_job,
@@ -196,6 +217,7 @@ impl VideoViewer {
             edit_open: edit_open && playback_ok,
             trim_start_s: 0.0,
             trim_end_s: duration_s,
+            start_seek: None,
             guide: FramingGuide::None,
             export_job: Job::default(),
             export_progress: Arc::new(AtomicU32::new(0)),
@@ -203,11 +225,25 @@ impl VideoViewer {
             last_saved_copy: None,
             status_note: None,
             fixture: false,
+            reveal_note: false,
+            silent,
         };
         if playback_ok {
             viewer.start_player(ctx, !edit_open);
         }
         viewer
+    }
+
+    /// Screenshots of a real video: where the player is now (none while it opens, or with none), read from the player itself, not from the last frame
+    /// drawn, so a scene can wait for real playback before its picture.
+    pub fn player_position(&self) -> Option<f64> {
+        let state = self.player.as_ref()?.state();
+        (!state.loading && state.error.is_none()).then_some(state.position_s)
+    }
+
+    /// Screenshots: whether a saved copy is still being made.
+    pub fn exporting(&self) -> bool {
+        self.export_job.running()
     }
 
     /// Creates a deterministic staged viewer for UI screenshot scenarios (no OS media decoding required).
@@ -254,7 +290,7 @@ impl VideoViewer {
             player_error: None,
             texture: Some(tex),
             last_serial: 1,
-            last_frame: Some(Arc::new(DecodedFrame { serial: 1, pts_s: 8.4, width: w as u32, height: h as u32, rgba })),
+            last_frame: Some(Arc::new(DecodedFrame { serial: 1, seek: 0, pts_s: 8.4, width: w as u32, height: h as u32, rgba })),
             state: PlayerState {
                 width: 1920,
                 height: 1080,
@@ -278,12 +314,14 @@ impl VideoViewer {
             renaming: false,
             notes_draft: notes.clone(),
             notes_saved: notes,
+            notes_discard_armed: None,
             people_job: Job::default(),
             save_frame_job: Job::default(),
             confirm_delete: false,
             edit_open,
             trim_start_s: 2.5,
             trim_end_s: (duration_s - 3.0).max(6.0),
+            start_seek: None,
             guide,
             export_job: Job::default(),
             export_progress: Arc::new(AtomicU32::new(0)),
@@ -291,6 +329,8 @@ impl VideoViewer {
             last_saved_copy: None,
             status_note: None,
             fixture: true,
+            reveal_note: false,
+            silent: true,
         }
     }
 
@@ -322,18 +362,21 @@ impl VideoViewer {
         self.player_error = None;
         // Reset frame mailbox and serial for each player generation so reopening after rename never ignores frame 1.
         self.reset_frame_mailbox();
-        if !orbiters_video::is_supported() {
+        if !orbiters_video::can_play() {
             self.player_error = Some(tr("In-app video playback is only available on Windows for now.").into());
             self.state.loading = false;
             self.state.playing = false;
             return;
         }
-        let sink: Arc<dyn AudioSink> = Arc::new(SoundAudioSink(orbiters_sound::PcmStream::start()));
-        sink.set_volume(self.volume);
-        sink.set_muted(self.muted);
+        let sink: Option<Arc<dyn AudioSink>> = (!self.silent).then(|| {
+            let sink: Arc<dyn AudioSink> = Arc::new(SoundAudioSink(orbiters_sound::PcmStream::start()));
+            sink.set_volume(self.volume);
+            sink.set_muted(self.muted);
+            sink
+        });
         let repaint_ctx = ctx.clone();
         let on_frame = Arc::new(move || repaint_ctx.request_repaint());
-        match VideoPlayer::open(self.path.clone(), autoplay, Some(sink), on_frame) {
+        match VideoPlayer::open(self.path.clone(), autoplay, sink, on_frame) {
             Ok(p) => {
                 p.set_loop(self.looping);
                 self.state = p.state();
@@ -377,6 +420,7 @@ impl VideoViewer {
         }
         if let Some(res) = self.export_job.take() {
             self.export_cancel = None;
+            self.reveal_note = true;
             match res {
                 Ok(saved) => {
                     self.last_saved_copy = Some(saved.path.clone());
@@ -404,6 +448,10 @@ impl VideoViewer {
             }
             if let Some(frame) = player.take_latest_frame(self.last_serial) {
                 self.last_serial = frame.serial;
+                if let Some(start) = snapped_start(self.start_seek, &frame, self.trim_end_s) {
+                    self.trim_start_s = start;
+                    self.start_seek = None;
+                }
                 let image = ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
                 match self.texture.as_mut() {
                     Some(tex) => tex.set(image, TextureOptions::LINEAR),
@@ -417,24 +465,67 @@ impl VideoViewer {
         }
     }
 
-    fn save_notes_if_changed(&mut self, outcome: &mut ViewerOutcome) {
+    fn save_notes_if_changed(&mut self, outcome: &mut ViewerOutcome) -> bool {
+        let fixture = self.fixture;
+        self.save_notes_with(outcome, &mut |path, notes| {
+            if fixture {
+                return Ok(());
+            }
+            let notes = notes.to_string();
+            video_rec::update_video_meta(path, |m| m.notes = notes).map(|_| ())
+        })
+    }
+
+    /// Saves a changed note draft through `write`; false when it could not be saved (the draft is kept and the error
+    /// shown, so the user can retry without losing their note).
+    fn save_notes_with(&mut self, outcome: &mut ViewerOutcome, write: &mut dyn FnMut(&Path, &str) -> anyhow::Result<()>) -> bool {
         if self.notes_draft == self.notes_saved {
-            return;
+            return true;
         }
         let next_notes = self.notes_draft.clone();
-        if !self.fixture {
-            let notes_copy = next_notes.clone();
-            if let Err(e) = video_rec::update_video_meta(&self.path, |m| m.notes = notes_copy) {
-                // Retain dirty draft so the user can retry without losing their note.
-                self.status_note = Some((true, tr!("Could not save video details: {error}", error = format!("{e:#}"))));
-                return;
-            }
+        if let Err(e) = write(&self.path, &next_notes) {
+            self.status_note = Some((true, tr!("Could not save video details: {error}", error = format!("{e:#}"))));
+            return false;
         }
         self.notes_saved = next_notes;
+        self.notes_discard_armed = None;
         if let Some(Local::Video { notes, .. }) = self.entry.local.as_mut() {
             *notes = self.notes_saved.clone();
         }
         outcome.changed = true;
+        true
+    }
+
+    /// Before the viewer is closed or steps to a neighbour: save the note draft. If it cannot be saved, the viewer stays
+    /// open with the draft and says so; leaving again with the same draft discards it, as that message says.
+    fn settle_notes_before_leaving(&mut self, outcome: &mut ViewerOutcome) {
+        let fixture = self.fixture;
+        self.settle_notes_with(outcome, &mut |path, notes| {
+            if fixture {
+                return Ok(());
+            }
+            let notes = notes.to_string();
+            video_rec::update_video_meta(path, |m| m.notes = notes).map(|_| ())
+        });
+    }
+
+    fn settle_notes_with(&mut self, outcome: &mut ViewerOutcome, write: &mut dyn FnMut(&Path, &str) -> anyhow::Result<()>) {
+        if !outcome.closed && outcome.step.is_none() {
+            return;
+        }
+        if self.save_notes_with(outcome, write) {
+            return;
+        }
+        if self.notes_discard_armed.as_deref() == Some(self.notes_draft.as_str()) {
+            // Second leave with the same unsaved draft, after the message said this discards it.
+            self.notes_discard_armed = None;
+            return;
+        }
+        let error = self.status_note.as_ref().map(|(_, m)| m.clone()).unwrap_or_default();
+        self.status_note = Some((true, tr!("{error} Your note is still here: close again to discard it.", error = error)));
+        self.notes_discard_armed = Some(self.notes_draft.clone());
+        outcome.closed = false;
+        outcome.step = None;
     }
 
     fn toggle_favorite(&mut self, outcome: &mut ViewerOutcome) {
@@ -482,7 +573,7 @@ impl VideoViewer {
                 self.status_note = Some((true, format!("{e:#}")));
             }
         }
-        if orbiters_video::is_supported() {
+        if orbiters_video::can_play() {
             self.start_player(ctx, was_playing);
             if let Some(p) = &self.player {
                 if resume_pos > 0.05 {
@@ -522,7 +613,8 @@ impl VideoViewer {
     }
 
     fn start_export(&mut self, ctx: &egui::Context, quality: VideoQuality) {
-        if self.export_job.running() || self.fixture || !self.can_play() {
+        // Not before the start handle's frame is shown: the copy starts at the frame the person sees (REC-09).
+        if self.export_job.running() || self.fixture || !self.can_play() || self.start_seek.is_some() {
             return;
         }
         let source = self.path.clone();
@@ -671,8 +763,10 @@ impl VideoViewer {
         self.poll(&ctx, &mut outcome);
         self.handle_shortcuts(&ctx, &mut outcome);
         if outcome.closed {
-            self.save_notes_if_changed(&mut outcome);
-            return outcome;
+            self.settle_notes_before_leaving(&mut outcome);
+            if outcome.closed {
+                return outcome;
+            }
         }
 
         let viewport = ctx.content_rect();
@@ -710,7 +804,6 @@ impl VideoViewer {
 
                 // Click outside closes the lightbox.
                 if scrim.clicked() && ctx.pointer_interact_pos().is_some_and(|p| !modal.contains(p)) {
-                    self.save_notes_if_changed(&mut outcome);
                     outcome.closed = true;
                     return;
                 }
@@ -744,9 +837,7 @@ impl VideoViewer {
                 self.show_inspector(&mut side, cx, &mut outcome, person_picture);
             });
 
-        if outcome.closed {
-            self.save_notes_if_changed(&mut outcome);
-        }
+        self.settle_notes_before_leaving(&mut outcome);
         outcome
     }
 
@@ -874,7 +965,7 @@ impl VideoViewer {
                     let frac = ((p.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64;
                     self.trim_start_s = (frac * dur).clamp(0.0, (self.trim_end_s - min_span).max(0.0));
                     if let Some(pl) = &self.player {
-                        pl.seek(self.trim_start_s);
+                        self.start_seek = Some(pl.seek_tagged(self.trim_start_s));
                     } else if self.fixture {
                         self.state.position_s = self.trim_start_s;
                     }
@@ -1187,7 +1278,7 @@ impl VideoViewer {
                 // Editable notes field (auto-saves on blur; retains dirty draft on write error).
                 let notes_resp = widgets::text_field(ui, "video-notes-input", &mut self.notes_draft, tr("Add a note…"), w, false);
                 if notes_resp.lost_focus() {
-                    self.save_notes_if_changed(outcome);
+                    let _ = self.save_notes_if_changed(outcome);
                 }
 
                 ui.add_space(12.0);
@@ -1281,7 +1372,7 @@ impl VideoViewer {
                 if let Some((is_err, msg)) = self.status_note.clone() {
                     ui.add_space(8.0);
                     let tint = if is_err { theme::DANGER } else { theme::OK };
-                    egui::Frame::NONE
+                    let mut shown = egui::Frame::NONE
                         .fill(theme::alpha(tint, 0.14))
                         .stroke(Stroke::new(1.0, theme::alpha(tint, 0.30)))
                         .corner_radius(theme::radius(10.0))
@@ -1292,12 +1383,20 @@ impl VideoViewer {
                             let g = ui.painter().layout_job(job);
                             let (nr, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y.max(18.0)), Sense::hover());
                             ui.painter().galley(nr.min, g, theme::fg());
-                        });
+                        })
+                        .response
+                        .rect;
                     if let Some(copy_path) = self.last_saved_copy.clone() {
                         ui.add_space(6.0);
-                        if Button::new(tr("Open copy")).icon(icons::PLAY).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                        let open = Button::new(tr("Open copy")).icon(icons::PLAY).variant(Variant::Secondary).size(Size::Sm).show(ui);
+                        shown = shown.union(open.rect);
+                        if open.clicked() {
                             outcome.open_edited = Some(copy_path);
                         }
+                    }
+                    // What a save says comes under the editor, past the inspector's height: it is brought into view once.
+                    if std::mem::take(&mut self.reveal_note) {
+                        ui.scroll_to_rect(shown, Some(egui::Align::BOTTOM));
                     }
                 }
             });
@@ -1389,6 +1488,9 @@ impl VideoViewer {
         let has_crop = compute_edit_crop(self.state.width.max(16), self.state.height.max(16), self.guide, None).is_some();
         let mode_hint = if has_crop {
             tr("Saves a new cropped video and keeps the original. Re-encoding may slightly reduce quality.")
+        } else if !orbiters_video::can_stream_copy() {
+            // No lossless cut here (a Mac): a trim is encoded again too, and says so.
+            tr("Saves a new trimmed video and keeps the original. Re-encoding may slightly reduce quality.")
         } else {
             tr("Saves a new trimmed video and keeps the original. Exact cuts re-encode when not on a keyframe.")
         };
@@ -1481,6 +1583,14 @@ fn paint_crop_guide(painter: &egui::Painter, frame_rect: Rect, src_w: u32, src_h
     }
 }
 
+/// The trim start once the frame shown for the start handle's seek (`pending`) arrives: that frame's own time. Paused
+/// between two frames, a seek shows the earlier one, while a saved copy starts at the first frame at or after its start: the
+/// start is moved to the frame shown so both are the same frame. `None` for a frame of an earlier seek.
+fn snapped_start(pending: Option<u64>, frame: &DecodedFrame, end_s: f64) -> Option<f64> {
+    let tag = pending?;
+    (frame.seek >= tag && frame.pts_s < end_s).then(|| frame.pts_s.max(0.0))
+}
+
 pub fn format_time(seconds: f64) -> String {
     let total = seconds.max(0.0).round() as u64;
     let mins = total / 60;
@@ -1533,6 +1643,83 @@ mod tests {
             edits: None,
             uploaded_edits: None,
         }
+    }
+
+    /// Waits (at most ten seconds) for `done`, reading what the player says as the page does each frame.
+    fn wait_for(viewer: &mut VideoViewer, ctx: &egui::Context, what: &str, done: impl Fn(&VideoViewer) -> bool) {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let mut outcome = ViewerOutcome::default();
+        loop {
+            viewer.poll(ctx, &mut outcome);
+            if done(viewer) {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "{what}: {:?} {:?}", viewer.state, viewer.status_note);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A real video (where videos play: Windows and a Mac) opens in the viewer, shows its first frame, seeks, steps a frame each way, and saves a
+    /// trimmed, cropped copy that opens in turn. A Mac encodes every copy again: its note never says lossless. No sound (`open_silent`).
+    #[test]
+    fn a_real_video_plays_seeks_steps_and_saves_a_trimmed_cropped_copy() {
+        if !orbiters_video::can_play() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("orbiters-viewer-real-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("2026-12-12 21-40 Dusk Hills.mp4");
+        std::fs::copy(crate::controller::video_rec::listing_tests::fixture(), &video).unwrap();
+        let entry_for = |path: &std::path::Path| {
+            let mut e = sample_entry();
+            e.key = path.to_string_lossy().into();
+            e.local = Some(Local::Video { path: path.to_path_buf(), duration_s: 0.0, notes: String::new(), favorite: false });
+            e
+        };
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        // With Trim & crop open: paused on its first frame.
+        let mut viewer = VideoViewer::open_silent(&ctx, entry_for(&video), true);
+        assert!(viewer.player_error.is_none(), "{:?}", viewer.player_error);
+        assert!(viewer.edit_open);
+        wait_for(&mut viewer, &ctx, "the first frame", |v| v.last_frame.is_some() && !v.state.loading);
+        assert!((viewer.state.duration_s - 2.0).abs() < 0.1, "{:?}", viewer.state);
+        assert_eq!((viewer.state.width, viewer.state.height), (320, 180));
+        assert!(!viewer.state.playing, "Trim & crop opens paused");
+
+        let frame = 1.0 / 30.0;
+        viewer.player.as_ref().unwrap().seek(1.0);
+        wait_for(&mut viewer, &ctx, "the seek", |v| (v.state.position_s - 1.0).abs() < 0.02);
+        viewer.player.as_ref().unwrap().step_frame(1);
+        wait_for(&mut viewer, &ctx, "a frame on", |v| (v.state.position_s - (1.0 + frame)).abs() < 0.01);
+        viewer.player.as_ref().unwrap().step_frame(-1);
+        wait_for(&mut viewer, &ctx, "a frame back", |v| (v.state.position_s - 1.0).abs() < 0.01);
+
+        (viewer.trim_start_s, viewer.trim_end_s, viewer.guide) = (0.5, 1.5, FramingGuide::Ratio1x1);
+        viewer.start_export(&ctx, VideoQuality::default());
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while viewer.exporting() || viewer.status_note.is_none() {
+            assert!(std::time::Instant::now() < until, "the copy was not saved in a minute");
+            viewer.poll(&ctx, &mut ViewerOutcome::default());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let note = viewer.status_note.clone().unwrap();
+        assert!(!note.0, "saved: {note:?}");
+        if !orbiters_video::can_stream_copy() {
+            assert_eq!(note.1, tr("Saved edited video copy."), "never lossless where every copy is encoded again");
+        }
+        let copy = viewer.last_saved_copy.clone().expect("the copy");
+        assert!(copy.is_file() && copy.parent() == Some(dir.as_path()), "beside the original: {copy:?}");
+        let info = orbiters_video::probe_mp4(&copy).unwrap();
+        assert!((info.duration_s - 1.0).abs() < 0.1, "trimmed to a second: {info:?}");
+        assert_eq!(info.width, info.height, "cropped square: {info:?}");
+        assert!(video.is_file(), "the original kept");
+
+        let mut opened = VideoViewer::open_silent(&ctx, entry_for(&copy), false);
+        wait_for(&mut opened, &ctx, "the copy's first frame", |v| v.last_frame.is_some() && !v.state.loading);
+        assert_eq!(opened.state.width, opened.state.height);
+        drop((viewer, opened));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1677,5 +1864,54 @@ mod tests {
         let cards: Vec<Color32> = fills.iter().filter(|(r, _)| r.width() > 800.0 && r.width() < 1030.0 && r.height() > 400.0).map(|(_, f)| *f).collect();
         assert!(!cards.is_empty(), "no card drawn; wide rectangles: {fills:?}");
         assert!(cards.iter().any(|f| f.a() == 255), "the card lets the page through: {cards:?}");
+    }
+
+    /// REC-01: a note whose save fails is never lost by closing. The viewer stays open with the draft and says that
+    /// closing again discards it; only that second close leaves. Stepping to a neighbour is held back the same way.
+    #[test]
+    fn an_unsaved_note_keeps_the_viewer_open_until_saved_or_discarded() {
+        let ctx = egui::Context::default();
+        let mut viewer = VideoViewer::staged(&ctx, sample_entry(), false, FramingGuide::None);
+        viewer.notes_draft = "A new note".into();
+        let mut failing = |_: &Path, _: &str| -> anyhow::Result<()> { anyhow::bail!("disk is read-only") };
+
+        let mut out = ViewerOutcome { step: Some(1), ..Default::default() };
+        viewer.settle_notes_with(&mut out, &mut failing);
+        assert!(out.step.is_none(), "stepping away with an unsaved note is held back");
+        assert_eq!(viewer.notes_draft, "A new note");
+
+        let mut out = ViewerOutcome { closed: true, ..Default::default() };
+        viewer.settle_notes_with(&mut out, &mut failing);
+        assert!(out.closed, "the second leave with the same draft discards it, as the message said");
+
+        viewer.notes_draft = "Another note".into();
+        let mut out = ViewerOutcome { closed: true, ..Default::default() };
+        viewer.settle_notes_with(&mut out, &mut failing);
+        assert!(!out.closed, "a changed draft is held again");
+        let (is_err, msg) = viewer.status_note.clone().unwrap();
+        assert!(is_err && msg.contains("disk is read-only") && msg.contains("close again"), "{msg}");
+
+        let mut saved = Vec::new();
+        let mut ok = |_: &Path, n: &str| -> anyhow::Result<()> {
+            saved.push(n.to_string());
+            Ok(())
+        };
+        let mut out = ViewerOutcome { closed: true, ..Default::default() };
+        viewer.settle_notes_with(&mut out, &mut ok);
+        assert!(out.closed && out.changed);
+        assert_eq!(saved, vec!["Another note".to_string()]);
+    }
+
+    /// REC-09: dragging the start handle between two frames showed the earlier frame, while the saved copy began with the
+    /// next one (a start at 1.125 s showed 1.000 s and saved from 1.250 s). The start becomes the shown frame's own time, and
+    /// only for the frame of the latest seek.
+    #[test]
+    fn the_trim_start_is_the_frame_shown_for_the_latest_seek() {
+        let frame = |seek, pts_s| DecodedFrame { serial: 1, seek, pts_s, width: 2, height: 2, rgba: vec![0; 16] };
+        assert_eq!(snapped_start(Some(3), &frame(3, 1.0), 10.0), Some(1.0), "the frame shown for 1.125 s is the one at 1.000 s");
+        assert_eq!(snapped_start(Some(3), &frame(2, 0.5), 10.0), None, "a frame of an earlier drag position");
+        assert_eq!(snapped_start(Some(3), &frame(4, 1.5), 10.0), Some(1.5));
+        assert_eq!(snapped_start(None, &frame(3, 1.0), 10.0), None, "no drag: the start stays");
+        assert_eq!(snapped_start(Some(3), &frame(3, 10.0), 10.0), None, "never at or past the end");
     }
 }

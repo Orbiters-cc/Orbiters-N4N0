@@ -703,7 +703,7 @@ fn row(ui: &mut Ui, state: &mut State, favorites: &Favorites, r: Rect, v: &Visit
     // The picture, the world's (Where's cards' own), else the name's colour with a globe.
     let pic = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 27.0), vec2(PIC_W, 54.0));
     match kept_picture(state, &v.world_id) {
-        Some(tex) => paint::squircle_texture(&p, pic, [RADIUS; 4], tex.id(), cover_uv(tex.size_vec2(), pic.size()), Color32::WHITE),
+        Some(tex) => paint::squircle_texture(&p, pic, [theme::squircle(RADIUS); 4], tex.id(), cover_uv(tex.size_vec2(), pic.size()), Color32::WHITE),
         None => {
             let c = widgets::name_color(&name);
             paint::fill_convex(&p, &paint::squircle_points(pic, theme::squircle(RADIUS)), |at| {

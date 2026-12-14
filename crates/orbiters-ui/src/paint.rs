@@ -128,6 +128,43 @@ pub fn squircle_points(rect: Rect, radius: f32) -> Vec<Pos2> {
     squircle_points_corners(rect, [radius; 4])
 }
 
+/// The part of a rounded shape's outline (`outline` with `radii`, as [`squircle_points_corners`] takes them) between the
+/// heights `top` and `bottom`: a band that follows the shape's own corners, convex as the shape is.
+///
+/// A band rounded on its own (`squircle_points_corners` of the band's rect) is not that: its radii are limited to half its
+/// height, so a thin band at a panel's foot gets much squarer corners than the panel's and paints past its outline (the
+/// friend profile's foot fade, b1216/shell [8], owner's picture of the activity card's corners).
+pub fn squircle_band_points(outline: Rect, radii: [f32; 4], top: f32, bottom: f32) -> Vec<Pos2> {
+    let pts = squircle_points_corners(outline, radii);
+    let pts = clip_convex(&pts, |p| p.y >= top, |a, b| cross_at_y(a, b, top));
+    let pts = clip_convex(&pts, |p| p.y <= bottom, |a, b| cross_at_y(a, b, bottom));
+    without_repeats(pts)
+}
+
+/// Where the segment `a`-`b` crosses the height `y`.
+fn cross_at_y(a: Pos2, b: Pos2, y: f32) -> Pos2 {
+    let t = if (b.y - a.y).abs() < f32::EPSILON { 0.0 } else { (y - a.y) / (b.y - a.y) };
+    pos2(a.x + (b.x - a.x) * t, y)
+}
+
+/// A convex polygon cut by one half-plane (`inside`), `cross` giving where an edge leaves or enters it.
+fn clip_convex(pts: &[Pos2], inside: impl Fn(Pos2) -> bool, cross: impl Fn(Pos2, Pos2) -> Pos2) -> Vec<Pos2> {
+    let mut out = Vec::with_capacity(pts.len() + 2);
+    for (i, &a) in pts.iter().enumerate() {
+        let b = pts[(i + 1) % pts.len()];
+        match (inside(a), inside(b)) {
+            (true, true) => out.push(b),
+            (true, false) => out.push(cross(a, b)),
+            (false, true) => {
+                out.push(cross(a, b));
+                out.push(b);
+            }
+            (false, false) => {}
+        }
+    }
+    out
+}
+
 /// A rectangle with squircle corners, filled.
 pub fn fill_squircle(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
     painter.add(Shape::mesh(squircle_mesh(rect, radius, color, feather(painter))));
@@ -771,5 +808,30 @@ mod tests {
             !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
         });
         assert!(covered, "inside, still lit");
+    }
+
+    /// b1216/shell [8]: a band at a panel's foot follows the panel's corners, never wider than the panel at any height
+    /// (a band rounded on its own was, by its clamped radius: square-ish corners past the panel's outline).
+    #[test]
+    fn a_band_follows_the_corners_of_the_shape_it_is_cut_from() {
+        let panel = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 700.0));
+        let radii = [48.0; 4];
+        let band = squircle_band_points(panel, radii, 672.0, 700.0);
+        assert!(band.iter().all(|p| p.y >= 672.0 - 1e-3 && p.y <= 700.0 + 1e-3), "inside the band's heights");
+        let outline = squircle_points_corners(panel, radii);
+        // At each height of the band, its left edge is not left of the panel's.
+        let left_at = |pts: &[Pos2], y: f32| -> f32 {
+            let n = pts.len();
+            (0..n).filter_map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                ((a.y - y) * (b.y - y) <= 0.0 && (a.y - b.y).abs() > 1e-6).then(|| a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y))
+            }).fold(f32::INFINITY, f32::min)
+        };
+        for y in [673.0, 680.0, 690.0, 699.0] {
+            assert!(left_at(&band, y) >= left_at(&outline, y) - 0.05, "at {y}: band {} panel {}", left_at(&band, y), left_at(&outline, y));
+        }
+        // What the old way painted: the band rounded on its own reaches further out near the bottom.
+        let alone = squircle_points_corners(Rect::from_min_max(pos2(0.0, 672.0), pos2(600.0, 700.0)), radii);
+        assert!(left_at(&alone, 695.0) < left_at(&outline, 695.0) - 2.0, "the clamped band was the defect");
     }
 }

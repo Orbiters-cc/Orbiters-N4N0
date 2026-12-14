@@ -31,16 +31,15 @@ use std::collections::HashMap;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-const PAGES: [(&str, Page); 11] = [
+const PAGES: [(&str, Page); 10] = [
     ("home", Page::Home),
     (STATES, Page::Home),
     (CONNECTING, Page::Home),
     ("social", Page::Social),
     ("projects", Page::Projects),
     ("sessions", Page::Sessions),
-    ("worlds", Page::Worlds),
+    ("history", Page::History),
     ("events", Page::Events),
-    ("videos", Page::Videos),
     ("automation", Page::Automation),
     ("settings", Page::Settings),
 ];

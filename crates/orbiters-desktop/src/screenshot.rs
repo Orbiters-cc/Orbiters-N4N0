@@ -83,6 +83,8 @@ mod mac_video;
 mod b1215_optim;
 mod b1215_issues;
 mod b1216_headset;
+mod b1216_shell;
+mod b1216_issues;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -2375,7 +2377,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "worlds",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: signed_in.clone(),
             frames: 120,
             splash: false,
@@ -2390,7 +2392,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         // The world's page flying back into its card (closed on frame 120; `--extend`/`--sequence` show it land).
         Scenario {
             name: "world-close",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: signed_in.clone(),
             frames: 140,
             splash: false,
@@ -2405,7 +2407,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         // A picture shown large shrinking back into its tile (closed on frame 170).
         Scenario {
             name: "world-viewer-close",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: signed_in.clone(),
             frames: 200,
             splash: false,
@@ -2420,7 +2422,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         // The card flying into the world's page, a sixth of a second in.
         Scenario {
             name: "world-flight",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: signed_in.clone(),
             frames: 56,
             splash: false,
@@ -2434,7 +2436,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "world-detail",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: signed_in.clone(),
             frames: 170,
             splash: false,
@@ -2449,7 +2451,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         // Batch 1202 round 2: VRC Search's part of a world's page, with worlds like it (invented answers).
         Scenario {
             name: "world-vrc-search",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: signed_in.clone(),
             frames: 170,
             splash: false,
@@ -2463,7 +2465,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "world-waiting",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: waiting(&signed_in),
             frames: 170,
             splash: false,
@@ -2477,7 +2479,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "world-pictures",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: signed_in.clone(),
             frames: 200,
             splash: false,
@@ -2491,7 +2493,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "world-sharing",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: sharing,
             frames: 200,
             splash: false,
@@ -2505,7 +2507,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "world-signed-out",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: with_account(&idle, crate::state::AccountState::SignedOut, None),
             frames: 200,
             splash: false,
@@ -2519,7 +2521,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "world-viewer",
-            page: Page::Worlds,
+            page: Page::History,
             snapshot: signed_in.clone(),
             frames: 200,
             splash: false,
@@ -2616,10 +2618,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: Some(LibraryShot::ViewOnly),
         },
-        // The videos the worlds played ([`stage_videos`]): the history by day, a bookmark list, the bookmark picker.
+        // The videos the worlds played ([`stage_history`], History on its Videos filter): by day, a bookmark list, the bookmark picker.
         Scenario {
             name: "videos",
-            page: Page::Videos,
+            page: Page::History,
             snapshot: home.clone(),
             frames: 90,
             splash: false,
@@ -2633,7 +2635,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "videos-scrolled",
-            page: Page::Videos,
+            page: Page::History,
             snapshot: home.clone(),
             frames: 90,
             splash: false,
@@ -2647,7 +2649,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "videos-list",
-            page: Page::Videos,
+            page: Page::History,
             snapshot: home.clone(),
             frames: 90,
             splash: false,
@@ -2661,7 +2663,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "videos-picker",
-            page: Page::Videos,
+            page: Page::History,
             snapshot: home.clone(),
             frames: 90,
             splash: false,
@@ -2953,7 +2955,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     ] {
         scenarios.push(Scenario {
             name,
-            page: if name.starts_with("world-") { Page::Worlds } else { Page::Sessions },
+            page: if name.starts_with("world-") { Page::History } else { Page::Sessions },
             snapshot: {
                 let mut snapshot = scenarios[0].snapshot.clone();
                 if name == "gallery-delivery-unlinked" {
@@ -3400,6 +3402,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1215_events::append(&mut scenarios);
     // Batch 1215: Settings' database backup, Photos & captures' card size, the left pane in development mode.
     b1215_misc::append(&mut scenarios);
+    // Batch 1216 (shell): Settings under the side's statuses, Automation in the side once there is one, Explore's crawl.
+    b1216_shell::append(&mut scenarios);
+    // Batch 1216, issues cycle 3: a part of the app Windows blocks, said beside the name and in Settings, About.
+    b1216_issues::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3415,6 +3421,26 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 toasts: vec![],
                 pointer: None,
                 scroll: 0.0,
+                world: None,
+                home: None,
+                library: None,
+            });
+        }
+    }
+    // Batch 1216: History, Visited worlds and Video history in one timeline ([`stage_history`]): all of it, the
+    // worlds alone, a search, a search nothing matches, nothing yet, and further down the days.
+    if let Some(base) = scenarios.iter().find(|s| s.name == "videos").map(|s| s.snapshot.clone()) {
+        for (name, scroll) in [("history", 0.0), ("history-worlds", 0.0), ("history-search", 0.0), ("history-nothing-found", 0.0), ("history-empty", 0.0), ("history-scrolled", 700.0)] {
+            scenarios.push(Scenario {
+                name,
+                page: Page::History,
+                snapshot: base.clone(),
+                frames: 90,
+                splash: false,
+                open_detail: false,
+                toasts: vec![],
+                pointer: None,
+                scroll,
                 world: None,
                 home: None,
                 library: None,
@@ -3456,6 +3482,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 && !(o == "editor" && sc.name.starts_with("editor-"))
                 && !(o == "kept" && sc.name.starts_with("kept-"))
                 && !(o == "groups" && sc.name.starts_with("groups-"))
+                && !(o == "history" && sc.name.starts_with("history-"))
                 && !(o == "launcher" && sc.name.starts_with("launcher-") && !sc.name.starts_with("launcher-small"))
                 && !(o == "sharing" && (sc.name.starts_with("gallery-") || sc.name.starts_with("world-share")))
                 && !(o == "events" && (sc.name.starts_with("events") || sc.name.starts_with("gallery-community")))
@@ -3586,6 +3613,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     vrchat_kept::member(&ctl, sc);
     b1215_auto::before(&ctl, sc);
     crate::pages::launcher::vr_start::set_fixture(b1216_headset::fixture(sc.name));
+    b1216_shell::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
     if sc.name.starts_with("launcher-b1201c3") {
@@ -3715,14 +3743,15 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             if sc.name.starts_with("projects-preview") || sc.name == "projects-stills" {
                 app.projects_mut().stage_preview(sc.name);
             }
-            if sc.page == Page::Videos {
-                stage_videos(&ctx, &mut app, sc.name);
+            if sc.name.starts_with("videos") || sc.name == "history" || sc.name.starts_with("history-") {
+                stage_history(&ctx, &mut app, sc.name);
             }
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1215_groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        b1216_shell::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1214_events::stage(&mut app, sc.name, f);
         b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
@@ -3789,6 +3818,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if (sc.name.starts_with("b1214-updates-") || sc.name.starts_with("b1215-update-")) && f == 10 {
             app.open_settings("app.updates", t);
         }
+        if sc.name == "b1216-blocked-settings" && f == 10 {
+            app.open_settings("app.updates", t);
+        }
         if sc.name == "b1215-settings-db-backup" && f == 10 {
             app.open_settings("storage.db-backup", t);
         }
@@ -3810,7 +3842,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         // A Visited worlds card's right-click menu.
         if sc.name == "world-card-menu" && f == 70 {
-            if let Some(r) = app.worlds_mut().first_card() {
+            if let Some(r) = app.history_mut().first_card() {
                 let p = r.center();
                 input.events.push(Event::PointerMoved(p));
                 input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -4077,31 +4109,108 @@ fn lay_out(gpu: Option<&mut Offscreen>, ctx: &egui::Context, input: RawInput, ui
     }
 }
 
-/// The Videos page over made-up videos and lists, never this computer's (`videos`: the history; `videos-list`: the
-/// second list; `videos-picker`: the bookmark picker on the first video), YouTube's thumbnails the overlay's samples.
-fn stage_videos(ctx: &egui::Context, app: &mut App, name: &str) {
+/// The History page over made-up visits, worlds, pictures, videos and lists, never this computer's: three VRChat runs
+/// over the last days (the latest still running), pictures taken in some stays, videos the worlds played (one played
+/// where no visit was read, one with no world), YouTube's thumbnails the overlay's samples, the worlds' pictures the
+/// launcher's. `videos*`: the Videos filter (`videos-list`: the second list; `videos-picker`: the bookmark picker on the
+/// first video); `history-worlds`: Worlds; `history-search`: "shrine" searched; `history-empty`: nothing at all;
+/// `history-nothing-found`: a search nothing matches; else All.
+fn stage_history(ctx: &egui::Context, app: &mut App, name: &str) {
     use crate::overlay::menu_pages::{sample_rgba, sample_videos};
+    use crate::pages::history::Filter;
     use orbiters_core::video_history::{Bookmark, Bookmarks, History};
+    use orbiters_core::visited::{self, InstanceVisit, Run, Shot, ShotInfo};
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    const H: u64 = 3600;
+    const D: u64 = 86_400;
+    // (id, name, the launcher's sample picture).
+    let worlds: [(&str, &str, u32); 7] = [
+        ("wrld_4cf1a2b3-1111-4c2d-8e3f-5a6b7c8d9e01", "The Black Cat", 1),
+        ("wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f", "Movie Night", 2),
+        ("wrld_2b7e8f90-2222-4d3e-9f40-6b7c8d9e0f12", "Japan Shrine", 3),
+        ("wrld_5d6e7f80-3333-4e4f-a051-7c8d9e0f1a23", "Lakeside Cabin at Dusk", 4),
+        ("wrld_6e7f8091-4444-4f50-b162-8d9e0f1a2b34", "Udon Arcade", 5),
+        ("wrld_7f8091a2-5555-4061-c273-9e0f1a2b3c45", "Midnight Rooftop Lounge", 6),
+        ("wrld_8091a2b3-6666-4172-d384-0f1a2b3c4d56", "Treehouse in the Shade", 7),
+    ];
+    let id = |i: usize| worlds[i].0;
+    let empty = name == "history-empty";
+    // The runs: (started, ago), each with its joins (world, instance, ago); the newest run still under way.
+    let runs: [(u64, &[(usize, &str, u64)]); 4] = [
+        (3 * H + 600, &[(0, "48213~hidden(usr_3f0c1d2e-aaaa-4bbb-8ccc-1d2e3f405162)~region(eu)", 3 * H), (1, "12001~friends(usr_3f0c1d2e-aaaa-4bbb-8ccc-1d2e3f405162)~region(eu)", 2 * H - 900), (2, "77031~region(eu)", 25 * 60)]),
+        (D + 2 * H, &[(3, "30318~private(usr_3f0c1d2e-aaaa-4bbb-8ccc-1d2e3f405162)~region(eu)", D + 2 * H - 300), (2, "51122~region(eu)", D + 50 * 60), (4, "90210~group(grp_0a1b2c3d-7777-4283-e495-1a2b3c4d5e67)~groupAccessType(public)~region(use)", D - 20 * 60)]),
+        (3 * D + 5 * H, &[(5, "60606~friends(usr_3f0c1d2e-aaaa-4bbb-8ccc-1d2e3f405162)~region(jp)", 3 * D + 5 * H - 200), (0, "11447~region(eu)", 3 * D + 3 * H)]),
+        (6 * D + 4 * H, &[(6, "20404~region(eu)", 6 * D + 4 * H - 120), (1, "45120~hidden(usr_3f0c1d2e-aaaa-4bbb-8ccc-1d2e3f405162)~region(eu)", 6 * D + 2 * H)]),
+    ];
+    let mut visits = visited::History::default();
+    if !empty {
+        for (started, joins) in runs.iter().rev() {
+            let mut run = Run { log: format!("output_log_{}.txt", now - started), started: now - started, joins: Vec::new() };
+            for (w, instance, ago) in joins.iter() {
+                visits.record(id(*w), now - ago);
+                visits.record_instance(id(*w), instance, now - ago);
+                run.joins.push(InstanceVisit { world_id: id(*w).into(), instance: (*instance).into(), at: now - ago });
+            }
+            visits.runs.push(run);
+        }
+        // Older visits, from before VRChat's runs were kept: no instance, an end only when the next join came soon.
+        for (w, ago) in [(3, 9 * D + 3 * H), (0, 9 * D + 2 * H), (2, 12 * D + 5 * H), (6, 40 * D)] {
+            visits.record(id(w), now - ago);
+        }
+        for (w, name, _) in &worlds {
+            if let Some(v) = visits.worlds.get_mut(*w) {
+                v.name = Some(name.to_string());
+            }
+        }
+    }
+    // Pictures taken during some stays (ago), the newest first in each world as the worlds list has them.
+    let taken: [(usize, &[u64]); 4] = [(0, &[2 * H + 40 * 60, 2 * H + 35 * 60]), (3, &[D + 2 * H - 1500, D + H + 40 * 60, D + H + 30 * 60, D + H + 25 * 60, D + H + 20 * 60]), (2, &[D + 30 * 60]), (5, &[3 * D + 4 * H])];
+    let mut staged = Vec::new();
+    let texture = |ctx: &egui::Context, key: &str, n: u32| ctx.load_texture(format!("history-{key}"), launcher::picture(&format!("sample://world/{n}")), egui::TextureOptions::LINEAR);
+    let mut listed = Vec::new();
+    for (k, (w, name, n)) in worlds.iter().enumerate() {
+        let Some(seen) = visits.worlds.get(*w) else { continue };
+        let mut shots = Vec::new();
+        for (s, ago) in taken.iter().filter(|(i, _)| *i == k).flat_map(|(_, a)| a.iter()).enumerate() {
+            let path = std::path::PathBuf::from(format!("C:/Users/Tester/Pictures/VRChat/2026-12/VRChat_{k}_{s}_1920x1080.png"));
+            staged.push((path.to_string_lossy().to_string(), texture(ctx, &format!("{k}-{s}"), 10 + (k as u32) * 7 + s as u32)));
+            let info = ShotInfo { world_id: Some(w.to_string()), world_name: Some(name.to_string()), taken: now - ago, width: 1920, height: 1080, ..Default::default() };
+            shots.push(Shot { path, size: 2_400_000, info, sha256: None, clean_sha256: None });
+        }
+        staged.push((w.to_string(), texture(ctx, w, *n)));
+        listed.push(crate::worlds::VisitedWorld {
+            id: w.to_string(),
+            name: name.to_string(),
+            last: seen.last().unwrap_or(0).max(shots.first().map_or(0, |s| s.info.taken)),
+            visits: seen.visits.len(),
+            shots,
+            layers: Default::default(),
+            sessions: Vec::new(),
+        });
+    }
     let samples = sample_videos();
     let mut history = History::default();
     let yt = |i: usize| format!("https://www.youtube.com/watch?v={}", samples[i].id);
-    let plays: [(String, u64, &str); 9] = [
-        (yt(1), 3 * 86_400, "Japan Shrine"),
-        (yt(4), 3 * 86_400 - 1800, "Japan Shrine"),
-        (yt(2), 86_400 + 3600, "The Black Cat"),
-        ("https://stream.vrcdn.live/live/clubnight.live.ts".into(), 2 * 3600, "The Black Cat"),
-        ("https://vimeo.com/76979871".into(), 9 * 86_400, "Movie Night"),
-        (yt(3), 50 * 60, "Movie Night"),
-        (yt(0), 4 * 3600, "Movie Night"),
-        (yt(0), 2 * 3600 + 600, "Movie Night"),
-        (yt(0), 12 * 60, "Movie Night"),
+    // (url, ago, world): played in the stays above, one where no visit was read, one with no world.
+    let plays: Vec<(String, u64, Option<usize>)> = vec![
+        ("https://stream.vrcdn.live/live/clubnight.live.ts".into(), 2 * H + 50 * 60, Some(0)),
+        (yt(0), 90 * 60, Some(1)),
+        (yt(3), 50 * 60, Some(1)),
+        (yt(4), 15 * 60, Some(2)),
+        (yt(1), D + 40 * 60, Some(2)),
+        (yt(2), D + 30 * 60, Some(2)),
+        ("https://vimeo.com/76979871".into(), 5 * D, None),
+        ("https://www.youtube.com/watch?v=sample-trailer".into(), 6 * D + H, Some(1)),
+        ("https://soundcloud.com/lofi-sessions/rain-on-the-window".into(), 15 * D, Some(3)),
     ];
-    for (url, ago, world) in &plays {
-        history.record(url, now - ago, Some("wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f"), Some(world));
-    }
-    for (i, v) in samples.iter().enumerate() {
-        history.set_title(&yt(i), Some((v.title.clone(), v.channel.clone())));
+    if !empty {
+        for (url, ago, world) in &plays {
+            history.record(url, now - ago, world.map(id), world.map(|w| worlds[w].1));
+        }
+        for (i, v) in samples.iter().enumerate() {
+            history.set_title(&yt(i), Some((v.title.clone(), v.channel.clone())));
+        }
+        history.set_title("https://www.youtube.com/watch?v=sample-trailer", Some(("Starlight Express - Official Trailer".into(), "Nebula Pictures".into())));
     }
     let mut bookmarks = Bookmarks::default();
     let mark = |url: String, ago: u64| Bookmark { url, added: now - ago, ..Default::default() };
@@ -4120,7 +4229,21 @@ fn stage_videos(ctx: &egui::Context, app: &mut App, name: &str) {
         })
         .collect();
     let list = (name == "videos-list").then_some(1);
-    app.videos_mut().stand_in(history, bookmarks, list, name == "videos-picker", pictures);
+    if empty {
+        bookmarks = Bookmarks::default();
+    }
+    app.videos_mut().stand_in(history, bookmarks, list, false, pictures);
+    let filter = match name {
+        _ if name.starts_with("videos") => Filter::Videos,
+        "history-worlds" => Filter::Worlds,
+        _ => Filter::All,
+    };
+    let query = match name {
+        "history-search" => "shrine",
+        "history-nothing-found" => "zeppelin",
+        _ => "",
+    };
+    app.history_mut().stand_in(visits, listed, staged, filter, query, name == "videos-picker");
 }
 
 /// Home with one of its features' pages open: YouTube with the overlay's sample suggestions or results (their

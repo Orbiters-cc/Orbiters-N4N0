@@ -267,7 +267,7 @@ impl Tour {
         if session {
             round.extend([Step::OpenSession, Step::OpenViewer, Step::CloseViewer]);
         }
-        round.extend([Step::Page(Page::Worlds), Step::Page(Page::Events), Step::Page(Page::Videos), Step::Page(Page::Settings), Step::Page(Page::Home)]);
+        round.extend([Step::Page(Page::History), Step::Page(Page::Events), Step::Page(Page::Settings), Step::Page(Page::Home)]);
         for feature in [Target::YouTube, Target::Call, Target::Photo, Target::Music, Target::Light] {
             round.extend([Step::Feature(feature), Step::Feature(Target::Back)]);
         }
@@ -583,7 +583,7 @@ impl eframe::App for Bench {
                 }
                 if self.scenario == Scenario::Pages {
                     if now >= self.next_page {
-                        const PAGES: [Page; 5] = [Page::Social, Page::Sessions, Page::Worlds, Page::Settings, Page::Home];
+                        const PAGES: [Page; 5] = [Page::Social, Page::Sessions, Page::History, Page::Settings, Page::Home];
                         self.app.set_page(PAGES[self.pages % PAGES.len()], orbiters_ui::anim::time(ctx));
                         self.pages += 1;
                         self.next_page += 1.0;

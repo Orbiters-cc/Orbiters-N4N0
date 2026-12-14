@@ -52,6 +52,15 @@ cargo xtask release --nightly --notes notes.md   # --reuse-dist, --unsigned as f
 `publish`). A desktop on main may call anything the server's main has. `--server-behind` publishes anyway, for when every
 route the build needs that production lacks reads a 404 as "not available yet".
 
+Once the new nightly is out and served back, `release --nightly` takes the older nightlies' folders out of production's
+feed (each about 111 MB; 110 of them filled the server's disk on 2026-12-14). The newest 10 nightlies, in version order,
+stay. So do the version `nightly.json` offers installs (the one *Nightly offered to users* holds them on), the newest,
+stable's, and every version `channels.json` names (withdrawn, and both sides of each `--back-to`). Stable versions'
+folders, `models`, `macos`, `studio` and the release files are never touched. Only folder names that are exactly a
+nightly version are taken, over the same ssh as `publish`, and the release output lists each one. When something cannot
+be read, or the removal fails, the release says so and still succeeds; the next release tries again. GitHub keeps every
+installer. The development feed already keeps its own last 8 versions (`publish --dev`).
+
 **Which nightly installs are offered.** The website's Admin → N4N0, *Nightly offered to users*, decides: with *Offer every
 new nightly automatically* on (the default), each nightly `release` publishes is offered at once; off, installs stay on
 the version chosen there while newer nightlies are published and listed, not offered. orbiters.cc's backend answers

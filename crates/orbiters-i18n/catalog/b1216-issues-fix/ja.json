@@ -1,0 +1,15 @@
+{
+  "Windows blocked the capture part of Orbiters - N4N0: no recordings or 3D pictures on this computer. Settings, About says what can be done.": "Windows が Orbiters - N4N0 のキャプチャ部分をブロックしました。このコンピューターでは録画も 3D写真もできません。できることは「設定 > 概要」に書かれています。",
+  "Windows blocked the 3D picture maker of Orbiters - N4N0: recordings do not become 3D pictures on this computer. Settings, About says what can be done.": "Windows が Orbiters - N4N0 の 3D写真作成部分をブロックしました。このコンピューターでは録画が 3D写真になりません。できることは「設定 > 概要」に書かれています。",
+  "Windows blocked N4N0's ears: N4N0 cannot hear you on this computer, typing still works. Settings, About says what can be done.": "Windows が N4N0の耳をブロックしました。このコンピューターでは N4N0 があなたの声を聞けません（文字入力は使えます）。できることは「設定 > 概要」に書かれています。",
+  "Windows blocked the call part of Orbiters - N4N0: no calls on this computer. Settings, About says what can be done.": "Windows が Orbiters - N4N0 の通話部分をブロックしました。このコンピューターでは通話できません。できることは「設定 > 概要」に書かれています。",
+  "The capture part ({file}): no recordings and no 3D pictures.": "キャプチャ部分（{file}）：録画も 3D写真もできません。",
+  "The 3D picture maker ({file}): recordings do not become 3D pictures.": "3D写真作成部分（{file}）：録画が 3D写真になりません。",
+  "N4N0's ears ({file}): N4N0 does not hear you; typing still works.": "N4N0の耳（{file}）：N4N0 はあなたの声を聞けません。文字入力は使えます。",
+  "The call part ({file}): no calls.": "通話部分（{file}）：通話できません。",
+  "Blocked": "ブロック中",
+  "Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.": "Windows が Orbiters - N4N0 の一部をブロックしました：\n{parts}\nできることは「設定 > 概要」に書かれています。",
+  "Smart App Control, or a policy of this computer, lets only programs it recognizes run, and it stopped these parts of Orbiters - N4N0:": "スマート アプリ コントロール、またはこのコンピューターのポリシーは、認識されたプログラムしか実行させず、Orbiters - N4N0 の次の部分を止めました：",
+  "Everything else works. Whoever manages this computer can allow these programs; Orbiters - N4N0 tries them again now and then, and at each start.": "ほかの機能はすべて使えます。このコンピューターの管理者ならこれらのプログラムを許可できます。Orbiters - N4N0 はときどき、そして起動するたびにもう一度試します。",
+  "Blocked by Windows": "Windows によるブロック"
+}

@@ -1593,6 +1593,7 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
         }
         widgets::separator(ui);
         updates(ui, cx.ctl, snap);
+        blocked_parts(ui, snap);
         apply |= channel_row(ui, cx.ctl, snap, draft);
         widgets::separator(ui);
         let note = if draft.development {
@@ -1650,6 +1651,23 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
 
 /// The worker log's last lines shown at first under About.
 const WORKER_LINES: usize = 40;
+
+/// The parts of the app Windows would not start (production 12-14, os 4551: Smart App Control or a policy), what goes
+/// without each and what can be done, under the update's row as its own blocked setup is (`controller::update`).
+fn blocked_parts(ui: &mut Ui, snap: &Snapshot) {
+    let parts = &snap.update.blocked_parts;
+    if parts.is_empty() {
+        return;
+    }
+    let mut text = String::from(tr("Smart App Control, or a policy of this computer, lets only programs it recognizes run, and it stopped these parts of Orbiters - N4N0:"));
+    for part in parts {
+        text.push_str("\n• ");
+        text.push_str(&part.means());
+    }
+    text.push('\n');
+    text.push_str(tr("Everything else works. Whoever manages this computer can allow these programs; Orbiters - N4N0 tries them again now and then, and at each start."));
+    widgets::field(ui, tr("Blocked by Windows"), Some(&text), 0.0, |_| {});
+}
 
 /// Updates of an installed app: where they stand, and the button that moves them on (controller/update.rs).
 fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {

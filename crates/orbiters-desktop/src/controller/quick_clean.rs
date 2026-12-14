@@ -474,7 +474,7 @@ impl Controller {
                 // What it costs, in the log now and then (the first time, then every ten minutes).
                 if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(600)) {
                     said = Some(Instant::now());
-                    log_info!("quick clean: measured again in {ms:.1} ms, next in {next} s (VRChat running: {running})", ms = cost.as_secs_f64() * 1000.0, next = wait.as_secs()); // i18n: not shown (a log's line)
+                    log_info!("quick clean: measured again in {ms:.1} ms, next in {next} s (VRChat running: {running})", ms = cost.as_secs_f64() * 1000.0, next = wait.as_secs(), running = running); // i18n: not shown (a log's line)
                 }
                 Some(wait)
             });

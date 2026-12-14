@@ -2056,3 +2056,34 @@ fn review3_kill_helper() {
     }
     let _ = commit(&c, &s);
 }
+
+/// Production 12-13..12-14 (issues cycle 2): "VRChat groups: the … read gave … after 0 ms" from 5 accounts on current
+/// nightlies, the read and its cause both `…` (a `&str` says nothing in the log). The line now names both and, for a read
+/// refused before any request, the check that refuses it; a state of the session is a line of the log, not a report.
+#[test]
+fn a_groups_read_failure_names_the_read_its_cause_and_what_refused_it() {
+    use orbiters_core::app_log::{Arg, ByNothing as _, ByPlain as _};
+    assert_eq!((&&&Arg(&"memberships list")).shown(), "…", "what the line said before");
+    let line = read_failure_line("memberships list", Failure::SignedOut, Duration::ZERO, || "no VRChat session granted to this Orbiters account");
+    let said = (&&&Arg(&line)).shown();
+    assert!(said.contains("the memberships list read") && said.contains(failure_name(Failure::SignedOut)) && said.contains("no VRChat session granted"), "{said}");
+    // A read that reached VRChat: nothing more asked.
+    let slow = read_failure_line("group", Failure::TimedOut, Duration::from_secs(20), || -> &'static str { unreachable!() });
+    assert_eq!(slow.to_string(), "the group read gave no answer in time (VRChat, or the client busy) after 20000 ms");
+    for state in [Failure::SignedOut, Failure::AccountChanged, Failure::Api(GroupFailure::RateLimited(5)), Failure::Api(GroupFailure::Unavailable)] {
+        assert!(expected_read_failure(state), "{state:?}");
+    }
+    for problem in [Failure::TimedOut, Failure::Api(GroupFailure::BadAnswer), Failure::Api(GroupFailure::Forbidden), Failure::Api(GroupFailure::Invalid)] {
+        assert!(!expected_read_failure(problem), "{problem:?}");
+    }
+
+    // On a controller: the session's grant taken back while the window still shows it signed in. The list is refused at
+    // once, as signed out, and the check that refused it is the grant.
+    let (c, sent) = ctl(vec![]);
+    let s = scope(&c);
+    assert_eq!(c.vrchat_source().refusal("usr_test", || true), "nothing refuses it");
+    c.vrchat_login.lock().unwrap().gate.revoke();
+    assert_eq!(c.groups(LINK, s, Request::Discover), Reply::Failed(Failure::SignedOut));
+    assert_eq!(c.vrchat_source().refusal("usr_test", || true), "no VRChat session granted to this Orbiters account");
+    assert!(sent.lock().unwrap().is_empty(), "nothing went to VRChat");
+}

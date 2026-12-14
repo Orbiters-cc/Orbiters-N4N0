@@ -4473,12 +4473,12 @@ pub(crate) fn fit(p: &Painter, s: &str, font: &FontId, width: f32) -> String {
 /// `s` at `size` where it fits `width`; else as large as it fits, down to `least` and no smaller (smaller does not read in a headset), and cut with an ellipsis only past
 /// that, as a last guard.
 /// "Play on hand player" on a YouTube result or a History row (batch 1214): a quiet tile with the accent's play sign; greyed with
-/// a no-entry sign on an avatar known without N4N0 (pointed at, the caption says how to add it). `clip`: the list's.
+/// a no-entry sign on an avatar known without a hand player (pointed at, the caption says how to add it). `clip`: the list's.
 /// Play on hand player in a row's toolbar: a screen playing, in the accent's ring; greyed on an avatar known without N4N0, its label then
 /// saying why.
 pub(crate) fn draw_play_action(clip: &Painter, rect: Rect, facts: &Facts, hovered: bool, pressed: bool) {
     let can = !facts.player_why.greyed();
-    let name = if can { tr("Play on hand player") } else { tr("Hand player: needs N4N0 on your avatar") };
+    let name = facts.player_why.name();
     draw_round_action(clip, rect, icons::MONITOR_PLAY, true, can, hovered, pressed, name);
 }
 
@@ -6275,7 +6275,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(x, rect.center().y - 10.0), Align2::LEFT_CENTER, fit(p, tr("Copy link: for the world's player"), &font, room), font.clone(), theme::mix(look::accent(), Color32::WHITE, 0.3));
             // The second line follows the buttons shown: Drop is hidden without N4N0, and the hand player then says why it is greyed.
             let second = if facts.player_why.greyed() {
-                tr("Hand player: needs N4N0 on your avatar")
+                facts.player_why.name()
             } else if matches!(facts.pointed, Some(Action::VideoPlay(_))) {
                 tr("Hand player: plays it on your avatar")
             } else {

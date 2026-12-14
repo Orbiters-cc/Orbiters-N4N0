@@ -863,6 +863,10 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     let bare = Facts { player_why: crate::hand_player::PlayerWhy::NoN4n0, drop_why: panels::DropWhy::NoN4n0, pointed: Some(panels::Action::VideoPlay(0)), ..results.clone() };
     let bare_at = panels::sheet_items(Sheet::Results, &bare).iter().position(|i| i.action == panels::Action::VideoPlay(0));
     qm_scene("orbit-sheet-results-play-no-n4n0", out, hd, &bare, bare_at, Some(Sheet::Results))?;
+    // N4N0 from before the hand player: Drop stays, Play greyed, its caption saying to update N4N0.
+    let older = Facts { player_why: crate::hand_player::PlayerWhy::NoPlayer, pointed: Some(panels::Action::VideoPlay(0)), ..results.clone() };
+    let older_at = panels::sheet_items(Sheet::Results, &older).iter().position(|i| i.action == panels::Action::VideoPlay(0));
+    qm_scene("orbit-sheet-results-play-no-player", out, hd, &older, older_at, Some(Sheet::Results))?;
     results_over_the_game(out, hd, &idle)?;
     round_18_over_the_game(out, &idle)?;
     // Round 18's pre-check: the cell whose second ring is out stays lit while a cell of that ring is pointed (here one this avatar cannot take, with no kit).

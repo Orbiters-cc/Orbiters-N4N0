@@ -659,6 +659,15 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         s.n4n0.prop_sync = None;
         s
     };
+    // Batch 1214: N4N0 on the avatar worn, from before the hand player: Drop works, Play is greyed and says to update N4N0.
+    let home_no_player = {
+        let mut s = home_drop.clone();
+        s.n4n0.avatar_id = Some("avtr_00000000-0000-4000-8000-000000000008".into());
+        s.n4n0.avatar_read = true;
+        s.n4n0.prop_sync = Some(8);
+        s.n4n0.player = false;
+        s
+    };
     // The same with a link card out in the world (Take back).
     let home_card = {
         let mut s = home_drop.clone();
@@ -1206,6 +1215,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         Scenario { name: "home-results-drop-no-n4n0", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
         Scenario { name: "home-results-drop-no-n4n0-hover", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1050.0, 473.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
         Scenario { name: "home-results-play-no-n4n0-tooltip", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1050.0, 355.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
+        Scenario { name: "home-results-play-no-player-tooltip", page: Page::Home, snapshot: home_no_player.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1050.0, 355.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
         Scenario {
             name: "home-results-drop",
             page: Page::Home,

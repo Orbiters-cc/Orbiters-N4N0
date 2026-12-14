@@ -648,6 +648,8 @@ pub struct CardSender {
     queued: Option<usize>,
     pending: Option<usize>,
     resting: bool,
+    /// How long after the memory went whole its blocks go again ([`CARD_RESEND`] for the card).
+    every: std::time::Duration,
 }
 
 /// How long after a card went whole its blocks go again (one pass), for whoever loaded the avatar since.
@@ -657,7 +659,13 @@ impl CardSender {
     /// A sender for a card of `bytes` on a prop with `sync` values; its memory is cleared first.
     pub fn new(sync: usize, bytes: Vec<u8>) -> Self {
         let sync = sync.max(2);
-        Self { sync, sent: vec![0; bytes.len()], want: bytes, clear: true, resend: 0, resend_due: None, queued: None, pending: None, resting: false }
+        Self { sync, sent: vec![0; bytes.len()], want: bytes, clear: true, resend: 0, resend_due: None, queued: None, pending: None, resting: false, every: CARD_RESEND }
+    }
+
+    /// The same sender, its passes of resends `every` apart (the hand player's memory: 10 s, contracts A4).
+    pub fn resending_every(mut self, every: std::time::Duration) -> Self {
+        self.every = every;
+        self
     }
 
     /// The same card's bytes again (its picture arrived): what changed goes next.
@@ -734,7 +742,7 @@ impl CardSender {
             sent.copy_from_slice(want);
             // The card went whole for the first time: its first pass of resends waits.
             if self.differing().is_none() && self.resend == 0 && self.resend_due.is_none() {
-                self.resend_due = Some(now + CARD_RESEND);
+                self.resend_due = Some(now + self.every);
             }
             return Send::Pointer(block);
         }
@@ -750,7 +758,7 @@ impl CardSender {
                         self.resend += 1;
                         if self.resend >= self.blocks() {
                             self.resend = 0;
-                            self.resend_due = Some(now + CARD_RESEND);
+                            self.resend_due = Some(now + self.every);
                         }
                         block
                     }

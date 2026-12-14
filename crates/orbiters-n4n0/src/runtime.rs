@@ -383,6 +383,10 @@ pub(crate) struct N4n0Runtime {
     pub(crate) screen_present: bool,
     /// The avatar's N4N0 has the hand player (batch 1214): `N4N0/Player/Open` is among its parameters.
     pub(crate) player_present: bool,
+    /// What plays on the hand player, and its broadcast.
+    pub(crate) hand: crate::hand::HandOwner,
+    /// The hand players of the people around, and the one followed.
+    pub(crate) around: crate::hand::HandViewer,
     pub(crate) screen_sync: Option<usize>,
     pub(crate) vr_mode: Option<bool>,
     pub(crate) screen_replace: Option<bool>,
@@ -708,6 +712,7 @@ impl N4n0Runtime {
         self.screen.place_sync = false;
         self.screen.place_channel = false;
         self.screen.avatar(false, false, None, contract::thumbnail::SIZES[0]);
+        self.screen.player.avatar(false, None);
         self.screen.set_gaze(false);
         // VRChat loaded the avatar again (another avatar, another world): no card of the last load is out.
         self.screen.set_card_capable(false);
@@ -879,6 +884,8 @@ impl N4n0Runtime {
             calls: Default::default(),
             screen: self.screen.available,
             player: self.player_present,
+            hand: self.hand.status(self.screen.player.held, self.screen.player.crossed),
+            around: self.around.status(),
             screen_open: self.screen.menu.open,
             desktop_mode: self.screen.menu.desktop_mode,
             menu_request: self.screen.menu_request,
@@ -1326,6 +1333,17 @@ impl N4n0 {
                     n.publish();
                 }
                 n.ears.wait(due);
+            }
+        });
+        // The hand players around (batch 1214, step 4): listed apart, so that a slow answer never holds a step up.
+        let n = self.clone();
+        let _ = std::thread::Builder::new().name("n4n0-hand-around".into()).spawn(move || {
+            while !n.stopped() {
+                n.player_look_around();
+                let until = Instant::now() + crate::hand::AROUND_EVERY;
+                while Instant::now() < until && !n.stopped() {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
             }
         });
     }
@@ -2330,6 +2348,17 @@ impl N4n0 {
                 rt.screen_present = rt.params.contains(orbiters_n4n0_core::menu::screen::local::POINTER) || manifest_screen;
                 rt.player_present = rt.params.contains(PLAYER_OPEN);
                 rt.screen_sync = sync;
+                // The hand player hears Open again and gets its memory whole (VRChat forgot what was set before).
+                let present = rt.player_present;
+                rt.screen.player.avatar(present, sync);
+                // What plays goes on on an avatar with the player (the same one loaded anew); on another, it stops.
+                if rt.player_present {
+                    let hand = std::mem::take(&mut rt.hand);
+                    hand.wanted(&mut rt.screen.player.wanted);
+                    rt.hand = hand;
+                } else if rt.hand.playing.is_some() {
+                    rt.hand.stop();
+                }
                 rt.screen_replace = replace;
                 rt.screen.menu.pinned = pinned;
                 rt.screen_thumbnail = thumbnail;
@@ -2965,6 +2994,7 @@ impl N4n0 {
                 }
             }
             Command::TakeBack => self.card_take_back(),
+            Command::Player { order } => self.player_order(order),
             Command::Input { pads } => {
                 // Up to 30 a second: the N4N0 thread sends them at once, nothing is published.
                 let mut rt = self.n4n0.locked();

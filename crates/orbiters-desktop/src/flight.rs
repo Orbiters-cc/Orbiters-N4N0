@@ -122,6 +122,8 @@ struct Shared {
 }
 
 static RECORDER: OnceLock<Shared> = OnceLock::new();
+/// The writer's turns (each wake-up), for the test that holds an idle writer to none.
+static WRITER_TURNS: AtomicU64 = AtomicU64::new(0);
 /// Whether a VR session runs (the service records only then; the overlay runs only then).
 static IN_VR: AtomicBool = AtomicBool::new(false);
 
@@ -391,10 +393,20 @@ fn write_loop(process: &'static str, dir: PathBuf, rx: Receiver<Rec>) {
     let mut start_note: Option<String> = None;
     let mut retry_at: Option<Instant> = None;
     loop {
-        let rec = match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(rec) => Some(rec),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        WRITER_TURNS.fetch_add(1, Ordering::Relaxed);
+        // No file open (nothing recorded yet, the minute's file closed, or the switch off): parked until a record comes, never
+        // woken by the clock (batch 1215: it woke twice a second for ever). A file open: its flush and its minute need the clock.
+        let rec = if segment.is_none() {
+            match rx.recv() {
+                Ok(rec) => Some(rec),
+                Err(_) => break,
+            }
+        } else {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(rec) => Some(rec),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         };
         if let Some(Rec::Start { note, .. }) = &rec {
             start_note = Some(note.clone());
@@ -1011,6 +1023,29 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(sizes(&dir), before, "nothing written or opened while off");
         assert!(!all().contains("77.25"));
+    }
+
+    /// Batch 1215 item 5: with no file open (its minute closed, or the switch turned off) the writer is parked on its queue: no
+    /// wake-up at all while nothing is recorded (before: two a second for ever, in every process that readied it).
+    #[test]
+    fn an_idle_writer_is_never_woken() {
+        let _one = recorder_turn(true);
+        let dir = shared_test_dir();
+        start_in("test", "idle".into(), dir.clone());
+        event("taken", Some(0), None, None);
+        let all = || names(&dir).iter().filter_map(|n| std::fs::read_to_string(dir.join(n)).ok()).collect::<String>();
+        let waited = Instant::now();
+        while !all().contains("\"e\":\"taken\"") && waited.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // Off: the file closes within a turn, then the writer waits for the next record.
+        set_wanted(false);
+        std::thread::sleep(Duration::from_millis(1200));
+        let before = WRITER_TURNS.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_secs(3));
+        let turns = WRITER_TURNS.load(Ordering::Relaxed) - before;
+        println!("idle writer: {turns} wake-ups in 3 s (before: 6)");
+        assert_eq!(turns, 0, "an idle writer sleeps");
     }
 
     fn shared_test_dir() -> PathBuf {

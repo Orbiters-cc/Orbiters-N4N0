@@ -72,6 +72,7 @@ mod b1213_window;
 mod b1214_db;
 mod b1214_fpv;
 mod b1214_events;
+mod b1215_events;
 mod b1214_clean;
 mod b1214_studio;
 mod b1214_updates;
@@ -3375,6 +3376,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_updates::append(&mut scenarios);
     // Mac 2026-12-13: real videos listed, played, trimmed, cropped and saved on a Mac (and the Manual 3D pic card on its desktop).
     mac_video::append(&mut scenarios);
+    // Batch 1215: an event's live instances, Join now, Create event's rounded preview corner.
+    b1215_events::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3691,6 +3694,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1214_events::stage(&mut app, sc.name, f);
+        b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.

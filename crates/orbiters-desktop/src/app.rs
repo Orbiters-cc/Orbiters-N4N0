@@ -1221,6 +1221,10 @@ impl App {
                     self.sessions.open_storage(false);
                 }
                 pages::Go::Projects => self.set_page(Page::Projects, anim::time(&ctx)),
+                pages::Go::Place { world_id, instance, name, event, picture } => {
+                    self.set_page(Page::Home, anim::time(&ctx));
+                    self.home.choose_event_place(world_id, instance, name, event, picture);
+                }
                 go => {
                     if let Some(target) = go.setting() {
                         self.open_settings(target, anim::time(&ctx));

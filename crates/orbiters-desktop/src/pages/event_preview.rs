@@ -9,7 +9,7 @@
 use crate::worlds::{Picture, Pictures};
 use egui::epaint::{CornerRadius, Shadow, Stroke};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{pos2, vec2, Align, Color32, FontId, Galley, Pos2, Rect, Sense, TextureHandle, Ui};
+use egui::{pos2, vec2, Align, Color32, FontId, Galley, Rect, Sense, TextureHandle, Ui};
 use orbiters_core::event_form::{self as ef, Channels, Community, Form, World};
 use orbiters_i18n::tr;
 use orbiters_ui::theme::{self, Txt};
@@ -91,24 +91,24 @@ pub fn panel(ui: &mut Ui, platform: &mut Platform, look: &Look, pictures: &mut O
         painter_at.set(bg, egui::Shape::rect_filled(rect, r, theme::surface_soft()));
         let glow = Rect::from_center_size(rect.right_top(), vec2(rect.width() * 1.2, rect.height() * 0.9));
         let mut mesh = egui::Mesh::default();
-        radial(&mut mesh, glow, rect, theme::alpha(theme::accent(), 0.14));
-        painter_at.set(lit, egui::Shape::mesh(mesh));
+        radial(&mut mesh, glow, theme::alpha(theme::accent(), 0.14));
+        // Inside the panel's rounded corners (batch 1215: cut to its rectangle, the light showed square past its top right one).
+        painter_at.set(lit, egui::Shape::mesh(orbiters_ui::paint::clip_mesh_to_convex(&mesh, &orbiters_ui::paint::rounded_rect_points(rect, 24.0))));
     }
     ui.allocate_rect(rect, Sense::hover());
 }
 
-/// An ellipse of `color` fading to nothing at its edge, clipped to `within` (a fan of triangles).
-fn radial(mesh: &mut egui::Mesh, ellipse: Rect, within: Rect, color: Color32) {
+/// An ellipse of `color` fading to nothing at its edge (a fan of triangles).
+fn radial(mesh: &mut egui::Mesh, ellipse: Rect, color: Color32) {
     let c = ellipse.center();
     let (rx, ry) = (ellipse.width() / 2.0, ellipse.height() / 2.0);
-    let clip = |p: Pos2| pos2(p.x.clamp(within.left(), within.right()), p.y.clamp(within.top(), within.bottom()));
     let centre = mesh.vertices.len() as u32;
-    mesh.colored_vertex(clip(c), color);
+    mesh.colored_vertex(c, color);
     let n = 48;
     for i in 0..=n {
         let a = std::f32::consts::TAU * i as f32 / n as f32;
         // The website's ellipse fades out over 62% of its size.
-        mesh.colored_vertex(clip(pos2(c.x + rx * 0.62 * a.cos(), c.y + ry * 0.62 * a.sin())), Color32::TRANSPARENT);
+        mesh.colored_vertex(pos2(c.x + rx * 0.62 * a.cos(), c.y + ry * 0.62 * a.sin()), Color32::TRANSPARENT);
     }
     for i in 0..n {
         mesh.add_triangle(centre, centre + 1 + i, centre + 2 + i);

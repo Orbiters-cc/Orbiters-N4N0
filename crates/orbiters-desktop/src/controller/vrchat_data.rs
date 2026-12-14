@@ -153,6 +153,12 @@ pub enum Request {
         world: String,
         instance: String,
     },
+    /// The instances a VRChat group has open now, as VRChat shows them to this account (an event's window and the Events
+    /// tab's "Join now" filter, batch 1215): [`Response::GroupInstances`] or [`Response::ListError`]. Each one listed may then
+    /// be asked for as [`Request::InviteSelf`] for five minutes, as a world's listed instances may.
+    GroupInstances {
+        group: String,
+    },
     /// The signed-in VRChat account's avatar favourite groups (the avatar gun's picker), answered as
     /// [`Response::AvatarGroups`] or [`Response::ListError`]. With its groups asked one by one ([`Request::AvatarFavorites`]),
     /// a picker shows each group as it arrives.
@@ -260,6 +266,8 @@ pub enum Response {
     /// One avatar's details, when VRChat says it is public.
     PublicAvatar(Option<Box<orbiters_core::avatar_search::Details>>),
     ListError(ListError),
+    /// A group's open instances, the fullest first.
+    GroupInstances(Vec<orbiters_core::vrchat_api::GroupInstance>),
 }
 
 /// Where Public Avatars' answer to `request` is kept in the shared cache: by the VRChat account for what is the account's
@@ -348,6 +356,11 @@ impl InstancePermits {
     fn owner(&self, world: &str, id: &str) -> Option<&str> {
         self.owners.get(&(world.to_owned(), id.to_owned())).map(String::as_str)
     }
+    /// A group's instances as VRChat listed them now (`(world, instance)`): each may be gone to, beside those listed before.
+    fn listed_group(&mut self, scope: &Scope, items: &[(String, String)]) {
+        self.entries.retain(|(s, w, i, at)| s == scope && at.elapsed().as_secs() < 300 && !items.iter().any(|(lw, li)| lw == w && li == i));
+        self.entries.extend(items.iter().map(|(w, i)| (scope.clone(), w.clone(), i.clone(), std::time::Instant::now())));
+    }
     fn contains(&self, scope: &Scope, world: &str, id: &str) -> bool {
         self.entries.iter().chain(&self.made).any(|(s, w, i, at)| s == scope && w == world && i == id && at.elapsed().as_secs() < 300)
     }
@@ -392,6 +405,9 @@ impl Controller {
     pub(crate) fn vrchat_data_until(self: &Shared, scope: Scope, request: Request, deadline: std::time::Instant) -> Result {
         if matches!(&request, Request::WorldDetails { .. } | Request::WorldInstances { .. } | Request::WorldInstancesNext { .. } | Request::CreateInstance { .. } | Request::InviteSelf { .. } | Request::GoThere { .. }) {
             return Ok(self.vrchat_world_data(scope, request, deadline));
+        }
+        if let Request::GroupInstances { group } = &request {
+            return Ok(self.vrchat_group_instances(scope, group, deadline));
         }
         if scope != Scope::of(&self.view()) {
             return Err(tr("The account changed. Please try again.").into());
@@ -621,7 +637,7 @@ impl Controller {
                         Response::PublicAvatars(super::public_avatars::searcher().locked().by_author(&author, page))
                     }
                 }
-                Request::WorldDetails { .. } | Request::WorldInstances { .. } | Request::WorldInstancesNext { .. } | Request::CreateInstance { .. } | Request::InviteSelf { .. } | Request::GoThere { .. } => unreachable!(),
+                Request::WorldDetails { .. } | Request::WorldInstances { .. } | Request::WorldInstancesNext { .. } | Request::CreateInstance { .. } | Request::InviteSelf { .. } | Request::GoThere { .. } | Request::GroupInstances { .. } => unreachable!(),
             })
         })()
         .map_err(|e| e.to_string());
@@ -635,6 +651,36 @@ impl Controller {
             }
         }
         result
+    }
+
+    /// [`Request::GroupInstances`]: one read of VRChat's, through the account's own session and its pacing; what it lists may be
+    /// asked for as an invite to oneself for five minutes.
+    fn vrchat_group_instances(self: &Shared, scope: Scope, group: &str, deadline: std::time::Instant) -> Response {
+        use orbiters_core::vrchat_api::{Error, GroupFailure};
+        let changed = || Response::ListError(ListError::Failed(tr("The account changed. Please try again.").into()));
+        if scope != Scope::of(&self.view()) {
+            return changed();
+        }
+        let Some(user) = scope.user.clone().filter(|_| scope.allowed) else { return Response::ListError(ListError::SignInRequired) };
+        if !orbiters_core::groups::is_group_id(group) {
+            return Response::ListError(ListError::Failed(tr("VRChat no longer knows this group.").into()));
+        }
+        let read = self.vrchat_source().personal_until(&user, || scope == Scope::of(&self.view()), deadline, |c| Ok(c.group_instances(group)));
+        if scope != Scope::of(&self.view()) {
+            return changed();
+        }
+        let list = match read {
+            Ok(Ok(list)) => list,
+            Err(Error::Unauthorized | Error::Disabled) | Ok(Err(GroupFailure::SignedOut | GroupFailure::Disabled)) => return Response::ListError(ListError::SignInRequired),
+            Err(Error::RateLimited(wait)) => return Response::ListError(ListError::RateLimited { seconds: wait.as_secs().max(1) }),
+            Ok(Err(GroupFailure::RateLimited(seconds))) => return Response::ListError(ListError::RateLimited { seconds }),
+            Ok(Err(GroupFailure::Forbidden)) => return Response::ListError(ListError::Failed(tr("VRChat does not show this group's instances to you.").into())),
+            Ok(Err(GroupFailure::NotFound)) => return Response::ListError(ListError::Failed(tr("VRChat no longer knows this group.").into())),
+            Err(_) | Ok(Err(_)) => return Response::ListError(ListError::Failed(tr("VRChat could not be reached").into())),
+        };
+        let listed: Vec<(String, String)> = list.iter().map(|i| (i.world_id.clone(), i.instance_id.clone())).collect();
+        self.instance_permits.locked().listed_group(&scope, &listed);
+        Response::GroupInstances(list)
     }
 
     /// The VRChat account the instance was made here for.

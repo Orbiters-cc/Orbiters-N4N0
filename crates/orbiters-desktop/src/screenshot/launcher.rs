@@ -492,7 +492,7 @@ const OPTIONS_CUSTOMIZE: egui::Pos2 = egui::Pos2 { x: 960.0, y: 92.0 };
 /// ("launcher-where"; its second page; a card chosen; a new instance's kind changed and its list open; one being
 /// made), only places visited, nothing visited yet, the history still read, signed out of VRChat, no pictures
 /// (offline), a chosen card gone, an event waiting for its invite, and a profile of another account chosen.
-pub(super) const WHERE: [&str; 19] = [
+pub(super) const WHERE: [&str; 20] = [
     "launcher-where",
     "launcher-where-page-2",
     "launcher-where-selected",
@@ -512,6 +512,8 @@ pub(super) const WHERE: [&str; 19] = [
     "launcher-joining-failed",
     "launcher-where-no-log",
     "launcher-small-where",
+    // Batch 1215 events: the invite card says the invite's age (five minutes old).
+    "launcher-where-invite-age",
 ];
 
 /// REQUEST21 6 and 7: Home's All tools; Where's Previous instances, its sheet over Home (forty made-up instances), searched,
@@ -899,6 +901,11 @@ pub(super) fn data(name: &str) -> LauncherState {
     if WHERE.contains(&name) || PREVIOUS.contains(&name) || STARS.contains(&name) {
         if let Some(place) = s.invites.iter_mut().find(|i| i.kind == InviteKind::Invite).and_then(|i| i.place.as_mut()) {
             place.world_name = "Chill House".into();
+        }
+        if name == "launcher-where-invite-age" {
+            if let Some(i) = s.invites.iter_mut().find(|i| i.kind == InviteKind::Invite) {
+                i.received_at -= 5 * 60;
+            }
         }
         if name == "launcher-where-signed-out" || name == "launcher-where-previous-signed-out" {
             s.source = Source::Nothing;

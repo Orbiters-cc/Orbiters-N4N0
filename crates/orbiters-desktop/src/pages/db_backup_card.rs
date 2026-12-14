@@ -55,12 +55,14 @@ fn look(root: PathBuf, social: PathBuf) -> Look {
     Look { backups: backup::list(&root), need: backup::needed(&stores) + backup::KEEP_FREE, free, stores: stores.len(), root }
 }
 
+#[cfg(test)]
 fn social() -> PathBuf {
-    if cfg!(test) {
-        orbiters_core::paths::test_roots().config.join("social")
-    } else {
-        backup::social_dir()
-    }
+    orbiters_core::paths::test_roots().config.join("social")
+}
+
+#[cfg(not(test))]
+fn social() -> PathBuf {
+    backup::social_dir()
 }
 
 fn when(at: i64) -> String {
@@ -120,7 +122,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft: &mut S
             None => tr("Checking the space it needs…").to_string(),
         };
         let can = !making && room && look.is_some_and(|l| l.stores > 0);
-        widgets::field(ui, tr("Back up now"), Some(&about), 150.0, |ui| {
+        widgets::field(ui, tr("Back up now"), Some(&about), 195.0, |ui| {
             let b = Button::new(tr("Back up now")).icon(if making { icons::HOURGLASS_MEDIUM } else { icons::DOWNLOAD_SIMPLE }).size(Size::Sm).enabled(can);
             if b.show(ui).clicked() && can {
                 let (r, s) = (root.clone(), social());
@@ -143,7 +145,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft: &mut S
         }
         widgets::separator(ui);
         let shown = root.display().to_string();
-        widgets::field(ui, tr("Backups folder"), Some(&shown), 230.0, |ui| {
+        widgets::field(ui, tr("Backups folder"), Some(&shown), 250.0, |ui| {
             if Button::new(tr("Change")).icon(icons::FOLDER).size(Size::Sm).id_salt("db-backup-change").show(ui).clicked() && !state.picking.running() {
                 let start = root.clone();
                 state.picking = Job::spawn(&ctx, move || rfd::FileDialog::new().set_directory(&start).pick_folder());
@@ -172,7 +174,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft: &mut S
             ui,
             tr("Restore a backup"),
             Some(tr("By hand, with N4N0 closed: quit it from its tray icon, then copy a backup's files into its history folder, replacing those there. N4N0 reads them at its next start.")),
-            190.0,
+            220.0,
             |ui| {
                 if Button::new(tr("Open the history folder")).icon(icons::FOLDER_OPEN).size(Size::Sm).id_salt("db-backup-history").show(ui).clicked() {
                     let s = social();

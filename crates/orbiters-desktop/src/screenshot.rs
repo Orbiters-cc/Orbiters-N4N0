@@ -3760,7 +3760,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             app.open_settings("app.updates", t);
         }
         if sc.name == "b1215-settings-db-backup" && f == 10 {
-            app.open_settings("database.backup", t);
+            app.open_settings("storage.db-backup", t);
         }
         if sc.name.starts_with("settings-every-nightly") && f == 10 {
             app.open_settings("app.every_nightly", t);

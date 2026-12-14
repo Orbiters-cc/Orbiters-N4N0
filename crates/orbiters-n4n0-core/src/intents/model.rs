@@ -133,7 +133,8 @@ fn parameter(name: &str) -> Value {
         "statuses" => json!({ "type": "array", "items": { "enum": ["join_me", "online", "ask_me", "busy"] } }),
         "present" | "absent" => json!({ "type": "array", "items": { "type": "string" } }),
         "subject" => json!({ "type": "string", "maxLength": 100 }),
-        "status_contains" => json!({ "type": "string", "maxLength": crate::watches::CONTAINS_MOST, "description": "words the friend's status text must contain" }), // i18n: not shown
+        // What it holds `watch_friend`'s line says (batch 1214: said twice before).
+        "status_contains" => json!({ "type": "string", "maxLength": crate::watches::CONTAINS_MOST }),
         "language" => json!({ "enum": TRANSLATE_TARGETS }),
         "name" => json!({ "type": "string", "maxLength": 40 }),
         "page" => json!({ "enum": Page::ALL.iter().map(|p| p.key()).collect::<Vec<_>>() }),

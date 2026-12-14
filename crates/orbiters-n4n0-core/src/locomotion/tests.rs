@@ -555,3 +555,179 @@ fn a_carried_value_the_avatar_already_has_needs_no_echo() {
     assert!(matches!(outcome, Some(DriverOutcome::Verified { .. })), "outcome {outcome:?}, sent {sent:?}");
     assert!(!sent.iter().any(|m| m.value == OscValue::Int(255)), "nothing reset: {sent:?}");
 }
+
+/// The GoGo Loco parameters of a stock GoGo Loco 1.8.3 avatar as VRChat's OSC config lists them (the owner's avatars of
+/// 2026-12-14 have the same set: `Go/Pose` readable, no `Go/StandType`).
+fn gogo_183_config() -> AvatarSchema {
+    vrchat_config(&[
+        ("Go/JSRF/Timer", "Bool"), ("Go/FloatEnd", "Bool"), ("Go/Jump", "Bool"), ("Go/Action", "Bool"), ("Go/Mirror", "Bool"),
+        ("Go/PosePlaySpace", "Bool"), ("Go/Pose", "Bool"), ("Go/Crouch", "Bool"), ("Go/Prone", "Bool"), ("Go/Head", "Bool"),
+        ("Go/Swimming", "Bool"), ("Go/ProneIdle", "Int"), ("Go/CrouchIdle", "Int"), ("Go/StandIdle", "Int"),
+        ("Go/Jump&Fall", "Bool"), ("Go/PoseRadial", "Float"), ("Go/Height", "Float"), ("Go/Locomotion", "Bool"),
+        ("Go/Stationary", "Bool"), ("Go/Float", "Float"), ("VRCEmote", "Int"),
+    ])
+}
+
+/// Switches `m` to `avatar` (its OSC config `cfg`) at `t`, feeds what a loading avatar says for up to 4 s (with `noise`
+/// beside it, as a headset sends), and gives the first carry action.
+fn switch_and_wait(m: &mut PoseCarryMachine, avatar: &str, cfg: &AvatarSchema, t: Instant, noise: &[(&str, OscValue)]) -> CarryAction {
+    m.on_avatar_switch(avatar, true, t);
+    let mut now = t;
+    let action = m.on_local_osc_config(avatar, cfg, now);
+    if !matches!(action, CarryAction::None) {
+        return action;
+    }
+    for _ in 0..40 {
+        now += Duration::from_millis(100);
+        for (name, value) in noise {
+            let a = m.on_incoming_parameter(name, value, now);
+            if !matches!(a, CarryAction::None) {
+                return a;
+            }
+        }
+        let a = m.on_incoming_parameter("Upright", &OscValue::Float(1.0), now);
+        if !matches!(a, CarryAction::None) {
+            return a;
+        }
+        let a = m.tick(now);
+        if !matches!(a, CarryAction::None) {
+            return a;
+        }
+    }
+    CarryAction::None
+}
+
+fn presses(action: &CarryAction, code: i32) -> bool {
+    matches!(action, CarryAction::Apply(plan) if plan.steps.iter().any(|s| s.sends.iter().any(|(_, v)| *v == OscValue::Int(code))))
+}
+
+/// A GoGo Loco pose as a headset wearer holds it: chosen from the menu, `Go/Pose` on, and the avatar moving under the
+/// head the whole time (`VelocityMagnitude` well above a walk's start, `Go/Stationary` off). GoGo Loco never leaves a
+/// pose for moving, so the next GoGo Loco avatar takes the same pose (batch 1216 [28]: the pose was dropped).
+#[test]
+fn a_gogo_pose_held_in_a_headset_is_kept_at_the_switch_whatever_the_avatar_moves() {
+    let mut m = PoseCarryMachine::shipped();
+    let t0 = Instant::now();
+    let cfg = gogo_183_config();
+    let _ = m.on_local_osc_config("avtr_a", &cfg, t0);
+    let ms = |n| t0 + Duration::from_millis(n);
+    let _ = m.on_incoming_parameter("VRMode", &OscValue::Int(1), ms(10));
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), ms(100));
+    let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), ms(150));
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(0), ms(300));
+    for i in 0..30 {
+        let _ = m.on_incoming_parameter("VelocityMagnitude", &OscValue::Float(0.4 + (i % 5) as f32 * 0.3), ms(400 + i * 50));
+    }
+    assert_eq!(m.last_pose_emote(), Some(246), "moving never ends a GoGo Loco pose");
+    // The swap itself: the loading avatar snaps to the head and moves fast.
+    let noise = [("VelocityMagnitude", OscValue::Float(2.5)), ("Go/Pose", OscValue::Bool(false))];
+    let action = switch_and_wait(&mut m, "avtr_b", &cfg, ms(3000), &noise);
+    assert!(presses(&action, 246), "the next GoGo Loco avatar is asked for the same pose: {action:?}");
+    let kinds: Vec<TraceKind> = m.drain_traces().iter().map(|t| t.kind).collect();
+    assert!(kinds.contains(&TraceKind::PoseSeen) && kinds.contains(&TraceKind::SwitchSnapshot), "{kinds:?}");
+}
+
+/// GoGo Loco's own exit says the pose ended (`Go/Pose` off with no new press: the same button again, the play space
+/// exit): nothing is carried, and the trace says why.
+#[test]
+fn go_pose_off_ends_the_pose_as_gogo_loco_does() {
+    let mut m = PoseCarryMachine::shipped();
+    let t0 = Instant::now();
+    let cfg = gogo_183_config();
+    let _ = m.on_local_osc_config("avtr_a", &cfg, t0);
+    let ms = |n| t0 + Duration::from_millis(n);
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), ms(100));
+    let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), ms(150));
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(0), ms(300));
+    let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(false), ms(2000));
+    assert_eq!(m.last_pose_emote(), None);
+    let forgotten = m.drain_traces().into_iter().find(|t| t.kind == TraceKind::PoseForgotten).expect("the end is traced");
+    assert_eq!(forgotten.reason.as_deref(), Some("go_pose_off"));
+    m.on_avatar_switch("avtr_b", true, ms(3000));
+    assert!(!m.is_active(), "standing: nothing to carry");
+    // The reset and a station end it too.
+    for (name, value) in [("VRCEmote", OscValue::Int(255)), ("InStation", OscValue::Bool(true))] {
+        let mut m = PoseCarryMachine::shipped();
+        let _ = m.on_local_osc_config("avtr_a", &cfg, t0);
+        let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), ms(100));
+        let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), ms(150));
+        let _ = m.on_incoming_parameter(name, &value, ms(500));
+        assert_eq!(m.last_pose_emote(), None, "{name} ends the pose");
+    }
+}
+
+/// Choosing another pose while in one: GoGo Loco leaves the old one (`Go/Pose` off) and takes the new one (`Go/Pose`
+/// on). The new one is what is carried.
+#[test]
+fn a_pose_changed_through_go_pose_off_keeps_the_new_pose() {
+    let mut m = PoseCarryMachine::shipped();
+    let t0 = Instant::now();
+    let cfg = gogo_183_config();
+    let _ = m.on_local_osc_config("avtr_a", &cfg, t0);
+    let ms = |n| t0 + Duration::from_millis(n);
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), ms(100));
+    let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), ms(150));
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(0), ms(300));
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(250), ms(1000));
+    let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(false), ms(1030));
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(0), ms(1030));
+    assert_eq!(m.last_pose_emote(), None, "between the two poses none is in force");
+    let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), ms(1060));
+    assert_eq!(m.last_pose_emote(), Some(250));
+    let action = switch_and_wait(&mut m, "avtr_b", &cfg, ms(3000), &[]);
+    assert!(presses(&action, 250), "{action:?}");
+}
+
+/// In a pose N4N0 never saw chosen (taken before it watched): at the switch nothing is guessed, and the wearer is told
+/// why it was not kept.
+#[test]
+fn a_pose_taken_before_n4n0_watched_is_said_not_kept() {
+    let mut m = PoseCarryMachine::shipped();
+    let t0 = Instant::now();
+    let cfg = gogo_183_config();
+    let _ = m.on_local_osc_config("avtr_a", &cfg, t0);
+    let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), t0 + Duration::from_millis(100));
+    assert!(m.pose_unknown());
+    m.drain_traces();
+    m.on_avatar_switch("avtr_b", true, t0 + Duration::from_secs(1));
+    assert!(!m.is_active());
+    let reports: Vec<CarryReport> = m.drain_traces().iter().filter_map(CarryReport::from_trace).collect();
+    assert_eq!(reports, vec![CarryReport::UnknownPose]);
+}
+
+/// Every ending of a carry the wearer is told of maps to its report; a carry they took over says nothing.
+#[test]
+fn carry_reports_follow_the_carry_s_own_ending() {
+    let with = |kind: TraceKind, target: Option<&str>| {
+        let mut ev = TraceEvent::new(kind);
+        ev.target_system = target.map(str::to_string);
+        CarryReport::from_trace(&ev)
+    };
+    assert_eq!(with(TraceKind::Verified, Some("gogoloco_1_8_3")), Some(CarryReport::Kept { system_id: "gogoloco_1_8_3".into() }));
+    assert_eq!(with(TraceKind::UnsupportedTarget, None), Some(CarryReport::NoAddon));
+    assert_eq!(
+        with(TraceKind::UnsupportedTarget, Some("nirvash_laydown_v10")),
+        Some(CarryReport::NoMatchingPose { system_id: "nirvash_laydown_v10".into() })
+    );
+    assert_eq!(with(TraceKind::Timeout, None), Some(CarryReport::NoAnswer));
+    assert_eq!(with(TraceKind::FailedRollback, Some("locofix_v7")), Some(CarryReport::NotFullyRestored { system_id: "locofix_v7".into() }));
+    assert_eq!(with(TraceKind::Aborted, None), None);
+    assert_eq!(with(TraceKind::PoseSeen, None), None);
+    assert_eq!(addon_display_name("gogoloco_1_8_6_beyond"), "GoGo Loco");
+
+    // Switching onto an avatar with no add-on N4N0 knows ends in "no add-on", and nothing is written to it.
+    let mut m = PoseCarryMachine::shipped();
+    let t0 = Instant::now();
+    let _ = m.on_local_osc_config("avtr_a", &gogo_183_config(), t0);
+    let _ = m.on_incoming_parameter("VRCEmote", &OscValue::Int(246), t0);
+    let _ = m.on_incoming_parameter("Go/Pose", &OscValue::Bool(true), t0);
+    let plain = vrchat_config(&[("VRCEmote", "Int"), ("Hoodie", "Bool")]);
+    m.on_avatar_switch("avtr_b", true, t0 + Duration::from_secs(1));
+    let _ = m.on_local_osc_config("avtr_b", &plain, t0 + Duration::from_secs(1));
+    let names: BTreeSet<String> = ["VRCEmote", "Hoodie"].iter().map(|s| s.to_string()).collect();
+    let values: BTreeMap<String, OscValue> = [("VRCEmote".to_string(), OscValue::Int(0)), ("Hoodie".to_string(), OscValue::Bool(false))].into();
+    let action = m.on_avatar_parameters(Some("avtr_b"), &names, &values, t0 + Duration::from_secs(3));
+    assert!(matches!(action, CarryAction::UnsupportedTarget), "{action:?}");
+    let reports: Vec<CarryReport> = m.drain_traces().iter().filter_map(CarryReport::from_trace).collect();
+    assert_eq!(reports, vec![CarryReport::NoAddon]);
+}

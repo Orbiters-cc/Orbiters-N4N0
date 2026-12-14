@@ -4176,3 +4176,82 @@ fn pending_carry_rechecks_the_switch_and_the_targets_access() {
         t.shutdown(&n);
     }
 }
+
+/// A GoGo Loco 1.8.3 avatar as OSCQuery shows it (stock `VRCEmote`, `Go/Pose` readable).
+fn gogo_183_tree(id: &str) -> serde_json::Value {
+    let mut tree = avatar_tree(id);
+    for (name, kind, val) in [
+        ("VRCEmote", "i", json!(0)),
+        ("Go/Pose", "F", json!(false)),
+        ("Go/Float", "f", json!(0.25)),
+        ("Go/Stationary", "F", json!(false)),
+        ("Go/StandIdle", "i", json!(0)),
+        ("Go/CrouchIdle", "i", json!(0)),
+        ("Go/ProneIdle", "i", json!(0)),
+        ("Go/Locomotion", "F", json!(false)),
+    ] {
+        put_node(&mut tree, &parameter(name), kind, val, 3);
+    }
+    tree
+}
+
+/// Batch 1216 [28]: a GoGo Loco pose held in a headset (the avatar moving under the head the whole time) is taken by the
+/// next GoGo Loco avatar without the wearer doing anything, and the app says it was kept: a toast, and the Avatar state
+/// sheet's line for the avatar worn. Then a switch to an avatar with no add-on writes nothing and says why.
+#[test]
+fn a_gogo_pose_held_in_a_headset_is_kept_and_said_kept() {
+    let (t, n, vrchat) = n4n0_on_avatar(gogo_183_tree("avtr_gogo_a"));
+    t.settings.lock().unwrap().n4n0.set_keep_pose(true);
+    assert!(soon(|| t.view().states.locomotion.as_ref().is_some_and(|l| l.system_id.starts_with("gogoloco"))));
+    n.on_parameter("VRMode", &OscValue::Int(1));
+    n.on_parameter("VRCEmote", &OscValue::Int(246));
+    n.on_parameter("Go/Pose", &OscValue::Bool(true));
+    n.on_parameter("VRCEmote", &OscValue::Int(0));
+    for i in 0..20 {
+        n.on_parameter("VelocityMagnitude", &OscValue::Float(0.3 + (i % 4) as f32 * 0.4));
+    }
+
+    n.on_avatar("avtr_gogo_b".into());
+    let (_, query) = self::vrchat(gogo_183_tree("avtr_gogo_b"));
+    t.set_vrchat_query(query);
+    n.refresh_avatar(Some("avtr_gogo_b".into()), HashMap::new(), 0);
+    let mut all_writes = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline && !t.notices().iter().any(|(k, _)| *k == NoticeKind::Success) {
+        let batch = received(&vrchat, Duration::from_millis(150));
+        for (addr, arg) in &batch {
+            if let Some(pname) = addr.strip_prefix(PARAMETERS_PREFIX) {
+                let val = match arg {
+                    OscType::Int(i) => OscValue::Int(*i),
+                    OscType::Float(f) => OscValue::Float(*f),
+                    OscType::Bool(b) => OscValue::Bool(*b),
+                    _ => continue,
+                };
+                n.on_parameter(pname, &val);
+                // GoGo Loco takes the pose: its Go/Pose goes on.
+                if pname == "VRCEmote" && val == OscValue::Int(246) {
+                    n.on_parameter("Go/Pose", &OscValue::Bool(true));
+                }
+            }
+        }
+        all_writes.extend(batch);
+    }
+    assert!(all_writes.contains(&(parameter("VRCEmote"), OscType::Int(246))), "pose 246 asked of the new avatar: {all_writes:?}");
+    assert!(
+        t.notices().iter().any(|(k, m)| *k == NoticeKind::Success && m == "Pose kept (GoGo Loco)"),
+        "said kept: {:?}",
+        t.notices()
+    );
+    assert!(soon(|| matches!(t.view().states.pose_carry, Some(orbiters_n4n0_core::locomotion::CarryReport::Kept { .. }))), "the sheet's line says it");
+
+    // Onto an avatar with no add-on: nothing written to it, and the reason said.
+    n.on_avatar("avtr_plain".into());
+    let (_, query) = self::vrchat(avatar_tree("avtr_plain"));
+    t.set_vrchat_query(query);
+    n.refresh_avatar(Some("avtr_plain".into()), HashMap::new(), 0);
+    assert!(soon(|| t.notices().iter().any(|(_, m)| m == "Pose not kept: this avatar has no sitting or lying add-on N4N0 knows")), "{:?}", t.notices());
+    let after = received(&vrchat, Duration::from_millis(300));
+    assert!(!after.iter().any(|(a, _)| a.contains("VRCEmote") || a.contains("Go/")), "nothing written to it: {after:?}");
+    assert_eq!(t.view().states.pose_carry, Some(orbiters_n4n0_core::locomotion::CarryReport::NoAddon));
+    t.shutdown(&n);
+}

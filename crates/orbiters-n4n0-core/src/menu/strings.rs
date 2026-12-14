@@ -57,7 +57,7 @@ texts! {
     HomePhoto = "home.photo" => "3D picture",
     HomeMusic = "home.music" => "Music",
     HomeLight = "home.light" => "Light",
-    HomeStates = "home.states" => "States",
+    HomeStates = "home.states" => "Avatar state",
     HomeTracking = "home.tracking" => "Tracking",
     HomeSuggest = "home.suggest" => "Suggest",
     /// Search: its button beside the field and the keyboard's green key.
@@ -118,7 +118,7 @@ texts! {
     LightMedium = "light.medium" => "Medium",
     LightBright = "light.bright" => "Bright",
     /// The States page.
-    StatesTitle = "states.title" => "States",
+    StatesTitle = "states.title" => "Avatar state",
     StatesNew = "states.new" => "New state",
     StatesApply = "states.apply" => "Apply",
     StatesDefault = "states.default" => "Default",

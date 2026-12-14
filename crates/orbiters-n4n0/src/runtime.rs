@@ -433,6 +433,8 @@ pub(crate) struct N4n0Runtime {
     /// Tracks locomotion pose across avatar switches (GoGo Loco, WetCat LocomotionFix, Nirvash Laydown).
     pub(crate) pose_carry: locomotion::PoseCarryMachine,
     pose_playback: PosePlayback,
+    /// What carrying the pose to the avatar worn came to, and that avatar (the Avatar state sheet says it).
+    pub(crate) pose_report: Option<(String, locomotion::CarryReport)>,
     /// The avatar's N4N0 version (its manifest's), and the versions the bottom of Home shows.
     pub(crate) n4n0_version: Option<String>,
     pub(crate) versions: String,
@@ -599,6 +601,7 @@ impl N4n0Runtime {
         self.params.clear();
         self.pose_carry = Default::default();
         self.pose_playback = Default::default();
+        self.pose_report = None;
         self.input.forget_avatar();
         self.mirror.forget_avatar();
         self.controls = Controls::default();
@@ -894,7 +897,14 @@ impl N4n0Runtime {
             photo_countdown: self.screen.countdown(Instant::now()),
             photo_wait: self.screen.photo_wait,
             light: self.light.map(|l| N4n0Light { on: l.on, color: l.color, level: l.level }),
-            states: self.states.view(self.avatar_id.as_deref(), self.avatar_name.as_deref(), self.pose_carry.current_system()),
+            states: crate::status::StatesView {
+                pose_carry: self
+                    .pose_report
+                    .as_ref()
+                    .filter(|(avatar, _)| self.avatar_id.as_deref() == Some(avatar.as_str()))
+                    .map(|(_, report)| report.clone()),
+                ..self.states.view(self.avatar_id.as_deref(), self.avatar_name.as_deref(), self.pose_carry.current_system())
+            },
             can_drop: self.screen.card_ready(),
             card: self.screen.card_view(),
             tracking: self.tracking.clone(),
@@ -1269,6 +1279,28 @@ impl N4n0 {
         self.host.notify(kind, message.into());
     }
 
+    /// Writes the pose carry's trace, and says what a carry came to (a toast, and the Avatar state sheet's line for the
+    /// avatar worn). Whether it published (the caller need not again).
+    pub(crate) fn pose_traces(self: &Shared, traces: &[locomotion::TraceEvent]) -> bool {
+        let mut said = None;
+        for ev in traces {
+            locomotion::append_trace(ev);
+            if let Some(report) = locomotion::CarryReport::from_trace(ev) {
+                said = Some(report);
+            }
+        }
+        let Some(report) = said else { return false };
+        {
+            let mut rt = self.n4n0.locked();
+            let Some(avatar) = rt.avatar_id.clone() else { return false };
+            rt.pose_report = Some((avatar, report.clone()));
+        }
+        let (kind, message) = crate::status::pose_report_notice(&report);
+        self.notify(kind, message);
+        self.publish();
+        true
+    }
+
     /// Runs `action` on the app's OSC action queue, after what OSC messages asked for before.
     pub(crate) fn queue(self: &Shared, action: impl FnOnce(&Shared) + Send + 'static) {
         let n = self.clone();
@@ -1382,7 +1414,6 @@ impl N4n0 {
         let mut gave_up = false;
         let mut expired = Vec::new();
         let mut pose_traces: Vec<locomotion::TraceEvent> = Vec::new();
-        let mut pose_failed_notice: Option<String> = None;
         let qr_ended;
         let before;
         let after;
@@ -1513,12 +1544,6 @@ impl N4n0 {
             }
             pose_traces.extend(pose_tick.traces);
             pose_traces.extend(rt.pose_carry.drain_traces());
-            if let Some(locomotion::DriverOutcome::Failed { target_system_name, .. }) = pose_tick.outcome {
-                pose_failed_notice = Some(tr!(
-                    "Could not fully restore your pose on {system}.",
-                    system = target_system_name
-                ));
-            }
             if rt.pins_due.is_some_and(|t| t <= now) {
                 rt.pins_due = None;
                 out.extend(pin_messages(&settings.pins, &rt.params));
@@ -1557,12 +1582,7 @@ impl N4n0 {
             due = rt.next_due(now, vrchat);
         }
         self.send(&out);
-        for ev in &pose_traces {
-            locomotion::append_trace(ev);
-        }
-        if let Some(msg) = pose_failed_notice {
-            self.notify(NoticeKind::Warning, msg);
-        }
+        self.pose_traces(&pose_traces);
         if let Some(scan) = qr_ended {
             // Its thread ends on its own; the menus show why it stopped.
             drop(scan);
@@ -1891,10 +1911,7 @@ impl N4n0 {
                 let after_id = rt.pose_carry.current_system().map(|s| s.id.clone());
                 (before_id != after_id, rt.pose_carry.drain_traces())
             };
-            for ev in &traces {
-                locomotion::append_trace(ev);
-            }
-            if sys_changed {
+            if !self.pose_traces(&traces) && sys_changed {
                 self.publish();
             }
         }
@@ -2080,6 +2097,8 @@ impl N4n0 {
             rt.params.clear();
             rt.pins_due = None;
             rt.pose_carry.on_avatar_switch(&id, keep_pose, Instant::now());
+            // What the last carry came to was the last avatar's: this one's is told once it ends.
+            rt.pose_report = None;
             if rt.avatar_id.as_deref() != Some(id.as_str()) {
                 // Another avatar's name is read once it settled.
                 rt.avatar_name = None;
@@ -2107,9 +2126,7 @@ impl N4n0 {
             rt.outbox.retain(|(_, (address, _))| !address.starts_with(PARAMETERS_PREFIX) && address != orbiters_n4n0_core::states::EYE_HEIGHT);
             (rt.avatar_epoch, rt.pose_carry.drain_traces())
         };
-        for ev in &switch_traces {
-            locomotion::append_trace(ev);
-        }
+        self.pose_traces(&switch_traces);
         // Said at once, what waited dropped or not: until it is looked at, nothing says whether this avatar has N4N0 (the
         // last one's prop never stands for it, batch 1129 D).
         let _ = dropped;
@@ -2137,10 +2154,7 @@ impl N4n0 {
                         (false, Vec::new())
                     }
                 };
-                for ev in &traces {
-                    locomotion::append_trace(ev);
-                }
-                if changed {
+                if !n.pose_traces(&traces) && changed {
                     n.publish();
                 }
             }
@@ -2389,9 +2403,7 @@ impl N4n0 {
             rt.face_sent = None;
             rt.send_now(out);
         }
-        for ev in &refresh_traces {
-            locomotion::append_trace(ev);
-        }
+        self.pose_traces(&refresh_traces);
         // Its name kept with its saved states (the window's States page shows a card per avatar by its name).
         if let Some(name) = &name {
             self.states_remember_name(&id, name);

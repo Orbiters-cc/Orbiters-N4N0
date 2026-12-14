@@ -2285,6 +2285,65 @@ pub enum CarryAction {
     Done,
 }
 
+/// What carrying the pose over an avatar switch came to, for the wearer: a notice and the Avatar state sheet's line.
+/// Read off the carry's own trace (one per ending), so every path that ends a carry says it the same way.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+pub enum CarryReport {
+    /// The new avatar took the pose (`system_id`: its add-on).
+    Kept { system_id: String },
+    /// The new avatar took only part of it (it did not answer every step).
+    NotFullyRestored { system_id: String },
+    /// The new avatar has no sitting or lying add-on N4N0 knows.
+    NoAddon,
+    /// The new avatar's add-on has no pose close to the one held.
+    NoMatchingPose { system_id: String },
+    /// The pose held was taken before N4N0 watched: which one it is, nothing says.
+    UnknownPose,
+    /// The new avatar never said its parameters in time.
+    NoAnswer,
+}
+
+impl CarryReport {
+    /// The report a carry trace ends with, if it is an ending the wearer is told of. A carry the wearer took over
+    /// (a press of their own while it waited or played) ends silently: they chose.
+    pub fn from_trace(ev: &TraceEvent) -> Option<Self> {
+        match ev.kind {
+            TraceKind::Verified => Some(Self::Kept { system_id: ev.target_system.clone().unwrap_or_default() }),
+            TraceKind::FailedRollback => {
+                Some(Self::NotFullyRestored { system_id: ev.target_system.clone().unwrap_or_default() })
+            }
+            TraceKind::UnsupportedTarget => Some(match &ev.target_system {
+                Some(id) => Self::NoMatchingPose { system_id: id.clone() },
+                None => Self::NoAddon,
+            }),
+            TraceKind::PoseUnknown => Some(Self::UnknownPose),
+            TraceKind::Timeout => Some(Self::NoAnswer),
+            _ => None,
+        }
+    }
+
+    /// Whether the pose was kept.
+    pub fn kept(&self) -> bool {
+        matches!(self, Self::Kept { .. })
+    }
+}
+
+/// An add-on's name as people know it, without its version, from a catalog id or name (`gogoloco_1_8_3`,
+/// `GoGo Loco 1.8.6`): what the wearer reads.
+pub fn addon_display_name(id_or_name: &str) -> &str {
+    let s = id_or_name.to_ascii_lowercase();
+    if s.starts_with("gogoloco") || s.starts_with("gogo loco") {
+        "GoGo Loco" // i18n: not shown (a product's name)
+    } else if s.starts_with("locofix") || s.starts_with("wetcat") {
+        "WetCat's Locomotion" // i18n: not shown (a product's name)
+    } else if s.starts_with("nirvash") {
+        "Nirvash's Lay/Sitting" // i18n: not shown (a product's name)
+    } else {
+        id_or_name
+    }
+}
+
 #[derive(Clone, Debug)]
 struct PendingCarry {
     pose: NeutralPose,
@@ -2310,8 +2369,15 @@ pub struct PoseCarryMachine {
     schema: AvatarSchema,
     /// Continuously updated live parameter values from startup / last avatar change.
     values: BTreeMap<String, OscValue>,
+    /// The GoGo Loco pose last chosen from the menu (its `VRCEmote` code), until the add-on itself would leave it.
     last_pose_emote: Option<i32>,
     active_fly_emote: Option<i32>,
+    /// GoGo Loco's own `Go/Pose` as the avatar last said it (`None`: this avatar never said it, older GoGo Loco).
+    /// While it says `false` no pose is in force, whatever was pressed.
+    go_pose: Option<bool>,
+    /// A pose press came after `Go/Pose` last rose: when the old pose's `Go/Pose` falls next, it is the old pose ending
+    /// for this new one, which stays.
+    press_pending: bool,
     /// Preserved across avatar switches so VR mode isn't lost if VRChat doesn't resend `VRMode`.
     vr_mode: bool,
     eye_height_m: Option<f32>,
@@ -2340,6 +2406,8 @@ impl PoseCarryMachine {
             values: BTreeMap::new(),
             last_pose_emote: None,
             active_fly_emote: None,
+            go_pose: None,
+            press_pending: false,
             vr_mode: false,
             eye_height_m: None,
             oscquery_confirmed: false,
@@ -2369,8 +2437,14 @@ impl PoseCarryMachine {
         &self.values
     }
 
+    /// The GoGo Loco pose in force (its emote code), as far as N4N0 saw it chosen: `None` once the add-on left it.
     pub fn last_pose_emote(&self) -> Option<i32> {
-        self.last_pose_emote
+        self.last_pose_emote.filter(|_| self.go_pose != Some(false))
+    }
+
+    /// The avatar says it is in a GoGo Loco pose (`Go/Pose`) that N4N0 never saw chosen (taken before it watched).
+    pub fn pose_unknown(&self) -> bool {
+        self.go_pose == Some(true) && self.last_pose_emote.is_none() && self.active_fly_emote.is_none()
     }
 
     pub fn drain_traces(&mut self) -> Vec<TraceEvent> {
@@ -2414,6 +2488,10 @@ impl PoseCarryMachine {
                 let ready_at = anchor + Duration::from_millis(settle_ms);
                 return Some(ready_at.min(timeout));
             }
+        } else if self.oscquery_confirmed {
+            // A populated avatar with no add-on N4N0 knows: said once it settled, not when the wait runs out (which
+            // would read as "did not answer").
+            return Some((p.started_at + UNSUPPORTED_SETTLE).min(timeout));
         }
         Some(timeout)
     }
@@ -2430,7 +2508,7 @@ impl PoseCarryMachine {
             if let Some(pose) = self.catalog.read_pose_detected(
                 sys,
                 &self.values,
-                self.last_pose_emote,
+                self.last_pose_emote(),
                 self.active_fly_emote,
                 self.vr_mode,
                 self.eye_height_m,
@@ -2490,6 +2568,12 @@ impl PoseCarryMachine {
                             || (sys.family != "nirvash" && pose.height_custom);
                         worth_carrying.then(|| (sys.id.clone(), pose))
                     });
+                    if captured.is_none() && self.pose_unknown() {
+                        let mut tr = TraceEvent::new(TraceKind::PoseUnknown);
+                        tr.source_system = self.detected_systems.first().map(|s| s.id.clone());
+                        tr.reason = Some("go_pose_on_press_unseen".into());
+                        self.traces.push(tr);
+                    }
                     captured.map(|(source_id, pose)| {
                         let mut tr = TraceEvent::new(TraceKind::SwitchSnapshot);
                         tr.source_system = Some(source_id);
@@ -2513,6 +2597,8 @@ impl PoseCarryMachine {
         // Preserve vr_mode across switches: VRChat doesn't always resend VRMode on every avatar load.
         self.last_pose_emote = None;
         self.active_fly_emote = None;
+        self.go_pose = None;
+        self.press_pending = false;
         self.values.clear();
         self.oscquery_confirmed = false;
         self.first_param_at = None;
@@ -2604,10 +2690,11 @@ impl PoseCarryMachine {
             let is_emote = name == "VRCEmote"
                 || name == "Go/VRCEmote"
                 || strip_vrcfury_prefix(name).is_some_and(|s| s == "VRCEmote" || s == "Go/VRCEmote");
-            let user_took_over = ((is_emote
+            // Moving is no choice of the wearer's: in a headset the avatar moves under the head, and the loading
+            // avatar snaps to it (batch 1216). Only a press is.
+            let user_took_over = (is_emote
                 || matches!(name, "SittingAnim" | "LocoFix/VRPoseMode" | "ResetPose"))
-                && value.truthy())
-                || (name == "VelocityMagnitude" && osc_as_f32(Some(value)).is_some_and(|v| v > 0.25));
+                && value.truthy();
             if user_took_over {
                 let mut tr = TraceEvent::new(TraceKind::Aborted);
                 tr.reason = Some(format!("user_input_while_waiting:{name}"));
@@ -2734,13 +2821,19 @@ impl PoseCarryMachine {
             if !shadowed_by_go {
                 if let Some(code) = osc_as_i32(Some(value)) {
                     if (203..=253).contains(&code) && code != 214 {
+                        if self.last_pose_emote != Some(code) || !self.press_pending {
+                            let mut tr = TraceEvent::new(TraceKind::PoseSeen);
+                            tr.pose_id = Some(format!("emote_{code}"));
+                            self.traces.push(tr);
+                        }
                         self.last_pose_emote = Some(code);
+                        self.press_pending = true;
                         self.active_fly_emote = None;
                     } else if (121..=124).contains(&code) {
+                        self.forget_pose("fly");
                         self.active_fly_emote = Some(code);
-                        self.last_pose_emote = None;
                     } else if code == 255 || (1..=101).contains(&code) || code == 214 {
-                        self.last_pose_emote = None;
+                        self.forget_pose(if code == 255 { "reset" } else { "other_emote" });
                         self.active_fly_emote = None;
                     } else if code == 0 {
                         // Button release: keeps last_pose_emote, clears fly toggle.
@@ -2749,21 +2842,37 @@ impl PoseCarryMachine {
                 }
             }
         }
-        if name == "VelocityMagnitude" {
-            if let Some(speed) = osc_as_f32(Some(value)) {
-                let stat_name = self
-                    .detected_systems
-                    .iter()
-                    .find(|s| s.family == "gogoloco")
-                    .map(|s| s.resolve("Go/Stationary").to_string())
-                    .unwrap_or_else(|| "Go/Stationary".to_string());
-                let stationary = matches!(self.values.get(&stat_name), Some(OscValue::Bool(true)));
-                if speed > 0.25 && !stationary {
-                    self.last_pose_emote = None;
+        // GoGo Loco's own word on whether a pose is in force (its pose states set it, their exits clear it). Moving
+        // never ends a GoGo Loco pose: its controller leaves one only on a new press, the reset, `Go/Pose` off or a
+        // station (batch 1216: the old rule on `VelocityMagnitude` dropped every pose in a headset).
+        if name == "Go/Pose" || strip_vrcfury_prefix(name) == Some("Go/Pose") {
+            let on = value.truthy();
+            let was = self.go_pose.replace(on);
+            if on {
+                self.press_pending = false;
+            } else if was == Some(true) {
+                if self.press_pending {
+                    // The old pose ending for the new one just pressed: that one stays known.
+                    self.press_pending = false;
+                } else {
+                    self.forget_pose("go_pose_off");
                 }
             }
         }
+        if name == "InStation" && value.truthy() {
+            self.forget_pose("in_station");
+        }
         self.values.insert(name.to_string(), value.clone());
+    }
+
+    fn forget_pose(&mut self, reason: &str) {
+        if let Some(code) = self.last_pose_emote.take() {
+            let mut tr = TraceEvent::new(TraceKind::PoseForgotten);
+            tr.pose_id = Some(format!("emote_{code}"));
+            tr.reason = Some(reason.to_string());
+            self.traces.push(tr);
+        }
+        self.press_pending = false;
     }
 }
 

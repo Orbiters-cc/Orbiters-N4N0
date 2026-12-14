@@ -426,6 +426,9 @@ pub struct StatesView {
     /// Supported locomotion system found on the avatar worn, if any.
     #[serde(default)]
     pub locomotion: Option<LocomotionView>,
+    /// What carrying the pose onto the avatar worn came to, at the switch onto it (`None`: nothing was carried).
+    #[serde(default)]
+    pub pose_carry: Option<orbiters_n4n0_core::locomotion::CarryReport>,
 }
 
 /// An avatar's saved states, as the window's States page shows it: a card per avatar, opening its states.
@@ -673,5 +676,28 @@ mod tests {
         // An older service's status (no such field) reads as not known.
         let old: CallsStatus = serde_json::from_value(serde_json::json!({ "link": { "state": "linked", "account": "usr_1" }, "contacts": [], "call": null, "menu_open": false, "picked": 0 })).unwrap();
         assert_eq!(old.callable("Nova Sample"), None);
+    }
+}
+
+/// What a toast and the Avatar state sheet say of a carry's end: kept, or why not, in words for someone who does not
+/// know the add-ons.
+pub fn pose_report_notice(report: &orbiters_n4n0_core::locomotion::CarryReport) -> (NoticeKind, String) {
+    use orbiters_i18n::tr;
+    use orbiters_n4n0_core::locomotion::{self, CarryReport as R};
+    let addon = |id: &str| locomotion::addon_display_name(id).to_string();
+    match report {
+        R::Kept { system_id } => (NoticeKind::Success, tr!("Pose kept ({addon})", addon = addon(system_id))),
+        R::NotFullyRestored { system_id } => {
+            (NoticeKind::Warning, tr!("Could not fully restore your pose on {system}.", system = addon(system_id)))
+        }
+        R::NoAddon => (NoticeKind::Info, tr("Pose not kept: this avatar has no sitting or lying add-on N4N0 knows").to_string()),
+        R::NoMatchingPose { system_id } => {
+            (NoticeKind::Info, tr!("Pose not kept: {addon} on this avatar has no pose like it", addon = addon(system_id)))
+        }
+        R::UnknownPose => (
+            NoticeKind::Info,
+            tr("Pose not kept: it was chosen before N4N0 was watching. Choose it once more and it is kept from then on").to_string(),
+        ),
+        R::NoAnswer => (NoticeKind::Warning, tr("Pose not kept: the new avatar did not answer in time").to_string()),
     }
 }

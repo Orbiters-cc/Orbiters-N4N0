@@ -46,6 +46,12 @@ pub enum TraceKind {
     FailedRollback,
     UnsupportedTarget,
     Timeout,
+    /// A pose press was seen on the worn avatar (`pose_id` is its emote code): it is carried at the next switch.
+    PoseSeen,
+    /// The pose in force ended (`reason`: what ended it, as the add-on itself would).
+    PoseForgotten,
+    /// At a switch the avatar was in a pose N4N0 never saw chosen (taken before it watched): nothing to carry.
+    PoseUnknown,
 }
 
 /// One privacy-safe pose-carry trace record.

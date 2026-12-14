@@ -189,7 +189,7 @@ impl StatesRuntime {
             has_float: d.has_float,
             secondary_systems: d.secondary_systems.clone(),
         });
-        StatesView { avatar_id: avatar.map(str::to_string), avatar_name: name, states, note: self.note.clone(), saving: self.saving, avatars, locomotion }
+        StatesView { avatar_id: avatar.map(str::to_string), avatar_name: name, states, note: self.note.clone(), saving: self.saving, avatars, locomotion, pose_carry: None }
     }
 
     /// `avatar`'s name as set in its SDK (VRChat's OSCQuery `/avatar/name`): kept with its states, when it has some.

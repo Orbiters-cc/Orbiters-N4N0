@@ -811,6 +811,35 @@ impl Controller {
         self.update_blocked(dir);
     }
 
+    /// The parts of the app Windows refused to start ([`crate::children::blocked`]) as the window and Settings show them, each
+    /// newly found one said once: Windows blocking a program inside the install as it blocks a setup (production 12-14,
+    /// "capture worker: could not start (os 4551)", nothing said to the person). `seen`: the revision looked at last; the
+    /// service looks every second, a number compared and nothing more.
+    pub(crate) fn blocked_follow(&self, seen: &mut u64) {
+        let revision = crate::children::blocked_revision();
+        if revision == *seen {
+            return;
+        }
+        *seen = revision;
+        self.blocked_parts_are(crate::children::blocked());
+    }
+
+    /// `parts` are what Windows blocks now: shown, and the new ones said.
+    pub(crate) fn blocked_parts_are(&self, parts: Vec<crate::state::BlockedPart>) {
+        let mut new = Vec::new();
+        self.update_if(|s| {
+            if s.update.blocked_parts == parts {
+                return false;
+            }
+            new = parts.iter().filter(|p| !s.update.blocked_parts.contains(p)).copied().collect();
+            s.update.blocked_parts = parts.clone();
+            true
+        });
+        for part in new {
+            self.notify(NoticeKind::Warning, part.notice());
+        }
+    }
+
     /// At the start: the update noted `ready` and blocked by Windows shows so, and the person is told.
     fn show_blocked(&self, ready: Ready) {
         let version = ready.version.clone();
@@ -1269,5 +1298,30 @@ mod tests {
         c.update_start_failed_in(&dir, &std::io::Error::from(std::io::ErrorKind::NotFound));
         assert!(matches!(notices(&c).as_slice(), [(NoticeKind::Error, _)]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Production 12-14 (issues cycle 3, item 1): Windows blocked the capture worker and the person was told nothing. A part
+    /// found blocked shows (the window's button beside the name, Settings, About) and is said once; another one found later
+    /// is said too; one that starts after all leaves, and nothing is said again for what was already shown.
+    #[test]
+    fn a_part_windows_blocks_shows_and_is_said_once() {
+        use crate::controller::{Controller, Notice};
+        use crate::state::BlockedPart;
+        let notices = |c: &Controller| c.take_notices().into_iter().filter_map(|n| match n { Notice::Toast { kind, message } => Some((kind, message)), _ => None }).collect::<Vec<_>>();
+        let c = Controller::new(orbiters_core::settings::Settings::default());
+        c.blocked_parts_are(vec![BlockedPart::Capture]);
+        assert_eq!(c.view().update.blocked_parts, vec![BlockedPart::Capture]);
+        assert_eq!(notices(&c), vec![(NoticeKind::Warning, BlockedPart::Capture.notice())]);
+        c.blocked_parts_are(vec![BlockedPart::Capture]);
+        assert!(notices(&c).is_empty(), "said once");
+        c.blocked_parts_are(vec![BlockedPart::Capture, BlockedPart::Voice]);
+        assert_eq!(notices(&c), vec![(NoticeKind::Warning, BlockedPart::Voice.notice())]);
+        c.blocked_parts_are(vec![BlockedPart::Voice]);
+        assert_eq!(c.view().update.blocked_parts, vec![BlockedPart::Voice]);
+        assert!(notices(&c).is_empty());
+        // The service's look: nothing changed since, nothing done.
+        let mut seen = crate::children::blocked_revision();
+        c.blocked_follow(&mut seen);
+        assert_eq!(c.view().update.blocked_parts, vec![BlockedPart::Voice]);
     }
 }

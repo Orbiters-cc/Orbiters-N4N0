@@ -1238,7 +1238,7 @@ impl State {
         let mut given_up = 0u64;
         for (id, why) in failed {
             let tries = self.thumb_retry.get(&id).map_or(0, |t| t.0);
-            orbiters_core::log_warn!("projects: the picture of {id} did not load (try {}): {why}", tries + 1);
+            orbiters_core::log_warn!("projects: the picture of {id} did not load (try {}): {why}", tries + 1, id = id, why = why);
             match THUMB_AGAIN.get(tries) {
                 Some(wait) => {
                     self.thumb_retry.insert(id.clone(), (tries + 1, Instant::now() + *wait));

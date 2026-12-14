@@ -83,6 +83,7 @@ mod mac_video;
 mod b1215_optim;
 mod b1215_issues;
 mod b1216_shell;
+mod b1216_issues;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -3400,6 +3401,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1215_misc::append(&mut scenarios);
     // Batch 1216 (shell): Settings under the side's statuses, Automation in the side once there is one, Explore's crawl.
     b1216_shell::append(&mut scenarios);
+    // Batch 1216, issues cycle 3: a part of the app Windows blocks, said beside the name and in Settings, About.
+    b1216_issues::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3788,6 +3791,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             app.open_settings("app.uninstall", t);
         }
         if (sc.name.starts_with("b1214-updates-") || sc.name.starts_with("b1215-update-")) && f == 10 {
+            app.open_settings("app.updates", t);
+        }
+        if sc.name == "b1216-blocked-settings" && f == 10 {
             app.open_settings("app.updates", t);
         }
         if sc.name == "b1215-settings-db-backup" && f == 10 {

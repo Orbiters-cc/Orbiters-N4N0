@@ -985,7 +985,7 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
                 let cards = s.swatches.len();
                 // From the click, whatever came between (an install, a download, Try again): ST09.
                 let ms = s.clicked_at.elapsed().as_millis();
-                orbiters_core::log_info!("studio: first picture of {name} {ms} ms after opening, through {route}; {cards} card pictures in", name = s.avatar.name, ms = ms); // i18n: not shown (a log's line)
+                orbiters_core::log_info!("studio: first picture of {name} {ms} ms after opening, through {route}; {cards} card pictures in", name = s.avatar.name, ms = ms, route = route, cards = cards); // i18n: not shown (a log's line)
                 dev_click::note(&format!("studio: first picture of {} {ms} ms after opening, through {route}; {cards} card pictures in", s.avatar.name)); // i18n: not shown (a developer's line)
             }
             s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));

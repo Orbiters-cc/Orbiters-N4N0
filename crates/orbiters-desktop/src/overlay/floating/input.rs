@@ -702,8 +702,7 @@ mod tests {
         let band = Quad { transform: space::offset(&watch.transform, [0.0, rise, strip::LIFT_M]), width: strip::WIDTH_M, height: strip::height_m() };
         let t = Targets { watch: Some((0, watch)), strip: Some((0, band)), ..Default::default() };
         // The third row (Quick menu should be on), by the right hand's laser: its middle, from the band's top (`strip::row_at`).
-        let pad = 10.0 / strip::PX[1] as f32;
-        let v = pad + 2.5 * (1.0 - 2.0 * pad) / crate::mismatch::Kind::ALL.len() as f32;
+        let v = strip::row_middle(2);
         let row = space::apply(&band.transform, [0.0, (0.5 - v) * band.height, 0.0]);
         let own = hand([-0.25, 1.1, -0.1], row, false, false);
         let mut i = Interaction::default();
@@ -717,11 +716,18 @@ mod tests {
         assert!(i.step(&head(), [Some(own), Some(other(true))], &t).strip_press.is_none(), "held: once");
         // The fingertip on the first row, 2 cm off its face, pointing anywhere.
         let mut i = Interaction::default();
-        let tip_at = space::apply(&band.transform, [0.0, band.height / 3.0, 0.02]);
+        let tip_at = space::apply(&band.transform, [0.0, (0.5 - strip::row_middle(0)) * band.height, 0.02]);
         let poke = |trigger| hand(tip_at, [5.0, 0.0, 0.0], trigger, false);
         i.step(&head(), [None, Some(poke(false))], &t);
         let out = i.step(&head(), [None, Some(poke(true))], &t);
         assert_eq!(out.strip_press.and_then(|uv| strip::row_at(uv[1])), Some(crate::mismatch::Kind::MenuShouldBeOff));
+        // Batch 1216 [13]: its X, over its top right, by the other hand's laser as a row.
+        let [u, v] = strip::close_middle();
+        let x = space::apply(&band.transform, [(u - 0.5) * band.width, (0.5 - v) * band.height, 0.0]);
+        let mut i = Interaction::default();
+        let aim = |trigger| hand([0.15, 1.25, -0.15], x, trigger, false);
+        assert_eq!(i.step(&head(), [None, Some(aim(false))], &t).strip_hover.and_then(strip::hit_at), Some(strip::Hit::Close));
+        assert_eq!(i.step(&head(), [None, Some(aim(true))], &t).strip_press.and_then(strip::hit_at), Some(strip::Hit::Close));
     }
 
     /// The panel to the left and N4N0's menu ahead, with the 3D worlds' pill under the menu.

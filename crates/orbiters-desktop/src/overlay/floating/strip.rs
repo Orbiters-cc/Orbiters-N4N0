@@ -3,6 +3,7 @@
 //! N4N0's menus or VRChat's do, since the moments it is for are the ones where those are wrong; it rides its controller as the watch does,
 //! is pressed as the watch is (the other hand's laser on it, or its fingertip, and a pull of its trigger), and says "Noted" on the row
 //! pressed for a moment. A press reports; "Menu should be off" and "Wrong menu showing" then also put it right ([`crate::mismatch::Kind::helps`]).
+//! An X over its top right corner, pressed as a row, closes it for this VRChat session (batch 1216 [13], [`crate::mismatch::Closed`]).
 //!
 //! Why the wrist and not "a corner of the screen" as on the desktop: a headset has no corner that stays out of the way, a band fixed in
 //! the view would be over the world all the time and in the way of VRChat's own menus, which open in front; the wrist is always one glance
@@ -17,9 +18,14 @@ use orbiters_ui::theme::{self, weight, Txt};
 use std::time::{Duration, Instant};
 
 /// Its size in the play space, and its picture's: rows 3 cm tall, as large as the watch, for a laser or a fingertip at arm's length (a row of
-/// 93 pixels each, as many rows as kinds).
+/// 95 pixels each, as many rows as kinds), under the band of its X ([`CLOSE`]).
 pub const WIDTH_M: f32 = 0.18;
-pub const PX: [u32; 2] = [560, 20 + 95 * Kind::ALL.len() as u32];
+pub const PX: [u32; 2] = [560, 2 * PAD as u32 + CLOSE as u32 + ROW as u32 * Kind::ALL.len() as u32];
+/// A row's height, and the band over the rows that holds the X at its right (in pixels: the X's round is 2 cm across, taken in a square of the
+/// band's height and a little more, as a row is).
+const ROW: f32 = 95.0;
+pub const CLOSE: f32 = 64.0;
+const CLOSE_W: f32 = 120.0;
 /// How far it stands from the watch's disc, and before the wrist towards the eyes, in metres.
 pub const GAP_M: f32 = 0.015;
 pub const LIFT_M: f32 = 0.03;
@@ -44,15 +50,51 @@ pub fn on_wrist(right: bool, grip: &Matrix34, head: Option<&Matrix34>) -> Matrix
     space::over_watch(right, eyes, up, height_m(), GAP_M, LIFT_M)
 }
 
+/// What lies at a point of it (u from its left, v from its top, 0 to 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    Row(Kind),
+    Close,
+}
+
 /// The row at `v` (0 at its top, 1 at its bottom), as [`paint`] lays them.
 pub fn row_at(v: f32) -> Option<Kind> {
-    let rows = Kind::ALL.len() as f32;
-    let (top, bottom) = (PAD / PX[1] as f32, 1.0 - PAD / PX[1] as f32);
-    if !(top..bottom).contains(&v) {
+    let y = v * PX[1] as f32 - PAD - CLOSE;
+    if y < 0.0 || y >= ROW * Kind::ALL.len() as f32 {
         return None;
     }
-    let i = ((v - top) / (bottom - top) * rows).floor() as usize;
-    Kind::ALL.get(i).copied()
+    Kind::ALL.get((y / ROW).floor() as usize).copied()
+}
+
+/// The middle of row `i`'s height, as `v` (for tests and the sandbox's presses).
+#[cfg(test)]
+pub fn row_middle(i: usize) -> f32 {
+    (PAD + CLOSE + (i as f32 + 0.5) * ROW) / PX[1] as f32
+}
+
+/// Where its X is pressed, in its pixels: the band's right end (wider than the X's round, for a laser held at arm's length).
+pub fn close_rect() -> Rect {
+    Rect::from_min_size(pos2(PX[0] as f32 - PAD - CLOSE_W, 0.0), vec2(CLOSE_W + PAD, PAD + CLOSE))
+}
+
+/// Its X's middle, as (u, v).
+#[cfg(test)]
+pub fn close_middle() -> [f32; 2] {
+    let c = close_dot();
+    [c.x / PX[0] as f32, c.y / PX[1] as f32]
+}
+
+fn close_dot() -> egui::Pos2 {
+    pos2(PX[0] as f32 - PAD - CLOSE / 2.0, PAD + CLOSE / 2.0 - 4.0)
+}
+
+/// What lies at `uv`: a row, its X, or nothing.
+pub fn hit_at(uv: [f32; 2]) -> Option<Hit> {
+    let at = pos2(uv[0] * PX[0] as f32, uv[1] * PX[1] as f32);
+    if close_rect().contains(at) {
+        return Some(Hit::Close);
+    }
+    (PAD..PX[0] as f32 - PAD).contains(&at.x).then(|| row_at(uv[1]).map(Hit::Row)).flatten()
 }
 
 const PAD: f32 = 10.0;
@@ -64,8 +106,8 @@ pub struct Strip {
     /// The controller it is on, and where on it SteamVR was last told.
     on: Option<(u32, Matrix34)>,
     visible: bool,
-    /// What its picture shows: the row under a laser, the row that says Noted, the language.
-    drawn: Option<(Option<Kind>, Option<Kind>, orbiters_i18n::Language)>,
+    /// What its picture shows: what is under a laser, the row that says Noted, the language.
+    drawn: Option<(Option<Hit>, Option<Kind>, orbiters_i18n::Language)>,
     noted: Option<(Kind, Instant)>,
 }
 
@@ -112,8 +154,8 @@ impl Strip {
         self.noted = Some((kind, now));
     }
 
-    /// Its picture for the row under a laser (`hover`), painted when what it shows changed.
-    pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, hover: Option<Kind>, now: Instant) {
+    /// Its picture for what is under a laser (`hover`), painted when what it shows changed.
+    pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, hover: Option<Hit>, now: Instant) {
         if !self.visible {
             return;
         }
@@ -137,17 +179,17 @@ impl Strip {
     }
 }
 
-/// The strip's face: a row a kind, the hovered one lighter, the one just pressed saying Noted with a tick.
-pub fn paint(p: &egui::Painter, hover: Option<Kind>, noted: Option<Kind>) {
+/// The strip's face: its X over the top right, then a row a kind, the hovered one lighter, the one just pressed saying Noted with a tick. No
+/// frame round them: each is its own round shape over the world.
+pub fn paint(p: &egui::Painter, hover: Option<Hit>, noted: Option<Kind>) {
     let all = Rect::from_min_size(pos2(0.0, 0.0), vec2(PX[0] as f32, PX[1] as f32));
-    let rows = Kind::ALL.len() as f32;
-    let h = (all.height() - 2.0 * PAD) / rows;
+    close_mark(p, close_dot(), CLOSE / 2.0 - 6.0, hover == Some(Hit::Close), 1.0);
     for (i, kind) in Kind::ALL.into_iter().enumerate() {
-        let r = Rect::from_min_size(pos2(PAD, PAD + i as f32 * h), vec2(all.width() - 2.0 * PAD, h)).shrink2(vec2(0.0, 5.0));
+        let r = Rect::from_min_size(pos2(PAD, PAD + CLOSE + i as f32 * ROW), vec2(all.width() - 2.0 * PAD, ROW)).shrink2(vec2(0.0, 5.0));
         let is_noted = noted == Some(kind);
         let fill = if is_noted {
             theme::mix(theme::ink_950(), theme::accent(), 0.35)
-        } else if hover == Some(kind) {
+        } else if hover == Some(Hit::Row(kind)) {
             theme::mix(theme::ink_950(), theme::fg(), 0.18)
         } else {
             theme::alpha(theme::ink_950(), 0.92)
@@ -176,6 +218,18 @@ pub fn paint(p: &egui::Painter, hover: Option<Kind>, noted: Option<Kind>) {
     }
 }
 
+/// The buttons' X (on the desktop's corner too): a dark round as the rows, its stroke as theirs (`unit` of it: 1 in VR's pixels), an X in it,
+/// lighter under a laser or the mouse.
+pub(crate) fn close_mark(p: &egui::Painter, at: egui::Pos2, r: f32, hover: bool, unit: f32) {
+    let fill = if hover { theme::mix(theme::ink_950(), theme::fg(), 0.18) } else { theme::alpha(theme::ink_950(), 0.92) };
+    p.circle_filled(at, r, fill);
+    p.circle_stroke(at, r - 1.5 * unit, egui::Stroke::new(3.0 * unit, theme::white(0.16)));
+    let k = r * 0.36;
+    let stroke = egui::Stroke::new(4.0 * unit, if hover { theme::fg() } else { theme::fg_2() });
+    p.line_segment([at + vec2(-k, -k), at + vec2(k, k)], stroke);
+    p.line_segment([at + vec2(-k, k), at + vec2(k, -k)], stroke);
+}
+
 /// "Wrong menu showing"'s mark, in a round `r` across about `at`: two arrows going each the other way, one menu for the other.
 pub(crate) fn swap_mark(p: &egui::Painter, at: egui::Pos2, r: f32, stroke: egui::Stroke) {
     let (w, h, head) = (r * 0.85, r * 0.42, r * 0.38);
@@ -193,7 +247,7 @@ mod tests {
 
     #[test]
     fn its_rows_are_found_where_they_are_painted() {
-        let rows: Vec<Option<Kind>> = [0.01, 0.1, 0.35, 0.6, 0.85, 0.99].into_iter().map(row_at).collect();
+        let rows: Vec<Option<Kind>> = [0.01, 0.2, 0.4, 0.6, 0.85, 0.99].into_iter().map(row_at).collect();
         assert_eq!(rows, [None, Some(Kind::MenuShouldBeOff), Some(Kind::WheelShouldBeOn), Some(Kind::QuickMenuShouldBeOn), Some(Kind::WrongMenu), None]);
         let mut canvas = Canvas::new(PX[0], PX[1]);
         for _ in 0..2 {
@@ -202,11 +256,22 @@ mod tests {
         let px = canvas.pixels().to_vec();
         let alpha = |x: u32, y: u32| px[((y * PX[0] + x) * 4 + 3) as usize];
         for (i, _) in Kind::ALL.iter().enumerate() {
-            let v = (PAD + (i as f32 + 0.5) * (PX[1] as f32 - 2.0 * PAD) / Kind::ALL.len() as f32) / PX[1] as f32;
+            let v = row_middle(i);
             assert_eq!(row_at(v), Some(Kind::ALL[i]));
+            assert_eq!(hit_at([0.5, v]), Some(Hit::Row(Kind::ALL[i])));
             assert!(alpha(PX[0] / 2, (v * PX[1] as f32) as u32) > 200, "row {i} painted at its middle");
         }
         assert_eq!(alpha(2, 2), 0, "clear in its corner");
+        // Batch 1216 [13]: the X over the top right, painted where it is pressed, apart from the first row; the rest of its band is clear (no frame).
+        let [u, v] = close_middle();
+        assert_eq!(hit_at([u, v]), Some(Hit::Close));
+        assert!(alpha((u * PX[0] as f32) as u32, (v * PX[1] as f32) as u32) > 200, "the X painted at its middle");
+        assert_eq!(alpha(PX[0] / 2, (PAD + CLOSE / 2.0) as u32), 0, "nothing but the X over the rows");
+        assert_eq!(hit_at([0.5, (PAD + CLOSE / 2.0) / PX[1] as f32]), None, "the band left of the X is nothing");
+        assert!(close_rect().max.y <= PAD + CLOSE && row_at(close_rect().max.y / PX[1] as f32 - 0.001).is_none(), "the X's place is not the first row's");
+        // As large as a row is tall at least, for a laser: the round 2 cm across, its place wider.
+        let mm = |px: f32| px * WIDTH_M / PX[0] as f32 * 1000.0;
+        assert!(mm(CLOSE - 12.0) >= 16.0 && mm(close_rect().width()) >= 35.0, "{} mm, {} mm", mm(CLOSE - 12.0), mm(close_rect().width()));
     }
 
     use space::{add, axis, cross, dot, from_axes, position, scale, sub, unit, V3};
@@ -317,7 +382,7 @@ mod tests {
                         assert!(quad.hit(EYE, d, 0.005).is_none(), "{what}: the watch's rim {k} is seen clear of the band");
                     }
                     // Each row at least 2.5 cm tall and the band within reach of the other hand: 12 cm from the watch at most.
-                    assert!((height_m() - 2.0 * PAD / PX[1] as f32 * height_m()) / Kind::ALL.len() as f32 > 0.025);
+                    assert!(ROW / PX[1] as f32 * height_m() > 0.025);
                     assert!(space::length(sub(position(&band), position(&watch))) < 0.12);
                     cases += 1;
                 }

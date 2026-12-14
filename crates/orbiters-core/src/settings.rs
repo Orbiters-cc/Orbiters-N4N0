@@ -169,6 +169,9 @@ pub struct Settings {
     /// Quick video recording and camera framing guides (batch 1210).
     #[serde(default)]
     pub video: crate::video::VideoSettings,
+    /// The VR motion recorder (the desktop app's `flight.rs`, `<logs>/flight`): the headset's, controllers' and VRChat camera's
+    /// movements for looking into a VR problem. Off unless turned on in Settings (owner's decision 2026-12-14), existing installs too.
+    pub flight_recorder: bool,
 }
 
 /// The Events tab (batch 1202).
@@ -1281,6 +1284,7 @@ impl Default for Settings {
             devices: DevicesSettings::default(),
             events: EventsSettings::default(),
             video: crate::video::VideoSettings::default(),
+            flight_recorder: false,
         }
     }
 }

@@ -828,6 +828,7 @@ impl Service {
             ToService::WatchFootprint => ctl.watch_footprint(),
             ToService::WatchTranslation => ctl.watch_translation(),
             ToService::WatchLive => ctl.watch_live(),
+            ToService::WatchQuickClean => ctl.watch_quick_clean(),
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
             ToService::DbImport { ask } => ctl.db_import(ask),
             ToService::VrchatLink { ask } => ctl.vrchat_link(ask),
@@ -1442,6 +1443,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // once, orbiters_core::diagnostics::spool::veto), until the person turns them on.
     settings.diagnostics.enabled = orbiters_core::diagnostics::enabled_at_start(&orbiters_core::paths::logs_dir(), settings.diagnostics.enabled);
     let unmade = make_capture_folders(&[(Word("the recordings folder"), &settings.sessions_dir), (Word("the raw captures folder"), &settings.raw_captures_dir)]); // i18n: not shown (the log)
+    // The VR motion recorder readied above writes only if Settings › In the headset says so (off by default).
+    crate::flight::set_wanted(settings.flight_recorder);
     let ctl = Controller::new(settings);
     for told in unmade {
         ctl.notify(NoticeKind::Warning, told);

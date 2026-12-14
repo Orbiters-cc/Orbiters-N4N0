@@ -42,6 +42,8 @@ const JUMP_DEG: f32 = 12.0;
 const LOST_AFTER: Duration = Duration::from_millis(1200);
 const PEEK: Duration = Duration::from_millis(350);
 const PEEK_EVERY: Duration = Duration::from_secs(4);
+/// How often the log says how far a sighting is from where the video shows (the measure of following it).
+const GAP_LOGGED_EVERY: Duration = Duration::from_millis(500);
 /// In front of the eyes: this near where the head looks.
 const IN_VIEW_DEG: f32 = 45.0;
 /// The card that says the world shares no picture, last seen this recently: the message shows.
@@ -173,6 +175,7 @@ pub(super) struct HandScreen {
     holed: Vec<u8>,
     /// YouTube was pressed on the controls: the standalone menu opens on N4N0's YouTube page at the next turn.
     youtube_asked: bool,
+    gap_logged: Option<Instant>,
     /// The screen in the room as it was last placed (over the screen, or on the hand), for the laser.
     placed: Option<Matrix34>,
     /// The frame shown last.
@@ -226,6 +229,7 @@ impl HandScreen {
             message: None,
             holed: Vec::new(),
             youtube_asked: false,
+            gap_logged: None,
             placed: None,
             frame: 0,
             visible: false,
@@ -368,8 +372,17 @@ impl HandScreen {
             }
             let then = carried_by.map(|h| sighting.hands[h]);
             let still = sighting.steady && then.is_none_or(|t| t.is_some_and(|(_, still)| still));
+            let seen = Rest::at(&sighting.world, then.flatten().and_then(|(pose, _)| carried_by.map(|h| (h, pose))));
+            // How far it was seen from where the video shows now (in the space it is kept in).
+            if let Some((shown, at)) = self.rest_shown.and_then(|r| r.pose(hands)).zip(seen.pose(hands)) {
+                if self.gap_logged.is_none_or(|t| t.elapsed() >= GAP_LOGGED_EVERY) {
+                    self.gap_logged = Some(now);
+                    let (d, deg) = screen_watch::apart(&shown, &at);
+                    let space = match carried_by { Some(0) => "left hand", Some(_) => "right hand", None => "room" };
+                    crate::overlay::vr_log::line(&format!("hand player: seen {:.1} cm {deg:.1} deg from the video ({space}, {})", d * 100.0, if still { "steady" } else { "moving" })); // i18n: not shown (a log's line)
+                }
+            }
             if still || self.rest.is_none() {
-                let seen = Rest::at(&sighting.world, then.flatten().and_then(|(pose, _)| carried_by.map(|h| (h, pose))));
                 let jump = self.rest.and_then(|r| r.pose(hands)).zip(seen.pose(hands)).is_none_or(|(a, b)| {
                     let (d, deg) = screen_watch::apart(&a, &b);
                     d > JUMP_M || deg > JUMP_DEG

@@ -246,26 +246,29 @@ pub const MESSAGE_PX: [u32; 2] = [1024, 576];
 pub fn paint_no_world_picture(p: &Painter, played: bool) {
     let whole = Rect::from_min_size(pos2(0.0, 0.0), vec2(MESSAGE_PX[0] as f32, MESSAGE_PX[1] as f32));
     p.rect_filled(whole, 0.0, Color32::from_rgb(14, 17, 23));
+    // Everything above the bar's place (it covers the bottom 168 of 576 while a laser is on the screen).
     let c = whole.center();
-    widgets::icon(p, pos2(c.x, 150.0), icons::MONITOR_PLAY, 96.0, theme::WARN);
-    let width = whole.width() - 200.0;
+    widgets::icon(p, pos2(c.x, 92.0), icons::MONITOR_PLAY, 84.0, theme::WARN);
+    let width = whole.width() - 160.0;
     let title = if played { tr("This world's video can't show on your screen") } else { tr("No video from this world to show") };
-    let (title, font) = super::super::panels::fitted(p, title, 40.0, weight::SEMIBOLD, width, 26.0);
-    p.text(pos2(c.x, 262.0), Align2::CENTER_CENTER, title, font, look::label());
+    let (title, font) = super::super::panels::fitted(p, title, 38.0, weight::SEMIBOLD, width, 24.0);
+    p.text(pos2(c.x, 182.0), Align2::CENTER_CENTER, title, font, look::label());
     let body = if played {
         tr("Its video player doesn't share its picture with avatars. Play the video from N4N0's YouTube page instead: it plays here for you and for everyone near you with N4N0.")
     } else {
         tr("Nothing is playing in this world's video player, or the world has none. Find a video on N4N0's YouTube page to play it here.")
     };
-    let galley = p.layout(body.to_string(), look::font(27.0, weight::REGULAR), look::muted(), width);
-    p.galley(pos2(c.x - galley.size().x / 2.0, 312.0), galley, look::muted());
-    let hint = tr("Point at the screen: YouTube is on its controls.");
-    let (hint, font) = super::super::panels::fitted(p, hint, 24.0, weight::SEMIBOLD, width, 17.0);
+    let mut job = egui::text::LayoutJob::simple(body.to_string(), look::font(25.0, weight::REGULAR), look::muted(), width);
+    job.halign = egui::Align::Center;
+    let galley = p.layout_job(job);
+    p.galley(pos2(c.x, 218.0), galley, look::muted());
     // The YouTube mark and the hint, centred together.
+    let hint = tr("Point at the screen: YouTube is on its controls.");
+    let (hint, font) = super::super::panels::fitted(p, hint, 24.0, weight::SEMIBOLD, width - 40.0, 17.0);
     let text_w = p.layout_no_wrap(hint.clone(), font.clone(), look::label()).size().x;
     let left = c.x - (28.0 + 10.0 + text_w) / 2.0;
-    widgets::icon(p, pos2(left + 14.0, 500.0), icons::YOUTUBE_LOGO, 28.0, look::accent());
-    p.text(pos2(left + 38.0, 500.0), Align2::LEFT_CENTER, hint, font, look::label());
+    widgets::icon(p, pos2(left + 14.0, 366.0), icons::YOUTUBE_LOGO, 28.0, look::accent());
+    p.text(pos2(left + 38.0, 366.0), Align2::LEFT_CENTER, hint, font, look::label());
 }
 
 /// The controls stay this long after the laser left the screen.

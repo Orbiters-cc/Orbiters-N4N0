@@ -75,6 +75,7 @@ mod b1214_events;
 mod b1214_clean;
 mod b1214_studio;
 mod b1214_updates;
+mod b1215_misc;
 mod mac_video;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
@@ -3375,6 +3376,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_updates::append(&mut scenarios);
     // Mac 2026-12-13: real videos listed, played, trimmed, cropped and saved on a Mac (and the Manual 3D pic card on its desktop).
     mac_video::append(&mut scenarios);
+    // Batch 1215: Settings' database backup, Photos & captures' card size, the left pane in development mode.
+    b1215_misc::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3446,6 +3449,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             continue;
         }
         vrchat_kept::prepare(&mut sc);
+        b1215_misc::prepare(sc.name);
         let mut size = vec2(width, height);
         if sc.name == "title-free-space-narrow" {
             size.x = 760.0;
@@ -3755,6 +3759,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if sc.name.starts_with("b1214-updates-") && f == 10 {
             app.open_settings("app.updates", t);
         }
+        if sc.name == "b1215-settings-db-backup" && f == 10 {
+            app.open_settings("database.backup", t);
+        }
         if sc.name.starts_with("settings-every-nightly") && f == 10 {
             app.open_settings("app.every_nightly", t);
         }
@@ -3823,6 +3830,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             // The layouts and a multi-layer picture, on made-up pictures.
             gallery_layouts::stage(&ctx, gallery, sc.name, f);
+            b1215_misc::stage_gallery(gallery, sc.name, f);
             // The other devices' pictures (stream P), on made-up devices.
             device_pictures::stage(&ctx, gallery, sc.name, f);
             // REQUEST21 5: the capture element over made-up pictures.

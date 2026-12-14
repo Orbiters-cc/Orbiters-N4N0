@@ -1,0 +1,3 @@
+# Batch 1215 misc: Settings' database backup card; the words of Worlds in 3D's Not visited filter and Visited / Seen labels,
+# Photos & captures' card size, the side's Discord row and dev mode chip (their files are other areas').
+crates/orbiters-desktop/src/pages/db_backup_card.rs

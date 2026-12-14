@@ -933,17 +933,28 @@ pub struct Client {
 pub const BACKGROUND_PACE: Duration = Duration::from_millis(200);
 
 /// The window closes on its next frame, but the Mac draws no frame for a window on a sleeping display or behind others,
-/// and such a window would outlive the app: past a moment for that frame, the process just ends.
+/// nor Windows for a minimized one, and such a window would outlive the app (production 12-14, issues cycle 2: "quitting:
+/// window had not left; ended", the service ending it past its grace): past a moment for that frame, the process just ends,
+/// within the service's grace ([`LEAVE_AFTER`]).
 fn leave_soon() {
     // Tests make links that close: their process stays.
-    #[cfg(all(target_os = "macos", not(test)))]
-    {
-        use orbiters_core::app_log::OrLog as _;
-        std::thread::Builder::new().name("leaving".into()).spawn(|| {
-            std::thread::sleep(Duration::from_secs(3));
-            std::process::exit(0);
-        }).or_log("a thread could not be started");
-    }
+    #[cfg(not(test))]
+    leave_after(LEAVE_AFTER, || std::process::exit(0));
+}
+
+/// How long a process told to close waits for its frame before it ends: under the service's grace at Quit.
+pub(crate) const LEAVE_AFTER: Duration = Duration::from_secs(3);
+
+/// `end` after `after`, on a thread of its own.
+fn leave_after(after: Duration, end: impl FnOnce() + Send + 'static) {
+    use orbiters_core::app_log::OrLog as _;
+    std::thread::Builder::new()
+        .name("leaving".into())
+        .spawn(move || {
+            std::thread::sleep(after);
+            end();
+        })
+        .or_log("a thread could not be started");
 }
 
 impl Client {
@@ -2011,5 +2022,18 @@ pub(crate) mod tests {
         wait_for_dispatch(&client, &mut writer);
         assert!(client.snapshot().vrchat.running);
         assert!(wakes.load(Ordering::SeqCst) >= 1, "visible change on visible window wakes");
+    }
+}
+
+#[cfg(test)]
+mod leaving_tests {
+    /// Production 12-14 (issues cycle 2): "quitting: window had not left; ended", a window that drew no frame (minimized on
+    /// Windows) never saw its Close. Every platform now ends a process told to close, within the service's grace at Quit.
+    #[test]
+    fn a_process_told_to_close_ends_within_the_service_s_grace() {
+        assert!(super::LEAVE_AFTER < crate::service::LEAVE_WITHIN, "it ends before the service would end it");
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::leave_after(std::time::Duration::from_millis(10), move || tx.send(()).unwrap());
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "its end came");
     }
 }

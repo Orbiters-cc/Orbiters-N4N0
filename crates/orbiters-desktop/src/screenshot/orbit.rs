@@ -5098,3 +5098,67 @@ pub(super) fn b1213_social_media_shots(out: &Path) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// `--only b1216-player` (batch 1216): the hand player's screen in a headset as its own pictures: the bar with N4N0's YouTube
+/// button at rest and pointed, the world's video mode, the bar when the world shares no picture, and the message the screen
+/// shows then (the world played something, or nothing), over the screen, in the five languages.
+pub(super) fn b1216_player_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::vr::hand_controls::{self as hc, ControlAt, Shows};
+    let [sw, sh] = hc::MESSAGE_PX;
+    let [bw, bh] = hc::PX;
+    let mine = Shows { position_s: 74.0, duration_s: 212.0, playing: true, mine: true, volume: 0.6, can_smaller: true, can_larger: true, ..Default::default() };
+    let world = Shows { mine: false, volume: 0.6, can_smaller: true, can_larger: true, ..Default::default() };
+    let langs = [
+        (orbiters_i18n::Language::En, "en"),
+        (orbiters_i18n::Language::Fr, "fr"),
+        (orbiters_i18n::Language::Es, "es"),
+        (orbiters_i18n::Language::PtBr, "pt-BR"),
+        (orbiters_i18n::Language::Ja, "ja"),
+    ];
+    for (lang, tag) in langs {
+        orbiters_i18n::set_language(lang);
+        let states: [(&str, Shows, Option<bool>); 5] = [
+            ("mine", mine.clone(), None),
+            ("mine-youtube-pointed", Shows { pointed: Some(ControlAt::YouTube), ..mine.clone() }, None),
+            ("world", world.clone(), None),
+            ("world-no-picture-played", Shows { no_world_picture: true, ..world.clone() }, Some(true)),
+            ("world-no-picture-none", Shows { no_world_picture: true, pointed: Some(ControlAt::YouTube), ..world.clone() }, Some(false)),
+        ];
+        for (name, shows, message) in states {
+            // The screen: a dusk stand-in for a video, or the message.
+            let mut screen: Vec<u8> = match message {
+                Some(played) => {
+                    let mut canvas = Canvas::new(sw, sh);
+                    for _ in 0..2 {
+                        canvas.paint(0.0, |p| hc::paint_no_world_picture(p, played));
+                    }
+                    canvas.pixels().to_vec()
+                }
+                None => {
+                    let img = stand_in(3);
+                    scaled_premultiplied(img.as_raw(), [img.size[0] as u32, img.size[1] as u32], [sw, sh])
+                }
+            };
+            let mut bar = Canvas::new(bw, bh);
+            for _ in 0..2 {
+                bar.paint(0.0, |p| hc::paint(p, &shows));
+            }
+            // The bar over the bottom of the screen, as SteamVR draws it (premultiplied over).
+            let scaled = scaled_premultiplied(bar.pixels(), [bw, bh], [sw, sw * bh / bw]);
+            let top = sh - sw * bh / bw;
+            for (i, px) in scaled.chunks_exact(4).enumerate() {
+                let at = ((top as usize + i / sw as usize) * sw as usize + i % sw as usize) * 4;
+                let a = px[3] as u32;
+                for k in 0..3 {
+                    screen[at + k] = (px[k] as u32 + screen[at + k] as u32 * (255 - a) / 255).min(255) as u8;
+                }
+                screen[at + 3] = 255;
+            }
+            let path = out.join(format!("b1216-player-{name}-{tag}.png"));
+            save_png(&path, &ColorImage::from_rgba_premultiplied([sw as usize, sh as usize], &screen))?;
+            println!("{}", path.display());
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}

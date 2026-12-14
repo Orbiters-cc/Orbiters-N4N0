@@ -408,6 +408,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1215-link") {
         return orbit::b1215_link_shots(&out);
     }
+    // Batch 1216: the hand player's bar with N4N0's YouTube button, and the message when the world shares no video picture.
+    if only.as_deref() == Some("b1216-player") {
+        return orbit::b1216_player_shots(&out);
+    }
     // Batch 1202: All tools, the fused Social screen, the quick menu's row, Settings' FPS booster (made-up people only).
     if only.as_deref() == Some("b1202-overlay") {
         return orbit::b1202_overlay_shots(&out);

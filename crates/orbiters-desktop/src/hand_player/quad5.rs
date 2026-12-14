@@ -52,6 +52,25 @@ pub fn tag_id(bits: u32) -> Option<u8> {
     (high >> 8 == 0x165 && crc8(high) == (bits & 0xFF) as u8).then_some((high & 0xFF) as u8)
 }
 
+/// The tag of the card the avatar's screen shows its owner when it is on the world's video and the world shares no picture
+/// (Toolkit's `N4N0HandPlayer.shader`, batch 1216): id 0 with its CRC's bits turned over, so never a broadcast's.
+pub const NO_WORLD_VIDEO_BITS: u32 = 0x0165_0089;
+
+/// What a tag's 25 bits say: a broadcast's id, or that the world shares no video picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tag {
+    Broadcast(u8),
+    NoWorldVideo,
+}
+
+/// [`tag_id`], and the card that says the world shares no video picture.
+pub fn tag_of(bits: u32) -> Option<Tag> {
+    if bits == NO_WORLD_VIDEO_BITS {
+        return Some(Tag::NoWorldVideo);
+    }
+    tag_id(bits).map(Tag::Broadcast)
+}
+
 /// A luma picture, one byte a pixel, rows top first.
 #[derive(Clone)]
 pub struct Luma {
@@ -176,8 +195,10 @@ fn solve8(mut a: [[f64; 8]; 8], mut b: [f64; 8]) -> Option<[f64; 8]> {
 /// A card found in a picture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
-    /// The broadcast id its tag carries.
+    /// The broadcast id its tag carries (0 on the card that says the world shares no video picture).
     pub id: u8,
+    /// The card that says the world shares no video picture ([`NO_WORLD_VIDEO_BITS`]).
+    pub no_world_video: bool,
     /// Card coordinates (`u`, `v` in 0..1) to picture pixels.
     pub card: Homography,
     /// The marks found at full size (M0..M4), picture pixels.
@@ -478,8 +499,10 @@ fn read_tag(picture: &Luma, quad: [[f64; 2]; 4]) -> Option<Found> {
         }
         let threshold = (q_mean + r_mean) / 2.0;
         let bits = cells.iter().fold(0u32, |acc, &v| (acc << 1) | (v > threshold) as u32);
-        let Some(id) = tag_id(bits) else { continue };
-        return Some(place_card(picture, h, id));
+        let Some(tag) = tag_of(bits) else { continue };
+        let mut found = place_card(picture, h, if let Tag::Broadcast(id) = tag { id } else { 0 });
+        found.no_world_video = tag == Tag::NoWorldVideo;
+        return Some(found);
     }
     None
 }
@@ -536,18 +559,50 @@ fn place_card(picture: &Luma, tag: Homography, id: u8) -> Found {
             rms_px = (sq / from.len() as f64).sqrt() as f32;
         }
     }
-    Found { id, card: card_h, marks, rms_px }
+    Found { id, no_world_video: false, card: card_h, marks, rms_px }
+}
+
+/// A card already followed, found again by its four corner marks alone where `prior` (card coordinates to picture pixels)
+/// says it was, each looked for within `reach_px` of there: what is left to read when our own video lies over its middle
+/// (the eye reads the headset's picture with our overlays in it; the video leaves holes over the corner marks, batch 1216).
+/// The fifth mark counts when it shows too. `None` with fewer than four marks.
+pub fn track(picture: &Luma, prior: &Homography, id: u8, reach_px: f32) -> Option<Found> {
+    let mut marks: [Option<[f32; 2]>; 5] = [None; 5];
+    for (m, slot) in marks.iter_mut().enumerate() {
+        let [u, v] = card::MARKS[m].map(|x| x as f64);
+        let p = prior.apply([u, v]);
+        let up = prior.apply([u, v - 0.05]);
+        let height_px = ((p[0] - up[0]).hypot(p[1] - up[1]) / 0.05) as f32;
+        *slot = refine_mark_within(picture, [p[0] as f32, p[1] as f32], height_px, reach_px);
+    }
+    if marks[..4].iter().any(Option::is_none) {
+        return None;
+    }
+    let found: Vec<(usize, [f32; 2])> = marks.iter().enumerate().filter_map(|(m, p)| p.map(|p| (m, p))).collect();
+    let from: Vec<[f64; 2]> = found.iter().map(|(m, _)| card::MARKS[*m].map(|x| x as f64)).collect();
+    let to: Vec<[f64; 2]> = found.iter().map(|(_, p)| [p[0] as f64, p[1] as f64]).collect();
+    let h = Homography::from_points(&from, &to)?;
+    let sq: f64 = from.iter().zip(&to).map(|(f, t)| { let q = h.apply(*f); (q[0] - t[0]).powi(2) + (q[1] - t[1]).powi(2) }).sum();
+    let rms_px = (sq / from.len() as f64).sqrt() as f32;
+    Some(Found { id, no_world_video: false, card: h, marks, rms_px })
 }
 
 /// A mark's light disc near `at` (full-size pixels), a card being `height_px` tall there: the centre of the light blob
 /// ringed by dark, weighted by how light each pixel is above the threshold.
 fn refine_mark(picture: &Luma, at: [f32; 2], height_px: f32) -> Option<[f32; 2]> {
+    refine_mark_within(picture, at, height_px, 0.0)
+}
+
+/// [`refine_mark`], the disc looked for within `within` pixels of `at` (at least its ring's radius).
+fn refine_mark_within(picture: &Luma, at: [f32; 2], height_px: f32, within: f32) -> Option<[f32; 2]> {
     let disc = card::MARK_R * height_px;
     let moat = card::MOAT_R * height_px;
     if disc < 1.5 {
         return None;
     }
-    let reach = (moat * 1.4).ceil() as i32;
+    // Where the card is known to a fraction of its ring, a window a little larger than the ring; followed, one that also
+    // holds a disc `within` away.
+    let (within, reach) = if within <= moat { (moat, (moat * 1.4).ceil() as i32) } else { (within, (within + moat * 1.2).ceil() as i32) };
     let (cx, cy) = (at[0].round() as i32, at[1].round() as i32);
     if cx - reach < 1 || cy - reach < 1 || cx + reach >= picture.width as i32 - 1 || cy + reach >= picture.height as i32 - 1 {
         return None;
@@ -568,7 +623,7 @@ fn refine_mark(picture: &Luma, at: [f32; 2], height_px: f32) -> Option<[f32; 2]>
     let thr = (lo as f32 + hi as f32) / 2.0;
     // Light blobs of the window; the one not touching its border, of a disc's size, nearest the prediction.
     let mut label = vec![0u32; side * side];
-    let mut best: Option<(f32, [f32; 2])> = None;
+    let mut candidates: Vec<(f32, [f32; 2])> = Vec::new();
     let mut next = 0u32;
     let mut stack = Vec::new();
     for sy in 0..side {
@@ -607,33 +662,40 @@ fn refine_mark(picture: &Luma, at: [f32; 2], height_px: f32) -> Option<[f32; 2]>
             }
             let c = [cx as f32 - reach as f32 + xs / wsum, cy as f32 - reach as f32 + ys / wsum];
             let d = (c[0] - at[0]).hypot(c[1] - at[1]);
-            if d < moat && best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, c));
+            if d < within {
+                candidates.push((d, c));
             }
         }
     }
-    let (_, c) = best?;
-    // The ring around it must be dark: eight spokes at the ring's middle.
+    // The nearest whose ring around it is dark: eight spokes at the ring's middle (in a wide window, what else is light
+    // there, a video's bright spots, has no such ring).
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
     let r = (disc + moat) / 2.0;
-    let dark = (0..8)
-        .filter(|k| {
-            let a = *k as f32 * std::f32::consts::FRAC_PI_4;
-            picture.sample(c[0] + r * a.cos(), c[1] + r * a.sin()).is_some_and(|v| v < thr)
-        })
-        .count();
-    (dark >= 6).then_some(c)
+    candidates.into_iter().map(|(_, c)| c).find(|c| {
+        let dark = (0..8)
+            .filter(|k| {
+                let a = *k as f32 * std::f32::consts::FRAC_PI_4;
+                picture.sample(c[0] + r * a.cos(), c[1] + r * a.sin()).is_some_and(|v| v < thr)
+            })
+            .count();
+        dark >= 6
+    })
 }
 
 /// Draws a card into `picture` through `place` (card coordinates to picture pixels), as the avatar does: for tests, and
 /// as the reference of what the avatar must draw. `qr`: 625 modules, row-major, dark = true.
 pub fn draw_card(picture: &mut Luma, place: &Homography, id: Option<u8>, qr: Option<&[bool]>) {
+    draw_card_tag(picture, place, id.map(tag_bits), qr);
+}
+
+/// [`draw_card`] with the tag's 25 bits as they are (the card that says the world shares no video picture).
+pub fn draw_card_tag(picture: &mut Luma, place: &Homography, bits: Option<u32>, qr: Option<&[bool]>) {
     // The inverse projection, picture to card, by solving from the corners the other way round.
     let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     let projected: Vec<[f64; 2]> = corners.iter().map(|c| place.apply(*c)).collect();
     let back = Homography::from_points(&projected, &corners).expect("invertible");
     let (x0, x1) = projected.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[0]), a.1.max(p[0])));
     let (y0, y1) = projected.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[1]), a.1.max(p[1])));
-    let bits = id.map(tag_bits);
     for y in (y0.floor().max(0.0) as usize)..(y1.ceil().min(picture.height as f64) as usize) {
         for x in (x0.floor().max(0.0) as usize)..(x1.ceil().min(picture.width as f64) as usize) {
             // 4 samples a pixel, for edges as a camera sees them.
@@ -829,6 +891,68 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, 42);
         assert!(corner_error(&found[0], &truth) < 2.5, "{:.2} px", corner_error(&found[0], &truth));
+    }
+
+    /// Batch 1216: the avatar's screen on the world's video with no picture from the world shows its owner the card whose tag
+    /// says so; it is read as that, never as broadcast 0.
+    #[test]
+    fn the_card_that_says_the_world_shares_no_picture_is_read_as_that() {
+        assert_eq!(tag_of(NO_WORLD_VIDEO_BITS), Some(Tag::NoWorldVideo));
+        assert_eq!(tag_id(NO_WORLD_VIDEO_BITS), None, "never broadcast 0");
+        assert_eq!(NO_WORLD_VIDEO_BITS, tag_bits(0) ^ 0xFF);
+        for id in 0..=255u8 {
+            assert_eq!(tag_of(tag_bits(id)), Some(Tag::Broadcast(id)));
+        }
+        let mut pic = world(1920, 1080, 11);
+        let truth = place(900.0, 520.0, 520.0, 20.0, -6.0);
+        draw_card_tag(&mut pic, &truth, Some(NO_WORLD_VIDEO_BITS), None);
+        let found = find(&pic, 4, 4);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].no_world_video && found[0].id == 0);
+        assert!(corner_error(&found[0], &truth) < 1.5);
+        let mut plain = world(1920, 1080, 11);
+        draw_card(&mut plain, &truth, Some(0), None);
+        assert!(find(&plain, 4, 4).iter().all(|f| !f.no_world_video), "broadcast 0 is a broadcast");
+    }
+
+    /// Batch 1216 ([24]): our video lies over the card but for a hole at each corner mark (the eye reads the headset's picture with
+    /// our overlays in it). The tag is hidden, so the card is not found afresh; followed from where it was, its corner marks
+    /// still place it to a pixel, within a reach that covers a hand's move between two reads. A covered corner places nothing.
+    #[test]
+    fn under_our_video_the_corner_marks_alone_keep_following_it() {
+        let truth = place(980.0, 540.0, 560.0, 18.0, 7.0);
+        let covered = |hole_over: [bool; 4]| {
+            let mut pic = world(1920, 1080, 21);
+            draw_card(&mut pic, &truth, Some(42), None);
+            // The video: busy, bright and dark, over the card's whole face but for a hole of 0.11 card heights round each corner mark.
+            let video = world(1920, 1080, 77);
+            let back = Homography::from_points(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|c| truth.apply(c)), &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]).unwrap();
+            for y in 0..1080 {
+                for x in 0..1920 {
+                    let [u, v] = back.apply([x as f64 + 0.5, y as f64 + 0.5]);
+                    if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                        continue;
+                    }
+                    let hole = (0..4).any(|m| !hole_over[m] && ((u - card::MARKS[m][0] as f64) * card::ASPECT as f64).hypot(v - card::MARKS[m][1] as f64) < 0.11);
+                    if !hole {
+                        pic.pixels[y * 1920 + x] = video.pixels[y * 1920 + x];
+                    }
+                }
+            }
+            pic
+        };
+        let pic = covered([false; 4]);
+        assert!(find_near_or_far(&pic, 4, 4).is_empty(), "the tag is under the video");
+        // Where it was a moment ago: 40 px off and turned a little.
+        let prior = place(1020.0, 515.0, 545.0, 14.0, 4.0);
+        let found = track(&pic, &prior, 42, 90.0).expect("followed by its corners");
+        assert_eq!(found.id, 42);
+        assert!(found.marks[..4].iter().all(Option::is_some));
+        assert!(corner_error(&found, &truth) < 1.5, "{:.2} px", corner_error(&found, &truth));
+        // Too far from where it was for the reach: not taken for something else.
+        assert!(track(&pic, &place(1400.0, 300.0, 545.0, 14.0, 4.0), 42, 90.0).is_none_or(|f| corner_error(&f, &truth) < 1.5));
+        // A corner covered: nothing placed.
+        assert!(track(&covered([false, false, true, false]), &prior, 42, 90.0).is_none());
     }
 
     #[test]

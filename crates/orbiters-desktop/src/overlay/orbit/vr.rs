@@ -1470,7 +1470,7 @@ mod camera_pick;
 use camera_pick::camera_aim;
 mod chip_squeeze;
 mod flight_path;
-mod hand_controls;
+pub(crate) mod hand_controls;
 mod hand_eyes;
 mod hand_screen;
 mod hand_watch;
@@ -4372,6 +4372,8 @@ pub struct OrbitVr {
     /// The standalone menu (batch 1202 round 3): asked by the wrist's N4N0 button, fixed in the play space ([`super::standalone`]).
     standalone: super::standalone::Standalone,
     standalone_ask: Option<super::standalone::Ask>,
+    /// The page the standalone menu opens on, when not All tools (the hand player's YouTube, batch 1216).
+    standalone_page: Option<orbiters_n4n0_core::menu::Target>,
     stuck: Stuck,
     lasers: Lasers,
     handles: HashMap<Zone, vr::OverlayHandle>,
@@ -4596,6 +4598,7 @@ impl OrbitVr {
             grip_was: [false; 2],
             standalone: Default::default(),
             standalone_ask: None,
+            standalone_page: None,
             stuck: Stuck::start(),
             lasers: Lasers::new(overlay, &format!("{key}.orbit"))?,
             handles: HashMap::new(),
@@ -4911,7 +4914,7 @@ impl OrbitVr {
                 }
             }
         }
-        let mut aims: Vec<(u8, f32)> = self.hand.aim(cx.snap).into_iter().collect();
+        let mut aims: Vec<hand_eyes::Aim> = self.hand.aim(cx.snap).into_iter().collect();
         aims.extend(self.hand_watch.aims(cx.snap));
         self.hand_eyes.turn(&cx, &aims);
         let around = cx.snap.n4n0.around.as_ref().is_some_and(|a| !a.nearby.is_empty());
@@ -4931,6 +4934,13 @@ impl OrbitVr {
             }
             self.hand_lasers_on = any && !menus_up;
             self.hand_beams = self.hand.open() || self.hand_watch.active();
+        }
+        // YouTube on the hand player's controls (batch 1216, Enzo: "the youtube overlay page in world fixed mode (the one we open
+        // from the wrist trigger)"): the standalone menu, fixed in the play space, on N4N0's YouTube page.
+        if self.hand.take_youtube() {
+            super::super::vr_log::line("hand player: YouTube pressed, the standalone menu opens on N4N0's YouTube page"); // i18n: not shown (a log's line)
+            self.standalone_ask = Some(super::standalone::Ask::Open);
+            self.standalone_page = Some(orbiters_n4n0_core::menu::Target::YouTube);
         }
         let dt = now.duration_since(self.last_turn).as_secs_f32();
         self.last_turn = now;
@@ -4960,6 +4970,7 @@ impl OrbitVr {
         if !wanted || !cx.in_game || cx.dashboard {
             self.standalone.close();
             self.standalone_ask = None;
+            self.standalone_page = None;
             // Free at once, whatever is held.
             if self.last_shown || self.block.blocked() != [false; 2] || self.grip_block.blocked() != [false; 2] {
                 self.close(&mut cx);
@@ -5411,7 +5422,10 @@ impl OrbitVr {
         self.panels.set_open(menu, places, cx.snap);
         // The standalone menu opens on All tools, and its page closed closes it (its close, Back from All tools).
         if standalone {
-            if !self.standalone.homed {
+            if let Some(target) = self.standalone_page.take() {
+                self.panels.open_page(target, cx.snap);
+                self.standalone.homed = true;
+            } else if !self.standalone.homed {
                 self.panels.open_all_tools(cx.snap);
                 self.standalone.homed = true;
             } else if !self.panels.sheet_open() {

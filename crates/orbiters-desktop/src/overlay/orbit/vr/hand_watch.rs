@@ -115,6 +115,8 @@ pub(super) struct HandWatch {
     alpha: f32,
     visible: bool,
     frame: u64,
+    /// A picture with its holes over the card's corner marks (`hand_screen::punch_marks`), kept to be filled again.
+    holed: Vec<u8>,
     last_turn: Option<Instant>,
 }
 
@@ -132,6 +134,7 @@ impl HandWatch {
             alpha: 0.0,
             visible: false,
             frame: 0,
+            holed: Vec::new(),
             last_turn: None,
         }
     }
@@ -142,13 +145,15 @@ impl HandWatch {
     }
 
     /// The cards to look for: those of the instance's broadcasts with their owner's video on the screen.
-    pub(super) fn aims(&self, snap: &crate::state::Snapshot) -> Vec<(u8, f32)> {
+    pub(super) fn aims(&self, snap: &crate::state::Snapshot) -> Vec<super::hand_eyes::Aim> {
         let Some(around) = snap.n4n0.around.as_ref() else { return Vec::new() };
         let width_of = |n: &Nearby| {
             let watched = around.watching.as_ref().filter(|w| w.id == n.id).and_then(|w| w.state.as_ref()).and_then(|s| s.size_m);
             watched.unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0])
         };
-        around.nearby.iter().filter(|n| n.mine).map(|n| (n.tag, width_of(n))).collect()
+        // The one followed is followed by its corners too, from where its video is shown (the video covers its tag).
+        let prior = |n: &Nearby| self.shown.filter(|_| self.following.as_ref().is_some_and(|f| f.id == n.id));
+        around.nearby.iter().filter(|n| n.mine).map(|n| super::hand_eyes::Aim { key: u16::from(n.tag), width: width_of(n), prior: prior(n) }).collect()
     }
 
     pub(super) fn destroy(&self, overlay: &vr::Overlay) {
@@ -242,7 +247,11 @@ impl HandWatch {
         }
         if let Some(frame) = self.following.as_ref().and_then(|f| f.session.as_ref()).and_then(|s| s.frame_after(self.frame)) {
             self.frame = frame.serial;
-            cx.presenter.show(cx.overlay, handle, &frame.rgba, frame.width, frame.height);
+            // Holes over the card's corner marks: the eye keeps finding the screen under the video (batch 1216).
+            self.holed.clear();
+            self.holed.extend_from_slice(&frame.rgba);
+            super::hand_screen::punch_marks(&mut self.holed, frame.width as usize, frame.height as usize);
+            cx.presenter.show(cx.overlay, handle, &self.holed, frame.width, frame.height);
         }
         if self.alpha > 0.0 && self.shown.is_some() && self.frame > 0 {
             let _ = cx.overlay.set_alpha(handle, self.alpha);

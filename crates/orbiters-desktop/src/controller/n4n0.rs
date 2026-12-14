@@ -441,6 +441,16 @@ fn live_watched() -> bool {
     LIVE_WATCHED_UNTIL.load(std::sync::atomic::Ordering::Relaxed) > unix_ms()
 }
 
+/// Whether any panel that shows the processes' figures holds its lease: the footprint card or sheet, the Translation page, the
+/// Live view. Nothing else shows them, so nothing else has them read (batch 1215: a window open on another page read and
+/// published them every 3 s, 19 to 24 publishes a minute at rest).
+fn resources_watched() -> bool {
+    footprint_watched() || translation_watched() || live_watched()
+}
+
+/// The name of the loop that reads the processes' figures (its wake-ups are counted under it).
+const RESOURCES: &str = "n4n0-resources";
+
 /// The loops' last seconds (the overlay's, the desktop panels'), while the Live view shows.
 static LIVE_LOOPS: std::sync::Mutex<crate::perf::live::Loops> = std::sync::Mutex::new(crate::perf::live::Loops::new());
 
@@ -470,19 +480,32 @@ impl Controller {
     /// A footprint panel shows (the window's card, the overlay's sheet): the graphics card and the whole computer are
     /// measured for the next six seconds; the panel asks again every two while it shows.
     pub fn watch_footprint(&self) {
+        let was = resources_watched();
         FOOTPRINT_WATCHED_UNTIL.store(unix_ms() + 6_000, std::sync::atomic::Ordering::Relaxed);
+        self.resources_asked(was);
+    }
+
+    /// A panel began to show the processes' figures: the loop that reads them, asleep while nobody looked, reads at once.
+    fn resources_asked(&self, was: bool) {
+        if !was {
+            self.rests.wake(RESOURCES);
+        }
     }
 
     /// The Translation page shows: its process rows are read every second for the next three seconds; the page asks again
     /// every second while it shows.
     pub fn watch_translation(&self) {
+        let was = resources_watched();
         TRANSLATION_WATCHED_UNTIL.store(unix_ms() + 3_000, std::sync::atomic::Ordering::Relaxed);
+        self.resources_asked(was);
     }
 
     /// The N4N0 page's Live view shows: the processes and the graphics card are read every second for the next three seconds,
     /// each reading a point of the view, and the loops send their seconds; the view asks again every second while it shows.
     pub fn watch_live(&self) {
+        let was = resources_watched();
         LIVE_WATCHED_UNTIL.store(unix_ms() + 3_000, std::sync::atomic::Ordering::Relaxed);
+        self.resources_asked(was);
     }
 
     /// A loop's last second came (the overlay's, the desktop panels'), for the Live view's next point.
@@ -550,8 +573,13 @@ impl Controller {
                 ctl.n4n0.look();
             }
         });
+        self.start_resources();
+    }
+
+    /// The footprint of Orbiters' processes and VRChat's, read only while a panel shows it, and the world performance summaries.
+    pub(super) fn start_resources(self: &Shared) {
         let ctl = self.clone();
-        std::thread::Builder::new().name("n4n0-resources".into()).spawn(move || {
+        std::thread::Builder::new().name(RESOURCES.into()).spawn(move || {
             let mut system = sysinfo::System::new();
             let mut before: Option<(Instant, Vec<crate::perf::Raw>)> = None;
             // Round 5: the graphics card's counters, open only while a footprint panel shows ([`footprint_watched`]).
@@ -561,15 +589,22 @@ impl Controller {
             let (mut read, mut sent): (Option<Instant>, Option<Instant>) = (None, None);
             // The Live view's points: their numbers, and the last few the window merges (`crate::perf::live`).
             let (mut seq, mut tail): (u64, Vec<crate::perf::live::LivePoint>) = (0, Vec::new());
-            let rest = ctl.rest("n4n0-resources", |s| {
+            let rest = ctl.rest(RESOURCES, |s| {
                 let games = (s.vrchat.running, s.steamvr.running);
                 (games, Part::of(&s.capture), s.reconstruction.is_some(), Part::of(&s.reconstruct_queue), Part::of(&s.capture_shares), s.settings.world_performance)
             });
             while !ctl.n4n0.stopped() {
                 let live = live_watched();
                 let fast = translation_watched() || live;
-                let shown = ctl.shown() || fast;
                 let watched = footprint_watched() || fast;
+                // Read only while a panel that shows the figures holds its lease (batch 1215); a window or an overlay linked is
+                // not enough: on another page it showed none of them and still had them read and published every 3 s.
+                let shown = watched;
+                if !shown && read.take().is_some() {
+                    // Nobody looks any more: no figure is left to stand for later (the next panel waits a moment for fresh ones).
+                    before = None;
+                    ctl.n4n0.set_resources(Vec::new());
+                }
                 if !live {
                     tail.clear();
                 }
@@ -629,14 +664,16 @@ impl Controller {
                 // Where the 3D captures N4N0's menu shows stand (their recording, 3D view and shares).
                 let captures = ctl.menu_captures_tick();
                 let snap = ctl.view();
-                let busy = shown || captures || snap.vrchat.running || snap.steamvr.running;
+                let busy = ctl.shown() || captures || snap.vrchat.running || snap.steamvr.running;
                 let performance = snap.settings.world_performance;
                 drop(snap);
                 if performance && (!busy || sent.is_none_or(|at| at.elapsed() >= PERFORMANCE_EVERY)) {
                     sent = Some(Instant::now());
                     ctl.performance_send_if_due(false);
                 }
-                rest.wait(if fast { Some(Duration::from_millis(250)) } else if busy { Some(Duration::from_secs(1)) } else { (performance && ctl.performance_waits()).then_some(PERFORMANCE_EVERY) });
+                // A first look only takes the scan to compare with: the second follows soon, so a panel that just opened fills at once.
+                let primed = shown && read.is_none();
+                rest.wait(if fast || primed { Some(Duration::from_millis(250)) } else if busy { Some(Duration::from_secs(1)) } else { (performance && ctl.performance_waits()).then_some(PERFORMANCE_EVERY) });
             }
         }).or_log("a thread could not be started");
     }
@@ -702,6 +739,48 @@ mod tests {
     use super::*;
     use orbiters_core::osc::{OscEvent, PARAMETERS_PREFIX};
     use std::time::Instant;
+
+    /// Batch 1215 item 2: a window linked on a page that shows no figure of the processes has them neither read nor published (before:
+    /// a scan and a publish every 3 s, 19 to 24 publishes a minute in publishes.log at rest); a panel that shows them gets its first
+    /// figures within a second of asking. In its own process: the leases are the process's.
+    #[cfg(windows)]
+    #[test]
+    fn processes_are_read_only_while_a_panel_shows_them() {
+        const CHILD: &str = "ORBITERS_RESOURCES_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "controller::n4n0::tests::processes_are_read_only_while_a_panel_shows_them", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            println!("{}", String::from_utf8_lossy(&result.stdout));
+            assert!(result.status.success(), "{} {}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+            return;
+        }
+        let mut settings = Settings::default();
+        settings.osc.enabled = false;
+        let ctl = Controller::new(settings);
+        let window = crate::mailbox::Mailbox::new(true);
+        ctl.subscribe(window.clone());
+        assert!(ctl.shown(), "a window is linked");
+        ctl.start_resources();
+        let rows = || ctl.view().n4n0.resources.len();
+        std::thread::sleep(Duration::from_secs(7));
+        let woke = ctl.wake_ups().get(RESOURCES).copied().unwrap_or(0);
+        println!("no panel: {} rows after 7 s, {woke} wake-ups", rows());
+        assert_eq!(rows(), 0, "nothing read or published while no panel shows the figures");
+        let asked = Instant::now();
+        ctl.watch_footprint();
+        while rows() == 0 && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("footprint card: {} rows after {:?}", rows(), asked.elapsed());
+        assert!(rows() > 0, "the panel's figures came");
+        assert!(asked.elapsed() < Duration::from_millis(1200), "at once: {:?}", asked.elapsed());
+        ctl.n4n0.shutdown();
+        ctl.rests.wake_all();
+        window.close();
+    }
 
     /// N4N0 lives in the controller: what VRChat sends reaches it, its state lands in the snapshot (the calls' part
     /// kept), and quitting closes N4N0's screen while OSC still runs.

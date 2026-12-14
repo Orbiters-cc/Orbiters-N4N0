@@ -1751,11 +1751,15 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
         ("no-kit-opened", Facts { note: Some((orbiters_i18n::tr(panels::OPENED_ON_DESKTOP).into(), orbiters_i18n::tr(panels::OPENED_ON_DESKTOP_WHY).into())), ..no_kit.clone() }),
         ("no-kit-demo-busy", Facts { camera: CameraNow { demo: Some(DemoSwitch::Busy), ..no_kit.camera.clone() }, ..no_kit.clone() }),
         ("kit-unknown", Facts { camera: CameraNow { kit: None, ..idle.camera.clone() }, ..idle.clone() }),
-        // Batch 1215: the Links chip on the QR code's tile, pointed, reading, its links listed (one pointed), none read.
+        // Batch 1215: the Links tile under the QR code's, pointed, reading, its links listed (one pointed), none read, the reader
+        // coming, the kit missing (its locked tiles beside), the camera giving no picture.
         ("links-point", Facts { pointed: Some(Action::CameraLinks), ..idle.clone() }),
         ("links-reading", Facts { camera: CameraNow { links: panels::CameraLinks::Reading, ..idle.camera.clone() }, ..idle.clone() }),
         ("links-found", Facts { pointed: Some(Action::CameraLinkOpen(0)), camera: CameraNow { links: panels::CameraLinks::Found(sample_links()), ..idle.camera.clone() }, ..idle.clone() }),
         ("links-none", Facts { camera: CameraNow { links: panels::CameraLinks::NoLink(3), ..idle.camera.clone() }, ..idle.clone() }),
+        ("links-downloading", Facts { camera: CameraNow { links: panels::CameraLinks::Downloading(0.42), ..idle.camera.clone() }, ..idle.clone() }),
+        ("links-no-kit", Facts { camera: CameraNow { links: panels::CameraLinks::NoLink(0), ..no_kit.camera.clone() }, ..no_kit.clone() }),
+        ("links-no-picture", Facts { camera: CameraNow { links: panels::CameraLinks::NoPicture(orbiters_i18n::tr("No picture from VRChat's camera: choose Stream and turn Spout Stream on in its settings").into()), ..idle.camera.clone() }, ..idle.clone() }),
     ];
     let shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)> =
         vec![("panel-bright-station.jpg", None, states.clone()), ("panel-corridor.jpg", Some((1920, 1080)), vec![("1080-idle", idle.clone()), ("1080-recording", states[6].1.clone())])];

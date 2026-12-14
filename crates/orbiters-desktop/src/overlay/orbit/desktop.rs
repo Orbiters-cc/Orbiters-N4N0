@@ -4046,7 +4046,7 @@ mod tests {
                 }
                 let (panels, windows, stand_in, origin) = put_up_as(Around::Camera, client, false, zones::camera_on_screen(panel, client), snap);
                 hit_testing_reads_the_pixels(origin, &stand_in);
-                let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate, Zone::CameraFraming];
+                let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraLinks, Zone::CameraTranslate, Zone::CameraFraming];
                 if orbiters_core::here::HERE.video_recording {
                     column.push(Zone::CameraVideo);
                 }
@@ -4528,7 +4528,9 @@ mod tests {
                     let got = under(POINT { x: origin.x as i32 + middle.x as i32, y: origin.y as i32 + middle.y as i32 });
                     let found = hit(&self.panels, middle).map(|(i, _)| self.panels.all().nth(i).expect("a part").zone);
                     let window = found.and_then(|z| self.windows.hwnd_of(z));
-                    if window != Some(got) {
+                    // The beta's mismatch corner lies above every part of ours by design (`Corner::rect`); with VRChat's camera open the column fills
+                    // its side from top to foot, and the Links tile under the QR code's reaches into it (batch 1215).
+                    if window != Some(got) && !self.corner.owns(got) {
                         // What tells a window lying under another from a window with nothing painted there.
                         let ours: Vec<HWND> = self.windows.all_hwnds();
                         let order: Vec<Zone> = from_the_top(&ours).iter().filter_map(|h| self.windows.zone_of(*h)).collect();

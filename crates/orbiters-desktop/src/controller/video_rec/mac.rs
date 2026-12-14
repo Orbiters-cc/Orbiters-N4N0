@@ -86,7 +86,7 @@ mod tests {
         assert!(!ctl.view().video_recording());
         ctl.start_video_recording(false, false);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
-        ctl.toggle_view_video(false);
+        ctl.start_view_video(false);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
         assert!(ctl.video_rec.locked().control.is_none());
     }
@@ -268,7 +268,7 @@ mod tests {
                     settings.crop_to_guide = false;
                     settings.fps = if menus { VideoFps::Fps60 } else { VideoFps::Fps30 };
                 });
-                ctl.toggle_view_video(false);
+                ctl.start_view_video(false);
                 let game = ctl.video_rec.locked().game.clone().unwrap();
                 assert_eq!((game.owner, game.window, game.options.game_audio_pid), (owner, Some(ids[0] as isize), Some(owner)));
                 assert_eq!(ctl.view().video_rec.with_menus, menus);

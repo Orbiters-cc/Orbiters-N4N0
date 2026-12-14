@@ -1150,7 +1150,10 @@ pub fn app_scan() -> Scan {
     Arc::new(|| {
         let settings = orbiters_core::settings::Settings::load();
         let server = if settings.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
-        found_of(crate::controller::shares::local_entries(&settings.sessions_dir, server))
+        // A recording the app or the computer stopped mid-way is still published here as the gallery's listing does
+        // (REC-06), without listing the videos: the synchronization sends none (batch 1215).
+        crate::controller::video_rec::recover_interrupted(&settings.video.dir);
+        found_of(crate::controller::shares::picture_entries(&settings.sessions_dir, server, &settings.picture_folders))
     })
 }
 
@@ -1174,6 +1177,35 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1215: the synchronization's scan lists this computer's pictures and captures as the gallery does, in the same
+    /// order, without listing (and fingerprinting) the videos it would only drop.
+    #[test]
+    fn the_synchronization_s_scan_lists_the_gallery_s_pictures_without_the_videos() {
+        use crate::controller::shares;
+        let dir = std::env::temp_dir().join(format!("orbiters-sync-scan-{}", uuid::Uuid::new_v4().simple()));
+        let (pics, videos, sessions) = (dir.join("pics"), dir.join("videos"), dir.join("sessions"));
+        for d in [&pics, &videos, &sessions] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for n in 1..=3u8 {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, 4, 4);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.write_header().unwrap().write_image_data(&[n; 64]).unwrap();
+            std::fs::write(pics.join(format!("VRChat_2026-12-0{n}_19-00-00.000_1920x1080.png")), bytes).unwrap();
+        }
+        std::fs::write(videos.join("VRChat 2026-12-02 20-00-00.mp4"), vec![0u8; 4096]).unwrap();
+        let server = orbiters_core::account::Server::Production;
+        let all = shares::local_entries_with_folders_and_videos(&sessions, server, std::slice::from_ref(&pics), &videos);
+        let pictures = shares::picture_entries(&sessions, server, std::slice::from_ref(&pics));
+        assert!(pictures.iter().all(|e| !matches!(e.local, Some(shares::Local::Video { .. }))));
+        let listed = |f: Vec<Found>| f.into_iter().map(|f| (f.path, f.taken, f.world_id, f.instance)).collect::<Vec<_>>();
+        let (want, got) = (listed(found_of(all)), listed(found_of(pictures)));
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got, want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Batch 1215 (round 2, N1): with 2,400 photos of distinct instants, "who was there" reaches every one of them within
     /// eight scans of 300 questions and then stays put: no photo asked twice, none losing its answer, none changing again

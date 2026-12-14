@@ -1284,6 +1284,9 @@ mod tests {
     #[test]
     fn the_synchronization_s_scan_lists_the_gallery_s_pictures_without_the_videos() {
         use crate::controller::shares;
+        // Its scans' news are this test's own: from a thread that never listened they were everyone's, and woke the page of a
+        // gallery test beside it that checks "no frame" (batch 1214, `gallery_folders`' revision test, twice in a day).
+        crate::worlds::news::listener();
         let dir = std::env::temp_dir().join(format!("orbiters-sync-scan-{}", uuid::Uuid::new_v4().simple()));
         let (pics, videos, sessions) = (dir.join("pics"), dir.join("videos"), dir.join("sessions"));
         for d in [&pics, &videos, &sessions] {

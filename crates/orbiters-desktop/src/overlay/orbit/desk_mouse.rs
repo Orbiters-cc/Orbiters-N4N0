@@ -397,8 +397,18 @@ impl RawMouse {
                     let module = GetModuleHandleW(None).unwrap_or_default();
                     let cls = WNDCLASSW { lpfnWndProc: Some(raw_wnd_proc), hInstance: module.into(), lpszClassName: class_name, ..Default::default() };
                     let _ = RegisterClassW(&cls);
-                    let Ok(hwnd) = CreateWindowExW(Default::default(), class_name, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(module.into()), None) else {
-                        return;
+                    let hwnd = match CreateWindowExW(Default::default(), class_name, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(module.into()), None) {
+                        Ok(hwnd) => hwnd,
+                        // The listener cannot run (the session's desktop heap full, batch 1214): said, not silent; the optical tracker
+                        // alone follows the view.
+                        Err(e) => {
+                            #[cfg(test)]
+                            {
+                                *orbiters_core::locks::Locked::locked(&REGISTER_FAILED) = Some(format!("its window was not made: {e}"));
+                            }
+                            log_warn!("desk translate raw mouse: its window was not made: {e}"); // i18n: not shown (a log's line)
+                            return;
+                        }
                     };
                     if WaitForSingleObject(stop_handle, 0) == WAIT_OBJECT_0 {
                         let _ = DestroyWindow(hwnd);

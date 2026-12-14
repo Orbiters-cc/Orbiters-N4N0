@@ -5644,6 +5644,7 @@ dependencies = [
  "orbiters-i18n",
  "orbiters-n4n0-core",
  "parking_lot",
+ "qrcode",
  "rosc",
  "serde",
  "serde_json",

@@ -1470,6 +1470,10 @@ mod camera_pick;
 use camera_pick::camera_aim;
 mod chip_squeeze;
 mod flight_path;
+mod hand_controls;
+mod hand_eyes;
+mod hand_screen;
+mod hand_watch;
 use flight_path::PicturePath;
 
 /// How each of the camera's parts follows where it goes (batch 1206, Enzo: "the buttons all have independent spring effects like the quick menu
@@ -2275,6 +2279,12 @@ fn camera_takeover_view(turn: &mut Turn, menu_view: &mut bool, held: bool) {
 impl OrbitVr {
     /// A press of the VR sandbox's inlet ([`SANDBOX_PRESS_PORT`]): the first shown item whose action reads `name`, at its middle.
     fn sandbox_press(&mut self, name: &str, snap: &Snapshot) -> bool {
+        // `hand <control>`: the hand player's controls, as a laser on them would press it.
+        if let Some(words) = name.strip_prefix("hand ") {
+            let asked = self.hand.sandbox_ask(words);
+            super::super::vr_log::line(&format!("sandbox press: hand {words} {}", if asked { "asked" } else { "not understood" })); // i18n: not shown (a log's line)
+            return asked;
+        }
         // `type <words>`: a search on N4N0's YouTube page, as its keyboard's letters then Search ask for it. (Not the panel's
         // `Action::Page`: that opens a page by its target, so each letter left the search for All tools.)
         if let Some(words) = name.strip_prefix("type ") {
@@ -4402,6 +4412,17 @@ pub struct OrbitVr {
     /// The sandbox's history probe ([`Self::camera_history_probe`]): turns counted; and the lab's stall of the overlay (ms, every so many turns).
     camera_history_turns: u32,
     camera_history_devices: [Option<u32>; 2],
+    /// The hand player in the headset (batch 1214).
+    hand: hand_screen::HandScreen,
+    /// The hand players of the people around, followed (batch 1214, step 4).
+    hand_watch: hand_watch::HandWatch,
+    /// The eye's reader for both.
+    hand_eyes: hand_eyes::Eyes,
+    /// The hand player was open, or one around followed, at the last turn (one more turn after puts their lasers and their
+    /// trigger block away).
+    hand_beams: bool,
+    /// A laser was drawn on one of them at the last turn (the next one without puts it away).
+    hand_lasers_on: bool,
     camera_lab_stall: Option<[u32; 2]>,
     /// SteamVR's head and hands as it said them, unpredicted, at the last history check, and when.
     camera_history_said: Option<(Instant, [Option<Matrix34>; 3])>,
@@ -4514,6 +4535,7 @@ impl Drop for OrbitVr {
         for watch in &mut self.camera_retired { watch.finish(); }
         if let Some(looker) = self.camera_looker.as_mut() { looker.finish(); }
         for looker in &mut self.camera_lookers_retired { looker.finish(); }
+        self.hand_eyes.finish();
     }
 }
 
@@ -4597,6 +4619,11 @@ impl OrbitVr {
             camera_press_trace: None,
             camera_history_turns: 0,
             camera_history_devices: [None; 2],
+            hand: hand_screen::HandScreen::new(),
+            hand_watch: hand_watch::HandWatch::new(),
+            hand_eyes: hand_eyes::Eyes::new(),
+            hand_beams: false,
+            hand_lasers_on: false,
             camera_lab_stall: None,
             camera_history_said: None,
             camera_worn_marks_said: None,
@@ -4667,6 +4694,8 @@ impl OrbitVr {
             let _ = overlay.destroy(*handle);
         }
         self.lasers.destroy(overlay);
+        self.hand.destroy(overlay);
+        self.hand_watch.destroy(overlay);
     }
 
     /// SteamVR's overlay slots are all taken and the 3D view needs some: the overlays of the parts not up now go back (the wheel's, the
@@ -4840,6 +4869,42 @@ impl OrbitVr {
         }
         // A let-go that earned an action runs it at this turn, whatever became of the menus since (verify-vr).
         self.panels.run_pending(cx.snap);
+        // The hand player (batch 1214): asked from the menus, it plays here whether they are up or not.
+        if let Some((id, title)) = self.panels.hand_asked.take() {
+            self.hand.play(&id, &title);
+        }
+        if self.panels.hand_close_asked {
+            self.panels.hand_close_asked = false;
+            self.hand.close(cx.overlay, cx.backend);
+        }
+        // Our card and those of the people around who play one: the eye looks for them all at once.
+        // The VR sandbox's press inlet while Orbiters' menus are down (with them up, their turn reads it).
+        if !self.last_shown {
+            if let Some(name) = sandbox_press_asked() {
+                self.sandbox_press(&name, cx.snap);
+            }
+        }
+        let mut aims: Vec<(u8, f32)> = self.hand.aim(cx.snap).into_iter().collect();
+        aims.extend(self.hand_watch.aims(cx.snap));
+        self.hand_eyes.turn(&cx, &aims);
+        let around = cx.snap.n4n0.around.as_ref().is_some_and(|a| !a.nearby.is_empty());
+        if self.hand.open() || self.hand_beams || around || self.hand_watch.active() {
+            let key = self.key.clone();
+            let menus_up = self.last_shown;
+            let ours = self.hand.open();
+            let mine = self.hand.turn(&mut cx, &key, &self.hand_eyes, menus_up);
+            let theirs = self.hand_watch.turn(&mut cx, &key, &self.hand_eyes, ours, menus_up);
+            let beams = if ours { mine } else { theirs };
+            // Orbiters' menus up, the lasers are theirs.
+            let any = beams.iter().any(Option::is_some);
+            if !menus_up && (any || self.hand_lasers_on) {
+                for hand in 0..2 {
+                    self.lasers.update(cx.overlay, cx.presenter, hand, beams[hand]);
+                }
+            }
+            self.hand_lasers_on = any && !menus_up;
+            self.hand_beams = self.hand.open() || self.hand_watch.active();
+        }
         let dt = now.duration_since(self.last_turn).as_secs_f32();
         self.last_turn = now;
         if self.camera_reopen.context(cx.snap.vrchat.world.world_id.as_deref(),cx.snap.vrchat.world.instance.as_deref(),cx.snap.vrchat.world.in_world && cx.snap.vrchat.running,cx.snap.vrchat.pid) {

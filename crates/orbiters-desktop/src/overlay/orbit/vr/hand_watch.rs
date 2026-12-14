@@ -1,0 +1,409 @@
+//! The hand players of the people around, in a headset (batch 1214, step 4, D1 and D9): N4N0 lists the instance's
+//! broadcasts; when the eye sees one's card within [`AUTO_WITHIN`], its video starts here at half volume, over that
+//! screen, at the same moment as on its owner's (the sync service's clock), and follows the owner's pauses and seeks. It
+//! fades where the card is not seen, its sound fades with the distance, and one plays at a time: ours first.
+//!
+//! A laser on it brings up the sound and a way to stop watching ([`super::hand_controls`]); what plays is its owner's.
+
+use super::hand_controls::{Bar, Control, Shows};
+use super::hand_eyes::Eyes;
+use super::hand_screen::{FOLLOW, SIGHTING_HOLDS};
+use crate::hand_player::{volume_of_slider, Phase, Session};
+use crate::ipc::N4n0Command;
+use crate::overlay::floating::laser::Laser;
+use crate::overlay::floating::space;
+use orbiters_n4n0::hand::{Nearby, PlayerOrder, Watching};
+use orbiters_n4n0::player_sync::{local_ms, PlayState};
+use orbiters_openvr::{self as vr, Matrix34};
+use std::time::{Duration, Instant};
+
+/// A screen seen this close starts its video (D9).
+pub(super) const AUTO_WITHIN: f32 = 4.0;
+/// The sound fades from [`AUTO_WITHIN`] to nothing here; further still, the video is left.
+const SILENT_AT: f32 = 7.0;
+/// Its video is left after this long without seeing its card.
+const UNSEEN_LEAVES: Duration = Duration::from_secs(45);
+/// The slider's place it starts at: half volume, as heard (D9).
+const START_SLIDER: f32 = 0.5;
+/// How long a fade in or out takes.
+const FADE: Duration = Duration::from_millis(400);
+/// How often the position is compared with the owner's.
+const SYNC_EVERY: Duration = Duration::from_millis(250);
+/// Further apart than this, it jumps there; closer, the speed is nudged until they meet.
+const SEEK_OVER_S: f64 = 1.0;
+/// Closer than this, it is in time.
+const IN_TIME_S: f64 = 0.08;
+/// How much faster or slower a nudge plays, at most.
+const MOST_NUDGE: f64 = 0.08;
+/// After a jump, the stream settles this long before it is compared again.
+const SETTLES: Duration = Duration::from_millis(1500);
+/// Seeks take about this long to show the picture: a jump aims that far ahead while it plays.
+const SEEK_LEAD_S: f64 = 0.3;
+const SORT_ORDER: u32 = 38;
+
+/// What keeps a video in time with its owner's: a jump, and the speed to play at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Nudge {
+    pub seek_to: Option<f64>,
+    pub rate: f64,
+}
+
+/// At `position_s` here, `target_s` at the owner's who plays at `owner_rate` (`playing`): what to do.
+pub(super) fn nudge(position_s: f64, target_s: f64, playing: bool, owner_rate: f64) -> Nudge {
+    let drift = position_s - target_s;
+    if !playing {
+        // Paused: the very picture the owner stopped on.
+        let seek_to = (drift.abs() > IN_TIME_S * 2.0).then_some(target_s);
+        return Nudge { seek_to, rate: owner_rate };
+    }
+    if drift.abs() > SEEK_OVER_S {
+        return Nudge { seek_to: Some(target_s + SEEK_LEAD_S * owner_rate), rate: owner_rate };
+    }
+    if drift.abs() <= IN_TIME_S {
+        return Nudge { seek_to: None, rate: owner_rate };
+    }
+    // Ahead: slower; behind: faster; by half the drift a second, within the most a nudge goes.
+    Nudge { seek_to: None, rate: owner_rate * (1.0 - (drift * 0.5).clamp(-MOST_NUDGE, MOST_NUDGE)) }
+}
+
+/// How loud at `distance` meters, as a share of the slider's level.
+pub(super) fn by_distance(distance: f32) -> f32 {
+    if distance <= AUTO_WITHIN {
+        1.0
+    } else {
+        ((SILENT_AT - distance) / (SILENT_AT - AUTO_WITHIN)).clamp(0.0, 1.0)
+    }
+}
+
+/// The broadcast to start, among `nearby` seen at these distances: the nearest within [`AUTO_WITHIN`], its owner's video on
+/// its screen, not one the person stopped watching.
+pub(super) fn pick<'a>(nearby: &'a [Nearby], distance_of: impl Fn(&Nearby) -> Option<f32>, declined: &[String]) -> Option<&'a Nearby> {
+    nearby
+        .iter()
+        .filter(|n| n.mine && !declined.contains(&n.id))
+        .filter_map(|n| distance_of(n).filter(|d| *d <= AUTO_WITHIN).map(|d| (n, d)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(n, _)| n)
+}
+
+struct Following {
+    id: String,
+    tag: u8,
+    session: Option<Session>,
+    /// Where its screen was last seen in the room, and when.
+    seen: Option<(Matrix34, Instant)>,
+    /// When this one was started (it is left if never seen for [`UNSEEN_LEAVES`]).
+    since: Instant,
+    synced: Instant,
+    jumped: Option<Instant>,
+    rate: f64,
+    volume: f32,
+}
+
+pub(super) struct HandWatch {
+    handle: Option<vr::OverlayHandle>,
+    bar: Bar,
+    following: Option<Following>,
+    /// What N4N0 was told to follow.
+    asked: Option<String>,
+    /// Broadcasts the person stopped watching (until they leave the instance's list).
+    declined: Vec<String>,
+    /// The person's sound for the videos around (the slider's place) and whether it is off.
+    slider: f32,
+    muted: bool,
+    shown: Option<Matrix34>,
+    alpha: f32,
+    visible: bool,
+    frame: u64,
+    last_turn: Option<Instant>,
+}
+
+impl HandWatch {
+    pub(super) fn new() -> Self {
+        Self {
+            handle: None,
+            bar: Bar::new("hand-player-around-bar", SORT_ORDER + 1),
+            following: None,
+            asked: None,
+            declined: Vec::new(),
+            slider: START_SLIDER,
+            muted: false,
+            shown: None,
+            alpha: 0.0,
+            visible: false,
+            frame: 0,
+            last_turn: None,
+        }
+    }
+
+    /// Something to look for or to show.
+    pub(super) fn active(&self) -> bool {
+        self.following.is_some() || self.visible || self.asked.is_some()
+    }
+
+    /// The cards to look for: those of the instance's broadcasts with their owner's video on the screen.
+    pub(super) fn aims(&self, snap: &crate::state::Snapshot) -> Vec<(u8, f32)> {
+        let Some(around) = snap.n4n0.around.as_ref() else { return Vec::new() };
+        let width_of = |n: &Nearby| {
+            let watched = around.watching.as_ref().filter(|w| w.id == n.id).and_then(|w| w.state.as_ref()).and_then(|s| s.size_m);
+            watched.unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0])
+        };
+        around.nearby.iter().filter(|n| n.mine).map(|n| (n.tag, width_of(n))).collect()
+    }
+
+    pub(super) fn destroy(&self, overlay: &vr::Overlay) {
+        if let Some(h) = self.handle {
+            let _ = overlay.destroy(h);
+        }
+        self.bar.destroy(overlay);
+    }
+
+    fn say(&mut self, backend: &crate::backend::Ctl, id: Option<String>) {
+        if self.asked != id {
+            crate::overlay::vr_log::line(&format!("hand player around: {}", id.as_deref().map_or("none followed".to_string(), |id| format!("following {id}")))); // i18n: not shown (a log's line)
+            self.asked = id.clone();
+            backend.n4n0(N4n0Command::Player { order: PlayerOrder::Watch { id } });
+        }
+    }
+
+    fn leave(&mut self, backend: &crate::backend::Ctl) {
+        self.following = None;
+        self.say(backend, None);
+    }
+
+    /// A turn: which one plays, in time with its owner, where its screen is. `ours`: our own hand player is open (it plays,
+    /// and none of the others). Returns the lasers to draw on it.
+    pub(super) fn turn(&mut self, cx: &mut super::Cx<'_, '_>, key: &str, eyes: &Eyes, ours: bool, menus_up: bool) -> [Option<Laser>; 2] {
+        let now = Instant::now();
+        let dt = self.last_turn.map_or(Duration::ZERO, |t| now - t);
+        self.last_turn = Some(now);
+        let around = cx.snap.n4n0.around.clone().unwrap_or_default();
+        self.declined.retain(|id| around.nearby.iter().any(|n| &n.id == id));
+        let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
+        cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
+        let head = space::position(&poses[0].device_to_absolute);
+        let distance = |pose: &Matrix34| {
+            let p = space::position(pose);
+            ((p[0] - head[0]).powi(2) + (p[1] - head[1]).powi(2) + (p[2] - head[2]).powi(2)).sqrt()
+        };
+        // Which one: the one followed while it lasts, else the nearest seen.
+        if let Some(f) = self.following.as_mut() {
+            if let Some(seen) = eyes.seen(f.tag) {
+                f.seen = Some(seen);
+            }
+        }
+        let leave = self.following.as_ref().is_some_and(|f| {
+            let listed = around.nearby.iter().any(|n| n.id == f.id);
+            let ended = around.watching.as_ref().is_some_and(|w| w.id == f.id && w.gone);
+            let far = f.seen.is_some_and(|(pose, _)| distance(&pose) > SILENT_AT);
+            let unseen = f.seen.map_or(f.since, |(_, at)| at).elapsed() > UNSEEN_LEAVES;
+            ours || !listed || ended || far || unseen
+        });
+        if leave {
+            self.leave(cx.backend);
+        }
+        if self.following.is_none() && !ours && !menus_up {
+            let fresh = |n: &Nearby| eyes.seen(n.tag).filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| distance(&pose));
+            if let Some(n) = pick(&around.nearby, fresh, &self.declined) {
+                self.following = Some(Following { id: n.id.clone(), tag: n.tag, session: None, seen: eyes.seen(n.tag), since: now, synced: now, jumped: None, rate: 1.0, volume: -1.0 });
+                self.say(cx.backend, Some(n.id.clone()));
+            }
+        }
+        if self.following.is_none() && self.asked.is_some() {
+            self.say(cx.backend, None);
+        }
+        // What plays, in time with the owner's.
+        let watching = self.following.as_ref().and_then(|f| around.watching.as_ref().filter(|w| w.id == f.id)).cloned();
+        let (slider, muted) = (self.slider, self.muted);
+        if let Some(f) = self.following.as_mut() {
+            follow(f, watching.as_ref(), slider, muted, f.seen.map_or(AUTO_WITHIN, |(pose, _)| distance(&pose)));
+        }
+        let state = watching.as_ref().and_then(|w| w.state.clone());
+        let width = state.as_ref().and_then(|s| s.size_m).unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0]);
+        let height = width / crate::hand_player::quad5::card::ASPECT;
+        // Where: over its screen while seen, faded out where it is not.
+        let target = self.following.as_ref().and_then(|f| f.seen).filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| pose);
+        let has_picture = self.following.as_ref().is_some_and(|f| f.session.is_some());
+        let want = if target.is_some() && has_picture && !ours { 1.0 } else { 0.0 };
+        let step = dt.as_secs_f32() / FADE.as_secs_f32();
+        self.alpha = if want > self.alpha { (self.alpha + step).min(want) } else { (self.alpha - step).max(want) };
+        if let Some(pose) = target {
+            self.shown = Some(self.shown.map_or(pose, |shown| super::hand_screen::ease(&shown, &pose, FOLLOW)));
+        }
+        if self.handle.is_none() && self.following.is_some() {
+            let Ok(h) = crate::overlay::slots::create(cx.overlay, &format!("{key}.hand-player-around"), "Orbiters hand player, someone near") else { return [None, None] }; // i18n: not shown (a name for SteamVR)
+            let _ = cx.overlay.set_sort_order(h, SORT_ORDER);
+            self.handle = Some(h);
+        }
+        let Some(handle) = self.handle else { return [None, None] };
+        if let Some(shown) = self.shown {
+            let _ = cx.overlay.set_width_in_meters(handle, width);
+            let _ = cx.overlay.set_transform_absolute(handle, &shown);
+        }
+        if let Some(frame) = self.following.as_ref().and_then(|f| f.session.as_ref()).and_then(|s| s.frame_after(self.frame)) {
+            self.frame = frame.serial;
+            cx.presenter.show(cx.overlay, handle, &frame.rgba, frame.width, frame.height);
+        }
+        if self.alpha > 0.0 && self.shown.is_some() && self.frame > 0 {
+            let _ = cx.overlay.set_alpha(handle, self.alpha);
+            if !self.visible {
+                let _ = cx.overlay.show(handle);
+                self.visible = true;
+            }
+        } else if self.visible {
+            let _ = cx.overlay.hide(handle);
+            self.visible = false;
+            if self.following.is_none() {
+                self.shown = None;
+                self.frame = 0;
+            }
+        }
+        if ours {
+            // Ours has the lasers and the triggers.
+            self.bar.hide(cx.overlay);
+            return [None, None];
+        }
+        // The controls: the sound and stopping.
+        let session = self.following.as_ref().and_then(|f| f.session.as_ref());
+        let st = session.map(Session::state).unwrap_or_default();
+        let shows = Shows {
+            position_s: st.position_s,
+            duration_s: st.duration_s,
+            live: st.live,
+            playing: state.as_ref().is_some_and(|s| s.playing),
+            mine: true,
+            viewer: true,
+            volume: self.slider,
+            muted: self.muted,
+            ..Default::default()
+        };
+        let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < vr::MAX_DEVICES && poses[d as usize].pose_is_valid));
+        let placed = self.shown.filter(|_| self.visible && self.alpha > 0.5 && !menus_up);
+        let (pressed, lasers) = self.bar.turn(cx, key, placed, width, height, shows, &poses, devices);
+        match pressed {
+            Some(Control::Mute) => self.muted = !self.muted,
+            Some(Control::Volume(v)) => {
+                self.muted = false;
+                self.slider = v;
+            }
+            Some(Control::Close) => {
+                if let Some(f) = &self.following {
+                    self.declined.push(f.id.clone());
+                }
+                self.bar.forget(cx.overlay);
+                self.leave(cx.backend);
+                return [None, None];
+            }
+            _ => {}
+        }
+        lasers
+    }
+}
+
+/// The followed video against what its owner says: started, changed, paused, kept in time, at its volume.
+fn follow(f: &mut Following, watching: Option<&Watching>, slider: f32, muted: bool, distance: f32) {
+    let Some((state, offset)) = watching.and_then(|w| Some((w.state.as_ref()?, w.offset_ms?))) else { return };
+    // The owner's world video (mode A): nothing of ours over the screen.
+    if state.mode != "mine" {
+        f.session = None;
+        return;
+    }
+    let target = |state: &PlayState| state.position_at(local_ms() + offset);
+    let playing = state.playing && !state.ad;
+    if f.session.as_ref().is_none_or(|s| s.video_id != state.video) {
+        let volume = if muted { 0.0 } else { volume_of_slider(slider) * by_distance(distance) };
+        let mut session = Session::start(&state.video, &state.title, if state.live { 0.0 } else { target(state) }, volume, std::sync::Arc::new(|| {}));
+        if !playing {
+            session.pause();
+        }
+        f.session = Some(session);
+        f.volume = volume;
+        f.jumped = None;
+        f.rate = 1.0;
+    }
+    let Some(session) = f.session.as_mut() else { return };
+    session.poll();
+    let volume = if muted { 0.0 } else { volume_of_slider(slider) * by_distance(distance) };
+    if (volume - f.volume).abs() > 0.01 {
+        session.set_volume(volume);
+        f.volume = volume;
+    }
+    if f.synced.elapsed() < SYNC_EVERY {
+        return;
+    }
+    f.synced = Instant::now();
+    if playing == session.paused() {
+        if playing {
+            session.play();
+        } else {
+            session.pause();
+        }
+    }
+    if session.phase() != Phase::Playing {
+        // Still opening: it starts where the owner will be.
+        if !state.live {
+            session.seek(target(state));
+        }
+        return;
+    }
+    let st = session.state();
+    if state.live || !st.ready || st.seeking || st.buffering || f.jumped.is_some_and(|t| t.elapsed() < SETTLES) {
+        return;
+    }
+    let n = nudge(st.position_s, target(state), playing, state.rate);
+    if let Some(to) = n.seek_to {
+        crate::overlay::vr_log::line(&format!("hand player around: at {:.2} s, the owner at {:.2} s: to {to:.2} s", st.position_s, target(state))); // i18n: not shown (a log's line)
+        session.seek(to);
+        f.jumped = Some(Instant::now());
+    }
+    if (n.rate - f.rate).abs() > 0.004 {
+        session.set_rate(n.rate);
+        f.rate = n.rate;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn far_apart_it_jumps_close_it_nudges_in_time_it_plays_as_the_owner() {
+        // Two seconds behind: a jump, a little ahead of the owner for the seek's time.
+        let n = nudge(10.0, 12.0, true, 1.0);
+        assert_eq!(n.seek_to, Some(12.0 + SEEK_LEAD_S));
+        // Half a second ahead: slower until they meet.
+        let n = nudge(12.5, 12.0, true, 1.0);
+        assert_eq!(n.seek_to, None);
+        assert!(n.rate < 1.0 && n.rate >= 1.0 - MOST_NUDGE, "{n:?}");
+        // A little behind: faster.
+        assert!(nudge(11.8, 12.0, true, 1.0).rate > 1.0);
+        // In time: the owner's own speed.
+        assert_eq!(nudge(12.05, 12.0, true, 1.5), Nudge { seek_to: None, rate: 1.5 });
+        // Paused: the very picture, even a little apart.
+        assert_eq!(nudge(12.3, 12.0, false, 1.0).seek_to, Some(12.0));
+        assert_eq!(nudge(12.05, 12.0, false, 1.0).seek_to, None);
+    }
+
+    #[test]
+    fn half_volume_within_four_meters_then_fading() {
+        assert_eq!(by_distance(1.0), 1.0);
+        assert_eq!(by_distance(AUTO_WITHIN), 1.0);
+        assert!((by_distance((AUTO_WITHIN + SILENT_AT) / 2.0) - 0.5).abs() < 1e-5);
+        assert_eq!(by_distance(SILENT_AT + 1.0), 0.0);
+        assert_eq!(volume_of_slider(START_SLIDER), 0.25, "half as heard");
+    }
+
+    #[test]
+    fn the_nearest_screen_within_four_meters_plays_unless_declined_or_showing_the_world_s_video() {
+        let n = |id: &str, tag: u8, mine: bool| Nearby { id: id.into(), tag, by: None, video: "v".into(), title: String::new(), mine };
+        let nearby = [n("far", 1, true), n("near", 2, true), n("world", 3, false), n("nearer", 4, true)];
+        let at = |d: &[(u8, f32)]| {
+            let d = d.to_vec();
+            move |x: &Nearby| d.iter().find(|(t, _)| *t == x.tag).map(|(_, d)| *d)
+        };
+        let seen = [(1, 5.0), (2, 2.0), (3, 0.5), (4, 1.5)];
+        assert_eq!(pick(&nearby, at(&seen), &[]).map(|x| x.id.as_str()), Some("nearer"));
+        assert_eq!(pick(&nearby, at(&seen), &["nearer".into()]).map(|x| x.id.as_str()), Some("near"));
+        assert_eq!(pick(&nearby, at(&[(1, 5.0), (3, 0.5)]), &[]).map(|x| x.id.as_str()), None, "beyond 4 m, or the world's video");
+    }
+}

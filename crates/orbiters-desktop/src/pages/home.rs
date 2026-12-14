@@ -166,6 +166,8 @@ pub struct State {
     avatars_open: bool,
     /// The hand player playing in the window (YouTube's page), with what it shows.
     player: Option<Box<(crate::hand_player::Session, crate::hand_player::view::View)>>,
+    /// What the hand player said of itself to N4N0 (the avatar's screen and the people around follow it).
+    said: crate::hand_player::said::Said,
 }
 
 impl State {
@@ -213,6 +215,26 @@ impl State {
     pub fn choose_place(&mut self, world_id: String, instance: String, name: String, new: bool) {
         self.back_home();
         self.launcher.choose_from_n4n0(super::launcher::previous::Visit { world_id, instance, name, at: 0 }, new);
+    }
+
+    /// What the hand player plays, said to N4N0 every frame of the window whatever page shows (on an avatar whose N4N0 has
+    /// the hand player: its screen opens, the people around follow). The window keeps drawing about once a second while
+    /// it plays, so a pause or a seek is said within that even with no page showing the player.
+    pub fn report_player(&mut self, ctx: &egui::Context, snap: &crate::state::Snapshot, ctl: &crate::backend::Ctl) {
+        if let Some((session, _)) = self.player.as_deref_mut() {
+            session.poll();
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if !snap.n4n0.player {
+            return;
+        }
+        let orders = match self.player.as_deref() {
+            Some((session, _)) => self.said.orders(&session.video_id, &session.title, &session.state(), std::time::Instant::now()),
+            None => self.said.close().into_iter().collect(),
+        };
+        for order in orders {
+            ctl.n4n0(N4n0Command::Player { order });
+        }
     }
 
     /// Plays a YouTube video on the hand player (asked from the menus around VRChat, batch 1214): Home shows it at its top,
@@ -351,7 +373,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _ } = state;
     let host = wired(&ctx, cx, host, launcher, *holder);
     // On Mac, read only while the music card (under All tools) or the music page shows.
     // The watch keeps the readings coming between frames, and asks for one when what the page shows of them changed.
@@ -1220,7 +1242,23 @@ fn hand_player_section(ui: &mut Ui, cx: &Cx, player: &mut (crate::hand_player::S
         if view.show(ui, rect, session).closed {
             acts.push(Act::ClosePlayer);
         }
+        if let Some(line) = hand_line(cx.snap.n4n0.hand.as_ref().filter(|h| h.video == session.video_id)) {
+            let (note, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+            let txt = Txt::new(line, 12.5).color(theme::fg_3());
+            widgets::text(ui.painter(), pos2(note.left(), note.center().y), Align2::LEFT_CENTER, &txt);
+        }
     });
+}
+
+/// Under the hand player: where it plays and who watches (the broadcaster sees a count only), or why no one around can.
+fn hand_line(hand: Option<&orbiters_n4n0::hand::HandStatus>) -> Option<String> {
+    let hand = hand?;
+    Some(match (&hand.alone, hand.shared, hand.viewers) {
+        (Some(why), _, _) => why.clone(),
+        (None, true, 0) => tr("On your avatar's screen. No one watches through Orbiters yet.").to_string(),
+        (None, true, n) => orbiters_i18n::tr_n("On your avatar's screen. {count} person watches through Orbiters.", "On your avatar's screen. {count} people watch through Orbiters.", u64::from(n)),
+        (None, false, _) => tr("On your avatar's screen. Connecting to Orbiters…").to_string(),
+    })
 }
 
 fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<TextureId>, copied: Option<&str>, playing: Option<&str>, acts: &mut Vec<Act>) {

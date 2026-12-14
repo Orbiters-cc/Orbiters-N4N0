@@ -7,3 +7,13 @@ crates/orbiters-desktop/src/hand_player/resolve.rs
 crates/orbiters-desktop/src/hand_player/tools.rs
 crates/orbiters-desktop/src/hand_player/quad5.rs
 crates/orbiters-desktop/src/hand_player/test_page.rs
+crates/orbiters-desktop/src/hand_player/said.rs
+crates/orbiters-desktop/src/hand_player/screen_pose.rs
+crates/orbiters-desktop/src/hand_player/screen_watch.rs
+crates/orbiters-desktop/src/overlay/orbit/vr/hand_screen.rs
+crates/orbiters-desktop/src/overlay/orbit/vr/hand_controls.rs
+crates/orbiters-n4n0/src/hand.rs
+crates/orbiters-n4n0/src/player.rs
+crates/orbiters-n4n0/src/player_sync.rs
+crates/orbiters-desktop/src/overlay/orbit/vr/hand_eyes.rs
+crates/orbiters-desktop/src/overlay/orbit/vr/hand_watch.rs

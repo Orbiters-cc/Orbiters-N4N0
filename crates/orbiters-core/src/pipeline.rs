@@ -16,8 +16,19 @@ const MAX_MESSAGE: usize = 4 << 20;
 
 /// The opening request, for `path` (`/?authToken=…`) with the client's `key`.
 pub fn handshake(host: &str, path: &str, key: &str, user_agent: &str) -> String {
+    handshake_with(host, path, key, user_agent, &[])
+}
+
+/// The opening request with `headers` besides (Orbiters' sockets take the credential in `Authorization`, never in the
+/// address). A header with a line break in it is left out.
+pub fn handshake_with(host: &str, path: &str, key: &str, user_agent: &str, headers: &[(&str, &str)]) -> String {
+    let extra: String = headers
+        .iter()
+        .filter(|(k, v)| ![k, v].iter().any(|s| s.contains(['\r', '\n'])))
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
     format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: {user_agent}\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: {user_agent}\r\n{extra}\r\n"
     )
 }
 
@@ -90,7 +101,8 @@ pub enum Event {
     Text(String),
     Ping(Vec<u8>),
     Pong,
-    Close,
+    /// The server closed, with its code when it gave one (Orbiters' sockets say why: 4404 an unknown broadcast, …).
+    Close(Option<u16>),
 }
 
 /// Reads the server's frames from the bytes as they come, joining fragmented messages.
@@ -162,7 +174,7 @@ impl Decoder {
                     }
                 }
                 0x2 => {} // binary: VRChat sends none; skipped
-                0x8 => return Ok(Some(Event::Close)),
+                0x8 => return Ok(Some(Event::Close((payload.len() >= 2).then(|| u16::from_be_bytes([payload[0], payload[1]]))))),
                 0x9 => return Ok(Some(Event::Ping(payload))),
                 0xA => return Ok(Some(Event::Pong)),
                 _ => return Err(Broken),
@@ -182,6 +194,8 @@ pub struct Connection<S: Read + Write> {
     decoder: Decoder,
     last_heard: Instant,
     last_ping: Instant,
+    /// The code of the server's close, once it closed.
+    closed_with: Option<u16>,
 }
 
 /// How long nothing may come before a ping; and before the connection counts as dead.
@@ -190,9 +204,14 @@ const DEAD_AFTER: Duration = Duration::from_secs(95);
 
 impl<S: Read + Write> Connection<S> {
     /// Opens the websocket over `stream` (already connected, TLS done). `Err(Some(status))` when the server refused.
-    pub fn open(mut stream: S, host: &str, path: &str, user_agent: &str) -> Result<Self, Refusal> {
+    pub fn open(stream: S, host: &str, path: &str, user_agent: &str) -> Result<Self, Refusal> {
+        Self::open_with(stream, host, path, user_agent, &[])
+    }
+
+    /// [`Connection::open`] with `headers` in the opening request.
+    pub fn open_with(mut stream: S, host: &str, path: &str, user_agent: &str, headers: &[(&str, &str)]) -> Result<Self, Refusal> {
         let key = STANDARD.encode(uuid::Uuid::new_v4().as_bytes());
-        stream.write_all(handshake(host, path, &key, user_agent).as_bytes()).map_err(|_| Refusal::from(None))?;
+        stream.write_all(handshake_with(host, path, &key, user_agent, headers).as_bytes()).map_err(|_| Refusal::from(None))?;
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") {
@@ -205,7 +224,22 @@ impl<S: Read + Write> Connection<S> {
         if !switched(&head) {
             return Err(Refusal { status: status_of(&head), retry_after: retry_after_of(&head) });
         }
-        Ok(Self { stream, decoder: Decoder::default(), last_heard: Instant::now(), last_ping: Instant::now() })
+        Ok(Self { stream, decoder: Decoder::default(), last_heard: Instant::now(), last_ping: Instant::now(), closed_with: None })
+    }
+
+    /// Sends a text message.
+    pub fn send_text(&mut self, text: &str) -> std::io::Result<()> {
+        self.stream.write_all(&frame(0x1, text.as_bytes(), mask()))
+    }
+
+    /// Closes from this side (code 1000); the stream is not read again.
+    pub fn close(&mut self) {
+        let _ = self.stream.write_all(&frame(0x8, &1000u16.to_be_bytes(), mask()));
+    }
+
+    /// The code the server closed with, once [`Connection::next_message`] said it closed.
+    pub fn closed_with(&self) -> Option<u16> {
+        self.closed_with
     }
 
     /// The next text message; `Ok(None)` when the read timed out with nothing (the caller checks its stop flag and comes
@@ -217,7 +251,8 @@ impl<S: Read + Write> Connection<S> {
                 Some(Event::Text(t)) => return Ok(Some(t)),
                 Some(Event::Ping(p)) => self.stream.write_all(&frame(0xA, &p, mask()))?,
                 Some(Event::Pong) => {}
-                Some(Event::Close) => {
+                Some(Event::Close(code)) => {
+                    self.closed_with = code;
                     let _ = self.stream.write_all(&frame(0x8, &[], mask()));
                     return Err(Error::from(ErrorKind::ConnectionAborted));
                 }
@@ -429,6 +464,71 @@ fn connect(token: &str) -> Result<Connection<Tls>, Refusal> {
     Connection::open(tls, HOST, &path, &crate::vrchat_api::user_agent())
 }
 
+/// A socket a [`Connection`] runs over: TLS for `wss://`, plain TCP for `ws://` (a local development server only).
+pub trait Socket: Read + Write + Send {
+    /// The TCP socket under it (its read wait is set there).
+    fn tcp(&self) -> &std::net::TcpStream;
+}
+
+impl Socket for std::net::TcpStream {
+    fn tcp(&self) -> &std::net::TcpStream {
+        self
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+impl Socket for Tls {
+    fn tcp(&self) -> &std::net::TcpStream {
+        self.get_ref()
+    }
+}
+
+/// Opens the websocket at `url` (`wss://host[:port]/path?query`, or `ws://` to this computer) with `headers`, reads waiting
+/// at most `read_wait` for each [`Connection::next_message`]. `Err` as [`Connection::open`]; an address that is neither is refused.
+#[cfg(not(target_os = "android"))]
+pub fn open_url(url: &str, user_agent: &str, headers: &[(&str, &str)], read_wait: Duration) -> Result<Connection<Box<dyn Socket>>, Refusal> {
+    use std::net::ToSocketAddrs;
+    let (secure_wanted, rest) = match url.split_once("://") {
+        Some(("wss", rest)) => (true, rest),
+        Some(("ws", rest)) => (false, rest),
+        _ => return Err(Refusal::from(None)),
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| Refusal::from(None))?),
+        None => (authority, if secure_wanted { 443 } else { 80 }),
+    };
+    // Plain sockets only to this computer: a credential never crosses a network unencrypted.
+    if !secure_wanted && !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return Err(Refusal::from(None));
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut tcp = None;
+    for address in (host.trim_matches(['[', ']']), port).to_socket_addrs().map_err(|_| Refusal::from(None))? {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left < Duration::from_secs(1) {
+            break;
+        }
+        if let Ok(t) = std::net::TcpStream::connect_timeout(&address, left.min(Duration::from_secs(10))) {
+            tcp = Some(t);
+            break;
+        }
+    }
+    let tcp = tcp.ok_or(Refusal::from(None))?;
+    tcp.set_write_timeout(Some(Duration::from_secs(10))).map_err(|_| Refusal::from(None))?;
+    // The opening's answer may take a while; then every read waits `read_wait` at most. (Set on the socket the reads use: on
+    // Windows a clone's wait never reached it, and each read waited the opening's 10 s, holding a state that long, batch 1214.)
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).map_err(|_| Refusal::from(None))?;
+    let socket: Box<dyn Socket> = if secure_wanted { Box::new(secure(tcp, host).ok_or(Refusal::from(None))?) } else { Box::new(tcp) };
+    let host_header = if (secure_wanted && port == 443) || (!secure_wanted && port == 80) { host.to_string() } else { format!("{host}:{port}") };
+    let connection = Connection::open_with(socket, &host_header, path, user_agent, headers)?;
+    connection.stream.tcp().set_read_timeout(Some(read_wait.max(Duration::from_millis(10)))).map_err(|_| Refusal::from(None))?;
+    Ok(connection)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,6 +542,31 @@ mod tests {
         let dial = || std::net::TcpStream::connect(("orbiters.cc", 443)).expect("the network");
         assert!(secure(dial(), "orbiters.cc").is_some());
         assert!(secure(dial(), "not-orbiters.example").is_none(), "another name's certificate");
+    }
+
+    /// A socket opened by [`open_url`] waits `read_wait` for a message, not the opening's 10 s: the hand player's owner sends its
+    /// states between two reads (batch 1214: a pause reached the viewers 10 s late).
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_quiet_socket_returns_after_its_read_wait() {
+        use std::io::{BufRead as _, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            while r.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
+            s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").unwrap();
+            // Quiet for a while, then gone.
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        let mut c = open_url(&format!("ws://127.0.0.1:{port}/live"), "test", &[], Duration::from_millis(100)).expect("opened");
+        let start = Instant::now();
+        assert!(matches!(c.next_message(), Ok(None)));
+        assert!(start.elapsed() < Duration::from_secs(1), "waited {:?}", start.elapsed());
+        drop(c);
+        let _ = server.join();
     }
 
     #[test]
@@ -472,6 +597,15 @@ mod tests {
     }
 
     #[test]
+    fn the_opening_carries_the_extra_headers_and_never_a_line_break() {
+        let head = handshake_with("api.orbiters.cc", "/n4n0/players/p_x/live?role=owner", "k", "ua", &[("Authorization", "Bearer orbit-1"), ("X-Bad", "a\r\nHost: evil")]);
+        assert!(head.contains("\r\nAuthorization: Bearer orbit-1\r\n"));
+        assert!(!head.contains("evil"), "a header with a line break is left out");
+        assert!(head.ends_with("\r\n\r\n"));
+        assert_eq!(handshake("h", "/", "k", "ua"), handshake_with("h", "/", "k", "ua", &[]));
+    }
+
+    #[test]
     fn frames_are_read_whole_whatever_the_cut() {
         let message = r#"{"type":"friend-offline","content":"{\"userId\":\"usr_1\",\"platform\":\"\"}"}"#;
         let long = "x".repeat(70_000);
@@ -480,7 +614,7 @@ mod tests {
         bytes.extend(server_frame(false, 0x1, b"{\"a\":"));
         bytes.extend(server_frame(true, 0x0, b"1}"));
         bytes.extend(server_frame(true, 0x1, long.as_bytes()));
-        bytes.extend(server_frame(true, 0x8, &[]));
+        bytes.extend(server_frame(true, 0x8, &[0x11, 0x34, b'g', b'o']));
         for cut in [1, 3, 7, 1000, bytes.len()] {
             let mut d = Decoder::default();
             let mut got = vec![];
@@ -490,7 +624,7 @@ mod tests {
                     got.push(e);
                 }
             }
-            assert_eq!(got, [Event::Text(message.into()), Event::Ping(b"hi".to_vec()), Event::Text("{\"a\":1}".into()), Event::Text(long.clone()), Event::Close], "cut {cut}");
+            assert_eq!(got, [Event::Text(message.into()), Event::Ping(b"hi".to_vec()), Event::Text("{\"a\":1}".into()), Event::Text(long.clone()), Event::Close(Some(4404))], "cut {cut}");
         }
         let mut d = Decoder::default();
         d.push(&server_frame(true, 0x0, b"x"));

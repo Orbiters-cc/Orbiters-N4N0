@@ -773,8 +773,9 @@ mod platform {
                 let t = began.elapsed().as_secs_f32();
                 let percent = if t < 1.0 { 20.0 + 60.0 * t } else { 80.0 - 60.0 * (t - 1.0) }.round() as u8;
                 if percent != last {
-                    watcher.command(MediaCommand::AppVolume(percent));
+                    // Timed before it is sent: the watcher may set it before `command` returns.
                     sent.push((Instant::now(), percent));
+                    watcher.command(MediaCommand::AppVolume(percent));
                     last = percent;
                 }
                 std::thread::sleep(Duration::from_millis(16));

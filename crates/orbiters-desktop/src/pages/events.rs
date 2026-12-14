@@ -2086,7 +2086,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }
         }
-        super::event_instances::filter(&shown, live, &cx.snap.launcher.friends, |g| super::event_instances::read(g).map(|r| r.result))
+        super::event_instances::filter(&shown, live, &cx.snap.launcher.friends, |g| signed_in.then(|| super::event_instances::read(g).map(|r| r.result)).flatten())
     });
     let shown = join.as_ref().map_or(shown, |f| f.shown.clone());
     let join_label = match &join {

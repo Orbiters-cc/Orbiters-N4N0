@@ -230,6 +230,42 @@ impl Source {
             None => Err(Error::Unauthorized.into()),
         }
     }
+    /// The avatar the signed-in account wears as VRChat has it now (the one its game starts in next). Needs the personal session.
+    pub fn worn_avatar(&self) -> anyhow::Result<String> {
+        match self.direct(|c| c.worn_avatar()) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// Chooses the avatar `id` for the signed-in account while its game is not running (the person's own press; VRChat's
+    /// site's "Change Into Avatar"): the one VRChat says it wears after. Needs the personal session.
+    pub fn choose_avatar(&self, id: &str) -> anyhow::Result<String> {
+        match self.direct(|c| c.choose_avatar(id)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// The signed-in account's avatar favourites (which avatar in which group), every page. Needs the personal session.
+    pub fn avatar_favorites(&self) -> anyhow::Result<Vec<crate::vrchat_api::AvatarFavorite>> {
+        match self.in_turns(|c| Client::avatar_favorites(c)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// How many avatar favourite groups the signed-in account may use, and what each holds. Needs the personal session.
+    pub fn avatar_favorite_limits(&self) -> anyhow::Result<crate::vrchat_api::AvatarFavoriteLimits> {
+        match self.direct(|c| c.avatar_favorite_limits()) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// Puts `avatar` in the signed-in account's avatar favourite group `group` (the person's own press). Needs the personal session.
+    pub fn add_avatar_favorite(&self, avatar: &str, group: &str) -> anyhow::Result<crate::vrchat_api::AvatarFavorite> {
+        match self.direct(|c| c.add_avatar_favorite(avatar, group)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
     /// The signed-in VRChat account's avatar favourite groups: tag and name, in VRChat's order. Needs the personal session.
     pub fn favorite_avatar_groups(&self) -> anyhow::Result<Vec<(String, String)>> {
         match self.direct(|c| c.favorite_avatar_groups()) {

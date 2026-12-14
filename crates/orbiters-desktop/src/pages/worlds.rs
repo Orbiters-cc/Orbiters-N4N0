@@ -1,8 +1,9 @@
-//! Visited worlds page: the worlds this player visited in VRChat (the tray service keeps them from VRChat's logs), the
-//! pictures taken in each and the sessions recorded there. A card flies into the world's page, where pictures are
-//! picked and shared on the Orbiters Map explorer, along with a session's 3D preview. Uploads run in the tray service.
+//! The worlds part of History ([`super::history`], batch 1216: it was the Visited worlds page): the worlds this player
+//! visited in VRChat (the tray service keeps them from VRChat's logs), the pictures taken in each and the sessions recorded
+//! there. A visit of History's timeline flies into the world's page, where pictures are picked and shared on the Orbiters
+//! Map explorer, along with a session's 3D preview. Uploads run in the tray service.
 
-use super::sessions::{badge, cover_uv, mini_stat, overall_progress, shimmer_card, stage_label, thumb_shape};
+use super::sessions::{badge, cover_uv, mini_stat, overall_progress, stage_label, thumb_shape};
 use super::{Cx, Job};
 use crate::controller;
 use crate::state::{UploadKind, UploadState, UploadStatus};
@@ -17,7 +18,7 @@ use orbiters_ui::anim::{self, ease, Spring};
 use orbiters_ui::paint::{self, Gradient};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, Size, Variant};
-use orbiters_ui::{format, icons, logo, morph};
+use orbiters_ui::{format, icons, morph};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -55,8 +56,6 @@ struct Open {
 
 #[derive(Default)]
 pub struct State {
-    /// The text searched for at the last frame ([`super::new_search`]).
-    searched: Option<String>,
     /// A world a card of N4N0's answers asked to open (batch 1129 I): its page opens once the list has it.
     asked: Option<String>,
     sharing: Option<super::sharing::Dialog>,
@@ -73,15 +72,16 @@ pub struct State {
     loaded: Option<(u64, PathBuf, u64)>,
     list: Job<Vec<VisitedWorld>>,
     worlds: Option<Vec<Arc<VisitedWorld>>>,
-    query: String,
-    /// The worlds the search shows (indices into `worlds`), for the search it was worked out for.
-    shown: Option<(String, Vec<usize>)>,
+    /// Bumped each time `worlds` is replaced (History makes its timeline again).
+    worlds_serial: u64,
     infos: Option<Infos>,
     pictures: Option<Pictures>,
     open: Option<Open>,
     serial: u64,
     /// Uploads seen finished.
     finished: HashSet<u64>,
+    /// Made-up worlds (screenshots): the list is not read.
+    fixed: bool,
 }
 
 impl State {
@@ -130,18 +130,61 @@ impl State {
         }
     }
 
-    /// Screenshots: where the first card shown was drawn.
-    pub fn first_card(&self) -> Option<Rect> {
-        let (_, shown) = self.shown.as_ref()?;
-        let world = self.worlds.as_ref()?.get(*shown.first()?)?;
-        self.card_homes.get(&world.id).copied()
-    }
     pub fn loaded(&mut self) -> bool {
         if let Some(list) = self.list.take() {
             self.worlds = Some(list.into_iter().map(Arc::new).collect());
-            self.shown = None;
+            self.worlds_serial += 1;
         }
         self.worlds.is_some()
+    }
+
+    /// The worlds read, once read (History's visits find their world here: its name, pictures and captures).
+    pub(super) fn list(&self) -> Option<&[Arc<VisitedWorld>]> {
+        self.worlds.as_deref()
+    }
+
+    /// Changes each time the worlds are read again.
+    pub(super) fn list_serial(&self) -> u64 {
+        self.worlds_serial
+    }
+
+    /// A picture of a world (its cover, a picture taken there), asked for as it comes into view.
+    pub(super) fn picture(&mut self, ctx: &egui::Context, picture: &Picture) -> Option<TextureHandle> {
+        self.pictures.get_or_insert_with(|| Pictures::new(ctx)).get(ctx, picture)
+    }
+
+    /// What the Map explorer says of world `id` (its VRChat picture, author), asked for as it comes into view.
+    pub(super) fn info(&mut self, ctx: &egui::Context, id: &str) -> Option<Info> {
+        self.infos.get_or_insert_with(|| Infos::new(ctx)).get(id)
+    }
+
+    /// Whether a share is being prepared (the visits' Share stays greyed meanwhile).
+    pub(super) fn preparing_share(&self) -> bool {
+        self.share_prepare.running()
+    }
+
+    /// Share to … (`public` false) or Share publicly of `world`'s first 3D capture, else its pictures, out of `origin`.
+    pub(super) fn share(&mut self, ctx: &egui::Context, cx: &Cx, world: &VisitedWorld, public: bool, origin: Rect) {
+        let server = server(cx);
+        self.prepare_share(ctx, cx.snap.settings.sessions_dir.clone(), share_paths(world), public, server, Some((origin, 12.0)));
+    }
+
+    /// Whether the world's page is open or flying (the timeline takes no press meanwhile).
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// How far the world's page is open (0 none, 1 open), as the last frame drew it.
+    pub(super) fn progress(&self) -> f32 {
+        self.open.as_ref().map_or(0.0, |o| o.progress)
+    }
+
+    /// Made-up worlds in place of this computer's (the screenshot review): never read again.
+    pub(super) fn stand_in_list(&mut self, worlds: Vec<VisitedWorld>) {
+        self.worlds = Some(worlds.into_iter().map(Arc::new).collect());
+        self.worlds_serial += 1;
+        self.list = Job::default();
+        self.fixed = true;
     }
 
     /// Whether something is still being read (the worlds, pictures): the screenshots wait for it.
@@ -231,7 +274,6 @@ impl State {
             let id = "wrld_00000000-0000-4000-8000-0000000000aa".to_string();
             let made_up = VisitedWorld { id: id.clone(), name: "Rainy Window Café".into(), last: now_secs(), visits: 4, shots: Vec::new(), layers: HashMap::new(), sessions: Vec::new() }; // i18n: not shown (screenshots' made-up world)
             self.worlds.get_or_insert_with(Vec::new).push(Arc::new(made_up));
-            self.shown = None;
             self.open(ctx, id, Rect::from_min_size(pos2(264.0, 152.0), vec2(300.0, 169.0)));
         }
         if let Some(o) = self.open.as_mut() {
@@ -270,7 +312,7 @@ fn vrchat_url(id: &str) -> String {
 
 /// The world's picture: the latest screenshot, else a session's thumbnail, else VRChat's. Large (the page's hero),
 /// VRChat's full picture comes before a session's small thumbnail.
-fn cover(w: &VisitedWorld, info: Option<&Info>, width: u32) -> Option<Picture> {
+pub(super) fn cover(w: &VisitedWorld, info: Option<&Info>, width: u32) -> Option<Picture> {
     let large = width > THUMB_WIDTH;
     if let Some(s) = w.shots.first() {
         return Some(Picture::Shot { path: s.path.clone(), size: s.size, width });
@@ -305,6 +347,9 @@ pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
 
 /// Reads the worlds again when the library changes, the folder changes, or the page is entered again.
 fn follow_list(ctx: &egui::Context, cx: &Cx, state: &mut State) {
+    if state.fixed {
+        return;
+    }
     let key = (cx.ctl.library_version(), cx.snap.settings.sessions_dir.clone(), cx.visit);
     if state.loaded.as_ref() != Some(&key) {
         let entered = state.loaded.as_ref().is_none_or(|k| k.2 != key.2);
@@ -317,17 +362,20 @@ fn follow_list(ctx: &egui::Context, cx: &Cx, state: &mut State) {
     }
 }
 
-pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+/// Over History's timeline (batch 1216): reads the worlds as they change, opens a world asked for, draws the world's page
+/// flying out of the visit pressed and back, and the Share window. Returns how far the world's page is open (0 none, 1
+/// open): the timeline fades under it.
+pub(super) fn show_over(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> f32 {
     let ctx = ui.ctx().clone();
     let page = ui.max_rect();
     follow_list(&ctx, cx, state);
     if let Some(list) = state.list.take() {
         state.worlds = Some(list.into_iter().map(Arc::new).collect());
-        state.shown = None;
+        state.worlds_serial += 1;
     }
     state.infos.get_or_insert_with(|| Infos::new(&ctx));
     state.pictures.get_or_insert_with(|| Pictures::new(&ctx));
-    // A world a card of N4N0's answers asked for, as its card here opens it (from the middle of the page).
+    // A world a card of N4N0's answers asked for, as a visit here opens it (from the middle of the page).
     if let Some(list) = state.worlds.as_ref() {
         if let Some(id) = state.asked.take().filter(|id| list.iter().any(|w| w.id == *id)) {
             state.open_world(&ctx, &id, Rect::from_center_size(page.center(), vec2(320.0, 180.0)));
@@ -341,14 +389,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             }
         }
     }
-
     let progress = state.open.as_ref().map_or(0.0, |o| o.progress);
-    let shown = 1.0 - ease::out_cubic(progress.clamp(0.0, 1.0));
-    if shown > 0.01 {
-        if let Some((id, origin)) = grid(ui, cx, state, page, shown, state.open.is_none()) {
-            state.open(&ctx, id, origin);
-        }
-    }
     if state.open.is_some() {
         detail(ui, cx, state, page);
     }
@@ -373,176 +414,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             state.sharing = None;
         }
     }
-}
-
-/// The grid of worlds and its heading; returns the world clicked and its card's picture.
-fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, shown: f32, interactive: bool) -> Option<(String, Rect)> {
-    let ctx = ui.ctx().clone();
-    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, super::HEADING_H));
-    let actions_y = head.bottom() - 40.0;
-    let folder_r = Rect::from_min_size(pos2(head.right() - 36.0, actions_y + 2.0), vec2(36.0, 36.0));
-    let search_r = Rect::from_min_size(pos2(folder_r.left() - 8.0 - 224.0, actions_y), vec2(224.0, 40.0));
-    let grid_top = head.bottom() + 20.0;
-    let below_head = Rect::from_min_max(pos2(page.left(), grid_top), page.max);
-
-    let mine = cx.ctl.maps();
-    let q = state.query.trim().to_lowercase();
-    if state.shown.as_ref().is_none_or(|(asked, _)| *asked != q) {
-        let find = orbiters_core::search::Query::new(&q);
-        let shown = state
-            .worlds
-            .as_ref()
-            .map(|l| l.iter().enumerate().filter(|(_, w)| find.matches(&w.name) || (!q.is_empty() && w.id.contains(&q))).map(|(i, _)| i).collect())
-            .unwrap_or_default();
-        state.shown = Some((q.clone(), shown));
-    }
-    // The worlds the search shows are read by their place in the list: only the cards in view take a reference, where
-    // every world of the list was copied into a new list at each frame.
-    let shown_count = match (&state.shown, &state.worlds) {
-        (Some((_, shown)), Some(_)) => shown.len(),
-        _ => 0,
-    };
-    let shown_world = |state: &State, i: usize| -> Option<Arc<VisitedWorld>> {
-        let (_, shown) = state.shown.as_ref()?;
-        state.worlds.as_ref()?.get(*shown.get(i)?).cloned()
-    };
-    let mut clicked = None;
-    let mut share_clicked: Option<(Vec<PathBuf>, bool, Rect)> = None;
-    let mut menu_picked: Option<(CardAct, Arc<VisitedWorld>)> = None;
-    let from = orbiters_ui::blur::next_shape(ui);
-    let mut gu = ui.new_child(UiBuilder::new().max_rect(page).id_salt("worlds-grid"));
-    gu.multiply_opacity(shown);
-    let mut scroll = egui::ScrollArea::vertical().id_salt("worlds");
-    if super::new_search(&mut state.searched, &q) {
-        scroll = scroll.vertical_scroll_offset(0.0);
-    }
-    scroll.auto_shrink([false, false]).scroll_bar_rect(below_head).show(&mut gu, |ui| {
-        egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 0, bottom: 32 }).show(ui, |ui| {
-            ui.add_space(grid_top - page.top());
-            let w = ui.available_width();
-            if state.worlds.is_some() && shown_count == 0 {
-                empty_state(ui, cx, !q.is_empty(), below_head.height() * 0.6);
-                return;
-            }
-            let cols = (((w + 16.0) / (270.0 + 16.0)).floor() as usize).max(1);
-            let card_w = (w - 16.0 * (cols - 1) as f32) / cols as f32;
-            let card_h = card_w * 9.0 / 16.0 + 146.0;
-            let count = if state.worlds.is_none() { 6 } else { shown_count };
-            let rows = count.div_ceil(cols);
-            let (area, _) = ui.allocate_exact_size(vec2(w, rows as f32 * (card_h + 16.0) - 16.0), Sense::hover());
-            for i in 0..count {
-                let r = Rect::from_min_size(
-                    pos2(area.left() + (i % cols) as f32 * (card_w + 16.0), area.top() + (i / cols) as f32 * (card_h + 16.0)),
-                    vec2(card_w, card_h),
-                );
-                if !ui.is_rect_visible(r) {
-                    continue;
-                }
-                let Some(world) = shown_world(state, i) else {
-                    shimmer_card(ui, r);
-                    continue;
-                };
-                let world = &world;
-                let info = state.infos.as_mut().and_then(|i| i.get(&world.id));
-                let tex = cover(world, info.as_ref(), THUMB_WIDTH).and_then(|p| state.pictures.as_mut()?.get(&ctx, &p));
-                let open_here = state.open.as_ref().is_some_and(|o| o.id == world.id);
-                let shared = mine_of(&mine, &world.id).is_some_and(|m| m.preview.is_some() || !m.pictures.is_empty());
-                state.card_thumbs.insert(world.id.clone(), Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0)));
-                state.card_homes.insert(world.id.clone(), r);
-                let (pressed, resp) = world_card(ui, cx, i, world, r, tex.as_ref(), info.as_ref(), shared, if open_here { 0.0 } else { 1.0 }, interactive);
-                if let Some(cover_r) = pressed {
-                    clicked = Some((world.id.clone(), cover_r));
-                }
-                // A right press: what the world offers.
-                let acts = || {
-                    let sharable = (world.reconstructed() > 0 || !world.shots.is_empty()) && !state.share_prepare.running();
-                    if interactive && !open_here { card_acts(world, sharable) } else { Vec::new() }
-                };
-                if let Some((_, act)) = orbiters_ui::popup::context_menu(ui, &resp, "world-card", acts, |(i, _)| *i) {
-                    let thumb = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0));
-                    match act {
-                        CardAct::Open => clicked = Some((world.id.clone(), thumb)),
-                        CardAct::Share(public) => share_clicked = Some((share_paths(world), public, thumb)),
-                        act => menu_picked = Some((act, world.clone())),
-                    }
-                }
-                // Faded in once the grid takes presses again (after a world's page landed back on its card).
-                let pill = anim::toggle(&ctx, Id::unique(("world-share-shown", &world.id)), !open_here && interactive, Spring::SOFT);
-                if pill > 0.01 && (world.reconstructed() > 0 || !world.shots.is_empty()) {
-                    let mut pu = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("world-share-pill", &world.id)));
-                    pu.multiply_opacity(pill);
-                    if let Some(public) = super::sharing::morph(
-                        &mut pu,
-                        Id::unique(("world-share", &world.id)),
-                        pos2(r.right() - 12.0, r.bottom() - 50.0),
-                        r.width() - 24.0,
-                        !state.share_prepare.running() && interactive && !open_here,
-                    ) {
-                        share_clicked = Some((share_paths(world), public, Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0))));
-                    }
-                }
-            }
-        });
-    });
-    if let Some((act, world)) = menu_picked {
-        card_act(&ctx, cx, act, &world);
-    }
-    if let Some((paths, public, origin)) = share_clicked {
-        state.prepare_share(
-            &ctx,
-            cx.snap.settings.sessions_dir.clone(),
-            paths,
-            public,
-            if cx.snap.settings.development { Server::Development } else { Server::Production },
-            Some((origin, 20.0)),
-        );
-    }
-    super::under_top(&gu, cx, "worlds", from, grid_top);
-
-    let sub = match &state.worlds {
-        Some(l) => {
-            let pictures: usize = l.iter().map(|w| w.shots.len()).sum();
-            let in_3d = l.iter().filter(|w| w.reconstructed() > 0).count();
-            let worlds = tr_n("{count} world", "{count} worlds", l.len() as u64);
-            let pictures = fill(&tr_n("{total} picture", "{total} pictures", pictures as u64), &[("total", &format::integer(pictures as f64))]);
-            let mut s = format!("{worlds} · {pictures}");
-            if in_3d > 0 {
-                s.push_str(&format!(" · {}", tr!("{count} in 3D", count = in_3d)));
-            }
-            s
-        }
-        None => tr("Reading VRChat's logs and pictures…").into(),
-    };
-    let mut hu = ui.new_child(UiBuilder::new().max_rect(page).id_salt("worlds-head"));
-    hu.multiply_opacity(shown);
-    let (head_r, head_a) = super::entering(&hu, cx, 0, head);
-    {
-        let mut tu = hu.new_child(UiBuilder::new().max_rect(head_r).id_salt("worlds-title"));
-        tu.multiply_opacity(head_a);
-        super::heading(&tu, head_r, tr("Visited worlds"), Some(&sub));
-    }
-    // The search and the folder fade back in once the grid takes presses again.
-    let actions = anim::toggle(&ctx, Id::unique("worlds-head-actions"), interactive, Spring::SOFT);
-    if actions > 0.01 {
-        let mut au = hu.new_child(UiBuilder::new().max_rect(page).id_salt("worlds-head-actions"));
-        au.multiply_opacity(actions);
-        if !interactive {
-            au.disable();
-        }
-        let mut su = au.new_child(UiBuilder::new().max_rect(search_r).id_salt("worlds-search"));
-        widgets::search_field(&mut su, "worlds-search", &mut state.query, tr("Search worlds"), 224.0);
-        if IconButton::new(icons::IMAGES, mark("Open VRChat's pictures folder")).show_at(&mut au, folder_r).clicked() {
-            if let Some(dir) = visited::screenshot_dirs().into_iter().next() {
-                let r = controller::open_path(&dir);
-                cx.run(&ctx, r);
-            }
-        }
-    }
-    clicked
+    progress
 }
 
 /// What a card's share offers: its first 3D capture, else its pictures.
-fn share_paths(world: &VisitedWorld) -> Vec<PathBuf> {
+pub(super) fn share_paths(world: &VisitedWorld) -> Vec<PathBuf> {
     world
         .sessions
         .iter()
@@ -553,7 +429,7 @@ fn share_paths(world: &VisitedWorld) -> Vec<PathBuf> {
 
 /// What a card's right-click menu does.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum CardAct {
+pub(super) enum CardAct {
     /// The world's page (as a press on the card).
     Open,
     OpenVrchat,
@@ -573,7 +449,7 @@ fn copy_target(world: &VisitedWorld) -> super::copy_menu::Target {
 }
 
 /// The right-click menu of `world`'s card; `sharable`: it has a 3D capture or pictures and no share is being prepared.
-fn card_acts(world: &VisitedWorld, sharable: bool) -> Vec<(orbiters_ui::popup::Item<'static>, CardAct)> {
+pub(super) fn card_acts(world: &VisitedWorld, sharable: bool) -> Vec<(orbiters_ui::popup::Item<'static>, CardAct)> {
     use orbiters_ui::popup::Item;
     let mut acts = vec![
         (Item::new(tr("Open the world's page")).icon(icons::ARROW_RIGHT), CardAct::Open),
@@ -598,7 +474,7 @@ fn card_acts(world: &VisitedWorld, sharable: bool) -> Vec<(orbiters_ui::popup::I
     acts
 }
 
-fn card_act(ctx: &egui::Context, cx: &mut Cx, act: CardAct, world: &VisitedWorld) {
+pub(super) fn card_act(ctx: &egui::Context, cx: &mut Cx, act: CardAct, world: &VisitedWorld) {
     match act {
         CardAct::OpenVrchat => {
             let r = controller::open_url(&vrchat_url(&world.id));
@@ -718,31 +594,6 @@ fn world_card(
         px += pw + 6.0;
     }
     (resp.clicked().then_some(thumb), resp)
-}
-
-fn empty_state(ui: &mut Ui, cx: &Cx, searching: bool, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(240.0)), Sense::hover());
-    let (rect, alpha) = super::entering(ui, cx, 1, rect);
-    let mut p = ui.painter().clone();
-    p.multiply_opacity(alpha);
-    let t = anim::clock(ui.ctx(), 30.0);
-    let bob = -8.0 * ease::in_out(ease::mirror(t, 2.0));
-    let lr = Rect::from_center_size(rect.center() + vec2(0.0, -44.0 + bob), logo::size_for_width(70.0));
-    logo::paint(&p, lr, logo::Look::default());
-    let (title, text) = if searching {
-        (tr("No world matches"), tr("Try another name."))
-    } else if !cx.snap.vrchat.log_found {
-        (tr("VRChat was not found"), tr("Worlds show up here once VRChat ran on this computer."))
-    } else {
-        (tr("No world yet"), tr("Worlds you visit in VRChat show up here, with the pictures you take and the sessions you record there."))
-    };
-    widgets::text(&p, rect.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, &Txt::new(title, 17.0).weight(weight::SEMIBOLD));
-    let g = p.layout_job({
-        let mut job = Txt::new(text, 13.0).color(theme::fg_3()).line_height(20.0).job(380.0);
-        job.halign = egui::Align::Center;
-        job
-    });
-    p.galley(pos2(rect.center().x, rect.center().y + 34.0), g, theme::fg_3());
 }
 
 /// What the world's page shares and how.
@@ -1058,7 +909,7 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     {
         let mut bu = du.new_child(UiBuilder::new().max_rect(page).id_salt("back"));
         bu.multiply_opacity(content);
-        let b = Button::new(tr("Visited worlds")).icon(icons::ARROW_LEFT).variant(Variant::Glass).size(Size::Sm);
+        let b = Button::new(tr("History")).icon(icons::ARROW_LEFT).variant(Variant::Glass).size(Size::Sm);
         let r = back_rect(page, cx.top, b.desired_width(&bu));
         orbiters_ui::paint::shadow(bu.painter(), r, BACK_H * 0.5, vec2(0.0, 4.0), 16.0, 0.0, theme::black(0.4));
         if b.show_at(&mut bu, r).clicked() {

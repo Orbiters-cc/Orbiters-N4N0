@@ -1063,6 +1063,8 @@ fn release_nightly(config: &Config, run: &Run<'_>, reuse_dist: bool, unsigned: b
         None => make(config, &source, unsigned, channel, notes.clone(), None, Profile::Dev)?,
     };
     put_out(config, &source, run, &version, &notes, unsigned, Feed::Production)?;
+    // Out and served back: the oldest nightlies' folders go (each 111 MB; GitHub keeps them all).
+    publish::prune_production(config, &version);
     println!("\nOrbiters - N4N0 {version} is out on nightly ({}) and on GitHub's releases (a pre-release), from {}.", dist.display(), source.commit);
     mirror_to_development(config, &version, channel);
     Ok(())

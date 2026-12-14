@@ -17,17 +17,18 @@ use std::sync::{Mutex, OnceLock};
 pub use crate::ipc::PublicAvatarsCommand as Command;
 
 /// What the state carries of it, defined below the service (`layers`), the same here.
-pub use crate::parts::public_avatars::{Status, Equip, EquipState, Why, SIGN_IN, GATED, NOT_RUNNING, NOT_LOADED, OTHER_ACCOUNT, CAPTURING, NOT_PUBLIC, DID_NOT_FOLLOW};
+pub use crate::parts::public_avatars::{Status, Equip, EquipState, Favorites, FavoriteSaid, FavoriteGroup, Star, Route, Why, Worn, SIGN_IN, GATED, NOT_RUNNING, NOT_LOADED, OTHER_ACCOUNT, CAPTURING, NOT_PUBLIC, DID_NOT_FOLLOW, NOT_ALLOWED, NO_PC_BUILD};
 
-/// Whether Equip can be pressed now, else why not: VRChat's sign-in here, VRChat running with that very account (its own
-/// log says who plays), no 3D picture being taken.
-pub fn ready(snap: &crate::state::Snapshot) -> Result<(), Why> {
+/// How Equip goes now, else why it cannot: VRChat's sign-in here; VRChat not running (the account's avatar is chosen for
+/// its next start, batch 1216 [14]), or running with that very account (its own log says who plays); no 3D picture being
+/// taken.
+pub fn route(snap: &crate::state::Snapshot) -> Result<Route, Why> {
     if !snap.vrchat_login.allowed {
         return Err(Why::Gated);
     }
     let Some(user) = snap.vrchat_login.user.as_ref() else { return Err(Why::SignIn) };
     if !snap.vrchat.running {
-        return Err(Why::NotRunning);
+        return Ok(Route::Closed);
     }
     let w = &snap.vrchat.world;
     let Some(playing) = w.local_player.as_ref().and_then(|me| w.players.iter().find(|(_, n)| *n == me).map(|(id, _)| id)) else { return Err(Why::NotLoaded) };
@@ -37,7 +38,32 @@ pub fn ready(snap: &crate::state::Snapshot) -> Result<(), Why> {
     if snap.is_capturing() || snap.capture.state == crate::state::CaptureState::Stopping {
         return Err(Why::Capturing);
     }
-    Ok(())
+    Ok(Route::InGame)
+}
+
+/// Whether Equip can be pressed now, else why not ([`route`]).
+pub fn ready(snap: &crate::state::Snapshot) -> Result<(), Why> {
+    route(snap).map(drop)
+}
+
+/// The VRChat account Equip is for, by name, when this computer uses several VRChat profiles (`docs/vrchat-accounts.md`:
+/// a nonzero profile on Home's choice, or one that runs); else none, and nothing names it.
+pub fn account_named(snap: &crate::state::Snapshot) -> Option<String> {
+    let user = snap.vrchat_login.user.as_ref()?;
+    let running = snap.vrchat.runs.iter().filter(|r| r.profile_known).map(|r| r.profile);
+    orbiters_core::vrchat_launch::several(snap.settings.launch.profiles.keys().copied(), running).then(|| user.display_name.clone()).filter(|n| !n.trim().is_empty())
+}
+
+/// Why, from what VRChat answered.
+fn why_of(e: &anyhow::Error) -> Why {
+    use orbiters_core::vrchat_api::Error;
+    match e.downcast_ref::<Error>() {
+        Some(Error::RateLimited(wait)) => Why::RateLimited { seconds: wait.as_secs().max(1) },
+        Some(Error::Unauthorized | Error::Disabled) => Why::SignIn,
+        Some(Error::NotFound) => Why::NotAllowed,
+        Some(Error::Refused(_, m)) if !m.trim().is_empty() => Why::Failed(m.clone()),
+        _ => Why::Failed(e.to_string()),
+    }
 }
 
 /// The app's one searcher of the avatar databases.
@@ -137,41 +163,57 @@ impl orbiters_core::avatar_search::Transport for Unreachable {
 impl Controller {
     pub fn public_avatars_command(self: &Shared, command: Command) {
         match command {
-            Command::Equip { id, name } => self.public_avatar_equip(id, name),
+            Command::Equip { id, name } => self.public_avatar_equip(id, name, None),
+            Command::Undo => {
+                let back = self.view().public_avatars.equip.clone().filter(|e| matches!(e.state, EquipState::Worn | EquipState::Chosen) && e.undo_of.is_none());
+                if let Some((e, previous)) = back.and_then(|e| e.previous.clone().map(|p| (e, p))) {
+                    self.public_avatar_equip(previous.id, previous.name, Some(e.id));
+                }
+            }
+            Command::Favorite { avatar, name, group, on } => self.avatar_favorite(avatar, name, group, on),
+            Command::FavoritesRead { force } => self.avatar_favorites_read(force),
         }
     }
 
-    fn public_avatar_equip(self: &Shared, id: String, name: String) {
+    /// Equip (or Undo, `undo_of` the avatar it goes back from): at once in the game that runs, else chosen for the account's
+    /// next start; what happened is shown, with the avatar worn before when known.
+    fn public_avatar_equip(self: &Shared, id: String, name: String, undo_of: Option<String>) {
         if !orbiters_core::contracts::avatar_gun::is_avatar_id(&id) {
             return;
         }
         let mut serial = 0;
-        let mut go = false;
+        let mut go = None;
         self.update_if(|s| {
             if s.public_avatars.equip.as_ref().is_some_and(|e| e.state == EquipState::Busy) {
                 return false;
             }
             serial = s.public_avatars.equip.as_ref().map_or(1, |e| e.serial + 1);
-            let state = match ready(s) {
-                Ok(()) => {
-                    go = true;
+            let state = match route(s) {
+                Ok(r) => {
+                    go = Some(r);
                     EquipState::Busy
                 }
                 Err(why) => EquipState::Failed(why),
             };
-            s.public_avatars.equip = Some(Equip { id: id.clone(), name: name.clone(), state, serial });
+            // In the game, the avatar worn now is what OSC last said; with the game closed, VRChat is asked below.
+            let previous = match (go, undo_of.is_some()) {
+                (Some(Route::InGame), false) => s.n4n0.avatar_id.clone().filter(|w| *w != id).map(|w| Worn { name: String::new(), id: w }),
+                _ => None,
+            };
+            s.public_avatars.equip = Some(Equip { id: id.clone(), name: name.clone(), state, serial, previous, undo_of: undo_of.clone(), account: account_named(s) });
             true
         });
-        if !go {
-            return;
-        }
+        let Some(route) = go else { return };
         let ctl = self.clone();
         let account = self.view().vrchat_login.user.as_ref().map(|u| u.id.clone());
         std::thread::Builder::new()
             .name("public-avatar-equip".into())
             .spawn(move || {
-                log_info!("public avatars: equipping {id} (the person's press)", id = id); // i18n: not shown (a log's line)
-                let state = ctl.public_avatar_wear(&id, serial, account);
+                log_info!("public avatars: equipping {id} ({route:?}, the person's press)", id = id, route = route); // i18n: not shown (a log's line)
+                let state = match route {
+                    Route::InGame => ctl.public_avatar_wear(&id, serial, account, undo_of.is_some()),
+                    Route::Closed => ctl.public_avatar_choose(&id, serial, account, undo_of.is_some()),
+                };
                 if let EquipState::Failed(why) = &state {
                     log_warn!("public avatars: {id} not equipped: {why:?}", id = id, why = why); // i18n: not shown (a log's line)
                 }
@@ -184,30 +226,90 @@ impl Controller {
             .ok();
     }
 
-    /// On the equip's thread: VRChat asked whether `id` is public, then asked to put it on, while this press is the last one
-    /// and the account is the one it was made with.
-    fn public_avatar_wear(self: &Shared, id: &str, serial: u64, account: Option<String>) -> EquipState {
+    /// The avatar `id` as VRChat says it: refused when not public (hidden from every search from then on) or with no PC
+    /// build; an Undo (`own`: the account wore it, maybe its own private avatar) is not asked.
+    fn public_avatar_check(&self, id: &str, own: bool) -> Result<(), Why> {
+        if own {
+            return Ok(());
+        }
+        match self.vrchat_source().avatar_seen(id) {
+            Ok(Some(a)) if a.public() => {
+                let pc = orbiters_core::avatar_search::Details::from_vrchat(&a).map(|d| d.builds.iter().filter(|b| b.platform.is_some()).map(|b| b.platform).collect::<Vec<_>>());
+                match pc {
+                    Some(platforms) if !platforms.is_empty() && !platforms.contains(&Some(orbiters_core::avatar_search::Platform::Pc)) => Err(Why::NoPcBuild),
+                    _ => Ok(()),
+                }
+            }
+            Ok(_) => {
+                searcher().locked().hide(id);
+                Err(Why::NotPublic)
+            }
+            Err(e) => Err(why_of(&e)),
+        }
+    }
+
+    /// On the equip's thread, VRChat not running: the avatar worn now read (what Undo puts back), then `id` chosen as the
+    /// account's avatar (`PUT /avatars/{id}/select`, as VRChat's site's "Change Into Avatar"), while this press is the last
+    /// one and the account the one it was made with. VRChat's answer says which it wears after.
+    fn public_avatar_choose(self: &Shared, id: &str, serial: u64, account: Option<String>, undo: bool) -> EquipState {
         let source = self.vrchat_source();
         if !source.direct_available() {
             return EquipState::Failed(Why::SignIn);
         }
-        match source.avatar_seen(id) {
-            Ok(Some(a)) if a.public() => {}
-            Ok(_) => {
-                searcher().locked().hide(id);
-                return EquipState::Failed(Why::NotPublic);
+        if let Err(why) = self.public_avatar_check(id, undo) {
+            return EquipState::Failed(why);
+        }
+        if !undo {
+            // What it wore before, by name when VRChat says it (an avatar of its own may be private: its name stays unsaid).
+            if let Ok(before) = source.worn_avatar() {
+                let worn = (before != id).then(|| Worn { name: source.avatar_seen(&before).ok().flatten().map(|a| a.name.trim().to_string()).unwrap_or_default(), id: before });
+                self.update_if(|s| {
+                    let Some(e) = s.public_avatars.equip.as_mut().filter(|e| e.serial == serial) else { return false };
+                    e.previous = worn.clone();
+                    true
+                });
             }
-            Err(e) => {
-                return EquipState::Failed(match e.downcast_ref::<orbiters_core::vrchat_api::Error>() {
-                    Some(orbiters_core::vrchat_api::Error::RateLimited(wait)) => Why::RateLimited { seconds: wait.as_secs().max(1) },
-                    Some(orbiters_core::vrchat_api::Error::Unauthorized | orbiters_core::vrchat_api::Error::Disabled) => Why::SignIn,
-                    _ => Why::Failed(e.to_string()),
+        }
+        let still = || {
+            let snap = self.view();
+            snap.public_avatars.equip.as_ref().is_some_and(|e| e.serial == serial) && snap.vrchat_login.user.as_ref().map(|u| u.id.clone()) == account
+        };
+        if !still() {
+            return EquipState::Failed(route(&self.view()).err().unwrap_or(Why::DidNotFollow));
+        }
+        match source.choose_avatar(id) {
+            Ok(now) if now.is_empty() || now == id => {
+                log_info!("public avatars: {id} chosen for the next start through VRChat's API", id = id); // i18n: not shown (a log's line)
+                EquipState::Chosen
+            }
+            Ok(_) => EquipState::Failed(Why::DidNotFollow),
+            Err(e) => EquipState::Failed(why_of(&e)),
+        }
+    }
+
+    /// On the equip's thread, VRChat playing: VRChat asked whether `id` is public, then asked to put it on, while this
+    /// press is the last one and the account is the one it was made with.
+    fn public_avatar_wear(self: &Shared, id: &str, serial: u64, account: Option<String>, undo: bool) -> EquipState {
+        let source = self.vrchat_source();
+        if !source.direct_available() {
+            return EquipState::Failed(Why::SignIn);
+        }
+        if let Err(why) = self.public_avatar_check(id, undo) {
+            return EquipState::Failed(why);
+        }
+        // The avatar worn before, by name (VRChat's cache of a day answers it at once when it was seen).
+        if let Some(before) = self.view().public_avatars.equip.as_ref().filter(|e| e.serial == serial).and_then(|e| e.previous.clone()) {
+            if let Ok(Some(a)) = source.avatar_seen(&before.id) {
+                self.update_if(|s| {
+                    let Some(p) = s.public_avatars.equip.as_mut().filter(|e| e.serial == serial).and_then(|e| e.previous.as_mut()) else { return false };
+                    p.name = a.name.trim().to_string();
+                    true
                 });
             }
         }
         let permitted = || {
             let snap = self.view();
-            snap.public_avatars.equip.as_ref().is_some_and(|e| e.serial == serial) && snap.vrchat_login.user.as_ref().map(|u| u.id.clone()) == account && ready(&snap).is_ok()
+            snap.public_avatars.equip.as_ref().is_some_and(|e| e.serial == serial) && snap.vrchat_login.user.as_ref().map(|u| u.id.clone()) == account && route(&snap) == Ok(Route::InGame)
         };
         if self.avatar_gun_wear(id, permitted) {
             EquipState::Worn
@@ -217,6 +319,196 @@ impl Controller {
         } else {
             EquipState::Failed(Why::DidNotFollow)
         }
+    }
+}
+
+/// How long the avatar favourites read are shown without being read again (a Refresh reads them at once).
+const FAVORITES_KEEP: std::time::Duration = std::time::Duration::from_secs(300);
+/// When they were last read, and for whom.
+static FAVORITES_READ: Mutex<Option<(std::time::Instant, String)>> = Mutex::new(None);
+static FAVORITES_SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub const FAV_ADDED: &str = mark("Added to {group}");
+pub const FAV_REMOVED: &str = mark("Removed from {group}");
+pub const FAV_GONE: &str = mark("Not in your favorites any more");
+pub const FAV_FULL: &str = mark("{group} is full. Pick another list, or make room in it in VRChat.");
+pub const FAV_ALL_FULL: &str = mark("Your avatar favorite lists are full: make room in one in VRChat first.");
+pub const FAV_LOCKED: &str = mark("{group} needs VRC+ again before it takes avatars.");
+pub const FAV_SIGN_IN: &str = mark("Sign in to VRChat in Settings to keep avatars in your favorites.");
+pub const FAV_NOT_ADDED: &str = mark("Not added to your favorites: {error}");
+pub const FAV_NOT_REMOVED: &str = mark("Not removed from your favorites: {error}");
+
+/// Why, in VRChat's words or ours: a session that ended says to sign in again; a rate limit says when to try again.
+fn fav_said_of(e: &anyhow::Error) -> String {
+    match why_of(e) {
+        Why::SignIn => tr(FAV_SIGN_IN).to_string(),
+        why => why_words(&why),
+    }
+}
+
+/// A reason's words without "Couldn't equip it".
+fn why_words(why: &Why) -> String {
+    match why {
+        Why::Failed(words) => words.clone(),
+        why => why.says(),
+    }
+}
+
+impl Controller {
+    /// The signed-in VRChat account's id, when its session may be used here.
+    fn avatar_favorites_user(&self) -> Option<String> {
+        let view = self.view();
+        view.vrchat_login.allowed.then(|| view.vrchat_login.user.as_ref().map(|u| u.id.clone())).flatten()
+    }
+
+    /// Public Avatars shows (`force`: the person's Refresh): the account's avatar favourites are read, unless they were
+    /// within [`FAVORITES_KEEP`] or are being read. Nothing without the account's own session.
+    pub fn avatar_favorites_read(self: &Shared, force: bool) {
+        let Some(user) = self.avatar_favorites_user() else { return };
+        let mut start = false;
+        self.update_if(|s| {
+            let f = &mut s.public_avatars.favorites;
+            if f.user.as_deref() != Some(user.as_str()) {
+                *f = Favorites { user: Some(user.clone()), ..Default::default() };
+            }
+            let fresh = FAVORITES_READ.locked().as_ref().is_some_and(|(at, who)| *who == user && at.elapsed() < FAVORITES_KEEP);
+            if f.reading || (fresh && f.read && !force) {
+                return false;
+            }
+            f.reading = true;
+            start = true;
+            true
+        });
+        if !start {
+            return;
+        }
+        let ctl = self.clone();
+        std::thread::Builder::new()
+            .name("avatar-favorites".into())
+            .spawn(move || {
+                let _ = ctl.avatar_favorites_fetch(&user);
+                ctl.update(|s| {
+                    if s.public_avatars.favorites.user.as_deref() == Some(user.as_str()) {
+                        s.public_avatars.favorites.reading = false;
+                    }
+                });
+            })
+            .ok();
+    }
+
+    /// Reads the groups, the limits and the avatars in them for `user`, and shows them if `user` is still the one signed in.
+    fn avatar_favorites_fetch(&self, user: &str) -> anyhow::Result<()> {
+        let source = self.vrchat_source();
+        let read = source.favorite_avatar_groups().and_then(|groups| Ok((groups, source.avatar_favorite_limits()?, source.avatar_favorites()?)));
+        if self.avatar_favorites_user().as_deref() != Some(user) {
+            anyhow::bail!("the account changed"); // i18n: not shown (a log's line)
+        }
+        match read {
+            Ok((groups, limits, avatars)) => {
+                *FAVORITES_READ.locked() = Some((std::time::Instant::now(), user.to_string()));
+                self.update(|s| {
+                    let f = &mut s.public_avatars.favorites;
+                    (f.groups, f.per_group, f.avatars, f.read, f.failed) = (crate::parts::public_avatars::favorite_groups(&groups, limits.groups), limits.per_group, avatars, true, None);
+                });
+                Ok(())
+            }
+            Err(e) => {
+                log_warn!("avatar favorites: not read: {e:#}", e = e); // i18n: not shown (a log's line)
+                let why = fav_said_of(&e);
+                self.update(|s| s.public_avatars.favorites.failed = Some(why));
+                Err(e)
+            }
+        }
+    }
+
+    /// The person's press on `avatar`'s star: `on` puts it in the group `group` (none chosen: the first with room), off
+    /// takes it out of the group it is in. What VRChat holds is read first and after; what it did is said.
+    fn avatar_favorite(self: &Shared, avatar: String, name: String, group: Option<String>, on: bool) {
+        if !orbiters_core::contracts::avatar_gun::is_avatar_id(&avatar) {
+            return;
+        }
+        let Some(user) = self.avatar_favorites_user() else {
+            return self.avatar_favorite_said(&avatar, tr(FAV_SIGN_IN).to_string(), true);
+        };
+        let mut start = false;
+        self.update(|s| {
+            let f = &mut s.public_avatars.favorites;
+            if f.user.as_deref() != Some(user.as_str()) {
+                *f = Favorites { user: Some(user.clone()), ..Default::default() };
+            }
+            if f.busy.is_none() {
+                f.busy = Some(avatar.clone());
+                start = true;
+            }
+        });
+        if !start {
+            return;
+        }
+        let ctl = self.clone();
+        std::thread::Builder::new()
+            .name("avatar-favorite".into())
+            .spawn(move || {
+                log_info!("avatar favorites: {avatar} {what} (the person's press)", avatar = avatar, what = if on { "added" } else { "taken out" }); // i18n: not shown (a log's line)
+                let words = ctl.avatar_favorite_change(&user, &avatar, group, on);
+                let _ = name;
+                let still = ctl.avatar_favorites_user().as_deref() == Some(user.as_str());
+                ctl.update(|s| s.public_avatars.favorites.busy = None);
+                if still {
+                    let (words, failed) = match words {
+                        Ok(words) => (words, false),
+                        Err(words) => (words, true),
+                    };
+                    ctl.avatar_favorite_said(&avatar, words, failed);
+                }
+            })
+            .ok();
+    }
+
+    /// The change itself, on its own thread: what it did, or why not, in words.
+    fn avatar_favorite_change(&self, user: &str, avatar: &str, group: Option<String>, on: bool) -> Result<String, String> {
+        let failed = |e: &anyhow::Error| orbiters_i18n::fill(tr(if on { FAV_NOT_ADDED } else { FAV_NOT_REMOVED }), &[("error", &fav_said_of(e))]);
+        // What VRChat holds now, first: a list read minutes ago may be out of date.
+        if let Err(e) = self.avatar_favorites_fetch(user) {
+            return Err(failed(&e));
+        }
+        let status = self.view().public_avatars.favorites.clone();
+        let source = self.vrchat_source();
+        let here = status.avatars.iter().find(|f| f.avatar == avatar).cloned();
+        let result = if on {
+            if let Some(f) = here {
+                // Already in (VRChat's own menu, another device): said as done.
+                return Ok(orbiters_i18n::fill(tr(FAV_ADDED), &[("group", &status.group_name(&f.group))]));
+            }
+            let tag = match group.filter(|g| status.groups.iter().any(|x| x.tag == *g)) {
+                Some(tag) if status.has_room(&tag) => tag,
+                Some(tag) if !status.groups.iter().any(|g| g.tag == tag && g.usable) => return Err(orbiters_i18n::fill(tr(FAV_LOCKED), &[("group", &status.group_name(&tag))])),
+                Some(tag) => return Err(orbiters_i18n::fill(tr(FAV_FULL), &[("group", &status.group_name(&tag))])),
+                None => match status.first_with_room() {
+                    Some(tag) => tag.to_string(),
+                    None => return Err(tr(FAV_ALL_FULL).to_string()),
+                },
+            };
+            source.add_avatar_favorite(avatar, &tag).map(|_| orbiters_i18n::fill(tr(FAV_ADDED), &[("group", &status.group_name(&tag))]))
+        } else {
+            let Some(f) = here else { return Ok(tr(FAV_GONE).to_string()) };
+            source.remove_favorite(&f.id).map(|_| orbiters_i18n::fill(tr(FAV_REMOVED), &[("group", &status.group_name(&f.group))]))
+        };
+        // What VRChat holds after it, whatever it answered (an answer lost on the way, "you already have that favorited").
+        let after = self.avatar_favorites_fetch(user).is_ok().then(|| self.view().public_avatars.favorites.avatars.iter().find(|f| f.avatar == avatar).map(|f| f.group.clone()));
+        match (result, after) {
+            (Ok(words), _) => Ok(words),
+            (Err(_), Some(now)) if now.is_some() == on => {
+                let view = self.view();
+                let name = now.map_or_else(String::new, |g| view.public_avatars.favorites.group_name(&g).to_string());
+                Ok(orbiters_i18n::fill(tr(if on { FAV_ADDED } else { FAV_REMOVED }), &[("group", &name)]))
+            }
+            (Err(e), _) => Err(failed(&e)),
+        }
+    }
+
+    fn avatar_favorite_said(&self, avatar: &str, words: String, failed: bool) {
+        let id = FAVORITES_SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        self.update(|s| s.public_avatars.favorites.said = Some(FavoriteSaid { id, avatar: avatar.to_string(), words, failed }));
     }
 }
 
@@ -247,7 +539,8 @@ mod tests {
         assert_eq!(ready(&s), Err(Why::SignIn));
         let mut s = playing();
         s.vrchat.running = false;
-        assert_eq!(ready(&s), Err(Why::NotRunning));
+        assert_eq!(route(&s), Ok(Route::Closed), "the game closed: chosen for its next start");
+        assert_eq!(route(&playing()), Ok(Route::InGame));
         let mut s = playing();
         s.vrchat.world.local_player = None;
         assert_eq!(ready(&s), Err(Why::NotLoaded));
@@ -257,7 +550,7 @@ mod tests {
         let mut s = playing();
         s.capture.state = crate::state::CaptureState::Recording;
         assert_eq!(ready(&s), Err(Why::Capturing));
-        for why in [Why::Gated, Why::SignIn, Why::NotRunning, Why::NotLoaded, Why::OtherAccount, Why::Capturing, Why::NotPublic, Why::DidNotFollow, Why::RateLimited { seconds: 4 }, Why::Failed("x".into())] {
+        for why in [Why::Gated, Why::SignIn, Why::NotRunning, Why::NotLoaded, Why::OtherAccount, Why::Capturing, Why::NotPublic, Why::DidNotFollow, Why::NotAllowed, Why::NoPcBuild, Why::RateLimited { seconds: 4 }, Why::Failed("x".into())] {
             assert!(!why.says().is_empty());
         }
     }
@@ -279,10 +572,218 @@ mod tests {
     #[test]
     fn its_words_are_in_every_language() {
         for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [SIGN_IN, GATED, NOT_RUNNING, NOT_LOADED, OTHER_ACCOUNT, CAPTURING, NOT_PUBLIC, DID_NOT_FOLLOW] {
+            for words in [SIGN_IN, GATED, NOT_RUNNING, NOT_LOADED, OTHER_ACCOUNT, CAPTURING, NOT_PUBLIC, DID_NOT_FOLLOW, NOT_ALLOWED, NO_PC_BUILD, FAV_FULL, FAV_ALL_FULL, FAV_LOCKED, FAV_SIGN_IN, FAV_NOT_ADDED, FAV_NOT_REMOVED] {
                 let said = orbiters_i18n::in_language(language, || tr(words).to_string());
                 assert!(said != words, "{language:?}: {words}");
             }
         }
     }
+
+    use orbiters_core::vrchat_api::{Routed, Sent};
+    use std::sync::Arc;
+
+    const WORE: &str = "avtr_00000000-0000-4000-8000-000000000011";
+    const PICKED: &str = "avtr_00000000-0000-4000-8000-000000000012";
+    const PRIVATE: &str = "avtr_00000000-0000-4000-8000-000000000013";
+    const QUEST_ONLY: &str = "avtr_00000000-0000-4000-8000-000000000014";
+
+    /// VRChat as these tests have it (nothing reaches it): the account wears `worn`; two avatar lists of two places each,
+    /// a third the account may no longer use (VRC+ ended); `held` changes with what is sent.
+    struct Fake {
+        worn: Mutex<String>,
+        held: Mutex<Vec<(String, String, String)>>,
+    }
+    impl Fake {
+        fn new(held: &[(&str, &str)]) -> Arc<Fake> {
+            let held = held.iter().enumerate().map(|(n, (a, g))| (format!("fvrt_{n}"), a.to_string(), g.to_string())).collect();
+            Arc::new(Fake { worn: Mutex::new(WORE.into()), held: Mutex::new(held) })
+        }
+        fn answer(&self, sent: &Sent) -> Routed {
+            let url = sent.url.rsplit("/api/1").next().unwrap().to_string();
+            let mut held = self.held.lock().unwrap();
+            let me = |worn: &str| serde_json::json!({"id": "usr_test", "displayName": "Tester", "currentAvatar": worn});
+            if let Some(id) = url.strip_prefix("/avatars/").and_then(|r| r.strip_suffix("/select")) {
+                *self.worn.lock().unwrap() = id.to_string();
+                return Routed::Answer(200, me(id));
+            }
+            if let Some(id) = url.strip_prefix("/avatars/") {
+                let id = id.split('?').next().unwrap();
+                let (status, platform) = match id {
+                    PRIVATE => ("private", "standalonewindows"),
+                    QUEST_ONLY => ("public", "android"),
+                    _ => ("public", "standalonewindows"),
+                };
+                let name = if id == WORE { "Copper Owl" } else { "Paper Robot" }; // i18n: not shown (made-up avatars)
+                return Routed::Answer(200, serde_json::json!({"id": id, "name": name, "releaseStatus": status, "unityPackages": [{"platform": platform, "variant": "standard", "assetUrl": "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-000000000001/1/file"}]}));
+            }
+            if url.starts_with("/favorite/groups") {
+                return Routed::Answer(200, serde_json::json!([
+                    {"name": "avatars1", "displayName": "Party", "type": "avatar"},
+                    {"name": "avatars2", "displayName": "Cozy", "type": "avatar"},
+                    {"name": "avatars3", "displayName": "Old VRC+", "type": "avatar"}
+                ]));
+            }
+            if url.starts_with("/auth/user/favoritelimits") {
+                return Routed::Answer(200, serde_json::json!({"maxFavoriteGroups": {"avatar": 2, "world": 4}, "maxFavoritesPerGroup": {"avatar": 2, "world": 100}}));
+            }
+            if url.starts_with("/favorites?type=avatar") {
+                let offset: usize = url.rsplit_once("offset=").unwrap().1.parse().unwrap();
+                let page: Vec<serde_json::Value> = held.iter().skip(offset).take(100).map(|(id, a, g)| serde_json::json!({"id": id, "type": "avatar", "favoriteId": a, "tags": [g]})).collect();
+                return Routed::Answer(200, serde_json::Value::Array(page));
+            }
+            match sent.method.as_str() {
+                "POST" => {
+                    let body: serde_json::Value = serde_json::from_str(sent.body.as_deref().unwrap()).unwrap();
+                    let id = format!("fvrt_new{}", held.len());
+                    let (a, g) = (body["favoriteId"].as_str().unwrap().to_string(), body["tags"][0].as_str().unwrap().to_string());
+                    held.push((id.clone(), a.clone(), g.clone()));
+                    Routed::Answer(200, serde_json::json!({"id": id, "type": "avatar", "favoriteId": a, "tags": [g]}))
+                }
+                "DELETE" => {
+                    let id = url.rsplit('/').next().unwrap().to_string();
+                    held.retain(|(i, ..)| *i != id);
+                    Routed::Answer(200, serde_json::json!({"success": {"message": "ok"}}))
+                }
+                _ => Routed::Answer(200, me(&self.worn.lock().unwrap())),
+            }
+        }
+    }
+
+    fn signed_in(fake: &Arc<Fake>) -> (Shared, Arc<Mutex<Vec<Sent>>>) {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let f = fake.clone();
+        let sent = ctl.test_vrchat_routed(Arc::new(move |sent| f.answer(sent)));
+        assert!(ctl.view().vrchat_login.user.is_some() && !ctl.view().vrchat.running);
+        (ctl, sent)
+    }
+
+    fn until(what: impl Fn() -> bool) -> bool {
+        let began = std::time::Instant::now();
+        while began.elapsed() < std::time::Duration::from_secs(20) {
+            if what() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    fn writes(sent: &Arc<Mutex<Vec<Sent>>>) -> Vec<String> {
+        sent.lock().unwrap().iter().filter(|s| s.method != "GET").map(|s| format!("{} {}", s.method, s.url.rsplit("/api/1").next().unwrap())).collect()
+    }
+
+    fn settled(ctl: &Shared) -> Equip {
+        assert!(until(|| ctl.view().public_avatars.equip.as_ref().is_some_and(|e| e.state != EquipState::Busy)));
+        ctl.view().public_avatars.equip.clone().unwrap()
+    }
+
+    /// Batch 1216 [14]: VRChat closed, Equip chooses the avatar for the account's next start (one `PUT …/select`), says
+    /// what it put aside by name; Undo chooses that one again, and cannot be pressed twice.
+    #[test]
+    fn with_the_game_closed_equip_chooses_it_for_the_next_start_and_undo_puts_back() {
+        let fake = Fake::new(&[]);
+        let (ctl, sent) = signed_in(&fake);
+        ctl.public_avatars_command(Command::Equip { id: PICKED.into(), name: "Paper Robot".into() });
+        let e = settled(&ctl);
+        assert_eq!(e.state, EquipState::Chosen);
+        assert_eq!(e.previous, Some(Worn { id: WORE.into(), name: "Copper Owl".into() }));
+        assert_eq!((e.undo_of, e.account), (None, None), "one VRChat account: not named");
+        assert_eq!(writes(&sent), [format!("PUT /avatars/{PICKED}/select")]);
+        assert_eq!(*fake.worn.lock().unwrap(), PICKED);
+        ctl.public_avatars_command(Command::Undo);
+        let e = settled(&ctl);
+        assert_eq!((e.id.as_str(), e.state, e.undo_of.as_deref(), e.previous), (WORE, EquipState::Chosen, Some(PICKED), None));
+        assert_eq!(*fake.worn.lock().unwrap(), WORE);
+        ctl.public_avatars_command(Command::Undo);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(writes(&sent).len(), 2, "an Undo is not undone again");
+    }
+
+    /// An avatar no longer public, or with no PC build, is refused in plain words and nothing is chosen.
+    #[test]
+    fn an_avatar_that_cannot_be_worn_is_refused_before_anything_is_chosen() {
+        let fake = Fake::new(&[]);
+        let (ctl, sent) = signed_in(&fake);
+        ctl.public_avatars_command(Command::Equip { id: PRIVATE.into(), name: "Gone".into() });
+        assert_eq!(settled(&ctl).state, EquipState::Failed(Why::NotPublic));
+        ctl.public_avatars_command(Command::Equip { id: QUEST_ONLY.into(), name: "Quest".into() });
+        assert_eq!(settled(&ctl).state, EquipState::Failed(Why::NoPcBuild));
+        assert!(writes(&sent).is_empty());
+        assert_eq!(why_of(&orbiters_core::vrchat_api::Error::RateLimited(std::time::Duration::from_secs(30)).into()), Why::RateLimited { seconds: 30 });
+        assert_eq!(why_of(&orbiters_core::vrchat_api::Error::NotFound.into()), Why::NotAllowed);
+        assert!(Why::RateLimited { seconds: 30 }.says().contains("30"));
+    }
+
+    fn favorites(ctl: &Shared) -> Favorites {
+        ctl.view().public_avatars.favorites.clone()
+    }
+
+    fn said(ctl: &Shared, after: u64) -> FavoriteSaid {
+        assert!(until(|| favorites(ctl).said.as_ref().is_some_and(|s| s.id > after) && favorites(ctl).busy.is_none()));
+        favorites(ctl).said.unwrap()
+    }
+
+    /// Batch 1216 [15]: the account's avatar favourites are read once (groups, limits, avatars: three asks, never one per
+    /// avatar), then shown again from what was read; a Refresh reads again.
+    #[test]
+    fn avatar_favourites_are_read_once_with_their_lists_and_limits() {
+        let fake = Fake::new(&[(PICKED, "avatars2")]);
+        let (ctl, sent) = signed_in(&fake);
+        let user = Some("usr_test");
+        assert_eq!(favorites(&ctl).star(user, PICKED), Star::Unknown);
+        ctl.public_avatars_command(Command::FavoritesRead { force: false });
+        assert!(until(|| favorites(&ctl).read && !favorites(&ctl).reading));
+        let f = favorites(&ctl);
+        assert_eq!(f.star(user, PICKED), Star::On { group: "avatars2".into(), name: "Cozy".into() });
+        assert_eq!(f.star(user, WORE), Star::Off);
+        assert_eq!(f.groups.iter().map(|g| (g.tag.as_str(), g.name.as_str(), g.usable)).collect::<Vec<_>>(), [("avatars1", "Party", true), ("avatars2", "Cozy", true), ("avatars3", "Old VRC+", false)]);
+        assert_eq!(f.per_group, 2);
+        let asked = sent.lock().unwrap().len();
+        ctl.public_avatars_command(Command::FavoritesRead { force: false });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(sent.lock().unwrap().len(), asked, "read a moment ago: nothing asked");
+        ctl.public_avatars_command(Command::FavoritesRead { force: true });
+        assert!(until(|| sent.lock().unwrap().len() > asked && !favorites(&ctl).reading));
+        assert!(writes(&sent).is_empty(), "reading changes nothing");
+    }
+
+    /// Adding goes to the list asked for, a full list or one VRC+ no longer opens is refused before anything is sent and
+    /// another is offered, no list chosen takes the first with room; removing takes it out of the list it is in.
+    #[test]
+    fn an_avatar_is_put_in_a_list_with_room_and_taken_out() {
+        let fake = Fake::new(&[(WORE, "avatars1"), (PRIVATE, "avatars1")]);
+        let (ctl, sent) = signed_in(&fake);
+        let add = |group: Option<&str>| ctl.public_avatars_command(Command::Favorite { avatar: PICKED.into(), name: "Paper Robot".into(), group: group.map(str::to_string), on: true });
+        add(Some("avatars1"));
+        let s = said(&ctl, 0);
+        assert!(s.failed && s.words.contains("Party") && s.words.contains("full"), "{}", s.words);
+        add(Some("avatars3"));
+        let s = said(&ctl, s.id);
+        assert!(s.failed && s.words.contains("VRC+"), "{}", s.words);
+        assert!(writes(&sent).is_empty(), "refused before anything was sent");
+        assert_eq!(favorites(&ctl).first_with_room(), Some("avatars2"));
+        add(None);
+        let s = said(&ctl, s.id);
+        assert!(!s.failed && s.words.contains("Cozy"), "{}", s.words);
+        assert_eq!(favorites(&ctl).star(Some("usr_test"), PICKED), Star::On { group: "avatars2".into(), name: "Cozy".into() });
+        ctl.public_avatars_command(Command::Favorite { avatar: PICKED.into(), name: "Paper Robot".into(), group: None, on: false });
+        let s = said(&ctl, s.id);
+        assert!(!s.failed && s.words.contains("Cozy"), "{}", s.words);
+        assert_eq!(favorites(&ctl).star(Some("usr_test"), PICKED), Star::Off);
+        let w = writes(&sent);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0] == "POST /favorites" && w[1].starts_with("DELETE /favorites/fvrt_new"), "{w:?}");
+    }
+
+    /// Signed out of VRChat: a press says to sign in, and nothing is read or sent.
+    #[test]
+    fn signed_out_a_favourite_press_says_to_sign_in() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        ctl.public_avatars_command(Command::FavoritesRead { force: true });
+        ctl.public_avatars_command(Command::Favorite { avatar: PICKED.into(), name: "Paper Robot".into(), group: None, on: true });
+        let s = favorites(&ctl).said.unwrap();
+        assert!(s.failed && s.words == tr(FAV_SIGN_IN));
+        assert!(!favorites(&ctl).reading);
+    }
+
 }

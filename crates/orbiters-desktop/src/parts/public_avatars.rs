@@ -7,7 +7,118 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub equip: Option<Equip>,
+    /// The account's avatar favourites (batch 1216 [15]).
+    #[serde(default)]
+    pub favorites: Favorites,
 }
+
+/// The VRChat account's avatar favourites as every surface shows them: read once (kept five minutes, read again by the
+/// person's Refresh), never a request per card.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Favorites {
+    /// The VRChat account they are of: another account signed in shows nothing of them.
+    pub user: Option<String>,
+    /// Its avatar favourite groups, in VRChat's order.
+    pub groups: Vec<FavoriteGroup>,
+    pub avatars: Vec<orbiters_core::vrchat_api::AvatarFavorite>,
+    /// What one group holds.
+    pub per_group: usize,
+    /// They were read for `user`; a read is under way.
+    pub read: bool,
+    pub reading: bool,
+    /// The last read failed, and why.
+    pub failed: Option<String>,
+    /// The avatar being put in or taken out now.
+    pub busy: Option<String>,
+    /// What the last press did.
+    pub said: Option<FavoriteSaid>,
+}
+
+/// One avatar favourite group: its tag (`avatars1`…), its name, and whether the account may use it now (a group past what
+/// its limits allow, VRC+ ended, is shown but takes nothing).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FavoriteGroup {
+    pub tag: String,
+    pub name: String,
+    pub usable: bool,
+}
+
+/// What a star press did: for which avatar, in words, whether it failed; its number tells a new one from the last.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FavoriteSaid {
+    pub id: u64,
+    pub avatar: String,
+    pub words: String,
+    pub failed: bool,
+}
+
+/// An avatar's star, as the account signed in has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Star {
+    /// Not known: no VRChat account here, or not read yet.
+    Unknown,
+    Off,
+    /// In the group of this tag and name.
+    On { group: String, name: String },
+    /// Being put in or taken out.
+    Busy,
+}
+
+impl Favorites {
+    /// `avatar`'s star for the account `user` signed in.
+    pub fn star(&self, user: Option<&str>, avatar: &str) -> Star {
+        if user.is_none() || self.user.as_deref() != user {
+            return Star::Unknown;
+        }
+        if self.busy.as_deref() == Some(avatar) {
+            return Star::Busy;
+        }
+        if !self.read {
+            return Star::Unknown;
+        }
+        match self.avatars.iter().find(|f| f.avatar == avatar) {
+            Some(f) => Star::On { group: f.group.clone(), name: self.group_name(&f.group).to_string() },
+            None => Star::Off,
+        }
+    }
+
+    /// The name of the group `tag` (its tag when unknown).
+    pub fn group_name<'a>(&'a self, tag: &'a str) -> &'a str {
+        self.groups.iter().find(|g| g.tag == tag).map_or(tag, |g| g.name.as_str())
+    }
+
+    /// How many avatars the group `tag` holds.
+    pub fn held(&self, tag: &str) -> usize {
+        self.avatars.iter().filter(|f| f.group == tag).count()
+    }
+
+    /// Whether the group `tag` takes one more: usable now, and not full.
+    pub fn has_room(&self, tag: &str) -> bool {
+        self.groups.iter().any(|g| g.tag == tag && g.usable) && self.held(tag) < self.per_group
+    }
+
+    /// The first group, in VRChat's order, with room for one more.
+    pub fn first_with_room(&self) -> Option<&str> {
+        self.groups.iter().map(|g| g.tag.as_str()).find(|t| self.has_room(t))
+    }
+}
+
+/// The groups as the account may use them: those VRChat lists, and up to its limit `usable` the `avatars<n>` it does not
+/// list yet (named "Favorites <n>"); a listed group past the limit is kept, not usable.
+pub fn favorite_groups(listed: &[(String, String)], usable: usize) -> Vec<FavoriteGroup> {
+    let number = |tag: &str| tag.strip_prefix("avatars").and_then(|n| n.parse::<usize>().ok());
+    let mut out: Vec<FavoriteGroup> = listed.iter().map(|(tag, name)| FavoriteGroup { tag: tag.clone(), name: name.clone(), usable: number(tag).is_some_and(|n| n >= 1 && n <= usable) }).collect();
+    for n in 1..=usable.min(32) {
+        let tag = format!("avatars{n}");
+        if !out.iter().any(|g| g.tag == tag) {
+            out.push(FavoriteGroup { name: orbiters_i18n::fill(tr(FAVORITES_N), &[("n", &n)]), tag, usable: true });
+        }
+    }
+    out.sort_by_key(|g| number(&g.tag).unwrap_or(usize::MAX));
+    out
+}
+
+pub const FAVORITES_N: &str = mark("Favorites {n}");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Equip {
@@ -16,13 +127,42 @@ pub struct Equip {
     pub state: EquipState,
     /// Bumped at each press: a late answer to an older one changes nothing.
     pub serial: u64,
+    /// The avatar worn before it, when known: what Undo puts back (batch 1216 [14]).
+    #[serde(default)]
+    pub previous: Option<Worn>,
+    /// This press is an Undo of the avatar of this id: its pane says it went back.
+    #[serde(default)]
+    pub undo_of: Option<String>,
+    /// The VRChat account it is for, named when this computer uses several (`docs/vrchat-accounts.md`).
+    #[serde(default)]
+    pub account: Option<String>,
+}
+
+/// An avatar worn before, by id and name (empty when VRChat did not say it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worn {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EquipState {
     Busy,
+    /// VRChat switched to it in the game that runs.
     Worn,
+    /// VRChat runs nowhere: it is the account's avatar now, and the game starts in it (VRChat's site's "Change Into
+    /// Avatar", batch 1216 [14]).
+    Chosen,
     Failed(Why),
+}
+
+/// How a press of Equip goes now (batch 1216 [14]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// VRChat plays with the account signed in here: switched in the game (VRChat's API, OSC if it does not follow).
+    InGame,
+    /// VRChat is not running: the account's avatar is chosen through VRChat's API, worn at the next start.
+    Closed,
 }
 
 /// Why an avatar could not be put on, each with what to do about it.
@@ -46,6 +186,10 @@ pub enum Why {
     DidNotFollow,
     /// VRChat asks to slow down.
     RateLimited { seconds: u64 },
+    /// VRChat refuses it to this account (no build for this computer's platform, or not allowed to it).
+    NotAllowed,
+    /// The avatar has no PC build: VRChat on this computer cannot wear it.
+    NoPcBuild,
     /// Anything else, in its words.
     Failed(String),
 }
@@ -66,6 +210,10 @@ pub const NOT_PUBLIC: &str = mark("VRChat says this avatar isn't public anymore,
 
 pub const DID_NOT_FOLLOW: &str = mark("VRChat didn't switch to it. Try again, or pick it in VRChat's own menu.");
 
+pub const NOT_ALLOWED: &str = mark("VRChat doesn't let your account wear this avatar.");
+
+pub const NO_PC_BUILD: &str = mark("This avatar has no PC version, so VRChat on this computer can't wear it.");
+
 impl Why {
     pub fn says(&self) -> String {
         match self {
@@ -77,6 +225,8 @@ impl Why {
             Why::Capturing => tr(CAPTURING).into(),
             Why::NotPublic => tr(NOT_PUBLIC).into(),
             Why::DidNotFollow => tr(DID_NOT_FOLLOW).into(),
+            Why::NotAllowed => tr(NOT_ALLOWED).into(),
+            Why::NoPcBuild => tr(NO_PC_BUILD).into(),
             Why::RateLimited { seconds } => orbiters_i18n::fill(tr(mark("VRChat asks to slow down. Try again in {seconds} s.")), &[("seconds", seconds)]),
             Why::Failed(why) => orbiters_i18n::fill(tr(mark("Couldn't equip it: {why}")), &[("why", why)]),
         }

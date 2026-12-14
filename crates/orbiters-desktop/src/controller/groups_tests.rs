@@ -2071,11 +2071,23 @@ fn a_groups_read_failure_names_the_read_its_cause_and_what_refused_it() {
     let slow = read_failure_line("group", Failure::TimedOut, Duration::from_secs(20), || -> &'static str { unreachable!() });
     assert_eq!(slow.to_string(), "the group read gave no answer in time (VRChat, or the client busy) after 20000 ms");
     for state in [Failure::SignedOut, Failure::AccountChanged, Failure::Api(GroupFailure::RateLimited(5)), Failure::Api(GroupFailure::Unavailable)] {
-        assert!(expected_read_failure(state), "{state:?}");
+        assert!(expected_read_failure("group", state), "{state:?}");
     }
     for problem in [Failure::TimedOut, Failure::Api(GroupFailure::BadAnswer), Failure::Api(GroupFailure::Forbidden), Failure::Api(GroupFailure::Invalid)] {
-        assert!(!expected_read_failure(problem), "{problem:?}");
+        assert!(!expected_read_failure("group", problem), "{problem:?}");
     }
+    // Production 12-14 (issues cycle 3): a card's read of a group VRChat no longer has, or will not show, is a state the
+    // card handles ("group card", "explored group", "friend's groups"): a line, not a report. Elsewhere (a group opened) it
+    // still is one; a card's read with no answer still is too.
+    for what in CARD_READS {
+        for state in [Failure::Api(GroupFailure::NotFound), Failure::Api(GroupFailure::Forbidden)] {
+            assert!(expected_read_failure(what, state), "{what}: {state:?}");
+        }
+        for problem in [Failure::TimedOut, Failure::Api(GroupFailure::BadAnswer), Failure::Api(GroupFailure::Invalid)] {
+            assert!(!expected_read_failure(what, problem), "{what}: {problem:?}");
+        }
+    }
+    assert!(!expected_read_failure("group", Failure::Api(GroupFailure::NotFound)));
 
     // On a controller: the session's grant taken back while the window still shows it signed in. The list is refused at
     // once, as signed out, and the check that refused it is the grant.

@@ -366,7 +366,7 @@ fn no_picture_is_torn_however_fast_the_sender() {
                 (whole, last) = (whole + 1, n);
             }
             Ok(None) => {}
-            Err(SpoutError::Platform(_)) => gone += 1,
+            Err(SpoutError::Platform { .. }) => gone += 1,
             Err(e) => panic!("{e}"),
         }
     }
@@ -394,7 +394,7 @@ fn a_sender_that_goes_or_comes_back_is_followed() {
     server.gone(2);
     server.spout(&[], &[]);
     assert!(matches!(receiver.receive(WAIT, |_| ()), Err(SpoutError::NotFound(name)) if name == "VRCSender1"));
-    assert!(matches!(receiver.receive(WAIT, |_| ()), Err(SpoutError::Platform(_))), "not connected");
+    assert!(matches!(receiver.receive(WAIT, |_| ()), Err(SpoutError::Platform { .. })), "not connected");
     // The worker's end (the game's): the same.
     let t = server.add(3, 320, 200, BGRA, 4);
     server.spout(&["VRCSender1"], &[(t, 320, 200, BGRA)]);
@@ -442,7 +442,7 @@ fn nothing_is_read_that_is_not_as_it_was_told() {
     let mut receiver = Receiver::new().unwrap();
     for (at, wrong) in [(0, 1), (8, 5), (12, 65), (16, 63), (24, 64), (28, 3), (32, 100), (36, 1), (40, 64), (44, 7)] {
         let was = server.with(1, |t| t.word(at).swap(wrong, Ordering::Relaxed));
-        assert!(matches!(receiver.connect("VRCSender1"), Err(SpoutError::Platform(_))), "at {at}");
+        assert!(matches!(receiver.connect("VRCSender1"), Err(SpoutError::Platform { .. })), "at {at}");
         server.with(1, |t| t.word(at).store(was, Ordering::Relaxed));
     }
     receiver.connect("VRCSender1").unwrap();

@@ -169,6 +169,19 @@ fn alert_meta(w: &Watch) -> String {
     [w.by.says().to_string(), if w.every { tr("Every time").to_string() } else { tr("Once").to_string() }, told].join(" · ")
 }
 
+/// Whether the tab has something to list (b1216/shell [5], owner: "Only display the automation tab when there are
+/// automations"): an auto-accept rule or a friend alert of the VRChat account signed in, on or paused, the group photo's
+/// auto-invite while it runs, or automations that could not be read. Read from each frame's snapshot: the tab appears with
+/// the first one, wherever it was made (a friend's menu, the assistant, the Notifications list).
+pub fn any(snap: &crate::state::Snapshot) -> bool {
+    let Source::SignedIn { user_id, .. } = &snap.launcher.source else { return false };
+    let now = crate::controller::unix_ms();
+    snap.automations.problem.is_some()
+        || snap.automations.rules.iter().any(|r| r.account == *user_id)
+        || snap.friend_watch.watches.iter().any(|w| w.account == *user_id)
+        || snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(now))
+}
+
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     let page = ui.max_rect();
@@ -420,5 +433,22 @@ mod tests {
         ]);
         e.words.clear();
         assert!(e.commands().is_empty());
+    }
+
+    /// b1216/shell [5]: the tab is there exactly when the page has something of the signed-in account to list: nothing,
+    /// another account's alert and a signed-out list are no tab; an alert of the account, on or off, is.
+    #[test]
+    fn the_tab_shows_only_what_the_page_lists() {
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        *snap.launcher = orbiters_core::launcher::sample();
+        let Source::SignedIn { user_id: me, .. } = snap.launcher.source.clone() else { panic!("the sample is signed in") };
+        assert!(!any(&snap), "nothing yet: no tab");
+        let watch = |account: &str, on: bool| Watch { id: 1, account: account.into(), friend: KIRA.into(), name: "Kira".into(), when: When::JoinMe, every: false, made_at: 0, armed: true, fired: 0, contains: None, on, by: Default::default() };
+        snap.friend_watch.watches = vec![watch(MOSS, true)];
+        assert!(!any(&snap), "another account's alert is not listed here");
+        snap.friend_watch.watches = vec![watch(&me, false)];
+        assert!(any(&snap), "the account's alert, even switched off, is listed: the tab shows");
+        snap.launcher.source = Source::Nothing;
+        assert!(!any(&snap), "signed out the page lists nothing");
     }
 }

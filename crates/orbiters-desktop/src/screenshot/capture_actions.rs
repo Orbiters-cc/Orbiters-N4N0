@@ -12,7 +12,7 @@
 //! again asking first (the splats it would bring back), Cancel changing nothing; going ahead, the run's progress in the
 //! window, on the card and in its menu; the window, left open, following the new result, the edits gone; Stop leaving the
 //! result as it was; a second capture waiting, with its cancel. Then the captures that cannot: `...view-only` (capture
-//! files deleted) and `...no-depth`. Then a session's detail, asking first too. Then Visited worlds: its row's Reconstruct again and Stop, and the floating back
+//! files deleted) and `...no-depth`. Then a session's detail, asking first too. Then History (a world's page): its row's Reconstruct again and Stop, and the floating back
 //! button at rest, scrolled and under a dialog, at the narrowest and the widest window, and that it still goes back.
 
 use super::*;
@@ -542,9 +542,9 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     run.wait(1.0)?;
     edit::discard(&result)?;
 
-    // Visited worlds: a world's page. Its row's Reconstruct again and Stop; the back button floating.
+    // History: a world's page. Its row's Reconstruct again and Stop; the back button floating.
     let t = run.time();
-    run.app.set_page(Page::Worlds, t);
+    run.app.set_page(Page::History, t);
     run.until("the worlds", 30.0, |run| run.app.worlds_mut().loaded())?;
     run.wait(1.5)?;
     let world = worlds_id(settings)?;
@@ -552,14 +552,14 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     run.app.worlds_mut().open_world(&ctx, &world, Rect::from_min_size(pos2(264.0, 152.0), vec2(300.0, 169.0)));
     run.wait(1.6)?;
     run.shoot(out, "world-back-rest")?;
-    let (rest, _) = widgets::control(&run.ctx, "Visited worlds").context("the back button")?;
+    let (rest, _) = widgets::control(&run.ctx, "History").context("the back button")?;
     // The rows at the top of this library's page are the two that cannot: they say so.
     anyhow::ensure!(on(&run, "Reconstruct") == Some(false), "the row without depth frames");
     anyhow::ensure!(on(&run, "Reconstruct again") == Some(false), "the row reduced to its 3D view");
     let middle = pos2(760.0, 500.0);
     wheel(&mut run, middle, 300.0)?;
     anyhow::ensure!(on(&run, "Reconstruct again") == Some(true), "on a row of the world's page");
-    let (scrolled, _) = widgets::control(&run.ctx, "Visited worlds").context("the back button")?;
+    let (scrolled, _) = widgets::control(&run.ctx, "History").context("the back button")?;
     anyhow::ensure!(rest == scrolled, "it stays where it is: {rest:?}, {scrolled:?}");
     run.shoot(out, "world-back-scrolled")?;
 
@@ -599,16 +599,16 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
         run.wait(0.8)?;
         wheel(&mut run, pos2(w * 0.6, h * 0.6), -2000.0)?;
         run.shoot(out, &format!("world-back-rest-{name}"))?;
-        let (at_rest, _) = widgets::control(&run.ctx, "Visited worlds").context("the back button")?;
+        let (at_rest, _) = widgets::control(&run.ctx, "History").context("the back button")?;
         wheel(&mut run, pos2(w * 0.6, h * 0.6), 340.0)?;
         run.shoot(out, &format!("world-back-scrolled-{name}"))?;
-        let (down, _) = widgets::control(&run.ctx, "Visited worlds").context("the back button")?;
+        let (down, _) = widgets::control(&run.ctx, "History").context("the back button")?;
         anyhow::ensure!(at_rest == down, "{name}: it stays where it is: {at_rest:?}, {down:?}");
     }
     // Scrolled down, it still goes back.
     run.size = vec2(1280.0, 820.0);
     run.wait(0.8)?;
-    run.click("Visited worlds", 10.0)?;
+    run.click("History", 10.0)?;
     run.until("the page closed", 10.0, |run| run.app.worlds_mut().open_world_id().is_none())?;
     run.wait(0.6)?;
     run.shoot(out, "world-back-pressed")?;

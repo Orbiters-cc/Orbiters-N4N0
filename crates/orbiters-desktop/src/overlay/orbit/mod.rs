@@ -6018,11 +6018,15 @@ impl Panels {
             }
             Action::PublicAvatarEquip => {
                 let picked = self.action_facts().public_avatars.selected.as_ref().map(|(a, _, _)| (a.id.clone(), a.name.clone()));
-                let can = self.action_facts().public_avatars.equip.as_ref().is_some_and(|v| v.enabled);
-                if let (Some((id, name)), true) = (picked, can) {
-                    self.backend.public_avatars(crate::controller::public_avatars::Command::Equip { id, name });
+                let view = self.action_facts().public_avatars.equip.clone().filter(|v| v.enabled);
+                match (picked, view.map(|v| v.press)) {
+                    // Signed out: the button says it signs in, and does (batch 1216 [14]).
+                    (_, Some(crate::public_avatars::EquipPress::SignIn)) => self.backend.show_page("vrchat-account"),
+                    (Some((id, name)), Some(crate::public_avatars::EquipPress::Equip)) => self.backend.public_avatars(crate::controller::public_avatars::Command::Equip { id, name }),
+                    _ => {}
                 }
             }
+            Action::PublicAvatarUndo => self.backend.public_avatars(crate::controller::public_avatars::Command::Undo),
             // Social (batch 1201 D).
             Action::Social => self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap),
             Action::SocialOpen(key) => {

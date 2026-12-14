@@ -132,6 +132,7 @@ fn commits_on_release(action: Action) -> bool {
         Action::ShareTo(_) | Action::SharePublic(_) | Action::ShareConfirm(_) | Action::ShareCancelConfirm | Action::ShareDismiss(_) | Action::ShareWaitCancel(..)
             | Action::ShareHere(_) | Action::ShareHereYes(_) | Action::ShareHereNo | Action::ShareHereClose(_)
             | Action::ChooserPerson(_) | Action::ChooserPage(_) | Action::ChooserSend(_) | Action::ChooserClose | Action::ChooserRetry
+            | Action::CameraLinkOpen(_)
     )
 }
 
@@ -3290,6 +3291,18 @@ impl Panels {
             // Found: its page opens over the camera, and the scan stops.
             Qr::Off | Qr::Found { .. } => panels::CameraQr::Off,
         };
+        let links = {
+            use crate::controller::camera_tools::Links;
+            match &tools.links {
+                Links::Off => panels::CameraLinks::Off,
+                Links::Downloading { done, total } => panels::CameraLinks::Downloading(if *total > 0 { (*done as f32 / *total as f32).clamp(0.0, 1.0) } else { 0.0 }),
+                Links::Reading => panels::CameraLinks::Reading,
+                Links::Found(found) => panels::CameraLinks::Found(found.clone()),
+                Links::NoLink { lines } => panels::CameraLinks::NoLink(*lines),
+                Links::NoStream => panels::CameraLinks::NoPicture(orbiters_i18n::tr(&orbiters_n4n0_core::qr::no_camera_note(snap.camera_open_said)).to_string()),
+                Links::Error(why) => panels::CameraLinks::Failed(orbiters_i18n::tr(why).to_string()),
+            }
+        };
         // Offered only where it can be done: an avatar to put on, signed in to VRChat as the one playing, nothing being recorded (camera-core's rules).
         let can = snap.can_switch_demo_avatar();
         let demo = match &tools.demo {
@@ -3311,6 +3324,7 @@ impl Panels {
             kit: snap.worn_kit,
             demo,
             qr,
+            links,
             web,
             on_the_right: self.camera_right,
             share,
@@ -5483,6 +5497,23 @@ impl Panels {
             // The camera's own scan: around the camera, no page (Enzo, F17).
             Action::CameraQr => {
                 self.backend.camera_qr(self.facts.camera.qr == panels::CameraQr::Off);
+                self.camera_dirty();
+            }
+            // The camera's Links button (batch 1215): one read on a press; pressed again while it reads or its links show, they go.
+            Action::CameraLinks => {
+                let shown = self.facts.camera.links.busy() || matches!(self.facts.camera.links, panels::CameraLinks::Found(_));
+                self.backend.camera_links(!shown);
+                self.camera_dirty();
+            }
+            Action::CameraLinksClose => {
+                self.backend.camera_links(false);
+                self.camera_dirty();
+            }
+            // A link picked: the service opens it as a QR code's link (`Qr::Found`, which [`Panels::follow`] opens over the camera or in the browser).
+            Action::CameraLinkOpen(i) => {
+                if let Some(link) = panels::links_picker::links(&self.facts).get(i) {
+                    self.backend.camera_link_open(link.url.clone());
+                }
                 self.camera_dirty();
             }
             // Quick MP4 video from VRChat's stream camera.

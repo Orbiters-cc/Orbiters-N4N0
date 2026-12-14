@@ -679,6 +679,8 @@ impl super::Controller {
             s.orbit.camera_panel_seen_ns = None;
             s.camera_tools.qr_generation += 1;
             s.camera_tools.qr = super::camera_tools::Qr::Off;
+            s.camera_tools.links_generation += 1;
+            s.camera_tools.links = super::camera_tools::Links::Off;
         });
         self.invalidate_kit(None);
         log_info!("following VRChat {pid:?} (was {before:?}), its camera heard {heard:?}", pid = pid, before = before, heard = heard); // i18n: not shown (diagnostics)

@@ -1,0 +1,3 @@
+# Batch 2026-12-15: the camera's Links button beside its QR code: one read of the text the camera sees, the links in it listed to open one.
+crates/orbiters-desktop/src/camera_links.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/links_picker.rs

@@ -289,6 +289,55 @@ fn run(wanted: &str, fallback: Option<&str>, events: &QrEvents, stop: &AtomicBoo
     }
 }
 
+/// One picture of VRChat's camera, RGBA, top row first: what the camera's Links button reads (`camera_links`). The sender is
+/// the scanner's ([`start`]: `wanted`, else VRChat's camera's), the worn avatar's camera marks left out as the scanner leaves
+/// them; none within `wait`: why, in the person's words.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn one_picture(wanted: &str, wait: Duration) -> Result<(u32, u32, Vec<u8>), String> {
+    use std::time::Instant;
+    let began = Instant::now();
+    let mut receiver = orbiters_spout::Receiver::new().map_err(|e| tr!("VRChat's camera cannot be read here: {error}", error = e))?;
+    let mut connected = false;
+    while began.elapsed() < wait {
+        if !connected {
+            match sender(wanted, FALLBACK) {
+                Some(name) => connected = receiver.connect(&name).is_ok(),
+                None => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+            }
+        }
+        if !connected {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        let read = receiver.receive(Duration::from_millis(250), |f| {
+            let row = f.width as usize * 4;
+            let mut rgba: Vec<u8> = (0..f.height as usize).flat_map(|y| f.data.get(y * f.stride..y * f.stride + row).unwrap_or(&[]).iter().copied()).collect();
+            rgba.resize(row * f.height as usize, 0);
+            if orbiters_core::contracts::marks::any_shown(&rgba, row, f.width, f.height) {
+                orbiters_core::contracts::marks::mask_shown(&mut rgba, f.width, f.height);
+            }
+            if f.order == orbiters_spout::ChannelOrder::Bgra {
+                for px in rgba.chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                }
+            }
+            (f.width, f.height, rgba)
+        });
+        match read {
+            Ok(Some(picture)) if picture.0 > 0 && picture.1 > 0 => return Ok(picture),
+            Ok(_) => {}
+            Err(_) => {
+                receiver.disconnect();
+                connected = false;
+            }
+        }
+    }
+    Err(tr("No picture from VRChat's camera: choose Stream and turn Spout Stream on in its settings").into())
+}
+
 /// What the scanner saw over [`NOTE_EVERY`], for `vr-test.log`: Enzo's session must say what the reader was given and
 /// what it made of it (his two codes of 2026-11-14 left no trace).
 #[cfg(any(windows, target_os = "macos"))]

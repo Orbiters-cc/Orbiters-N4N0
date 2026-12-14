@@ -91,6 +91,7 @@ pub mod vrchat_accounts;
 pub mod vrchat_api;
 pub mod vrchat_head;
 pub mod vrchat_launch;
+pub mod vr_start;
 pub mod vrchat_links;
 pub mod vrchat_log;
 pub mod vrchat_pipe;

@@ -52,6 +52,9 @@ pub enum TraceKind {
     PoseForgotten,
     /// At a switch the avatar was in a pose N4N0 never saw chosen (taken before it watched): nothing to carry.
     PoseUnknown,
+    /// A watched parameter as VRChat sent it while a carry waited or played, before any filtering (its order against the
+    /// carry's own steps is what a live check reads).
+    Heard,
 }
 
 /// One privacy-safe pose-carry trace record.

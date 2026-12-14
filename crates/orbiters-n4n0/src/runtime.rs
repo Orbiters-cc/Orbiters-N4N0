@@ -1942,6 +1942,12 @@ impl N4n0 {
             let now = Instant::now();
             let (sys_changed, traces, gen) = {
                 let mut rt = self.n4n0.locked();
+                if rt.pose_carry.is_active() || rt.pose_playback.is_active() {
+                    // What VRChat said while a carry waited or played, as it came: the trace shows its order to the steps.
+                    let mut heard = locomotion::TraceEvent::new(locomotion::TraceKind::Heard);
+                    heard.params.push(locomotion::TraceParam::from_osc(name, value));
+                    locomotion::append_trace(&heard);
+                }
                 let before_id = rt.pose_carry.current_system().map(|s| s.id.clone());
                 rt.pose_playback.observe_at(name, value, now);
                 if !rt.pose_playback.is_active() {

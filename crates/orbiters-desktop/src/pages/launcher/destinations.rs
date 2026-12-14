@@ -88,7 +88,8 @@ const RADIUS: f32 = 16.0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reason {
     Home,
-    Invite { from: String, message: String },
+    /// `at`: when it came (Unix seconds; 0 when not known), its age shown beside it (batch 1215).
+    Invite { from: String, message: String, at: i64 },
     /// `starts_at` past: on now.
     Event { title: String, starts_at: i64 },
     /// The last instance of the history; `rejoin`: its own instance, else a new one of its world.
@@ -101,6 +102,8 @@ pub enum Reason {
     Friend { name: String },
     /// A world or an instance named by one of N4N0's answers and chosen on its card in the chat (batch 1129 I).
     N4n0,
+    /// An instance of a group's event chosen in the event's window (Select for launch, batch 1215): the event's title.
+    Live { title: String },
 }
 
 /// Where Play goes with a card.
@@ -141,7 +144,7 @@ impl Suggestion {
     /// Whether its place comes from this computer alone (Home, the history), not from an account's list: such a card is
     /// started whatever account is on show.
     pub fn local(&self) -> bool {
-        matches!(self.reason, Reason::Home | Reason::Frequent { .. } | Reason::Recent { rejoin: false }) || matches!(self.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) && self.go == Go::New
+        matches!(self.reason, Reason::Home | Reason::Frequent { .. } | Reason::Recent { rejoin: false }) || matches!(self.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Live { .. }) && self.go == Go::New
     }
 
     /// Whether Play makes a new instance for it.
@@ -311,7 +314,7 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
     let taken = |out: &[Suggestion], world: &str| !world.is_empty() && out.iter().any(|s| s.world_id == world && matches!(s.go, Go::Instance(_) | Go::Held(_) | Go::Invite { .. } | Go::New));
     // The instance chosen among the previous ones, or a friend's: gone to only while VRChat says it is open for this
     // account; being asked, closed or not known, its card says where it is and Play holds.
-    let chosen = i.selection.filter(|(s, _)| matches!(s.origin(), Origin::Previous | Origin::Friend { .. } | Origin::N4n0));
+    let chosen = i.selection.filter(|(s, _)| matches!(s.origin(), Origin::Previous | Origin::Friend { .. } | Origin::N4n0 | Origin::Event { .. }));
     let shown = match chosen {
         Some((s, asker)) => s.destination().visit().map(|v| (v, s.origin(), s.instance().is_some().then(|| s.proven(asker)))),
         // Chosen before: chosen again, it is asked about again; signed out, a new one of its world.
@@ -330,6 +333,7 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
         let (reason, picture) = match origin {
             Origin::Friend { name, picture, .. } => (Reason::Friend { name: name.clone() }, picture.clone()),
             Origin::N4n0 => (Reason::N4n0, None),
+            Origin::Event { title, picture } => (Reason::Live { title: title.clone() }, picture.clone()),
             _ => (Reason::Previous { at: v.at }, None),
         };
         out.push(Suggestion { key: v.key(), world_id: v.world_id.clone(), name: world_name(&v.name), picture, reason, go, region });
@@ -347,7 +351,7 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
                 world_id: place.world_id.clone(),
                 name,
                 picture: (!place.world_picture.is_empty()).then(|| place.world_picture.clone()),
-                reason: Reason::Invite { from: v.from_name.clone(), message: v.message.clone() },
+                reason: Reason::Invite { from: v.from_name.clone(), message: v.message.clone(), at: v.received_at },
                 region: place.region.clone(),
                 go: Go::Invite { id: v.id.clone(), place },
             });
@@ -640,6 +644,8 @@ pub struct Places {
     /// A world (`true`: a new instance of it) or an instance chosen on a card of N4N0's chat (batch 1129 I), taken as Where's
     /// destination at Home's next frame, by the same path as a previous instance.
     pub(super) from_n4n0: Option<(super::previous::Visit, bool)>,
+    /// An instance of a group's event chosen in its window (batch 1215), taken as Where's destination at Home's next frame.
+    pub(super) from_event: Option<(super::previous::Visit, Origin)>,
     /// What the Map explorer says of the worlds (their pictures), once asked.
     infos: Option<crate::worlds::Infos>,
     /// Pictures of the page: what is handed in instead of being read.
@@ -1274,12 +1280,24 @@ fn reason_line(card: &Suggestion, now: i64) -> (String, &'static str, Color32) {
         Reason::Frequent { .. } => (tr("Often visited").into(), icons::STAR, theme::fg_3()),
         Reason::Friend { name } => (orbiters_i18n::tr!("With {name}", name = name), icons::USERS, theme::accent()),
         Reason::N4n0 => (tr("Named by N4N0").into(), icons::SPARKLE, theme::accent()),
+        Reason::Live { .. } => (tr("Event · on now").into(), icons::CALENDAR_DOTS, theme::WARN),
         Reason::Previous { at } => (
             orbiters_i18n::tr!("Previous instance · {when}", when = orbiters_ui::format::relative_time(*at, now.max(0) as u64)),
             icons::CLOCK_COUNTER_CLOCKWISE,
             theme::fg_3(),
         ),
     }
+}
+
+/// An invite card's age in the app's words ("5 min ago") and in how many seconds those words change; none for another card
+/// or an invite whose time is not known.
+fn invite_age(card: &Suggestion, now: i64) -> Option<(String, Option<u64>)> {
+    let Reason::Invite { at, .. } = card.reason else { return None };
+    if at <= 0 || now <= 0 {
+        return None;
+    }
+    let (at, now) = (at as u64, now as u64);
+    Some((orbiters_ui::format::relative_time(at, now), orbiters_ui::format::relative_time_changes_in(at, now)))
 }
 
 /// A card: its picture (the kind of instance on it), its name and its reason; ringed when chosen. A press chooses it.
@@ -1333,6 +1351,21 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
     // The instance on the picture: the kind of a new one, to change; the kind and region of one that is there.
     let now = state.now();
     let kind = kind_of(state, card, can_create);
+    // An invite's age on its picture, bottom right ("5 min ago"; batch 1215): the line below keeps the inviter's name whole.
+    // Told again as the words change.
+    let mut age_left = pic.right() - 8.0;
+    if let Some((words, next)) = invite_age(card, now) {
+        if let Some(next) = next {
+            ctx.request_repaint_after(std::time::Duration::from_secs(next));
+        }
+        let txt = Txt::new(words, 11.5).weight(weight::SEMIBOLD).color(theme::fg());
+        let w = (widgets::text_size(ui, &txt).x + 30.0).min(pic.width() * 0.5 - 12.0);
+        let chip = Rect::from_min_size(pos2(pic.right() - 8.0 - w, pic.bottom() - 30.0), vec2(w, 22.0));
+        p.rect_filled(chip, theme::radius(11.0), theme::black(0.6));
+        widgets::icon(&p, pos2(chip.left() + 12.0, chip.center().y), icons::CLOCK, 12.0, theme::fg());
+        widgets::text_truncated(&p, pos2(chip.left() + 22.0, chip.center().y), Align2::LEFT_CENTER, &txt, chip.width() - 28.0);
+        age_left = chip.left() - 6.0;
+    }
     match &card.go {
         Go::New => kind_pill(ui, state, pic, card, kind, can_create),
         Go::Instance(place) | Go::Held(place) | Go::Invite { place, .. } => {
@@ -1342,7 +1375,7 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
             }
             let txt = Txt::new(chips, 11.5).weight(weight::SEMIBOLD).color(theme::fg());
             let w = widgets::text_size(ui, &txt).x + 30.0;
-            let chip = Rect::from_min_size(pic.left_bottom() + vec2(8.0, -30.0), vec2(w.min(pic.width() - 16.0), 22.0));
+            let chip = Rect::from_min_size(pic.left_bottom() + vec2(8.0, -30.0), vec2(w.min(age_left - pic.left() - 8.0), 22.0));
             p.rect_filled(chip, theme::radius(11.0), theme::black(0.6));
             widgets::icon(&p, pos2(chip.left() + 12.0, chip.center().y), access_icon(place.access), 12.0, theme::fg());
             widgets::text_truncated(&p, pos2(chip.left() + 22.0, chip.center().y), Align2::LEFT_CENTER, &txt, chip.width() - 28.0);
@@ -1388,9 +1421,9 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
     // A right press copies the instance's invite link (the world's, for a new one), its name or its ID (batch 1205).
     crate::pages::copy_menu::context(ui, &resp, ("where-card", card.key.as_str()), &copy_target(card));
     let tip = match &card.reason {
-        Reason::Invite { message, from } if !message.trim().is_empty() => format!("{from}: “{}”", message.trim()),
+        Reason::Invite { message, from, .. } if !message.trim().is_empty() => format!("{from}: “{}”", message.trim()),
         Reason::Frequent { visits } => orbiters_i18n::tr_n("Visited once in the last 60 days", "Visited {count} times in the last 60 days", *visits as u64),
-        Reason::Event { title, .. } => title.clone(),
+        Reason::Event { title, .. } | Reason::Live { title } => title.clone(),
         Reason::Home => tr("VRChat starts as it always does, in your home world.").into(),
         _ => card.name.clone(),
     };
@@ -1467,7 +1500,7 @@ fn picture(state: &mut State, card: &Suggestion) -> Shown {
 /// What a card's own source gives, asked as it always was; nothing for a previous instance or a friend's.
 fn sourced(state: &mut State, card: &Suggestion) -> Option<egui::TextureHandle> {
     match (&card.reason, &card.picture) {
-        (Reason::Home | Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0, _) => None,
+        (Reason::Home | Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Live { .. }, _) => None,
         (Reason::Invite { .. }, Some(url)) if url.starts_with("https://") => {
             let url = url.clone();
             state.picture(&url)
@@ -1501,7 +1534,7 @@ fn held_url(state: &State, card: &Suggestion) -> Option<String> {
 /// The card's picture when it is here already: read before, or kept on this computer. Nothing is asked.
 fn here(state: &mut State, card: &Suggestion) -> Option<egui::TextureHandle> {
     use crate::worlds::{Look, Picture};
-    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) {
+    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Live { .. }) {
         return None;
     }
     if let (Some(url), Some(scope), false) = (held_url(state, card), state.scope.clone(), state.places.desk.is_quiet()) {
@@ -1550,12 +1583,12 @@ fn chosen_picture(state: &mut State, card: &Suggestion) -> Shown {
     }
     let (Some(ctx), Some(scope)) = (state.ctx.clone(), state.scope.clone()) else { return Shown::None };
     // A place of this computer's history, or an event, has its own on its way: not asked for twice.
-    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Invite { .. }) && page_loading(state, card) {
+    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Live { .. } | Reason::Invite { .. }) && page_loading(state, card) {
         return Shown::Loading;
     }
     let Some(url) = held_url(state, card) else {
         // No address: the world's page on the Map explorer, then its picture (a previous instance's; the others asked).
-        if matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) {
+        if matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Live { .. }) {
             if let Some(t) = here(state, card).or_else(|| world_picture(state, &card.world_id)) {
                 return Shown::Ready(t);
             }
@@ -1665,7 +1698,7 @@ fn choose(state: &mut State, cx: &Cx, card: &Suggestion) {
     match (&card.go, &card.reason) {
         (Go::Home, _) => state.places.desk.go_home(),
         // Signed out, or an instance only an invite lets in: a new one of its world, as from its sheet.
-        (_, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) => super::previous::choose_offered(state, cx, card.go == Go::New),
+        (_, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Live { .. }) => super::previous::choose_offered(state, cx, card.go == Go::New),
         (Go::Instance(place), Reason::Recent { .. }) => choose_last(state, card, place),
         _ => state.places.desk.choose(Destination::Card { key: card.key.clone(), name: card.name.clone(), instance: matches!(card.go, Go::Instance(_) | Go::Invite { .. }) }, Origin::Card),
     }
@@ -1905,6 +1938,37 @@ mod tests {
         let mut odd = invite("not_odd", 4, NOW);
         odd.place.as_mut().unwrap().instance_id = "1 --evil".into();
         assert_eq!(keys(&suggestions(&inputs(&[request, odd], &[], None, None, Some(ME)))), ["home"]);
+    }
+
+    /// Batch 1215 (owner's picture 03): an invite's card says how long ago it came, in the app's relative words, and when
+    /// those words change next; no age when its time is not known.
+    #[test]
+    fn an_invite_card_says_its_age() {
+        let invites = [invite("not_1", 1, NOW - 5 * 60 - 10)];
+        let cards = suggestions(&inputs(&invites, &[], None, None, Some(ME)));
+        assert_eq!(cards[1].reason, Reason::Invite { from: "Sample Friend".into(), message: String::new(), at: NOW - 310 });
+        assert_eq!(reason_line(&cards[1], NOW).0, "Invite from Sample Friend");
+        assert_eq!(invite_age(&cards[1], NOW), Some(("5 min ago".to_string(), Some(50))), "6 min ago in 50 s");
+        assert_eq!(invite_age(&cards[1], NOW + 3 * 3600).map(|a| a.0), Some("3 h ago".to_string()), "it keeps counting while shown");
+        let unknown = [invite("not_2", 1, 0)];
+        let cards = suggestions(&inputs(&unknown, &[], None, None, Some(ME)));
+        assert_eq!(invite_age(&cards[1], NOW), None);
+        assert_eq!(invite_age(&cards[0], NOW), None, "Home has none");
+    }
+
+    /// Batch 1215: an instance of a group's event chosen in its window is Where's chosen card, said to be the event's.
+    #[test]
+    fn an_event_instance_chosen_in_its_window_is_where_s_card() {
+        use super::super::previous::Visit;
+        let visit = Visit { world_id: world(9), instance: "4242~group(grp_00000000-0000-4000-8000-000000000001)~groupAccessType(public)~region(eu)".into(), name: "Event Hall".into(), at: 0 };
+        let mut d = Desk::default();
+        d.set_asker(Asker { account: Some(ME.into()), profile: Some(0) });
+        d.stand_in(Destination::Instance { key: visit.key(), visit: visit.clone() }, Origin::Event { title: "12 Days of Fun".into(), picture: None }, Verified::Unverified);
+        let cards = suggestions(&Inputs { selection: Some((d.selection(), d.asker())), offer: d.offer(), ..inputs(&[], &[], None, None, Some(ME)) });
+        assert_eq!(keys(&cards)[..2], ["home".to_string(), visit.key()]);
+        assert_eq!(cards[1].reason, Reason::Live { title: "12 Days of Fun".into() });
+        assert_eq!(reason_line(&cards[1], NOW).0, "Event · on now");
+        assert!(matches!(&cards[1].go, Go::Held(p) if p.instance_id == visit.instance), "held until VRChat says it is open: {:?}", cards[1].go);
     }
 
     #[test]

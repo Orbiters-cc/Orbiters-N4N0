@@ -658,6 +658,8 @@ pub struct Window {
     listed: Option<Listed>,
     /// Not one of Orbiters' events (VRChat's, VRC Search's): nothing is asked of Orbiters, its sources' words show.
     external: bool,
+    /// Invite me pressed on one of its group's live instances (batch 1215).
+    presses: super::event_instances::Presses,
 }
 
 /// Space between the window and the page's edges.
@@ -706,6 +708,7 @@ impl Window {
             account: Default::default(),
             listed,
             external,
+            presses: Default::default(),
         };
         w.load(ctx);
         w
@@ -1037,6 +1040,19 @@ impl Window {
                         let top = ui.cursor().top();
                         ui.add_space(20.0 + dy);
                         self.body(ui, cx, pictures, covers, width - PAD * 2.0, now, &mut acts);
+                        // While it runs, the instances its VRChat group has open (batch 1215).
+                        if let Some(group) = self.live_group(now) {
+                            ui.add_space(28.0);
+                            let member = self.listed.as_ref().is_some_and(|l| l.has(Kind::MyGroups));
+                            match super::event_instances::section(ui, wid.with("live"), cx, pictures, &mut self.presses, &group, member, width - PAD * 2.0) {
+                                Some(super::event_instances::Act::Select { world_id, instance, name, picture }) => {
+                                    cx.go = Some(super::Go::Place { world_id, instance, name, event: self.card.title.clone(), picture });
+                                    close = true;
+                                }
+                                Some(super::event_instances::Act::Retry) => super::event_instances::forget(&group),
+                                None => {}
+                            }
+                        }
                         ui.add_space(26.0);
                         measured = ui.cursor().top() - top - dy;
                     });
@@ -1061,6 +1077,17 @@ impl Window {
             ctx.request_repaint_after(std::time::Duration::from_secs(15));
         }
         f.closed
+    }
+
+    /// The event's VRChat group while the event runs (its live instances are listed then).
+    fn live_group(&self, now: i64) -> Option<String> {
+        let group = self.listed.as_ref().and_then(|l| l.group_id.clone()).or_else(|| self.card.community.as_ref().and_then(|h| h.id.clone()))?;
+        (orbiters_core::groups::is_group_id(&group) && self.phase_now(now) == Phase::Live).then_some(group)
+    }
+
+    /// Screenshots: Invite me pressed on `instance` of its group's live instances, its answer `said` (none: on its way).
+    pub fn stage_live_press(&mut self, instance: &str, said: Option<Result<String, String>>) {
+        self.presses.stage(instance, said);
     }
 
     fn phase_now(&self, now: i64) -> Phase {
@@ -1703,7 +1730,14 @@ pub struct State {
     pub creator: Option<super::event_create::Creator>,
     /// Screenshots: Create event is pressed at the next frame.
     pub stage_create: bool,
+    /// "Join now": only the events under way whose group has an instance the person can enter at once (batch 1215).
+    pub join_now: bool,
 }
+
+/// Screenshots (batch 1215): the made-up groups of the events under way.
+pub const LIVE_GROUP: &str = "grp_00000000-0000-4000-8000-0000000a1215";
+const LIVE_GROUP_2: &str = "grp_00000000-0000-4000-8000-0000000b1215";
+const LIVE_GROUP_3: &str = "grp_00000000-0000-4000-8000-0000000c1215";
 
 /// The sources the person switched off (kept in settings).
 pub fn sources_off(settings: &orbiters_core::settings::Settings) -> Vec<Kind> {
@@ -1814,6 +1848,62 @@ impl State {
             w.stand_ins = self.covers.fixture.clone();
         }
         self.window = Some(w);
+    }
+
+    /// Screenshots (batch 1215): a made-up group event under way on VRChat's calendar with three instances open (a group's
+    /// public one, a Group+ one with a friend inside, a members-only one), beside other events under way for "Join now" (one
+    /// whose group has only a members-only instance, one with none open) and one to come. Nothing is asked of VRChat.
+    pub fn stage_live(&mut self, join_now: bool) {
+        use orbiters_core::group_events::{CalendarEvent, Feed};
+        use orbiters_core::vrchat_api::GroupInstance;
+        let iso = |t: i64| OffsetDateTime::from_unix_timestamp(t).ok().and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok());
+        let at = now();
+        let event = |id: &str, title: &str, group: &str, owner: &str, start: i64, hours: i64| CalendarEvent {
+            id: id.into(),
+            title: title.into(),
+            description: "Made-up event for the screenshots.".into(), // i18n: not shown (screenshots' made-up data)
+            starts_at: iso(start),
+            ends_at: iso(start + hours * 3600),
+            access: "public".into(),
+            category: "hangout".into(),
+            languages: vec!["eng".into()],
+            platforms: vec!["standalonewindows".into(), "android".into()],
+            owner_id: group.into(),
+            owner_name: owner.into(),
+            ..Default::default()
+        };
+        let mine = vec![event("cal_live1", "Twelve Nights of Winter", LIVE_GROUP, "Snowfall Social", at - 3600, 5)]; // i18n: not shown (screenshots' made-up data)
+        let featured = vec![
+            event("cal_live2", "Members' Movie Night", LIVE_GROUP_2, "Reel Room", at - 1800, 3), // i18n: not shown (screenshots' made-up data)
+            event("cal_live3", "Open Mic Warm-up", LIVE_GROUP_3, "Velvet Stage", at - 900, 2), // i18n: not shown (screenshots' made-up data)
+            event("cal_soon1", "Sunrise Yoga", LIVE_GROUP_3, "Velvet Stage", at + 6 * 3600, 1), // i18n: not shown (screenshots' made-up data)
+        ];
+        let said: Vec<(Kind, Said)> = [Kind::MyGroups, Kind::Following, Kind::Featured, Kind::VrcSearch].into_iter().map(|k| (k, Said::Ready)).collect();
+        self.sources.stage(vec![(Feed::MyGroups, mine), (Feed::Featured, featured)], Vec::new(), &said);
+        let w = |n: u32| format!("wrld_00000000-0000-4000-8000-{n:012}");
+        let inst = |world: String, name: &str, id: String, people: u32| GroupInstance { location: format!("{world}:{id}"), world_id: world, world_name: name.into(), world_picture: String::new(), instance_id: id, member_count: people };
+        super::event_instances::stage(vec![
+            (
+                LIVE_GROUP.to_string(),
+                Ok(vec![
+                    inst(w(1215), "Cabin in the Pines", format!("31415~group({LIVE_GROUP})~groupAccessType(plus)~region(eu)"), 14), // i18n: not shown (screenshots' made-up data)
+                    inst(w(1216), "Frosted Plaza", format!("27182~group({LIVE_GROUP})~groupAccessType(public)~region(us)"), 6), // i18n: not shown (screenshots' made-up data)
+                    inst(w(1217), "Lantern Hall", format!("16180~group({LIVE_GROUP})~groupAccessType(members)~region(jp)"), 2), // i18n: not shown (screenshots' made-up data)
+                ]),
+            ),
+            (LIVE_GROUP_2.to_string(), Ok(vec![inst(w(1218), "Little Cinema", format!("11235~group({LIVE_GROUP_2})~groupAccessType(members)~region(eu)"), 9)])), // i18n: not shown (screenshots' made-up data)
+            (LIVE_GROUP_3.to_string(), Ok(Vec::new())),
+        ]);
+        self.join_now = join_now;
+        self.listed_at = None;
+        self.rebuild(Server::Production);
+    }
+
+    /// Screenshots: Invite me pressed in the open window on the instance `instance`, its answer `said`.
+    pub fn stage_live_press(&mut self, instance: &str, said: Option<Result<String, String>>) {
+        if let Some(w) = self.window.as_mut() {
+            w.stage_live_press(instance, said);
+        }
     }
 
     /// Where an event shows in the list (screenshots).
@@ -1984,6 +2074,37 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let shown = shown(&state.listed, &state.query, &off);
     let counts = sources::counts(&state.listed);
     let now = now();
+    // "Join now": VRChat is asked about each live event's group, slowly, and the list keeps those with an instance open to
+    // the person (batch 1215).
+    let signed_in = cx.snap.vrchat_login.user.is_some();
+    let join = state.join_now.then(|| {
+        let live = |l: &Listed| card_phase(&l.card, now) == Phase::Live;
+        if state.fixture.is_none() && signed_in {
+            for l in &shown {
+                if let Some(group) = super::event_instances::group_of(l).filter(|_| live(l)) {
+                    super::event_instances::ask(&ctx, cx, group, super::event_instances::FRESH_FILTER, false);
+                }
+            }
+        }
+        super::event_instances::filter(&shown, live, &cx.snap.launcher.friends, |g| signed_in.then(|| super::event_instances::read(g).map(|r| r.result)).flatten())
+    });
+    let shown = join.as_ref().map_or(shown, |f| f.shown.clone());
+    let join_label = match &join {
+        None => tr("Can join now").to_string(),
+        // Nothing is known without VRChat: no count.
+        Some(_) if !signed_in => tr("Can join now").to_string(),
+        Some(f) if signed_in && f.known < f.total => tr!("{name} · …", name = tr("Can join now")),
+        Some(f) => tr!("{name} · {count}", name = tr("Can join now"), count = f.shown.len()),
+    };
+    let join_note = join.as_ref().map(|f| {
+        if !signed_in {
+            tr("Sign in to VRChat on Home to see which events you can join.").to_string()
+        } else if f.known < f.total {
+            tr!("Asking VRChat about each live event's group: {done} of {total} so far…", done = f.known, total = f.total)
+        } else {
+            tr("Events under way whose group has an instance you can join right now: a public one, one of your groups', or a Group+ one with a friend of yours inside.").to_string()
+        }
+    });
     let title = tr("Events");
     state.create_access.see(&ctx, server);
     let creates = state.create_access.offers(None);
@@ -2038,7 +2159,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 ui.add_space(top - page.top());
                 let width = ui.available_width();
                 // Where the events come from, each switched on or off, with what it gave or why it gave nothing.
-                row_act = sources::filter_row(ui, &state.sources, &counts, &off, width);
+                row_act = sources::filter_row(ui, &state.sources, &counts, &off, (state.join_now, &join_label), width);
+                if let Some(note) = &join_note {
+                    ui.add_space(8.0);
+                    let g = ui.painter().layout_job(Txt::new(note, 12.5).color(theme::fg_3()).job(width));
+                    let (r, _) = ui.allocate_exact_size(vec2(width, g.size().y), Sense::hover());
+                    ui.painter().galley(r.min, g, theme::fg_3());
+                }
                 ui.add_space(20.0);
                 if shown.is_empty() {
                     if state.list.running() || state.sources.busy() {
@@ -2062,7 +2189,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                             retry = true;
                         }
                     } else {
-                        let why = if !state.query.trim().is_empty() {
+                        let why = if let Some(f) = &join {
+                            if signed_in {
+                                Empty::JoinNow { checking: f.known < f.total }
+                            } else {
+                                Empty::JoinNowSignedOut
+                            }
+                        } else if !state.query.trim().is_empty() {
                             Empty::Search
                         } else if Kind::ALL.iter().all(|k| off.contains(k)) {
                             Empty::AllOff
@@ -2182,6 +2315,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             let r = crate::controller::open_url(&url);
             cx.run(&ctx, r);
         }
+        Some(sources::RowAct::JoinNow) => state.join_now = !state.join_now,
         _ => {}
     }
     if retry && state.fixture.is_none() {
@@ -2476,6 +2610,10 @@ enum Empty {
     Search,
     AllOff,
     Nothing,
+    /// "Join now" keeps none (`checking`: VRChat is still being asked).
+    JoinNow { checking: bool },
+    /// "Join now" while signed out of VRChat: nothing can be known.
+    JoinNowSignedOut,
 }
 
 fn empty_state(ui: &mut Ui, cx: &Cx, why: Empty, height: f32) {
@@ -2490,6 +2628,9 @@ fn empty_state(ui: &mut Ui, cx: &Cx, why: Empty, height: f32) {
     let (title, text) = match why {
         Empty::Search => (tr("No event matches"), tr("Try another name, community or world.")),
         Empty::AllOff => (tr("Every source is switched off"), tr("Switch a source back on above to see its events.")),
+        Empty::JoinNow { checking: true } => (tr("Checking the events under way…"), tr("VRChat is asked about each live event's group, a few seconds apart.")),
+        Empty::JoinNowSignedOut => (tr("Sign in to VRChat to see what you can join"), tr("VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.")),
+        Empty::JoinNow { checking: false } => (tr("No event to join right now"), tr("None of the events under way has an instance you can join at once. Switch Can join now off to see them all.")),
         Empty::Nothing => (
             tr("Nothing on right now"),
             tr("Events from Orbiters, VRChat's calendar and VRC Search show up here, soonest first, with the ones under way. Each source above says what it found."),

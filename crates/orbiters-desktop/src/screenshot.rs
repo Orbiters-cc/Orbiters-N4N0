@@ -73,7 +73,9 @@ mod b1214_db;
 mod b1214_fpv;
 mod b1214_events;
 mod b1215_groups;
+mod b1215_events;
 mod b1214_clean;
+mod b1215_auto;
 mod b1214_studio;
 mod b1214_updates;
 mod b1215_misc;
@@ -3381,6 +3383,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1214_studio::append(&mut scenarios);
     // Batch 1214, review UP-13: Settings' Updates row after an incomplete look, and after a complete one.
     b1214_updates::append(&mut scenarios);
+    // Batch 1215: the Automation tab, Auto-Accept requests, the tab's friend alerts, the boop choice.
+    b1215_auto::append(&mut scenarios);
     // Mac 2026-12-13: real videos listed, played, trimmed, cropped and saved on a Mac (and the Manual 3D pic card on its desktop).
     mac_video::append(&mut scenarios);
     // Batch 1215: the VR motion recorder's switch in Settings › In the headset, off and on.
@@ -3389,6 +3393,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1215_groups::append(&mut scenarios);
     // Batch 1215, issues cycle 2: Settings' Updates row when Windows blocked the update's setup, and as usual.
     b1215_issues::append(&mut scenarios);
+    // Batch 1215: an event's live instances, Join now, Create event's rounded preview corner.
+    b1215_events::append(&mut scenarios);
     // Batch 1215: Settings' database backup, Photos & captures' card size, the left pane in development mode.
     b1215_misc::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
@@ -3575,6 +3581,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     orbiters_ui::install(&ctx);
     let ctl = Controller::new(sc.snapshot.settings.clone());
     vrchat_kept::member(&ctl, sc);
+    b1215_auto::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
     if sc.name.starts_with("launcher-b1201c3") {
@@ -3713,6 +3720,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1215_groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1214_events::stage(&mut app, sc.name, f);
+        b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.
@@ -3816,6 +3824,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         ui_window::stage_app(&ctx, sc.name, f);
         b1214_clean::stage_app(&ctx, sc.name, f);
+        b1215_auto::stage(&mut app, &ctx, sc.name, f);
         // A card growing into its window (a twelfth of a second in, or settled), the window landing back on its card,
         // the requests window growing out of its button.
         if sc.page == Page::Sessions {
@@ -5109,7 +5118,7 @@ fn with_friend_alerts(snap: &Snapshot) -> Snapshot {
         friend("usr_0a1b2c3d-0000-4000-8000-0000000000a3", "Juniper Vale", Status::Active, Presence::Website, Whereabouts::Website),
     ]
     .into();
-    let watch = |id: u64, account: &str, friend: &str, name: &str, when, every| Watch { id, account: account.into(), friend: friend.into(), name: name.into(), when, every, made_at: 0, armed: true, fired: 0, contains: None, on: true };
+    let watch = |id: u64, account: &str, friend: &str, name: &str, when, every| Watch { by: Default::default(), id, account: account.into(), friend: friend.into(), name: name.into(), when, every, made_at: 0, armed: true, fired: 0, contains: None, on: true };
     s.friend_watch.watches = vec![
         watch(1, me, "usr_0a1b2c3d-0000-4000-8000-0000000000a1", "Pebble", When::JoinMe, false),
         watch(2, me, "usr_0a1b2c3d-0000-4000-8000-0000000000a2", "Moss", When::Online, true),

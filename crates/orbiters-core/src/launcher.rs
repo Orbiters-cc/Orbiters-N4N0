@@ -467,6 +467,8 @@ pub enum Action {
     ListPictures(PictureKind),
     /// Read the account's own profile (bio, icon, banner) for Home's card.
     ReadMine,
+    /// Read the account's own boop emojis (uploaded, inventory) for the boop choice (batch 1215): at most once an hour.
+    AccountEmojis,
     /// Send the VRChat that runs or starts here to `destination`; none is ever started for it.
     JoinRunning { mode: LaunchMode, destination: Place },
     /// Accept an invite and play it in that mode (or send the running game there).

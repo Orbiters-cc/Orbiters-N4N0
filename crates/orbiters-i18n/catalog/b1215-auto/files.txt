@@ -1,0 +1,8 @@
+# Batch 1215, stream "auto": the Automation tab, Auto-Accept requests, the boop choice, the assistant's automations; and the texts it adds in files of other areas.
+crates/orbiters-n4n0-core/src/automations.rs
+crates/orbiters-core/src/automation_store.rs
+crates/orbiters-desktop/src/controller/automations.rs
+crates/orbiters-desktop/src/controller/launcher_emojis.rs
+crates/orbiters-desktop/src/pages/automation.rs
+crates/orbiters-desktop/src/pages/auto_accept.rs
+crates/orbiters-desktop/src/pages/boop_picker.rs

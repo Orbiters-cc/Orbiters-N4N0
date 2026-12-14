@@ -71,9 +71,10 @@ pub const OPEN: i64 = i64::MAX;
 /// 4: the full-text table `search` is gone (batch 1214 review: nothing ever wrote or read it; the history's searches read
 /// and merge the rows, 5-160 ms on a whole store of three tools' years);
 /// 5 (b1215/optim-db): indexes for the worn avatars by recorder and time, the avatars newest first and the open
-/// memberships (schema.sql's end).
-/// 6 (b1215/misc): `seen_worlds`, the worlds whose details the person looked at in Worlds in 3D.
-pub(crate) const VERSION: i64 = 6;
+/// memberships (schema.sql's end);
+/// 6 (b1215/misc): `seen_worlds`, the worlds whose details the person looked at in Worlds in 3D;
+/// 7 (b1215/auto): the account's automations and what they did ([`crate::automation_store`]).
+pub(crate) const VERSION: i64 = 7;
 
 /// The tables Home's import writes, as version 2 had them (one row, a `source_mask` of the recorders that had it).
 const IMPORT_TABLES: [&str; 6] = ["stays", "met", "watched", "worn", "favorites", "places"]; // i18n: not shown (SQL and the store's own keys)

@@ -22,5 +22,7 @@
   "Point the camera at a link on a sign or a poster, then press again.": "Aponte a câmera para um link em uma placa ou cartaz e pressione de novo.",
   "No link in view": "Nenhum link à vista",
   "The text the camera sees holds no web address.": "O texto que a câmera vê não tem nenhum endereço web.",
-  "The text could not be read": "Não foi possível ler o texto"
+  "The text could not be read": "Não foi possível ler o texto",
+  "the camera's tile that reads links\u0004Links": "Links",
+  "the camera's Links tile\u0004Reading…": "Lendo…"
 }

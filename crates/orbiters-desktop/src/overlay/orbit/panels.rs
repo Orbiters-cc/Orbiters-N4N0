@@ -1462,12 +1462,6 @@ impl CameraLinks {
     }
 }
 
-/// The Links chip on the QR code's tile on a screen (batch 1215): round, in its top right corner, as the 3D tiles' length chip is on theirs.
-pub fn link_chip(tile: Rect) -> Rect {
-    let d = (tile.height() * 0.46).min(tile.width() * 0.34);
-    Rect::from_center_size(pos2(tile.right() - 5.0 - d / 2.0, tile.top() + 5.0 + d / 2.0), vec2(d, d))
-}
-
 /// A page opened from a code, as its bar and its view show it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebPage {
@@ -1536,8 +1530,6 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
             matches!(camera.links, CameraLinks::Found(_)) && camera.web.is_none() && !camera.framing_open && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some())
                 && !(facts.desktop && camera.share.is_some())
         }
-        // A headset's alone: on a screen it is the QR code tile's chip.
-        Zone::CameraLinks => !facts.desktop,
         Zone::CameraGuide => camera.framing.is_active(),
         _ => true,
     }
@@ -1981,8 +1973,9 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraFramingPicker => framing_picker::picker_items(w, h, facts),
         Zone::CameraGuide => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraGuide }],
         // It looks for a code around the camera itself, and stops: no page of its own (Enzo, F17).
-        // Batch 1215: the Links chip on it, pressed apart from it (on top: [`hit`] finds the last first).
-        Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }, Item { action: Action::CameraLinks, rect: link_chip(whole), look: Look::CameraLinks }],
+        Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }],
+        // On a screen a tile of its own under the QR code's (batch 1215); a headset's is `camera_cluster::items`.
+        Zone::CameraLinks => vec![Item { action: Action::CameraLinks, rect: whole, look: Look::CameraLinks }],
         Zone::CameraLinkList => links_picker::picker_items(w, h, facts),
         Zone::CameraTranslate => vec![Item { action: Action::Set(Pick::Translate(TranslatePick::Camera(!facts.translate.camera))), rect: whole, look: Look::CameraTranslate }],
         // One small button, not a bar. (The demo avatar's button that was here is a tile beside the 3D pictures since batch 1209.)
@@ -1993,7 +1986,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraScan => vec![Item { action: Action::Idle, rect: whole, look: Look::Scan }],
         Zone::CameraTimer => vec![Item { action: Action::PictureTimer, rect: whole, look: Look::CameraTimer }],
         // A headset's alone (batch 1206, `camera_cluster::items`).
-        Zone::CameraLength | Zone::CameraLinks | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => Vec::new(),
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => Vec::new(),
         Zone::CameraCount => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraCount }],
         // All of it is what a laser drags (`vr.rs`): the press is not a button's.
         Zone::CameraLineUp => vec![Item { action: Action::Idle, rect: whole, look: Look::LineUp }],
@@ -6029,7 +6022,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::FramingChoice(guide) => framing_picker::draw_choice(p, rect, guide, facts.camera.framing == guide, hovered, pressed),
         Look::FramingCropToggle => framing_picker::draw_crop_toggle(p, rect, facts.camera.crop_to_guide, facts.camera.framing.is_active(), hovered, pressed),
         Look::CameraOrb(_) | Look::CameraArc(_) | Look::CameraChip(_) => camera_cluster::draw(p, item, facts, hovered, pressed),
-        Look::CameraLinks => draw_link_chip(p, rect, &facts.camera.links, hovered, pressed),
+        Look::CameraLinks => draw_links_tile(p, rect, &facts.camera.links, hovered, pressed),
         Look::LinksCard => links_picker::draw_card(p, rect),
         Look::LinkRow(i) => links_picker::draw_row(p, rect, links_picker::links(facts).get(i), hovered, pressed),
         Look::CameraQr => {
@@ -7124,17 +7117,20 @@ pub fn length_chip(tile: Rect) -> Rect {
     Rect::from_min_max(pos2(tile.left() + tile.width() * 0.52, tile.top()), pos2(tile.right(), tile.top() + tile.height() * 0.62))
 }
 
-/// The Links chip on the QR code's tile (batch 1215): a round button of the tile's own colours with a link, lit while it reads or its links
-/// show, turning while it reads.
-fn draw_link_chip(p: &Painter, rect: Rect, links: &CameraLinks, hovered: bool, pressed: bool) {
-    let tint = camera_cluster::QR_TINT;
+/// The Links tile on a screen (batch 1215), as the QR code's over it: lit while it reads or its links show, the reader's share while it
+/// comes the first time, a warning when the camera gave no picture. What it found or missed is said under the tiles ([`camera_words`]).
+fn draw_links_tile(p: &Painter, rect: Rect, links: &CameraLinks, hovered: bool, pressed: bool) {
     let on = links.busy() || matches!(links, CameraLinks::Found(_));
-    let (c, radius) = (rect.center(), rect.width().min(rect.height()) / 2.0);
-    let fill = theme::mix(look::tile(), tint, if pressed { 0.5 } else if hovered { 0.42 } else if on { 0.38 } else { 0.22 });
-    p.circle_filled(c, radius, fill);
-    p.circle_stroke(c, radius - 0.5, Stroke::new(if hovered || on { 1.5 } else { 1.0 }, theme::alpha(tint, if hovered || on { 0.95 } else { 0.6 })));
-    let icon = if links.busy() { icons::CIRCLE_NOTCH } else { icons::LINK_SIMPLE };
-    widgets::icon(p, c, icon, radius * 1.05, Color32::WHITE);
+    let problem = matches!(links, CameraLinks::NoPicture(_) | CameraLinks::Failed(_));
+    let tint = if problem { theme::WARN } else { theme::INDIGO };
+    camera_tile_back(p, rect, hovered, pressed, on.then_some(tint), false);
+    let (icon, label) = match links {
+        CameraLinks::Downloading(share) => (icons::CIRCLE_NOTCH, format!("{} %", (share * 100.0).round() as u32)),
+        CameraLinks::Reading => (icons::CIRCLE_NOTCH, tr_ctx("the camera's Links tile", "Reading…").to_string()),
+        _ if problem => (icons::WARNING, tr_ctx("the camera's tile that reads links", "Links").to_string()),
+        _ => (icons::LINK_SIMPLE, tr_ctx("the camera's tile that reads links", "Links").to_string()),
+    };
+    camera_tile_face(p, rect, Some(icon), "", &label, if on { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
 }
 
 /// What a recording's Stop says beside its square: its clock, or what it is doing.

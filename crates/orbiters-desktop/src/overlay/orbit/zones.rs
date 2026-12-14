@@ -197,8 +197,8 @@ pub enum Zone {
     /// Quick `.mp4` video recording button (Windows only, hidden where unsupported).
     CameraVideo,
     CameraQr,
-    /// The camera's Links button (batch 1215): in a headset a small round button up beside the QR code's, an icon alone (on the desktop it
-    /// is a chip on the QR code's tile: [`super::panels::link_chip`]). A press reads the text the camera sees once and lists its links.
+    /// The camera's Links button (batch 1215): in a headset a small round button up beside the QR code's, an icon alone; on the desktop a
+    /// tile of its own under the QR code's (Enzo: next to it, not in it). A press reads the text the camera sees once and lists its links.
     CameraLinks,
     /// The links the camera read, to pick one: over the camera's top edge in a headset, where a code's page then opens; on a screen right of
     /// the panel, where the framing picker goes.
@@ -736,7 +736,7 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
     if cfg!(target_os = "macos") {
         let opposite = (left / tools).min(right / extra);
         let together = left.max(right) / (tools + extra);
-        let foot = camera_tile(3).bottom() + CAMERA_HALF[1];
+        let foot = camera_tile(4).bottom() + CAMERA_HALF[1];
         let height = window.bottom().min(under) - window.top();
         unit = (DESK_CAMERA_UNIT * k).min(opposite.max(together)).min(height / picker.y.max(timer_height + foot));
         let same_side = together > opposite;
@@ -761,7 +761,9 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
     };
     let caption_size = Zone::CameraCaption.units().size() * unit;
     let line = caption_size.x + (8.0 + 224.0) * unit;
-    let start = if cfg!(target_os = "macos") { column_left.min(window.right() - line).max(window.left()) } else { column_left };
+    // The words start past the Links tile under the QR code's (batch 1215), whose foot reaches theirs: beside it, never under it.
+    let past_links = column_left + (CAMERA_TILE[0] + 8.0) * unit;
+    let start = if cfg!(target_os = "macos") { past_links.min(window.right() - line).max(window.left()) } else { past_links };
     let caption = Rect::from_min_size(pos2(start, under), caption_size);
     let act = Rect::from_min_size(pos2(caption.right() + 8.0 * unit, under), vec2(224.0, 34.0) * unit);
     let scan = panel.expand(CAMERA_SCAN_OUT * k);
@@ -778,6 +780,8 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraQr, tile(3)),
         // Translate beside the QR code, outward, as in a headset (batch 1206).
         (Zone::CameraTranslate, tile(3).translate(outward)),
+        // The Links tile under the QR code's (batch 1215, Enzo's drawing): the cell under it was empty, nothing under Translate.
+        (Zone::CameraLinks, tile(4)),
         // Without the capture kit (batch 1209): the slots outward of the two 3D pictures, the column's left, empty otherwise.
         (Zone::CameraKitDemo, tile(0).translate(outward)),
         (Zone::CameraKitAdd, tile(1).translate(outward)),
@@ -800,10 +804,10 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
 /// The panel's height at 720 tall ([`super::detect::CAMERA_PANEL`]).
 const CAMERA_PANEL_TALL: f32 = 350.0;
 
-/// One of the camera's tiles, from the top: the 3D pictures and Record together, the QR code a little apart.
+/// One of the camera's tiles, from the top: the 3D pictures and Record together, the QR code a little apart, the desktop's Links under it.
 fn camera_tile(row: usize) -> Rect {
     const GAP: f32 = 6.0;
-    let apart = if row == 3 { 14.0 - GAP } else { 0.0 };
+    let apart = if row >= 3 { 14.0 - GAP } else { 0.0 };
     let top = -CAMERA_HALF[1] + row as f32 * (CAMERA_TILE[1] + GAP) + apart;
     Rect::from_min_size(pos2(CAMERA_COLUMN_OUT, top), vec2(CAMERA_TILE[0], CAMERA_TILE[1]))
 }
@@ -1384,7 +1388,7 @@ mod tests {
             let placed = camera_on_screen(panel, client);
             let at = |zone: Zone| placed.iter().find(|p| p.zone == zone).map(|p| p.rect);
             let buttons = Rect::from_min_max(pos2(panel.left() + 51.0 * k, panel.bottom()), pos2(panel.right() + 25.0 * k, panel.bottom() + 86.0 * k));
-            let column = [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr];
+            let column = [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraLinks];
             for zone in column.into_iter().chain([Zone::CameraCaption]) {
                 assert!(at(zone).is_some(), "{client:?}: {zone:?} has no room");
             }
@@ -1404,7 +1408,15 @@ mod tests {
                 assert!(!p.rect.intersects(buttons), "{client:?}: {:?} on VRChat's buttons", p.zone);
                 // The desktop keeps its column's tiles (batch 1206 changed the headset's alone).
                 let own = match p.zone {
-                    Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraVideo | Zone::CameraQr | Zone::CameraTranslate | Zone::CameraKitDemo | Zone::CameraKitAdd => {
+                    Zone::CameraPeople
+                    | Zone::CameraWorld
+                    | Zone::CameraRecord
+                    | Zone::CameraVideo
+                    | Zone::CameraQr
+                    | Zone::CameraLinks
+                    | Zone::CameraTranslate
+                    | Zone::CameraKitDemo
+                    | Zone::CameraKitAdd => {
                         vec2(CAMERA_TILE[0], CAMERA_TILE[1])
                     }
                     Zone::CameraTimer | Zone::CameraFraming => vec2(CAMERA_TILE[0], CAMERA_TIMER[1]),
@@ -1433,9 +1445,13 @@ mod tests {
             assert!((foot - top) / panel.height() > 0.85 && (foot - top) / panel.height() < 1.15, "{client:?}: the column is about the panel's height");
             let tall = at(Zone::CameraPeople).unwrap().height() / k;
             assert!((70.0..=95.0).contains(&tall), "{client:?}: a tile {tall} px tall at 720");
-            // The words under VRChat's buttons, starting under the column.
-            let caption = at(Zone::CameraCaption).unwrap();
-            assert!(caption.top() >= buttons.bottom() && (caption.left() - at(Zone::CameraPeople).unwrap().left()).abs() <= 1.0);
+            // The words under VRChat's buttons, starting past the Links tile under the QR code's (batch 1215), nothing else on that tile.
+            let (caption, links) = (at(Zone::CameraCaption).unwrap(), at(Zone::CameraLinks).unwrap());
+            assert!(caption.top() >= buttons.bottom() && caption.left() > links.right() && caption.left() - links.right() <= 12.0 * k, "{client:?}: {caption:?} {links:?}");
+            assert!((links.left() - at(Zone::CameraQr).unwrap().left()).abs() <= 1.0, "{client:?}: the Links tile under the QR code's");
+            for p in placed.iter().filter(|p| !matches!(p.zone, Zone::CameraLinks | Zone::CameraGuide | Zone::CameraScan)) {
+                assert!(!p.rect.intersects(links), "{client:?}: {:?} on the Links tile", p.zone);
+            }
         }
         // No room at all at its left: nothing, rather than parts cut off.
         assert!(camera_on_screen(Rect::from_min_max(pos2(2.0, 100.0), pos2(1278.0, 600.0)), vec2(1280.0, 720.0)).iter().all(|p| p.zone == Zone::CameraCaption || p.zone == Zone::CameraAct || p.zone == Zone::CameraScan || p.zone == Zone::CameraGuide) );

@@ -57,7 +57,7 @@ texts! {
     HomePhoto = "home.photo" => "3D picture",
     HomeMusic = "home.music" => "Music",
     HomeLight = "home.light" => "Light",
-    HomeStates = "home.states" => "Avatar state",
+    HomeStates = "home.states" => "States",
     HomeTracking = "home.tracking" => "Tracking",
     HomeSuggest = "home.suggest" => "Suggest",
     /// Search: its button beside the field and the keyboard's green key.

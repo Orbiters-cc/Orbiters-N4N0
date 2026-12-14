@@ -118,7 +118,7 @@ texts! {
     LightMedium = "light.medium" => "Medium",
     LightBright = "light.bright" => "Bright",
     /// The States page.
-    StatesTitle = "states.title" => "Avatar state",
+    StatesTitle = "states.title" => "States",
     StatesNew = "states.new" => "New state",
     StatesApply = "states.apply" => "Apply",
     StatesDefault = "states.default" => "Default",

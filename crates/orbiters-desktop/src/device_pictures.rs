@@ -77,6 +77,8 @@ pub enum Cmd {
     /// Pause or resume it.
     Pause(bool),
     Rescan,
+    /// The link's status changed (a device reached or lost): what waited for it is looked at (batch 1215).
+    Link,
 }
 
 pub use orbiters_pictures::tiles::TileOut;
@@ -156,6 +158,10 @@ struct Shared {
     /// One operation a picture, whoever asked it, with its intent (review S02).
     in_flight: Mutex<HashMap<Id, Intent>>,
     last_shown: Mutex<Option<Instant>>,
+    /// How many turns the worker took (each wake-up), for the tests that hold an idle one to its budget.
+    turns: AtomicU64,
+    /// A [`Cmd::Link`] waits in the worker's queue: the link's changes are not queued one by one.
+    link_news: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -294,8 +300,23 @@ impl Pictures {
             mirror_on: AtomicBool::new(false),
             in_flight: Mutex::default(),
             last_shown: Mutex::new(None),
+            turns: AtomicU64::new(0),
+            link_news: Arc::new(AtomicBool::new(false)),
         });
         let (tx, rx) = mpsc::channel();
+        // A device reached or lost wakes the worker: a peer offline, relayed or waiting for its retry is never polled (batch 1215:
+        // one such peer turned the worker every 50 ms for ever). Ends with the link, or with the worker.
+        {
+            let (wake, news) = (tx.clone(), shared.link_news.clone());
+            let mut status = shared.link.status();
+            shared.link.spawn(async move {
+                while status.changed().await.is_ok() {
+                    if !news.swap(true, Ordering::SeqCst) && wake.send(Cmd::Link).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         let s = shared.clone();
         let (scan, pointer) = (setup.scan, setup.pointer);
         let thread = std::thread::Builder::new().name("pictures".into()).spawn(move || work(s, rx, scan, pointer)).ok();
@@ -318,6 +339,12 @@ impl Pictures {
 
     pub fn view(&self) -> PicturesView {
         self.shared.view.locked().clone()
+    }
+
+    /// How many turns the worker took so far.
+    #[cfg(test)]
+    pub(crate) fn turns(&self) -> u64 {
+        self.shared.turns.load(Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -380,18 +407,22 @@ struct Worker {
     mirror: Option<std::thread::JoinHandle<()>>,
     written: (u64, u64),
     rescan: bool,
+    /// Thumbnails the holders could not give yet (`NotYet`): asked again then, not at every turn.
+    seen_retry: Option<Instant>,
+    /// The pointer each device last published, as last seen: a new one ends a wait for its retry.
+    pointers: HashMap<DeviceKey, Pointer>,
 }
 
 fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, scan: Scan, pointer: Arc<dyn Fn(Pointer) + Send + Sync>) {
     let hashes = Hashes::new(s.db.clone());
-    let mut w = Worker { s, hashes, people: HashMap::new(), scan, pointer, sent: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), mirror: None, written: (0, 0), rescan: false };
+    let mut w = Worker { s, hashes, people: HashMap::new(), scan, pointer, sent: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), mirror: None, written: (0, 0), rescan: false, seen_retry: None, pointers: HashMap::new() };
     let mut next_scan = Instant::now();
     loop {
         if w.s.stopped() {
             break;
         }
-        let busy = !w.want.is_empty() || !w.seen.is_empty() || !w.queued.is_empty();
-        let wait = if busy { Duration::from_millis(50) } else { next_scan.saturating_duration_since(Instant::now()).min(Duration::from_secs(30)) };
+        let wait = w.rest(next_scan);
+        w.s.turns.fetch_add(1, Ordering::Relaxed);
         match rx.recv_timeout(wait) {
             Ok(cmd) => w.command(cmd),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -435,6 +466,11 @@ impl Worker {
                         let stale = self.read_at.get(key).is_none_or(|t| t.elapsed() >= READ_EVERY);
                         if behind && (stale || pointer.is_some()) {
                             self.want.insert(*key);
+                            // A newer pointer than what was read: the device has its index now, whatever an earlier
+                            // "not yet" said (batch 1215: its pictures came 5 s after it was reached).
+                            if pointer.is_some_and(|p| self.pointers.insert(*key, p) != Some(p)) {
+                                self.retry_at.remove(key);
+                            }
                         }
                     }
                 }
@@ -443,6 +479,7 @@ impl Worker {
                 self.update_devices();
             }
             Cmd::Seen(ids) => {
+                self.seen_retry = None;
                 for id in ids.into_iter().take(256) {
                     if !self.seen.contains(&id) {
                         self.seen.push(id);
@@ -476,6 +513,36 @@ impl Worker {
                 self.s.shown(true);
             }
             Cmd::Rescan => self.rescan = true,
+            Cmd::Link => self.s.link_news.store(false, Ordering::SeqCst),
+        }
+    }
+
+    /// How long the worker may sleep: a short turn only while something can run now (a fetch waiting for a free slot, a
+    /// thumbnail or an index of a device reached directly); else until the next retry or scan. A device offline or relayed is
+    /// waited for through the link ([`Cmd::Link`]), never by the clock.
+    fn rest(&self, next_scan: Instant) -> Duration {
+        const SHORT: Duration = Duration::from_millis(50);
+        let now = Instant::now();
+        if !self.queued.is_empty() {
+            return SHORT;
+        }
+        let mut until = next_scan;
+        if !self.seen.is_empty() {
+            until = until.min(self.seen_retry.unwrap_or(now));
+        }
+        if !self.want.is_empty() {
+            let status = self.s.link.status();
+            let status = status.borrow();
+            for key in &self.want {
+                let direct = client::device_id(key).is_some_and(|id| matches!(status.peers.get(&id), Some(PeerPath::Direct { .. })));
+                if direct {
+                    until = until.min(self.retry_at.get(key).copied().unwrap_or(now));
+                }
+            }
+        }
+        match until.saturating_duration_since(now) {
+            d if d.is_zero() => SHORT,
+            d => d.min(Duration::from_secs(30)),
         }
     }
 
@@ -578,6 +645,12 @@ impl Worker {
         let mut later = Vec::new();
         let seen = std::mem::take(&mut self.seen);
         let mut got = false;
+        // More than a round's worth: the rest at the next turn; only `NotYet`s left: asked again in a second.
+        let mut capped = false;
+        if self.seen_retry.is_some_and(|t| Instant::now() < t) {
+            self.seen = seen;
+            return;
+        }
         for id in seen {
             if self.s.stopped() {
                 return;
@@ -587,6 +660,7 @@ impl Worker {
                 continue;
             }
             if done >= 16 {
+                capped = true;
                 later.push(id);
                 continue;
             }
@@ -609,6 +683,7 @@ impl Worker {
                 None => return,
             }
         }
+        self.seen_retry = (!capped && !later.is_empty()).then(|| Instant::now() + Duration::from_secs(1));
         self.seen.extend(later);
         self.s.thumbs.flush(); // the thumbnails seen this round marked in one write
         if got {

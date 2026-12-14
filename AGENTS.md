@@ -17,6 +17,11 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
    screenshot path or a line) in `verified-live.md` beside the release. Debug builds, replays and sandbox numbers do not
    count; label them "sandbox, not the headset". If you cannot run it (Unity, VRChat, a headset), run what you can and
    say exactly what was not run: he has said to run tests that need Unity or VRChat open, or to ask him.
+   **Looking at your work while you build it is a debug build** (owner, 2026-12-14): `cargo build -p orbiters-desktop
+   --bin orbiters-desktop` (the program alone: an `--example` in the same call turns on `test-support`) gives a program
+   that starts, runs its window, overlay and panels in the sandboxed-app and VR-sandbox flows, and draws near the release
+   frame rate. A release build is only for the release itself (the check above) and for measuring memory, GPU and frame
+   times (`--gpu-bench`, `--overlay-soak`, the budgets of section 6).
    "When you release a nightly feature, it must be testable right away with all that's needed" (2026-12-05).
 3. **Quality bar** (2026-12-05): the nominal case is perfect before any edge case. No placeholders, no "next round". He is
    the only user of an unreleased product, so no rounds on rollback, migration or abuse corner cases (2026-12-03).
@@ -56,7 +61,9 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
 
 - **Builds go through the queue** (`bench/deskcargo.sh`). Run the smallest test that proves your change first
   (`-p <crate> <test>`), the full suite only in the gate. A full suite over about 500 s starves thread-waiting tests: rerun
-  with `--test-threads=6` before calling a failure real. Say in your report how long you waited.
+  with `--test-threads=6` before calling a failure real. Say in your report how long you waited. Never a `--release`
+  build just to look at a change: release builds held the queue 18 h in 38 (2026-12-12/13). A failing job says why in
+  `bench/desk.log` (`why=compile`, `why=tests:<n>:<names>`...) and on its log's `DONE` line.
 - **Disk**: C: and H: fill up. Do not start a build below 20 GB free on C:. The disk keeper is a scheduled script
   (`dk-clean`), not an agent; its log is the first place to look. Never delete caches of other tools or Unity projects.
 - **Worktrees**: other sessions edit, build and commit here at the same time. Work in your own worktree, never in

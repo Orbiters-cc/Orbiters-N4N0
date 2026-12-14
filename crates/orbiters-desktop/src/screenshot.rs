@@ -73,6 +73,7 @@ mod b1214_db;
 mod b1214_fpv;
 mod b1214_events;
 mod b1215_groups;
+mod b1215_events;
 mod b1214_clean;
 mod b1215_auto;
 mod b1214_studio;
@@ -3388,6 +3389,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1215_groups::append(&mut scenarios);
     // Batch 1215, issues cycle 2: Settings' Updates row when Windows blocked the update's setup, and as usual.
     b1215_issues::append(&mut scenarios);
+    // Batch 1215: an event's live instances, Join now, Create event's rounded preview corner.
+    b1215_events::append(&mut scenarios);
     // Batch 1215: Settings' database backup, Photos & captures' card size, the left pane in development mode.
     b1215_misc::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
@@ -3713,6 +3716,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1215_groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1214_events::stage(&mut app, sc.name, f);
+        b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.

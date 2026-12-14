@@ -14,6 +14,7 @@ pub mod editor;
 pub mod event_sources;
 pub mod event_create;
 pub mod event_preview;
+pub mod event_instances;
 pub mod events;
 pub mod experimental;
 pub mod form;
@@ -150,7 +151,7 @@ pub struct Cx<'a> {
 }
 
 /// Another page a page sends the person to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Go {
     /// Sessions, its storage popover open.
     FreeSpace,
@@ -162,16 +163,19 @@ pub enum Go {
     ExplorerPoints,
     /// Settings on a setting (its registry id, `n4n0.calls`) or a sub-tab (`n4n0`): shown, brought into view, lit.
     Settings(&'static str),
+    /// Home, with this instance of a group's event chosen in Where (an event's window, Select for launch, batch 1215): `event`
+    /// its title, `picture` the world's.
+    Place { world_id: String, instance: String, name: String, event: String, picture: Option<String> },
 }
 
 impl Go {
     /// The setting (or sub-tab) of Settings it opens, for those that open Settings.
-    pub fn setting(self) -> Option<&'static str> {
+    pub fn setting(&self) -> Option<&'static str> {
         match self {
             Go::VrchatAccount => Some("account.vrchat"),
             Go::ExplorerPoints => Some("account.explorer-points"),
             Go::Settings(target) => Some(target),
-            Go::FreeSpace | Go::Projects => None,
+            Go::FreeSpace | Go::Projects | Go::Place { .. } => None,
         }
     }
 }

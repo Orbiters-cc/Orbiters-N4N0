@@ -83,6 +83,10 @@ pub enum Origin {
     /// A world or an instance one of N4N0's answers named, chosen on its card in the chat (batch 1129 I): what a previous
     /// instance is, with no visit of its own to tell.
     N4n0,
+    /// An instance of a group's event chosen in its window (Select for launch, batch 1215): the event's title and the world's
+    /// picture. Whether it takes the account in was judged there (the group's rules, a friend inside); VRChat is asked
+    /// whether it is open before Play, as for any instance.
+    Event { title: String, picture: Option<String> },
 }
 
 /// What is known of a [`Destination::Instance`] (of nothing else: the rest needs no check).
@@ -323,7 +327,7 @@ impl Desk {
         *self.fence.locked() = generation;
         self.pending = None;
         self.creating = None;
-        if let (Some(visit), Origin::Previous | Origin::Friend { .. } | Origin::N4n0) = (destination.visit(), &origin) {
+        if let (Some(visit), Origin::Previous | Origin::Friend { .. } | Origin::N4n0 | Origin::Event { .. }) = (destination.visit(), &origin) {
             self.offer = Some(Offer { visit: visit.clone(), origin: origin.clone() });
         }
         self.selection = Selection { destination, origin, verified, generation };

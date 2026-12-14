@@ -506,6 +506,12 @@ impl State {
         self.places.from_n4n0 = Some((visit, new));
     }
 
+    /// An instance of a group's event chosen in its window (batch 1215): Where takes it at its next frame, as a friend's
+    /// instance chosen with Select is.
+    pub fn choose_from_event(&mut self, visit: previous::Visit, title: String, picture: Option<String>) {
+        self.places.from_event = Some((visit, selection::Origin::Event { title, picture }));
+    }
+
     /// Whether there is anything to show: what the controller read, or VRChat to start. Until then (a Mac, the
     /// service not yet started) Home is as it was.
     pub fn shown(&self) -> bool {

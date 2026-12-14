@@ -1656,6 +1656,23 @@ fn sandbox_press_asked() -> Option<String> {
     Some(String::from_utf8_lossy(&buf[..n]).trim().to_owned())
 }
 
+/// The VR sandbox's `notice <part>` (batch 1215): what a press on that part of the world notice up now asks, sent as the band sends it.
+fn sandbox_notice(part: &str, snap: &Snapshot, backend: &crate::backend::Ctl) {
+    use crate::world_notice::Part;
+    let part = match part {
+        "take" => Part::Take,
+        "off" => Part::Off,
+        "close" => Part::Close,
+        _ => return super::super::vr_log::line(&format!("sandbox press: notice {part} not understood (take, off, close)")), // i18n: not shown (a log's line)
+    };
+    let now = crate::controller::explorer::now_ms();
+    let command = snap.explorer.notice.as_ref().filter(|n| n.up(now)).and_then(|n| crate::world_notice::command(n, Some(part)));
+    super::super::vr_log::line(&format!("sandbox press: notice {part:?} {command:?}")); // i18n: not shown (a log's line)
+    if let Some(command) = command {
+        backend.explorer(command);
+    }
+}
+
 fn parts_line_every() -> Duration {
     static SANDBOX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *SANDBOX.get_or_init(crate::steamvr_start::sandbox_test_app) { PARTS_LINE_EVERY_SANDBOX } else { PARTS_LINE_EVERY }
@@ -4884,7 +4901,14 @@ impl OrbitVr {
         // The VR sandbox's press inlet while Orbiters' menus are down (with them up, their turn reads it).
         if !self.last_shown {
             if let Some(name) = sandbox_press_asked() {
-                self.sandbox_press(&name, cx.snap);
+                // `notice <part>` (batch 1215): the world notice's `take`, `off` ("Don't show again") or `close`, as a laser let go on it
+                // asks; the sandbox's laser cannot press the band either.
+                match name.strip_prefix("notice ") {
+                    Some(part) => sandbox_notice(part, cx.snap, cx.backend),
+                    None => {
+                        self.sandbox_press(&name, cx.snap);
+                    }
+                }
             }
         }
         let mut aims: Vec<(u8, f32)> = self.hand.aim(cx.snap).into_iter().collect();

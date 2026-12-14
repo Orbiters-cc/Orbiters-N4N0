@@ -5042,7 +5042,7 @@ fn with_explorer_points(snap: &Snapshot, points: f64) -> Snapshot {
 fn with_world_notice(snap: &Snapshot) -> Snapshot {
     let mut s = snap.clone();
     let now = crate::controller::explorer::now_ms();
-    s.explorer.notice = Some(crate::controller::explorer::WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: now + 600_000, for_ms: 1_000_000, switch: None });
+    s.explorer.notice = Some(crate::controller::explorer::WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: now + 600_000, for_ms: 1_000_000, switch: None, off: false });
     s
 }
 

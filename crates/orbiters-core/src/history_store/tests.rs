@@ -379,12 +379,13 @@ fn every_period_and_common_presence_come_from_the_store_alone() {
     assert!(unknown_person.friend_sessions.is_empty() && unknown_person.earliest_known.is_none());
 }
 
-/// Batch 1215: a version-4 store gets `seen_worlds` when it opens; a world looked at again stays one row; the visited
-/// worlds are those an instance of was entered, from every recorder, in lower case.
+/// Batch 1215: a version-5 store (b1215/optim-db's indexes, no `seen_worlds`) gets `seen_worlds` when it opens; a
+/// world looked at again stays one row; the visited worlds are those an instance of was entered, from every recorder,
+/// in lower case.
 #[test]
 fn a_world_looked_at_again_is_one_row_and_the_visited_worlds_come_from_the_stays() {
     let (conn, path) = temp_store();
-    conn.execute_batch("DROP TABLE seen_worlds; PRAGMA user_version = 4;").unwrap();
+    conn.execute_batch("DROP TABLE seen_worlds; PRAGMA user_version = 5;").unwrap();
     drop(conn);
     let conn = open(&path).unwrap();
     assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), VERSION);

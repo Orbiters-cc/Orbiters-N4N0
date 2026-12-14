@@ -1,4 +1,4 @@
-//! An account's automations kept in its history store (`history_store`, version 5, b1215/auto): the rules as their owner
+//! An account's automations kept in its history store (`history_store`, version 6, b1215/auto): the rules as their owner
 //! (`orbiters_n4n0_core::automations`) writes them, and what they did with each invite request, one row a request so that a
 //! request is answered once whatever restarts. Nothing here reads a rule's meaning; nothing leaves the computer.
 
@@ -60,7 +60,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("history.sqlite3");
         let conn = crate::history_store::open(&path).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), crate::history_store::VERSION);
         put(&conn, 1, "{\"a\":1}").unwrap();
         put(&conn, 2, "{\"b\":2}").unwrap();
         put(&conn, 1, "{\"a\":3}").unwrap();
@@ -77,10 +77,10 @@ mod tests {
         assert_eq!(newest, vec![format!("e{}", LOG_KEPT + 4), format!("e{}", LOG_KEPT + 3), format!("e{}", LOG_KEPT + 2)]);
         let count: i64 = conn.query_row("SELECT count(*) FROM automation_log", [], |r| r.get(0)).unwrap();
         assert_eq!(count, LOG_KEPT, "the oldest go");
-        // A store of version 4 gets the tables when opened again.
+        // A store of version 5 gets the tables when opened again.
         drop(conn);
         let old = Connection::open(&path).unwrap();
-        old.execute_batch("DROP TABLE automations; DROP TABLE automation_log; PRAGMA user_version = 4;").unwrap();
+        old.execute_batch("DROP TABLE automations; DROP TABLE automation_log; PRAGMA user_version = 5;").unwrap();
         drop(old);
         let again = crate::history_store::open(&path).unwrap();
         assert!(rules(&again).unwrap().is_empty());

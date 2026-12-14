@@ -1307,6 +1307,10 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 widgets::field(ui, tr("Fast walk's lesser mode"), Some(tr(words)), 0.0, |_| {});
             }
         }
+        widgets::separator(ui);
+        widgets::field(ui, tr(registry::FLIGHT_RECORDER), Some(tr(registry::FLIGHT_RECORDER_ABOUT)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "flight-recorder", &mut draft.flight_recorder);
+        });
     });
     apply
 }
@@ -1656,6 +1660,11 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
         },
         UpdateState::Checking => tr("Looking for a newer version…").into(),
         UpdateState::Downloading { version, fraction } => tr!("Downloading version {version}: {percent} %", version = version, percent = format!("{:.0}", fraction * 100.0)),
+        // Windows refused to run its setup (production 12-13, os 4551): what that means and what can be done.
+        UpdateState::Ready { version, blocked: true, .. } => tr!(
+            "Windows blocked the setup of version {version}: Smart App Control, or a policy of this computer, lets only programs it recognizes run. Orbiters - N4N0 stays on this version. Restart to update tries again; a setup downloaded from orbiters.cc can be blocked the same way. Whoever manages this computer can allow it.",
+            version = version
+        ),
         UpdateState::Ready { version, .. } if u.restart_when_idle => {
             tr!("Version {version} is ready. Orbiters - N4N0 restarts to install it once {work} ends.", version = version, work = tr(busy.unwrap_or(mark("the running work"))))
         }

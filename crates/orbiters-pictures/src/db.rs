@@ -35,6 +35,9 @@ CREATE INDEX IF NOT EXISTS remote_taken ON remote(staged, taken);
 CREATE TABLE IF NOT EXISTS cursor(dev BLOB PRIMARY KEY, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS copies(id BLOB PRIMARY KEY, kept INTEGER NOT NULL, place INTEGER NOT NULL, bytes INTEGER NOT NULL, seen INTEGER NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS thumbs(id BLOB PRIMARY KEY, size INTEGER NOT NULL, seen INTEGER NOT NULL);
+-- The caches' clocks (MAX(seen)) and their least-recently-seen order read from an index, not a scan of the table (batch 1215).
+CREATE INDEX IF NOT EXISTS thumbs_seen ON thumbs(seen);
+CREATE INDEX IF NOT EXISTS copies_seen ON copies(seen);
 CREATE TABLE IF NOT EXISTS staging(token BLOB PRIMARY KEY, data BLOB NOT NULL);
 ";
 

@@ -1,0 +1,2 @@
+# Batch 1215: Explore groups, from Home's Groups section (a graph of the groups friends are in, and time spent).
+crates/orbiters-desktop/src/pages/groups/explore.rs

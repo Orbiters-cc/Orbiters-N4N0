@@ -9,7 +9,8 @@ static NSArray *color(CVPixelBufferRef image, int fraction) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc != 2) return 1;
+        if (argc != 2 && argc != 3) return 1;
+        double expected = argc == 3 ? atof(argv[2]) : 0;
         NSURL *url = [NSURL fileURLWithFileSystemRepresentation:argv[1] isDirectory:NO relativeToURL:nil];
         AVAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
         AVAssetTrack *video = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
@@ -20,7 +21,8 @@ int main(int argc, char **argv) {
             outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_32BGRA)}];
         [reader addOutput:output];
         if (![reader startReading]) return 3;
-        int frames = 0;
+        int frames = 0, pictures = 0, previousRed = -255;
+        double timingError = 0;
         double last = -1, videoEnd = 0, audioEnd = 0, tone = -1, green = -1;
         NSArray *edge = nil, *first = nil, *final = nil, *finalEdge = nil;
         CMSampleBufferRef sample;
@@ -28,6 +30,7 @@ int main(int argc, char **argv) {
             @autoreleasepool {
                 double pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample));
                 if (pts <= last) return 4;
+                if (expected > 0) timingError = MAX(timingError, fabs(pts - frames / expected));
                 last = pts;
                 CMTime duration = CMSampleBufferGetDuration(sample);
                 videoEnd = CMTIME_IS_NUMERIC(duration) ? pts + CMTimeGetSeconds(duration) : CMTimeGetSeconds(CMTimeRangeGetEnd(video.timeRange));
@@ -36,6 +39,9 @@ int main(int argc, char **argv) {
                 final = color(image, 2);
                 if (green < 0 && [final[1] intValue] > 200) green = pts;
                 finalEdge = color(image, 12);
+                int red = [finalEdge[0] intValue];
+                if (abs(red - previousRed) > 15) pictures++;
+                previousRed = red;
                 if (!frames++) { first = final; edge = finalEdge; }
                 CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
                 CFRelease(sample);
@@ -67,6 +73,7 @@ int main(int argc, char **argv) {
             if (reader.status != AVAssetReaderStatusCompleted) return 9;
         }
         NSDictionary *data = @{@"width":@(video.naturalSize.width), @"height":@(video.naturalSize.height),
+            @"pictures":@(pictures), @"timingError":@(timingError),
             @"frames":@(frames), @"fps":@(video.nominalFrameRate), @"duration":@(CMTimeGetSeconds(asset.duration)),
             @"videoEnd":@(videoEnd), @"audioEnd":@(audioEnd), @"tone":@(tone), @"green":@(green), @"first":first, @"edge":edge,
             @"final":final, @"finalEdge":finalEdge, @"h264":@((BOOL)(CMFormatDescriptionGetMediaSubType((__bridge CMFormatDescriptionRef)video.formatDescriptions.firstObject) == kCMVideoCodecType_H264)),

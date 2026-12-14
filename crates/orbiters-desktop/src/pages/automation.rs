@@ -330,7 +330,7 @@ fn notify_dialog(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ready = !commands.is_empty() && friend_watch::can_watch(cx.snap);
     let mut save = false;
     let mut cancel = false;
-    let response = Dialog::new(id, e.origin, tr("Notify me when a friend…")).glyph(icons::BELL).subtitle(tr("Comes online, changes status, or says something in their status")).width(540.0).footer(true).show(&ctx, |ui, part| match part {
+    let response = Dialog::new(id, e.origin, tr("Notify me when a friend…")).glyph(icons::BELL).subtitle(tr("Comes online, or changes status or status text")).width(540.0).footer(true).show(&ctx, |ui, part| match part {
         Part::Body => {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             auto_accept::heading(ui, tr("Friends"));

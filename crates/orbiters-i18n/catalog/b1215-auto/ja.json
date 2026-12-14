@@ -65,7 +65,7 @@
   "Every invite request a rule answered or turned down, newest first.": "ルールが応答または見送った招待リクエスト（新しい順）。",
   "What they did": "実行履歴",
   "Notify me when a friend…": "フレンドが…したら通知",
-  "Comes online, changes status, or says something in their status": "オンラインになる、ステータスが変わる、ステータス文に何か書く",
+  "Comes online, or changes status or status text": "オンラインになる、またはステータスかその文が変わる",
   "Add a friend": "フレンドを追加",
   "When they": "通知するとき",
   "Choose friends, then a status or words": "フレンドを選び、ステータスか言葉を選んでください",

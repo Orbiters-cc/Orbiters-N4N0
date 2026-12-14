@@ -74,6 +74,7 @@ pub mod my_history;
 pub mod history_import;
 pub mod automation_store;
 pub mod history_live;
+pub mod history_backup;
 pub mod history_store;
 pub mod online_soon;
 pub mod presence_history;

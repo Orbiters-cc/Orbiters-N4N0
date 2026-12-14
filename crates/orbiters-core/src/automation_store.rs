@@ -1,4 +1,4 @@
-//! An account's automations kept in its history store (`history_store`, version 6, b1215/auto): the rules as their owner
+//! An account's automations kept in its history store (`history_store`, version 7, b1215/auto): the rules as their owner
 //! (`orbiters_n4n0_core::automations`) writes them, and what they did with each invite request, one row a request so that a
 //! request is answered once whatever restarts. Nothing here reads a rule's meaning; nothing leaves the computer.
 
@@ -77,14 +77,42 @@ mod tests {
         assert_eq!(newest, vec![format!("e{}", LOG_KEPT + 4), format!("e{}", LOG_KEPT + 3), format!("e{}", LOG_KEPT + 2)]);
         let count: i64 = conn.query_row("SELECT count(*) FROM automation_log", [], |r| r.get(0)).unwrap();
         assert_eq!(count, LOG_KEPT, "the oldest go");
-        // A store of version 5 gets the tables when opened again.
         drop(conn);
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch("DROP TABLE automations; DROP TABLE automation_log; PRAGMA user_version = 5;").unwrap();
-        drop(old);
-        let again = crate::history_store::open(&path).unwrap();
-        assert!(rules(&again).unwrap().is_empty());
-        drop(again);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Batch 1215: a store at version 6 (b1215/misc's `seen_worlds`, no automations) gets the automations' tables at its
+    /// next opening and keeps what it had; a store at version 5 (neither) gets both.
+    #[test]
+    fn a_store_of_version_6_or_5_gets_what_it_lacks() {
+        let table = |c: &Connection, name: &str| c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [name], |r| r.get::<_, i64>(0)).unwrap() == 1;
+        let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
+        for (from, drop_sql) in [(6, "DROP TABLE automations; DROP TABLE automation_log;"), (5, "DROP TABLE automations; DROP TABLE automation_log; DROP TABLE seen_worlds;")] {
+            let dir = std::env::temp_dir().join(format!("orbiters-automation-upgrade-{from}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let path = dir.join("history.sqlite3");
+            {
+                let conn = crate::history_store::open(&path).unwrap();
+                if from == 6 {
+                    conn.execute("INSERT INTO seen_worlds (world, first_at, last_at, looks) VALUES ('wrld_kept', 1, 2, 3)", []).unwrap();
+                }
+                conn.execute_batch(&format!("{drop_sql} PRAGMA user_version = {from};")).unwrap();
+                assert!(!table(&conn, "automations"), "{from}: made without them");
+            }
+            let conn = crate::history_store::open(&path).unwrap();
+            assert_eq!(version(&conn), crate::history_store::VERSION, "{from}");
+            assert_eq!(crate::history_store::VERSION, 7);
+            for name in ["automations", "automation_log", "seen_worlds"] {
+                assert!(table(&conn, name), "{from}: {name}");
+            }
+            if from == 6 {
+                let looks: i64 = conn.query_row("SELECT looks FROM seen_worlds WHERE world = 'wrld_kept'", [], |r| r.get(0)).unwrap();
+                assert_eq!(looks, 3, "the worlds seen stay");
+            }
+            put(&conn, 1, "{}").unwrap();
+            assert!(log(&conn, "not_1", 10, 1, "e").unwrap());
+            drop(conn);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

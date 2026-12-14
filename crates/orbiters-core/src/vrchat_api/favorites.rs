@@ -89,10 +89,84 @@ impl Client {
         r.map(drop)
     }
 
-    /// The favourite world lists kept ([`Client::find_worlds`]) are not what VRChat holds any more.
+    /// The favourite world and avatar lists kept ([`Client::find_worlds`], [`Client::favorite_avatars`]) are not what
+    /// VRChat holds any more.
     fn forget_favorite_lists(&mut self) {
         self.world_lists.retain(|path, _| !path.starts_with("/worlds/favorites"));
+        self.avatar_lists.retain(|key, _| !(key.starts_with("avatars") && is_tag(key)));
     }
+
+    /// The account's avatar favourites (which avatar in which group, public or not), every page, in VRChat's order
+    /// (batch 1216 [15]: the Public Avatars' star; read once and kept by the app, never a request per card).
+    pub fn avatar_favorites(asks: &mut impl Asks) -> Result<Vec<AvatarFavorite>> {
+        let mut all: Vec<AvatarFavorite> = Vec::new();
+        pages(asks, "favorites", PAGES, |page| format!("/favorites?type=avatar&n={PAGE}&offset={}", page * PAGE), |body| {
+            let list: Vec<serde_json::Value> = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
+            for f in list.iter().filter_map(avatar_favorite) {
+                if !all.iter().any(|g| g.id == f.id) {
+                    all.push(f);
+                }
+            }
+            Ok(list.len())
+        })?;
+        Ok(all)
+    }
+
+    /// How many avatar favourite groups the account may use and how many avatars each holds (`/auth/user/favoritelimits`:
+    /// VRC+ gives more groups).
+    pub fn avatar_favorite_limits(&mut self) -> Result<AvatarFavoriteLimits> {
+        self.authenticated()?;
+        let r = self.get("favorites", "/auth/user/favoritelimits")?;
+        let v: serde_json::Value = serde_json::from_slice(&r.body).map_err(|_| Error::InvalidResponse)?;
+        let of = |k: &str| v.get(k).and_then(|l| l.get("avatar")).and_then(|n| n.as_u64()).map(|n| n.min(1000) as usize);
+        Ok(AvatarFavoriteLimits { groups: of("maxFavoriteGroups").unwrap_or(AVATAR_GROUPS_FREE), per_group: of("maxFavoritesPerGroup").unwrap_or(AVATAR_GROUP_MOST) })
+    }
+
+    /// Puts `avatar` in the account's avatar favourite group `group`: the favourite VRChat made. The avatar lists kept of
+    /// the favourites are let go.
+    pub fn add_avatar_favorite(&mut self, avatar: &str, group: &str) -> Result<AvatarFavorite> {
+        self.authenticated()?;
+        if !crate::contracts::avatar_gun::is_avatar_id(avatar) || !is_tag(group) {
+            return Err(Error::NotFound);
+        }
+        let body = serde_json::json!({ "type": "avatar", "favoriteId": avatar, "tags": [group] });
+        let r = self.request("favorites", "POST", format!("{BASE}/favorites"), None, Some(body.to_string()));
+        self.forget_favorite_lists();
+        let v: serde_json::Value = serde_json::from_slice(&r?.body).map_err(|_| Error::InvalidResponse)?;
+        avatar_favorite(&v).filter(|f| f.avatar == avatar).ok_or(Error::InvalidResponse)
+    }
+}
+
+/// An avatar in one of the account's avatar favourite groups.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarFavorite {
+    /// VRChat's id of the favourite (`fvrt_…`): what taking it out names.
+    pub id: String,
+    pub avatar: String,
+    /// The group's tag (`avatars1`…).
+    pub group: String,
+}
+
+/// The account's avatar favourite limits: groups it may use, avatars a group holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarFavoriteLimits {
+    pub groups: usize,
+    pub per_group: usize,
+}
+
+/// Used only when VRChat's limits do not say (they are read first): one group of fifty, the least VRChat gives.
+pub const AVATAR_GROUPS_FREE: usize = 1;
+pub const AVATAR_GROUP_MOST: usize = 50;
+
+/// One favourite as VRChat's `Favorite`: an avatar's, with an avatar id, its own id and a group tag (else nothing).
+fn avatar_favorite(v: &serde_json::Value) -> Option<AvatarFavorite> {
+    if v.get("type").and_then(|t| t.as_str()) != Some("avatar") {
+        return None;
+    }
+    let avatar = v.get("favoriteId").and_then(|t| t.as_str()).filter(|a| crate::contracts::avatar_gun::is_avatar_id(a))?;
+    let id = v.get("id").and_then(|t| t.as_str()).filter(|id| is_favorite_id(id))?;
+    let group = v.get("tags").and_then(|t| t.as_array()).and_then(|t| t.iter().filter_map(|t| t.as_str()).find(|t| is_tag(t)))?;
+    Some(AvatarFavorite { id: id.to_string(), avatar: avatar.to_string(), group: group.to_string() })
 }
 
 #[cfg(test)]
@@ -183,6 +257,57 @@ mod tests {
         let (mut c, _) = client(vec![(429, "{}".into())]);
         assert_eq!(c.add_world_favorite(&world(1), "worlds1"), Err(Error::RateLimited(Duration::from_secs(5))));
         assert!(matches!(Client::world_favorites(&mut c), Err(Error::RateLimited(_))), "the back-off holds the reads too, with nothing asked");
+    }
+
+    fn avatar(n: usize) -> String {
+        format!("avtr_00000000-0000-4000-8000-{n:012}")
+    }
+
+    /// Batch 1216 [15]: the avatar favourites are read page after page (only avatars kept), the limits read, an avatar put
+    /// in a group and taken out by its favourite; a group's kept list goes with a change.
+    #[test]
+    fn avatar_favourites_are_read_put_in_and_taken_out() {
+        let first: Vec<serde_json::Value> = (0..PAGE).map(|n| serde_json::json!({"id": format!("fvrt_a{n:07}"), "type": "avatar", "favoriteId": avatar(n), "tags": ["avatars1"]})).collect();
+        let second = serde_json::json!([
+            {"id": "fvrt_w", "type": "world", "favoriteId": world(1), "tags": ["worlds1"]},
+            {"id": "fvrt_b", "type": "avatar", "favoriteId": avatar(500), "tags": ["avatars2"]},
+            {"id": "fvrt_bad", "type": "avatar", "favoriteId": "wrld_x", "tags": ["avatars1"]}
+        ]);
+        let limits = serde_json::json!({"defaultMaxFavoriteGroups": 4, "defaultMaxFavoritesPerGroup": 50, "maxFavoriteGroups": {"avatar": 6, "world": 4, "friend": 3, "vrcPlusWorld": 4}, "maxFavoritesPerGroup": {"avatar": 50, "world": 100, "friend": 150, "vrcPlusWorld": 100}});
+        let made = serde_json::json!({"id": "fvrt_new", "type": "avatar", "favoriteId": avatar(7), "tags": ["avatars2"]});
+        let (mut c, seen) = client(vec![
+            (200, serde_json::Value::from(first).to_string()),
+            (200, second.to_string()),
+            (200, limits.to_string()),
+            (200, made.to_string()),
+            (200, r#"{"success":{"message":"ok"}}"#.into()),
+        ]);
+        c.avatar_lists.insert("avatars2".into(), (Instant::now(), vec![]));
+        c.avatar_lists.insert("featured:0".into(), (Instant::now(), vec![]));
+        let all = Client::avatar_favorites(&mut c).unwrap();
+        assert_eq!(all.len(), PAGE + 1, "a world's and a misshapen one left out");
+        assert_eq!(all[PAGE], AvatarFavorite { id: "fvrt_b".into(), avatar: avatar(500), group: "avatars2".into() });
+        assert_eq!(c.avatar_favorite_limits().unwrap(), AvatarFavoriteLimits { groups: 6, per_group: 50 });
+        let f = c.add_avatar_favorite(&avatar(7), "avatars2").unwrap();
+        assert_eq!(f, AvatarFavorite { id: "fvrt_new".into(), avatar: avatar(7), group: "avatars2".into() });
+        assert_eq!(c.avatar_lists.keys().collect::<Vec<_>>(), ["featured:0"], "the group's kept list went, the featured stayed");
+        c.remove_favorite(&f.id).unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].starts_with("GET https://api.vrchat.cloud/api/1/favorites?type=avatar&n=100&offset=0"), "{}", seen[0]);
+        assert!(seen[2].starts_with("GET https://api.vrchat.cloud/api/1/auth/user/favoritelimits"), "{}", seen[2]);
+        let body: serde_json::Value = serde_json::from_str(seen[3].splitn(3, ' ').nth(2).unwrap()).unwrap();
+        assert_eq!(body, serde_json::json!({"type": "avatar", "favoriteId": avatar(7), "tags": ["avatars2"]}));
+        assert!(seen[4].starts_with("DELETE https://api.vrchat.cloud/api/1/favorites/fvrt_new"), "{}", seen[4]);
+    }
+
+    /// Limits VRChat does not say are an account's without VRC+; what is not an avatar or a group is never sent.
+    #[test]
+    fn unsaid_limits_and_wrong_ids() {
+        let (mut c, seen) = client(vec![(200, "{}".into())]);
+        assert_eq!(c.avatar_favorite_limits().unwrap(), AvatarFavoriteLimits { groups: AVATAR_GROUPS_FREE, per_group: AVATAR_GROUP_MOST });
+        assert_eq!(c.add_avatar_favorite(&world(1), "avatars1"), Err(Error::NotFound));
+        assert_eq!(c.add_avatar_favorite(&avatar(1), "../avatars1"), Err(Error::NotFound));
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]

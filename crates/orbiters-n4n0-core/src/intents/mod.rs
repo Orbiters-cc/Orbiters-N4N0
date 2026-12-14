@@ -334,10 +334,11 @@ impl Page {
             Page::AppProjects => tr("Projects"),
             Page::AppN4n0 => "N4N0",
             Page::AppCaptures => tr("Photos & captures"),
-            Page::AppWorlds => tr("Worlds"),
+            // Batch 1216: Visited worlds and Video history are History's two filters (the window opens it on them).
+            Page::AppWorlds => tr("History"),
             Page::AppEvents => tr("Events"),
             Page::AppGroups => tr("Your groups"),
-            Page::AppVideos => tr("Video history"),
+            Page::AppVideos => tr("History"),
             Page::AppSettings => tr("Settings"),
         }
     }

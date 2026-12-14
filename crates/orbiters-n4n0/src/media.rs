@@ -315,7 +315,16 @@ impl Watcher {
             MediaCommand::Previous | MediaCommand::Next => {}
         }
         state.version += 1;
-        state.commands.push_back(command);
+        // A slider dragged sends a level a frame: of the same kind waiting last, only the newest matters (batch 1216 [16]:
+        // every level was queued and set one after the other, the app's volume up to seconds behind the slider). Only
+        // the last one waiting is replaced, so a mute between two levels keeps its place.
+        let same = |a: &MediaCommand| {
+            matches!((a, &command), (MediaCommand::AppVolume(_), MediaCommand::AppVolume(_)) | (MediaCommand::Volume(_), MediaCommand::Volume(_)) | (MediaCommand::Seek(_), MediaCommand::Seek(_)))
+        };
+        match state.commands.back_mut().filter(|last| same(last)) {
+            Some(last) => *last = command,
+            None => state.commands.push_back(command),
+        }
         state.wanted_until = Some(Instant::now() + WANT_FOR);
         self.start(&mut state);
         wake.notify_one();
@@ -345,10 +354,16 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, read: Arc<Condvar>, make: MakeBacke
             }
             state.commands.drain(..).collect()
         };
+        let ran = !commands.is_empty();
         for command in commands {
             if let Err(e) = backend.run(command) {
                 eprintln!("media: {command:?}: {e}");
             }
+        }
+        // While commands keep coming (a slider dragged), they go first: the reading, which can take a while, waits for a
+        // pause in them (batch 1216 [16]).
+        if ran && more_within(lock, wake, SETTLE) {
+            continue;
         }
         let previous = lock.locked().reading.clone();
         let mut reading = backend.read(&previous);
@@ -371,6 +386,23 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, read: Arc<Condvar>, make: MakeBacke
             let _ = wake.wait_timeout_locked(state, EVERY);
         }
     }
+}
+
+/// How long the reading waits after a command for the next one.
+const SETTLE: Duration = Duration::from_millis(60);
+
+/// Whether a command comes within `wait`.
+fn more_within(lock: &Mutex<State>, wake: &Condvar, wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    let mut state = lock.locked();
+    while state.commands.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        state = wake.wait_timeout_locked(state, left).0;
+    }
+    true
 }
 
 fn same(a: &Reading, b: &Reading) -> bool {
@@ -574,6 +606,62 @@ mod tests {
         let read = watcher.fresh(Duration::from_secs(5));
         assert!(!read.media.unwrap().playing, "the backend's own reading says so too");
         assert_eq!(asked.lock().unwrap().as_slice(), &[MediaCommand::Pause]);
+    }
+
+    /// A backend as slow as a real one: each command and each reading take a while.
+    struct Slow(Arc<Mutex<Vec<MediaCommand>>>);
+
+    impl MediaBackend for Slow {
+        fn run(&mut self, command: MediaCommand) -> Result<(), String> {
+            // Slower than a frame, as a set that lists every device's sessions can be: levels come faster than they go.
+            std::thread::sleep(Duration::from_millis(30));
+            self.0.lock().unwrap().push(command);
+            Ok(())
+        }
+
+        fn read(&mut self, _previous: &Reading) -> Reading {
+            std::thread::sleep(Duration::from_millis(80));
+            Reading { media: Some(Media { title: "Slow".into(), sound: AppSound::Level(Volume { percent: 50, muted: false }), ..Default::default() }), volume: None, art: None }
+        }
+    }
+
+    /// Batch 1216 [16] ("the sound slider on Now playing didn't work for Chrome or had an insane delay"): a slider dragged
+    /// sends a level every frame; only the newest waiting is set, a mute between two levels keeps its place, and no
+    /// reading runs while the levels keep coming, so the app follows the slider within a command's time.
+    #[test]
+    fn a_dragged_slider_sets_the_newest_level_at_once() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let kept = asked.clone();
+        let watcher = Watcher::with_links(move || Box::new(Slow(kept)), Links::new(Arc::new(|_, _| Ok(Vec::new()))));
+        let _ = watcher.fresh(Duration::from_secs(5));
+        let began = Instant::now();
+        let mut late = Duration::ZERO;
+        for percent in 0..=60u8 {
+            watcher.command(MediaCommand::AppVolume(percent));
+            std::thread::sleep(Duration::from_millis(16));
+            // The newest level set, at most a command and a frame ago.
+            let set = asked.lock().unwrap().iter().rev().find_map(|c| if let MediaCommand::AppVolume(p) = c { Some(*p) } else { None });
+            if let Some(set) = set {
+                late = late.max(Duration::from_millis(16 * (percent.saturating_sub(set)) as u64));
+            }
+        }
+        let dragged = began.elapsed();
+        std::thread::sleep(Duration::from_millis(100));
+        let set: Vec<u8> = asked.lock().unwrap().iter().filter_map(|c| if let MediaCommand::AppVolume(p) = c { Some(*p) } else { None }).collect();
+        assert_eq!(set.last(), Some(&60), "the last level is set: {set:?}");
+        assert!(set.len() < 61, "levels waiting are replaced by newer ones: {} set", set.len());
+        // Before: every level queued, each followed by a reading, the app ever further behind (seconds by the end).
+        assert!(late <= Duration::from_millis(96), "the app's volume stays within a few frames of the slider: {late:?} in {dragged:?}");
+        // A mute between two levels keeps its place.
+        asked.lock().unwrap().clear();
+        {
+            let mut state = watcher.state.0.lock().unwrap();
+            state.commands.push_back(MediaCommand::AppVolume(10));
+            state.commands.push_back(MediaCommand::AppMute(true));
+        }
+        watcher.command(MediaCommand::AppVolume(20));
+        let _ = watcher.fresh(Duration::from_secs(5));
+        assert_eq!(asked.lock().unwrap().as_slice(), &[MediaCommand::AppVolume(10), MediaCommand::AppMute(true), MediaCommand::AppVolume(20)]);
     }
 
     /// A mixer the test changes from outside while the watcher reads it.

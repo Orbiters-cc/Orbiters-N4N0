@@ -195,7 +195,7 @@ pub(crate) fn read_again<T>(api: &Api, fresh: &std::sync::OnceLock<Api>, waits: 
     let mut result = read(api);
     for wait in waits {
         match &result {
-            Err(e) if account::connection_lost(e) => orbiters_core::log_info!("network: connection lost ({e:#}), asked again"),
+            Err(e) if account::connection_lost(e) => orbiters_core::log_info!("network: connection lost ({e:#}), asked again", e = e),
             _ => return result,
         }
         std::thread::sleep(*wait);

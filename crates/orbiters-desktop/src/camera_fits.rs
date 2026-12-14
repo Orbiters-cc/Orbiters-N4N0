@@ -147,7 +147,7 @@ impl Fits {
         let Some(text) = std::fs::read_to_string(Self::file()).ok() else { return Fits::default() };
         let (fits, dropped) = Self::parse_counted(&text);
         if dropped > 0 {
-            log_info!("{}: {dropped} camera panel measures from before the camera cluster (file version {FITS_VERSION}) dropped once", Self::file().display()); // i18n: not shown (a log's line)
+            log_info!("{}: {dropped} camera panel measures from before the camera cluster (file version {FITS_VERSION}) dropped once", Self::file().display(), dropped = dropped, FITS_VERSION = FITS_VERSION); // i18n: not shown (a log's line)
             fits.save();
         }
         fits

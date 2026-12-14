@@ -420,7 +420,7 @@ impl RawMouse {
                         match RegisterRawInputDevices(&dev, size) {
                             Ok(()) => *registered = want,
                             // The optical tracker alone follows the view meanwhile; tried again at the next change.
-                            Err(e) => log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}"), // i18n: not shown (a log's line)
+                            Err(e) => log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}", e = e), // i18n: not shown (a log's line)
                         }
                     };
                     register(gate.wants_input(), &mut registered);

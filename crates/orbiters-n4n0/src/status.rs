@@ -696,7 +696,7 @@ pub fn pose_report_notice(report: &orbiters_n4n0_core::locomotion::CarryReport) 
         }
         R::UnknownPose => (
             NoticeKind::Info,
-            tr("Pose not kept: it was chosen before N4N0 was watching. Choose it once more and it is kept from then on").to_string(),
+            tr("Pose not kept: chosen before N4N0 was watching. Choose it again to keep it next time").to_string(),
         ),
         R::NoAnswer => (NoticeKind::Warning, tr("Pose not kept: the new avatar did not answer in time").to_string()),
     }

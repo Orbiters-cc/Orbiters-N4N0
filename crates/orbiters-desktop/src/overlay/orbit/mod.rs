@@ -4125,7 +4125,9 @@ impl Panels {
             voice_on: self.facts.voice_on,
             voice_mic: self.facts.voice_mic.clone(),
             n4n0_mic: self.facts.n4n0_mic.clone(),
-            can_states: menu.states_ready,
+            // Always offered (batch 1216 [29]): its switch works whatever VRChat wears, and its page says when the avatar
+            // is not known yet. Hidden until then, the owner could not find it.
+            can_states: true,
             states_locomotion: (snap.n4n0.states.locomotion.is_some() || snap.n4n0.states.avatar_id.is_some()).then(|| {
                 crate::states_view::states_line(&snap.n4n0.states)
             }),

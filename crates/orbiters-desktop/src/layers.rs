@@ -29,7 +29,10 @@ const LAYERS: &[(&str, &[&str])] = &[
         "ground_helper",
         // Batch 1214: the hand player (its session, view and tools), read by the window's pages and the overlay; its test window
         // gets the app's icon from `main`.
-        "hand_player"]),
+        "hand_player",
+        // Batch 1214: what an eye's picture covers, and whether the desktop's panels are wanted (pure, from the state): read by
+        // the hand player and the recorder as well as the overlay.
+        "eye_mirror", "panels_wanted"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.

@@ -140,7 +140,7 @@ const ZOOM_SIDE: u32 = 960;
 /// Whether VRChat's window is read at all: translation on, and turned on on the desktop itself (`window_on`), whoever translates: nothing is read or sent
 /// before (verify2-r15 S3).
 pub(crate) fn reads_window(settings: &TranslateSettings) -> bool {
-    settings.enabled && settings.window_on && orbiters_core::here::HERE.window_text
+    crate::panels_wanted::desk_translate_reads(settings)
 }
 
 /// `p` (whole picture pixels, x, y, width, height) as percents of `size`.

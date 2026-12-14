@@ -1127,7 +1127,7 @@ impl Controller {
             mic_id: Some(snap.settings.performance.mic_device.clone()).filter(|id| !id.is_empty()),
             target,
         };
-        let start_wait = if status.desktop_badge && !crate::overlay::orbit::wanted_on_desktop(snap) { Duration::from_secs(10) } else { Duration::from_secs(3) };
+        let start_wait = if status.desktop_badge && !crate::panels_wanted::wanted_on_desktop(snap) { Duration::from_secs(10) } else { Duration::from_secs(3) };
         let control = Arc::new(orbiters_video::RecordingControl::default());
         active.control = Some(control.clone());
         active.game = Some(game.clone());

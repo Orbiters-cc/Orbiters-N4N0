@@ -2213,7 +2213,17 @@ echo "$*" >> "$root/asked"
 case "$1 $2" in
 "status ") echo "{\"event\":\"status\",\"account\":{\"steam_id\":\"$(cat "$root/account")\",\"account_name\":\"n\"}$(cat "$root/options" 2>/dev/null)}" ;;
 "engine repair")
+    if [ -e "$root/pause-repair" ]; then
+        echo '{"event":"engine_repairing","from":"v2","to":"v1","bytes_done":0,"bytes_total":0,"fraction":null}'
+    fi
     echo '{"event":"engine_repairing","from":"v2","to":"v1","bytes_done":1,"bytes_total":2,"fraction":0.5}'
+    if [ -e "$root/pause-repair" ]; then
+        for ((attempt=0; attempt<200; attempt++)); do
+            [ -e "$root/pause-repair" ] || break
+            sleep 0.05
+        done
+        echo '{"event":"engine_repairing","from":"v2","to":"v1","bytes_done":2,"bytes_total":2,"fraction":1}'
+    fi
     if [ -e "$root/busy" ]; then echo '{"event":"error","code":"busy","message":"m"}'; exit 1; fi
     if [ -e "$root/damaged" ]; then echo '{"event":"error","code":"engine_files","message":"m","engine":{"paths":["engine/wsd"],"reason":"why","action":"repair"}}'; exit 1; fi
     if [ -e "$root/after" ]; then mv "$root/after" "$root/options"; fi
@@ -2383,7 +2393,16 @@ fn home_repairs_before_play_and_asks_the_repaired_engine_for_both_features() {
     std::fs::write(root.join("asked"), "").unwrap();
     std::fs::write(root.join("options"), pending).unwrap();
     std::fs::write(root.join("after"), r#", "voile":{"repair_pending":false,"engine_files":[{"path":"engine/wsd","state":"ours"}]},"play_options":["--free-pointer","--shared-textures"]"#).unwrap();
-    let notice = press();
+    let pause = root.join("pause-repair");
+    std::fs::write(&pause, "").unwrap();
+    let notice = std::thread::scope(|scope| {
+        let first = scope.spawn(press);
+        eventually(|| controller.view().launcher.engine_trouble.as_ref().is_some_and(|trouble| trouble.repairing && trouble.percent == Some(50)));
+        assert_eq!(press(), Notice::Error(tr("It is being repaired already.").into()));
+        assert!(!asked().contains("steam play"));
+        std::fs::remove_file(pause).unwrap();
+        first.join().unwrap()
+    });
     assert!(matches!(notice, Notice::Sent { .. }), "{notice:?}");
     eventually(|| machine.play.attached().is_none());
     assert!(controller.view().launcher.engine_trouble.is_none());

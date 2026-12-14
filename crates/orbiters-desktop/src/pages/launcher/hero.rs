@@ -61,6 +61,9 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     }
     // A Mac whose engine's files no game starts on: said under the Play button, with what ends it.
     if let Some(trouble) = state.data.engine_trouble.clone().filter(|_| !running) {
+        if trouble.repairing && matches!(play, PlayState::Starting(_)) {
+            return;
+        }
         return super::super::block(ui, cx, index, LINE_H, |ui, rect| engine_trouble(ui, cx, state, rect, &trouble));
     }
     // A Mac about to start VRChat in Low Power Mode while on power: said, with where to change it (never changed here).
@@ -153,16 +156,20 @@ fn picture_lost(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, session: &s
 
 /// The files of the Mac's engine no game starts on: what ends it, the files on hover, and Repair when that is what does
 /// (it installs them again; while it does, how far it is).
-fn engine_trouble(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, trouble: &orbiters_core::launcher::EngineTrouble) {
+fn engine_line(trouble: &orbiters_core::launcher::EngineTrouble) -> String {
     use orbiters_core::obelisk::EngineAction;
-    let repairs = trouble.action == EngineAction::Repair;
-    let line: String = match (trouble.repairing, trouble.percent, trouble.action) {
+    match (trouble.repairing, trouble.percent, trouble.action) {
         (true, Some(percent), _) => tr!("Repairing what runs VRChat: {percent} %", percent = percent),
         (true, None, _) => tr("Repairing what runs VRChat…").into(),
         (false, _, EngineAction::QuitGame) => tr("An update of what runs VRChat was cut short while a game runs on it: quit that game, then press Play.").into(),
         (false, _, EngineAction::CheckStorage) => tr("What runs VRChat on this Mac cannot be locked while it plays: check that its folder can be written and that its disk is not full.").into(),
         (false, _, _) => tr("What runs VRChat on this Mac is not whole, so it was not started.").into(),
-    };
+    }
+}
+
+fn engine_trouble(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, trouble: &orbiters_core::launcher::EngineTrouble) {
+    let repairs = trouble.action == orbiters_core::obelisk::EngineAction::Repair;
+    let line = engine_line(trouble);
     let button = (repairs && !trouble.repairing).then(|| widgets::Button::new(tr("Repair")).variant(widgets::Variant::Primary).id_salt("launcher-repair-engine"));
     let bw = button.as_ref().map_or(0.0, |b| b.desired_width(ui));
     let at = Rect::from_min_size(pos2(rect.right() - 12.0 - bw, rect.center().y - 16.0), vec2(bw, 32.0));
@@ -315,6 +322,11 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
     let offered = states::profiles(&state.data, state.added_profile);
     let next = states::next_here(&offered, state.chosen_profile);
     let play = making(state, states::play_here(&state.data, &offered, next));
+    let repair = state.data.engine_trouble.as_ref().filter(|trouble| !VR_HERE && trouble.repairing && !matches!(state.data.game, Game::Running(_))).map(engine_line);
+    let play = match play {
+        PlayState::Ready | PlayState::OtherStarting if repair.is_some() => PlayState::Starting(LaunchMode::Desktop),
+        other => other,
+    };
     let invite = invite(state).filter(|_| !state.places.showing);
     let busy = one_at_a_time(&state.data.game);
     match play {
@@ -381,7 +393,7 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
         // While VRChat runs on the chosen profile, a place chosen in Where goes into that game (owner's decision, 2026-12-03).
         let in_game = super::destinations::in_game_label(state);
         for (r, mode) in buttons {
-            if play_button(ui, r, mode, play, true, whose.as_deref(), state.places.held(), in_game) {
+            if play_button(ui, r, mode, play, true, whose.as_deref(), state.places.held(), in_game, repair.as_deref()) {
                 // The choice stays on the profile just started, so the buttons say it starts, then runs.
                 state.chosen_profile = Some(next);
                 // Into the place chosen above (Where), or VRChat's own start.
@@ -432,6 +444,7 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
     if let Some(invite) = invite {
         // The Play buttons above start a VRChat of the chosen profile; the invite's own buttons go to its world.
         let card_play = match states::play(&state.data) {
+            _ if repair.is_some() => PlayState::Starting(LaunchMode::Desktop),
             PlayState::Running(mode) => PlayState::Running(mode),
             PlayState::Starting(mode) => PlayState::Starting(mode),
             _ => PlayState::Ready,
@@ -446,7 +459,7 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
 /// turning ring and "Starting…"; the other one waits. Returns whether it was pressed.
 /// `held`: why it starts nothing now (the place chosen is closed, or nobody can be asked about it): greyed, with that.
 #[allow(clippy::too_many_arguments)]
-fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>) -> bool {
+fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>, repair: Option<&str>) -> bool {
     let ctx = ui.ctx().clone();
     let (label, sub, glyph) = match mode {
         LaunchMode::Vr => (tr("Play in VR"), tr("With your headset, through SteamVR"), icons::VIRTUAL_REALITY),
@@ -507,7 +520,7 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: 
         }
         x += chip + 14.0;
         let (title, sub) = match starting {
-            true => (tr("Starting VRChat…"), sub),
+            true => (repair.unwrap_or_else(|| tr("Starting VRChat…")), sub),
             false if running => (
                 match mode {
                     LaunchMode::Vr => tr("VRChat is running in VR"),
@@ -633,17 +646,17 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
             let gap = 10.0;
             let bw = ((right - x - gap) * 0.5).min(220.0);
             if !VR_HERE {
-                if play_button(ui, Rect::from_min_size(pos2(x, by), vec2(bw, bh)), LaunchMode::Desktop, play, false, None, None, None) {
+                if play_button(ui, Rect::from_min_size(pos2(x, by), vec2(bw, bh)), LaunchMode::Desktop, play, false, None, None, None, None) {
                     let profile = states::next_here(&states::profiles(&state.data, state.added_profile), state.chosen_profile);
                     state.act(cx, clock, Action::AcceptInviteOn { invite: invite.id.clone(), mode: LaunchMode::Desktop, profile });
                 }
             } else {
             let vr = Rect::from_min_size(pos2(x, by), vec2(bw, bh));
             let desk = Rect::from_min_size(pos2(vr.right() + gap, by), vec2(bw, bh));
-            if play_button(ui, vr, LaunchMode::Vr, play, false, None, None, None) {
+            if play_button(ui, vr, LaunchMode::Vr, play, false, None, None, None, None) {
                 state.act(cx, clock, Action::AcceptInvite { invite: invite.id.clone(), mode: LaunchMode::Vr });
             }
-            if play_button(ui, desk, LaunchMode::Desktop, play, false, None, None, None) {
+            if play_button(ui, desk, LaunchMode::Desktop, play, false, None, None, None, None) {
                 state.act(cx, clock, Action::AcceptInvite { invite: invite.id.clone(), mode: LaunchMode::Desktop });
             }
             }

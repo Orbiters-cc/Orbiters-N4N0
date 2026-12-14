@@ -232,6 +232,95 @@ fn while_visible(run: impl FnOnce(Arc<RecordingControl>) -> Result<RecordResult>
 }
 
 #[test]
+fn a_late_poll_holds_the_previous_picture_until_the_new_slot() -> Result<()> {
+    let dir = Temp::new();
+    let path = dir.0.path().join("late.mp4");
+    let mut movie = synthetic(&path, 1)?;
+    let settings = settings(dir.0.path(), VideoFps::Fps30);
+    let pixels = [0, 245, 0, 255].repeat(640 * 360);
+    movie.step(&settings, 100_000_000, Some(Picture { at: 100_000_000, width: 640, height: 360, stride: 2560, pixels: &pixels, bgra: true }))?;
+    movie.finish(133_333_334)?;
+    movie.writer.finalize()?;
+    let data = dir.read(&path);
+    assert_eq!(data["frames"], 4);
+    assert_eq!(data["pictures"], 2);
+    assert!((data["green"].as_f64().unwrap() - 0.1).abs() < 0.00002);
+    Ok(())
+}
+
+#[test]
+#[ignore = "isolated 60 Hz sources; needs existing Screen Recording permission and a graphical session"]
+fn fixed_rate_movies_keep_motion_and_timestamps() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Temp::new();
+    std::fs::set_permissions(dir.0.path(), std::fs::Permissions::from_mode(0o700))?;
+    let mut app = Command::new(dir.helper("windows")).arg("animate").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let line = BufReader::new(app.stdout.take().unwrap()).lines().next().unwrap()?;
+    let ids: Vec<u32> = line.split_whitespace().map(|text| text.parse().unwrap()).collect();
+    let owner = app.id();
+    let hwnd = Some(ids[0] as isize);
+    let read = dir.helper("read");
+    let policy = |flag: &str| -> Result<()> {
+        let status = Command::new("taskpolicy").args([flag, "-p", &std::process::id().to_string()]).status()?;
+        ensure!(status.success(), "taskpolicy {flag}: {status}");
+        Ok(())
+    };
+    let mut passed = true;
+    for target in [VideoTarget::SpoutCamera, VideoTarget::DesktopWindow { hwnd }, VideoTarget::DesktopScreen { hwnd }] {
+        for fps in [VideoFps::Fps60, VideoFps::Fps30] {
+            let session = tempfile::tempdir()?;
+            std::fs::set_permissions(session.path(), std::fs::Permissions::from_mode(0o700))?;
+            let sender = if matches!(target, VideoTarget::SpoutCamera) {
+                let mut sender = Command::new("python3").arg("src/mac/proof/sender.py").arg(session.path()).arg("animate").stdout(Stdio::piped()).spawn()?;
+                assert_eq!(BufReader::new(sender.stdout.take().unwrap()).lines().next().unwrap()?, "ready");
+                orbiters_spout::set_session(Some(orbiters_spout::Session { shared: session.path().into(), guest_tmp: session.path().into() }));
+                Some(sender)
+            } else {
+                ensure!(orbiters_core::mac_windows::screen_recording() == Some(true), "Screen Recording unavailable");
+                None
+            };
+            let options = RecordingOptions::default();
+            let panels = options.panels.clone();
+            let config = RecordConfig {
+                world_name: String::new(),
+                settings: VideoSettings { crop_to_guide: false, record_mic: false, ..settings(dir.0.path(), fps) },
+                target: target.clone(),
+                spout_sender: "VRCSender1".into(),
+                vrchat_pid: owner,
+                mic_id: None,
+            };
+            policy("-b")?;
+            let result = while_visible(|control| record_with_options(config, control.clone(), |progress| {
+                if progress.seconds == 1 {
+                    panels.lock().unwrap().push(PanelWindow { id: ids[1], owner });
+                }
+                if progress.seconds >= 4 {
+                    control.stop();
+                }
+            }, options));
+            policy("-B")?;
+            orbiters_spout::set_session(None);
+            let movie = result?;
+            if let Some(mut sender) = sender {
+                assert!(sender.wait()?.success());
+            }
+            let rate = fps.as_u32();
+            let output = Command::new(&read).arg(movie.path).arg(rate.to_string()).output()?;
+            ensure!(output.status.success(), "{output:?}");
+            let data: Value = serde_json::from_slice(&output.stdout)?;
+            let motion = data["pictures"].as_f64().unwrap() / movie.duration_s;
+            eprintln!("{target:?} {rate}: {motion:.2} distinct/s {data}");
+            passed &= motion > rate as f64 * 0.90 && data["timingError"].as_f64().unwrap() < 0.00002 && data["frames"] == movie.frames;
+            passed &= (data["green"].as_f64().unwrap() >= 1.) == matches!(target, VideoTarget::DesktopScreen { .. });
+        }
+    }
+    drop(app.stdin.take());
+    app.wait()?;
+    assert!(passed);
+    Ok(())
+}
+
+#[test]
 fn shared_memory_stall_close_reopen_resize_and_disconnect() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let dir = Temp::new();

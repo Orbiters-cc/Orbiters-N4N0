@@ -69,8 +69,9 @@ pub const OPEN: i64 = i64::MAX;
 /// nightly.54's (import tables), both marked 1; 2: the schema runs again on either, so a .53 store gets the import tables;
 /// 3: the imported tables hold one row per recorder (they held one row with a mask of recorders): [`repair_v2`];
 /// 4: the full-text table `search` is gone (batch 1214 review: nothing ever wrote or read it; the history's searches read
-/// and merge the rows, 5-160 ms on a whole store of three tools' years).
-const VERSION: i64 = 4;
+/// and merge the rows, 5-160 ms on a whole store of three tools' years);
+/// 5 (b1215/misc): `seen_worlds`, the worlds whose details the person looked at in Worlds in 3D.
+pub(crate) const VERSION: i64 = 5;
 
 /// The tables Home's import writes, as version 2 had them (one row, a `source_mask` of the recorders that had it).
 const IMPORT_TABLES: [&str; 6] = ["stays", "met", "watched", "worn", "favorites", "places"]; // i18n: not shown (SQL and the store's own keys)
@@ -229,6 +230,32 @@ pub fn user_idx(conn: &Connection, vrc_id: &str) -> rusqlite::Result<i64> {
 pub fn find_user(conn: &Connection, vrc_id: &str) -> Option<i64> {
     let mut q = conn.prepare_cached("SELECT id FROM users WHERE vrc_id = ?1").ok()?; // i18n: not shown (SQL)
     q.query_row([vrc_id], |r| r.get(0)).optional().ok().flatten()
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Worlds visited and seen (batch 1215).
+
+/// The worlds (ids, lower case) the store knows an instance of was entered: N4N0's own stays and every recorder's imported ones.
+pub fn visited_worlds(conn: &Connection) -> rusqlite::Result<std::collections::HashSet<String>> {
+    let mut q = conn.prepare("SELECT DISTINCT world FROM stays")?; // i18n: not shown (SQL)
+    let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+    rows.map(|w| w.map(|w| w.to_ascii_lowercase())).collect()
+}
+
+/// The worlds (ids, lower case) whose details the person looked at in Worlds in 3D.
+pub fn seen_worlds(conn: &Connection) -> rusqlite::Result<std::collections::HashSet<String>> {
+    let mut q = conn.prepare("SELECT world FROM seen_worlds")?; // i18n: not shown (SQL)
+    let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+    rows.collect()
+}
+
+/// `world` was looked at, at `at` (Unix seconds): one row per world, its first and last look and how many.
+pub fn mark_seen(conn: &Connection, world: &str, at: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO seen_worlds (world, first_at, last_at, looks) VALUES (?1, ?2, ?2, 1) ON CONFLICT (world) DO UPDATE SET last_at = max(last_at, excluded.last_at), looks = looks + 1", // i18n: not shown (SQL)
+        params![world.to_ascii_lowercase(), at],
+    )?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

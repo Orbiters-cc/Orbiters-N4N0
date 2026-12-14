@@ -411,7 +411,7 @@ fn a_version_2_store_is_repaired_once_and_loses_nothing() {
         .unwrap();
     }
     let conn = hs::open(&store).unwrap();
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), hs::VERSION);
     let rows = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     assert_eq!(rows("SELECT COUNT(*) FROM stays"), 3, "VRCX's, VRCX-0's and VRCNext's");
     assert_eq!(rows("SELECT seconds FROM stays WHERE source = 1 AND world LIKE 'wrld_%0001'"), 2_400, "VRCX's twice: once, with its length");
@@ -518,7 +518,7 @@ fn a_version_3_store_loses_the_unused_search_table_and_keeps_its_rows() {
         conn.execute("INSERT INTO stays (start_at, world, source, seconds, name) VALUES (1770000000, ?1, 1, 600, 'Midnight Rooftop')", [W1]).unwrap();
     }
     let conn = hs::open(&store).unwrap();
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), hs::VERSION);
     let left: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name LIKE 'search%'", [], |r| r.get(0)).unwrap();
     assert_eq!(left, 0, "the table and its shadow tables are gone");
     let kept: i64 = conn.query_row("SELECT seconds FROM stays", [], |r| r.get(0)).unwrap();
@@ -536,7 +536,7 @@ fn a_store_of_either_earlier_nightly_is_migrated_and_takes_an_import() {
         let store = fx.dir.join("history.sqlite3");
         old_store(&store, schema);
         let mut conn = hs::open(&store).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 4, "{name}");
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), hs::VERSION, "{name}");
         assert_eq!(tables(&conn), wanted, "{name}: today's tables, no more, no fewer");
         let kept: (i64, i64) = conn.query_row("SELECT start_at, end_at FROM sessions", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(kept, (1_770_000_000, 1_770_003_600), "{name}: the session stays");

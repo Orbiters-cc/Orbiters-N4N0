@@ -63,3 +63,8 @@ CREATE TABLE IF NOT EXISTS avatars (
     id TEXT NOT NULL, source INTEGER NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (id, source, kind)
 ) WITHOUT ROWID;
+-- Worlds in 3D: the worlds whose details the person looked at for 2 s or more, one row per world (store version 5,
+-- b1215/misc). Ids in lower case.
+CREATE TABLE IF NOT EXISTS seen_worlds (
+    world TEXT PRIMARY KEY, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, looks INTEGER NOT NULL DEFAULT 1
+) WITHOUT ROWID;

@@ -24,7 +24,7 @@
 use super::desktop::PanelWindow;
 use crate::backend::Ctl;
 use crate::controller::explorer::{Command, WorldNotice};
-use crate::world_notice::{self, Part, CARD};
+use crate::world_notice::{self, Part, CARD_TALL};
 use egui::{pos2, vec2, Pos2, Rect, Vec2};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::POINT;
@@ -36,7 +36,7 @@ const MARGIN: f32 = 14.0;
 /// the bottom right corner, by the window's height and a little smaller than the panels (1.35 at 1080 high), so that with
 /// VRChat's Quick Menu open it lies right of the menu's foot and under our wing in every shape of window (`tests`).
 pub(crate) fn rect(client: Vec2) -> (Rect, f32) {
-    rect_of(client, CARD)
+    rect_of(client, CARD_TALL)
 }
 
 /// [`rect`] for a card of `card` units (the avatar gun's is a little larger).
@@ -170,14 +170,14 @@ impl Shown for WorldNotice {
         world_notice::size(self)
     }
     fn part_at(&self, p: Pos2) -> Option<Part> {
-        world_notice::part_at_in(p, self.switch.is_some())
+        world_notice::part_of(self, p)
     }
     fn look(&self, _now_ms: u64) -> u64 {
-        // Its point, and its switch's words (batch 1129 D).
-        super::super::floating::prompt::look_of((self.earns == Some(1.0), self.switch.as_ref().map(|s| s.label())))
+        // Its point, its switch's words (batch 1129 D), and whether "Don't show again" was pressed (batch 1215).
+        super::super::floating::prompt::look_of((self.earns == Some(1.0), self.switch.as_ref().map(|s| s.label()), self.off))
     }
     fn paint(&self, p: &egui::Painter, zoom: f32, hover: Option<Part>, _now_ms: u64) {
-        world_notice::paint_card_with(p, Pos2::ZERO, zoom, world_notice::GROUND, self.earns == Some(1.0), self.switch.as_ref(), hover);
+        world_notice::paint_notice(p, Pos2::ZERO, zoom, world_notice::GROUND, self, hover);
     }
     fn press(&self, backend: &Ctl, part: Part) {
         if let Some(command) = world_notice::command(self, Some(part)) {
@@ -190,11 +190,15 @@ impl Shown for WorldNotice {
     fn pointed(&self, backend: &Ctl) {
         backend.explorer(Command::NoticePointed { id: self.id });
     }
+    /// "Don't show again" keeps it: it says there, for a moment, where to turn these cards back on (batch 1215).
+    fn goes_on_press(&self, part: Part) -> bool {
+        self.off || part != Part::Off
+    }
     fn opacity(&self, now_ms: u64) -> f32 {
         world_notice::opacity(self, now_ms)
     }
     fn keyed(&self) -> Vec<(Part, Rect)> {
-        world_notice::keyed(self.switch.as_ref())
+        world_notice::keyed_of(self)
     }
 }
 
@@ -585,7 +589,14 @@ mod tests {
                 .filter(|p| !p.zone.only_while_needed())
                 .map(|p| p.rect)
                 .collect();
-            assert!(clear(card, &[qm]), "{w}x{h}: the Quick Menu {qm:?} {card:?}");
+            if w / h < 16.0 / 9.0 - 0.01 {
+                // Batch 1215: the card is a row taller ("Don't show again"); in a 4:3 window its whole size reaches the menu's foot by a
+                // few pixels, so with the Quick Menu open it lies there a little smaller, still in the corner (`place`).
+                let (r, _) = place(client, CARD_TALL, &[qm]).expect("room beside the Quick Menu");
+                assert!(clear(r, &[qm]) && r.right() > w * 0.9 && r.top() > h * 0.7, "{w}x{h}: {r:?}");
+            } else {
+                assert!(clear(card, &[qm]), "{w}x{h}: the Quick Menu {qm:?} {card:?}");
+            }
             if w / h >= 16.0 / 9.0 - 0.01 {
                 assert!(clear(card, &wing), "{w}x{h}: our wing");
             } else {
@@ -620,7 +631,7 @@ mod tests {
 
     /// Every card that shows in the corner: the world notice (with and without its switch), the card of a 3D picture just taken, the avatar
     /// gun's (with and without its hint).
-    const CARDS: [Vec2; 5] = [world_notice::CARD, world_notice::CARD_TALL, crate::overlay::offer_card::CARD, crate::avatar_gun_ui::CARD, crate::avatar_gun_ui::TALL];
+    const CARDS: [Vec2; 5] = [world_notice::CARD_TALL, world_notice::CARD_TALLER, crate::overlay::offer_card::CARD, crate::avatar_gun_ui::CARD, crate::avatar_gun_ui::TALL];
 
     /// Batch 1203, why the card went (Enzo: "if I open the quick menu to get the mouse pointer, the popup disappears"): at its corner and
     /// size, the foot of our wing ("Share 3D capture") lies on it with the Quick Menu open, in a 1920 x 1080 window as in a 1440p
@@ -676,20 +687,26 @@ mod tests {
         assert!(top.iter().all(|t| t.starts_with("800x600") || t.starts_with("1024x768")), "top corner: {top:#?}");
     }
 
-    /// The keys press the card's parts in reading order, the cross last: the world notice's "Take a 3D picture", its switch, its cross;
+    /// The keys press the card's parts in reading order, the cross last: the world notice's "Take a 3D picture", its switch, its
+    /// "Don't show again" (batch 1215), its cross (once "Don't show again" was pressed, its cross alone);
     /// the share card's two slots then its cross (Not now / Share while it asks); the avatar gun's two answers.
     #[test]
     fn its_keys_follow_its_buttons() {
         use crate::controller::explorer::WorldNotice;
-        let notice = WorldNotice { id: 7, world_id: "wrld_x".into(), world_name: "A world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 12_000, switch: None };
+        let notice = WorldNotice { id: 7, world_id: "wrld_x".into(), world_name: "A world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 12_000, switch: None, off: false };
         assert_eq!(key_part(&notice, Some(0), true), Some(Part::Take));
-        assert_eq!(key_part(&notice, Some(1), true), Some(Part::Close));
-        assert_eq!(key_part(&notice, Some(2), true), None, "no third");
+        assert_eq!(key_part(&notice, Some(1), true), Some(Part::Off));
+        assert_eq!(key_part(&notice, Some(2), true), Some(Part::Close));
+        assert_eq!(key_part(&notice, Some(3), true), None, "no fourth");
         assert_eq!(key_part(&notice, Some(0), false), None, "keys not live (the wheel's numbers, another program in front)");
         assert_eq!(key_part(&notice, None, true), None);
         for (k, (part, r)) in notice.keyed().into_iter().enumerate() {
             assert_eq!(notice.part_at(cap_at(r)), Some(part), "cap {} lies on its part", k + 1);
         }
+        assert!(notice.goes_on_press(Part::Take) && notice.goes_on_press(Part::Close) && !notice.goes_on_press(Part::Off), "Don't show again stays to say so");
+        let said = WorldNotice { off: true, ..notice.clone() };
+        assert_eq!(said.keyed().into_iter().map(|(p, _)| p).collect::<Vec<_>>(), vec![Part::Close]);
+        assert!(said.goes_on_press(Part::Close));
         let gun = crate::controller::avatar_gun::Card {
             id: 1,
             kind: crate::controller::avatar_gun::CardKind::Ask,

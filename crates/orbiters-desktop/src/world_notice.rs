@@ -13,14 +13,16 @@
 //! - In a headset: before the eyes, low and to the right of where they looked when it came ([`VR_SPOT`], the band of
 //!   [`crate::overlay::floating::prompt`]), pressed with a laser; never over a menu, our panel or SteamVR's dashboard.
 //! - In desktop mode: in the bottom right corner of VRChat's window ([`crate::overlay::orbit::desk_notice`]).
-//! Settings › Orbiters account turns these notices off.
+//! Settings › Orbiters account turns these notices off, and so does the card's own "Don't show again" (batch 1215, Enzo: 'add a
+//! button "don't show again"'): a quiet row of its own under its action, apart from the cross (which closes this one card). Pressed,
+//! the switch goes off at once and the card says for a moment where to turn it back on ([`paint_said`]).
 //!
 //! Pointed at (the window's pointer, a laser in a headset, the mouse over VRChat's window), its time starts again (batch 1201 B,
 //! Enzo: "it doesn't disappear while he was about to click on it"): each surface says so at most every [`POINTED_EVERY`]
 //! ([`pointed_due`], [`Command::NoticePointed`]).
 
 use crate::backend::Ctl;
-use crate::controller::explorer::{Command, WorldNotice, EARNED_ONE, NOTICE_EARNS, NOTICE_TITLE, NOTICE_WHY, NOT_NOW, TAKE};
+use crate::controller::explorer::{Command, WorldNotice, DONT_SHOW, DONT_SHOW_WHY, EARNED_ONE, NOTICE_EARNS, NOTICE_TITLE, NOTICE_WHY, NOT_NOW, OFF_DONE, OFF_WHERE, TAKE};
 use crate::controller::notice_switch::{Switch, SwitchState};
 use egui::{pos2, vec2, Align2, Context, Id, Order, Painter, Pos2, Rect, Sense, Vec2};
 use orbiters_i18n::tr;
@@ -41,20 +43,38 @@ fn why_of(earns_one: bool) -> &'static str {
     }
 }
 
-/// The card's size in its units (points on the window, scaled for a headset and VRChat's window).
+/// The card's frame in its units (points on the window, scaled for a headset and VRChat's window): its words and its action. A
+/// friend alert ([`crate::friend_watch_ui`]) is this size.
 pub const CARD: Vec2 = vec2(288.0, 66.0);
-/// With its avatar switch (batch 1129 D): a third row under the action, the switch alone on it.
+/// The world notice: under its action, its "Don't show again" row (batch 1215).
 pub const CARD_TALL: Vec2 = vec2(288.0, 96.0);
-/// Where that row starts.
+/// With its avatar switch too (batch 1129 D): the switch alone on the row under the action, "Don't show again" under it.
+pub const CARD_TALLER: Vec2 = vec2(288.0, 126.0);
+/// Where the switch's row starts, and how high a row is.
 const SWITCH_TOP: f32 = 62.0;
+const ROW: f32 = 30.0;
+
+/// Where the "Don't show again" row starts: under the switch's when the card has one.
+fn off_top(tall: bool) -> f32 {
+    if tall {
+        SWITCH_TOP + ROW
+    } else {
+        SWITCH_TOP
+    }
+}
+
+/// The card's size with its switch (`tall`) or without.
+pub fn card_of(tall: bool) -> Vec2 {
+    if tall {
+        CARD_TALLER
+    } else {
+        CARD_TALL
+    }
+}
 
 /// The card's size for `notice`.
 pub fn size(notice: &WorldNotice) -> Vec2 {
-    if notice.switch.is_some() {
-        CARD_TALL
-    } else {
-        CARD
-    }
+    card_of(notice.switch.is_some())
 }
 const RADIUS: f32 = 16.0;
 const PAD: f32 = 14.0;
@@ -97,35 +117,63 @@ pub enum Part {
     Close,
     /// Its avatar switch: the avatar it names put on.
     Switch,
+    /// "Don't show again" (batch 1215): these cards off for every world.
+    Off,
 }
 
 /// Its parts that take a press, in reading order, the cross last, each with where its button starts (desktop keys, batch 1203):
 /// "Take a 3D picture", the avatar switch while it can be pressed, the cross.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn keyed(switch: Option<&Switch>) -> Vec<(Part, Rect)> {
-    let card = if switch.is_some() { CARD_TALL } else { CARD };
+    let card = card_of(switch.is_some());
     let pill = |top: f32| Rect::from_min_size(pos2(PAD - 3.0, top), vec2(130.0, 22.0));
     let mut out = vec![(Part::Take, pill(35.0))];
     if switch.is_some_and(Switch::pressable) {
         out.push((Part::Switch, pill(SWITCH_TOP + 3.0)));
     }
+    out.push((Part::Off, pill(off_top(switch.is_some()) + 3.0)));
     out.push((Part::Close, Rect::from_min_max(pos2(card.x - CLOSE_W, 0.0), card.to_pos2())));
     out
 }
 
+/// [`keyed`] for `notice`: once "Don't show again" was pressed, only its cross.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn keyed_of(notice: &WorldNotice) -> Vec<(Part, Rect)> {
+    let mut out = keyed(notice.switch.as_ref());
+    if notice.off {
+        out.retain(|(part, _)| *part == Part::Close);
+    }
+    out
+}
+
+/// The part of `notice` at `p` (its units from its top left): once "Don't show again" was pressed, the whole card closes it.
+pub fn part_of(notice: &WorldNotice, p: Pos2) -> Option<Part> {
+    let part = part_at_in(p, notice.switch.is_some())?;
+    Some(if notice.off { Part::Close } else { part })
+}
+
+/// [`part_of`] at `uv` (0 to 1 from the top left).
+pub fn part_of_uv(notice: &WorldNotice, uv: [f32; 2]) -> Option<Part> {
+    let card = size(notice);
+    part_of(notice, pos2(uv[0] * card.x, uv[1] * card.y))
+}
+
 /// The part at `p`, in the card's units from its top left.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn part_at(p: Pos2) -> Option<Part> {
     part_at_in(p, false)
 }
 
 /// [`part_at`] on the card with its switch (`tall`): its third row, left of the cross, is the switch.
 pub fn part_at_in(p: Pos2, tall: bool) -> Option<Part> {
-    let card = if tall { CARD_TALL } else { CARD };
+    let card = card_of(tall);
     if !Rect::from_min_size(Pos2::ZERO, card).contains(p) {
         return None;
     }
     Some(if p.x >= card.x - CLOSE_W {
         Part::Close
+    } else if p.y >= off_top(tall) {
+        Part::Off
     } else if tall && p.y >= SWITCH_TOP {
         Part::Switch
     } else {
@@ -134,13 +182,15 @@ pub fn part_at_in(p: Pos2, tall: bool) -> Option<Part> {
 }
 
 /// The part at `uv` (0 to 1 from the top left, as a laser hits a picture of the card alone).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn part_at_uv(uv: [f32; 2]) -> Option<Part> {
     part_at_uv_in(uv, false)
 }
 
 /// [`part_at_uv`] on the card with its switch (`tall`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn part_at_uv_in(uv: [f32; 2], tall: bool) -> Option<Part> {
-    let card = if tall { CARD_TALL } else { CARD };
+    let card = card_of(tall);
     part_at_in(pos2(uv[0] * card.x, uv[1] * card.y), tall)
 }
 
@@ -174,7 +224,7 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, earns_one: bool, h
 /// as a quiet outlined pill (the action stays the accent's), its words saying which avatar.
 pub fn paint_card_with(p: &Painter, at: Pos2, s: f32, ground: f32, earns_one: bool, switch: Option<&Switch>, hover: Option<Part>) {
     let u = |x: f32, y: f32| at + vec2(x, y) * s;
-    let card_size = if switch.is_some() { CARD_TALL } else { CARD };
+    let card_size = card_of(switch.is_some());
     let card = Rect::from_min_size(at, card_size * s);
     let ground = if hover.is_some() { (ground + DARKER).min(0.96) } else { ground };
     p.rect_filled(card, RADIUS * s, theme::alpha(theme::ink_950(), ground));
@@ -207,7 +257,14 @@ pub fn paint_card_with(p: &Painter, at: Pos2, s: f32, ground: f32, earns_one: bo
     if let Some(sw) = switch {
         paint_switch(p, u(PAD - 3.0, SWITCH_TOP + 3.0), s, room, sw, hover == Some(Part::Switch));
     }
-    // The cross, at the card's right end, its part the whole height.
+    paint_off(p, u(PAD - 3.0, off_top(switch.is_some()) + 3.0), s, room, hover == Some(Part::Off));
+    paint_cross(p, card, close_left, s, hover);
+}
+
+/// The cross at the right end of `card` (from `close_left` in its units), its part the whole height.
+fn paint_cross(p: &Painter, card: Rect, close_left: f32, s: f32, hover: Option<Part>) {
+    let u = |x: f32, y: f32| card.min + vec2(x, y) * s;
+    let card_size = card.size() / s;
     let zone = Rect::from_min_max(u(close_left, 0.0), card.max);
     p.line_segment([u(close_left, 17.0), u(close_left, card_size.y - 17.0)], egui::Stroke::new(1.0 * s, theme::white(0.12)));
     let on_close = hover == Some(Part::Close);
@@ -240,6 +297,52 @@ fn paint_switch(p: &Painter, at: Pos2, s: f32, room: f32, sw: &Switch, lit: bool
     widgets::text_truncated(p, pos2(pill.left() + lead, pill.center().y), Align2::LEFT_CENTER, &Txt::new(&words, size).weight(weight::SEMIBOLD).color(ink), words_room + 2.0 * s);
 }
 
+/// "Don't show again" from `at` (its top left), at most `room` wide (batch 1215): a quiet ghost button, an eye struck through and
+/// its words in the second ink on a faint ground, lit under the pointer. Nothing like the cross (its own words, its own row, the
+/// card's left), nor like the action (the accent's pill).
+fn paint_off(p: &Painter, at: Pos2, s: f32, room: f32, lit: bool) {
+    let words = tr(DONT_SHOW);
+    let lead = 11.0 * s + 12.0 * s + 5.0 * s;
+    let words_room = room - lead - 11.0 * s;
+    let size = crate::mismatch::fitting(p, words, &[11.5 * s, 11.0 * s, 10.5 * s, 10.0 * s], words_room);
+    let words_w = p.layout_no_wrap(words.to_string(), egui::FontId::proportional(size), theme::fg()).size().x.min(words_room);
+    let pill = Rect::from_min_size(at, vec2(lead + words_w + 11.0 * s, 22.0 * s));
+    p.rect_filled(pill, pill.height() / 2.0, theme::white(if lit { 0.15 } else { 0.06 }));
+    let ink = if lit { theme::fg() } else { theme::fg_2() };
+    widgets::icon(p, pos2(pill.left() + 11.0 * s + 6.0 * s, pill.center().y), icons::EYE_SLASH, 12.0 * s, ink);
+    widgets::text_truncated(p, pos2(pill.left() + lead, pill.center().y), Align2::LEFT_CENTER, &Txt::new(words, size).weight(weight::MEDIUM).color(ink), words_room + 2.0 * s);
+}
+
+/// The card once "Don't show again" was pressed (batch 1215), at the size it had (`tall`): an eye struck through and "You won't
+/// see these cards again", under them where to turn them back on, the cross at its right end. A press anywhere on it closes it.
+pub fn paint_said(p: &Painter, at: Pos2, s: f32, ground: f32, tall: bool, hover: Option<Part>) {
+    let u = |x: f32, y: f32| at + vec2(x, y) * s;
+    let card = Rect::from_min_size(at, card_of(tall) * s);
+    let ground = if hover.is_some() { (ground + DARKER).min(0.96) } else { ground };
+    p.rect_filled(card, RADIUS * s, theme::alpha(theme::ink_950(), ground));
+    let close_left = CARD.x - CLOSE_W;
+    let room = (close_left - 6.0 - PAD) * s;
+    widgets::icon(p, u(PAD + 7.0, 21.0), icons::EYE_SLASH, 14.0 * s, theme::accent());
+    let title_from = 7.0 * s + 7.0 * s + 7.0 * s;
+    let title = tr(OFF_DONE);
+    let size = crate::mismatch::fitting(p, title, &[13.0 * s, 12.5 * s, 12.0 * s, 11.5 * s], room - title_from);
+    widgets::text_truncated(p, u(PAD, 21.0) + vec2(title_from, 0.0), Align2::LEFT_CENTER, &Txt::new(title, size).weight(weight::SEMIBOLD).color(theme::fg()), room - title_from + 2.0 * s);
+    let mut job = Txt::new(tr(OFF_WHERE), 11.5 * s).color(theme::fg_2()).job(room);
+    job.wrap.max_rows = if tall { 5 } else { 3 };
+    let galley = p.layout_job(job);
+    p.galley(u(PAD, 34.0), galley, theme::fg_2());
+    paint_cross(p, card, close_left, s, hover);
+}
+
+/// The card `notice` shows now at `at`, `s` pixels a unit: the invitation, or what "Don't show again" says once pressed.
+pub fn paint_notice(p: &Painter, at: Pos2, s: f32, ground: f32, notice: &WorldNotice, hover: Option<Part>) {
+    if notice.off {
+        paint_said(p, at, s, ground, notice.switch.is_some(), hover);
+    } else {
+        paint_card_with(p, at, s, ground, notice.earns == Some(1.0), notice.switch.as_ref(), hover);
+    }
+}
+
 /// On the window: its size in points, and how far from the window's edges.
 const WINDOW_S: f32 = 1.1;
 const MARGIN: f32 = 20.0;
@@ -251,7 +354,6 @@ pub fn window(ctx: &Context, ctl: &Ctl, notice: Option<&WorldNotice>, lift: f32)
     let now = crate::controller::explorer::now_ms();
     let Some(notice) = notice.filter(|n| n.up(now)) else { return };
     let screen = ctx.content_rect();
-    let tall = notice.switch.is_some();
     let size = self::size(notice) * WINDOW_S;
     let rect = Rect::from_min_size(pos2(screen.right() - MARGIN - size.x, screen.bottom() - MARGIN - size.y - lift), size);
     let id = Id::unique(("orbiters-world-notice", notice.id));
@@ -260,7 +362,7 @@ pub fn window(ctx: &Context, ctl: &Ctl, notice: Option<&WorldNotice>, lift: f32)
         let mut p = ui.painter().clone();
         p.multiply_opacity(shown);
         let card = ui.interact(rect, id.with("card"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let part = |at: Option<Pos2>| at.and_then(|h| part_at_in(((h - rect.min) / WINDOW_S).to_pos2(), tall));
+        let part = |at: Option<Pos2>| at.and_then(|h| part_of(notice, ((h - rect.min) / WINDOW_S).to_pos2()));
         let hover = part(card.hover_pos());
         // Pointed at: its time starts again (batch 1201 B).
         let said = Id::new(("orbiters-world-notice-pointed", notice.id));
@@ -280,11 +382,13 @@ pub fn window(ctx: &Context, ctl: &Ctl, notice: Option<&WorldNotice>, lift: f32)
             ctx.request_repaint_after(POINTED_EVERY);
         }
         let card = match (hover, notice.switch.as_ref()) {
+            _ if notice.off => card,
             (Some(Part::Close), _) => card.on_hover_text(tr(NOT_NOW)),
+            (Some(Part::Off), _) => card.on_hover_text(tr(DONT_SHOW_WHY)),
             (Some(Part::Switch), Some(sw)) => card.on_hover_text(sw.hint()),
             _ => card.on_hover_text(why(notice)),
         };
-        paint_card_with(&p, rect.min, WINDOW_S, WINDOW_GROUND, notice.earns == Some(1.0), notice.switch.as_ref(), hover);
+        paint_notice(&p, rect.min, WINDOW_S, WINDOW_GROUND, notice, hover);
         if card.clicked() {
             if let Some(command) = command(notice, part(card.interact_pointer_pos())) {
                 ctl.explorer(command);
@@ -302,6 +406,8 @@ pub fn window(ctx: &Context, ctl: &Ctl, notice: Option<&WorldNotice>, lift: f32)
 pub fn command(notice: &WorldNotice, part: Option<Part>) -> Option<Command> {
     Some(match part {
         Some(Part::Close) => Command::NoticeDismiss { id: notice.id },
+        _ if notice.off => Command::NoticeDismiss { id: notice.id },
+        Some(Part::Off) => Command::NoticeOff { id: notice.id },
         Some(Part::Switch) if notice.switch.as_ref().is_some_and(Switch::pressable) => Command::NoticeSwitch { id: notice.id },
         Some(Part::Switch) => return None,
         _ => Command::NoticeTake { id: notice.id },
@@ -310,19 +416,33 @@ pub fn command(notice: &WorldNotice, part: Option<Part>) -> Option<Command> {
 
 /// In a headset: pixels a unit of its picture, the picture's size (the card alone, so a laser's place on it is a place on
 /// the card), its width in the play space, and where it is put: `distance` ahead of the eyes, `below` their line and
-/// `right` of it, in metres (about 17° right and 19° down: in view, out of the way of what is looked at). Its words are
-/// about 1° high there, as VRChat's own small labels.
+/// `right` of it, in metres. Its words are about 1° high there, as VRChat's own small labels.
 pub const VR_S: f32 = 2.2;
+/// [`CARD`]'s picture (a friend alert's).
 pub const VR_PX: [u32; 2] = [634, 146];
-/// With its switch.
+/// The world notice's ([`CARD_TALL`]), and with its switch ([`CARD_TALLER`]).
 pub const VR_TALL_PX: [u32; 2] = [634, 211];
+pub const VR_TALLER_PX: [u32; 2] = [634, 277];
 pub const VR_WIDTH_M: f32 = 0.22;
 pub struct Spot {
     pub distance: f32,
     pub below: f32,
     pub right: f32,
 }
+/// Where the cards that share its place go (a friend alert, the avatar gun's notices, a picture just taken): about 17° right and
+/// 19° down.
 pub const VR_SPOT: Spot = Spot { distance: 0.62, below: 0.21, right: 0.19 };
+/// Where the world notice goes, on arriving in a world (batch 1215, Enzo: "put the 3D picture pop up lower when entering a world"):
+/// about 32° down and 16° right. At [`VR_SPOT`] it came 19° under the eyes' level, measured from level whatever the head's pitch,
+/// which is where the eyes rest when a world opens (people look a little down, at the spawn and the floor ahead): it sat in what
+/// they looked at. Here its top edge is 29° down, under that, still before the chest (not the floor: 0.36 m under the eyes) and
+/// facing them, its words still about a degree high at the 0.70 m it lies from them.
+pub const VR_ARRIVAL_SPOT: Spot = Spot { distance: 0.58, below: 0.36, right: 0.17 };
+
+/// The headset's picture of `notice`, whatever it shows now ([`paint_notice`] at [`VR_S`]).
+pub fn paint_vr_notice(p: &Painter, notice: &WorldNotice, hover: Option<Part>) {
+    paint_notice(p, Pos2::ZERO, VR_S, GROUND, notice, hover);
+}
 
 /// The headset's picture: the card at [`VR_S`]. `hover`: the part a laser is on.
 pub fn paint_vr(p: &Painter, earns_one: bool, hover: Option<Part>) {
@@ -339,7 +459,7 @@ mod tests {
     use super::*;
 
     fn notice(until_ms: u64, for_ms: u64) -> WorldNotice {
-        WorldNotice { id: 1, world_id: "wrld_x".into(), world_name: String::new(), earns: Some(1.0), until_ms, for_ms, switch: None }
+        WorldNotice { id: 1, world_id: "wrld_x".into(), world_name: String::new(), earns: Some(1.0), until_ms, for_ms, switch: None, off: false }
     }
 
     /// Batch 1201 B: a surface says the card is pointed at once when the pointing starts, then once a second while it lasts,
@@ -362,7 +482,7 @@ mod tests {
     #[test]
     fn its_words_are_in_every_language() {
         for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [NOTICE_TITLE, NOTICE_WHY, NOTICE_EARNS, TAKE, EARNED_ONE, NOT_NOW] {
+            for words in [NOTICE_TITLE, NOTICE_WHY, NOTICE_EARNS, TAKE, EARNED_ONE, NOT_NOW, DONT_SHOW, DONT_SHOW_WHY, OFF_DONE, OFF_WHERE] {
                 let said = orbiters_i18n::in_language(language, || tr(words).to_string());
                 assert!(said != words, "{language:?}: {words}");
             }
@@ -386,13 +506,24 @@ mod tests {
     #[test]
     fn the_cross_is_the_right_end_and_the_rest_takes_a_picture() {
         assert_eq!(part_at(pos2(20.0, 20.0)), Some(Part::Take));
-        assert_eq!(part_at(pos2(CARD.x - CLOSE_W - 1.0, CARD.y - 2.0)), Some(Part::Take));
+        assert_eq!(part_at(pos2(CARD.x - CLOSE_W - 1.0, SWITCH_TOP - 2.0)), Some(Part::Take));
+        // Batch 1215: its last row, left of the cross, is "Don't show again"; the cross's part is still the whole height beside it.
+        assert_eq!(part_at(pos2(20.0, CARD_TALL.y - 4.0)), Some(Part::Off));
+        assert_eq!(part_at(pos2(CARD.x - CLOSE_W + 1.0, CARD_TALL.y - 1.0)), Some(Part::Close));
         assert_eq!(part_at(pos2(CARD.x - CLOSE_W + 1.0, 1.0)), Some(Part::Close));
-        assert_eq!(part_at(pos2(CARD.x - 1.0, CARD.y - 1.0)), Some(Part::Close));
+        assert_eq!(part_at(pos2(CARD.x - 1.0, CARD_TALL.y - 1.0)), Some(Part::Close));
         assert_eq!(part_at(pos2(CARD.x + 1.0, 10.0)), None);
         assert_eq!(part_at(pos2(10.0, -1.0)), None);
         assert_eq!(part_at_uv([0.98, 0.5]), Some(Part::Close));
-        assert_eq!(part_at_uv([0.3, 0.5]), Some(Part::Take));
+        assert_eq!(part_at_uv([0.3, 0.4]), Some(Part::Take));
+        assert_eq!(part_at_uv([0.3, 0.9]), Some(Part::Off));
+        // Its rows' keys lie on their parts, the switch's too.
+        for tall in [false, true] {
+            let switch = tall.then(|| Switch { avatar_id: "avtr_x".into(), name: None, state: crate::controller::notice_switch::SwitchState::Offered });
+            for (part, r) in keyed(switch.as_ref()) {
+                assert_eq!(part_at_in(r.center(), tall), Some(part), "tall {tall}");
+            }
+        }
         // In a headset its picture is the card alone, and the cross is a laser's size there.
         assert!((VR_PX[0] as f32 - CARD.x * VR_S).abs() < 1.0 && (VR_PX[1] as f32 - CARD.y * VR_S).abs() < 1.0);
         let metres = VR_WIDTH_M / CARD.x;
@@ -427,15 +558,53 @@ mod tests {
     #[test]
     fn its_face_paints_in_every_language_and_fits() {
         for language in orbiters_i18n::Language::TRANSLATED {
-            let mut canvas = crate::overlay::Canvas::new(VR_PX[0], VR_PX[1]);
+            let mut canvas = crate::overlay::Canvas::new(VR_TALL_PX[0], VR_TALL_PX[1]);
             orbiters_i18n::in_language(language, || {
-                for hover in [None, Some(Part::Take), Some(Part::Close)] {
+                for hover in [None, Some(Part::Take), Some(Part::Close), Some(Part::Off)] {
                     for _ in 0..2 {
                         canvas.paint(0.0, |p| paint_vr(p, true, hover));
                     }
                 }
+                let said = WorldNotice { off: true, ..notice(10, 10) };
+                for _ in 0..2 {
+                    canvas.paint(0.0, |p| paint_vr_notice(p, &said, None));
+                }
             });
             assert!(canvas.pixels().iter().any(|&b| b != 0), "{language:?}: painted");
         }
+    }
+
+    /// Batch 1215: once "Don't show again" was pressed the card says so, whole at once, for its few seconds and no more (pointing at it
+    /// keeps it no longer), and a press anywhere on it closes it; before, its own row asks to turn these cards off, and its cross
+    /// only closes it.
+    #[test]
+    fn dont_show_again_says_where_to_turn_them_back_on_then_goes() {
+        use crate::controller::explorer::OFF_SAID_MS;
+        let came = 1_000_000;
+        let mut n = notice(came + crate::controller::explorer::NOTICE_MS, crate::controller::explorer::NOTICE_MS);
+        assert_eq!(command(&n, Some(Part::Off)), Some(Command::NoticeOff { id: 1 }));
+        assert_eq!(command(&n, Some(Part::Close)), Some(Command::NoticeDismiss { id: 1 }), "its cross: this card only");
+        let pressed = came + 4_000;
+        n.turned_off(pressed);
+        assert!(n.off && n.up(pressed + OFF_SAID_MS - 1) && !n.up(pressed + OFF_SAID_MS));
+        assert_eq!(opacity(&n, pressed), 1.0, "whole at once");
+        assert!(!n.pointed(pressed + 1_000), "pointing at it keeps it no longer");
+        for part in [Part::Take, Part::Off, Part::Close] {
+            assert_eq!(command(&n, Some(part)), Some(Command::NoticeDismiss { id: 1 }), "{part:?}");
+        }
+        assert_eq!(part_of(&n, pos2(20.0, 20.0)), Some(Part::Close));
+        assert_eq!(keyed_of(&n).len(), 1);
+    }
+
+    /// Batch 1215 (Enzo: "put the 3D picture pop up lower when entering a world"): it comes lower than the place it shared with
+    /// the other cards, under where the eyes rest, and still to the right.
+    #[test]
+    fn on_arriving_it_comes_lower_than_before() {
+        let deg = |s: &Spot| (s.below / s.distance).atan().to_degrees();
+        assert!(deg(&VR_ARRIVAL_SPOT) > deg(&VR_SPOT) + 10.0, "{} vs {}", deg(&VR_ARRIVAL_SPOT), deg(&VR_SPOT));
+        assert!(VR_ARRIVAL_SPOT.right > 0.1);
+        let half = VR_WIDTH_M * CARD_TALL.y / CARD_TALL.x / 2.0;
+        assert!(((VR_ARRIVAL_SPOT.below - half) / VR_ARRIVAL_SPOT.distance).atan().to_degrees() >= 25.0, "its top edge under where the eyes rest");
+        assert!((VR_TALL_PX[1] as f32 - CARD_TALL.y * VR_S).abs() < 1.0 && (VR_TALLER_PX[1] as f32 - CARD_TALLER.y * VR_S).abs() < 1.0);
     }
 }

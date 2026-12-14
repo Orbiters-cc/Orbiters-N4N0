@@ -186,7 +186,8 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     use crate::world_notice::Part;
     std::fs::create_dir_all(out)?;
     let lang = orbiters_i18n::language().tag();
-    let spot = crate::world_notice::VR_SPOT;
+    let spot = crate::world_notice::VR_ARRIVAL_SPOT;
+    let old_spot = crate::world_notice::VR_SPOT;
     for kind in [Ground::Bright, Ground::Dark] {
         // Before: the band straight before the eyes, as it was.
         let [bw, bh] = before::VR_PX;
@@ -199,25 +200,28 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
         // Before, desktop mode: nothing of it over the game (only N4N0's own window had its card).
         save(out, &format!("quiet-desk-{}-before", kind.name()), &ground(kind, DESK[0], DESK[1]), DESK)?;
         // After, in a headset: the card low and right of the gaze, at rest, a laser on it, a laser on its cross.
-        for (state, hover) in [("rest", None), ("laser", Some(Part::Take)), ("laser-close", Some(Part::Close))] {
-            let [bw, bh] = crate::world_notice::VR_PX;
+        // Batch 1215: lower (`old-place` is where it came until then), with "Don't show again" under the laser, and what it says once pressed.
+        let notice = crate::controller::explorer::WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 1, switch: None, off: false };
+        let said = crate::controller::explorer::WorldNotice { off: true, ..notice.clone() };
+        for (state, hover, n, at) in [("rest", None, &notice, &spot), ("old-place", None, &notice, &old_spot), ("laser", Some(Part::Take), &notice, &spot), ("laser-close", Some(Part::Close), &notice, &spot), ("laser-off", Some(Part::Off), &notice, &spot), ("said", None, &said, &spot)] {
+            let [bw, bh] = crate::world_notice::VR_TALL_PX;
             let mut canvas = Canvas::new(bw, bh);
             for _ in 0..2 {
-                canvas.paint(0.0, |p| crate::world_notice::paint_vr(p, true, hover));
+                canvas.paint(0.0, |p| crate::world_notice::paint_vr_notice(p, n, hover));
             }
-            let view = eye_view(kind, canvas.pixels(), [bw, bh], crate::world_notice::VR_WIDTH_M, spot.right, spot.below, spot.distance);
+            let view = eye_view(kind, canvas.pixels(), [bw, bh], crate::world_notice::VR_WIDTH_M, at.right, at.below, at.distance);
             save(out, &format!("quiet-vr-{}-{state}-{lang}", kind.name()), &view, [EYE_PX, EYE_PX])?;
         }
         // After, desktop mode: the card in the bottom right corner of VRChat's window where the desktop puts it, at rest,
         // the pointer on its cross, and half faded as it goes.
         #[cfg(windows)]
-        for (state, hover, alpha) in [("rest", None, 1.0), ("pointer-close", Some(Part::Close), 1.0), ("fading", None, 0.5)] {
+        for (state, hover, alpha, n) in [("rest", None, 1.0, &notice), ("pointer-close", Some(Part::Close), 1.0, &notice), ("pointer-off", Some(Part::Off), 1.0, &notice), ("said", None, 1.0, &said), ("fading", None, 0.5, &notice)] {
             let client = vec2(DESK[0] as f32, DESK[1] as f32);
-            let (rect, zoom) = crate::overlay::orbit::desk_notice::rect(client);
+            let (rect, zoom) = crate::overlay::orbit::desk_notice::rect_of(client, crate::world_notice::size(n));
             let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
             let mut canvas = Canvas::new(px[0], px[1]);
             for _ in 0..2 {
-                canvas.paint(0.0, |p| crate::world_notice::paint_card(p, egui::Pos2::ZERO, zoom, crate::world_notice::GROUND, true, hover));
+                canvas.paint(0.0, |p| crate::world_notice::paint_notice(p, egui::Pos2::ZERO, zoom, crate::world_notice::GROUND, n, hover));
             }
             let mut desk = ground(kind, DESK[0], DESK[1]);
             lay(&mut desk, DESK[0], canvas.pixels(), px, [rect.min.x.round() as i32, rect.min.y.round() as i32], alpha);
@@ -237,7 +241,7 @@ pub(super) fn notice_desk_shots(out: &Path) -> anyhow::Result<()> {
     use crate::overlay::orbit::zones::{self, Around, Zone};
     std::fs::create_dir_all(out)?;
     let lang = orbiters_i18n::language().tag();
-    let notice = crate::controller::explorer::WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 1, switch: None };
+    let notice = crate::controller::explorer::WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 1, switch: None, off: false };
     let offer = crate::overlay::offer_card::OfferCard {
         offer: crate::controller::explorer::Offer {
             id: 2,
@@ -295,7 +299,7 @@ pub(super) fn notice_desk_shots(out: &Path) -> anyhow::Result<()> {
         }
         lay(&mut desk, w, canvas.pixels(), [w, h], [0, 0], 1.0);
         if !name.ends_with("before") {
-            let size = if share { crate::overlay::offer_card::CARD } else { crate::world_notice::CARD };
+            let size = if share { crate::overlay::offer_card::CARD } else { crate::world_notice::CARD_TALL };
             let (rect, zoom) = desk_notice::place(client, size, &parts).expect("room for the card");
             let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
             let mut card = Canvas::new(px[0], px[1]);

@@ -2635,7 +2635,7 @@ impl Controller {
                 }
             }
             // The flight recorder (batch 1207): VRChat's camera, tracking, motion and N4N0's anchor, as they came.
-            if crate::flight::in_vr() {
+            if crate::flight::on() && crate::flight::in_vr() {
                 let number = |v: &OscValue| match v { OscValue::Float(f) => Some(*f), OscValue::Int(i) => Some(*i as f32), OscValue::Bool(b) => Some(f32::from(u8::from(*b))), _ => None };
                 match &event {
                     OscEvent::Parameter { name, value } => crate::flight::parameter(at_ns, name, number(value)),
@@ -3049,6 +3049,10 @@ impl Controller {
             // (orbiters_core::diagnostics::spool's consent; a turn off or on starts a new generation).
             if previous.diagnostics != s.settings.diagnostics {
                 orbiters_core::diagnostics::setting_applied(s.settings.diagnostics.enabled, s.settings.diagnostics.told);
+            }
+            // The VR motion recorder follows its switch at once: turned off, nothing more is written (flight.rs).
+            if previous.flight_recorder != s.settings.flight_recorder {
+                crate::flight::set_wanted(s.settings.flight_recorder);
             }
             if previous.booster.level != s.settings.booster.level && s.settings.booster.level == orbiters_booster::Level::Off {
                 self.booster.cancel_work();

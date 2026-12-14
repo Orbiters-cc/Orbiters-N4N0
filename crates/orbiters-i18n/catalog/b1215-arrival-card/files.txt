@@ -1,0 +1,2 @@
+# Batch 1215 (arrival card): "Don't show again" on the card N4N0 shows on arriving in a world with no 3D picture yet, and what it says once pressed.
+# The files are other areas'; these are their new texts.

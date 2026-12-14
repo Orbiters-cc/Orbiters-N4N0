@@ -241,6 +241,11 @@ impl Change {
     }
 }
 
+/// The stores read whole in this process ([`Store::prepared`]'s check of the file).
+static CHECKED: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
+#[cfg(test)]
+static FULL_READS: std::sync::LazyLock<Mutex<HashMap<PathBuf, usize>>> = std::sync::LazyLock::new(Default::default);
+
 /// An account's records.
 pub struct Store {
     db: Connection,
@@ -260,6 +265,7 @@ impl Store {
             Ok(None) => return None,
             Err(()) => {}
         }
+        CHECKED.locked().remove(&file);
         for end in ["", "-wal", "-shm", "-journal"] {
             let mut name = file.clone().into_os_string();
             name.push(end);
@@ -305,8 +311,17 @@ impl Store {
         } else if version != VERSION {
             return Ok(None);
         }
-        // A file damaged past its first page says so here.
-        db.query_row("SELECT count(*) FROM records", [], |r| r.get::<_, i64>(0)).map_err(open)?; // i18n: not shown (SQL)
+        // A file damaged past its first page says so here: read whole once a process (batch 1215: at every opening and
+        // every reading before, a group's page opened read the whole file again).
+        let checked = CHECKED.locked().contains(file);
+        if !checked {
+            db.query_row("SELECT count(*) FROM records", [], |r| r.get::<_, i64>(0)).map_err(open)?; // i18n: not shown (SQL)
+            CHECKED.locked().insert(file.to_path_buf());
+            #[cfg(test)]
+            {
+                *FULL_READS.locked().entry(file.to_path_buf()).or_default() += 1;
+            }
+        }
         Ok(Some(db))
     }
 
@@ -795,6 +810,28 @@ mod tests {
         assert!(!there(&t.0, &other) && !t.0.join(LEFT).exists());
         begin(&t.0, &other);
         assert!(forget(&t.0, None) && !there(&t.0, &other));
+    }
+
+    /// Batch 1215: the whole-file check runs once a process for a store, not at every opening and reading (a group's
+    /// page read it whole again each time); a store made anew is checked again.
+    #[test]
+    fn a_store_is_read_whole_once_a_process() {
+        let t = Temp::new();
+        let a = account(MEMBER, 1);
+        begin(&t.0, &a);
+        let file = a.dir(&t.0).join(FILE);
+        Store::open(&t.0, &a).unwrap().write(&launcher_changes(None, &list(30), 5));
+        for _ in 0..5 {
+            assert_eq!(Store::read(&t.0, &a).unwrap().launcher().unwrap().friends.len(), 30);
+            assert!(Store::open(&t.0, &a).is_some());
+        }
+        assert_eq!(FULL_READS.locked().get(&file).copied(), Some(1));
+        std::fs::write(&file, [0xFFu8; 8192]).unwrap();
+        for end in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(a.dir(&t.0).join(format!("{FILE}{end}")));
+        }
+        assert!(Store::open(&t.0, &a).expect("made anew").launcher().is_none());
+        assert_eq!(FULL_READS.locked().get(&file).copied(), Some(2), "made anew: checked again");
     }
 
     #[test]

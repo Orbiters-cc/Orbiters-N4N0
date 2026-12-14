@@ -487,9 +487,14 @@ impl Copies {
         n
     }
 
+    /// `id`'s copy seen now. Nothing written when there is no copy of it (most thumbnails seen have none: batch 1215, a
+    /// write transaction and a clock read on every thumbnail in view before).
     pub fn touch(&self, id: &Id) {
-        let seen = self.clock();
-        let _ = self.db.lock().execute("UPDATE copies SET seen=?2 WHERE id=?1", params![id.as_slice(), seen]);
+        let conn = self.db.lock();
+        let known = conn.prepare_cached("SELECT 1 FROM copies WHERE id=?1").and_then(|mut q| q.query_row([id.as_slice()], |_| Ok(())).optional()).ok().flatten().is_some();
+        if known {
+            let _ = conn.execute("UPDATE copies SET seen=(SELECT COALESCE(MAX(seen),0)+1 FROM copies) WHERE id=?1", [id.as_slice()]);
+        }
     }
 
     /// The ids of the kept copies (what "keep a copy of everything" need not fetch).
@@ -515,22 +520,29 @@ impl Copies {
     /// bytes are counted from the disk, not from the ledger. What was removed.
     pub fn trim_cache(&self, cap: u64, except: &Id) -> Vec<PathBuf> {
         let rows: Vec<Vec<u8>> = self.db.lock().prepare("SELECT id FROM copies WHERE place=0 ORDER BY seen").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
-        let ids: Vec<Id> = rows.iter().filter_map(|v| <Id>::try_from(v.as_slice()).ok()).collect();
         let on_disk = |c: &Copy| std::fs::symlink_metadata(&c.path).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
-        let mut total: u64 = ids.iter().filter_map(|id| self.read(id)).map(|c| on_disk(&c)).sum();
+        // Each row read (unsealed) and its file looked at once (batch 1215: twice before, for the total then for the order).
+        let copies: Vec<(Id, Copy, u64)> = rows
+            .iter()
+            .filter_map(|v| <Id>::try_from(v.as_slice()).ok())
+            .filter_map(|id| self.read(&id).map(|c| (id, c)))
+            .map(|(id, c)| {
+                let size = on_disk(&c);
+                (id, c, size)
+            })
+            .collect();
+        let mut total: u64 = copies.iter().map(|c| c.2).sum();
         let mut removed = Vec::new();
-        for id in ids {
+        for (id, c, size) in copies {
             if total <= cap {
                 break;
             }
             if id == *except {
                 continue;
             }
-            let Some(c) = self.read(&id) else { continue };
             if c.place != Place::Cache || c.entry.kind != Kind::Picture {
                 continue;
             }
-            let size = on_disk(&c);
             match fsx::delete_if_hash(&c.path, &id) {
                 Ok(true) => {
                     let _ = self.db.lock().execute("DELETE FROM copies WHERE id=?1", [id.as_slice()]);
@@ -561,11 +573,35 @@ pub struct Thumbs {
     db: Arc<Db>,
     dir: PathBuf,
     cap: u64,
+    /// Thumbnails seen since the ledger was last written, in the order they were seen ([`Thumbs::flush`]: one write for
+    /// all of them, before anything is evicted, so the order the cap goes by is the same).
+    seen: std::sync::Mutex<Vec<Id>>,
 }
+
+/// Seen thumbnails written at once past this many (a long scroll without a fetch).
+const SEEN_BATCH: usize = 512;
 
 impl Thumbs {
     pub fn new(db: Arc<Db>, dir: &Path, cap: u64) -> Thumbs {
-        Thumbs { db, dir: dir.to_path_buf(), cap }
+        Thumbs { db, dir: dir.to_path_buf(), cap, seen: std::sync::Mutex::new(Vec::new()) }
+    }
+
+    /// The thumbnails seen since the last write marked seen now, in the order they were seen, in one transaction (batch
+    /// 1215: one write transaction and a whole-table clock read for each before).
+    pub fn flush(&self) {
+        let seen = std::mem::take(&mut *self.seen.lock().unwrap_or_else(|p| p.into_inner()));
+        if seen.is_empty() {
+            return;
+        }
+        let mut conn = self.db.lock();
+        let Ok(tx) = conn.transaction() else { return };
+        let clock: i64 = tx.query_row("SELECT COALESCE(MAX(seen),0) FROM thumbs", [], |r| r.get(0)).unwrap_or(0);
+        if let Ok(mut q) = tx.prepare_cached("UPDATE thumbs SET seen=?2 WHERE id=?1") {
+            for (n, id) in seen.iter().enumerate() {
+                let _ = q.execute(params![id.as_slice(), clock + 1 + n as i64]);
+            }
+        }
+        let _ = tx.commit();
     }
 
     pub fn path(&self, id: &Id) -> PathBuf {
@@ -575,19 +611,30 @@ impl Thumbs {
     /// The thumbnail's file when it is here (seen now).
     pub fn get(&self, id: &Id) -> Option<PathBuf> {
         let path = self.path(id);
-        let known = self.db.lock().query_row("SELECT 1 FROM thumbs WHERE id=?1", [id.as_slice()], |_| Ok(())).optional().ok().flatten().is_some();
-        if !known || !path.is_file() {
+        let known = self.db.lock().prepare_cached("SELECT 1 FROM thumbs WHERE id=?1").and_then(|mut q| q.query_row([id.as_slice()], |_| Ok(())).optional()).ok().flatten().is_some();
+        if !known {
+            return None;
+        }
+        if !path.is_file() {
             let _ = self.db.lock().execute("DELETE FROM thumbs WHERE id=?1", [id.as_slice()]);
             return None;
         }
-        let conn = self.db.lock();
-        let _ = conn.execute("UPDATE thumbs SET seen=(SELECT COALESCE(MAX(seen),0)+1 FROM thumbs) WHERE id=?1", [id.as_slice()]);
+        // Marked seen with the next write ([`Thumbs::flush`]), not one write each.
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        seen.retain(|s| s != id);
+        seen.push(*id);
+        let full = seen.len() >= SEEN_BATCH;
+        drop(seen);
+        if full {
+            self.flush();
+        }
         Some(path)
     }
 
     /// A thumbnail just put at [`Thumbs::path`]; older ones go past the cap (only files of this folder named by an id).
     pub fn add(&self, id: Id) -> Vec<Id> {
         let size = std::fs::metadata(self.path(&id)).map_or(0, |m| m.len());
+        self.flush(); // what was seen before it counts as seen before it
         let conn = self.db.lock();
         let _ = conn.execute("INSERT OR REPLACE INTO thumbs(id, size, seen) VALUES(?1, ?2, (SELECT COALESCE(MAX(seen),0)+1 FROM thumbs))", params![id.as_slice(), size as i64]);
         let rows: Vec<(Vec<u8>, i64)> = conn.prepare("SELECT id, size FROM thumbs ORDER BY seen").and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).unwrap_or_default();
@@ -611,6 +658,12 @@ impl Thumbs {
 
     pub fn bytes(&self) -> u64 {
         self.db.lock().query_row("SELECT COALESCE(SUM(size),0) FROM thumbs", [], |r| r.get::<_, i64>(0)).unwrap_or(0).max(0) as u64
+    }
+}
+
+impl Drop for Thumbs {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 
@@ -843,5 +896,57 @@ mod tests {
         }
         assert!(thumbs.bytes() <= 250);
         assert!(!thumbs.path(&[2; 32]).exists());
+    }
+
+    fn plan(db: &Db, sql: &str) -> String {
+        let conn = db.lock();
+        let mut q = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let rows: Vec<String> = q.query_map([], |r| r.get::<_, String>(3)).unwrap().flatten().collect();
+        rows.join(" | ")
+    }
+
+    /// Batch 1215: the caches' clocks and their eviction order are read from an index (a scan of the whole table on every
+    /// thumbnail in view before: 40,034 SQLite instructions for 10,000 thumbnails, 50 now).
+    #[test]
+    fn the_caches_clocks_are_read_from_an_index() {
+        let db = Db::in_memory(&[1; 32]);
+        for (sql, index) in [
+            ("SELECT COALESCE(MAX(seen),0)+1 FROM copies", "copies_seen"),
+            ("SELECT COALESCE(MAX(seen),0) FROM thumbs", "thumbs_seen"),
+            ("SELECT id, size FROM thumbs ORDER BY seen", "thumbs_seen"),
+            ("SELECT id FROM copies WHERE place=0 ORDER BY seen", "copies_seen"),
+        ] {
+            let p = plan(&db, sql);
+            assert!(p.contains(index) && !p.contains("TEMP B-TREE"), "{sql}: {p}");
+        }
+    }
+
+    /// Batch 1215: a thumbnail seen is marked with the round's one write ([`Thumbs::flush`], or the next fetch's), never
+    /// one write each, and the cap still evicts in the order they were seen; a picture without a copy here writes nothing.
+    #[test]
+    fn thumbnails_seen_are_written_together_in_the_order_they_were_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::in_memory(&[1; 32]));
+        let thumbs = Thumbs::new(db.clone(), dir.path(), 350);
+        let seen_of = |n: u8| db.lock().query_row("SELECT seen FROM thumbs WHERE id=?1", [[n; 32].as_slice()], |r| r.get::<_, i64>(0)).unwrap();
+        for n in 1..=3u8 {
+            std::fs::write(thumbs.path(&[n; 32]), vec![n; 100]).unwrap();
+            assert!(thumbs.add([n; 32]).is_empty());
+        }
+        let before = seen_of(1);
+        assert!(thumbs.get(&[1; 32]).is_some() && thumbs.get(&[3; 32]).is_some() && thumbs.get(&[2; 32]).is_some() && thumbs.get(&[1; 32]).is_some());
+        assert_eq!(seen_of(1), before, "nothing written by a hit");
+        assert!(thumbs.get(&[9; 32]).is_none(), "not here");
+        // The next fetch writes the hits first: seen 3, 2, then 1 (seen again last), then 4; the cap takes 3.
+        std::fs::write(thumbs.path(&[4; 32]), vec![4; 100]).unwrap();
+        assert_eq!(thumbs.add([4; 32]), vec![[3; 32]]);
+        assert!(seen_of(2) < seen_of(1) && seen_of(1) < seen_of(4));
+        assert!(thumbs.get(&[2; 32]).is_some());
+        thumbs.flush();
+        assert!(seen_of(2) > seen_of(4), "flushed on its own");
+        // Copies: a touch of a picture without a copy here changes nothing.
+        let copies = Copies::new(db.clone());
+        copies.touch(&[2; 32]);
+        assert_eq!(db.lock().query_row("SELECT COUNT(*) FROM copies", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 }

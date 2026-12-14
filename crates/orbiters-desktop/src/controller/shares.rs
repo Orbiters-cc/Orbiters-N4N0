@@ -651,11 +651,23 @@ pub fn local_entries_with_folders(root: &Path, server: Server, folders: &[PathBu
     local_entries_with_folders_and_videos(root, server, folders, &video_dir)
 }
 pub fn local_entries_with_folders_and_videos(root: &Path, server: Server, folders: &[PathBuf], videos_dir: &Path) -> Vec<Entry> {
+    local_entries_of(root, server, folders, Some(videos_dir))
+}
+
+/// [`local_entries_with_folders_and_videos`] without the videos: the pictures and captures only (the picture
+/// synchronization's scan, which never sends a video: batch 1215, it listed and fingerprinted them to drop them).
+pub fn picture_entries(root: &Path, server: Server, folders: &[PathBuf]) -> Vec<Entry> {
+    local_entries_of(root, server, folders, None)
+}
+
+fn local_entries_of(root: &Path, server: Server, folders: &[PathBuf], videos_dir: Option<&Path>) -> Vec<Entry> {
     let worlds = crate::worlds::load_gallery(root, folders);
     let history = visited::History::load(&visited::history_file());
     let records = records_path(server).ok().map(|p| read_records(&p)).unwrap_or_default();
     let mut entries = entries_of(worlds, &history, &records);
-    entries.extend(video_entries(videos_dir, &history));
+    if let Some(videos_dir) = videos_dir {
+        entries.extend(video_entries(videos_dir, &history));
+    }
     entries.sort_by_key(|e| std::cmp::Reverse(e.taken));
     entries
 }

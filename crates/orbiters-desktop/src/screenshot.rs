@@ -3755,7 +3755,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if sc.name.starts_with("settings-uninstall") && f == 10 {
             app.open_settings("app.uninstall", t);
         }
-        if sc.name.starts_with("b1214-updates-") && f == 10 {
+        if (sc.name.starts_with("b1214-updates-") || sc.name.starts_with("b1215-update-")) && f == 10 {
             app.open_settings("app.updates", t);
         }
         if sc.name.starts_with("settings-every-nightly") && f == 10 {

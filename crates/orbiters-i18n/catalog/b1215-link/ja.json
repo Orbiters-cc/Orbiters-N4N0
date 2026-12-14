@@ -22,5 +22,7 @@
   "Point the camera at a link on a sign or a poster, then press again.": "看板やポスターのリンクにカメラを向けて、もう一度押してください。",
   "No link in view": "リンクが見えません",
   "The text the camera sees holds no web address.": "カメラに写っている文字にはウェブアドレスがありません。",
-  "The text could not be read": "文字を読み取れませんでした"
+  "The text could not be read": "文字を読み取れませんでした",
+  "the camera's tile that reads links\u0004Links": "リンク",
+  "the camera's Links tile\u0004Reading…": "読み取り中…"
 }

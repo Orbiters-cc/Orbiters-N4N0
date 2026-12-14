@@ -4779,21 +4779,26 @@ fn the_camera_s_links_button_lists_what_it_read_and_opens_a_pick_as_a_code() {
     assert_eq!(super::panels::camera_words(&super::panels::Facts { pointed: None, ..person.panels.facts.clone() }).map(|w| w.0), Some(orbiters_i18n::tr("No text in view").to_string()));
 }
 
-/// Batch 1215, on the desktop: the Links button is a chip on the QR code's tile, pressed apart from it; the list stands right of the panel, never on
-/// its picture; a pick opens in the browser once, as a code's page does there.
+/// Batch 1215, on the desktop (Enzo: "Don't put the link detection button in the QRcode one, but next to it"): the Links button is a tile of its
+/// own under the QR code's, nothing else on the QR code's tile; the list stands right of the
+/// panel, never on its picture; a pick opens in the browser once, as a code's page does there.
 #[test]
-fn on_the_desktop_the_links_chip_is_on_the_qr_tile_and_a_pick_opens_in_the_browser() {
+fn on_the_desktop_the_links_tile_is_under_the_qr_code_s_and_a_pick_opens_in_the_browser() {
     use crate::controller::camera_tools::{Links, Qr};
     use orbiters_n4n0_core::links::ReadLink;
     let (mut person, heard) = at_the_desktop_camera();
-    let chip = person.find(Action::CameraLinks).expect("the Links chip");
-    let tile = person.panels.all().position(|p| p.zone == Zone::CameraQr && p.shown).expect("the QR code's tile");
-    assert_eq!(chip.0, tile, "on the QR code's tile");
-    let tile_item = person.panels.all().nth(tile).and_then(|p| p.items.iter().find(|i| i.action == Action::CameraQr)).expect("the tile's own press").rect;
-    assert!(tile_item.contains(chip.1), "inside the tile, in its corner");
-    assert!(!person.panels.all().any(|p| p.zone == Zone::CameraLinks && p.shown), "no round button on a screen");
+    // Where it lies on the screen, and that nothing else does, is the zones' (`on_the_desktop_the_camera_s_column_is_left_of_its_panel_and_clear_of_vrchat_s_parts`).
+    assert!(person.panels.all().any(|p| p.zone == Zone::CameraLinks && p.shown), "the Links tile");
+    let qr_part = person.panels.all().find(|p| p.zone == Zone::CameraQr && p.shown).expect("the QR code's tile");
+    assert!(qr_part.items.iter().all(|i| i.action == Action::CameraQr), "nothing else on the QR code's tile");
     assert!(person.press(Action::CameraLinks).clicked);
-    assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("links on"), "the chip, not the tile, took the press");
+    assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("links on"), "the tile took the press");
+    let mut snap = (*person.snap).clone();
+    snap.camera_tools.links = Links::NoLink { lines: 2 };
+    snap.camera_tools.links_generation = 1;
+    person.snap = Arc::new(snap);
+    person.turns(3);
+    assert!(person.panels.all().any(|p| p.zone == Zone::CameraCaption && p.shown), "the words say no link was found");
     let mut snap = (*person.snap).clone();
     snap.camera_tools.links = Links::Found(vec![ReadLink { url: "https://vrc.group/ORBT.1234".into(), read: "vrc.group/ORBT.1234".into() }]);
     snap.camera_tools.links_generation = 2;

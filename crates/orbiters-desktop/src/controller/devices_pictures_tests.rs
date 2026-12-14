@@ -567,3 +567,30 @@ fn keep_during_an_open_ends_in_documents_not_a_cache_file_called_kept() {
     assert!(here.starts_with(copies_of(&name)), "the kept copy is in Documents, not the cache: {}", here.display());
     assert_eq!(orbiters_pictures::fsx::hash_file(&here).unwrap(), t.entry.id);
 }
+
+/// Batch 1215 item 3: a paired device that is offline leaves the worker waiting for the link, not turning every 50 ms (before:
+/// about 20 turns a second for as long as it stayed away); when it is reached, its pictures are read at once.
+#[test]
+fn an_offline_device_leaves_the_worker_asleep_until_it_comes_back() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let b_dir = Scratch::new();
+    png(b_dir.path(), "VRChat_made_up_back.png", 9);
+    scans(&a, &b, None, b_dir.path().to_path_buf());
+    // b is paired, its link off: a wants its index and cannot reach it.
+    on(&a);
+    until(&mut a, &mut b, "a's pictures running", 30, |a, _| view(a).is_some());
+    let turns = |d: &Dev| d.actor.direct.as_ref().and_then(|l| l.pictures()).map_or(0, |p| p.turns());
+    std::thread::sleep(Duration::from_secs(1));
+    let before = turns(&a);
+    std::thread::sleep(Duration::from_secs(5));
+    let idle = turns(&a) - before;
+    println!("the other device offline: {idle} worker turns in 5 s");
+    assert!(idle <= 10, "{idle} turns in 5 s while the other device is offline");
+    // Back: read as soon as it is reached.
+    on(&b);
+    until(&mut a, &mut b, "b reachable", 60, |a, _| view(a).unwrap().devices.iter().any(|d| d.reach == crate::devices::Reach::Direct));
+    let reached = Instant::now();
+    until(&mut a, &mut b, "b's picture listed on a", 30, |a, _| tiles(a).len() == 1);
+    println!("b's picture listed {:?} after b was reached", reached.elapsed());
+}

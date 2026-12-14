@@ -1872,11 +1872,11 @@ impl State {
             owner_name: owner.into(),
             ..Default::default()
         };
-        let mine = vec![event("cal_live1", "Twelve Nights of Winter", LIVE_GROUP, "Snowfall Social", at - 3600, 5)];
+        let mine = vec![event("cal_live1", "Twelve Nights of Winter", LIVE_GROUP, "Snowfall Social", at - 3600, 5)]; // i18n: not shown (screenshots' made-up data)
         let featured = vec![
-            event("cal_live2", "Members' Movie Night", LIVE_GROUP_2, "Reel Room", at - 1800, 3),
-            event("cal_live3", "Open Mic Warm-up", LIVE_GROUP_3, "Velvet Stage", at - 900, 2),
-            event("cal_soon1", "Sunrise Yoga", LIVE_GROUP_3, "Velvet Stage", at + 6 * 3600, 1),
+            event("cal_live2", "Members' Movie Night", LIVE_GROUP_2, "Reel Room", at - 1800, 3), // i18n: not shown (screenshots' made-up data)
+            event("cal_live3", "Open Mic Warm-up", LIVE_GROUP_3, "Velvet Stage", at - 900, 2), // i18n: not shown (screenshots' made-up data)
+            event("cal_soon1", "Sunrise Yoga", LIVE_GROUP_3, "Velvet Stage", at + 6 * 3600, 1), // i18n: not shown (screenshots' made-up data)
         ];
         let said: Vec<(Kind, Said)> = [Kind::MyGroups, Kind::Following, Kind::Featured, Kind::VrcSearch].into_iter().map(|k| (k, Said::Ready)).collect();
         self.sources.stage(vec![(Feed::MyGroups, mine), (Feed::Featured, featured)], Vec::new(), &said);
@@ -1886,12 +1886,12 @@ impl State {
             (
                 LIVE_GROUP.to_string(),
                 Ok(vec![
-                    inst(w(1215), "Cabin in the Pines", format!("31415~group({LIVE_GROUP})~groupAccessType(plus)~region(eu)"), 14),
-                    inst(w(1216), "Frosted Plaza", format!("27182~group({LIVE_GROUP})~groupAccessType(public)~region(us)"), 6),
-                    inst(w(1217), "Lantern Hall", format!("16180~group({LIVE_GROUP})~groupAccessType(members)~region(jp)"), 2),
+                    inst(w(1215), "Cabin in the Pines", format!("31415~group({LIVE_GROUP})~groupAccessType(plus)~region(eu)"), 14), // i18n: not shown (screenshots' made-up data)
+                    inst(w(1216), "Frosted Plaza", format!("27182~group({LIVE_GROUP})~groupAccessType(public)~region(us)"), 6), // i18n: not shown (screenshots' made-up data)
+                    inst(w(1217), "Lantern Hall", format!("16180~group({LIVE_GROUP})~groupAccessType(members)~region(jp)"), 2), // i18n: not shown (screenshots' made-up data)
                 ]),
             ),
-            (LIVE_GROUP_2.to_string(), Ok(vec![inst(w(1218), "Little Cinema", format!("11235~group({LIVE_GROUP_2})~groupAccessType(members)~region(eu)"), 9)])),
+            (LIVE_GROUP_2.to_string(), Ok(vec![inst(w(1218), "Little Cinema", format!("11235~group({LIVE_GROUP_2})~groupAccessType(members)~region(eu)"), 9)])), // i18n: not shown (screenshots' made-up data)
             (LIVE_GROUP_3.to_string(), Ok(Vec::new())),
         ]);
         self.join_now = join_now;

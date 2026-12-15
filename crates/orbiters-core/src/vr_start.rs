@@ -118,7 +118,13 @@ impl OwnTool {
 
 /// A program's key: its path, lower case, with forward slashes.
 pub fn tool_id(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/").to_lowercase()
+    let key = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    // Windows can return a verbatim path for the same program picked with an ordinary drive or UNC path.
+    if let Some(share) = key.strip_prefix("//?/unc/") {
+        format!("//{share}")
+    } else {
+        key.strip_prefix("//?/").unwrap_or(&key).to_owned()
+    }
 }
 
 /// The programs to start with a play in that mode.

@@ -477,3 +477,11 @@ fn r8_arguments_are_read_as_windows_programs_read_them() {
     assert_eq!(split_args(r#"\"q\" C:\dir\ "end\\""#), [r#""q""#, r"C:\dir\", r"end\"]);
     assert!(split_args("   ").is_empty());
 }
+
+#[test]
+fn verbatim_paths_do_not_launch_a_second_copy_of_a_running_tool() {
+    let drive = Path::new(r"C:\Outils VR\Étoile\outil.exe");
+    let share = Path::new(r"\\Serveur\VR Tools\計測.exe");
+    let running = [PathBuf::from(r"\\?\C:\Outils VR\étoile\outil.exe"), PathBuf::from(r"\\?\UNC\serveur\VR Tools\計測.exe")];
+    assert!(to_start(&[drive, share], &running).is_empty());
+}

@@ -435,6 +435,8 @@ pub(crate) struct N4n0Runtime {
     /// Tracks locomotion pose across avatar switches (GoGo Loco, WetCat LocomotionFix, Nirvash Laydown).
     pub(crate) pose_carry: locomotion::PoseCarryMachine,
     pose_playback: PosePlayback,
+    /// Optional GoGo controls discovered by the normal tree refresh while a pose is still loading.
+    pose_extras: Vec<Message>,
     /// What carrying the pose to the avatar worn came to, and that avatar (the Avatar state sheet says it).
     pub(crate) pose_report: Option<(String, locomotion::CarryReport)>,
     /// Bumped at every avatar load VRChat says (the same avatar again too): what a carry came to, and what it still
@@ -606,6 +608,7 @@ impl N4n0Runtime {
         self.params.clear();
         self.pose_carry = Default::default();
         self.pose_playback = Default::default();
+        self.pose_extras.clear();
         self.pose_report = None;
         self.pose_gen += 1;
         self.input.forget_avatar();
@@ -1324,6 +1327,10 @@ impl N4n0 {
                 return false;
             }
             let Some(avatar) = rt.avatar_id.clone() else { return false };
+            let extras = std::mem::take(&mut rt.pose_extras);
+            if matches!(report, locomotion::CarryReport::Kept { .. }) && !extras.is_empty() {
+                rt.send_now(extras);
+            }
             rt.pose_report = Some((avatar, report.clone()));
         }
         let (kind, message) = crate::status::pose_report_notice(&report);
@@ -2176,6 +2183,7 @@ impl N4n0 {
         let (switch_epoch, switch_traces, pose_gen) = {
             let mut rt = self.n4n0.locked();
             rt.pose_playback = Default::default();
+            rt.pose_extras.clear();
             rt.pose_gen += 1;
             rt.params.clear();
             rt.pins_due = None;
@@ -2394,9 +2402,14 @@ impl N4n0 {
                     // Pose writes belong to the translator. Preserve configured controls outside its table
                     // (including Go/Horizon, Go/PoseRadius and Go/PoseY) and older partial lists.
                     if settings.keep_pose() {
-                        if !catalog.is_known_control(p) {
-                            if let Some(plan) = &mut pose_plan {
-                                plan.push_extra_param(p.clone(), v.clone());
+                        // The live load event can now finish the pose before this refresh, or the
+                        // refresh can come first. In either order, apply extras only after acceptance.
+                        if !catalog.is_known_control(p) && !matches!(p.as_str(), "Go/Pose" | "Go/Mirror") {
+                            let extra = (parameter(p), osc_arg(v));
+                            match &rt.pose_report {
+                                Some((_, locomotion::CarryReport::Kept { .. })) => out.push(extra),
+                                None => rt.pose_extras.push(extra),
+                                _ => {}
                             }
                         }
                         continue;
@@ -2490,6 +2503,7 @@ impl N4n0 {
             rt.face_sent = None;
             rt.send_now(out);
         }
+        self.start_ready_pose(refresh_gen);
         self.pose_traces(&refresh_traces, refresh_gen);
         // Its name kept with its saved states (the window's States page shows a card per avatar by its name).
         if let Some(name) = &name {

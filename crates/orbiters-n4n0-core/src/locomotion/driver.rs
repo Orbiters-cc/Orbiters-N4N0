@@ -334,7 +334,7 @@ impl PosePlayback {
             let in_pose_entry = run
                 .steps
                 .get(run.step_idx)
-                .is_some_and(|s| s.label.starts_with("emote_") || s.label == "persistent_prefs" || s.label == "extra_params");
+                .is_some_and(|s| s.label.starts_with("emote_") || s.label == "persistent_prefs");
             if name == "Go/Float"
                 && !run.sent_recently.contains_key(name)
                 && (in_pose_entry
@@ -362,7 +362,7 @@ impl PosePlayback {
             let in_pose_entry = run
                 .steps
                 .get(run.step_idx)
-                .is_some_and(|s| s.label.starts_with("emote_") || s.label == "persistent_prefs" || s.label == "extra_params");
+                .is_some_and(|s| s.label.starts_with("emote_") || s.label == "persistent_prefs");
             if (!run.sent_recently.contains_key(name) && in_pose_entry)
                 || osc_as_f32(Some(value))
                     .zip(run.entry_radial)

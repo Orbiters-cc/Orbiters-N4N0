@@ -212,28 +212,6 @@ impl PosePlan {
             self.pose_flag = Some(flag);
         }
     }
-
-    /// Adds an extra non-catalog parameter write (e.g. a user-configured carry parameter like `Go/Horizon`)
-    /// to both Step 0 and the flat timeline.
-    pub fn push_extra_param(&mut self, param: String, value: OscValue) {
-        self.messages.push(ScheduledMessage { delay_ms: 0, param: param.clone(), value: value.clone() });
-        if let Some(first) = self.steps.first_mut().filter(|s| s.label == "persistent_prefs" || s.label == "extra_params") {
-            first.sends.push((param, value));
-        } else {
-            self.steps.insert(
-                0,
-                CarryStep {
-                    label: "extra_params".into(),
-                    sends: vec![(param, value)],
-                    holds_button: None,
-                    min_hold_ms: 20,
-                    expect: None,
-                    expect_timeout_ms: 0,
-                    max_retries: 0,
-                },
-            );
-        }
-    }
 }
 
 /// Unobtainable or partially-covered locomotion system entry in the data file.

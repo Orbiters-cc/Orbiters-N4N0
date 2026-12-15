@@ -4306,3 +4306,34 @@ fn keep_pose_uses_the_live_tree_before_the_prop_refresh_and_respects_the_saved_s
         t.shutdown(&n);
     }
 }
+
+#[test]
+fn keep_pose_configured_extras_follow_only_a_verified_pose_in_either_refresh_order() {
+    use orbiters_n4n0_core::locomotion::{TraceEvent, TraceKind};
+    for (early, kind) in [(true, TraceKind::Verified), (false, TraceKind::Verified), (false, TraceKind::FailedRollback)] {
+        let mut tree = gogo_183_tree("avtr_extra");
+        put_node(&mut tree, &parameter("Go/Horizon"), "f", json!(0.0), 3);
+        let (t, n, receiver) = n4n0_on_avatar(tree);
+        {
+            let mut s = t.settings.lock().unwrap();
+            s.n4n0.enabled = true;
+            s.n4n0.set_keep_pose(true);
+        }
+        let gen = n.n4n0.locked().pose_gen;
+        let kept = kind == TraceKind::Verified;
+        let mut result = TraceEvent::new(kind);
+        result.target_system = Some("gogoloco_1_8_3".into());
+        if early {
+            assert!(n.pose_traces(std::slice::from_ref(&result), gen));
+        }
+        let carry = HashMap::from([("Go/Horizon".into(), OscValue::Float(0.7))]);
+        n.refresh_avatar(Some("avtr_extra".into()), carry, 0);
+        if !early {
+            assert!(!received(&receiver, Duration::from_millis(150)).iter().any(|(a, _)| a.ends_with("Go/Horizon")));
+            assert!(n.pose_traces(&[result], gen));
+        }
+        let writes = received(&receiver, Duration::from_millis(350));
+        assert_eq!(writes.contains(&(parameter("Go/Horizon"), OscType::Float(0.7))), kept, "{writes:?}");
+        t.shutdown(&n);
+    }
+}

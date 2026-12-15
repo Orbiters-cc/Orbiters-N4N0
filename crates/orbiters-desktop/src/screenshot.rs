@@ -417,6 +417,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1216-vr") {
         return orbit::b1216_vr_shots(&out);
     }
+    // Batch 1217: Quit everything at the wing's outer end on either hand, the beta and activity chips after it.
+    #[cfg(windows)]
+    if only.as_deref() == Some("b1217-vr-menu") {
+        return orbit::b1217_vr_menu_shots(&out);
+    }
     // Batch 1216: the hand player's bar with N4N0's YouTube button, and the message when the world shares no video picture.
     if only.as_deref() == Some("b1216-player") {
         return orbit::b1216_player_shots(&out);

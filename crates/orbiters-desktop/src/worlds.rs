@@ -34,8 +34,14 @@ pub fn sessions(root: &Path) -> Vec<SessionSummary> {
 /// The screenshot index is read, changed and saved by two jobs of this window (the worlds, a world's hashes): one at
 /// a time, so neither saves over what the other just added.
 fn shot_index_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.locked()
+    SHOT_INDEX.locked()
+}
+static SHOT_INDEX: Mutex<()> = Mutex::new(());
+
+/// Whether nothing holds the screenshot index now (a test's look at the hash worker while it reads).
+#[cfg(test)]
+fn shot_index_free() -> bool {
+    SHOT_INDEX.try_lock().is_ok()
 }
 
 /// A world with what this computer has of it.
@@ -1639,6 +1645,12 @@ pub(crate) mod tests {
     /// read it; each time until the test met it twice there. Once only.
     static HASH_HOLD: std::sync::Mutex<Option<(PathBuf, Arc<std::sync::Barrier>, u8)>> = std::sync::Mutex::new(None);
 
+    /// The hold is the process's one: the tests that set it take turns.
+    fn hold_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(super) fn hash_pause(file: &Path) {
         let held = {
             let mut hold = HASH_HOLD.lock().unwrap_or_else(|e| e.into_inner());
@@ -1687,6 +1699,7 @@ pub(crate) mod tests {
             i.save(&index).unwrap();
         };
         walk();
+        let _turn = hold_turn();
         let barrier = Arc::new(std::sync::Barrier::new(2));
         *HASH_HOLD.lock().unwrap() = Some((index.clone(), barrier.clone(), 2));
         let (i, pp) = (index.clone(), p.clone());
@@ -2176,6 +2189,12 @@ pub(crate) mod tests {
         let mut index = visited::ShotIndex::default();
         assert!(index.refresh(std::slice::from_ref(&pictures)));
         index.save(&file).unwrap();
+        // Where the worker reads (after it saw what to read, and after it read it), nothing holds the index: looked at there,
+        // not judged by how long another job waited (batch 1214: a wait of 146 ms of a loaded computer's scheduling, beside
+        // 304 ms of reading, failed a ratio of the two).
+        let _turn = hold_turn();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        *HASH_HOLD.lock().unwrap() = Some((file.clone(), barrier.clone(), 2));
         let done = Arc::new(AtomicBool::new(false));
         let (f, p, d) = (file.clone(), paths.clone(), done.clone());
         let hasher = std::thread::spawn(move || {
@@ -2184,6 +2203,11 @@ pub(crate) mod tests {
             d.store(true, Ordering::Release);
             (index, started.elapsed())
         });
+        for at in ["before it reads", "after it read"] {
+            barrier.wait();
+            assert!(shot_index_free(), "the worker holds the index {at}");
+            barrier.wait();
+        }
         let (mut longest, mut looks) = (std::time::Duration::ZERO, 0);
         while !done.load(Ordering::Acquire) {
             let asked = std::time::Instant::now();
@@ -2199,7 +2223,6 @@ pub(crate) mod tests {
             assert!(index.hashes_of(p).0.is_some() && index.hashes_of(p).1.is_some(), "both hashes of {}", p.display());
             assert_eq!(saved.hashes_of(p), index.hashes_of(p), "and saved");
         }
-        assert!(longest * 4 < took, "the index was held for {longest:?} of the {took:?} the reading took");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

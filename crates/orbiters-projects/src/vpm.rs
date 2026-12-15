@@ -212,13 +212,22 @@ fn ready(root: &Path, path: &Path, changes: &vrc_get_vpm::unity_project::Pending
     Ok(())
 }
 pub(crate) async fn collection(root: &Path, refresh: bool) -> anyhow::Result<(Settings, EnabledCollection)> {
+    read_collection(root, Some(refresh)).await
+}
+
+/// Never fetch a missing repository during a background check of the cached cards.
+pub(crate) async fn cached_collection(root: &Path) -> anyhow::Result<EnabledCollection> {
+    Ok(read_collection(root, None).await?.1)
+}
+
+async fn read_collection(root: &Path, refresh: Option<bool>) -> anyhow::Result<(Settings, EnabledCollection)> {
     let (io, settings) = environment(root).await?;
     // Repositories turned off remain in the settings; only the collection supplied to the resolver omits them.
     let hidden = crate::repos::hidden(root);
     let root = &crate::repos::dir(root);
     // Without a cache the repository's packages are unknown: download it, as ALCOM does on its first start. `load`
     // downloads every remote repository and writes its cache (its `update_cache`).
-    let inner = if refresh || missing_cache(root, &settings) {
+    let inner = if refresh.is_some_and(|force| force || missing_cache(root, &settings)) {
         let before = usable_caches(root, &settings);
         // Listings through the same rule as archives: a repository's headers to its own origin only, redirects included.
         let packages = PackageCollection::load(&settings, &io, Some(&crate::vpm_http::Client::new(http()?, &settings)?)).await?;
@@ -233,9 +242,9 @@ pub(crate) async fn collection(root: &Path, refresh: bool) -> anyhow::Result<(Se
 pub fn is_orbiters_listing(url: &url::Url) -> bool {
     use orbiters_core::account::Server;
     let at = |base: &str| url::Url::parse(base).is_ok_and(|b| b.host_str() == url.host_str() && b.port_or_known_default() == url.port_or_known_default());
-    url.path().starts_with("/vpm/") && (url.host_str() == Some("orbiters.cc") || at(Server::Production.api()) || at(Server::Development.api()))
+    url.path().starts_with("/vpm/") && (at(Server::Production.website()) || at(Server::Development.website()) || at(Server::Production.api()) || at(Server::Development.api()))
 }
-/// Asks Orbiters' own listings again ([`is_orbiters_listing`]), and no other: cheap enough to do every minute while the Unity
+/// Asks Orbiters' own listings again ([`is_orbiters_listing`]), and no other: conditional requests while the Unity
 /// projects tab is shown (a conditional request each; the server answers "not modified" until a version is published).
 /// Whether one changed.
 pub async fn refresh_orbiters(root: &Path) -> anyhow::Result<bool> {

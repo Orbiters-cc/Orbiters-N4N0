@@ -2,7 +2,7 @@
 //! asset installed from the My Avatar asset gallery has a new available update, show it directly from the Unity Projects tab with
 //! the changelog and a button Update & upload").
 //!
-//! What an avatar carries is read from the avatar manifest Orbiters Toolkit writes at each build (contracts' Docs/avatar-manifest.md):
+//! What an avatar carries is read from the project ledger and the avatar manifest Orbiters Toolkit writes at each build (contracts' Docs/avatar-manifest.md):
 //! `gallery` (from Toolkit 0.5.8: each asset and its version) and `n4n0.version` (N4N0's, from earlier Toolkits). It is what the
 //! avatar was last built with, so what was uploaded. What the gallery offers now is asked of Orbiters, as My Avatar asks it
 //! (`GET /avatar-assets/<id>?platform=pc`, without an account: a paid asset's releases need its buyer's sign-in, not sent here).
@@ -23,7 +23,7 @@ pub struct Carried {
 }
 
 /// A published release of an asset.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Release {
     pub version: String,
     pub title: String,
@@ -31,12 +31,13 @@ pub struct Release {
 }
 
 /// What the gallery offers of an asset for a PC avatar: its newest release that fits, and every published release, newest first.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Offer {
     pub asset_id: u64,
     pub name: String,
     pub latest: String,
     pub releases: Vec<Release>,
+    pub dependencies: Vec<(String, String)>,
 }
 
 /// An asset of an avatar with a newer release: the releases since the one it carries, newest first.
@@ -51,24 +52,17 @@ fn text(v: &serde_json::Value) -> Option<String> {
     v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-/// The gallery assets the uploaded avatars of `project` carry, from the avatar manifests in `dir` (`n4n0`: N4N0's asset id on
-/// the server in use, for manifests that name only its version). Test builds (`local:…`) and other projects' avatars are left out.
-pub fn carried(dir: &Path, project: &Path, n4n0: Option<u64>) -> Vec<Carried> {
+/// A build of a shared blueprint can replace its manifest. Only the matching project's
+/// build and ledger can tell us what this project still has installed.
+pub fn carried(dir: &Path, project: &Path, avatars: &[crate::avatars::Avatar], n4n0: Option<u64>) -> Vec<Carried> {
+    let ledger = read_ledger(project);
     let mut out: Vec<Carried> = vec![];
-    let Ok(entries) = std::fs::read_dir(dir) else { return out };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|e| e != "json") {
-            continue;
-        }
-        let Some(manifest) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { continue };
-        if manifest["format"] != "orbiters.avatar" {
-            continue;
-        }
-        let Some(avatar_id) = text(&manifest["avatar_id"]).filter(|id| id.starts_with("avtr_")) else { continue };
-        if !text(&manifest["project"]).is_some_and(|p| crate::discovery::same(Path::new(&p), project)) {
-            continue;
-        }
+    for avatar in avatars.iter().filter(|a| a.id.starts_with("avtr_")) {
+        let avatar_id = avatar.id.clone();
+        let manifest = read_manifest(dir, &avatar_id)
+            .filter(|m| text(&m["project"]).is_some_and(|p| crate::discovery::same(Path::new(&p), project)))
+            .unwrap_or_default();
+        let written = manifest["written_utc"].as_str().and_then(net_ticks).unwrap_or_default();
         let avatar_name = text(&manifest["name"]).unwrap_or_else(|| avatar_id.clone());
         let scene = text(&manifest["scene"]).unwrap_or_default();
         let mut add = |asset_id: u64, name: String, version: String| {
@@ -85,6 +79,19 @@ pub fn carried(dir: &Path, project: &Path, n4n0: Option<u64>) -> Vec<Carried> {
         let prop = if manifest["n4n0"].is_object() { &manifest["n4n0"] } else { &manifest["orb"] };
         if let (Some(id), Some(version)) = (n4n0, text(&prop["version"])) {
             add(id, "N4N0".into(), version);
+        }
+        let Some(id) = n4n0 else { continue };
+        // A duplicate name is insufficient to target a setup request from the ledger.
+        if avatars.iter().filter(|a| a.name == avatar.name).count() != 1 {
+            continue;
+        }
+        let Some((when, status)) = from_ledger(ledger.as_ref(), &avatar.name, &[id]) else { continue };
+        if when == 0 || when < written {
+            continue;
+        }
+        out.retain(|c| c.avatar_id != avatar_id || c.asset_id != id);
+        if let N4n0On::Yes { version: Some(version) } = status {
+            out.push(Carried { avatar_id, avatar_name: avatar.name.clone(), scene: avatar.scene.clone(), asset_id: id, name: "N4N0".into(), version });
         }
     }
     out.sort_by_key(|c| (c.avatar_name.to_lowercase(), c.name.to_lowercase()));
@@ -105,7 +112,10 @@ pub fn parse_offer(asset_id: u64, answer: &serde_json::Value) -> Option<Offer> {
         .filter(|r| r["status"].as_str().is_none_or(|s| s == "published"))
         .filter_map(|r| Some(Release { version: text(&r["version"])?, title: text(&r["title"]).unwrap_or_default(), changelog: text(&r["changelog"]).unwrap_or_default() }))
         .collect();
-    Some(Offer { asset_id, name: text(&answer["name"]).unwrap_or_default(), latest, releases })
+    let dependencies = fit["variants"].as_array().and_then(|v| v.first()).and_then(|v| v["dependencies"].as_array())
+        .into_iter().flatten().filter(|d| d["optional"] != true)
+        .map(|d| Some((text(&d["id"])?, text(&d["range"])?))).collect::<Option<Vec<_>>>()?;
+    Some(Offer { asset_id, name: text(&answer["name"]).unwrap_or_default(), latest, releases, dependencies })
 }
 
 /// What the gallery of the server at `api` (its API's address) offers of `asset_id` now.
@@ -197,10 +207,15 @@ fn from_ledger(ledger: Option<&Ledger>, name: &str, ids: &[u64]) -> Option<(i64,
 }
 
 /// What the avatar manifest of `id` (written by Orbiters Toolkit at each build) says, and when it was written; none without one.
-fn from_manifest(dir: &Path, id: &str, ids: &[u64]) -> Option<(i64, N4n0On)> {
+fn read_manifest(dir: &Path, id: &str) -> Option<serde_json::Value> {
     let bytes = std::fs::read(dir.join(format!("{}.json", crate::avatars::filename(id)))).ok()?;
     let manifest: serde_json::Value = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).ok()?;
-    if manifest["format"] != "orbiters.avatar" {
+    (manifest["format"] == "orbiters.avatar" && manifest["avatar_id"] == id).then_some(manifest)
+}
+
+fn from_manifest(dir: &Path, project: &Path, id: &str, ids: &[u64]) -> Option<(i64, N4n0On)> {
+    let manifest = read_manifest(dir, id)?;
+    if text(&manifest["project"]).is_some_and(|p| !crate::discovery::same(Path::new(&p), project)) {
         return None;
     }
     let when = manifest["written_utc"].as_str().and_then(net_ticks).unwrap_or(0);
@@ -214,16 +229,20 @@ fn from_manifest(dir: &Path, id: &str, ids: &[u64]) -> Option<(i64, N4n0On)> {
     Some((when, on))
 }
 
+fn read_ledger(project: &Path) -> Option<Ledger> {
+    std::fs::read(project.join("Library/OrbitersMyAvatar/gallery-ledger.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok())
+}
+
 /// Whether each of `avatars` (id, name) of the project at `project` carries N4N0 (`ids`: N4N0's gallery asset ids, both servers'),
 /// from the freshest of My Avatar's ledger in the project and the avatar's manifest in `dir`. Unknown when neither says.
 pub fn n4n0_on(dir: &Path, project: &Path, avatars: &[(String, String)], ids: &[u64]) -> HashMap<String, N4n0On> {
-    let ledger: Option<Ledger> = std::fs::read(project.join("Library/OrbitersMyAvatar/gallery-ledger.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok());
+    let ledger = read_ledger(project);
     avatars
         .iter()
         .map(|(id, name)| {
-            let said = [from_ledger(ledger.as_ref(), name, ids), from_manifest(dir, id, ids)];
+            let said = [from_ledger(ledger.as_ref(), name, ids), from_manifest(dir, project, id, ids)];
             // The newer record wins; at the same time (or both undated), the one that saw N4N0.
             let best = said.into_iter().flatten().max_by_key(|(when, on)| (*when, matches!(on, N4n0On::Yes { .. })));
             (id.clone(), best.map_or(N4n0On::Unknown, |(_, on)| on))
@@ -256,7 +275,8 @@ mod tests {
         put(&dir, "local_sdk_Fennec.json", json!({"format": "orbiters.avatar", "avatar_id": "local:sdk_Fennec", "project": path(&project), "n4n0": {"version": "1.0.1"}}));
         put(&dir, "broken.json", json!("not a manifest"));
         std::fs::write(dir.join("avtr_a.png"), b"png").unwrap();
-        let got = carried(&dir, &project, Some(30));
+        let avatars = ["avtr_a", "avtr_b", "avtr_c", "local:sdk_Fennec", "broken"].map(|id| crate::avatars::Avatar { id: id.into(), ..Default::default() });
+        let got = carried(&dir, &project, &avatars, Some(30));
         let seen: Vec<(&str, u64, &str)> = got.iter().map(|c| (c.avatar_name.as_str(), c.asset_id, c.version.as_str())).collect();
         if cfg!(any(windows, target_os = "macos")) {
             assert_eq!(seen, [("Arctic fox", 30, "1.0.20"), ("Fennec", 30, "1.0.24"), ("Fennec", 41, "1.2.0")]);
@@ -265,8 +285,8 @@ mod tests {
         }
         assert_eq!(got.iter().find(|c| c.asset_id == 41).unwrap().scene, "Assets/Fennec.unity");
         // Without N4N0 on that server, only the gallery list.
-        assert!(carried(&dir, &project, None).iter().all(|c| c.asset_id == 41 || c.avatar_id == "avtr_a"));
-        assert!(carried(&temp.path().join("none"), &project, Some(30)).is_empty());
+        assert!(carried(&dir, &project, &avatars, None).iter().all(|c| c.asset_id == 41 || c.avatar_id == "avtr_a"));
+        assert!(carried(&temp.path().join("none"), &project, &avatars, Some(30)).is_empty());
     }
 
     /// The gallery's answer (as the development server gave it for N4N0, 2026-12-01): the newest release that fits, and the notes of
@@ -317,6 +337,28 @@ mod tests {
             entry("1.0.25", "2026-12-01T16:18:17Z", Some("2026-12-02T21:29:33Z")),
             entry("1.0.26", "2026-12-02T21:29:33Z", None),
         ]})
+    }
+
+    #[test]
+    fn updates_follow_the_project_even_when_another_copy_built_the_same_avatar_last() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("Avatars");
+        let project = temp.path().join("Project");
+        let ledger_dir = project.join("Library/OrbitersMyAvatar");
+        std::fs::create_dir_all(&ledger_dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let avatar = crate::avatars::Avatar { id: "avtr_fox".into(), name: "Fox".into(), scene: "Assets/Fox.unity".into(), ..Default::default() };
+        put(&dir, "avtr_fox.json", json!({"format":"orbiters.avatar", "avatar_id":avatar.id, "project":temp.path().join("Copy"),
+            "written_utc":"2026-12-05T00:00:00Z", "n4n0":{"version":"1.0.30"}}));
+        put(&ledger_dir, "gallery-ledger.json", ledger("Fox"));
+        let avatars = std::slice::from_ref(&avatar);
+        assert!(carried(&dir, &project, avatars, Some(29)).is_empty());
+        assert!(carried(&dir, &project, &[avatar.clone(), avatar.clone()], Some(30)).is_empty());
+        let got = carried(&dir, &project, avatars, Some(30));
+        assert_eq!(got.len(), 1);
+        assert_eq!(n4n0_on(&dir, &project, &[(avatar.id.clone(), avatar.name.clone())], &[30])[&avatar.id],
+            N4n0On::Yes { version: Some("1.0.26".into()) });
+        assert_eq!((&got[0].avatar_id, &got[0].scene, got[0].version.as_str()), (&avatar.id, &avatar.scene, "1.0.26"));
     }
 
     /// Batch 1203, the owner's case: three avatars in one project. The one that carries N4N0 1.0.26 (in the ledger, and in the manifest

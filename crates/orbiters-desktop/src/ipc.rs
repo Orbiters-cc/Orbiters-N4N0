@@ -1738,6 +1738,7 @@ pub(crate) mod tests {
         o.bot = Some(false);
         o.bot_keeps_menu = true;
         o.player = true;
+        o.player_light = true;
         o.hand = Some(orbiters_n4n0::hand::HandStatus { video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into(), mine: true, size: 2, viewers: 3, shared: true, tag: Some(42), ..Default::default() });
         o.around = Some(orbiters_n4n0::hand::Around {
             nearby: vec![orbiters_n4n0::hand::Nearby { id: "p_1".into(), tag: 7, by: Some("Someone".into()), video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into(), mine: true }],
@@ -1826,6 +1827,7 @@ pub(crate) mod tests {
             with_menus: true,
             capsule: true,
             picture_hidden: true,
+            view_restored_until_s: 15,
         };
         s
     }

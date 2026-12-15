@@ -431,6 +431,8 @@
         { "name": "Go/ScaleFloat", "param_type": "float", "default": 0.25, "saved": false, "synced": false, "role": "other" }
       ],
       "poses_ref": "gogoloco_1_8_6",
+      "emote_variants": { "240": "prone_push_ups", "241": "lie_back_gireison" },
+      "emote_buttons": [227, 232, 233, 234, 236, 237, 239, 240, 241, 244, 250, 253],
       "emote_baselines": {
         "227": 0.12, "228": 0.195, "229": 0.11, "230": 0.11, "231": 0.11, "232": 0.1, "233": 0.14, "234": 0.05,
         "235": 0.07, "236": 0.055, "237": 0.03, "238": 0.155, "239": 0.02, "240": 0.05, "241": 0.06, "242": 0.03,

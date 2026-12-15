@@ -792,7 +792,7 @@ fn fixture_with_known_slots() -> Catalog {
 fn simulator_every_gogoloco_1_8_6_pose_succeeds_across_vrcemote_aliases() {
     let root = fixture();
     let catalog = fixture_with_known_slots();
-    let sys = catalog.system("gogoloco_1_8_6").unwrap();
+    let sys = Catalog::shipped().system("gogoloco_1_8_6").unwrap();
 
     let variants: [(&str, BTreeMap<String, String>); 3] = [
         ("VRCEmote", BTreeMap::new()),
@@ -852,6 +852,8 @@ fn simulator_every_gogoloco_1_8_6_pose_succeeds_across_vrcemote_aliases() {
                     pose_radial: custom_radial,
                 }),
             };
+            let shipped = Catalog::shipped().plan_pose_for_detected(det, &schema, &neutral, false, Some(1.5));
+            assert_eq!(shipped.is_none(), pose.custom_slot, "switch safety for {emote}");
             let plan = catalog
                 .plan_pose_for_detected(det, &schema, &neutral, false, Some(1.5))
                 .unwrap_or_else(|| panic!("no plan for {variant_label} pose {}", pose.id));
@@ -988,7 +990,7 @@ fn simulator_gogoloco_1_8_6_beyond_poses_and_fly_toggle() {
 fn simulator_every_gogoloco_1_8_3_pose_succeeds() {
     let root = fixture();
     let catalog = fixture_with_known_slots();
-    let sys = catalog.system("gogoloco_1_8_3").unwrap();
+    let sys = Catalog::shipped().system("gogoloco_1_8_3").unwrap();
     let pose_defs: Vec<_> = sys.poses.iter().filter(|p| emote_code(p).is_some()).collect();
     assert!(pose_defs.len() >= 35, "expected GoGo 1.8.3 poses, got {}", pose_defs.len());
 
@@ -1026,6 +1028,8 @@ fn simulator_every_gogoloco_1_8_3_pose_succeeds() {
                 pose_radial: default_radial.map(|_| 0.85),
             }),
         };
+        let shipped = Catalog::shipped().plan_pose_for_detected(det, &schema, &neutral, false, Some(1.5));
+        assert_eq!(shipped.is_none(), pose.custom_slot, "switch safety for {emote}");
         let plan = catalog.plan_pose_for_detected(det, &schema, &neutral, false, Some(1.5)).unwrap();
         let outcome = run_driver_on_sim(&mut sim, &plan, 5000);
         assert!(
@@ -1433,7 +1437,7 @@ fn simulator_all_source_to_target_system_pairs_carry_through_neutral_model() {
                 .or_else(|| sys.poses.iter().find(|p| p.kind == PoseKind::Prone))
                 .unwrap()
         };
-        let (default_float, default_radial) = emote_info(pose).map(|(_, f, r)| (f, r)).unwrap_or((None, None));
+        let default_float = emote_info(pose).and_then(|(_, f, _)| f);
         let raw_float = sys.height.as_ref().and_then(|h| {
             let base = default_float.unwrap_or(h.neutral_raw);
             h.meters_to_raw(1.2, base, pose, 1.5, false).map(|(f, _, _)| f)

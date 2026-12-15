@@ -2619,7 +2619,8 @@ impl PoseCarryMachine {
         };
         let timeout = p.started_at + PARAM_WAIT_TIMEOUT;
         if let Some(target) = self.pick_target_system(&p.pose) {
-            if self.evidence() && (self.oscquery_confirmed || self.first_param_at.is_some()) {
+            // GoGo dispatches while handling the live event itself. A clock cannot supply missing evidence.
+            if target.family != "gogoloco" && self.evidence() && (self.oscquery_confirmed || self.first_param_at.is_some()) {
                 let settle_ms = self
                     .catalog
                     .system(&target.id)
@@ -2744,8 +2745,7 @@ impl PoseCarryMachine {
 
     /// The pose held on the avatar being left, if one is worth carrying (a snapshot trace says so).
     fn capture_source_pose(&mut self) -> Option<NeutralPose> {
-        // In a GoGo Loco pose (`Go/Pose`) N4N0 never saw chosen: which one, nothing says. No guess from its floor height
-        // or saved idles (a stand at a lowered height, batch 1216 M4): the wearer is told to choose it again.
+        // An unknown or creator-defined slot cannot be identified on another avatar, even with the same menu.
         if let Some(code) = self.last_pose_emote() {
             if let Some(sys) = self.detected_systems.iter().find(|s| s.family == "gogoloco") {
                 let known = self.catalog.system(&sys.id).is_some_and(|s| s.poses.iter().any(|p| {
@@ -2761,6 +2761,7 @@ impl PoseCarryMachine {
                 }
             }
         }
+        // No guess from an unidentified pose's floor height or saved idles.
         if self.pose_unknown() {
             let mut tr = TraceEvent::new(TraceKind::PoseUnknown);
             tr.source_system = self.detected_systems.first().map(|s| s.id.clone());
@@ -3011,12 +3012,13 @@ impl PoseCarryMachine {
             .system(&target.id)
             .map(|s| s.behavior.init_settle_ms)
             .unwrap_or(400);
-        // When OSCQuery confirmed the avatar, VRChat already settled for AVATAR_SETTLE (or caller waited in tests);
-        // when triggered from local OSC config + live OSC, anchor on first_param_at.
+        // A file can describe a previous upload. Require evidence specific to this add-on before a press.
         let ready = if target.family == "gogoloco" {
             // The matching tree or a live GoGo value is the load signal. Playback handles a late Local reset.
             self.oscquery_confirmed || self.live_names.iter().any(|name| {
-                strip_vrcfury_prefix(name).unwrap_or(name).starts_with("Go/")
+                let control = strip_vrcfury_prefix(name).unwrap_or(name);
+                control.starts_with("Go/") && (self.catalog.is_known_control(control)
+                    || matches!(control, "Go/Mirror" | "Go/Pose" | "Go/PosePlaySpace" | "Go/FloatEnd"))
             })
         } else if self.oscquery_confirmed {
             // If `on_avatar_parameters` was called synchronously in tests with elapsed == 0, honor OSCQuery

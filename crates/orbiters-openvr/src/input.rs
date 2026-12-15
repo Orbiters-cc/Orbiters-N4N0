@@ -77,15 +77,38 @@ pub struct PoseData {
 
 pub struct Input<'a> {
     table: *const usize,
-    _client: &'a Client,
+    _connected: &'a std::sync::Mutex<bool>,
 }
 
 impl Client {
     pub fn input(&self) -> Result<Input<'_>, Error> {
-        Ok(Input { table: self.table(&self.input_table, INPUT_VERSION)?, _client: self })
+        Ok(Input { table: self.table(&self.input_table, INPUT_VERSION)?, _connected: &self.connected })
+    }
+
+    /// Like HeadPoseSource, an already resolved table only. Never share Client's lazy caches.
+    pub fn input_source(&self) -> Result<InputSource, Error> {
+        Ok(InputSource { table: self.input()?.table, connected: self.connected.clone() })
     }
 }
 
+/// A worker's view of IVRInput. Client::drop takes the same lock before Cleanup.
+pub struct InputSource {
+    table: *const usize,
+    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+}
+
+// SAFETY: OpenVR's resolved tables may be called on a worker. The lock fences lifetime,
+// and the short-lived Input cannot escape the callback or be sent to another thread.
+unsafe impl Send for InputSource {}
+
+impl InputSource {
+    pub fn with_input(&mut self, f: impl FnOnce(Input<'_>)) {
+        let Ok(live) = self.connected.lock() else { return };
+        if *live {
+            f(Input { table: self.table, _connected: &self.connected });
+        }
+    }
+}
 /// An `EVRInputError` (0 is none).
 fn result(code: i32) -> Result<(), i32> {
     if code == 0 {

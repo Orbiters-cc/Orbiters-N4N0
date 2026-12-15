@@ -4073,6 +4073,8 @@ impl Panels {
             opened_view: None,
             world_video_picture: if self.facts.sheet == Some(Sheet::All) { menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)).and_then(|id| self.stage.host.picture(&id, false)) } else { None },
             strip_caption: self.list.iter().any(|p| p.zone == Zone::QmStrip),
+            // On the right hand the wing and Quit everything lie left of the menu (`vr::quick_menu_places`).
+            wing_on_the_left: self.list.iter().any(|p| p.zone == Zone::QmQuit && p.placed.rect.center().x < 0.0),
             // While a colour is held on the bar, that one.
             orbit: {
                 let mut orbit = crate::appearance::orbit(&snap.settings);

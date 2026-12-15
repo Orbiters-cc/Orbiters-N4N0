@@ -2167,6 +2167,24 @@ mod tests {
     }
 
     #[test]
+    fn player_light_strength_survives_window_updates_and_reload() {
+        let path = std::env::temp_dir().join(format!("orbiters-player-light-{}", std::process::id())).join("settings.json");
+        let mut current = Settings::default();
+        assert_eq!(current.n4n0.player_light_strength, 100);
+        for percent in [140, 0, 200, 100] {
+            let mut draft = current.clone();
+            draft.n4n0.player_light_strength = percent;
+            let (patched, skipped) = current.patched(&current.diff(&draft));
+            assert!(skipped.is_empty(), "{skipped:?}");
+            patched.save_to(&path).unwrap();
+            current = Settings::load_from(&path);
+            assert_eq!(current, draft);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn round_trip_and_defaults() {
         let dir = std::env::temp_dir().join(format!("orbiters-settings-{}", std::process::id()));
         let path = dir.join("settings.json");

@@ -27,6 +27,7 @@ pub use mine::card as mine_card;
 pub use options::show as options_dialog;
 
 use super::Cx;
+use orbiters_core::social::shared::SharedVisit;
 use egui::{pos2, vec2, Align2, Color32, Id, Key, LayerId, Order, Pos2, Rect, Sense, Ui, UiBuilder};
 use list::Row;
 use orbiters_core::launcher::{Action, Friend, InstanceAccess, LauncherState, Presence, Rank, Status, Whereabouts};
@@ -80,6 +81,8 @@ impl Side {
 
 /// The profile shown in the modal, the row it opened from, and since when (its opening and closing move).
 struct Modal {
+    shared: Option<super::Job<Result<Arc<Vec<SharedVisit>>, ()>>>,
+    sample_shared: Option<Arc<Vec<SharedVisit>>>,
     id: String,
     from: Rect,
     opened: f64,
@@ -479,7 +482,58 @@ impl State {
             heatmap_period: orbiters_core::presence_history::Period::default(),
             heatmap_asked: None,
             heatmap_asked_at: None,
+            shared: None,
+            sample_shared: None,
         });
+    }
+
+    /// A read belongs to one open profile, including when a stranger was picked from the room.
+    /// This does not replace the conversation's independent history or an overlay subscription.
+    fn shared_visits(&mut self, ctx: &egui::Context) -> Option<Result<Arc<Vec<SharedVisit>>, ()>> {
+        let modal = self.modal.as_mut()?;
+        if let Some(sample) = &modal.sample_shared {
+            return Some(Ok(sample.clone()));
+        }
+        let account = match &self.data.source {
+            orbiters_core::launcher::Source::SignedIn { user_id, .. } => user_id,
+            orbiters_core::launcher::Source::Database { account, .. } => account,
+            _ => return Some(Ok(Arc::default())),
+        };
+        if cfg!(test) || self.now_fixed.is_some() || !orbiters_core::vrchat_accounts::is_user_id(account) {
+            return Some(Ok(Arc::default()));
+        }
+        let job = modal.shared.get_or_insert_with(|| {
+            let person = modal.id.clone();
+            let account = account.clone();
+            super::Job::spawn(ctx, move || {
+                orbiters_core::social::shared::read(&account, &person).map(Arc::new).map_err(|e| {
+                    orbiters_core::log_warn!("social: reading shared visits failed ({e})", e=e); // i18n: not shown
+                })
+            })
+        });
+        if let Some(result) = job.poll() { Some(result.clone()) } else if job.running() { None } else { Some(Err(())) }
+    }
+
+    pub fn stand_in_shared(&mut self, visits: Vec<SharedVisit>) {
+        if let Some(m) = self.modal.as_mut() {
+            m.sample_shared = Some(Arc::new(visits));
+        }
+    }
+
+    fn open_shared(&mut self, cx: &mut Cx, v: &SharedVisit) {
+        self.act(cx, self.modal.as_ref().map_or(0.0, |m| m.opened), Action::CloseProfile);
+        cx.ctl.social(crate::controller::social::Command::ClosePresence { surface: crate::ipc::PresenceSurface::Desktop });
+        self.modal = None;
+        self.drawer = None;
+        cx.go = Some(super::Go::Shared {
+            world_id:v.place.world_id.clone(), instance:v.place.instance_id.clone(),
+            name:v.place.world_name.clone(), at:v.start as u64, end:v.end.map(|t|t as u64),
+        });
+    }
+
+    fn requested_at(&self, cx: &Cx, id:&str) -> Option<i64> {
+        let orbiters_core::launcher::Source::SignedIn { user_id, .. } = &self.data.source else { return None };
+        cx.snap.social.requested_at(user_id, id, self.now())
     }
 
     /// Screenshots: supplies a deterministic presence heatmap for the profile modal.
@@ -1214,6 +1268,8 @@ mod tests {
             heatmap_period: orbiters_core::presence_history::Period::default(),
             heatmap_asked: None,
             heatmap_asked_at: None,
+            shared: None,
+            sample_shared: None,
         });
         state.drawer = Some(0.0);
         // Signed out: the service has not looked again yet, A's list is still the data.

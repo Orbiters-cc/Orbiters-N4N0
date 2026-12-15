@@ -1333,6 +1333,10 @@ impl App {
                     self.set_page(Page::Home, anim::time(&ctx));
                     self.home.choose_event_place(world_id, instance, name, event, picture);
                 }
+                pages::Go::Shared { world_id, instance, name, at, end } => {
+                    self.set_page(Page::History, anim::time(&ctx));
+                    self.history.open_shared(world_id, instance, name, at, end);
+                }
                 pages::Go::Visit { world_id, instance, name, new } => {
                     self.set_page(Page::Home, anim::time(&ctx));
                     self.home.choose_place(world_id, instance, name, new);

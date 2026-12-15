@@ -648,7 +648,7 @@ fn status_of(log: &Log, history: Option<History>) -> Status {
     let threads = log.entries.iter().map(|(p, e)| (p.clone(), e[e.len().saturating_sub(THREAD_SHOWN)..].to_vec())).collect();
     let recent = log.recent().into_iter().map(|(p, at)| (p.to_string(), at)).collect();
     let orbiters = crate::parts::social::Orbiters { muted: log.muted.clone(), ..Default::default() };
-    Status { account: Some(log.account.clone()), threads, recent, names: log.names.clone(), history, orbiters, unread: log.unread(), ..Status::default() }
+    Status { account: Some(log.account.clone()), requested: log.requested.clone(), threads, recent, names: log.names.clone(), history, orbiters, unread: log.unread(), ..Status::default() }
 }
 
 /// Looks at a published state: what came in, where friends are, who is in the room, an alert that fired. Returns whether
@@ -669,6 +669,12 @@ pub fn observe_with(
 ) -> (bool, bool) {
     let mut entries = false;
     let mut places = false;
+    let pending = log.requested.len();
+    let room = &s.vrchat.world;
+    log.requested.retain(|person, at| {
+        now.saturating_sub(*at) < 3600 && !(s.vrchat.running && room.in_world && room.arrived && room.players.contains_key(person))
+    });
+    entries |= pending != log.requested.len();
     for (person, entry) in social::received(&s.launcher) {
         let sound = super::notify_sounds::cue_of(&entry.kind, entry.way).map(|cue| (person.clone(), cue, entry.at));
         let added = log.add(&person, entry);

@@ -6,6 +6,8 @@
 //! Nothing of it leaves the computer: it is the history of the Social tab and its window in the overlay, and the
 //! instances history of a friend or of someone in the room.
 
+pub mod shared;
+
 use crate::launcher::{InviteKind, LauncherState, Place, Whereabouts};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -122,6 +124,9 @@ pub struct Log {
     /// Each person's conversation, oldest first.
     #[serde(default)]
     pub entries: BTreeMap<String, Vec<Entry>>,
+    /// Successful requests still awaiting an invite or a meeting. Kept in this account's file across restarts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub requested: BTreeMap<String, i64>,
     /// Each person's places, oldest first.
     #[serde(default)]
     pub places: BTreeMap<String, Vec<Visit>>,
@@ -152,6 +157,15 @@ impl Log {
         let list = self.entries.entry(person.into()).or_default();
         if list.iter().any(|e| e.id == entry.id) {
             return false;
+        }
+        match (&entry.way, &entry.kind) {
+            (Way::Out, Kind::Request { .. }) => {
+                self.requested.insert(person.into(), entry.at);
+            }
+            (Way::In, Kind::Invite { .. }) if self.requested.get(person).is_some_and(|at| entry.at >= *at) => {
+                self.requested.remove(person);
+            }
+            _ => {}
         }
         let at = list.partition_point(|e| e.at <= entry.at);
         list.insert(at, entry);

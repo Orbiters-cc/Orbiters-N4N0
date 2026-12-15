@@ -17,6 +17,7 @@ pub(super) struct Anchor {
     changed: Option<Instant>,
     checked: Option<Instant>,
     burst_until: Option<Instant>,
+    moving_until: Option<Instant>,
     pub friend: bool,
     pub carrier: Option<usize>,
     size: Option<u8>,
@@ -34,6 +35,9 @@ impl Anchor {
         }
         if resized || (self.carrier.is_none() && (motion > self.motion || stick)) {
             self.burst_until = Some(now + BURST);
+            if !resized {
+                self.moving_until = self.burst_until;
+            }
         }
         self.motion = motion;
     }
@@ -53,6 +57,8 @@ impl Anchor {
         let carrying = carrier.and_then(|h| hands[h].map(|hand| (h, hand)));
         let retry = matches!(self.rest, Some(Rest::Room(_))) && carrying.is_some();
         if self.carrier != carrier || self.friend != friend || self.size != Some(size) || retry {
+            self.moving_until = ((self.carrier.is_some() || self.friend) && carrier.is_none() && !friend)
+                .then_some(now + BURST);
             self.rest = self.rest.and_then(|r| r.pose(hands)).or(shown).map(|p| Rest::at(&p, carrying));
             self.carrier = carrier;
             self.friend = friend;
@@ -96,10 +102,30 @@ impl Anchor {
         }
         if let Some((candidate, first)) = self.pending {
             let (delta, turn) = apart(candidate.local(), seen.local());
-            if at > first && at - first <= CONFIRM && delta <= 0.008 && turn <= 1.25 {
+            if at <= first || at - first < Duration::from_millis(20) {
+                return;
+            }
+            if at - first <= CONFIRM && delta <= 0.008 && turn <= 1.25 {
                 self.rest = Some(candidate.toward(&seen, 0.5));
                 self.pending = None;
                 return;
+            }
+            // After a throw or a stick move, a second sighting can be further along
+            // the same path instead of stationary. Require forward travel at a
+            // plausible speed. Two unrelated outliers cannot steer a resting screen.
+            if self.moving_until.is_some_and(|until| now < until) && at - first <= CONFIRM {
+                use crate::overlay::floating::space::{dot, position, sub, unit};
+                let prev = position(candidate.local());
+                let a = unit(sub(prev, position(old.local())));
+                let b = unit(sub(position(seen.local()), prev));
+                let dt = (at - first).as_secs_f32();
+                if delta <= 4.0 * dt && turn <= 400.0 * dt && a.zip(b).is_some_and(|(a, b)| dot(a, b) > 0.85) {
+                    self.rest = Some(seen);
+                    self.pending = None;
+                    self.burst_until = Some(now + BURST);
+                    self.moving_until = self.burst_until;
+                    return;
+                }
             }
         }
         self.pending = (m >= 0.010 || deg >= 1.6).then_some((seen, at));
@@ -140,7 +166,7 @@ mod tests {
                     _ => (0., 0.),
                 };
                 let real = pose(x, yaw);
-                let held = (case == "grab" && active) || (case == "release" && !active);
+                let held = (case == "grab" && active) || (matches!(case, "release" | "throw") && !active);
                 let hands = [Some(if case == "release" { pose(0.25 * travel, 0.) } else { real }), None];
                 let carrier = held.then_some(0);
                 let changing = case == "size" && active;
@@ -177,18 +203,18 @@ mod tests {
                     let (m, deg) = apart(&shown, &real);
                     peak[i].0 = peak[i].0.max(m * 1000.);
                     peak[i].1 = peak[i].1.max(deg);
-                    if delay[i].is_none() && (real == initial || apart(&initial, &shown).0 > 0.001 || apart(&initial, &shown).1 > 0.1) {
+                    if delay[i].is_none() && (case == "appearance" || apart(&initial, &shown).0 > 0.001 || apart(&initial, &shown).1 > 0.1) {
                         delay[i] = Some(elapsed);
                     }
                     if m > 0.005 || deg > 1.0 { settle[i] = elapsed + 10; }
                 }
             }
-            println!("{case}: peak mm/deg {peak:.2?} response ms {delay:?} settled ms {settle:?} checks {checks}");
+            println!("{case}: peak mm/deg {peak:.2?} first movement ms {delay:?} settled ms {settle:?} checks {checks}");
             assert!(last.is_some() && settle[1] < 1600, "{case}");
             if matches!(case, "grab" | "release" | "head turn" | "jitter") {
                 assert!(peak[1].0 < 0.1 && peak[1].1 < 0.1, "{case}");
             }
-            if case == "friend" { assert!(peak[1].0 < peak[0].0); }
+            if matches!(case, "throw" | "friend") { assert!(peak[1].0 < peak[0].0); }
         }
     }
 

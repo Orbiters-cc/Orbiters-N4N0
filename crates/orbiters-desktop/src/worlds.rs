@@ -33,15 +33,35 @@ pub fn sessions(root: &Path) -> Vec<SessionSummary> {
 
 /// The screenshot index is read, changed and saved by two jobs of this window (the worlds, a world's hashes): one at
 /// a time, so neither saves over what the other just added.
-fn shot_index_lock() -> std::sync::MutexGuard<'static, ()> {
-    SHOT_INDEX.locked()
+fn shot_index_lock() -> ShotIndexHeld {
+    let guard = SHOT_INDEX.locked();
+    #[cfg(test)]
+    HELD_HERE.with(|n| n.set(n.get() + 1));
+    ShotIndexHeld(guard)
 }
 static SHOT_INDEX: Mutex<()> = Mutex::new(());
 
-/// Whether nothing holds the screenshot index now (a test's look at the hash worker while it reads).
+/// The screenshot index held ([`shot_index_lock`]); let go when dropped.
+struct ShotIndexHeld(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
 #[cfg(test)]
-fn shot_index_free() -> bool {
-    SHOT_INDEX.try_lock().is_ok()
+impl Drop for ShotIndexHeld {
+    fn drop(&mut self) {
+        HELD_HERE.with(|n| n.set(n.get() - 1));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many holds of the screenshot index this thread has now (tests: the index is one process's, and parallel
+    /// tests hold it too, so "does the hash worker hold it" is asked of the worker's thread, not of the lock).
+    static HELD_HERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether this thread holds the screenshot index now.
+#[cfg(test)]
+fn shot_index_held_here() -> bool {
+    HELD_HERE.with(|n| n.get() > 0)
 }
 
 /// A world with what this computer has of it.
@@ -1667,10 +1687,15 @@ pub(crate) mod tests {
             }
         };
         if let Some(barrier) = held {
+            HELD_AT_PAUSE.lock().unwrap_or_else(|e| e.into_inner()).push(super::shot_index_held_here());
             barrier.wait();
             barrier.wait();
         }
     }
+
+    /// Whether the hash worker held the screenshot index at each of its pauses, in order (read by the test holding
+    /// the hold's turn).
+    static HELD_AT_PAUSE: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
 
     /// W56-verify B5: picture A asked to be hashed; while the worker waits, A is moved aside and another picture B (of
     /// another length) put at its path, which the folder scan takes in; the worker reads; A is put back and taken in
@@ -2193,6 +2218,7 @@ pub(crate) mod tests {
         // not judged by how long another job waited (batch 1214: a wait of 146 ms of a loaded computer's scheduling, beside
         // 304 ms of reading, failed a ratio of the two).
         let _turn = hold_turn();
+        HELD_AT_PAUSE.lock().unwrap().clear();
         let barrier = Arc::new(std::sync::Barrier::new(2));
         *HASH_HOLD.lock().unwrap() = Some((file.clone(), barrier.clone(), 2));
         let done = Arc::new(AtomicBool::new(false));
@@ -2203,9 +2229,12 @@ pub(crate) mod tests {
             d.store(true, Ordering::Release);
             (index, started.elapsed())
         });
-        for at in ["before it reads", "after it read"] {
+        for (i, at) in ["before it reads", "after it read"].into_iter().enumerate() {
             barrier.wait();
-            assert!(shot_index_free(), "the worker holds the index {at}");
+            // Asked of the worker's own thread at its pause: parallel tests of this process hold the index too, so
+            // "can the lock be taken now" would be theirs as well (batch 1214 y2).
+            let held = HELD_AT_PAUSE.lock().unwrap().get(i).copied();
+            assert_eq!(held, Some(false), "the worker holds the index {at}");
             barrier.wait();
         }
         let (mut longest, mut looks) = (std::time::Duration::ZERO, 0);

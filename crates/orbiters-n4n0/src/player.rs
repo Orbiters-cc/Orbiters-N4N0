@@ -97,8 +97,6 @@ impl PlayerOut {
         }
         let rgb = self.light.map_or([0; 3], |(_, rgb)| rgb);
         if rgb == [0; 3] {
-            self.shared_light = rgb;
-            self.shared_at = None;
             if self.light_sent.take().is_none() {
                 return Vec::new();
             }
@@ -165,7 +163,12 @@ impl PlayerOut {
         }
         // Don't continually dirty the header ahead of the QR or a late joiner's resend.
         // Leave the colour fixed across the sender's values and pointer steps.
-        if self.shared_at.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(900))
+        // A pause between Values and Pointer must still send a separate dark block.
+        // CardSender records the desired bytes at Pointer, not the earlier Values.
+        if self.light.is_none() && !self.mid_block() {
+            self.shared_light = [0; 3];
+            self.shared_at = None;
+        } else if self.shared_at.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(900))
             && self.sender.as_ref().is_none_or(|(s, _, _)| !s.wants(now))
         {
             if let Some((_, rgb)) = self.light {
@@ -286,7 +289,30 @@ mod tests {
         let off = p.light_parameters(now + Duration::from_secs(1));
         assert_eq!(off.len(), 3);
         assert!(off.iter().all(|(_, v)| *v == OscType::Float(0.0)));
+        assert!(p.wants(now + Duration::from_secs(1)));
         assert_eq!(p.memory(), original);
+    }
+
+    #[test]
+    fn pausing_between_colour_and_pointer_still_sends_black() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        p.has_light = true;
+        p.wanted = Wanted { open: true, mine: true, ..Default::default() };
+        let now = Instant::now();
+        p.light([127; 3], now);
+        p.light_parameters(now);
+        let step = |p: &mut PlayerOut| {
+            assert!(p.wants(now));
+            p.step(now).unwrap()
+        };
+        assert!(matches!(step(&mut p), Send::Clear));
+        assert!(matches!(step(&mut p), Send::Values(0, v) if v[1] == 127));
+        p.light([0; 3], now);
+        p.light_parameters(now);
+        assert!(matches!(step(&mut p), Send::Pointer(0)));
+        assert!(matches!(step(&mut p), Send::Rest));
+        assert!(matches!(step(&mut p), Send::Values(0, v) if (v[1], v[5], v[4] >> 3) == (0, 0, 0)));
     }
 
     #[test]

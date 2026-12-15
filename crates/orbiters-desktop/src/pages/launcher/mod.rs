@@ -20,6 +20,7 @@ mod row;
 pub mod selection;
 pub(crate) mod vr_start;
 pub mod states;
+mod together;
 
 use orbiters_core::app_log::OrLog as _;
 pub use hero::hero;

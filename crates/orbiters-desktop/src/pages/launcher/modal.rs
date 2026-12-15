@@ -238,6 +238,10 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
                 if cx.snap.social.play_intents.is_eligible(&friend.id) {
                     section(ui, 40.0, &mut |ui, r| play_intent_row(ui, cx, state, r, friend, clock));
                 }
+                // The instances shared with them (b1217 [D1]), friend or not: early, where it is seen without looking.
+                let shown = super::together::Shown::of(state.shared_visits(&ctx));
+                let together_h = super::together::height(&ctx, &shown, &friend.id, opened);
+                section(ui, together_h, &mut |ui, r| super::together::show(ui, cx, state, r, &shown, &friend.id, opened));
                 // Presence activity heatmap + common presence (batch 1211): friends only (never non-friends or self).
                 if shows_heatmap(state, friend) {
                     let selected_period = state.modal.as_ref().map_or_else(Default::default, |m| m.heatmap_period);
@@ -436,7 +440,20 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     let room = r.right() - x - 14.0 - if pill_w > 0.0 { pill_w + 10.0 } else { 0.0 } - if join_w > 0.0 { join_w + 8.0 } else { 0.0 };
     widgets::text(&p, pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &Txt::new(tr("Where they are"), 12.5).weight(weight::MEDIUM).color(theme::fg_3()));
     widgets::text_truncated(&p, pos2(x, r.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(title, 16.0).weight(weight::SEMIBOLD), room);
-    widgets::text_truncated(&p, pos2(x, r.bottom() - 22.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), room);
+    // An invite asked of them within the hour (b1217 [D3]): a quiet line under Request invite, on the line of the place's
+    // kind; Request invite stays as it is.
+    let mut sub_room = room;
+    if let Some(at) = state.requested_at(cx, &friend.id) {
+        let line = super::together::asked(ui.ctx(), at, now);
+        let txt = Txt::new(line, 12.0).color(theme::fg_3());
+        let w = widgets::text_size(ui, &txt).x;
+        let right = r.right() - 14.0;
+        let y = r.bottom() - 22.0;
+        widgets::text(&p, pos2(right, y), Align2::RIGHT_CENTER, &txt);
+        widgets::icon(&p, pos2(right - w - 9.0, y), icons::PAPER_PLANE_TILT, 12.0, theme::fg_4());
+        sub_room = sub_room.min(right - w - 26.0 - x);
+    }
+    widgets::text_truncated(&p, pos2(x, r.bottom() - 22.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), sub_room);
     if pill_w > 0.0 {
         let pr = Rect::from_min_size(pos2(r.right() - 14.0 - pill_w, r.center().y - 18.0), vec2(pill_w, 36.0));
         if let Some(place) = &select {

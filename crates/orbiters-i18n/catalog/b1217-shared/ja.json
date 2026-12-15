@@ -1,0 +1,11 @@
+{
+  "Together in {count} instance": "{count} 件のインスタンスで一緒",
+  "Together in {count} instances": "{count} 件のインスタンスで一緒",
+  "Last time {when}": "前回: {when}",
+  "{length} in all": "合計 {length}",
+  "{length} together": "一緒に {length}",
+  "time together not recorded": "一緒にいた時間は未記録",
+  "Your History could not be read.": "履歴を読み込めませんでした。",
+  "No instances together in your History yet.": "履歴に一緒にいたインスタンスはまだありません。",
+  "Asked {when}": "{when}にリクエスト済み"
+}

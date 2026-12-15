@@ -138,7 +138,16 @@ pub(super) struct Sources<'a> {
 }
 
 /// The stays of `visits`, oldest first, with their ends, instances, pictures and videos.
-fn stays(src: &Sources, rows: &[Row], now: u64) -> Vec<Visit> {
+#[derive(Clone, Debug)]
+struct SharedStay {
+    world_id: String,
+    instance: String,
+    name: String,
+    at: u64,
+    end: Option<u64>,
+}
+
+fn stays(src: &Sources, rows: &[Row], now: u64, shared: Option<&SharedStay>) -> Vec<Visit> {
     let worlds: HashMap<&str, usize> = src.worlds.iter().enumerate().map(|(i, w)| (w.id.as_str(), i)).collect();
     let mut joins: Vec<(u64, &str)> = src.visits.worlds.iter().flat_map(|(id, v)| v.visits.iter().map(move |at| (*at, id.as_str()))).collect();
     joins.sort_unstable();
@@ -175,6 +184,33 @@ fn stays(src: &Sources, rows: &[Row], now: u64) -> Vec<Visit> {
             }
         })
         .collect();
+    // The account store outlives the timeline's limited join list. Bring the selected
+    // stay into this view only, preserving its exact instance even after its run rolled off.
+    if let Some(s) = shared {
+        let i = visits.partition_point(|v| (v.start, &v.world_id) < (s.at, &s.world_id));
+        if let Some(v) = visits.get_mut(i).filter(|v| v.world_id == s.world_id && v.start == s.at) {
+            v.instance = Some(s.instance.clone());
+            if !v.here && s.end.is_some() {
+                v.end = s.end;
+            }
+        } else {
+            visits.insert(
+                i,
+                Visit {
+                    world_id: s.world_id.clone(),
+                    name: if s.name.is_empty() { tr("A world").into() } else { s.name.clone() },
+                    start: s.at,
+                    end: s.end,
+                    here: false,
+                    instance: Some(s.instance.clone()),
+                    world: worlds.get(s.world_id.as_str()).copied(),
+                    seen: false,
+                    shots: Vec::new(),
+                    videos: Vec::new(),
+                },
+            );
+        }
+    }
     // The pictures taken during each stay (a world's pictures are the newest first).
     for i in 0..visits.len() {
         let next = visits.get(i + 1).map(|v| v.start);
@@ -189,7 +225,7 @@ fn stays(src: &Sources, rows: &[Row], now: u64) -> Vec<Visit> {
         .worlds
         .iter()
         .enumerate()
-        .filter(|(_, w)| !joined.contains(w.id.as_str()) && w.last > 0)
+        .filter(|(_, w)| !joined.contains(w.id.as_str()) && shared.is_none_or(|s| s.world_id != w.id) && w.last > 0)
         .map(|(i, w)| Visit {
             world_id: w.id.clone(),
             name: if w.name.is_empty() { tr("A world").to_string() } else { w.name.clone() },
@@ -226,11 +262,15 @@ fn stays(src: &Sources, rows: &[Row], now: u64) -> Vec<Visit> {
 
 /// The timeline of `src` for `filter` and the search `q` (lowercase), the newest first and by day, laid out.
 pub(super) fn build(src: &Sources, filter: Filter, q: &str, now: u64) -> Timeline {
+    build_with_shared(src, filter, q, now, None)
+}
+
+fn build_with_shared(src: &Sources, filter: Filter, q: &str, now: u64, shared: Option<&SharedStay>) -> Timeline {
     let q = q.trim();
     let find = orbiters_core::search::Query::new(q);
     let mut rows: Vec<Row> = src.videos.iter().map(Row::of_played).collect();
     rows.sort_by(|a, b| b.when.cmp(&a.when).then_with(|| a.url.cmp(&b.url)));
-    let visits = stays(src, &rows, now);
+    let visits = stays(src, &rows, now, shared);
     let row_found: Vec<bool> = rows.iter().map(|r| r.matches(q)).collect();
     let mut held = vec![false; rows.len()];
     // (time, kind): the newest first once sorted.
@@ -317,7 +357,7 @@ fn day_sub(worlds: usize, videos: usize) -> String {
 }
 
 /// How long a stay lasted: "1 h 26 min", "12 min".
-fn stay_length(seconds: u64) -> String {
+pub(super) fn stay_length(seconds: u64) -> String {
     let minutes = (seconds as f64 / 60.0).round().max(1.0) as u64;
     if minutes >= 60 {
         tr!("{hours} h {minutes} min", hours = minutes / 60, minutes = minutes % 60)
@@ -358,6 +398,8 @@ pub struct State {
     read_at: Option<SystemTime>,
     /// Bumped at each reading.
     visits_serial: u64,
+    shared: Option<SharedStay>,
+    jump_to_shared: bool,
     file: super::Watch<u64, Option<SystemTime>>,
     file_at: Option<Option<SystemTime>>,
     timeline: Option<(Made, Arc<Timeline>)>,
@@ -393,6 +435,26 @@ impl State {
 
     pub fn filter(&self) -> Filter {
         self.filter
+    }
+
+    pub fn open_shared(&mut self, world_id: String, instance: String, name: String, at: u64, end: Option<u64>) {
+        self.worlds.close_picture();
+        self.worlds.close_world();
+        self.set_filter(Filter::All);
+        self.query.clear();
+        self.shared = Some(SharedStay { world_id, instance, name, at, end });
+        self.jump_to_shared = true;
+        self.timeline = None;
+        self.anchor = None;
+    }
+
+    /// The account-specific join is only part of the timeline while visiting it from a profile.
+    pub fn leave_shared(&mut self) {
+        if self.shared.take().is_some() {
+            self.timeline = None;
+            self.jump_to_shared = false;
+            self.anchor = None;
+        }
     }
 
     /// Opens world `id`'s page once its visits are read (a card of N4N0's answers).
@@ -473,7 +535,10 @@ impl State {
         let empty = Arc::new(orbiters_core::video_history::History::default());
         let history = self.videos.history().cloned().unwrap_or(empty);
         let src = Sources { visits: &visits, worlds: self.worlds.list().unwrap_or(&[]), videos: &history.videos, running };
-        let mut t = build(&src, made.filter, &made.query, now);
+        let mut t = match self.shared.as_ref() {
+            Some(shared) => build_with_shared(&src, made.filter, &made.query, now, Some(shared)),
+            None => build(&src, made.filter, &made.query, now),
+        };
         self.serial += 1;
         t.serial = self.serial;
         let t = Arc::new(t);
@@ -573,7 +638,21 @@ fn timeline_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, now: u64, acts: &m
     };
     let from = orbiters_ui::blur::next_shape(ui);
     let mut scroll = egui::ScrollArea::vertical().id_salt("history");
-    if fresh {
+    let jump = if state.jump_to_shared {
+        timeline.as_ref().and_then(|t| {
+            let s = state.shared.as_ref()?;
+            let key = format!("v{}@{}", s.world_id, s.at);
+            let i = t.items.iter().position(|item| item.key == key)?;
+            let previous = &t.items[i.saturating_sub(1)];
+            Some(if matches!(previous.kind, Kind::Day { .. }) { previous.top } else { t.items[i].top })
+        })
+    } else {
+        None
+    };
+    if let Some(top) = jump {
+        state.jump_to_shared = false;
+        scroll = scroll.vertical_scroll_offset(top);
+    } else if fresh {
         scroll = scroll.vertical_scroll_offset(0.0);
     } else if let Some(dy) = moved.filter(|d| d.abs() > 0.5) {
         scroll = scroll.vertical_scroll_offset((state.offset + dy).max(0.0));
@@ -1017,6 +1096,26 @@ mod tests {
                 Kind::Video(j) => format!("video {}", t.rows[*j].title.clone().unwrap_or_default()),
             })
             .collect()
+    }
+
+    #[test]
+    fn shared_link_targets_one_stay_even_after_the_original_log_rolls_off() {
+        let n = noon();
+        let mut state = State::default();
+        state.visits = Some(Arc::new(visits_of(&[("wrld_a", n), ("wrld_a", n + H)], &[n])));
+        state.filter = Filter::Videos;
+        state.query = "other".into();
+        state.open_shared("wrld_a".into(), "112".into(), "Shore".into(), n - H, Some(n - 60));
+        let t = state.timeline(false, n + 2 * H).unwrap();
+        assert_eq!(t.visits.len(), 3);
+        assert_eq!(t.visits[0].instance.as_deref(), Some("112"));
+        assert_eq!(t.visits[0].end, Some(n - 60));
+        assert!(t.items.iter().any(|i| i.key == format!("vwrld_a@{}", n - H)));
+        assert_eq!(state.visits.as_ref().unwrap().worlds["wrld_a"].visits.len(), 2, "does not alter the on-disk list");
+        state.open_shared("wrld_a".into(), "223".into(), "Shore".into(), n, None);
+        let t = state.timeline(false, n + 2 * H).unwrap();
+        assert_eq!(t.visits.len(), 2);
+        assert_eq!(t.visits[0].instance.as_deref(), Some("223"));
     }
 
     /// A video sits in the stay it played in: the stay of its world begun last before it and not over yet. One played in

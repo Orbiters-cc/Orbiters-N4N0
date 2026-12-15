@@ -108,13 +108,13 @@ pub fn open_list(ctx: &egui::Context, anchor: Rect) {
     ctx.data_mut(|d| d.insert_temp(list_id(), Some((anchor, opened))));
 }
 
-/// The bell at the top of the friends column: the Notifications list, with how many are on.
+/// Pending items at the top of the friends column, including active alerts.
 pub fn bell(ui: &mut Ui, cx: &Cx, rect: Rect) {
     let count = friend_watch::pending(cx.snap);
-    let button = IconButton::new(icons::BELL, orbiters_i18n::mark("Notifications")).size(rect.width(), 15.0).id_salt("friend-alerts-bell");
+    let button = IconButton::new(icons::CLOCK, orbiters_i18n::mark("Pending items")).size(rect.width(), 15.0).id_salt("friend-alerts-bell");
     let pressed = widgets::activated(&button.show_at(ui, rect));
     if count > 0 {
-        widgets::count_badge(ui.painter(), pos2(rect.right() - 4.0, rect.top() + 5.0), count);
+        widgets::count_badge_colored(ui.painter(), pos2(rect.right() - 4.0, rect.top() + 5.0), count, theme::fg_2(), theme::ink_800());
     }
     if pressed {
         if list_open(ui.ctx()).is_some() {

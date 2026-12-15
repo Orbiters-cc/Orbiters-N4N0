@@ -1590,6 +1590,7 @@ fn simulator_owner_exact_scenario_gogoloco_beyond_go_vrcemote_to_gogoloco_1_8_3_
     );
     // Avatar B: GoGo Loco 1.8.3 using stock `VRCEmote` (NO `N4N0/*`).
     let mut sim_b = gogo_sim_for(&root, "gogoloco_1_8_3", false, BTreeMap::new());
+    sim_b.expose("Go/Pose", ParamType::Bool);
 
     let mut machine = PoseCarryMachine::default();
     let mut now = Instant::now();

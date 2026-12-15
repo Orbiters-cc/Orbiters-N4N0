@@ -531,6 +531,7 @@ fn a_carried_value_the_avatar_already_has_needs_no_echo() {
         entry_radial: None,
         stationary_target: false,
         pose_flag: None,
+        height: None,
     };
     let mut pb = PosePlayback::default();
     let mut now = Instant::now();
@@ -864,6 +865,11 @@ fn a_stale_osc_config_file_never_has_a_plain_avatar_pressed() {
     let mut m = seated_on_a(&cfg, t0);
     m.on_avatar_switch("avtr_b", true, switch);
     let _ = m.on_local_osc_config("avtr_b", &cfg, switch);
+    // A cached file can be stale. Corroborate the selector, flag and stationary
+    // binding as well, then the first complete live frame must press immediately.
+    for (name, value) in [("VRCEmote", OscValue::Int(0)), ("Go/Pose", OscValue::Bool(false)), ("Go/Stationary", OscValue::Bool(false))] {
+        assert!(matches!(m.on_incoming_parameter(name, &value, switch + Duration::from_millis(199)), CarryAction::None));
+    }
     let action = m.on_incoming_parameter("Go/Float", &OscValue::Float(0.25), switch + Duration::from_millis(200));
     assert!(presses(&action, 246), "{action:?}");
 }
@@ -1218,7 +1224,8 @@ fn keep_pose_presses_on_the_first_live_gogo_sample_and_recovers_one_loading_rese
         let t = at(ms);
         let action = match ms {
             8 => machine.on_incoming_parameter("TrackingType", &OscValue::Int(2), t),
-            148 => machine.on_incoming_parameter("Go/Mirror", &OscValue::Bool(true), t),
+            147 => machine.on_incoming_parameter("Go/Mirror", &OscValue::Bool(true), t),
+            148 => look(&mut machine, "avtr_b", &cfg, t),
             _ => machine.tick(t),
         };
         if let CarryAction::Apply(plan) = action {
@@ -1261,7 +1268,9 @@ fn keep_pose_never_guesses_a_custom_or_changed_animation() {
             let _ = m.on_incoming_parameter(name, &val, at);
         }
         m.on_avatar_switch("avtr_b", true, at + Duration::from_secs(1));
-        let action = look(&mut m, "avtr_b", to, at + Duration::from_secs(2));
+        let first = look(&mut m, "avtr_b", to, at + Duration::from_secs(2));
+        assert!(!matches!(first, CarryAction::Apply(_)), "no provisional writes for {code}");
+        let action = look(&mut m, "avtr_b", to, at + Duration::from_millis(2050));
         assert!(!matches!(action, CarryAction::Apply(_)), "no partial writes for {code}: {action:?}");
         assert!(matches!(reports_of(&m.drain_traces()).as_slice(), [CarryReport::NoMatchingPose { .. }]), "{code}");
     }
@@ -1327,9 +1336,10 @@ fn keep_pose_accepts_one_delayed_press_echo_only_until_the_release_echo() {
         assert_eq!(driver.is_active(), late, "a press after the release echo belongs to the wearer");
         if late {
             let mut verified = false;
-            for ms in 350..=600 {
+            for ms in 350..=900 {
                 let tick = driver.step_with_events(at(ms));
                 verified |= matches!(tick.outcome, Some(DriverOutcome::Verified { .. }));
+                if ms < 800 { assert!(!verified, "still watching for a loading reset"); }
                 for m in tick.messages {
                     driver.observe_at(&m.param, &m.value, at(ms));
                 }
@@ -1354,3 +1364,5 @@ fn keep_pose_never_uses_a_cached_menu_when_the_live_tree_has_only_unrelated_para
     assert!(m.current_system().is_none());
     assert!(presses(&look(&mut m, "avtr_b", &cfg, at(145)), 246), "a later complete tree is usable");
 }
+
+mod review;

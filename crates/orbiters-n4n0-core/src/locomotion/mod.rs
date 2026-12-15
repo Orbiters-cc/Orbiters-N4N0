@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 const SHIPPED_JSON: &str = include_str!("../../locomotion-systems.json");
 
-/// Maximum time we wait for a newly switched avatar's parameter list to arrive.
-pub const PARAM_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Cover the last normal tree retry at +31.5 s with room for query timeouts.
+pub const PARAM_WAIT_TIMEOUT: Duration = Duration::from_secs(45);
 /// Default eye height in metres when VRChat has not reported `/avatar/eyeheight` or `EyeHeightAsMeters`.
 pub const DEFAULT_EYE_HEIGHT_M: f32 = 1.6;
 /// Minimum elapsed time after `/avatar/change` before declaring a confirmed avatar without locomotion unsupported
@@ -166,6 +166,14 @@ pub struct ScheduledMessage {
     pub value: OscValue,
 }
 
+/// Re-evaluate the vertical offset at the height step. Neither avatar's scale is a default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoseHeight {
+    offset_m: f32,
+    source_eye: Option<f32>,
+    target_eye: Option<f32>,
+}
+
 /// The complete plan to apply a neutral pose onto a target avatar.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PosePlan {
@@ -193,6 +201,7 @@ pub struct PosePlan {
     /// GoGo Loco's own `Go/Pose` on the target, where it says it: a pose press counts as taken only once it says `true`
     /// after the press, and still says so once the button is let go (batch 1216: the button's echo alone is no pose).
     pub pose_flag: Option<String>,
+    pub height: Option<PoseHeight>,
 }
 
 impl PosePlan {
@@ -1409,17 +1418,6 @@ impl Catalog {
 
                 match &chosen.selector {
                     PoseSelector::Emote { value, default_float, default_radial, .. } => {
-                        if !persistent.is_empty() {
-                            steps.push(CarryStep {
-                                label: "persistent_prefs".into(),
-                                sends: persistent,
-                                holds_button: None,
-                                min_hold_ms: 40,
-                                expect: None,
-                                expect_timeout_ms: 0,
-                                max_retries: 0,
-                            });
-                        }
                         base_raw = default_float.unwrap_or(base_raw);
                         entry_float = *default_float;
                         entry_radial = *default_radial;
@@ -1457,7 +1455,7 @@ impl Catalog {
                         if !persistent.is_empty() {
                             steps.push(CarryStep {
                                 label: "persistent_prefs".into(),
-                                sends: persistent,
+                                sends: std::mem::take(&mut persistent),
                                 holds_button: None,
                                 min_hold_ms: 80,
                                 expect: None,
@@ -1503,11 +1501,12 @@ impl Catalog {
                     }
                 }
 
-                if matches!(chosen.selector, PoseSelector::Emote { .. }) {
-                    if let Some(write) = loco_write {
+                if emote_pulsed {
+                    persistent.extend(loco_write);
+                    if !persistent.is_empty() {
                         steps.push(CarryStep {
                             label: "saved_prefs".into(),
-                            sends: vec![write],
+                            sends: persistent,
                             holds_button: None,
                             min_hold_ms: 40,
                             expect: None,
@@ -1733,6 +1732,7 @@ impl Catalog {
             entry_radial,
             stationary_target,
             pose_flag: None,
+            height: None,
         })
     }
 
@@ -2118,6 +2118,7 @@ impl Catalog {
             entry_radial,
             stationary_target,
             pose_flag: None,
+            height: None,
         }
     }
 }
@@ -2500,6 +2501,10 @@ pub struct PoseCarryMachine {
     addon_evidence: bool,
     /// Parameter names this avatar sent itself since it loaded (kept when an OSCQuery read replaces the schema).
     live_names: BTreeSet<String>,
+    /// OSCQuery can expose only a prefix of a menu during load. A clock or a cached
+    /// file cannot confirm a version inferred from missing controls.
+    last_tree: Option<(AvatarSchema, Instant)>,
+    stable_tree: bool,
 }
 
 impl Default for PoseCarryMachine {
@@ -2532,6 +2537,8 @@ impl PoseCarryMachine {
             first_look_at: None,
             addon_evidence: false,
             live_names: BTreeSet::new(),
+            last_tree: None,
+            stable_tree: false,
         }
     }
 
@@ -2715,6 +2722,9 @@ impl PoseCarryMachine {
         self.first_look_at = None;
         self.addon_evidence = false;
         self.live_names.clear();
+        self.eye_height_m = None;
+        self.last_tree = None;
+        self.stable_tree = false;
         self.phase = match pending {
             Some(p) => CarryPhase::WaitingForParams(p),
             None => CarryPhase::Idle,
@@ -2747,17 +2757,21 @@ impl PoseCarryMachine {
             self.traces.push(tr);
             return None;
         }
-        let (source_id, pose) = self.read_active_source_pose().and_then(|(sys, pose)| {
+        let (source_id, mut pose) = self.read_active_source_pose().and_then(|(sys, pose)| {
             let worth_carrying =
                 pose.kind != PoseKind::Stand || pose.flying || (sys.family != "nirvash" && pose.height_custom);
             worth_carrying.then(|| (sys.id.clone(), pose))
         })?;
         let mut tr = TraceEvent::new(TraceKind::SwitchSnapshot);
         tr.source_system = Some(source_id);
+        pose.source_eye_height_m = self.eye_height_m;
+        if let Some(h) = self.eye_height_m {
+            tr.params.push(TraceParam::from_osc("EyeHeightAsMeters", &OscValue::Float(h)));
+        }
         tr.pose_id = pose.exact.as_ref().and_then(|e| e.pose_id.clone());
         if let Some(origin) = &pose.exact {
-            for name in ["Go/PoseRadial", "Go/Float", "Go/Height", "Go/Stationary"] {
-                if let Some(value) = origin.raw_params.get(name) {
+            for name in ["Go/PoseRadial", "Go/Float", "Go/Height", "Go/Stationary", "Go/Mirror", "Go/PosePlaySpace", "Go/FloatEnd"] {
+                if let Some(value) = origin.raw_params.get(name).or_else(|| self.values.get(name)) {
                     tr.params.push(TraceParam::from_osc(name, value));
                 }
             }
@@ -2789,10 +2803,20 @@ impl PoseCarryMachine {
         }
     }
 
+    /// A tentative profile needs a second live list, even when it first appears on the
+    /// last ordinary avatar refresh. A repeated incomplete list still cannot authorize a press.
+    pub fn needs_profile_confirmation(&self) -> bool {
+        self.is_active() && self.last_tree.is_some() && !self.stable_tree
+            && self.current_system().is_some_and(|s| s.family == "gogoloco")
+    }
+
     /// A carry waits on an avatar OSCQuery showed once with no add-on N4N0 knows: read it again before saying so.
     pub fn wants_another_look(&self) -> bool {
         match &self.phase {
-            CarryPhase::WaitingForParams(p) => self.looks == 1 && self.pick_target_system(&p.pose).is_none(),
+            CarryPhase::WaitingForParams(p) => match self.pick_target_system(&p.pose) {
+                Some(target) => target.family == "gogoloco",
+                None => self.looks <= 1,
+            },
             CarryPhase::Idle => false,
         }
     }
@@ -2857,6 +2881,13 @@ impl PoseCarryMachine {
             }
         }
 
+        self.stable_tree = match &self.last_tree {
+            Some((prior, at)) if *prior == merged => now.saturating_duration_since(*at) >= Duration::from_millis(40),
+            _ => {
+                self.last_tree = Some((merged.clone(), now));
+                false
+            }
+        };
         // The runtime filters out unrelated parameters. Even a matching tree with no remaining
         // controls must replace the cached file before confirm_avatar can authorize a press.
         // Keep only bindings the new avatar itself has already sent alongside the tree.
@@ -2930,6 +2961,39 @@ impl PoseCarryMachine {
         self.try_dispatch(now)
     }
 
+    fn gogo_ready(&self, target: &DetectedSystem, pose: &NeutralPose) -> bool {
+        let tree = self.last_tree.as_ref().map(|(schema, _)| schema);
+        let writable = |name| {
+            let actual = target.resolve(name);
+            self.schema.is_writable(actual) && tree.is_some_and(|s| s.is_writable(actual))
+        };
+        // OSC-only discovery needs both sides of the binding, not one late Mirror
+        // packet or the three names that happen to match Lite while a Full avatar loads.
+        let live = |name| self.live_names.contains(target.resolve(name));
+        let live_pose = self.live_names.iter().any(|name| {
+            (name == "Go/Pose" || strip_vrcfury_prefix(name) == Some("Go/Pose"))
+                && matches!(self.values.get(name), Some(OscValue::Bool(_)))
+        });
+        let live_menu = live("VRCEmote") && live("Go/Stationary") && live("Go/Float") && live_pose;
+        let tree_menu = writable("VRCEmote") && writable("Go/Stationary") && writable("Go/Float");
+        if !tree_menu && !live_menu { return false; }
+        let lite = target.id == "gogoloco_broke";
+        if lite && !(self.stable_tree && tree_menu && tree.is_some_and(|s| {
+            s.iter().any(|(name, _)| name == "Go/Pose" || strip_vrcfury_prefix(name) == Some("Go/Pose"))
+        })) { return false; }
+
+        // Derive sensitivity from the stock tables. A lone read without StandType
+        // cannot distinguish an old menu from a partially listed newer upload.
+        let Some(origin) = pose.exact.as_ref().filter(|o| o.family == "gogoloco") else { return true };
+        let Some(code) = origin.active_emote else { return true };
+        let sensitive = self.catalog.systems.iter().filter(|s| s.family == "gogoloco").any(|s| {
+            s.poses.iter().any(|p| matches!(p.selector, PoseSelector::Emote { value, .. } if value == code)
+                && (p.variant != pose.variant || p.kind != pose.kind || p.facing != pose.facing))
+        });
+        !sensitive || (tree_menu && self.stable_tree && writable("Go/StandIdle") &&
+            tree.is_some_and(|s| self.catalog.detect_schema(s).is_some_and(|d| d.id == target.id)))
+    }
+
     fn try_dispatch(&mut self, now: Instant) -> CarryAction {
         let pending = match &self.phase {
             CarryPhase::WaitingForParams(p) => p.clone(),
@@ -2992,12 +3056,7 @@ impl PoseCarryMachine {
             .unwrap_or(400);
         // A file can describe a previous upload. Require evidence specific to this add-on before a press.
         let ready = if target.family == "gogoloco" {
-            // The matching tree or a live GoGo value is the load signal. Playback handles a late Local reset.
-            self.oscquery_confirmed || self.live_names.iter().any(|name| {
-                let control = strip_vrcfury_prefix(name).unwrap_or(name);
-                control.starts_with("Go/") && (self.catalog.is_known_control(control)
-                    || matches!(control, "Go/Mirror" | "Go/Pose" | "Go/PosePlaySpace" | "Go/FloatEnd"))
-            })
+            self.gogo_ready(&target, &pending.pose)
         } else if self.oscquery_confirmed {
             // If `on_avatar_parameters` was called synchronously in tests with elapsed == 0, honor OSCQuery
             // confirmation if either `first_param_at` settled or this is an immediate test call without pending settle.
@@ -3031,7 +3090,8 @@ impl PoseCarryMachine {
             return CarryAction::UnsupportedTarget;
         };
 
-        // Where the avatar says GoGo Loco's `Go/Pose`, a press counts only once it says the pose is in force.
+        // Require an affirmative post-press flag even when the first tree omits it.
+        // A later matching live flag can still confirm the pose.
         if target.family == "gogoloco" {
             let flag = self
                 .schema
@@ -3040,8 +3100,13 @@ impl PoseCarryMachine {
                     entry.readable && (name.as_str() == "Go/Pose" || strip_vrcfury_prefix(name) == Some("Go/Pose"))
                 })
                 .map(|(name, _)| name.clone());
-            if let Some(flag) = flag {
-                plan.require_pose_flag(flag);
+            plan.require_pose_flag(flag.unwrap_or_else(|| "Go/Pose".into()));
+            if plan.pose_flag.is_some() && pending.pose.height_custom {
+                plan.height = Some(PoseHeight {
+                    offset_m: pending.pose.height_offset_m,
+                    source_eye: pending.pose.source_eye_height_m,
+                    target_eye: self.eye_height_m,
+                });
             }
         }
         self.phase = CarryPhase::Idle;

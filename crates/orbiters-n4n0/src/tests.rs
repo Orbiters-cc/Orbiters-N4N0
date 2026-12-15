@@ -4069,6 +4069,7 @@ fn kit_free_pose_carry_works_with_n4n0_disabled_and_go_vrcemote_alias() {
     assert!(soon(|| t.view().states.locomotion.as_ref().is_some_and(|l| l.system_id == "gogoloco_1_8_6_beyond")));
 
     // User triggers GoGo pose 246 + floats to 0.55 on Avatar A via Go/VRCEmote.
+    n.on_eye_height(1.6);
     n.on_parameter("Go/VRCEmote", &OscValue::Int(246));
     n.on_parameter("Go/VRCEmote", &OscValue::Int(0));
     n.on_parameter("Go/Float", &OscValue::Float(0.55));
@@ -4076,6 +4077,7 @@ fn kit_free_pose_carry_works_with_n4n0_disabled_and_go_vrcemote_alias() {
 
     // Switch to Avatar B: GoGo Loco 1.8.3 with stock VRCEmote (NO Go/VRCEmote, NO N4N0/*).
     n.on_avatar("avtr_gogo_183".into());
+    n.on_eye_height(1.6);
     let mut tree_b = avatar_tree("avtr_gogo_183");
     for (name, kind, val) in [
         ("VRCEmote", "i", json!(0)),
@@ -4105,6 +4107,10 @@ fn kit_free_pose_carry_works_with_n4n0_disabled_and_go_vrcemote_alias() {
                     _ => continue,
                 };
                 n.on_parameter(pname, &val);
+                if pname == "VRCEmote" && val == OscValue::Int(246) {
+                    // The initial tree omitted the flag. Only the animator can confirm entry.
+                    n.on_parameter("Go/Pose", &OscValue::Bool(true));
+                }
             }
         }
         all_writes.extend(batch);
@@ -4203,6 +4209,7 @@ fn a_gogo_pose_held_in_a_headset_is_kept_and_said_kept() {
     let (t, n, vrchat) = n4n0_on_avatar(gogo_183_tree("avtr_gogo_a"));
     t.settings.lock().unwrap().n4n0.set_keep_pose(true);
     assert!(soon(|| t.view().states.locomotion.as_ref().is_some_and(|l| l.system_id.starts_with("gogoloco"))));
+    n.on_eye_height(1.6);
     n.on_parameter("VRMode", &OscValue::Int(1));
     n.on_parameter("VRCEmote", &OscValue::Int(246));
     n.on_parameter("Go/Pose", &OscValue::Bool(true));
@@ -4212,6 +4219,7 @@ fn a_gogo_pose_held_in_a_headset_is_kept_and_said_kept() {
     }
 
     n.on_avatar("avtr_gogo_b".into());
+    n.on_eye_height(1.6);
     let (_, query) = self::vrchat(gogo_183_tree("avtr_gogo_b"));
     t.set_vrchat_query(query);
     n.refresh_avatar(Some("avtr_gogo_b".into()), HashMap::new(), 0);
@@ -4356,4 +4364,75 @@ fn keep_pose_waits_for_the_target_when_the_first_tree_is_still_the_source() {
     let next = avatar_writes(&received(&receiver, Duration::from_millis(900)));
     assert_eq!(next.first(), Some(&("VRCEmote".to_string(), OscType::Int(246))), "{next:?}");
     t.shutdown(&n);
+}
+
+#[test]
+fn keep_pose_off_discards_pending_extras_and_the_old_success() {
+    use orbiters_n4n0_core::locomotion::{TraceEvent,TraceKind};
+    for off in [true, false] {
+        let mut tree = gogo_183_tree("avtr_extra");
+        put_node(&mut tree, &parameter("Go/Horizon"), "f", json!(0.0), 3);
+        let (t, n, receiver) = n4n0_on_avatar(tree);
+        {
+            let mut s = t.settings.lock().unwrap();
+            s.n4n0.enabled = true;
+            s.n4n0.set_keep_pose(true);
+        }
+        let gen = n.n4n0.locked().pose_gen;
+        let mut result = TraceEvent::new(TraceKind::Verified);
+        result.target_system = Some("gogoloco_1_8_3".into());
+        let carry = HashMap::from([("Go/Horizon".into(), OscValue::Float(0.7))]);
+        n.refresh_avatar(Some("avtr_extra".into()), carry, 0);
+        let _ = received(&receiver, Duration::from_millis(100));
+        if off {
+            t.settings.lock().unwrap().n4n0.set_keep_pose(false);
+        } else {
+            n.on_avatar("avtr_other".into());
+        }
+        let accepted = n.pose_traces(&[result], gen);
+        let sent = avatar_writes(&received(&receiver, Duration::from_millis(400)));
+        t.shutdown(&n);
+        assert!(sent.is_empty() && !accepted, "off={off} accepted={accepted} writes={sent:?}");
+    }
+}
+
+// Start OSC but never start the general worker. Its world/social reads cannot help release a pose.
+#[test]
+fn keep_pose_releases_and_recovers_without_a_single_general_tick() {
+    let (socket, query) = vrchat(gogo_183_tree("source"));
+    let mut settings = Settings::default();
+    settings.n4n0.set_keep_pose(true);
+    settings.osc.vrchat_port = socket.local_addr().unwrap().port();
+    let (t, n) = n4n0(settings);
+    t.start_osc();
+    t.set_vrchat_query(query);
+    n.refresh_avatar(None, HashMap::new(), 0);
+    n.on_parameter("VRCEmote", &OscValue::Int(246));
+    n.on_parameter("Go/Pose", &OscValue::Bool(true));
+    n.on_parameter("Go/Float", &OscValue::Float(0.107));
+    n.on_parameter("VRCEmote", &OscValue::Int(0));
+    let (_, query) = vrchat(gogo_183_tree("target"));
+    t.set_vrchat_query(query);
+    let began = Instant::now();
+    n.on_avatar("target".into());
+    let mut events = Vec::new();
+    let mut reset = false;
+    while began.elapsed() < Duration::from_millis(4875) {
+        for (addr, arg) in received(&socket, Duration::from_millis(15)) {
+            if addr != parameter("VRCEmote") { continue; }
+            let OscType::Int(code) = arg else { panic!("wrong selector type") };
+            events.push((began.elapsed().as_millis(), code));
+            n.on_parameter("VRCEmote", &OscValue::Int(code));
+            if code == 246 { n.on_parameter("Go/Pose", &OscValue::Bool(true)); }
+        }
+        if !reset && events.first().is_some_and(|(at, _)| began.elapsed().as_millis() >= at + 100) {
+            reset = true;
+            n.on_parameter("Go/Pose", &OscValue::Bool(false));
+        }
+    }
+    t.shutdown(&n);
+    eprintln!("no general tick for 4875 ms: {events:?}");
+    assert_eq!(events.iter().map(|e| e.1).collect::<Vec<_>>(), [246,0,246,0]);
+    assert!(events[1].0 - events[0].0 < 400 && events[3].0 - events[2].0 < 400);
+    assert!(events[2].0 - events[0].0 < 800);
 }

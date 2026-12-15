@@ -2857,19 +2857,19 @@ impl PoseCarryMachine {
             }
         }
 
+        // The runtime filters out unrelated parameters. Even a matching tree with no remaining
+        // controls must replace the cached file before confirm_avatar can authorize a press.
+        // Keep only bindings the new avatar itself has already sent alongside the tree.
         if !merged.is_empty() {
-            // The avatar as it is now replaces what VRChat's file said (an older upload's names go, batch 1216 H3); what
-            // the avatar sent itself stays.
-            let mut schema = merged;
-            for name in &self.live_names {
-                if let Some(entry) = self.schema.get(name).filter(|_| !schema.contains(name)) {
-                    schema.insert(entry.clone());
-                }
-            }
-            self.schema = schema;
             self.note_look(now);
-            self.recompute_detection();
         }
+        for name in &self.live_names {
+            if let Some(entry) = self.schema.get(name).filter(|_| !merged.contains(name)) {
+                merged.insert(entry.clone());
+            }
+        }
+        self.schema = merged;
+        self.recompute_detection();
 
         self.try_dispatch(now)
     }

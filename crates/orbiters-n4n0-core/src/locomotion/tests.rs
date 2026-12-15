@@ -1338,3 +1338,19 @@ fn keep_pose_accepts_one_delayed_press_echo_only_until_the_release_echo() {
         }
     }
 }
+
+#[test]
+fn keep_pose_never_uses_a_cached_menu_when_the_live_tree_has_only_unrelated_parameters() {
+    let now = Instant::now();
+    let cfg = gogo_183_config();
+    let mut m = seated_on_a(&cfg, now);
+    let at = |ms| now + Duration::from_secs(2) + Duration::from_millis(ms);
+    m.on_avatar_switch("avtr_b", true, at(0));
+    let _ = m.on_local_osc_config("avtr_b", &cfg, at(1));
+    // The target matches, but its only current parameter is a clothing switch. The runtime
+    // filters out everything except pose and tracking values before passing the tree to us.
+    let first = look(&mut m, "avtr_b", &AvatarSchema::new(), at(8));
+    assert!(!matches!(first, CarryAction::Apply(_)), "a stale menu is not evidence the pose exists");
+    assert!(m.current_system().is_none());
+    assert!(presses(&look(&mut m, "avtr_b", &cfg, at(145)), 246), "a later complete tree is usable");
+}

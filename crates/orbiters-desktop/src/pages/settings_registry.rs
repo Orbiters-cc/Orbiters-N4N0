@@ -392,6 +392,10 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.screen-size", N4n0, mark("N4N0's menu"), mark("Screen size"), mark("How large N4N0's projected screen is, for you and everyone around."), mark("small large bigger size")).controls(&["n4n0-screen-size"]),
     e("n4n0.watch-around", N4n0, crate::hand_player::SETTINGS_TITLE, crate::hand_player::WATCH_AROUND, crate::hand_player::WATCH_AROUND_WHY, crate::hand_player::WATCH_AROUND_WORDS).gate(Gate::Headset).controls(&["n4n0-watch-around"]),
     e("n4n0.player-room-light", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::ROOM_LIGHT, super::settings_n4n0::ROOM_LIGHT_WHY, super::settings_n4n0::ROOM_LIGHT_WORDS).gate(Gate::Headset).controls(&["n4n0-player-room-light"]),
+    e("n4n0.player-light-strength", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::LIGHT_STRENGTH, super::settings_n4n0::LIGHT_STRENGTH_WHY, super::settings_n4n0::LIGHT_STRENGTH_WORDS)
+        .gate(Gate::Headset)
+        .needs("n4n0.player-room-light", super::settings_n4n0::light_strength_unmet)
+        .controls(&["n4n0-player-light-strength"]),
     e("n4n0.player-adapt-light", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::ADAPT_LIGHT, super::settings_n4n0::ADAPT_LIGHT_WHY, super::settings_n4n0::ADAPT_LIGHT_WORDS).gate(Gate::Headset).controls(&["n4n0-player-adapt-light"]),
     e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), mark("Your presence and your VRChat friends (as hashes, from VRCX, VRCX-0 and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address."), mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
     e("n4n0.direct-calls", N4n0, mark("Calls"), mark("Direct calls"), mark("Connect straight to the friend when your networks allow it: a little faster, but each of you sees the other's IP address."), mark("IP address peer direct faster"))

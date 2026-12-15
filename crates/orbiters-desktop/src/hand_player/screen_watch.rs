@@ -163,7 +163,7 @@ fn place_cards(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34,
             // Two discs constrain a translation in a known plane, not a new
             // pose, a size change or a choice between multiple screens.
             if aims.len() == 1 && aim.prior_width == Some(aim.width) {
-                if let Some(p) = clipped_translation(picture, &card, &corners, prior, aim.width) {
+                if let Some(p) = clipped_translation(picture, &card, &corners, prior, aim.width, eye) {
                     seen.push((aim.key, p, 0., aim.width, false));
                 }
             }
@@ -179,11 +179,11 @@ fn place_cards(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34,
     seen
 }
 
-fn clipped_translation(image: &Luma, card: &Homography, corners: &[[f64; 2]], mut prior: Matrix34, width: f32) -> Option<Matrix34> {
+fn clipped_translation(image: &Luma, card: &Homography, corners: &[[f64; 2]], mut prior: Matrix34, width: f32, eye: &Matrix34) -> Option<Matrix34> {
     use quad5::card::{ASPECT, MARKS, MARK_R};
     let unit = [[0.,0.], [1.,0.], [1.,1.], [0.,1.]];
     let uv = Homography::from_points(corners, &unit)?;
-    let mut offsets = [None; 4];
+    let mut offsets = [None; 5];
     for (slot, mark) in offsets.iter_mut().zip(MARKS) {
         let [u, v] = mark.map(f64::from);
         let point = card.apply([u, v]);
@@ -194,7 +194,34 @@ fn clipped_translation(image: &Luma, card: &Homography, corners: &[[f64; 2]], mu
         let found = uv.apply(disc.map(f64::from)).map(|x| x as f32);
         *slot = Some([(found[0] - mark[0]) * ASPECT, found[1] - mark[1]]);
     }
-    let mut offsets = offsets.into_iter().flatten();
+    // At arm's length the client can show just one outer ring and
+    // the interior one. The tag is clipped. In the prior plane parallel
+    // planes differ by a uniform scale about the eye, plus translation.
+    // Hold orientation and physical width fixed. Reject rotation or shear
+    // instead of letting an ambiguous pair change either axis.
+    let mut outer = offsets[..4].iter().enumerate().filter_map(|(i, v)| v.map(|d| (i, d)));
+    if let (Some((i, a)), None, Some(b)) = (outer.next(), outer.next(), offsets[4]) {
+        let local = |j: usize| [(MARKS[j][0] - 0.5) * ASPECT, MARKS[j][1] - 0.5];
+        let [x, y] = local(i);
+        let [u, v] = local(4);
+        let (dx, dy) = (u - x, v - y);
+        let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+        let scale = 1. + (dx * ex + dy * ey) / (dx * dx + dy * dy);
+        let along = scale - 1.;
+        // The depth change must stay inside the 20% search radius,
+        // with transverse disagreement below a quarter disc.
+        if !(0.8..=1.2).contains(&scale) || (ex - along * dx).hypot(ey - along * dy) > MARK_R / 4. {
+            return None;
+        }
+        let offset = [(a[0] + b[0] - along * (x + u)) * 0.5, (a[1] + b[1] - along * (y + v)) * 0.5];
+        let old = prior;
+        for (row, camera) in prior.m.iter_mut().zip(eye.m) {
+            let shift = width / ASPECT * (row[0] * offset[0] - row[1] * offset[1]);
+            row[3] = camera[3] + (row[3] - camera[3] + shift) / scale;
+        }
+        return (apart(&old, &prior).0 <= TRACK_MOST_M).then_some(prior);
+    }
+    let mut offsets = offsets[..4].iter().flatten().copied();
     let first = offsets.next()?;
     let mut sum = first;
     let mut n = 1;

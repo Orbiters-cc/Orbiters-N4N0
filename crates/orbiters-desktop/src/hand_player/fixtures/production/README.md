@@ -23,3 +23,32 @@ connected bright discs inside dark rings. Coldside 16 is a different broadcast.
 Its client shows a corner, while the full tag is visible in the eye.
 
 Run the desktop tests filtered by production_frames and production_release.
+
+## Round six
+
+The two carry CSVs use frames 10 through 30 of the production (track) and
+1.0.31-content (dev) right-hand lift. Time is copied QPC minus grip press,
+in milliseconds. Hand Y comes from the right controller in the same film
+sample. Grip Y is the midpoint of the largest blue handle component in the
+left 550 columns of the full eye. Sky Y is the first row with more than 75%
+bright pixels (each channel above 160) in columns 835 through 864 of the
+paused movie. The exposed counts use BGR 168..186, 136..155, 101..121 in
+x=120..1399, y=390..1279 and in the full native eye respectively. The old
+region misses the lower band early in a lift. Keep both measures.
+
+The replay compares two channels against the visible grip. Hand height
+provides a normalized reach. The timed movie landmark includes the original
+presentation latency and estimates the effect of an additional hand-pose
+delay. Neither channel estimates a new pixel area or proves a headset result.
+
+The carry PNGs are the independently recorded game frame 10, before lifting.
+Only the upper left ring and interior ring are fully present. Rows above 280
+and columns from 1000 on are blanked. The two far crops keep 128 by 64 pixels
+from the garden walk with the bounds test avatar. Their origins in the
+1584 by 1728 eye are (896,608) and (896,664). In each the left bright patch
+is the displaced movie. The right patch is the card. They test rejection.
+The separate range sweep resamples four full production window captures,
+shifting each across four detector-grid phases. These are repeated views
+of four scenes, not 16 independent live samples per width.
+
+Run the desktop tests filtered by production_frames and hand_anchor.

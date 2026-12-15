@@ -23,6 +23,73 @@ fn read(p: &Luma) -> quad5::Found {
     cards.remove(0)
 }
 
+#[test]
+fn production_clipped_before_lift() {
+    // Measured centre and axes from the upper edge, tag and ring
+    // centres. The in-game window shows neither lower ring nor
+    // the right corner. Preserve the last known orientation.
+    let crop = paired_crop();
+    let (s, c) = 20_f32.to_radians().sin_cos();
+    for (image, x, y, z) in [
+        (frame!("carry-track-game"), 0.01722, -0.24939, -0.33620),
+        (frame!("carry-dev-game"), 0.00125, -0.24930, -0.33484),
+    ] {
+        let actual = Matrix34 { m: [[1., 0., 0., x], [0., c, s, y], [0., -s, c, z]] };
+        for mm in [-25., -10., 0., 10., 25., 35.] {
+            let mut prior = actual;
+            prior.m[2][3] -= mm * 0.001;
+            prior.m[1][3] += mm * 0.0004;
+            let mut aim = Aim { key: LOCAL_VIDEO, width: 0.6, prior: Some(prior), prior_width: Some(0.6) };
+            let find = |a| look_all(&image, CLIENT, &crop, &Matrix34::IDENTITY, &[a]);
+            let found = find(aim);
+            assert_eq!(found.len(), 1, "clipped at {mm} mm, x={x}");
+            let (shift, turn) = apart(&actual, &found[0].1);
+            println!("carry before lift {mm} mm -> {:.3} mm", shift * 1000.);
+            assert!(shift < 0.002 && turn < 0.1);
+            assert!(!found[0].4);
+            aim.prior_width = Some(0.9);
+            assert!(find(aim).is_empty());
+        }
+    }
+}
+
+#[test]
+fn production_range_sweep() {
+    // Real native-scale crops. No tag reading is possible with fewer
+    // horizontal tag pixels than cells. Do not fit the nearby movie.
+    for image in [frame!("far-frontfar-eye"), frame!("far-return")] {
+        assert!(quad5::find_near_or_far(&image, 4, 4).is_empty());
+    }
+    let crop = paired_crop();
+    let mut counts = [0; 13];
+    let widths = [17, 40, 60, 80, 100, 120, 140, 160, 180, 200, 240, 280, 320];
+    for p in [frame!("walk-0-game"), frame!("back-16-game"), frame!("turn-52-game"), frame!("reverse-52-game")] {
+        let c = read(&p).corners();
+        let width = (c[1][0] - c[0][0]).hypot(c[1][1] - c[0][1]);
+        let original = image::GrayImage::from_raw(p.width as u32, p.height as u32, p.pixels).unwrap();
+        for (i, target) in widths.into_iter().enumerate() {
+            let ratio = target as f32 / width;
+            let (w, h) = ((ratio * CLIENT[0]).round() as u32, (ratio * CLIENT[1]).round() as u32);
+            let scaled = image::imageops::resize(&original, w, h, image::imageops::FilterType::Triangle);
+            for shift in 0..4 {
+                // Change phase relative to the 4px detector grid without
+                // changing cell size or resolving a different video.
+                let mut pixels = vec![0; (w*h) as usize];
+                for (line, dst) in scaled.as_raw().chunks_exact(w as usize).zip(pixels.chunks_exact_mut(w as usize)) {
+                    dst[shift..].copy_from_slice(&line[..w as usize-shift]);
+                }
+                let small = Luma { width: w as usize, height: h as usize, pixels };
+                let aim = Aim { key: 3, width: 0.6, prior: None, prior_width: None };
+                let hits = look_all(&small, [w as f32, h as f32], &crop, &Matrix34::IDENTITY, &[aim]);
+                counts[i] += usize::from(!hits.is_empty());
+            }
+        }
+    }
+    println!("production range solved per 16 views {widths:?} {counts:?}");
+    assert_eq!(counts[0], 0);
+    assert_eq!(counts[12], 16);
+}
+
 fn paired_crop() -> Mirror {
     static CROP: std::sync::OnceLock<Mirror> = std::sync::OnceLock::new();
     *CROP.get_or_init(calibrate)

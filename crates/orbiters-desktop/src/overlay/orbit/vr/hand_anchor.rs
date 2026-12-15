@@ -10,6 +10,7 @@ const CHECK: Duration = Duration::from_millis(550);
 const BURST: Duration = Duration::from_millis(550);
 const CONFIRM: Duration = Duration::from_millis(320);
 const MAX_AGE: Duration = Duration::from_millis(250);
+const HAND_DRAW: Duration = Duration::from_millis(90);
 const UNSUPPORTED: Duration = Duration::from_millis(155);
 
 #[derive(Default)]
@@ -23,6 +24,10 @@ pub(super) struct Anchor {
     last_stick: Option<Instant>,
     unsupported_since: Option<Instant>,
     lost: bool,
+    unverified: Option<Instant>,
+    stalled: bool,
+    last_hand_motion: Option<Instant>,
+    held_poses: std::collections::VecDeque<(Instant, Matrix34)>,
     settling_until: Option<Instant>,
     // After leaving a hand, the carried pose is provisional even when
     // the error is inside the normal anti-jitter dead band.
@@ -54,8 +59,71 @@ fn moved(r: Rest, delta: &Matrix34) -> Rest {
 }
 
 impl Anchor {
+    // The movie is composited later than the avatar mesh. In the recorded
+    // lift the controller led the grip by 120-150 ms and the *displayed*
+    // picture led it by about 90 ms. Interpolate a rigid controller pose
+    // on that clock. Do not low-pass the plane or integrate velocity.
+    pub fn draw_hand(&mut self, now: Instant, hand: Matrix34) -> Matrix34 {
+        let samples = &mut self.held_poses;
+        if samples.back().is_some_and(|(t, _)| now.duration_since(*t) > MAX_AGE) {
+            samples.clear();
+        }
+        let draw = now - HAND_DRAW;
+        if samples.front().is_some_and(|(_, p)| {
+            let (d, angle) = apart(p, &hand);
+            d > 0.003 || angle > 0.5
+        }) {
+            self.last_hand_motion = Some(now);
+        }
+        samples.push_back((now, hand));
+        while samples.len() > 2 && samples[1].0 <= draw {
+            samples.pop_front();
+        }
+        let (t, first) = samples[0];
+        let Some(&(next, second)) = samples.get(1) else { return first };
+        if draw <= t || next == t { return first; }
+        super::hand_screen::ease(&first, &second, (draw - t).as_secs_f32() / (next - t).as_secs_f32())
+    }
+
+    fn quiet_hand(&self, at: Instant) -> bool {
+        let Some(&(now, _)) = self.held_poses.back() else { return true };
+        // A steady exposure taken before a reach can arrive after it
+        // began. Equally, a steady controller just after stopping does
+        // not mean the hand mesh has caught up. Keep the learned offset.
+        if now.duration_since(at) > MAX_AGE { return false; }
+        self.last_hand_motion.is_none_or(|t| at > t)
+    }
+
+    // Motion without optical support can diverge even with continuous OSC.
+    // Keep transporting the room anchor during the grace period. Fade
+    // before retiring it and keep reading until a fresh fix agrees.
+    pub fn opacity(&self, now: Instant) -> f32 {
+        if self.lost { return 0.; }
+        self.unverified.map_or(1., |since| {
+            let fade = now.duration_since(since).saturating_sub(CONFIRM);
+            (1. - fade.as_secs_f32() / UNSUPPORTED.as_secs_f32()).max(0.)
+        })
+    }
+
+    pub fn distance_check(&mut self, now: Instant, head: &Matrix34, width: f32) {
+        let Some(Rest::Room(p)) = self.rest else { return };
+        let offset = space::sub(space::position(&p), space::position(head));
+        // At four widths even a frontal card spans only ~180 px at
+        // the reference projection (120 px in the range sweep plus a
+        // foreshortening margin). Let successful images overrule
+        // distance. Two quiet checks plus delivery time cover a missed poll.
+        if space::dot(offset, offset) > (4. * width).powi(2)
+            && self.last_seen.is_some_and(|t| now.duration_since(t) > 2 * CHECK + MAX_AGE) {
+            self.unverified.get_or_insert(now);
+        }
+    }
+
     pub fn recenter(&mut self, now: Instant) {
         self.history.clear();
+        self.held_poses.clear();
+        self.last_hand_motion = None;
+        self.unverified = Some(now);
+        self.stalled = false;
         self.settle_release = false;
         self.last_stick = None;
         self.unsupported_since = None;
@@ -79,7 +147,17 @@ impl Anchor {
         // small scale error in a cumulative turn compounds at display rate.
         let Some(tracking) = space::orthonormal(&tracking) else { return };
         if let Some(&(time, last)) = self.history.back() {
+            // A blocked render loop is different from 90 Hz of continuous
+            // input with no supporting OSC. Keep a recently verified plane
+            // for one confirmation interval across a missed display burst.
+            if now.duration_since(time) > Duration::from_millis(50) && !self.lost
+                && self.last_seen.is_some_and(|at| time.saturating_duration_since(at) <= MAX_AGE) {
+                self.stalled = true;
+            }
             if last != tracking {
+                if self.carrier.is_none() {
+                    self.unverified.get_or_insert(now);
+                }
                 self.travel = None;
                 if self.veto.is_none_or(|until| now >= until) {
                     self.unsupported_since = None;
@@ -147,10 +225,15 @@ impl Anchor {
         // One admissible window frame (95 ms), 45 ms draw offset and
         // one display turn. If neither source can explain sustained input,
         // hide the stale plane until a new sighting actually places it.
-        if self.unsupported_since.is_some_and(|t| now.duration_since(t) > UNSUPPORTED) {
+        if self.unsupported_since.is_some_and(|t| now.duration_since(t) > self.input_grace())
+            || self.opacity(now) == 0. {
             self.lost = true;
         }
         self.motion = motion;
+    }
+
+    fn input_grace(&self) -> Duration {
+        if self.stalled { CONFIRM + UNSUPPORTED } else { UNSUPPORTED }
     }
 
     pub fn placement(&self) -> Option<Rest> {
@@ -158,7 +241,7 @@ impl Anchor {
     }
 
     pub fn fast(&self, now: Instant) -> bool {
-        self.lost || self.rest.is_none() || self.pending.is_some()
+        self.lost || self.unverified.is_some() || self.rest.is_none() || self.pending.is_some()
             || self.burst_until.is_some_and(|until| now < until)
             || self.small.is_some() && self.settling_until.is_some_and(|end| now < end)
             || self.friend && self.friend_moved.is_some_and(|t| now.duration_since(t) < BURST)
@@ -185,6 +268,10 @@ impl Anchor {
         let carrying = carrier.and_then(|h| hands[h].map(|hand| (h, hand)));
         let retry = matches!(self.rest, Some(Rest::Room(_))) && carrying.is_some();
         if self.carrier != carrier || self.friend != friend || self.size != Some(size) || retry {
+            self.held_poses.clear();
+            self.last_hand_motion = None;
+            self.stalled = false;
+            if carrying.is_some() { self.unverified = None; }
             self.settle_release = (self.carrier.is_some() || self.friend) && carrier.is_none() && !friend;
             self.moving_until = self.settle_release.then_some(now + BURST);
             self.rest = self.rest.and_then(|r| r.pose(hands)).or(shown).map(|p| Rest::at(&p, carrying));
@@ -222,6 +309,9 @@ impl Anchor {
     }
 
     pub fn correct_from(&mut self, now: Instant, at: Instant, seen: Rest, steady: bool, confirmed: bool, mirror: bool) {
+        if let Rest::Hand(h, _) = seen {
+            if self.carrier != Some(h) || !self.quiet_hand(at) { return; }
+        }
         let previous = self.last_seen;
         self.measure(now, at, seen, steady, confirmed, mirror);
         if self.last_seen != previous && self.pending.is_none()
@@ -231,7 +321,9 @@ impl Anchor {
             // there is no intervening mapped movement to transport it.
             let stationary_map = self.history.back().is_some_and(|(_, p)| self.tracking_at(at) == Some(*p));
             self.unsupported_since = (self.last_stick.is_some_and(|t| t > at) && stationary_map).then_some(at);
-            self.lost = self.unsupported_since.is_some_and(|t| now.duration_since(t) > UNSUPPORTED);
+            self.unverified = (!stationary_map && self.carrier.is_none() && !self.history.is_empty()).then_some(at);
+            if now.duration_since(at) <= UNSUPPORTED { self.stalled = false; }
+            self.lost = self.unsupported_since.is_some_and(|t| now.duration_since(t) > self.input_grace());
         }
     }
 
@@ -426,6 +518,134 @@ impl Anchor {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn production_delayed_hand_fix_cannot_drag_a_reach_backwards() {
+        for h in [0, 1] {
+            for hz in [72, 90, 120] {
+                let t = Instant::now();
+                let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+                a.update(t, Some(h), false, 0, [Some(pose(0., 0.)); 2], None);
+                for i in 0..=hz {
+                    let now = t + Duration::from_secs_f32(i as f32 / hz as f32);
+                    let p = pose((now.duration_since(t).as_secs_f32() * 0.5).min(0.25), 0.);
+                    let draw = a.draw_hand(now, p);
+                    if (hz / 4..=hz * 2 / 3).contains(&i) {
+                        // A delayed but apparently high quality solve from
+                        // the moving mesh must not recalibrate the grip.
+                        a.correct(now, now - Duration::from_millis(200), Rest::Hand(h, pose(-0.035, 0.)), true, true);
+                    }
+                    assert_eq!(*a.rest.unwrap().local(), Matrix34::IDENTITY);
+                    if i == hz { assert_eq!(draw, p); }
+                }
+                let at = t + Duration::from_secs(1);
+                a.correct(at, at, Rest::Hand(h, pose(0.017, 0.)), true, true);
+                assert_eq!(*a.rest.unwrap().local(), pose(0.017, 0.));
+            }
+        }
+    }
+
+    #[test]
+    fn production_small_unreadable_screen_fades_even_after_stopping() {
+        let start = Instant::now();
+        for width in orbiters_contracts::n4n0::player::WIDTHS {
+            let p = pose(20. * width, 0.);
+            let mut a = Anchor { rest: Some(Rest::Room(p)), ..Default::default() };
+            a.observe(start, start, Rest::Room(p), true);
+            for ms in [0, 1400, 1600, 1800, 1950, 30000] {
+                let now = start + Duration::from_millis(ms);
+                a.distance_check(now, &Matrix34::IDENTITY, width);
+                a.environment(now, None, 0, false);
+                let alpha = a.opacity(now);
+                if ms <= 1600 { assert_eq!(alpha, 1.); }
+                if ms == 1800 { assert!(alpha > 0. && alpha < 1.); }
+                if ms >= 1950 { assert_eq!(alpha, 0.); }
+            }
+            let at = start + Duration::from_secs(31);
+            a.observe(at, at, Rest::Room(p), true);
+            assert_eq!(a.opacity(at), 1.);
+        }
+    }
+
+    #[test]
+    fn production_carry_uses_game_draw_time() {
+        // Recorded controller samples and two independent landmarks on the same
+        // compositor image. Use only the stationary endpoints to map grip Y to
+        // movie Y. The gap between pose sampling and presentation is already
+        // in the recorded movie, so replay the *additional* delay on that trace.
+        for clip in [include_str!("../../../hand_player/fixtures/production/carry-track.csv"),
+                     include_str!("../../../hand_player/fixtures/production/carry-dev.csv")] {
+            let rows: Vec<Vec<f32>> = clip.lines().skip(1).map(|s| s.split(',').map(|x| x.parse().unwrap()).collect()).collect();
+            let start = Instant::now();
+            let first = &rows[0];
+            let end = rows.last().unwrap();
+            let scale = (end[4] - first[4]) / (end[3] - first[3]);
+            let mut a = Anchor::default();
+            let hand = |y| { let mut p = Matrix34::IDENTITY; p.m[1][3] = y; p };
+            a.rest = Some(Rest::Room(hand(first[2] + 0.02)));
+            a.update(start, Some(1), false, 0, [None, Some(hand(first[2]))], None);
+            let mut peak = 0f32;
+            let mut peak_hand = 0f32;
+            for r in &rows {
+                let t = start + Duration::from_millis((r[1] - first[1]) as u64);
+                let mut m = hand(r[2]);
+                // A second linear channel carries the observed top of the
+                // picture through the same interpolation as the hand.
+                m.m[0][3] = (r[4] - first[4]) * 0.0004;
+                let sample = a.draw_hand(t, m);
+                let observed = sample.m[0][3] / 0.0004 + first[4];
+                let expected = first[4] + (r[3] - first[3]) * scale;
+                peak = peak.max((observed - expected).abs());
+                let target = a.rest.unwrap().pose([None, Some(sample)]).unwrap();
+                let progress = (target.m[1][3] - 0.02 - first[2]) / (end[2] - first[2]);
+                let truth = (r[3] - first[3]) / (end[3] - first[3]);
+                peak_hand = peak_hand.max((progress - truth).abs());
+            }
+            println!("carry eye top peak {peak:.1} px, hand phase error {peak_hand:.3}");
+            // The original movie led the grip by 92/97 px. Require at least
+            // a third less peak slip on each recording, including the stop.
+            assert!(peak < 60. && peak_hand < 0.23);
+        }
+    }
+
+    #[test]
+    fn production_far_motion_needs_new_optical_evidence() {
+        let start = Instant::now();
+        for hz in [72, 90, 120] {
+            let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+            a.advance(start, Matrix34::IDENTITY);
+            a.observe(start, start, Rest::Room(pose(0., 0.)), true);
+            for i in 1..=hz*3 {
+                let t = start + Duration::from_secs_f32(i as f32 / hz as f32);
+                a.advance(t, pose(i.min(hz) as f32 / hz as f32, 0.));
+                a.environment(t, None, i, i <= hz);
+                if i < hz / 4 { assert!(a.placement().is_some()); }
+                if i >= hz { assert!(a.placement().is_none(), "continued integrating without a single read"); }
+            }
+            for ms in [3100, 3150] {
+                let t = start + Duration::from_millis(ms);
+                a.observe(t, t, Rest::Room(pose(0.7, 0.)), true);
+            }
+            assert!(a.placement().is_some());
+        }
+    }
+
+    #[test]
+    fn production_short_render_stall_retains_the_last_good_frame() {
+        for gap in [161, 190, 250, 309] {
+            let start = Instant::now();
+            let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+            a.advance(start, Matrix34::IDENTITY);
+            a.observe(start, start, Rest::Room(pose(0., 0.)), true);
+            a.environment(start, None, 0, true);
+            for ms in [gap, 700] {
+                let t = start + Duration::from_millis(ms);
+                a.advance(t, Matrix34::IDENTITY);
+                a.environment(t, None, 0, false);
+                assert_eq!(a.placement().is_some(), ms == gap);
+            }
+        }
+    }
 
     #[test]
     fn production_release_rejects_the_in_flight_frame_and_settles_on_fresh_readings() {

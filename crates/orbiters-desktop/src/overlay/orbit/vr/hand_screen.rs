@@ -165,6 +165,7 @@ pub(super) struct HandScreen {
     asked: Option<Control>,
     /// Over its screen at the last turn (for the log's line when that changes).
     over_screen: bool,
+    alpha: f32,
 }
 
 /// A control named by the VR sandbox's inlet: `show` (the bar only), `seek 0.5`, `playpause`, `stop`, `mode`, `smaller`,
@@ -213,6 +214,7 @@ impl HandScreen {
             visible: false,
             asked: None,
             over_screen: false,
+            alpha: 1.,
         }
     }
 
@@ -401,6 +403,12 @@ impl HandScreen {
         self.anchor.update(at, carried_by, holder == Some(3), size, transfer, self.shown);
         // The motion pass already read the pads, including display turns
         // without menu input. Ignore sticks used by the app itself.
+        let mut draw = hands;
+        if let Some(h) = carried_by {
+            draw[h] = hands[h].map(|p| self.anchor.draw_hand(now, p));
+        } else if poses[0].pose_is_valid {
+            self.anchor.distance_check(now, &poses[0].device_to_absolute, width);
+        }
         let taken = cx.actions.sticks_taken();
         let pushed = carried_by.is_none() && cx.pads.as_ref().and_then(Option::as_ref)
             .is_some_and(|pads| pads.sticks.iter().enumerate().any(|(i, s)| !taken[i] && s.x.hypot(s.y) > 0.25));
@@ -431,7 +439,11 @@ impl HandScreen {
             }
             self.anchor.correct_from(now, sighting.at, seen, still, sighting.confirmed, sighting.mirror);
         }
-        let target = self.target(hands);
+        let alpha = self.anchor.opacity(now);
+        if alpha != self.alpha && cx.overlay.set_alpha(handle, alpha).is_ok() {
+            self.alpha = alpha;
+        }
+        let target = self.target(draw);
         if target.is_some() != self.over_screen {
             self.over_screen = target.is_some();
             let p = target.map(|t| space::position(&t)).unwrap_or_default();
@@ -459,12 +471,23 @@ impl HandScreen {
                     self.lighting.picture(now, &frame.rgba, frame.width as usize, frame.height as usize);
                 }
                 if cx.presenter.show_part(cx.overlay, handle, &frame.rgba, frame.width, frame.height, [0, 0, frame.width, frame.height]) {
+                    if self.frame == 0 {
+                        if let Some(session) = self.session.as_ref() {
+                            crate::overlay::vr_log::line(&format!("hand player: first texture after {} ms, positioned {}", session.opened.elapsed().as_millis(), self.placed.is_some())); // i18n: not shown (timing)
+                        }
+                    }
                     self.frame = frame.serial;
                 }
             }
             // Do not show an unplaced overlay at the origin, or hide and show
             // it again in the same frame when a controller drops out.
+            let was_visible = self.visible;
             show(cx.overlay, &mut self.visible, self.frame > 0 && self.placed.is_some());
+            if !was_visible && self.visible {
+                if let Some(session) = self.session.as_ref() {
+                    crate::overlay::vr_log::line(&format!("hand player: visible {} ms after Play", session.opened.elapsed().as_millis())); // i18n: not shown (timing)
+                }
+            }
             if let Some(session) = self.session.as_mut() {
                 session.report_viewing(cx.backend, self.visible);
             }
@@ -492,7 +515,7 @@ impl HandScreen {
         if let Some(tint) = self.lighting.adapt(now, room, self.mine && settings.player_adapt_light) {
             let _ = cx.overlay.set_color(handle, tint);
         }
-        let lit = settings.player_room_light && self.mine && cx.snap.n4n0.player_light && self.session.as_ref().is_some_and(|s| !s.paused());
+        let lit = self.visible && settings.player_room_light && self.mine && cx.snap.n4n0.player_light && self.session.as_ref().is_some_and(|s| !s.paused());
         if let Some(rgb) = self.lighting.emit(now, lit) {
             cx.backend.n4n0(N4n0Command::Player { order: PlayerOrder::Light { rgb } });
         }

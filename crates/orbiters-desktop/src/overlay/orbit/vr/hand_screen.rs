@@ -335,7 +335,7 @@ impl HandScreen {
                 if self.gap_logged.is_none_or(|t| t.elapsed() >= GAP_LOGGED_EVERY) {
                     self.gap_logged = Some(now);
                     let (d, deg) = screen_watch::apart(&shown, &at);
-                    let space = match carried_by { Some(0) => "left hand", Some(_) => "right hand", None => "room" };
+                    let space = match carried_by { Some(0) => "left hand", Some(_) => "right hand", None if self.anchor.friend => "friend", None => "room" }; // i18n: not shown (tracking diagnostics)
                     crate::overlay::vr_log::line(&format!("hand player: seen {:.1} cm {deg:.1} deg from the video ({space}, {})", d * 100.0, if still { "steady" } else { "moving" })); // i18n: not shown (a log's line)
                 }
             }
@@ -359,9 +359,6 @@ impl HandScreen {
                     let local = on_hand(width);
                     let _ = cx.overlay.set_transform_device_relative(handle, device, &local);
                     self.placed = Some(space::compose(&poses[device as usize].device_to_absolute, &local));
-                } else if self.visible {
-                    let _ = cx.overlay.hide(handle);
-                    self.visible = false;
                 }
             }
             None => {
@@ -384,10 +381,10 @@ impl HandScreen {
                     self.lighting.picture(now, &frame.rgba, frame.width as usize, frame.height as usize);
                 }
                 cx.presenter.show(cx.overlay, handle, &frame.rgba, frame.width, frame.height);
-                show(cx.overlay, &mut self.visible, true);
-            } else if self.frame > 0 {
-                show(cx.overlay, &mut self.visible, true);
             }
+            // Do not show an unplaced overlay at the origin, or hide and show
+            // it again in the same frame when a controller drops out.
+            show(cx.overlay, &mut self.visible, self.frame > 0 && self.placed.is_some());
         } else if self.no_world_picture() && target.is_some() {
             // What is the matter and what to do, over the avatar's screen, in the person's words.
             let played = cx.snap.n4n0.world_video.is_some();

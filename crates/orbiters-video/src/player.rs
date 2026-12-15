@@ -1535,19 +1535,27 @@ mod mf {
 
     impl MfReader {
         pub(super) fn open(path: &Path) -> anyhow::Result<Self> {
-            // ENABLE_VIDEO_PROCESSING is the thumbnail converter. Feeding it
-            // every frame of a 60 Hz recording can take several frame periods.
-            // Try DXVA and the video processor, including a real buffer read:
-            // a driver can accept RGB32 at setup but fail on the first frame.
-            if let Ok(mut reader) = Self::configured(path, true) {
-                if let Ok(Some(first)) = reader.read_video() {
-                    reader.first = Some(first);
-                    orbiters_core::log_info!("video reader using D3D11");
-                    return Ok(reader);
+            // The simple converter avoids both the device startup cost and
+            // the GPU chroma filtering visible in low-resolution edits. At
+            // headset resolution it managed about 60 Mpix/s under load. Keep
+            // half that budget free for the viewer, sound and other apps.
+            let simple = Self::configured(path, false);
+            let high_rate = simple.as_ref().map_or(true, |r| {
+                f64::from(r.layout.width) * f64::from(r.layout.height) * r.fps > 30_000_000.0
+            });
+            if high_rate {
+                // Actually read a picture. Some drivers accept RGB32 during
+                // setup but fail when asked for the first buffer.
+                if let Ok(mut reader) = Self::configured(path, true) {
+                    if let Ok(Some(first)) = reader.read_video() {
+                        reader.first = Some(first);
+                        orbiters_core::log_info!("video reader using D3D11");
+                        return Ok(reader);
+                    }
                 }
             }
             orbiters_core::log_info!("video reader using software conversion");
-            Self::configured(path, false)
+            simple
         }
 
         fn configured(path: &Path, accelerated: bool) -> anyhow::Result<Self> {

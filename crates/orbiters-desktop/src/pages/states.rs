@@ -310,8 +310,9 @@ fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView
 fn pose_carry_card(ui: &mut Ui, cx: &mut Cx, index: usize, page: &mut StatesPage, view: &StatesView, now: f64) {
     let (status_line, _) = crate::states_view::states_line(view);
     let mut keep_pose = page.pending_keep_pose.map(|(on, _)| on).unwrap_or_else(|| cx.snap.settings.n4n0.keep_pose());
-    section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), None, |ui| {
-        widgets::field(ui, tr("Keep sitting / laying state across avatar switch"), Some(&status_line), 48.0, |ui| {
+    let says = tr(crate::states_view::KEEP_POSE_SAYS);
+    section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), Some(says), |ui| {
+        widgets::field(ui, tr("Keep my pose"), Some(&status_line), 48.0, |ui| {
             if widgets::toggle(ui, "orbiters-states-keep-pose", &mut keep_pose) {
                 page.pending_keep_pose = Some((keep_pose, now));
                 cx.ctl.patch_settings(serde_json::json!({ "n4n0": { "carry_pose": keep_pose } }));

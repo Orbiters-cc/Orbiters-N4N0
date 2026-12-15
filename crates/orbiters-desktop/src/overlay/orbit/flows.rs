@@ -579,9 +579,18 @@ fn saved_looks_with_real_looks_answers() {
         assert!(found > 5);
         // Its rows, its pages, and back to All tools; the wing around it answers all the while.
         let at = |x: f32, y: f32| (part, egui::pos2(x, y));
-        for (what, point) in [("a row", at(300.0, 140.0)), ("next", at(964.0, 52.0)), ("previous", at(836.0, 52.0)), ("apply", at(898.0, 140.0)), ("default", at(730.0, 140.0))] {
+        for (what, point, target) in [
+            ("a row", at(300.0, 223.0), Target::StateApply(0)),
+            ("last visible row", at(300.0, 527.0), Target::StateApply(4)),
+            ("next", at(964.0, 52.0), Target::Next),
+            ("previous", at(836.0, 52.0), Target::Previous),
+            ("apply", at(898.0, 223.0), Target::StateApply(0)),
+            ("default", at(730.0, 223.0), Target::StateMark(0)),
+        ] {
             person.panels.hover(Some(point));
             person.turn();
+            let hit = person.panels.takeover.as_ref().and_then(|p| p.hover).expect("a control at this point");
+            assert_eq!(super::panels::states_sheet::hit_target(&person.panels.stage.host.menu, hit), Some(target), "{what}");
             let clicked = person.panels.press(&person.snap).clicked;
             person.panels.release();
             person.turns(3);
@@ -5265,7 +5274,7 @@ fn the_avatar_state_sheet_empty_save_and_keep_pose_switch_stay_in_sync() {
     assert_eq!(person.panels.facts.states_locomotion, Some(("This avatar can keep its pose (GoGo Loco)".into(), true)));
 
     let part = person.panels.list.len();
-    let keep_pose_at = (part, super::panels::states_sheet::FOOTER_RECT.center());
+    let keep_pose_at = (part, super::panels::states_sheet::KEEP_POSE_RECT.center());
     person.panels.hover(Some(keep_pose_at));
     person.turn();
     assert_eq!(person.panels.facts.pointed, Some(Action::KeepPoseToggle));

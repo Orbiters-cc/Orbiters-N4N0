@@ -8,7 +8,10 @@ fn addon_name(id_or_name: &str) -> &str {
     orbiters_n4n0_core::locomotion::addon_display_name(id_or_name)
 }
 
-/// The line under "Keep sitting / laying state across avatar switch", the same on the overlay's sheet, the window's
+/// What "Keep my pose" does, under its title on the Avatar state sheet and page.
+pub const KEEP_POSE_SAYS: &str = orbiters_i18n::mark("You stay sitting or lying when you switch to an avatar with GoGo Loco, WetCat or Nirvash");
+
+/// The line under "Keep my pose", the same on the overlay's sheet, the window's
 /// Avatar state page and Settings: whether the worn avatar can keep its pose, in words for someone who does not know
 /// the add-ons, and `true` when it can.
 pub fn locomotion_line(locomotion: Option<&crate::state::LocomotionView>, avatar_known: bool) -> (String, bool) {

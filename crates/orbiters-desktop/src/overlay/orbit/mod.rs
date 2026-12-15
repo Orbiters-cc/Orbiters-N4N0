@@ -1242,7 +1242,7 @@ pub struct Panels {
     length_held: Option<(orbiters_core::settings::Photo3dLength, Instant)>,
     /// The assistant switched on Ask N4N0's corner, and when: shown at once, until the settings say the same.
     assistant_held: Option<(bool, Instant)>,
-    /// "Keep sitting / laying state across avatar switch" switched on Avatar state, until the settings say the same.
+    /// "Keep my pose" switched on Avatar state, until the settings say the same.
     keep_pose_held: Option<(bool, Instant)>,
     /// A smoothing slider held, where it is seen; saved when let go.
     smoothing_held: Option<(panels::Smoothed, u16)>,
@@ -4649,7 +4649,7 @@ impl Panels {
                 self.act(Action::VideoHistory, snap, &mut out);
                 return out;
             }
-            // "Keep sitting / laying state across avatar switch" on the Avatar state sheet.
+            // "Keep my pose" on the Avatar state sheet.
             Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::states_sheet::KEEP_POSE_HIT) => {
                 crate::usage::press(&usage_name(&Action::KeepPoseToggle));
                 out.clicked = true;
@@ -7002,7 +7002,7 @@ impl Panels {
                 stage.skin = page_skin(chosen.accent);
                 stage.host.dirty = true;
             }
-            stage.canvas.set_restyle_off(sheet == Sheet::Menu);
+            stage.canvas.set_restyle_off(sheet == Sheet::Menu && !panels::states_sheet::on_states(&stage.host.menu));
         }
         let zoom = self.stage.px[0] as f32 / layout::WIDTH as f32;
         match sheet {
@@ -7053,20 +7053,13 @@ impl Panels {
                 let retro = self.stage.retro;
                 let hide_keyboard = self.facts.desktop;
                 let field_focused = !self.facts.desktop || self.menu_typing;
-                let recent_rows = &self.facts.history.rows;
-                let recent_copied = self.facts.history.copied;
                 let stage = &mut self.stage;
                 let host = &stage.host;
                 let picture = |id: &str| -> Option<TextureId> { host.picture(id, retro && !retro_here) };
                 let view = View { menu: &host.menu, hover, pressed, picture: &picture, time, skin: &stage.skin };
                 self.drawn.pass();
                 let frame = stage.canvas.tessellate_frame(time, |p| {
-                    if retro {
-                        menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
-                    } else {
-                        panels::menu_page_for(p, &view, hide_keyboard, field_focused);
-                    }
-                    panels::history_sheet::draw_on_menu(p, &host.menu, hide_keyboard, recent_rows, recent_copied, hover, pressed);
+                    draw_menu_sheet(p, &view, &self.facts, retro, hide_keyboard, field_focused);
                 });
                 let post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
                 if let Some(panel) = self.takeover.as_mut() {
@@ -7377,22 +7370,9 @@ impl Panels {
                     let view = View { menu: &host.menu, hover, pressed, picture: &picture, time, skin: &stage.skin };
                     let hide_keyboard = self.facts.desktop;
                     let field_focused = !self.facts.desktop || self.menu_typing;
-                    let recent_rows = &self.facts.history.rows;
-                    let recent_copied = self.facts.history.copied;
-                    let states_loco = self.facts.states_locomotion.as_ref();
-                    let keep_pose = self.facts.keep_pose;
                     self.drawn.pass();
                     stage.canvas.paint(time, |p| {
-                        if panels::states_sheet::on_states(&host.menu) {
-                            panels::states_sheet::draw(p, &host.menu, states_loco, keep_pose, hover, pressed);
-                        } else {
-                            if retro {
-                                menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
-                            } else {
-                                panels::menu_page_for(p, &view, hide_keyboard, field_focused);
-                            }
-                            panels::history_sheet::draw_on_menu(p, &host.menu, hide_keyboard, recent_rows, recent_copied, hover, pressed);
-                        }
+                        draw_menu_sheet(p, &view, &self.facts, retro, hide_keyboard, field_focused);
                     });
                     stage.canvas_to(panel, &mut show);
                 }
@@ -8398,7 +8378,7 @@ impl Panels {
         }
     }
 
-    /// "Keep sitting / laying state across avatar switch" on or off: as just switched here, else as the settings say.
+    /// "Keep my pose" on or off: as just switched here, else as the settings say.
     fn keep_pose_now(&self, snap: &Snapshot) -> bool {
         self.keep_pose_held
             .filter(|(on, at)| *on != snap.settings.n4n0.keep_pose() && at.elapsed() < ASSISTANT_HELD_FOR)
@@ -9828,4 +9808,18 @@ mod b1213_media_tests {
         recents.follow((0, 0), PathBuf::new(), vec![PathBuf::from("third")], None);
         assert_eq!(keys(&recents), [PathBuf::from("third.mp4")]);
     }
+}
+
+/// The Windows GPU sheet, software fallback and page worker must paint the same controls their hit tests use.
+fn draw_menu_sheet(p: &egui::Painter, view: &View<'_>, facts: &panels::Facts, retro: bool, hide_keyboard: bool, field_focused: bool) {
+    if panels::states_sheet::on_states(view.menu) {
+        panels::states_sheet::draw(p, view.menu, facts.states_locomotion.as_ref(), facts.keep_pose, view.hover, view.pressed);
+        return;
+    }
+    if retro {
+        menu_retro::draw_for(p, egui::Pos2::ZERO, view, hide_keyboard);
+    } else {
+        panels::menu_page_for(p, view, hide_keyboard, field_focused);
+    }
+    panels::history_sheet::draw_on_menu(p, view.menu, hide_keyboard, &facts.history.rows, facts.history.copied, view.hover, view.pressed);
 }

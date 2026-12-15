@@ -1479,7 +1479,7 @@ mod tests {
         let out = std::env::var_os("ORBITERS_PARITY_OUT").map(std::path::PathBuf::from);
         let mut report = Vec::new();
         for retro in [false, true] {
-            for (sheet, title) in [(Sheet::VideoHistory, "Video history"), (Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Settings, "Settings")] {
+            for (sheet, title) in [(Sheet::VideoHistory, "Video history"), (Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Settings, "Settings"), (Sheet::Menu, "Avatar state")] {
                 let mut settings = orbiters_core::settings::Settings::default();
                 if retro {
                     settings.orbit.theme = orbiters_core::settings::MenuLook::Retro;
@@ -1494,7 +1494,11 @@ mod tests {
                 let client = vec2(2560.0, 1440.0);
                 (p.takeover_place, p.back_place) = zones::sheet_places(client, snap.settings.orbit.page_size(true));
                 p.set_open(Some(Around::QuickMenu), zones::layout_as(Around::QuickMenu, client, false), &snap);
-                p.open_sheet(sheet, title, &snap);
+                if sheet == Sheet::Menu {
+                    p.open_page(orbiters_n4n0_core::menu::Target::States, &snap);
+                } else {
+                    p.open_sheet(sheet, title, &snap);
+                }
                 for _ in 0..30 {
                     p.follow(&snap, 0);
                     p.menu_turn(&snap);
@@ -1504,6 +1508,11 @@ mod tests {
                 for scroll in [0.0f32, 37.5, 410.0] {
                     p.gallery_to = scroll;
                     p.facts.gallery_scroll = scroll;
+                    if sheet == Sheet::Menu {
+                        assert_eq!(p.stage.host.menu.page, orbiters_n4n0_core::menu::Page::States);
+                        p.facts.keep_pose = scroll != 0.0;
+                        p.stage.host.dirty = true;
+                    }
                     let ([w, h], soft, hard) = both_ways(&mut p, &snap, &mut gpu, &dev);
                     let (mut off, mut worst, mut sum) = (0usize, 0u8, 0u64);
                     let mut diff = vec![0u8; soft.len()];

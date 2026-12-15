@@ -4490,6 +4490,27 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         *carry.borrow_mut() = Some(CarryReport::NoAddon);
         render_states(&format!("avatar-state-overlay-no-addon-{tag}.png"), vec![], true, Some(""), true, MenuLook::Modern)?;
     }
+    // Batch 1217: "Keep my pose" first on the sheet, also with VRChat's avatar not known yet (nothing saved, switch
+    // off) and above a full page of saved states (six, so the page buttons show), in every language.
+    *carry.borrow_mut() = None;
+    let full_rows = || {
+        let mut rows = sample_rows();
+        for (i, name) in ["Beach day", "Formal", "Rainy walk"].into_iter().enumerate() {
+            rows.push(StateRow { id: format!("s{}", i + 4), name: name.into(), default: false, pose: i % 2 == 0, size: true });
+        }
+        rows
+    };
+    for (lang, tag) in [
+        (orbiters_i18n::Language::En, "en"),
+        (orbiters_i18n::Language::Es, "es"),
+        (orbiters_i18n::Language::Fr, "fr"),
+        (orbiters_i18n::Language::Ja, "ja"),
+        (orbiters_i18n::Language::PtBr, "pt-BR"),
+    ] {
+        orbiters_i18n::set_language(lang);
+        render_states(&format!("avatar-state-overlay-b1217-not-known-{tag}.png"), vec![], false, None, false, MenuLook::Modern)?;
+        render_states(&format!("avatar-state-overlay-b1217-full-{tag}.png"), full_rows(), true, Some("gogoloco_1_8_6"), true, MenuLook::Modern)?;
+    }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     *carry.borrow_mut() = None;
     panels::set_style(&base_idle.orbit);
